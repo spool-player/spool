@@ -227,6 +227,31 @@ namespace {
             || code.starts_with("http_5");
     }
 
+    // The states the pages know. They tell a removal apart by `removing`, and
+    // list waiting accounts separately.
+    QString connectionStateName(AccountPhase phase)
+    {
+        switch (phase) {
+        case AccountPhase::Starting:
+            return QStringLiteral("starting");
+        case AccountPhase::NeedsSignIn:
+        case AccountPhase::Failed:
+            return QStringLiteral("failed");
+        case AccountPhase::Running:
+            return QStringLiteral("active");
+        case AccountPhase::Choosing:
+            return QStringLiteral("choose");
+        case AccountPhase::Locked:
+        case AccountPhase::Off:
+            return QStringLiteral("locked");
+        case AccountPhase::Waiting:
+        case AccountPhase::Removing:
+        case AccountPhase::Gone:
+            break;
+        }
+        return {};
+    }
+
     // One sentence for the profile that failed to open; provider codes are
     // grouped by what the viewer can do about them, never shown verbatim.
     QString activationError(const std::exception& error)
@@ -707,6 +732,36 @@ QSet<QString> ProviderRegistry::keptAccountIds() const
     for (const QJsonObject& row : m_unloadedAccounts)
         ids.insert(row.value(QStringLiteral("id")).toString());
     return ids;
+}
+
+AccountPhase ProviderRegistry::phase(const QString& accountId) const
+{
+    const auto entry = std::ranges::find(m_accounts, accountId, &ProviderAccount::id);
+    const bool waiting = std::ranges::any_of(m_unloadedAccounts,
+        [&](const QJsonObject& row) { return row.value(QStringLiteral("id")).toString() == accountId; });
+    if (entry == m_accounts.end() && !waiting)
+        return AccountPhase::Gone;
+    if (removingAccount(accountId))
+        return AccountPhase::Removing;
+    return entry == m_accounts.end() ? AccountPhase::Waiting : sourcePhase(*entry);
+}
+
+AccountPhase ProviderRegistry::sourcePhase(const ProviderAccount& account) const
+{
+    const ProviderModule *owner = module(account.module);
+    if (m_preparing.contains(account.id))
+        return AccountPhase::Starting;
+    if (m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id))
+        return AccountPhase::NeedsSignIn;
+    if (m_failedAccounts.contains(account.id) || (owner && owner->failed))
+        return AccountPhase::Failed;
+    if (m_running.value(account.id).provider)
+        return AccountPhase::Running;
+    if (m_lockedAccounts.contains(account.id))
+        return AccountPhase::Locked;
+    if (m_awaitingChoice.contains(profileSet(account)))
+        return AccountPhase::Choosing;
+    return account.enabled ? AccountPhase::Starting : AccountPhase::Off;
 }
 
 QStringList ProviderRegistry::expectedAccountIds() const
@@ -2488,7 +2543,6 @@ QVariantList ProviderRegistry::accounts() const
             : QString();
         const QString set = profileSet(account);
         const auto startup = m_startupChoices.value(set).toMap();
-        const bool awaiting = m_awaitingChoice.contains(set);
         list.append(QVariantMap { { QStringLiteral("id"), account.id }, { QStringLiteral("moduleId"), account.module },
             { QStringLiteral("address"), address }, { QStringLiteral("profileSet"), set },
             // One tile per person: an activation identity spans its servers.
@@ -2500,6 +2554,9 @@ QVariantList ProviderRegistry::accounts() const
             { QStringLiteral("startupMode"), startup.value(QStringLiteral("mode")).toString() },
             { QStringLiteral("startupDefault"), startupDefault(account) },
             { QStringLiteral("onboarding"), m_onboarding.contains(account.id) },
+            // The phase names only the first state that applies, and these overlap:
+            // a retry is pending while its old sign-in still counts as refused,
+            // and an account being removed keeps its connection state.
             { QStringLiteral("pending"), m_preparing.contains(account.id) },
             { QStringLiteral("removing"), m_removingAccounts.contains(account.id) },
             // Waiting for its PIN or other activation, not merely set aside.
@@ -2512,16 +2569,7 @@ QVariantList ProviderRegistry::accounts() const
             { QStringLiteral("running"), bool(m_running.value(account.id).provider) },
             { QStringLiteral("pendingEnabled"),
                 m_preparing.contains(account.id) && m_running.value(m_preparing.value(account.id)).enableOnCommit },
-            { QStringLiteral("connectionState"),
-                m_preparing.contains(account.id) ? QStringLiteral("starting")
-                    : m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id)
-                        || m_failedAccounts.contains(account.id) || (owner && owner->failed)
-                    ? QStringLiteral("failed")
-                    : m_running.value(account.id).provider  ? QStringLiteral("active")
-                    : m_lockedAccounts.contains(account.id) ? QStringLiteral("locked")
-                    : awaiting                              ? QStringLiteral("choose")
-                    : account.enabled                       ? QStringLiteral("starting")
-                                                            : QStringLiteral("locked") },
+            { QStringLiteral("connectionState"), connectionStateName(sourcePhase(account)) },
             { QStringLiteral("capabilities"), capabilities(account.id) },
             { QStringLiteral("needsSignIn"),
                 m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id) },

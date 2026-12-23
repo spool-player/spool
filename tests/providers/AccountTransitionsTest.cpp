@@ -4,6 +4,7 @@
 #include "TestStageWatchdog.h"
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
+#include "platform/CredentialStore.h"
 #include "provider/Provider.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
@@ -263,6 +264,7 @@ void interruptedSource()
     {
         Device device("interrupted source");
         Launch app(device);
+        app.signIn("bob", "server-1");
         const auto alice = app.signIn("alice", "server-1");
         app.signalLog.clear();
         ignoreFailure(app.registry.callSource(alice, "spin"));
@@ -300,6 +302,74 @@ void turnedOff()
             { "configuration", QVariantMap { { "describeFailure", "network_error" } } } });
     waitUntil([&] { return connectionState(app.registry, offline) == "failed"; }, "its server does not answer");
     app.expectSignals({}, "a sign-in that never opens");
+}
+
+void abandonedStart()
+{
+    Device device("starts that are given up");
+    Launch app(device);
+    const auto alice = app.signIn("alice", "server-1");
+    app.signalLog.clear();
+    const QVariantMap never { { "describeDelay", 60000 } };
+    const auto open = [&] {
+        const auto id = app.registry.finishSetup({},
+            { { "module", "fixture.test" }, { "account", "bob" }, { "group", "server-1" }, { "label", "bob" },
+                { "configuration", never } });
+        app.names.insert(id, "bob");
+        require(row(app.registry, id).value("pending").toBool(), "bob is opening");
+        return id;
+    };
+    const auto bob = open();
+    app.registry.cancelActivation(bob);
+    app.expectSignals({}, "backing out of a sign-in");
+    open();
+    app.registry.setAccountEnabled(bob, false);
+    app.expectSignals({}, "turning off a viewer who is still opening");
+    open();
+    app.registry.useAccount(alice);
+    app.expectSignals({}, "staying with the viewer in use gives up the other");
+    app.registry.restartAccount(alice, never);
+    app.registry.cancelActivation(alice);
+    app.expectSignals({ "sourceAvailable alice" }, "giving up a restart leaves the source running");
+    app.registry.restartAccount(alice, never);
+    app.registry.setAccountEnabled(alice, false);
+    app.expectSignals(
+        { "accountIdentityRevoked(restarting) alice", "sourceStopped alice" }, "turning off during a restart");
+    app.registry.setAccountEnabled(alice, true);
+    waitUntil([&] { return app.registry.sourceRunning(alice); }, "alice starts again");
+    app.registry.restartAccount(alice, never);
+    app.signalLog.clear();
+    QCoro::waitFor(app.registry.install(ProviderFixture::package("fixture.test", "1.1.0")));
+    waitUntil([&] { return app.registry.sourceRunning(alice); }, "the updated source starts");
+    app.expectSignals({ "sourceAvailable alice", "sourceRestarting alice", "sourceStopped alice", "sourceStarted alice",
+                          "sourceAvailable alice", "sourceAvailable alice" },
+        "a source update during a restart");
+    app.registry.restartAccount(alice, never);
+    app.registry.removeAccount(alice);
+    waitUntil([&] { return row(app.registry, alice).isEmpty(); }, "alice goes");
+    app.expectSignals({ "accountRemovalStarted alice", "accountIdentityRevoked alice", "sourceStopped alice",
+                          "accountRemoved alice" },
+        "removing an account during a restart");
+}
+
+void askedAtLaunch()
+{
+    Device device("a set that asks who is watching");
+    QString alice;
+    QString bob;
+    {
+        Launch app(device);
+        alice = app.signIn("alice", "server-1");
+        bob = app.signIn("bob", "server-1");
+        require(app.registry.setStartupChoice(bob, "ask"), "the server asks at launch");
+    }
+    Launch app(device);
+    app.names = { { alice, "alice" }, { bob, "bob" } };
+    app.expectSignals({}, "nobody starts before the viewer is chosen");
+    app.registry.useAccount(alice);
+    waitUntil([&] { return app.registry.sourceRunning(alice); }, "alice is chosen");
+    app.expectSignals(
+        { "sourceStarted alice", "sourceAvailable alice", "sourceAvailable alice" }, "choosing who is watching");
 }
 
 void changedViewer()
@@ -434,6 +504,83 @@ void missingSource()
         { "sourceStarted alice", "sourceAvailable alice", "sourceAvailable alice" }, "the source comes back");
 }
 
+// Each phase, with what the pages are told of the account in it.
+void phases()
+{
+    const auto stands = [](const ProviderRegistry& registry, const QString& id, AccountPhase phase,
+                            const QVariantMap& expected, const char *message) {
+        const auto actual = row(registry, id);
+        bool matches = registry.phase(id) == phase && actual.isEmpty() == expected.isEmpty();
+        for (auto it = expected.cbegin(); it != expected.cend(); ++it)
+            matches &= actual.value(it.key()) == it.value();
+        require(matches, message);
+    };
+    const auto shown = [](const char *state, bool pending = false, bool locked = false, bool needsSignIn = false,
+                           bool removing = false) {
+        return QVariantMap { { "connectionState", state }, { "pending", pending }, { "locked", locked },
+            { "needsSignIn", needsSignIn }, { "removing", removing } };
+    };
+    Device device("phases");
+    QString alice;
+    QString carol;
+    QString dave;
+    {
+        Launch app(device);
+        auto& registry = app.registry;
+        alice = app.signIn("alice", "server-1");
+        const auto bob = app.signIn("bob", "server-1");
+        carol = app.signIn("carol", "server-2");
+        dave = app.signIn("dave", "server-3");
+        stands(registry, "nobody", AccountPhase::Gone, {}, "an unknown ID is no account");
+        stands(registry, bob, AccountPhase::Running, shown("active"), "the viewer in use");
+        stands(registry, alice, AccountPhase::Off, shown("locked"), "a viewer who was set aside is not locked");
+        ignoreFailure(registry.callSource(carol, "unreachable"));
+        stands(registry, carol, AccountPhase::Failed, shown("failed"), "a source that lost its server");
+        ignoreFailure(registry.callSource(carol, "expired"));
+        stands(registry, carol, AccountPhase::NeedsSignIn, shown("failed", false, false, true), "a refused sign-in");
+        registry.restartAccount(carol, { { "describeDelay", 60000 } });
+        stands(registry, carol, AccountPhase::Starting, shown("starting", true, false, true),
+            "trying again does not clear a refused sign-in");
+        registry.cancelActivation(carol);
+        stands(registry, carol, AccountPhase::NeedsSignIn, shown("failed", false, false, true), "nor does giving up");
+        registry.removeAccount(bob);
+        stands(registry, bob, AccountPhase::Removing, shown("active", false, false, false, true),
+            "an account being removed keeps its connection state");
+        waitUntil([&] { return row(registry, bob).isEmpty(); }, "the removal is saved");
+        stands(registry, bob, AccountPhase::Gone, {}, "a removed account");
+        ignoreFailure(registry.callSource(dave, "spin"));
+        waitUntil([&] { return !registry.sourceRunning(dave); }, "the watchdog stops the source");
+        stands(registry, alice, AccountPhase::Failed, shown("failed"), "a stopped source fails its other accounts too");
+        require(registry.setStartupChoice(alice, "ask"), "alice's server asks who is watching");
+    }
+    CredentialStore::remove(carol);
+    {
+        ProviderRegistry registry(&device.database);
+        registry.setInstallDirectory(device.installs());
+        registry.loadModules();
+        QObject::connect(&registry, &ProviderRegistry::restoredChanged, &registry, [&] {
+            stands(
+                registry, dave, AccountPhase::Starting, shown("starting"), "an account about to open is not pending");
+        });
+        QCoro::waitFor(registry.restore());
+        stands(registry, alice, AccountPhase::Choosing, shown("choose"), "a set that asks");
+        stands(
+            registry, carol, AccountPhase::NeedsSignIn, shown("failed", false, false, true), "unreadable credentials");
+    }
+    require(QDir(device.installs()).removeRecursively(), "the source is gone");
+    {
+        Launch app(device);
+        stands(app.registry, dave, AccountPhase::Waiting, {}, "an account without its source is not listed");
+    }
+    Device locking("phases of a protected viewer", activationPackage());
+    Launch app(locking);
+    const auto erin = app.signIn("erin", "server-1", { { "identity", "erin" } }, "fixture.activation");
+    QCoro::waitFor(app.registry.install(activationPackage("fixture.activation", "1.1.0")));
+    waitUntil([&] { return !row(app.registry, erin).value("pending").toBool(); }, "the update settles");
+    stands(
+        app.registry, erin, AccountPhase::Locked, shown("locked", false, true), "a viewer who needs a PIN is locked");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("account-transitions")
@@ -445,10 +592,13 @@ SPOOL_TEST_MAIN("account-transitions")
     updatedSource();
     interruptedSource();
     turnedOff();
+    abandonedStart();
+    askedAtLaunch();
     changedViewer();
     expiredSignIn();
     removedAccount();
     uninstalledSource();
     missingSource();
+    phases();
     return 0;
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AccountState.h"
 #include "ProviderExtensionData.h"
 #include "ProviderMediaPage.h"
 #include "ProviderPackage.h"
@@ -152,6 +153,8 @@ public:
     {
         return accountListUnreadable() || accountSaved(id) || m_backupAccounts.contains(id) || !m_backupsReadable;
     }
+    // Where the account stands. An ID that names no account is Gone.
+    AccountPhase phase(const QString& accountId) const;
     // Accounts whose source is meant to run: while it does not, what belongs to
     // them is unavailable, not gone.
     QStringList expectedAccountIds() const;
@@ -352,6 +355,8 @@ private:
     };
 
     ProviderAccount *account(const QString& id);
+    // phase() of an account with a source, not counting a removal still being saved.
+    AccountPhase sourcePhase(const ProviderAccount& account) const;
     ScriptRuntime *runtimeFor(ProviderModule& module);
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
