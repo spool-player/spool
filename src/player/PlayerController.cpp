@@ -445,6 +445,16 @@ namespace {
         mpv_get_property_async(core, 0, "audio-device-list", MPV_FORMAT_NODE);
     }
 
+    // What to call a loose file or link that came without a title. A link may
+    // carry a credential in its query or its path, so only a last part that
+    // reads like a file's name is shown; any other link goes by its host.
+    QString looseTitle(const QUrl& url)
+    {
+        const QString name = url.fileName();
+        const qsizetype suffix = QFileInfo(name).suffix().size();
+        return url.host().isEmpty() || url.isLocalFile() || (suffix >= 2 && suffix <= 5) ? name : url.host();
+    }
+
     // Why a loose file or link did not play. Nobody published it, so there is no
     // server to blame and no other version to suggest.
     QString localPlaybackProblem(int error, const QString& url)
@@ -1838,7 +1848,7 @@ void PlayerController::playLocalFiles(const QList<QUrl>& urls, qint64 startTicks
         return;
     PlaybackSession session;
     session.url = urls.first().toString(QUrl::FullyEncoded);
-    session.title = urls.first().fileName();
+    session.title = looseTitle(urls.first());
 #ifdef Q_OS_ANDROID
     // A content address ends in a number; its provider knows the file's name.
     if (urls.first().scheme() == QLatin1String("content"))
@@ -1861,10 +1871,14 @@ void PlayerController::playSession(
     const bool needsVideoSurface = MpvOptionProfile::needsVideoSurface(session);
     const QString nextMediaKind = needsVideoSurface ? QStringLiteral("video") : QStringLiteral("audio");
     const bool embeddedVideo = needsVideoSurface && platformUsesEmbeddedVideo(session, m_directVideoOutput);
+    // A link's title comes from its address, which stays out of the log.
+    const bool link = !localFiles.isEmpty() && !localFiles.first().host().isEmpty()
+        && localFiles.first().scheme().startsWith(QLatin1String("http"));
+    const QString loggedTitle = link ? QStringLiteral("a link") : session.title;
     Diagnostics::Task task(QStringLiteral("player_play"),
-        { { QStringLiteral("itemId"), session.itemId }, { QStringLiteral("title"), session.title },
+        { { QStringLiteral("itemId"), session.itemId }, { QStringLiteral("title"), loggedTitle },
             { QStringLiteral("mediaKind"), nextMediaKind } });
-    qInfo() << "player: play requested" << session.title << "method=" << session.playMethod
+    qInfo() << "player: play requested" << loggedTitle << "method=" << session.playMethod
             << "mediaKind=" << nextMediaKind << "startTimeTicks=" << session.startTimeTicks
             << "startPaused=" << startPaused;
 
@@ -2304,6 +2318,8 @@ bool PlayerController::loadLocalFiles(const QList<QUrl>& urls)
         return false;
     for (const QUrl& url : urls) {
         // Preserve local/UNC paths. Playlist interpretation and expansion belong to mpv.
+        // Only a playlist on disk is named as one: read over the network it
+        // would hold up this thread, and a live one is a stream, not a list.
         QByteArray path = (url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded)).toUtf8();
         QString name = url.path();
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
@@ -2317,8 +2333,8 @@ bool PlayerController::loadLocalFiles(const QList<QUrl>& urls)
         }
 #endif
         const QString suffix = QFileInfo(name).suffix().toLower();
-        const bool playlist
-            = suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8") || suffix == QStringLiteral("pls");
+        const bool playlist = url.isLocalFile()
+            && (suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8") || suffix == QStringLiteral("pls"));
         const char *command[] = { playlist ? "loadlist" : "loadfile", path.constData(), "append", nullptr };
         if (mpv_command(handle, command) < 0)
             return false;
@@ -2360,7 +2376,8 @@ void PlayerController::refreshLocalPlaylist()
                 row.value(QStringLiteral("id")).toString() == QString::number(m_localEntryId));
             if (!row.contains(QStringLiteral("title"))) {
                 const QString filename = row.value(QStringLiteral("filename")).toString();
-                QString title = QFileInfo(filename).fileName();
+                const QUrl link(filename);
+                QString title = link.host().isEmpty() ? QFileInfo(filename).fileName() : looseTitle(link);
 #ifdef Q_OS_ANDROID
                 for (const LentFile& lent : m_lentFiles) {
                     if (filename == QStringLiteral("fd://%1").arg(lent.file->handle()))

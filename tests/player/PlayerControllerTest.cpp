@@ -1416,6 +1416,128 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
         "a link that cannot be reached is blamed on the link");
     unplayable.teardownMpv();
 }
+
+// A web server whose answers may change from one request to the next.
+class LinkServer final {
+public:
+    std::function<QByteArray(const QByteArray& path)> answer;
+    QByteArrayList requested;
+
+    LinkServer()
+    {
+        require(m_server.listen(QHostAddress::LocalHost), "the link fixture listens");
+        QObject::connect(&m_server, &QTcpServer::newConnection, &m_server, [this] {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) {
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] {
+                    const QByteArray request = socket->property("request").toByteArray() + socket->readAll();
+                    socket->setProperty("request", request);
+                    if (!request.contains("\r\n\r\n"))
+                        return;
+                    const QByteArray path = request.split(' ').value(1);
+                    requested.append(path);
+                    const QByteArray body = answer(path);
+                    socket->write((body.isEmpty() ? "HTTP/1.1 404 Not Found" : "HTTP/1.1 200 OK")
+                        + QByteArray("\r\nConnection: close\r\nContent-Length: ") + QByteArray::number(body.size())
+                        + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+    }
+    QUrl url(const QString& path) const
+    {
+        return QUrl(QStringLiteral("http://127.0.0.1:%1/%2").arg(m_server.serverPort()).arg(path));
+    }
+
+private:
+    QTcpServer m_server;
+};
+
+QByteArray wavBytes(const QString& directory, const QString& name, int seconds)
+{
+    QFile file(QUrl(audioSession(directory, name, seconds).url).toLocalFile());
+    require(file.open(QIODevice::ReadOnly), "audio fixture reads back");
+    return file.readAll();
+}
+
+// A live HLS address is one stream: its playlist is read again as it moves on,
+// never taken apart into the segments it named at first.
+void liveLinkKeepsUpWithItsPlaylist(const QString& directory, NativeAppWindow& window)
+{
+    // The length in the header reaches past the segment, so the next one continues it.
+    QByteArray segment = wavBytes(directory, QStringLiteral("hls-segment"), 1);
+    segment.replace(40, 4, QByteArray("\xff\xff\xff\x7f", 4));
+    LinkServer server;
+    int refreshes = 0;
+    server.answer = [&](const QByteArray& path) -> QByteArray {
+        if (!path.startsWith("/live.m3u8"))
+            return segment;
+        QByteArray playlist = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:"
+            + QByteArray::number(refreshes) + '\n';
+        for (int index = refreshes; index < refreshes + 3; ++index)
+            playlist += "#EXTINF:1.0,\nsegment-" + QByteArray::number(index) + ".wav\n";
+        ++refreshes;
+        return playlist;
+    };
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    player.playLocalFiles({ server.url(QStringLiteral("live.m3u8")) });
+    waitUntil([&] { return player.fileLoaded() || !player.errorText().isEmpty(); }, "a live link starts");
+    require(player.fileLoaded(), qPrintable(player.errorText()));
+    require(player.localPlaylistEntries().size() == 1, "a live link is one entry, not one per segment");
+    waitUntil([&] { return server.requested.contains("/segment-6.wav") || !player.sessionActive(); },
+        "a live link goes on to segments its first playlist did not name");
+    require(player.sessionActive(), "a live link plays on");
+    player.stop();
+    player.teardownMpv();
+}
+
+// A link may carry its own credentials, in the query or in the path. What the
+// viewer sees and what the log keeps hold neither.
+void linkTitlesHoldNoCredentials(const QString& directory, NativeAppWindow& window)
+{
+    const QByteArray song = wavBytes(directory, QStringLiteral("linked-song"), 20);
+    LinkServer server;
+    server.answer = [&](const QByteArray&) { return song; };
+    static std::mutex logMutex;
+    static QStringList logged;
+    static QtMessageHandler forward = nullptr;
+    logged.clear();
+    forward = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& context, const QString& message) {
+        {
+            const std::lock_guard lock(logMutex);
+            logged.append(message);
+        }
+        if (forward)
+            forward(type, context, message);
+    });
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    player.playLocalFiles({ server.url(QStringLiteral("private-a/Song%20one.wav?sig=private-b/private-c.wav")),
+        server.url(QStringLiteral("private-d")) });
+    waitUntil([&] { return player.fileLoaded() || !player.errorText().isEmpty(); }, "a signed link plays");
+    require(player.fileLoaded(), qPrintable(player.errorText()));
+    require(player.title() == QStringLiteral("Song one.wav"), "a link to a named file is called by that name alone");
+    const QString signedEntry = player.localPlaylistEntries().value(1).toMap().value(QStringLiteral("id")).toString();
+    require(
+        player.localPlaylistEntries().value(1).toMap().value(QStringLiteral("title")) == QStringLiteral("127.0.0.1"),
+        "a link that names no file is called by its host");
+    player.selectLocalPlaylistEntry(signedEntry);
+    waitUntil([&] { return player.fileLoaded() && player.title() == QStringLiteral("127.0.0.1"); },
+        "the unnamed link plays under its host's name");
+    player.stop();
+    player.teardownMpv();
+    // Nor does the opening line hold the credential of a link that names no file.
+    player.playLocalFiles({ server.url(QStringLiteral("private-e?sig=private-f")) });
+    waitUntil([&] { return player.fileLoaded() || !player.errorText().isEmpty(); }, "an unnamed link plays");
+    player.stop();
+    player.teardownMpv();
+    qInstallMessageHandler(forward);
+    const std::lock_guard lock(logMutex);
+    require(!logged.isEmpty() && logged.filter(QStringLiteral("private-")).isEmpty(),
+        "the log holds no part of a link that may be a credential");
+}
 #endif
 } // namespace
 
@@ -2454,6 +2576,8 @@ SPOOL_TEST_MAIN("player-controller")
 #endif
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     localPlaylistLifecycle(directory.path(), window);
+    liveLinkKeepsUpWithItsPlaylist(directory.path(), window);
+    linkTitlesHoldNoCredentials(directory.path(), window);
     userConfigCannotOverrideAppVolumeOrVerification(directory.path(), window);
     offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(directory.path(), window);
 #endif
