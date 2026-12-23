@@ -1870,8 +1870,13 @@ QList<PlayerController::LocalFile> PlayerController::localFiles(const QList<QUrl
 {
     QList<LocalFile> files;
     files.reserve(urls.size());
-    for (const QUrl& url : urls)
-        files.append({ url, m_takeLentFile && LentFile::is(url) ? m_takeLentFile(url) : LentFile {} });
+    for (const QUrl& url : urls) {
+        LentFile lent = m_takeLentFile && LentFile::is(url) ? m_takeLentFile(url) : LentFile {};
+        // On iOS any path may be lent; one nobody opened yet is Spool's own.
+        if (!lent && LentFile::is(url) && url.isLocalFile())
+            lent = LentFile::open(url);
+        files.append({ url, std::move(lent) });
+    }
     return files;
 }
 
