@@ -802,6 +802,8 @@ qt_add_qml_module(spool
         qml/shell/RememberedCertificatesDialog.qml
         qml/shell/MediaInfoOverlay.qml
         qml/shell/OverlayDialog.qml
+        qml/shell/OpenLinkDialog.qml
+        qml/shell/OpenMenu.qml
         qml/shell/ShortcutsHelpDialog.qml
         qml/shell/ProviderSurface.qml
         qml/shell/ServerLogin.qml
@@ -1573,6 +1575,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             row-stack-view tests/qml/tst_RowStackView.qml
             key-router tests/qml/tst_KeyRouter.qml
             shortcuts-help-dialog tests/qml/tst_ShortcutsHelpDialog.qml
+            open-menu tests/qml/tst_OpenMenu.qml
+            file-drop-dialog tests/qml/tst_FileDropDialog.qml
             player-overlay-input tests/qml/tst_PlayerOverlayInput.qml
             player-skip-segment tests/qml/tst_PlayerSkipSegment.qml
             player-up-next-overlay tests/qml/tst_PlayerUpNextOverlay.qml
@@ -1672,6 +1676,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_CollectionEditorPage.qml
                 tests/qml/tst_MediaInfoOverlay.qml
                 tests/qml/tst_TopBar.qml
+                tests/qml/tst_OpenMenu.qml
+                tests/qml/tst_FileDropDialog.qml
                 tests/qml/tst_NarrowLayout.qml
                 tests/qml/tst_SearchPage.qml
                 tests/qml/tst_RowStackView.qml

@@ -1,0 +1,131 @@
+import QtQuick
+import QtTest
+import "../../qml/shell" as Shell
+
+// Everything that opens files or links goes through this dialog.
+TestCase {
+    id: testCase
+    name: "FileDropDialog"
+    width: 1280
+    height: 800
+    visible: true
+    when: windowShown
+    property var dialog
+
+    QtObject {
+        id: store
+        property var transfers: []
+        property var classified: []
+        property var inspected: []
+        property var installs: []
+        signal filesClassified(string requestId, var packages, var media, string error)
+        signal fileInspectionFinished(string requestId, var preview, string error)
+        signal fileInstallationFinished(string token, string moduleId, string error)
+        function classifyFiles(urls) {
+            classified = classified.concat([urls])
+            return "classify-" + classified.length
+        }
+        function inspectFile(url) {
+            inspected = inspected.concat([String(url)])
+            return "inspect-" + inspected.length
+        }
+        function installInspected(token) {
+            installs = installs.concat([token])
+        }
+        function cancelInspection() {
+        }
+        function answer(packages, media, error = "") {
+            filesClassified("classify-" + classified.length, packages, media, error)
+        }
+    }
+
+    QtObject {
+        id: app
+        property var played: []
+        property var toasts: []
+        function playLocalFiles(urls, append) {
+            played = played.concat([
+                                       {
+                                           "urls": urls.map(String),
+                                           "append": append
+                                       }
+                                   ])
+        }
+        function showErrorToast(message) {
+            toasts = toasts.concat([message])
+        }
+    }
+
+    QtObject {
+        id: player
+        property bool sessionActive: false
+        property bool localPlaylist: false
+    }
+
+    Component {
+        id: dialogComponent
+        Shell.FileDropDialog {
+            shell: testCase
+        }
+    }
+
+    function initTestCase() {
+        SurfaceFixture.install("Store", store)
+        SurfaceFixture.install("App", app)
+        SurfaceFixture.install("Player", player)
+    }
+
+    function init() {
+        store.classified = []
+        store.inspected = []
+        store.installs = []
+        app.played = []
+        app.toasts = []
+        player.sessionActive = false
+        dialog = createTemporaryObject(dialogComponent, testCase)
+        verify(dialog)
+    }
+
+    function test_openedFromOutsidePlaysInPlaceOfWhatIsPlaying() {
+        player.sessionActive = true
+        dialog.submitUrls(["file:///a.mkv", "file:///b.mkv"], true)
+        store.answer([], ["file:///a.mkv", "file:///b.mkv"])
+        compare(app.played, [
+                    {
+                        "urls": ["file:///a.mkv", "file:///b.mkv"],
+                        "append": false
+                    }
+                ])
+        verify(!dialog.opened)
+        // The next drop still asks.
+        dialog.submitUrls(["file:///c.mkv"])
+        store.answer([], ["file:///c.mkv"])
+        compare(app.played.length, 1)
+        compare(dialog.phase, "media")
+    }
+
+    function test_whatCannotBeOpenedIsAToast() {
+        dialog.submitUrls(["file:///missing.mkv"], true)
+        store.answer([], [], "There is no file there.")
+        compare(app.toasts, ["There is no file there."])
+        compare(app.played.length, 0)
+        verify(!dialog.opened)
+    }
+
+    function test_aProviderLinkAsksBeforeItInstalls() {
+        dialog.submitUrls(["https://store.invalid/x.szo"], true)
+        store.answer(["https://store.invalid/x.szo"], [])
+        compare(store.inspected, ["https://store.invalid/x.szo"])
+        store.fileInspectionFinished("inspect-1", {
+                                         "token": "approve-me",
+                                         "id": "fixture.x",
+                                         "host": "store.invalid"
+                                     }, "")
+        compare(dialog.phase, "consent")
+        compare(store.installs.length, 0)
+        verify(dialog.packageDescription().includes("download from store.invalid"))
+        dialog.back()
+        compare(store.installs.length, 0)
+        verify(!dialog.opened)
+    }
+}

@@ -11,7 +11,11 @@ FocusScope {
     property bool blocked: false
     readonly property bool opened: phase !== ""
     property string phase: ""
+    // Each is { urls, playNow }.
     property var pendingDrops: []
+    // Opened for Spool from another app: that already says "play this now".
+    property bool playNow: false
+    readonly property bool openingFromOutside: playNow || pendingDrops.some(drop => drop.playNow)
     property var packages: []
     property var media: []
     property var preview: ({})
@@ -31,33 +35,39 @@ FocusScope {
     anchors.fill: parent
     visible: opened && !blocked && (phase !== "installing" || !installationProgressVisible)
 
-    function submitUrls(urls) {
+    function submitUrls(urls, playNow = false) {
         const ordered = []
         for (let i = 0; i < urls.length; ++i)
             ordered.push(urls[i])
         if (ordered.length === 0)
             return
-        pendingDrops = pendingDrops.concat([ordered])
+        pendingDrops = pendingDrops.concat([
+                                               {
+                                                   "urls": ordered,
+                                                   "playNow": playNow
+                                               }
+                                           ])
         drain()
     }
     function drain() {
         if (blocked || opened || (filePicker.item && filePicker.item.visible) || pendingDrops.length === 0)
             return
-        const urls = pendingDrops[0]
+        const drop = pendingDrops[0]
+        playNow = drop.playNow
         pendingDrops = pendingDrops.slice(1)
         packages = []
         media = []
         returnFocus = root.Window.window ? root.Window.window.activeFocusItem : null
         errorMessage = ""
         showPhase("classifying")
-        classificationRequestId = Store.classifyFiles(urls)
+        classificationRequestId = Store.classifyFiles(drop.urls)
     }
     function chooseClassifiedFiles() {
         if (packages.length > 0 && media.length > 0)
             showPhase("mixed")
         else if (packages.length > 0)
             inspectNext()
-        else if (Player.sessionActive)
+        else if (Player.sessionActive && !playNow)
             showPhase("media")
         else {
             const urls = media.slice()
@@ -95,6 +105,7 @@ FocusScope {
         installationModuleId = ""
         packages = []
         media = []
+        playNow = false
         if (returnFocus && !blocked)
             InputKeys.focus(returnFocus)
         returnFocus = null
@@ -175,14 +186,16 @@ FocusScope {
     function packageDescription() {
         const p = preview
         return "Provider: " + String(p.name || "") + "\nID: " + String(p.id || "") + "\nPublisher (not verified): " + String(
-                    p.publisher || "Not supplied") + "\nSource: local file — unverified executable provider code"
-                + "\nInstalled source: " + String(p.installedProvenance || "Not installed") + "\nVersion: " + (
-                    p.isUpdate ? String(p.installedVersion) + " → " : "") + String(p.version || "") + "\n\n" + String(
-                    p.summary || "") + "\n\n" + describeList("Capabilities", p.capabilities) + describeList("Network origins",
-                                                                                                            p.origins)
-                + describeList("Added capabilities", p.addedCapabilities) + describeList("Removed capabilities",
-                                                                                         p.removedCapabilities)
-                + describeList("Added origins", p.addedOrigins) + describeList("Removed origins", p.removedOrigins)
+                    p.publisher || "Not supplied") + "\nSource: " + (p.host ? "download from " + String(p.host) :
+                                                                              "local file")
+                + " — unverified executable provider code" + "\nInstalled source: " + String(p.installedProvenance
+                                                                                             || "Not installed")
+                + "\nVersion: " + (p.isUpdate ? String(p.installedVersion) + " → " : "") + String(p.version || "") + "\n\n" + String(
+                    p.summary || "") + "\n\n" + describeList("Capabilities", p.capabilities) + describeList(
+                    "Network origins", p.origins) + describeList("Added capabilities", p.addedCapabilities)
+                + describeList("Removed capabilities", p.removedCapabilities) + describeList("Added origins",
+                                                                                             p.addedOrigins)
+                + describeList("Removed origins", p.removedOrigins)
                 + "SHA-256 (byte integrity only, not publisher authentication):\n" + String(p.sha256 || "") + "\n\n"
                 + String(p.warning
                          || "Installing a provider runs code that may access accounts and credentials you approve. Active accounts may restart. Install only if you trust this exact file.")
@@ -205,8 +218,8 @@ FocusScope {
                 return
             root.classificationRequestId = ""
             if (error) {
-                root.errorMessage = String(error)
-                root.showPhase("error")
+                root.finish()
+                App.showErrorToast(String(error))
                 return
             }
             root.packages = packages
@@ -283,7 +296,7 @@ FocusScope {
                                                                                                      ? "Installing provider…" :
                                                                                                        root.phase
                                                                                                        === "classifying"
-                                                                                                       ? "Checking dropped files…" :
+                                                                                                       ? "Checking files…" :
                                                                                                          "Inspecting provider…"
                 textFormat: Text.PlainText
                 font.pixelSize: Metrics.titleSizePx
