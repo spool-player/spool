@@ -332,6 +332,31 @@ FocusScope {
         }
     }
 
+    // With a menu open, a finger anywhere else puts it away and does nothing
+    // more, as on any handset. The handler takes a touch before the area does.
+    MouseArea {
+        objectName: "menuShield"
+        x: -root.x
+        y: -root.y
+        width: root.parent ? root.parent.width : 0
+        height: root.parent ? root.parent.height : 0
+        z: 20
+        visible: root.menuOpen && Metrics.coarsePointer
+        onClicked: root.closeMenus()
+
+        TapHandler {
+            acceptedDevices: PointerDevice.TouchScreen
+            gesturePolicy: TapHandler.ReleaseWithinBounds
+            onTapped: root.closeMenus()
+        }
+    }
+
+    function closeMenus() {
+        closeMoreMenu(false)
+        closeGroupMenu(false)
+        closeRemoteMenu(false)
+    }
+
     Rectangle {
         anchors.fill: parent
         color: Theme.bgRaised

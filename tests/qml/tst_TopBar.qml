@@ -437,6 +437,34 @@ TestCase {
         verify(bar.back())
     }
 
+    Rectangle {
+        id: page
+        anchors.fill: parent
+        z: -1
+        property int opened: 0
+        TapHandler {
+            onTapped: ++page.opened
+        }
+    }
+
+    // A finger that puts a menu away does not also open the film beneath it.
+    function test_tapOutsideAMenuOnlyClosesIt() {
+        ThemeModule.Metrics.coarsePointer = true
+        capabilities.groupPlayback = true
+        bar.openGroupMenu()
+        tryVerify(() => bar.groupMenuOpen)
+        page.opened = 0
+        const touch = touchEvent(testCase)
+        touch.press(0, testCase, 300, 600).commit()
+        touch.release(0, testCase, 300, 600).commit()
+        tryVerify(() => !bar.groupMenuOpen)
+        compare(page.opened, 0)
+        wait(400)
+        touch.press(0, testCase, 300, 600).commit()
+        touch.release(0, testCase, 300, 600).commit()
+        compare(page.opened, 1, "with the menu gone the page has its touches back")
+    }
+
     function cleanup() {
         ThemeModule.Metrics.coarsePointer = false
         Audit.applyViewport(ThemeModule.Metrics, 1920, 1080, 100, false)

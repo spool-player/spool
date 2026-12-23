@@ -1235,6 +1235,8 @@ KeyRouter {
         z: 1000
 
         PointHandler {
+            // The bar shields the page from a finger while a menu is open.
+            enabled: !Metrics.coarsePointer
             acceptedButtons: Qt.LeftButton
             onActiveChanged: if (active) {
                                  if (navBar.moreMenuOpen && !navBar.containsMorePoint(root, point.position.x,
