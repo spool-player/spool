@@ -747,8 +747,11 @@ Advanced navigation/text commands remain provider-owned operations; their thin
 picker adapters configure the shared, precompiled `ProviderRemoteControls` surface.
 
 Library pictures of a source with `artworkHeaders` use account-scoped
-`spool-artwork://account-<prefix>/image/<address>` resources. `SourceHub` adds the
-headers natively, so QML never holds them. A `DiskCachePartition` per fingerprint of
+`spool-artwork://account-<prefix>/image/<request>` resources. The request says which
+picture (item, slot, tag and size), never an address, so QML cannot send the headers
+anywhere the source's template does not lead. `SourceHub` adds them natively, and QML
+never holds them. Only the artwork service loads such a resource: give an `Image` its
+address through `Artwork.source()`. A `DiskCachePartition` per fingerprint of
 those headers keeps such pictures in the shared artwork cache, apart from everyone
 else's at the same address.
 

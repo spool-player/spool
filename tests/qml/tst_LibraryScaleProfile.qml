@@ -70,7 +70,7 @@ TestCase {
         return null
     }
     function imageCard(item) {
-        if (typeof item.artworkSource === "function")
+        if (item.appliedSource !== undefined)
             return item
         for (const child of item.children || []) {
             const found = imageCard(child)

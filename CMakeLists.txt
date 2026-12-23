@@ -704,6 +704,7 @@ qt_add_qml_module(spool
         qml/pages/LiveTvGuide.qml
         qml/pages/LiveTvPage.qml
         qml/shell/ItemActivation.js
+        qml/primitives/Artwork.js
         qml/primitives/ItemTypes.js
         qml/primitives/ModelAccess.js
         qml/pages/OpenSourceNoticesPage.qml
