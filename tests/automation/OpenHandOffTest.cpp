@@ -4,11 +4,14 @@
 #include "TestRequire.h"
 #include "app/OpenRequests.h"
 #include "automation/LocalCommandServer.h"
+#include "automation/LocalControlProtocol.h"
 #include "platform/NativeAppWindow.h"
 
 #include <QDir>
 #include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QLockFile>
 #include <QQuickWindow>
 #include <QTemporaryDir>
@@ -89,10 +92,40 @@ SPOOL_TEST_MAIN("open-hand-off")
     require(launch(many, data.path(), 0ms) == HandOff::Delivered && settle(2) && received.last() == manyReceived,
         "more files than one request frame holds still open as one request");
 
-    require(launch(film, otherData.path(), 0ms) == HandOff::OpenHere && settle(2),
+    // All of a request opens or none of it: the sender says so.
+    require(launch({ film.first(),
+                       QUrl(QStringLiteral("https://media.example/") + QString(LocalControl::MaxRequestBytes, u'x')) },
+                data.path(), 0ms)
+                != HandOff::Delivered
+            && launch(film, data.path(), 0ms) == HandOff::Delivered && settle(3) && received.last() == filmReceived,
+        "a request too large to send leaves nothing behind for the next one");
+    const QDir registry(LocalControl::directory(&error));
+    const QJsonObject running
+        = LocalControl::readDescriptor(registry.filePath(registry.entryList({ QStringLiteral("*.json") }).value(0)));
+    for (const QJsonValue& bad : { QJsonValue(7), QJsonValue(QString()), QJsonValue(QStringLiteral("http://[")) }) {
+        QJsonObject reply;
+        const std::unique_ptr<QThread> client(QThread::create([&] {
+            reply = LocalControl::request(running, QStringLiteral("open-urls"),
+                { { QStringLiteral("urls"), QJsonArray { film.first().toString(), bad } } });
+        }));
+        client->start();
+        while (!client->isFinished())
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        require(reply.contains(QStringLiteral("error")) && !reply.value(QStringLiteral("ok")).toBool() && settle(3),
+            "a request with an entry that is no address is refused whole");
+    }
+
+    require(launch(film, otherData.path(), 0ms) == HandOff::OpenHere && settle(3),
         "a launch with another data directory is another app");
     server.stop();
     first.reset();
     require(launch(film, data.path(), 0ms) == HandOff::OpenHere, "a closed app does not receive files");
+
+    // Not contention: the lock file cannot exist below a file.
+    const QString unlockable = data.filePath(QStringLiteral("not-a-directory"));
+    require(QFile(unlockable).open(QIODevice::WriteOnly), "a file stands where the data directory should be");
+    require(launch(film, unlockable, 0ms) != HandOff::OpenHere,
+        "without the lock, a second player on the same database cannot be ruled out");
+    require(launch({}, unlockable, 0ms) == HandOff::OpenHere, "start-up reports an unusable data directory itself");
     return 0;
 }

@@ -365,7 +365,7 @@ void LocalCommandServer::acceptSocket(QIODevice *socket)
         }
         *buffer += socket->readAll();
         if (buffer->size() > LocalControl::MaxRequestBytes) {
-            reject(socket, {}, QStringLiteral("request_too_large"), QStringLiteral("Request exceeds 64 KiB"));
+            reject(socket, {}, QStringLiteral("request_too_large"), QStringLiteral("Request exceeds 1 MiB"));
             return;
         }
         const qsizetype newline = buffer->indexOf('\n');
@@ -818,10 +818,15 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
         // From a second launch, which may come while this one still starts.
         QList<QUrl> urls;
         const QJsonArray values = args.value(QStringLiteral("urls")).toArray();
-        for (const QJsonValue& value : values)
-            urls.append(QUrl::fromEncoded(value.toString().toLatin1()));
-        if (urls.isEmpty() || !m_openRequests) {
-            invalid(QStringLiteral("Supply at least one encoded URL"));
+        for (const QJsonValue& value : values) {
+            const QUrl url = QUrl::fromEncoded(value.toString().toLatin1(), QUrl::StrictMode);
+            if (!url.isValid() || url.scheme().isEmpty())
+                break;
+            urls.append(url);
+        }
+        // All of it or nothing: the launch that sent it says which.
+        if (urls.isEmpty() || urls.size() != values.size() || !m_openRequests || !m_openRequests->add(urls)) {
+            invalid(QStringLiteral("Supply up to %1 encoded URLs").arg(OpenRequests::MaxWaiting));
             return;
         }
         // The launch the viewer clicked owns the right to raise a window.
@@ -829,7 +834,6 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
         if (!activationToken.isEmpty())
             qputenv("XDG_ACTIVATION_TOKEN", activationToken);
         m_window->bringToFront();
-        m_openRequests->add(urls, args.value(QStringLiteral("more")).toBool());
         done({ { QStringLiteral("accepted"), true } });
         return;
     }

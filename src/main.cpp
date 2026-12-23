@@ -901,7 +901,10 @@ int main(int argc, char **argv)
     case Spool::HandOff::Delivered:
         return 0;
     case Spool::HandOff::Unreachable:
-        std::fprintf(stderr, "Spool is already running and did not answer, so nothing was opened.\n");
+        std::fprintf(stderr, "Spool is already running and did not take what this launch should open.\n");
+        return 1;
+    case Spool::HandOff::CannotLock:
+        std::fprintf(stderr, "Nothing was opened: the data directory cannot be locked, so Spool may be using it.\n");
         return 1;
     }
 #endif

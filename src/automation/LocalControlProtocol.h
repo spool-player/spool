@@ -5,7 +5,8 @@
 #include <QString>
 
 namespace Spool::LocalControl {
-constexpr qsizetype MaxRequestBytes = 64 * 1024;
+// Holds more files than one launch may open, so a request is never split.
+constexpr qsizetype MaxRequestBytes = 1024 * 1024;
 constexpr qsizetype MaxResponseBytes = 1024 * 1024;
 constexpr int RequestTimeoutMs = 10'000;
 

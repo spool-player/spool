@@ -32,9 +32,10 @@ class OpenRequests final : public QObject {
 public:
     explicit OpenRequests(QObject *parent = nullptr);
 
-    // Items that arrive together open as one request. `more` says the rest of
-    // the same request is still on its way.
-    void add(const QList<QUrl>& urls, bool more = false);
+    // Far more than the shell opens at once, which is what tells the viewer.
+    static constexpr qsizetype MaxWaiting = 4096;
+    // Items that arrive together open as one request. Takes all or none.
+    bool add(const QList<QUrl>& urls);
     // Hands over everything waiting, once.
     Q_INVOKABLE QVariantList take();
 

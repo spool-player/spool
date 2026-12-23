@@ -128,7 +128,7 @@ SPOOL_TEST_MAIN("spoolet-protocol")
     descriptor.remove(QStringLiteral("port"));
     descriptor.insert(QStringLiteral("endpoint"), endpoint);
     require(code(Spool::LocalControl::request(descriptor, QStringLiteral("status"),
-                { { QStringLiteral("large"), QString(70 * 1024, QLatin1Char('x')) } }, 100))
+                { { QStringLiteral("large"), QString(Spool::LocalControl::MaxRequestBytes, QLatin1Char('x')) } }, 100))
             == QStringLiteral("request_too_large"),
         "oversized request rejected before transport access");
 

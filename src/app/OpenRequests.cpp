@@ -80,13 +80,14 @@ OpenRequests::OpenRequests(QObject *parent)
         application->installEventFilter(this);
 }
 
-void OpenRequests::add(const QList<QUrl>& urls, bool more)
+bool OpenRequests::add(const QList<QUrl>& urls)
 {
-    if (urls.isEmpty())
-        return;
+    if (urls.isEmpty() || urls.size() > MaxWaiting - m_waiting.size())
+        return false;
     m_waiting.append(urls);
     // Explorer starts one process for each selected file; they are one request.
-    m_settle.start(more ? 2000ms : 200ms);
+    m_settle.start(200ms);
+    return true;
 }
 
 QVariantList OpenRequests::take()

@@ -45,30 +45,17 @@ namespace {
 
     Reply send(const QJsonObject& app, const QList<QUrl>& urls)
     {
-        // Paths can outgrow one request frame, so they go a few at a time.
-        constexpr qsizetype BatchBytes = LocalControl::MaxRequestBytes / 2;
-        for (qsizetype next = 0; next < urls.size();) {
-            QJsonArray batch;
-            for (qsizetype bytes = 0; next < urls.size(); ++next) {
-                const QByteArray url = urls.at(next).toEncoded();
-                bytes += url.size() + 3;
-                if (!batch.isEmpty() && bytes > BatchBytes)
-                    break;
-                batch.append(QString::fromLatin1(url));
-            }
-            const bool first = next == batch.size();
-            const QJsonObject reply = LocalControl::request(app, QStringLiteral("open-urls"),
-                { { QStringLiteral("urls"), batch }, { QStringLiteral("more"), next < urls.size() },
-                    { QStringLiteral("activationToken"), qEnvironmentVariable("XDG_ACTIVATION_TOKEN") } });
-            if (reply.value(QStringLiteral("ok")).toBool())
-                continue;
-            const QString code
-                = reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString();
-            // Closing down: nothing was opened, so it is safe to look again.
-            return first && (code == QLatin1String("unavailable") || code == QLatin1String("closed")) ? Reply::Gone
-                                                                                                      : Reply::Failed;
-        }
-        return Reply::Accepted;
+        QJsonArray list;
+        for (const QUrl& url : urls)
+            list.append(QString::fromLatin1(url.toEncoded()));
+        const QJsonObject reply = LocalControl::request(app, QStringLiteral("open-urls"),
+            { { QStringLiteral("urls"), list },
+                { QStringLiteral("activationToken"), qEnvironmentVariable("XDG_ACTIVATION_TOKEN") } });
+        if (reply.value(QStringLiteral("ok")).toBool())
+            return Reply::Accepted;
+        const QString code = reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString();
+        // Closing down: nothing was opened, so it is safe to look again.
+        return code == QLatin1String("unavailable") || code == QLatin1String("closed") ? Reply::Gone : Reply::Failed;
     }
 
 } // namespace
@@ -100,13 +87,14 @@ HandOff handOffOpenRequest(const QList<QUrl>& urls, const QString& dataDirectory
         } else if (candidate->tryLock(0ms)) {
             lock = std::move(candidate);
             return HandOff::OpenHere;
-        } else if (urls.isEmpty() || candidate->error() != QLockFile::LockFailedError) {
+        } else if (urls.isEmpty()) {
             // A second window was asked for, or the directory cannot hold a
             // lock; start-up reports an unusable data directory itself.
             return HandOff::OpenHere;
         }
         if (clock.durationElapsed() >= wait)
-            return HandOff::Unreachable;
+            return candidate->error() == QLockFile::LockFailedError || !app.isEmpty() ? HandOff::Unreachable
+                                                                                      : HandOff::CannotLock;
         QThread::sleep(50ms);
     }
 }

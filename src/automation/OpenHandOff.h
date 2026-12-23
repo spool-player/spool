@@ -18,8 +18,10 @@ enum class HandOff {
     OpenHere,
     // The running app has it.
     Delivered,
-    // An app is running but did not answer. Never open a second player.
+    // An app is running but did not take it. Never open a second player.
     Unreachable,
+    // The directory cannot be locked, so nobody can tell whether one runs.
+    CannotLock,
 };
 
 // `wait` covers an app that is still starting. With nothing to open this only
