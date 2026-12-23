@@ -114,12 +114,21 @@ TestCase {
         wait(30)
     }
 
+    // Qt hands moves over once a frame, so one that a slow frame held back
+    // would be missing from what the gesture has seen so far.
+    function arrive(x, y) {
+        const at = glass.mapToItem(null, x, y)
+        for (let i = 0; i < 250 && (Math.abs(surface.lastX - at.x) > 0.5 || Math.abs(surface.lastY - at.y) > 0.5); ++i)
+            wait(4)
+    }
+
     function drag(fromX, fromY, toX, toY, release) {
         const touch = touchEvent(glass)
         touch.press(0, glass, fromX, fromY).commit()
         for (let i = 1; i <= 10; ++i) {
             wait(8)
             touch.move(0, glass, fromX + (toX - fromX) * i / 10, fromY + (toY - fromY) * i / 10).commit()
+            arrive(fromX + (toX - fromX) * i / 10, fromY + (toY - fromY) * i / 10)
         }
         if (release !== false)
             touch.release(0, glass, toX, toY).commit()
@@ -249,7 +258,7 @@ TestCase {
         for (let i = 1; i <= 8; ++i) {
             touch.move(0, glass, 300 - i * 12, 200).move(1, glass, 450 + i * 12, 200).commit()
         }
-        compare(overlay.filled, true)
+        tryCompare(overlay, "filled", true)
         touch.release(0, glass, 204, 200).release(1, glass, 546, 200).commit()
         compare(overlay.commits, 0)
         compare(overlay.controlsVisible, false)
@@ -257,7 +266,7 @@ TestCase {
         touch.press(0, glass, 250, 200).press(1, glass, 550, 200).commit()
         for (let i = 1; i <= 8; ++i)
             touch.move(0, glass, 250 + i * 10, 200).move(1, glass, 550 - i * 10, 200).commit()
-        compare(overlay.filled, false)
+        tryCompare(overlay, "filled", false)
         touch.release(0, glass, 330, 200).release(1, glass, 470, 200).commit()
         compare(overlay.commits, 0)
     }

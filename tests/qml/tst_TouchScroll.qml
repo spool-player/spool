@@ -89,6 +89,13 @@ TestCase {
         try {
             const down = touchEvent(page)
             down.press(0, page, 200, 10).commit()
+            // Qt hands moves over once a frame and counts the pull from the
+            // one that starts the drag, which a slow frame would make late.
+            for (let y = 22; !page.dragging && y < 86; y += 4) {
+                down.move(0, page, 200, y).commit()
+                wait(16)
+            }
+            verify(page.dragging)
             for (let y = 86; y <= 390; y += 76) {
                 wait(12)
                 down.move(0, page, 200, y).commit()
