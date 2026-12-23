@@ -137,6 +137,9 @@ Other apps can open things in Spool too, and those play at once:
   a link.
 - **iPhone and iPad:** "Open in Spool" from Files and the share sheet.
 
+On phones and tablets a playlist file opened this way does not play: Spool may
+read only the file it was given, not the ones the playlist names.
+
 You can also drop local files onto Spool. Media-only drops
 start immediately while idle; during playback, **Play now** is explicit.
 **Add to queue** appends to an existing local-file session. Files play in the
