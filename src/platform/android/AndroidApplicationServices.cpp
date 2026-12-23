@@ -26,10 +26,11 @@ namespace {
         QList<QUrl> urls;
         for (qsizetype index = 0; requests.isValid() && index < data.size(); ++index) {
             const QUrl url(data.at(index), QUrl::StrictMode);
-            const bool file = url.scheme() == QLatin1String("content") || url.isLocalFile();
+            const bool web = url.scheme().startsWith(QLatin1String("http")) && !url.host().isEmpty();
+            const bool address = web || url.scheme() == QLatin1String("content") || url.isLocalFile();
             // Shared text has its link somewhere in it. One without a link
             // stays an empty address, which the shell reports.
-            urls.append(file ? url : linkInText(data.at(index)));
+            urls.append(address ? url : linkInText(data.at(index)));
         }
         return urls;
     }
