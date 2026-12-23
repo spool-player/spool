@@ -204,9 +204,8 @@ QVariantList SettingsSyncController::accounts() const
     for (const auto& item : m_registry->accounts()) {
         auto row = item.toMap();
         const auto id = row.value(QStringLiteral("id")).toString();
-        const auto *module = m_registry->module(row.value(QStringLiteral("moduleId")).toString());
-        const bool declared = module
-            && (module->manifest.capabilities.contains(Preferences) || module->manifest.capabilities.contains(Storage));
+        const QStringList granted = m_registry->grantedCapabilities(row.value(QStringLiteral("moduleId")).toString());
+        const bool declared = granted.contains(Preferences) || granted.contains(Storage);
         row.insert(QStringLiteral("syncSupported"),
             row.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active")
                 ? m_registry->hasCapability(id, Preferences) || m_storage->available(id)
@@ -932,12 +931,13 @@ void SettingsSyncController::reconcileAccounts()
                 continue;
             const auto state = row.value(QStringLiteral("connectionState")).toString();
             if (state == QStringLiteral("starting")) {
-                const auto *module = m_registry->module(row.value(QStringLiteral("moduleId")).toString());
-                if (module && module->manifest.capabilities.contains(Storage)) {
+                const QStringList granted
+                    = m_registry->grantedCapabilities(row.value(QStringLiteral("moduleId")).toString());
+                if (granted.contains(Storage)) {
                     waitingForStorage = true;
                     break;
                 }
-                if (module && module->manifest.capabilities.contains(Preferences) && preferencesAccount.isEmpty())
+                if (granted.contains(Preferences) && preferencesAccount.isEmpty())
                     waitingForPreferences = true;
                 continue;
             }

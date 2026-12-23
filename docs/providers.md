@@ -58,8 +58,9 @@ Capabilities advertise behavior, not permission: per-account server policy,
 private activation approval, explicit origin/LAN consent, cancellation and
 conditional storage writes remain independent guards. Provider screens read
 `provider.capabilities`; login drafts see declarations and live account screens
-see effective offers. Closed screens see no capabilities. Providers and host
-cut over together; old package schemas are not adapted or negotiated.
+see effective offers. Closed screens see no capabilities. Providers and host are
+released separately; `sdk/README.md`, "Compatibility", has the rules that keep both
+working. Old package schemas are not adapted or negotiated.
 
 
 `src/providers/local/LocalProvider` is the one native provider: explicitly
@@ -122,7 +123,11 @@ wait for, and cancelling prefetches keeps one a visible tile waits for.
 ## Accounts
 
 An account is one sign-in on one provider: its module, a key the provider chose (`user@server`),
-a group, a label, the origins it may reach and its configuration. Metadata lives in the durable
+a group, a label, the origins it may reach and its configuration. The key is the account's
+permanent identity: the same on every device, never containing a credential or an address, and a
+provider release must not change how it is built. Signing in again finds the account by module and
+key. The account's own ID is random and local to the device; its first eight hex digits scope every
+item ID, so a new account draws again until no saved account, even one waiting for its source, has them. Metadata lives in the durable
 database (`providers/accounts/2`); configuration, which holds tokens, lives in the platform credential
 store and is read off the GUI thread. Accounts in the same group (users of one server) are
 alternatives: using one sets the others aside. Accounts in different groups are shown together.
@@ -309,6 +314,30 @@ needs a newer host goes in the entry's `releases` instead, each with its `versio
 Hosts from before `releases` never look there, so they are not offered the release, download
 it or report that it did not match. A host that reads it takes the newest release whose
 `requires` are all capabilities it knows, falling back to the entry's own version.
+
+`requires` is for a release that cannot work without the capability. One that can names it in the
+manifest's `optionalCapabilities` instead, and the same release serves every host.
+
+### Optional capabilities
+
+A host uses the optional names it knows and ignores the rest. What an installed provider may use is
+`ProviderRegistry::grantedCapabilities()`: everything it requires, plus the known optional names its
+source or the viewer approved. `describe()` offers and `host.capabilities` never exceed it.
+
+- Bundled providers and packages from the official catalogue get every optional name the host knows,
+  including those a later version of Spool is the first to know.
+- A community, linked or local-file package gets the known names it had when the viewer installed it.
+  A name added by an update nobody reviewed, or first recognised after a host update, waits:
+  the provider runs without it until `approveCapabilities()`, which restarts its accounts.
+  `declineCapabilities()` stops asking. A capability the replaced release already had, required or
+  approved, needs no new approval.
+
+The approved and declined names are saved per package (`providers/approvals/1`) and read, with the
+source in `providers/origins/1`, before any account starts. A package installed before there was a
+record counts as approved for the names hosts knew then, a frozen list in
+`ProviderCapabilityContract.cpp`. `Providers.modules` lists `awaitingCapabilities` and
+`unknownCapabilities`; install and provider details show the latter as features this version of Spool
+does not have.
 
 ### Updates
 

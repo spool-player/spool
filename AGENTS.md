@@ -34,7 +34,10 @@ and QML screens) run by `src/provider/`; `docs/providers.md` describes the
 pieces and `sdk/` is the current format-3 provider contract. Jellyfin, Emby, Plex and
 Stremio live in their `spool-player/spool-*` repositories; Open Movies lives in
 `spool-player/spool-provider-example`. All five are bundled from digest-pinned
-archives in `providers/lock.json`. Providers and host cut over together; do not add
+archives in `providers/lock.json`. Providers and host are released separately, so
+either may be the newer one: keep format 3 to `sdk/README.md`, "Compatibility"
+(what a provider can do without goes in `optionalCapabilities`; a removal or a
+changed meaning is `format: 4`). Do not add aliases, version negotiation or other
 compatibility shims for older provider/host builds.
 
 - Core is everything under `src/` except `src/providers/` (native providers;

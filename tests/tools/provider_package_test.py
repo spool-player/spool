@@ -72,6 +72,18 @@ class ValidateTest(unittest.TestCase):
                 self.rejects(files(**{"manifest.json": json.dumps(manifest(**changes)).encode()}), fragment)
         self.rejects({k: v for k, v in files().items() if k != "manifest.json"}, "manifest.json")
 
+    def test_optional_capabilities_may_be_unknown_to_this_tool(self):
+        def with_optional(optional):
+            return files(**{"manifest.json": json.dumps(manifest(optionalCapabilities=optional)).encode()})
+        names = ["liveTv", "fromANewerHost", "x" * 48]
+        self.assertEqual(tool.validate(with_optional(names))["optionalCapabilities"], names)
+        tool.validate(with_optional([]))
+        tool.validate(with_optional([f"future{i}" for i in range(64)]))
+        for invalid in (None, {}, "liveTv", ["liveTv", "liveTv"], ["search"], ["LiveTv"], ["live-tv"], [""],
+                        ["liveTv\n"], [1], ["x" * 49], [f"future{i}" for i in range(65)]):
+            with self.subTest(optional=invalid):
+                self.rejects(with_optional(invalid), "apabilit")
+
     def test_capability_declarations_are_known_unique_strings(self):
         declarations = ["search", "speedTest", "suggestions", "settingsStorage"]
         package = files(**{"manifest.json": json.dumps(manifest(capabilities=declarations)).encode()})

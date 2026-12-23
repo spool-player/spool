@@ -16,6 +16,7 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
+#include <QUuid>
 #include <QVariantList>
 
 #include <functional>
@@ -30,6 +31,21 @@ struct AccountRemoval;
 class PortableProvider;
 class Provider;
 class ProviderUiContext;
+
+// The store's record of where each installed package came from. The registry
+// only reads it, before any account starts.
+inline constexpr QLatin1StringView ProviderOriginsKey("providers/origins/1");
+
+// What stands behind the optional capabilities of a package being installed
+// (docs/providers.md, "Optional capabilities").
+enum class ProviderApproval {
+    // Nobody was asked: it keeps what the release it replaces could do.
+    None,
+    // The viewer chose this package, or reviewed what it adds.
+    Viewer,
+    // An official source, which also gets what a later host recognises.
+    Official,
+};
 
 struct ProviderModule {
     ProviderManifest manifest;
@@ -167,8 +183,24 @@ public:
     // Replaces a module's code in place: running accounts restart on the new
     // version without the app restarting.
     QCoro::Task<void> install(ProviderPackageContents package, std::function<bool()> admission = {},
-        std::function<void(qint64, qint64)> progress = {}, quint64 expectedRevision = 0);
+        std::function<void(qint64, qint64)> progress = {}, quint64 expectedRevision = 0,
+        ProviderApproval approval = ProviderApproval::None);
     QCoro::Task<void> uninstall(QString moduleId);
+
+    // What a module may use: everything it requires, and the optional
+    // capabilities this host has that its source or the viewer approved.
+    QStringList grantedCapabilities(const QString& moduleId) const;
+    // Optional capabilities this host has that wait for the viewer: named by
+    // an update nobody reviewed, or unknown to the host that installed the
+    // package. The provider runs without them meanwhile.
+    QStringList capabilitiesAwaitingApproval(const QString& moduleId) const;
+    // What `next` would use that the installed release was neither granted nor
+    // already asks for; an unreviewed update that adds any should wait.
+    QStringList addedCapabilities(const ProviderManifest& next) const;
+    // The viewer's answer, for the names they were shown. Approving restarts
+    // the provider's accounts; declining stops asking until it is approved.
+    Q_INVOKABLE void approveCapabilities(const QString& moduleId, const QStringList& names);
+    Q_INVOKABLE void declineCapabilities(const QString& moduleId, const QStringList& names);
 
     QCoro::Task<QVariantMap> callSource(
         QString sourceId, QString operation, QVariantMap arguments = {}, QString scope = {});
@@ -202,6 +234,11 @@ public:
 
     QVariantList modules() const;
     QVariantList accounts() const;
+
+    // The digits of an account ID that scope everything it names in SourceHub.
+    static QString accountScope(const QString& accountId);
+    // A random account ID whose scope no existing account has.
+    QString newAccountId(const std::function<QUuid()>& draw = &QUuid::createUuid) const;
 
     // Mounting provider QML. beginSetup returns a context for the module's
     // login component, or null after adding an account straight away for a
@@ -356,6 +393,15 @@ private:
     QFuture<bool> persist(bool credentials = false, std::shared_ptr<AccountRemoval> removal = {});
     void handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed);
     void registerPackage(ProviderManifest manifest, QUrl root, bool bundled);
+    // What was agreed for one installed package's optional capabilities.
+    struct Approval {
+        bool official = false;
+        // Unset for a package installed before approvals were recorded.
+        std::optional<QStringList> approved;
+        QStringList declined;
+    };
+    QCoro::Task<void> loadApprovals();
+    void saveApprovals();
     void handleEvent(const QString& sourceId, const QString& type, const QVariantMap& payload);
     void handleInterrupted(const QString& moduleId);
     ProviderUiContext *createContext(const QString& sourceId, const QString& role, const QString& moduleId);
@@ -382,6 +428,8 @@ private:
     ScriptRuntime::NetworkHooks m_hooks;
     QHash<QString, ProviderModule> m_modules;
     QHash<QString, quint64> m_installRevisions;
+    QHash<QString, Approval> m_approvals;
+    bool m_approvalsLoaded = false;
     // Installs and removals serialize per module so a pending directory
     // removal can never land on top of a newer explicit install.
     QHash<QString, QFuture<void>> m_installTails;

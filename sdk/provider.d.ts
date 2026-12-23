@@ -24,7 +24,10 @@ export type SetupContext = {
     purpose: 'addProfile' | 'reconnect';
 };
 
-/** The complete set of current manifest and account capability names. */
+/** The complete set of current manifest and account capability names. A name in
+ * the manifest's `optionalCapabilities` may be newer than the running host:
+ * offer only names present in `host.capabilities`.
+ */
 export type Capability = 'search' | 'userState' | 'reporting' | 'segments' | 'groupPlayback'
     | 'remoteControl' | 'streamQuality' | 'trickplay' | 'speedTest' | 'downloads' | 'downloadTranscode'
     | 'discovery' | 'artworkOwners' | 'suggestions' | 'playbackPreferences' | 'settingsStorage'
@@ -447,7 +450,7 @@ export interface AccountActivationOperations {
 export interface Source extends CatalogueOperations, PreferenceOperations, ApplicationDataOperations,
     RemoteTargetOperations, AccountActivationOperations, LiveTvOperations {
     /** Required. Artwork templates take {itemId} {type} {tag} {width} {height} {quality} {format}.
-     * Offer every available declared capability, including baseline features.
+     * Offer every available capability in `host.capabilities`, including baseline features.
      * Missing capabilities means no offers; undeclared flags cannot enable features.
      */
     describe(): { artwork?: string; capabilities?: Capabilities;
@@ -563,7 +566,8 @@ export interface Events {
      * accounts persist it. Never forwarded to QML/account events or support reports. */
     configuration: Record<string, Value>;
     /** Replaces all account offers; true enables only declared flags.
-     * Unknown keys or non-boolean values withdraw offers fail-closed.
+     * A non-boolean value withdraws offers fail-closed; unknown keys are ignored,
+     * but hosts up to 0.12 withdraw every offer for one.
      */
     capabilitiesChanged: { capabilities: Capabilities };
     /** Nonfatal playbackQueueReporting status; never credentials or raw server errors. */
