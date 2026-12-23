@@ -2766,6 +2766,7 @@ FocusScope {
         open: root.overflowOpen
         openHeight: menuColumn.implicitHeight + Metrics.scaled(14)
         z: 40
+        onSheetDismissed: root.overflowOpen = false
 
         Column {
             id: menuColumn

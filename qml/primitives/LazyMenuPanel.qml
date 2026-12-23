@@ -59,6 +59,8 @@ Loader {
 
         width: root.width
         open: true
+        scroller: list
+        onSheetDismissed: root.dismissed()
         openHeight: Math.min(root.maximumHeight, list.contentHeight + (header.visible ? header.height + 8 : 0) + 20)
 
         ColumnLayout {

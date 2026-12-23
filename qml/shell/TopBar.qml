@@ -546,6 +546,8 @@ FocusScope {
         x: Math.max(root.sideMargin, root.width - width - root.sideMargin)
         y: root.edge === "bottom" ? -height - Metrics.scaled(6) : root.height + Metrics.scaled(6)
         z: 50
+        scroller: moreMenuList
+        onSheetDismissed: root.closeMoreMenu(true)
 
         MenuListView {
             id: moreMenuList

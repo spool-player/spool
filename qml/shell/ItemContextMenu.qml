@@ -299,6 +299,8 @@ FocusScope {
     }
 
     function positionMenu() {
+        if (menuPanel.sheet)
+            return
         const edge = menuEdgeMargin
         let desiredX = Math.round((width - menuPanel.width) / 2)
         let desiredY = Math.round((height - menuPanel.height) / 2)
@@ -488,7 +490,7 @@ FocusScope {
         height: menuPanel.height
         radius: menuPanel.radius + Metrics.scaled(2)
         color: "#66000000"
-        visible: menuPanel.visible
+        visible: menuPanel.visible && !menuPanel.sheet
     }
 
     PopupMenuPanel {
@@ -496,14 +498,37 @@ FocusScope {
         objectName: root.libraryContext ? "libraryContextMenuPanel" : "itemContextMenuPanel"
         width: root.menuPanelWidth
         open: root.opened
-        openHeight: root.menuPanelHeight
+        openHeight: root.menuPanelHeight + sheetTitle.height
         border.color: Theme.borderStrong
+        scroller: menuList
+        dismissArmed: root.backdropDismissArmed
+        onSheetDismissed: root.closeMenu()
+
+        // A sheet has left what it is about behind, so it says it.
+        AppText {
+            id: sheetTitle
+            objectName: "contextMenuTitle"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Metrics.scaled(20)
+            anchors.rightMargin: Metrics.scaled(20)
+            visible: menuPanel.sheet && text.length > 0
+            height: visible ? implicitHeight + Metrics.scaled(12) : 0
+            text: root.libraryContext ? String(root.item.name || "") : String(root.item.displayTitle || root.item.title
+                                                                              || "")
+
+            font.pixelSize: Metrics.bodySizePx + Metrics.scaled(1)
+            font.weight: Font.DemiBold
+            maximumLineCount: 1
+            elide: Text.ElideRight
+        }
 
         MenuListView {
             id: menuList
             objectName: "contextMenuList"
             anchors.fill: parent
             anchors.margins: 6
+            anchors.topMargin: 6 + sheetTitle.height
             model: root.menuOptions
             currentIndex: root.menuIndex
             onCurrentIndexChanged: root.menuIndex = currentIndex
