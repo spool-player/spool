@@ -658,20 +658,22 @@ void sourceStatesRefreshTheGridTheyDecide()
     waitUntil([&] { return rows->count() == 1 && !f.app->home()->loading(); }, "resume shelf loaded");
     f.openLibrary();
     turn(700);
-    const auto fetches = [&](const QVariantMap& state) {
+    const auto fetches = [&](const QVariantMap& state, bool expected) {
         const auto before = f.browses();
         f.announce("changed", { { "itemId", "m1" }, { "userState", state } });
+        if (expected)
+            waitUntil([&] { return f.browses() > before; }, "a state the grid depends on fetches it");
         turn(1000);
         return f.browses() - before;
     };
     const QVariantMap partway { { "played", false }, { "resumeTicks", "200000000" } };
-    require(fetches(partway) == 0, "a new position leaves a grid sorted by name alone");
-    require(fetches({ { "favorite", true } }) == 1, "a favourite may join or leave the grid");
+    require(fetches(partway, false) == 0, "a new position leaves a grid sorted by name alone");
+    require(fetches({ { "favorite", true } }, true) == 1, "a favourite may join or leave the grid");
     const auto before = f.browses();
     f.app->browse()->setSort("DatePlayed", "Descending");
     waitUntil([&] { return f.browses() > before && !f.app->browse()->loadingMore(); }, "the grid is sorted again");
     turn(700);
-    require(fetches(partway) == 1, "a grid sorted by when things were played follows each play");
+    require(fetches(partway, true) == 1, "a grid sorted by when things were played follows each play");
     f.app->browse()->setSort("SortName", "Ascending");
 }
 
@@ -781,7 +783,8 @@ void sourceEndedPlayExplainsItself()
             QVariantMap { { "code", "stream_limit" }, { "severity", "error" },
                 { "summary", "Too many streams are playing." } } } } } });
     f.player->setPaused(true);
-    waitUntil([&] { return !f.player->sessionActive() && f.errorToasts == 1; }, "the source ends the play");
+    waitUntil([&] { return !f.player->sessionActive() && f.errorToasts == 1 && f.reports().count("stop") > 0; },
+        "the source ends the play");
     turn(300);
     require(f.player->errorText() == "Too many streams are playing." && f.reports().count("stop") == 1
             && f.stats().value("advances").toList().isEmpty() && f.current() == "m1",
