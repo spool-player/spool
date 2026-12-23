@@ -416,12 +416,8 @@ AppController::AppController(
         m_libraries.setLibraries(libraries);
     });
     connect(m_provider, &Provider::contentChanged, this, [this](const QString& changedItemId) {
-        if (!changedItemId.isEmpty() && m_browse->descriptor().id == changedItemId) {
-            goHome();
-            return;
-        }
         // One item changed: a watched mark or favourite, here or elsewhere,
-        // or an edit. Servers send one per item, so the grid refreshes once a
+        // or an edit, of the list on screen too. Servers send one per item, so the grid refreshes once a
         // burst while it is on screen and once on its return otherwise.
         if (!changedItemId.isEmpty()) {
             for (int row = 0; row < m_playQueue->count(); ++row) {
@@ -2352,8 +2348,12 @@ void AppController::beginBrowse(BrowseLoad mode)
 void AppController::refreshBrowse()
 {
     const QString libraryId = m_browse->libraryId();
-    const bool availableLibrary = !libraryId.isEmpty() && !m_libraries.libraryById(libraryId).id.isEmpty();
-    beginBrowse(availableLibrary ? BrowseLoad::Refresh : BrowseLoad::Reset);
+    const QString containerId = m_browse->containerId();
+    // Rows stay up while their replacements load, unless what they came from is gone.
+    const bool available = libraryId.isEmpty()
+        ? !containerId.isEmpty() && m_provider->source(m_provider->accountOf(containerId))
+        : !m_libraries.libraryById(libraryId).id.isEmpty();
+    beginBrowse(available ? BrowseLoad::Refresh : BrowseLoad::Reset);
 }
 
 void AppController::openNamedCollection(const QString& kind, const QString& value, const QString& collectionType)

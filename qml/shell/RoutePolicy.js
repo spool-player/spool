@@ -1,4 +1,5 @@
 .pragma library
+.import "../primitives/ItemTypes.js" as ItemTypes
 
 function itemIdFor(item) {
     return item ? String(item.movieId || item.itemId || item.id || "") : ""
@@ -33,6 +34,10 @@ function modelIndexForItemId(model, itemId, fallbackIndex) {
     const count = modelCount(model)
     const id = String(itemId || "")
     if (id.length > 0) {
+        // Its own row first: a playlist can hold the same title twice.
+        const own = Number(fallbackIndex || 0)
+        if (itemIdFor(modelItem(model, own)) === id)
+            return own
         for (let i = 0; i < count; ++i) {
             if (itemIdFor(model.get(i)) === id)
                 return i
@@ -56,13 +61,16 @@ function detailsContext(args, fallbackModel) {
         // copy taken at navigation, not a bare title, so nothing on the page
         // disappears while the full details load.
         const snapshot = routeArgs.snapshot
+        const itemType = String(routeArgs.itemType || "Video")
         item = snapshot && itemIdFor(snapshot) === id ? snapshot : {
                                                             movieId: id,
-                                                            itemType: String(routeArgs.itemType || "Video"),
+                                                            itemType: itemType,
                                                             title: String(routeArgs.title || "Selected item"),
                                                             seriesId: String(routeArgs.seriesId || ""),
                                                             seasonId: String(routeArgs.seasonId || ""),
-                                                            playable: true
+                                                            playable: ItemTypes.isPlayable({
+                                                                                               itemType: itemType
+                                                                                           })
                                                         }
     }
     if (!item.seriesName && String(routeArgs.seriesName || "").length > 0)

@@ -130,6 +130,7 @@ export function createSource(configuration, sourceHost) {
                 return {};
             });
         },
+        drop(args) { delete items[args.id]; return {}; },
         rename(args) { items[args.id].title = args.title; return {}; },
         hold(args) { held[args.call] = held[args.call] || []; return {}; },
         release(args) {
@@ -577,6 +578,35 @@ void itemChangesRefreshOnlyTheGridOnScreen()
     require(f.browses() == before + 1, "Back to the grid refreshes it once");
 }
 
+// Opens a playlist from the listing it is in, as its card does.
+void openPlaylist(Fixture& f)
+{
+    MovieItem item;
+    item.id = f.scoped(QStringLiteral("list"));
+    item.title = QStringLiteral("Road trip");
+    item.itemType = QStringLiteral("Playlist");
+    MovieGridModel listing;
+    listing.setMovies({ item });
+    f.app->playFromModel(&listing, 0);
+}
+
+// Taking an entry out of the playlist on screen, from its menu or the editor.
+void editedPlaylistRefreshesInPlace()
+{
+    Fixture f;
+    f.app->browse()->setShowing(true);
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows(QStringLiteral("m5")); }, "the playlist shows");
+    int fewest = f.app->browse()->rowCount();
+    QObject::connect(f.app->browse()->items(), &MovieGridModel::countChanged,
+        [&] { fewest = std::min(fewest, f.app->browse()->rowCount()); });
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("drop"), { { QStringLiteral("id"), QStringLiteral("m5") } }));
+    const auto before = f.browses();
+    f.hub->collectionChanged(f.scoped(QStringLiteral("list")));
+    waitUntil([&] { return !f.gridShows(QStringLiteral("m5")); }, "the playlist on screen drops the removed entry");
+    require(f.browses() == before + 1 && fewest == 19, "one fetch replaces the rows without blanking the grid");
+}
+
 // An item changed on another device while its details are open.
 void itemChangesRefreshOpenDetails()
 {
@@ -1001,6 +1031,7 @@ SPOOL_TEST_MAIN("app-controller")
     failedResolveEndsLoading();
     remotePlayThenAppendInAnyReplyOrder();
     itemChangesRefreshOnlyTheGridOnScreen();
+    editedPlaylistRefreshesInPlace();
     itemChangesRefreshOpenDetails();
     quittingFinishesReports();
     queueFollowsSource();

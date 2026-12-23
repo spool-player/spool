@@ -11,6 +11,13 @@ namespace Spool {
 namespace {
     constexpr int MaximumPages = 256;
     constexpr int MaximumEntries = 10000;
+    // Apart from the editor's, whose requests end when it closes.
+    const QString RemovalScope = QStringLiteral("collection-removal");
+
+    bool isRefusal(const QString& code)
+    {
+        return code.contains(QStringLiteral("http_403")) || code.contains(QStringLiteral("permission_denied"));
+    }
 }
 
 CollectionEditingController::CollectionEditingController(SourceHub *sources, QObject *parent)
@@ -245,6 +252,83 @@ void CollectionEditingController::moveEntry(const QString& entryId, int directio
         mutate(entryId, direction);
 }
 
+void CollectionEditingController::removeItem(const QString& containerId, const QString& itemId, const QString& entryId)
+{
+    Async::runScoped(
+        this, removal(containerId, itemId, entryId), [] {},
+        [this](const std::exception_ptr& error) {
+            const QString code = exceptionMessage(error);
+            emit toastRequested(isRefusal(code) ? tr("This account cannot remove entries from this list.")
+                    : code == QStringLiteral("repeated_entry")
+                    ? tr("This title is in the list more than once. Use Manage entries to choose which one to remove.")
+                    : code == QStringLiteral("missing_entry")
+                    ? tr("This title is no longer in the list.")
+                    : tr("The removal could not be confirmed. Check the list before trying again."),
+                true);
+        },
+        "collection removal");
+}
+
+QCoro::Task<void> CollectionEditingController::removal(QString container, QString itemId, QString entryId)
+{
+    QPointer<CollectionEditingController> guard(this);
+    const auto info = co_await m_sources->collectionCall(container, QStringLiteral("collectionInfo"), {}, RemovalScope);
+    if (!guard)
+        co_return;
+    if (!info.value(QStringLiteral("removable")).toBool())
+        throw std::runtime_error("permission_denied");
+    if (entryId.isEmpty()) {
+        entryId = co_await findEntry(container, itemId);
+        if (!guard)
+            co_return;
+    }
+    QVariantMap args { { QStringLiteral("entryId"), entryId } };
+    std::exception_ptr failure;
+    try {
+        co_await m_sources->collectionCall(
+            container, QStringLiteral("collectionRemove"), std::move(args), RemovalScope);
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    if (!guard)
+        co_return;
+    // Without a reply the entry may still be gone, so the listing asks again either way.
+    m_sources->collectionChanged(container);
+    if (failure)
+        std::rethrow_exception(failure);
+    emit toastRequested(tr("Entry removed."), false);
+}
+
+QCoro::Task<QString> CollectionEditingController::findEntry(QString container, QString itemId)
+{
+    QPointer<CollectionEditingController> guard(this);
+    QString found;
+    std::optional<QString> cursor;
+    QSet<QString> seen;
+    for (int pages = 0; pages < MaximumPages; ++pages) {
+        const auto page = co_await m_sources->collectionEntries(container, cursor, RemovalScope);
+        if (!guard)
+            throw std::runtime_error("cancelled");
+        for (const auto& item : page.items) {
+            if (item.id != itemId)
+                continue;
+            if (!found.isEmpty())
+                throw std::runtime_error("repeated_entry");
+            found = item.playlistItemId;
+        }
+        if (page.exhausted) {
+            if (found.isEmpty())
+                throw std::runtime_error("missing_entry");
+            co_return found;
+        }
+        if (!page.nextCursor || page.nextCursor->isEmpty() || seen.contains(*page.nextCursor))
+            throw std::runtime_error("invalid_pagination");
+        seen.insert(*page.nextCursor);
+        cursor = page.nextCursor;
+    }
+    throw std::runtime_error("response_limit");
+}
+
 void CollectionEditingController::mutate(const QString& entryId, int direction)
 {
     if (m_busy || indexOf(entryId) < 0 || (direction == 0 ? !m_removable : !m_movable))
@@ -291,9 +375,7 @@ QCoro::Task<void> CollectionEditingController::mutation(quint64 generation, QStr
             direction == 0 ? QStringLiteral("collectionRemove") : QStringLiteral("collectionMove"), std::move(args));
     } catch (const std::exception& error) {
         uncertain = true;
-        const auto code = QString::fromUtf8(error.what());
-        permissionDenied
-            = code.contains(QStringLiteral("http_403")) || code.contains(QStringLiteral("permission_denied"));
+        permissionDenied = isRefusal(QString::fromUtf8(error.what()));
     }
     if (!guard || generation != m_generation)
         co_return;

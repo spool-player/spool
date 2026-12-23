@@ -1008,7 +1008,7 @@ FocusScope {
             return
         const item = Browse.items.get(index)
         if (button === Qt.RightButton && root.shell) {
-            root.shell.openItemMenu(item, grid.itemAtIndex(index), itemMenuContext(false))
+            root.shell.openItemMenu(item, grid.itemAtIndex(index), itemMenuContext(index, false))
             return
         }
         const itemId = String(item.movieId || "")
@@ -1199,8 +1199,10 @@ FocusScope {
             grid.activate()
     }
 
-    function itemMenuContext(deferBackdrop) {
+    function itemMenuContext(index, deferBackdrop) {
         return {
+            model: Browse.items,
+            index: index,
             containerId: String(Browse.containerId || ""),
             containerTitle: String(Browse.title || ""),
             deferBackdropDismissal: deferBackdrop
@@ -1210,7 +1212,8 @@ FocusScope {
     function longPress() {
         if (!grid.activeFocus || grid.currentIndex < 0 || !hasShell())
             return false
-        return shell.openItemMenu(Browse.items.get(grid.currentIndex) || ({}), currentCard(), itemMenuContext(true))
+        return shell.openItemMenu(Browse.items.get(grid.currentIndex) || ({}), currentCard(), itemMenuContext(
+                                      grid.currentIndex, true))
     }
 
     function back() {
@@ -1878,9 +1881,8 @@ FocusScope {
                     onActivated: (index, button) => root.activatePointerIndex(index, button)
                     onContextRequested: index => {
                         if (root.shell)
-                            root.shell.openItemMenu(Browse.items.get(index), grid.itemAtIndex(index), root.itemMenuContext(
-                                                        true))
-
+                            root.shell.openItemMenu(Browse.items.get(index), grid.itemAtIndex(index), root.itemMenuContext(index,
+                                                                                                                           true))
                     }
                     onContextGestureEnded: if (root.shell)
                                                root.shell.finishItemMenuOpeningGesture()

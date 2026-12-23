@@ -3,6 +3,8 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import "../theme"
 import "../primitives"
+import "../primitives/ItemTypes.js" as ItemTypes
+import "ItemActivation.js" as ItemActivation
 
 FocusScope {
     id: root
@@ -49,10 +51,9 @@ FocusScope {
                                                     === "resumeItems"
     readonly property bool partialEpisode: itemType === "Episode" && hasProgress && !playedState
     readonly property bool actionable: itemId.length > 0
-    readonly property bool queueable: Boolean(actionable && item && item.playable !== false)
-    readonly property string currentViewKind: String(Browse.viewKind || "")
-    readonly property bool inPlaylist: currentViewKind === "playlist"
-    readonly property bool inCollection: currentViewKind === "boxset" || currentViewKind === "collection"
+    readonly property bool queueable: actionable && ItemTypes.isPlayable(item)
+    readonly property bool inPlaylist: containerId.length > 0 && Browse.viewKind === "playlist"
+    readonly property bool inCollection: containerId.length > 0 && Browse.viewKind === "boxset"
     readonly property bool collectionEligible: actionable && (itemType === "Movie" || itemType === "Series" || itemType
                                                               === "Episode")
 
@@ -176,6 +177,22 @@ FocusScope {
             menuOptions = options
             return true
         }
+        if (ItemActivation.playKind(item)) {
+            const resumable = ItemTypes.canResume(item)
+            options.push({
+                             action: "play",
+                             icon: "play_arrow",
+                             label: resumable ? "Resume" : "Play",
+                             checked: false
+                         })
+            if (resumable)
+                options.push({
+                                 action: "playFromStart",
+                                 icon: "replay",
+                                 label: "Play from beginning",
+                                 checked: false
+                             })
+        }
         if (continueWatchingContext && actionable)
             options.push({
                              action: "details",
@@ -250,6 +267,13 @@ FocusScope {
                                  action: "download",
                                  icon: "download",
                                  label: "Download…",
+                                 checked: false
+                             })
+            if ((inPlaylist || inCollection) && Sources.collectionEditingAvailable(containerId))
+                options.push({
+                                 action: "removeEntry",
+                                 icon: "remove_circle_outline",
+                                 label: inPlaylist ? "Remove from playlist" : "Remove from collection",
                                  checked: false
                              })
             if (editorContainerId && Sources.collectionEditingAvailable(editorContainerId))
@@ -395,7 +419,9 @@ FocusScope {
             closeMenu()
             return
         }
-        if (action === "details") {
+        if (action === "play" || action === "playFromStart") {
+            ItemActivation.play(item, App, context.model, Number(context.index || 0), action === "playFromStart")
+        } else if (action === "details") {
             shell.openDetailsAt(context.model, Number(context.index || 0), "resume", String(context.returnRoute
                                                                                             || "home"))
         } else if (action === "series") {
@@ -430,6 +456,8 @@ FocusScope {
             ItemState.setFavorite(itemId, !favoriteState)
         } else if (action === "download") {
             shell.openDownloads(itemId, anchorItem, false, item)
+        } else if (action === "removeEntry") {
+            CollectionEditing.removeItem(containerId, itemId, entryId)
         } else if (action === "collectionEditor") {
             shell.openCollectionEditor(editorContainerId, itemType === "Playlist" || itemType === "BoxSet" ? String(
                                                                                                                  item.title

@@ -6,6 +6,7 @@ import "../theme"
 import "../primitives"
 import "../primitives/ItemTypes.js" as ItemTypes
 import "../primitives/ModelAccess.js" as ModelAccess
+import "../shell/ItemActivation.js" as ItemActivation
 import "../shell/RoutePolicy.js" as RoutePolicy
 import "SourceChoices.js" as SourceChoices
 
@@ -1293,13 +1294,7 @@ FocusScope {
     }
 
     function playItem(itemId, fromStart) {
-        // The model can change after this page was opened. Resolve the ID
-        // again at activation, and fetch it directly if it has left the model.
-        const index = RoutePolicy.modelIndexForItemId(itemModel, itemId, selectedIndex)
-        if (index >= 0)
-            App.playFromModel(itemModel, index, fromStart === true)
-        else
-            App.playItemId(itemId, fromStart === true)
+        ItemActivation.playItem(App, itemId, itemModel, selectedIndex, fromStart)
     }
 
     function playDetailContext(shuffled) {
@@ -1598,6 +1593,8 @@ FocusScope {
         if (focusZone === "extras")
             return extrasRow.longPress()
         return focusZone === "actions" && shell ? shell.openItemMenu(item, orderedActions()[actionIndex], {
+                                                                         "model": itemModel,
+                                                                         "index": selectedIndex,
                                                                          "deferBackdropDismissal": true,
                                                                          "containerId": actionContainerId,
                                                                          "containerTitle": String(Browse.title || ""),

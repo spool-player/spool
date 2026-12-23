@@ -71,7 +71,11 @@ public:
     Q_INVOKABLE void selectEntry(const QString& entryId);
     Q_INVOKABLE void removeEntry(const QString& entryId);
     Q_INVOKABLE void moveEntry(const QString& entryId, int direction);
+    // Takes one item out of a list without opening the editor. `entryId` is
+    // its occurrence, empty when the listing it was chosen from gave none.
+    Q_INVOKABLE void removeItem(const QString& containerId, const QString& itemId, const QString& entryId);
 signals:
+    void toastRequested(const QString& message, bool isError);
     void entriesUpdated(bool reset);
     void changed();
 
@@ -80,6 +84,8 @@ private:
     void beginLoad(bool reset);
     void mutate(const QString& entryId, int direction);
     QCoro::Task<void> load(quint64 generation, bool reset, int desiredCount);
+    QCoro::Task<void> removal(QString container, QString itemId, QString entryId);
+    QCoro::Task<QString> findEntry(QString container, QString itemId);
     QCoro::Task<void> mutation(quint64 generation, QString entryId, int direction);
     void finish(quint64 generation);
     void fail(quint64 generation, bool mutation);
