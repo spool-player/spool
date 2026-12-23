@@ -3,6 +3,7 @@
 #include "app/PendingRowGuard.h"
 #include "app/SearchController.h"
 #include "app/ShortcutRegistry.h"
+#include "app/TouchSpeed.h"
 #include "app/TrickplayPreviewItem.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "media/MediaTypes.h"
@@ -408,6 +409,7 @@ public slots:
             "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
         qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
+        qmlRegisterType<Spool::TouchSpeed>("Spool", 1, 0, "TouchSpeed");
         if (qEnvironmentVariableIsSet("SPOOL_ARTWORK_INTEGRATION"))
             m_artwork = std::make_unique<ArtworkIntegration>();
         else {

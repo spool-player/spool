@@ -214,6 +214,40 @@ TestCase {
                + " dp/s the list ran " + Math.round(travelled) + " dp; Android's runs " + Math.round(expected))
     }
 
+    Flickable {
+        id: row
+        y: 600
+        width: 400
+        height: 100
+        contentWidth: 20000
+
+        Primitives.TouchScroll {
+            view: row
+        }
+    }
+
+    function test_sidewaysThrowTravelsAsFar() {
+        row.contentX = 0
+        const touch = touchEvent(row)
+        let x = 380
+        touch.press(0, row, x, 50).commit()
+        const start = Date.now()
+        let end = start
+        for (let frame = 0; frame < 8; ++frame) {
+            wait(16)
+            x -= 40
+            end = Date.now()
+            touch.move(0, row, x, 50).commit()
+        }
+        touch.release(0, row, x, 50).commit()
+        verify(row.flicking)
+        const from = row.contentX
+        const expected = androidDistance(320000 / (end - start))
+        tryCompare(row, "moving", false, 8000)
+        verify(Math.abs(row.contentX - from - expected) < expected * 0.2, "ran " + Math.round(row.contentX - from)
+               + " dp; Android's runs " + Math.round(expected))
+    }
+
     function test_fingerThatRestsThrowsNothing() {
         const touch = touchEvent(list)
         touch.press(0, list, 200, 500).commit()

@@ -1,13 +1,13 @@
 import QtQuick
+import Spool
 import "../theme"
 
 // What a finger expects of a scrolling view. Declare one inside any Flickable;
 // it does nothing until the app is being driven by touch.
 //
 // A fling: Flickable brakes at one constant rate, so no constant matches
-// Android at both ends, and the speed it starts from is a filtered one that
-// has not caught up with a short swipe. So the finger is timed here, and each
-// throw is given the braking that carries it as far as Android would. Qt
+// Android at both ends, and it starts from well below the finger's speed. So
+// each throw is given the braking that carries it as far as Android would. Qt
 // publishes a throw's speed just before it reads the braking, which is when.
 //
 // An edge: the content stretches from the edge it was pulled against instead
@@ -29,8 +29,12 @@ QtObject {
     // How far past an edge a throw may run before it is turned back.
     readonly property real edgeGive: Metrics.scaled(48)
     property bool turnedBack: false
-    // Where the finger had the content, and when, over its last moments.
-    property var trail: []
+    // A finger has the view, or has only just let go of it.
+    property bool held: false
+
+    readonly property TouchSpeed finger: TouchSpeed {
+        window: root.active ? root.view.Window.window : null
+    }
 
     readonly property Scale stretch: Scale {
         readonly property real pulledX: root.active ? root.view.horizontalOvershoot : 0
@@ -51,39 +55,18 @@ QtObject {
         return 1 + 0.05 * (1 - Math.exp(-3 * Math.abs(pulled) / extent))
     }
 
-    function mark() {
-        const now = Date.now()
-        while (trail.length > 1 && now - trail[0].at > 80)
-            trail.shift()
-        trail.push({
-                       "at": now,
-                       "x": view.contentX,
-                       "y": view.contentY
-                   })
-    }
-
-    // The finger's own speed as it lifted. One that has rested has none, as
-    // Android sees it; too few moves to tell leaves it to Qt. Moves arrive once
-    // a frame and never quite evenly, so all of them have a say, except the
-    // last: it is handed over early along with the lift, and its time would
-    // make every throw look faster than it was.
-    function fingerSpeed(reported) {
-        if (Date.now() - trail[trail.length - 1].at > 50)
-            return 0
-        const moves = trail.length > 2 ? trail.slice(0, -1) : trail
-        return Math.max(slope(moves, "x"), slope(moves, "y")) * 1000 || reported
-    }
-
-    // The steepness of the straight line that fits the moves best, per ms.
-    function slope(moves, axis) {
-        const mean = key => moves.reduce((sum, move) => sum + move[key], 0) / moves.length
-        const at = mean("at"), place = mean(axis)
-        let along = 0, spread = 0
-        for (const move of moves) {
-            along += (move.at - at) * (move[axis] - place)
-            spread += (move.at - at) * (move.at - at)
-        }
-        return spread > 0 ? Math.abs(along / spread) : 0
+    // Called as the speed of a throw is published. A view caught in mid throw
+    // still calls itself flicking, so only the finger says whether this is one.
+    function brakeThrow(reported, axis) {
+        if (view.dragging || !held || reported === 0)
+            return
+        held = false
+        const lifted = Math.abs(finger.lifted()[axis])
+        const speed = Math.max(50, Math.min(Metrics.maximumFlickVelocityPx, isNaN(lifted) ? Math.abs(reported) :
+                                                                                            lifted))
+        // Qt speeds up repeated throws; Android does not.
+        topSpeed = speed
+        braking = Math.pow(Math.min(Math.abs(reported), speed), 2) / (2 * Metrics.flingDistancePx(speed))
     }
 
     // The content stops at the edge, so Qt never sees a throw arrive there and
@@ -114,31 +97,14 @@ QtObject {
             if (!root.view.dragging)
                 return
             root.turnedBack = false
-            root.trail = []
-            root.mark()
+            root.held = true
             root.topSpeed = Metrics.maximumFlickVelocityPx
         }
-        function onContentXChanged() {
-            if (root.view.dragging)
-                root.mark()
-        }
-        function onContentYChanged() {
-            if (root.view.dragging)
-                root.mark()
-        }
         function onVerticalVelocityChanged() {
-            // Only a finger just lifted leaves a trail. A view caught in mid
-            // throw still calls itself flicking, so that says nothing.
-            if (root.view.dragging || root.trail.length === 0)
-                return
-            const reported = Math.max(Math.abs(root.view.verticalVelocity), Math.abs(root.view.horizontalVelocity))
-            if (reported <= 0)
-                return
-            const speed = Math.max(50, Math.min(Metrics.maximumFlickVelocityPx, root.fingerSpeed(reported)))
-            root.trail = []
-            // Qt speeds up repeated throws; Android does not.
-            root.topSpeed = speed
-            root.braking = Math.pow(Math.min(reported, speed), 2) / (2 * Metrics.flingDistancePx(speed))
+            root.brakeThrow(root.view.verticalVelocity, "y")
+        }
+        function onHorizontalVelocityChanged() {
+            root.brakeThrow(root.view.horizontalVelocity, "x")
         }
     }
 

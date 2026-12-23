@@ -14,6 +14,8 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -32,6 +34,30 @@ import org.qtproject.qt.android.bindings.QtActivity;
  * frame the moment it offers hands over on a single frame instead.
  */
 public class SpoolActivity extends QtActivity {
+    private static VelocityTracker touchTracker;
+    private static volatile float[] liftedTouch = { 0, 0 };
+
+    /** Pixels per second, across and down, at which the last finger lifted. */
+    public static float[] liftedTouchVelocity()
+    {
+        return liftedTouch;
+    }
+
+    /** Qt is told of one move a frame; here is where the finger really went. */
+    @Override public boolean dispatchTouchEvent(MotionEvent event)
+    {
+        if (touchTracker == null)
+            touchTracker = VelocityTracker.obtain();
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN)
+            touchTracker.clear();
+        touchTracker.addMovement(event);
+        if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            touchTracker.computeCurrentVelocity(1000);
+            liftedTouch = new float[] { touchTracker.getXVelocity(), touchTracker.getYVelocity() };
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
     public static String[] mediaAudioRoute(Context context)
     {
         AudioManager manager = context.getSystemService(AudioManager.class);

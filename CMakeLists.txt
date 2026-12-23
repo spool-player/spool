@@ -283,6 +283,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/TrickplayService.h
     src/app/PendingRowGuard.cpp
     src/app/PendingRowGuard.h
+    src/app/TouchSpeed.cpp
+    src/app/TouchSpeed.h
     src/app/TrickplayPreviewItem.cpp
     src/app/TrickplayPreviewItem.h
     src/app/BrowseIndex.cpp
@@ -1096,6 +1098,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         launch-parameters tests/app/LaunchParametersTest.cpp
         startup-database-failure tests/app/StartupDatabaseFailureTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
+        touch-speed tests/app/TouchSpeedTest.cpp
         trickplay tests/app/TrickplayTest.cpp
     )
     set(SPOOL_TESTS_cache

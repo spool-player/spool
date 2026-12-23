@@ -15,6 +15,7 @@
 #include "app/RouterController.h"
 #include "app/SettingsSyncController.h"
 #include "app/ShortcutRegistry.h"
+#include "app/TouchSpeed.h"
 #include "app/TrickplayPreviewItem.h"
 #include "app/TrickplayService.h"
 #include "app/UserItemStateController.h"
@@ -1576,6 +1577,7 @@ int main(int argc, char **argv)
     qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
     qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
     qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
+    qmlRegisterType<Spool::TouchSpeed>("Spool", 1, 0, "TouchSpeed");
     // Give completed identity/credential reads a chance to start provider HTTP
     // work before compiling the full shell. Never wait on network or user input.
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, QDeadlineTimer(5));
