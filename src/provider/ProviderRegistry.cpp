@@ -1446,9 +1446,9 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
     // the destructor flushes the database before this pool goes.
     const QPointer<ProviderRegistry> guard(this);
     return saved.then(QtFuture::Launch::Sync,
-        [this, guard, credentials, ids, secrets, removed, stored = m_savedAccountIds](QFuture<bool> result) {
+        [this, guard, credentials, ids, secrets, removal, stored = m_savedAccountIds](QFuture<bool> result) {
             const bool committed = result.resultCount() > 0 && result.result();
-            if (committed && removed.isEmpty())
+            if (committed && !removal)
                 QMetaObject::invokeMethod(
                     this,
                     [this, ids] {
@@ -1460,7 +1460,8 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
             if (!credentials)
                 return committed;
             QHash<QString, QString> saving = secrets;
-            const QStringList removing = committed ? removed : QStringList {};
+            // The transaction also found earlier sign-ins in damaged copies.
+            const QStringList removing = committed && removal ? removal->ids : QStringList {};
             if (!committed)
                 saving.removeIf(
                     [&stored](QHash<QString, QString>::iterator entry) { return !stored.contains(entry.key()); });
@@ -3040,7 +3041,6 @@ void ProviderRegistry::forgetAccount(const QString& accountId, bool signOut)
     m_expired.remove(accountId);
     m_onboarding.remove(accountId);
     m_unavailableConfigurations.remove(accountId);
-    m_database->clearSeriesTrackPreferences(accountId);
 }
 
 void ProviderRegistry::retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
@@ -3124,6 +3124,7 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         for (const auto& id : removal->ids) {
             m_savedAccountIds.remove(id);
             m_backupAccounts.remove(id);
+            m_database->clearSeriesTrackPreferences(id);
             if (!m_backupsReadable)
                 m_removedSinceBackupFailure.insert(id);
         }

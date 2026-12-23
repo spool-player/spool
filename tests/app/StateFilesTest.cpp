@@ -645,6 +645,9 @@ void damagedAccountList(const QString& directory)
             { "configuration", QVariantMap {} } });
     SpoolTests::waitUntil([&] { return registry.accountSaved(returning); }, "a returning viewer signs in again");
     require(returning != account, "a new sign-in has a different local ID");
+    require(CredentialStore::save(account, uR"({"token":"old"})"_s), "store the earlier sign-in");
+    const SeriesTrackScope oldSeries { account, u"series"_s };
+    database.saveSeriesTrackPreference(oldSeries, TrackKind::Audio, SeriesTrackPreference { u"lang:en"_s, 1, false });
     const auto ledger = u"settingsSync/state/"_s + account;
     database.saveSetting(ledger, "private ledger");
     const auto partial = key + u"/invalid/partial"_s;
@@ -667,7 +670,9 @@ void damagedAccountList(const QString& directory)
     reopened.removeAccount(returning);
     SpoolTests::waitUntil([&] { return !reopened.removingAccount(returning); }, "failed removal settles");
     require(reopened.accountSaved(returning) && QCoro::waitFor(database.loadSettingAsync(backup)) == damaged
-            && QCoro::waitFor(database.loadSettingAsync(ledger)) == "private ledger",
+            && QCoro::waitFor(database.loadSettingAsync(ledger)) == "private ledger"
+            && !CredentialStore::load(account).isEmpty()
+            && QCoro::waitFor(database.loadSeriesTrackPreferences(oldSeries)).audio,
         "failure to scrub a damaged copy rolls back the entire removal");
     checkControls();
     alter(state, u"DROP TRIGGER reject_backup"_s);
@@ -689,6 +694,10 @@ void damagedAccountList(const QString& directory)
         require(!reopened.keptAccountIds().contains(returning), "a removal waits out a competing writer");
     }
     QSqlDatabase::removeDatabase(u"other-writer"_s);
+    require(!QCoro::waitFor(database.loadSeriesTrackPreferences(oldSeries)).audio,
+        "removing the viewer clears series tracks under the earlier sign-in");
+    SpoolTests::waitUntil([&] { return CredentialStore::load(account).isEmpty(); },
+        "removing the viewer clears the earlier sign-in credential");
     const auto copy = QCoro::waitFor(database.loadSettingAsync(backup));
     require(!copy.contains(account) && !copy.contains("Private name") && copy.contains(peer) && copy.contains("Peer")
             && !reopened.keepSyncState(account) && reopened.keepSyncState(peer),
