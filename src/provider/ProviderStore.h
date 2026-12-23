@@ -14,6 +14,7 @@
 #include "ProviderUpdateSchedule.h"
 #include "common/LentFile.h"
 
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -115,6 +116,8 @@ public:
         return m_checking;
     }
     Q_INVOKABLE bool isPackageCandidate(const QUrl& url) const;
+    // Answers with filesClassified(), unless the next request or releaseFiles()
+    // comes first: then nobody wants the answer, nor the files that go with it.
     Q_INVOKABLE QString classifyFiles(const QVariantList& urls);
     // The file classifyFiles() opened for an address another app lent. Handed
     // over once; what nobody takes stays open until it is released.
@@ -366,7 +369,8 @@ private:
     quint64 m_registryRevision = 0;
     bool m_inspecting = false;
     bool m_fileInstalling = false;
-    bool m_classifying = false;
+    // Cleared, for its worker too, once nobody waits for a classification.
+    std::shared_ptr<std::atomic_bool> m_classificationWanted;
     QString m_inspectionRequestId;
     QString m_installingToken;
 };

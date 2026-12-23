@@ -741,6 +741,19 @@ SPOOL_TEST_MAIN("provider-store")
             "a lent film waits open for whoever plays it");
         store.releaseFiles();
         require(lender.closed == 2 && !store.takeLentFile(lentFilm), "a lent film nobody plays is given back");
+        // Its owner may take a while, and nobody who gave up waits for that.
+        const QUrl slowFilm(QStringLiteral("content://lender.invalid/document/3"));
+        QSemaphore answers;
+        lender.documents[slowFilm.toString()] = { QStringLiteral("slow.mkv"), "film", {}, &answers };
+        const QString abandoned = store.classifyFiles({ slowFilm, lentFilm });
+        waitUntil([&] { return lender.opened == 3; }, "a slow lender is asked for its film");
+        store.releaseFiles();
+        const bool opensOthers = classify({ fileUrl }).value("error").toString().isEmpty();
+        answers.release();
+        waitUntil([&] { return lender.closed == 3; }, "a film that arrives after Cancel is given back");
+        require(lender.opened == 3 && !classifications.contains(abandoned) && !store.takeLentFile(slowFilm),
+            "Cancel asks for no more films and gets no answer");
+        require(opensOthers, "other files open while a slow lender is still at it");
 #endif
         const QVariantMap missing
             = classify({ QUrl::fromLocalFile(directory.filePath(QStringLiteral("missing.mkv"))) });
@@ -795,6 +808,13 @@ SPOOL_TEST_MAIN("provider-store")
         require(moved.value("host") == "packages.test" && moved.value("linkHost") == "shared.test",
             "a redirected package is named as coming from where it was served");
         store.cancelInspection(moved.value("token").toString());
+        // Another port may be somebody else's server.
+        redirects.insert("/shared.test/moved.szo", "https://shared.test:8443/fixture.szo");
+        const QVariantMap ported
+            = inspectLink(QUrl(QStringLiteral("https://shared.test:443/moved.szo"))).value("preview").toMap();
+        require(ported.value("host") == "shared.test:8443" && ported.value("linkHost") == "shared.test",
+            "a package from another port names the port, and the usual port goes without saying");
+        store.cancelInspection(ported.value("token").toString());
         publish(first);
         const QVariantMap tampered = inspectLink(feedLink);
         require(tampered.value("preview").toMap().isEmpty() && !tampered.value("error").toString().isEmpty(),

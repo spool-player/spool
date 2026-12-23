@@ -6,6 +6,7 @@
 #include <private/qfsfileengine_p.h>
 
 #include <QCoreApplication>
+#include <QSemaphore>
 #include <QThread>
 
 #include <atomic>
@@ -28,6 +29,7 @@ public:
         QString name;
         QByteArray bytes;
         QString path; // On disk, unless it can be read only once.
+        QSemaphore *answers = nullptr; // Holds up whoever opens it until released.
     };
     std::map<QString, Document> documents;
     mutable std::atomic<int> opened { 0 };
@@ -62,6 +64,8 @@ private:
             if (!m_document)
                 return false;
             ++m_lender.opened;
+            if (m_document->answers)
+                m_document->answers->acquire();
             int descriptor = -1;
             if (!m_document->path.isEmpty()) {
                 descriptor = ::open(QFile::encodeName(m_document->path).constData(), O_RDONLY | O_CLOEXEC);

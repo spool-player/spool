@@ -242,6 +242,16 @@ namespace {
         return QStringLiteral("Can now connect to %1").arg(url.host().isEmpty() ? origin : url.host());
     }
 
+    // Who answers at an https address. A port other than the usual one may be
+    // somebody else's server on the same host.
+    QString serverName(QUrl url)
+    {
+        url.setUserInfo({});
+        if (url.port() == 443)
+            url.setPort(-1);
+        return url.authority();
+    }
+
     // The access a new manifest adds to the one installed, in plain words.
     // Both a store update and a local file being inspected describe it so.
     QStringList accessChanges(const ProviderManifest *installed, const ProviderManifest& next)
@@ -1113,24 +1123,27 @@ bool ProviderStore::isPackageCandidate(const QUrl& url) const
 QString ProviderStore::classifyFiles(const QVariantList& urls)
 {
     const QString requestId = QUuid::createUuid().toString(QUuid::Id128);
-    if (m_classifying || urls.isEmpty() || urls.size() > 256) {
+    releaseFiles();
+    if (urls.isEmpty() || urls.size() > 256) {
         QTimer::singleShot(0, this, [this, requestId] {
             emit filesClassified(requestId, {}, {}, QStringLiteral("Open up to 256 files at a time."));
         });
         return requestId;
     }
-    m_classifying = true;
-    releaseFiles();
-    QTimer::singleShot(0, this, [this, requestId, urls] {
+    const auto wanted = std::make_shared<std::atomic_bool>(true);
+    m_classificationWanted = wanted;
+    QTimer::singleShot(0, this, [this, requestId, urls, wanted] {
         struct Result {
             QVariantList packages;
             QVariantList media;
             QList<LentFile> lent;
             QString error;
         };
-        const auto work = [urls] {
+        const auto work = [urls, wanted] {
             Result result;
             for (const QVariant& value : urls) {
+                if (!*wanted)
+                    break;
                 const QUrl url = value.toUrl();
                 if (!url.isValid() || url.isEmpty()) {
                     result.error = QStringLiteral("That address cannot be opened here.");
@@ -1168,16 +1181,17 @@ QString ProviderStore::classifyFiles(const QVariantList& urls)
             = [](decltype(work) work) -> QCoro::Task<Result> { co_return co_await Async::background(std::move(work)); };
         Async::runScoped(
             this, classify(work),
-            [this, requestId](Result result) {
-                m_classifying = false;
+            [this, requestId, wanted](Result result) {
+                if (!*wanted)
+                    return;
                 if (result.error.isEmpty())
                     m_lentFiles = std::move(result.lent);
                 emit filesClassified(requestId, result.error.isEmpty() ? result.packages : QVariantList {},
                     result.error.isEmpty() ? result.media : QVariantList {}, result.error);
             },
-            [this, requestId](const std::exception_ptr&) {
-                m_classifying = false;
-                emit filesClassified(requestId, {}, {}, QStringLiteral("Those files can't be read."));
+            [this, requestId, wanted](const std::exception_ptr&) {
+                if (*wanted)
+                    emit filesClassified(requestId, {}, {}, QStringLiteral("Those files can't be read."));
             },
             "provider drop classification");
     });
@@ -1197,6 +1211,8 @@ LentFile ProviderStore::takeLentFile(const QUrl& url)
 
 void ProviderStore::releaseFiles()
 {
+    if (const auto wanted = std::exchange(m_classificationWanted, {}))
+        *wanted = false;
     m_lentFiles.clear();
 }
 
@@ -1393,7 +1409,8 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         { QStringLiteral("provenance"), link ? QStringLiteral("link") : QStringLiteral("local-file") },
         // Who served the code, and who the viewer was sent by: a feed or a
         // redirect may name a package on somebody else's host.
-        { QStringLiteral("host"), servedFrom.host() }, { QStringLiteral("linkHost"), link ? url.host() : QString() },
+        { QStringLiteral("host"), serverName(servedFrom) },
+        { QStringLiteral("linkHost"), link ? serverName(url) : QString() },
         { QStringLiteral("installedProvenance"), provenance(manifest.id) },
         { QStringLiteral("isUpdate"), old != nullptr }, { QStringLiteral("capabilities"), manifest.capabilities },
         { QStringLiteral("origins"), manifest.origins },

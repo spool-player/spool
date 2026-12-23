@@ -114,6 +114,17 @@ TestCase {
         compare(dialog.phase, "media")
     }
 
+    function test_cancelDoesNotWaitForASlowLender() {
+        dialog.submitUrls(["content://lender.invalid/slow"], true)
+        compare(dialog.phase, "classifying")
+        store.releases = 0
+        dialog.back()
+        verify(!dialog.opened)
+        tryVerify(() => store.releases > 0)
+        store.answer([], ["content://lender.invalid/slow"])
+        compare(app.played.length, 0)
+    }
+
     function test_whatCannotBeOpenedIsAToast() {
         dialog.submitUrls(["file:///missing.mkv"], true)
         store.answer([], [], "There is no file there.")
