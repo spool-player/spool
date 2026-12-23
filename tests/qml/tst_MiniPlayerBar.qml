@@ -41,6 +41,7 @@ TestCase {
         property var state: ({})
         property string problem: ""
         property bool busy: false
+        property bool commandBusy: false
         property string runtimeTicks: "1000000000"
         property string positionTicks: "200000000"
         function seekRelativeMs(delta) {
@@ -134,6 +135,7 @@ TestCase {
         player.buffering = false
         remote.disconnectTarget()
         remote.busy = false
+        remote.commandBusy = false
         remote.sent = []
         Metrics.pixelsPerMm = 3.8
         Metrics.baselinePx = 1440
@@ -411,13 +413,16 @@ TestCase {
         verify(toggle.enabled)
         verify(!stop.enabled)
         remote.busy = true
+        verify(toggle.enabled)
+        remote.commandBusy = true
         verify(!toggle.enabled)
         selectRemote("playing")
         verify(!toggle.enabled)
         verify(!stop.enabled)
-        remote.busy = false
+        remote.commandBusy = false
         verify(toggle.enabled)
         verify(stop.enabled)
+        remote.busy = false
         selectRemote("stopped")
         compare(bar.height, 0)
 

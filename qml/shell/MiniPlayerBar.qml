@@ -44,8 +44,9 @@ FocusScope {
     readonly property bool paused: localMinimized ? player.paused : snapshot.state === "paused"
     readonly property string toggleAction: paused ? "unpause" : "pause"
     readonly property var commands: snapshot.commands || []
-    readonly property bool canToggle: localMinimized ? player.fileLoaded : remotePlaying && !remote.busy
-                                                       && commands.indexOf(toggleAction) >= 0
+    readonly property bool remoteReady: remotePlaying && !remote.commandBusy
+    readonly property bool canToggle: localMinimized ? player.fileLoaded : remoteReady && commands.includes(
+                                                           toggleAction)
     readonly property bool canSeek: localMinimized ? player.fileLoaded && Boolean(player.seekable) : remotePlaying
                                                      && commands.includes("seek") && Boolean(remote.positionTicks)
     readonly property real progress: {
@@ -57,7 +58,7 @@ FocusScope {
     // Leave room for the title even at large text scales. The expanded
     // player always offers Stop, and errors always keep their dismiss button.
     readonly property bool roomForStop: width >= 4 * buttonSize + Math.max(196, Metrics.scaled(196))
-    readonly property bool canStop: localMinimized || (remotePlaying && !remote.busy && commands.indexOf("stop") >= 0)
+    readonly property bool canStop: localMinimized || (remoteReady && commands.includes("stop"))
     readonly property bool dismissProblem: remoteShown && problem.length > 0 && !remotePlaying
     readonly property string title: localMinimized ? (player.title || localItem.title || qsTr("Audio playback")) : (
                                                          problem || snapshot.title || qsTr("Remote playback"))
