@@ -380,6 +380,67 @@ keys_during_startup() {
   return "$status"
 }
 
+# Waits until the app has loaded this many files since the log was cleared.
+expect_loaded() {
+  local package="$1" count="$2" what="$3"
+  for _ in $(seq 1 40); do
+    (($("$ADB" logcat -d -s Spool:V | grep -cF 'player: file loaded') >= count)) && return 0
+    sleep 1
+  done
+  fail "$package" "$package did not play $what"
+}
+
+# "Open with" from a file manager starts the app on a content address it can
+# only read through the grant that comes with it. A link shared from another
+# app then has to play in the same, still running app.
+open_from_other_apps() {
+  local package="$1" name="spool-opened-$$" id pid server port="" status=0
+  local media="$emulator_work/shared" component
+  mkdir -p "$media"
+  nix develop "$ROOT#android-journey" -c bash -c '"${SPOOL_E2E_FFMPEG:-ffmpeg}" "$@"' ffmpeg \
+    -nostdin -loglevel error -y -f lavfi -i color=c=blue:s=320x180:r=10:d=120 -c:v mpeg4 "$media/$name.mp4"
+  cp "$media/$name.mp4" "$media/spool-shared.mp4"
+  "$ADB" push "$media/$name.mp4" "/sdcard/Movies/$name.mp4" >/dev/null
+  "$ADB" shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null
+  id="$("$ADB" shell "content query --uri content://media/external/video/media --projection _id \
+    --where \"_display_name='$name.mp4'\"" | tr -d '\r' | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | sed -n '1p')"
+  [[ -n "$id" ]] || fail "$package" "Android did not index the test video"
+
+  # For every video and audio file, never for web pages.
+  component="$("$ADB" shell cmd package query-activities --brief -a android.intent.action.VIEW \
+    -d https://example.invalid/ -t text/html | tr -d '\r')"
+  [[ "$component" != *"$package/"* ]] || fail "$package" "$package offers to open web pages"
+
+  "$ADB" shell am force-stop "$package"
+  "$ADB" logcat -c
+  "$ADB" shell am start -W -p "$package" -a android.intent.action.VIEW --grant-read-uri-permission \
+    -d "content://media/external/video/media/$id" -t video/mp4 >/dev/null
+  expect_loaded "$package" 1 "a video opened from another app"
+  "$ADB" logcat -d -s Spool:V | grep -qF "play requested \"$name.mp4\"" ||
+    fail "$package" "$package does not show the name of a video opened from another app"
+  pid="$("$ADB" shell pidof "$package" | tr -d '\r')"
+
+  python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$media" >"$media/server.log" 2>&1 &
+  server=$!
+  for _ in $(seq 1 20); do
+    port="$(sed -n 's/^Serving HTTP on .* port \([0-9]*\).*/\1/p' "$media/server.log")"
+    [[ -n "$port" ]] && break
+    sleep 0.5
+  done
+  # 10.0.2.2 is the host as the emulator sees it.
+  "$ADB" shell "am start -W -p $package -a android.intent.action.SEND -t text/plain \
+    --es android.intent.extra.TEXT 'Watch this: http://10.0.2.2:$port/spool-shared.mp4'" >/dev/null
+  (expect_loaded "$package" 2 "a link shared from another app") || status=1
+  kill "$server" 2>/dev/null || true
+  [[ "$status" == 0 ]] || return 1
+  grep -qF 'GET /spool-shared.mp4' "$media/server.log" &&
+    [[ "$("$ADB" shell pidof "$package" | tr -d '\r')" == "$pid" ]] ||
+    fail "$package" "$package did not play the shared link in the app that was already open"
+  "$ADB" shell am force-stop "$package"
+  "$ADB" shell rm -f "/sdcard/Movies/$name.mp4"
+  printf '%s played a file and a link from other apps\n' "$package"
+}
+
 adb_retry install -r "$APK"
 adb_retry install -r "$TEST_APK"
 adb_retry install -r "$E2E_APK"
@@ -397,6 +458,7 @@ if "$ADB" uninstall "$SPOOL_PACKAGE" && "$ADB" install "$RELEASE_APK"; then
   (launch_category "$SPOOL_PACKAGE" android.intent.category.LAUNCHER) || status=1
   (launch_category "$SPOOL_PACKAGE" android.intent.category.LEANBACK_LAUNCHER) || status=1
   keys_during_startup "$SPOOL_PACKAGE" || status=1
+  (open_from_other_apps "$SPOOL_PACKAGE") || status=1
 else
   echo 'error: installing the actual signed release APK for launcher proof failed' >&2
   status=1

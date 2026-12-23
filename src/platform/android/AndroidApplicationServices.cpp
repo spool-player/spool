@@ -2,6 +2,7 @@
 
 #include "AndroidLocalMediaSession.h"
 
+#include "app/OpenRequests.h"
 #include "platform/AudioRouteLookup.h"
 #include "player/PlayerController.h"
 
@@ -11,6 +12,29 @@
 #include <QTimer>
 
 namespace Spool {
+
+namespace {
+
+    // Runs on the GUI thread; what arrives before start() waits in Java.
+    std::function<void()> openRequested;
+
+    QList<QUrl> takeOpenRequests()
+    {
+        const auto requests = QJniObject::callStaticMethod<jobjectArray>(
+            "com/sachk/spool/SpoolActivity", "takeOpenRequests", "()[Ljava/lang/String;");
+        const QJniArray<QString> data(requests);
+        QList<QUrl> urls;
+        for (qsizetype index = 0; requests.isValid() && index < data.size(); ++index) {
+            const QUrl url(data.at(index), QUrl::StrictMode);
+            const bool file = url.scheme() == QLatin1String("content") || url.isLocalFile();
+            // Shared text has its link somewhere in it. One without a link
+            // stays an empty address, which the shell reports.
+            urls.append(file ? url : linkInText(data.at(index)));
+        }
+        return urls;
+    }
+
+} // namespace
 
 struct PlatformApplicationServices::PlatformData {
     explicit PlatformData(ApplicationHooks& applicationHooks)
@@ -53,11 +77,16 @@ PlatformApplicationServices::PlatformApplicationServices(
 {
 }
 
-PlatformApplicationServices::~PlatformApplicationServices() = default;
+PlatformApplicationServices::~PlatformApplicationServices()
+{
+    openRequested = {};
+}
 
 void PlatformApplicationServices::start()
 {
     PlatformData *platform = m_platform.get();
+    openRequested = [platform] { platform->hooks->openUrls(takeOpenRequests()); };
+    openRequested();
     platform->audioRouteTimer.setInterval(500);
     QObject::connect(
         &platform->audioRouteTimer, &QTimer::timeout, platform->player, [platform] { platform->audioRoute.request(); });
@@ -99,3 +128,15 @@ void PlatformApplicationServices::start()
 }
 
 } // namespace Spool
+
+extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_SpoolActivity_nativeOpenRequested(JNIEnv *, jclass)
+{
+    if (qGuiApp)
+        QMetaObject::invokeMethod(
+            qGuiApp,
+            [] {
+                if (Spool::openRequested)
+                    Spool::openRequested();
+            },
+            Qt::QueuedConnection);
+}

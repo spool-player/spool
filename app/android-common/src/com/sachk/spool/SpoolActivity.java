@@ -1,17 +1,20 @@
 package com.sachk.spool;
 
 import android.content.Context;
+import android.content.Intent;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import java.util.ArrayList;
 import java.util.List;
 import org.qtproject.qt.android.bindings.QtActivity;
 
 /**
- * The activity exists only to take the launch screen's exit into our own hands.
+ * The activity takes the launch screen's exit into our own hands, and what
+ * other apps ask this one to open.
  *
  * From Android 12 the platform animates its launch frame away while the
  * activity's window comes up behind it. Both frames here are the same picture,
@@ -69,5 +72,51 @@ public class SpoolActivity extends QtActivity {
             getSplashScreen().setOnExitAnimationListener(view -> view.remove());
         }
         super.onCreate(savedInstanceState);
+        // A restored activity, or one reopened from the recents list, still
+        // carries the intent it was first started with.
+        if (savedInstanceState == null
+            && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)
+            requestOpen(getIntent());
+    }
+
+    @Override
+    public void onNewIntent(Intent intent)
+    {
+        super.onNewIntent(intent);
+        requestOpen(intent);
+    }
+
+    // Addresses and shared text waiting for the app, which may still be loading.
+    private static final List<String> openRequests = new ArrayList<>();
+
+    private static native void nativeOpenRequested();
+
+    public static synchronized String[] takeOpenRequests()
+    {
+        String[] requests = openRequests.toArray(new String[0]);
+        openRequests.clear();
+        return requests;
+    }
+
+    private static synchronized void queueOpenRequest(String request)
+    {
+        openRequests.add(request);
+    }
+
+    private static void requestOpen(Intent intent)
+    {
+        CharSequence request = null;
+        if (Intent.ACTION_VIEW.equals(intent.getAction()))
+            request = intent.getDataString();
+        else if (Intent.ACTION_SEND.equals(intent.getAction()))
+            request = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        if (request == null)
+            return;
+        queueOpenRequest(request.toString());
+        try {
+            nativeOpenRequested();
+        } catch (UnsatisfiedLinkError notLoaded) {
+            // The app takes what is waiting when it starts.
+        }
     }
 }
