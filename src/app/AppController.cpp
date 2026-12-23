@@ -417,8 +417,9 @@ AppController::AppController(
     });
     connect(m_provider, &Provider::contentChanged, this, [this](const QString& changedItemId) {
         // One item changed: a watched mark or favourite, here or elsewhere,
-        // or an edit, of the list on screen too. Servers send one per item, so the grid refreshes once a
-        // burst while it is on screen and once on its return otherwise.
+        // or an edit, perhaps of the list on screen. Servers send one per
+        // item, so the grid refreshes once a burst while it is on screen and
+        // once on its return otherwise.
         if (!changedItemId.isEmpty()) {
             for (int row = 0; row < m_playQueue->count(); ++row) {
                 const auto item = m_playQueue->itemAt(row);
