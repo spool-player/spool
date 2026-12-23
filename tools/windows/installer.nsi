@@ -49,6 +49,12 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Spool contributors"
 
 !insertmacro MUI_LANGUAGE "English"
 
+; Puts Spool in Explorer's "Open with" list. It never becomes the default.
+!define OPEN_WITH_KEY "Software\Classes\Applications\spool.exe"
+!macro OpenWith EXTENSION
+    WriteRegStr HKCU "${OPEN_WITH_KEY}\SupportedTypes" "${EXTENSION}" ""
+!macroend
+
 Section "Spool" SEC_APP
     SectionIn RO
     SetShellVarContext current
@@ -75,6 +81,34 @@ Section "Spool" SEC_APP
         "NoModify" 1
     WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Spool" \
         "NoRepair" 1
+
+    WriteRegStr HKCU "${OPEN_WITH_KEY}" "FriendlyAppName" "Spool"
+    WriteRegStr HKCU "${OPEN_WITH_KEY}\shell\open\command" "" '"$InstDir\spool.exe" "%1"'
+    !insertmacro OpenWith ".mkv"
+    !insertmacro OpenWith ".mp4"
+    !insertmacro OpenWith ".m4v"
+    !insertmacro OpenWith ".mov"
+    !insertmacro OpenWith ".webm"
+    !insertmacro OpenWith ".avi"
+    !insertmacro OpenWith ".wmv"
+    !insertmacro OpenWith ".mpg"
+    !insertmacro OpenWith ".mpeg"
+    !insertmacro OpenWith ".ts"
+    !insertmacro OpenWith ".m2ts"
+    !insertmacro OpenWith ".flv"
+    !insertmacro OpenWith ".ogv"
+    !insertmacro OpenWith ".3gp"
+    !insertmacro OpenWith ".mp3"
+    !insertmacro OpenWith ".m4a"
+    !insertmacro OpenWith ".aac"
+    !insertmacro OpenWith ".flac"
+    !insertmacro OpenWith ".ogg"
+    !insertmacro OpenWith ".opus"
+    !insertmacro OpenWith ".wav"
+    !insertmacro OpenWith ".wma"
+    !insertmacro OpenWith ".mka"
+    ; SHCNE_ASSOCCHANGED: Explorer reads the list again.
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
 Section "Uninstall"
@@ -85,6 +119,8 @@ Section "Uninstall"
 
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Spool"
     DeleteRegKey HKCU "Software\Spool"
+    DeleteRegKey HKCU "${OPEN_WITH_KEY}"
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
     Delete "$InstDir\Uninstall.exe"
     RMDir /r "$InstDir"

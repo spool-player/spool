@@ -1466,6 +1466,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/PackageAuditTest.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/package-audit.py"
         )
+        find_program(DESKTOP_FILE_VALIDATE desktop-file-validate)
+        if(DESKTOP_FILE_VALIDATE)
+            add_test(NAME desktop-entry
+                COMMAND "${DESKTOP_FILE_VALIDATE}" "${CMAKE_CURRENT_SOURCE_DIR}/app/com.sachk.spool.desktop")
+        endif()
         add_test(NAME webos-tooling
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/WebosToolingTest.py")
         add_test(NAME bigalloc-table

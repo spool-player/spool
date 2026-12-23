@@ -39,7 +39,7 @@ export SPOOL_PORTABLE_BUNDLE=1
 exec /opt/spool/AppRun "$@"
 LAUNCHER
 
-    sed 's|^Exec=.*|Exec=spool|' \
+    sed 's|^Exec=.*|Exec=spool %U|' \
         "$_bundle/usr/share/applications/com.sachk.spool.desktop" \
         | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/com.sachk.spool.desktop"
     install -Dm644 "$_bundle/usr/share/metainfo/com.sachk.spool.appdata.xml" \
