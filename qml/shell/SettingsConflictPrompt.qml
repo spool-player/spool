@@ -11,7 +11,8 @@ Loader {
     required property var syncController
     property bool available: true
     readonly property var conflicts: syncController.settingConflicts
-    readonly property string settingKey: Object.keys(conflicts)[0] || ""
+    readonly property var keys: Object.keys(conflicts)
+    readonly property string settingKey: keys[0] || ""
     readonly property var pair: conflicts[settingKey] || ({})
     signal finished
 
@@ -19,23 +20,30 @@ Loader {
     active: available && settingKey.length > 0
     focus: active
 
-    function choose(keepDevice) {
-        syncController.resolveSettingConflict(settingKey, keepDevice)
-        if (!active)
-            finished()
-    }
-
     sourceComponent: ConfirmationDialog {
+        property int answered: 0
+        readonly property bool multiple: root.keys.length > 1
+        readonly property int total: answered + root.keys.length
+        readonly property string progress: total > 1 ? qsTr("%1 of %2").arg(answered + 1).arg(total) + " · " : ""
         title: qsTr("Which value should sync?")
-        message: qsTr("%1 changed in both places.").arg(root.pair.title) + "\n\n" + qsTr("This device · %1").arg(
-                     root.pair.device) + "\n" + qsTr("Account · %1").arg(root.pair.account)
+        message: progress + root.pair.title + "\n\n" + qsTr("This device · %1").arg(root.pair.device) + "\n" + qsTr(
+                     "Account · %1").arg(root.pair.account)
         cancelText: qsTr("Decide later")
         alternativeText: qsTr("Keep this device’s value")
         confirmText: qsTr("Keep the account’s value")
+        extraChoices: multiple ? [qsTr("Keep this device’s for all"), qsTr("Use the account’s for all")] : []
+
         Accessible.role: Accessible.Dialog
         Accessible.name: title
         Accessible.description: message
         onMessageChanged: Qt.callLater(announceChoice)
+        function choose(keepDevice, all = false) {
+            if (!all && multiple)
+                ++answered
+            root.syncController.resolveSettingConflicts(all ? root.keys : [root.settingKey], keepDevice)
+            if (!root.active)
+                root.finished()
+        }
         function announceChoice() {
             if (root.active) {
                 InputKeys.focus(buttons[0])
@@ -46,7 +54,8 @@ Loader {
             root.syncController.deferSettingConflicts()
             root.finished()
         }
-        onAlternativeChosen: root.choose(true)
-        onAccepted: root.choose(false)
+        onAlternativeChosen: choose(true)
+        onAccepted: choose(false)
+        onExtraChosen: index => choose(index === 0, true)
     }
 }

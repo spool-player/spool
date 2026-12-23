@@ -1790,7 +1790,7 @@ KeyRouter {
             id: conflictPrompt
             z: 230
             syncController: SettingsSync
-            available: !root.otherOverlayInputOwned && !root.playerExpanded && !root.textInputActive &&
+            available: !root.otherOverlayInputOwned && !root.playerHoldsScreen && !root.textInputActive &&
                        !root.setupRoute && !root.shortcutsHelpOpen && !providerInstallDialog.visible &&
                        !providerReviewLoader.item && !(root.fileDropDialog && root.fileDropDialog.visible)
             onFinished: root.focusContent()

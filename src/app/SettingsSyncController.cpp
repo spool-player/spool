@@ -779,21 +779,26 @@ void SettingsSyncController::deferSettingConflicts()
     emit changed();
 }
 
-void SettingsSyncController::resolveSettingConflict(const QString& key, bool keepDevice)
+void SettingsSyncController::resolveSettingConflicts(const QStringList& keys, bool keepDevice)
 {
-    if (!m_conflicts.contains(key))
+    // Record one answer for the displayed setting or the remaining group
+    // in a single save. Read again before sending any local winners.
+    const auto before = m_conflicts.size();
+    for (const auto& key : keys) {
+        if (!m_conflicts.contains(key))
+            continue;
+        const auto observed = m_conflicts.take(key);
+        auto row = m_keys.value(key).toMap();
+        if (!keepDevice)
+            row.remove(QStringLiteral("intent"));
+        if (observed.clock.isEmpty())
+            row.insert(QStringLiteral("nativeValue"), observed.value);
+        else
+            m_replica.insert(key, observed);
+        m_keys.insert(key, row);
+    }
+    if (before == m_conflicts.size())
         return;
-    // Accept only the observation that was shown. The next cycle reads
-    // again before sending a local winner, in case another device edited it.
-    const auto observed = m_conflicts.take(key);
-    auto row = m_keys.value(key).toMap();
-    if (!keepDevice)
-        row.remove(QStringLiteral("intent"));
-    if (observed.clock.isEmpty())
-        row.insert(QStringLiteral("nativeValue"), observed.value);
-    else
-        m_replica.insert(key, observed);
-    m_keys.insert(key, row);
     persistControls(serializedLedger());
     emit changed();
 }

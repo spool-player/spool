@@ -97,7 +97,7 @@ public:
     Q_INVOKABLE void setSettingsEnabled(const QStringList& keys, bool enabled);
     Q_INVOKABLE void resetSettingOverrides();
     QVariantMap settingConflicts() const;
-    Q_INVOKABLE void resolveSettingConflict(const QString& key, bool keepDevice);
+    Q_INVOKABLE void resolveSettingConflicts(const QStringList& keys, bool keepDevice);
     Q_INVOKABLE void deferSettingConflicts();
     Q_INVOKABLE void setAudioFilterRecoveryEnabled(bool enabled);
     // "account", "device" or "merge": how this device's audio chains meet the

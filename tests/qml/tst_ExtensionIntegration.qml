@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import QtTest
+import Spool as Spool
 import "../../qml/pages" as Pages
 import "../../qml/shell" as Shell
 import "../../qml/theme"
@@ -43,7 +44,15 @@ TestCase {
             Shell.SettingsConflictPrompt {
                 id: conflictPrompt
                 syncController: SettingsSync
+                available: !shellLoader.active
             }
+        }
+        Loader {
+            id: shellLoader
+            anchors.fill: parent
+            active: false
+            focus: active
+            sourceComponent: Shell.AppShell {}
         }
         Shell.ProviderSurface {
             id: surface
@@ -65,6 +74,11 @@ TestCase {
         target: Metrics
         property: "zoomPercent"
         value: Settings.uiScalePercent
+    }
+    SignalSpy {
+        id: announcements
+        target: accessibilityProbe
+        signalName: "announcement"
     }
 
     function cycle() {
@@ -95,6 +109,122 @@ TestCase {
             image.save(path)
         }
     }
+    function test_conflictInShell() {
+        tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
+        const key = "theme/accent"
+        const before = Settings.values[key]
+        // Exercise the remote path without loading the desktop file picker.
+        const wasTV = Spool.Platform.isTV
+        Spool.Platform.isTV = true
+        shellLoader.active = true
+        const shell = shellLoader.item
+        verify(shell)
+        SettingsSync.setSettingEnabled(key, false)
+        Settings.setValue(key, "1")
+        Integration.changeAccountSetting("first", key, "2")
+        SettingsSync.resetSettingOverrides()
+        cycle()
+        verify(SettingsSync.settingConflicts[key])
+        const stack = findChild(shell, "shellRouteStack")
+        verify(shell.otherOverlayInputOwned && !shell.playerHoldsScreen)
+        compare(shell.activeTarget, stack, "wait for the startup screen to clear")
+        App.playbackTransition = true
+        stack.startupSettled = true
+        tryCompare(shell, "otherOverlayInputOwned", false)
+        verify(shell.playerHoldsScreen && !shell.playerExpanded)
+        compare(shell.activeTarget, stack, "the next episode still owns the screen")
+        compare(shell.overlayInputOwned, false)
+        App.playbackTransition = false
+        tryVerify(() => shell.activeTarget !== stack && shell.activeTarget.buttons[0].activeFocus)
+        keyClick(Qt.Key_Down)
+        verify(shell.activeTarget.buttons[1].activeFocus)
+        keyClick(Qt.Key_Back)
+        tryCompare(shell, "activeTarget", stack)
+        compare(SettingsSync.status, "conflict")
+        compare(record("first", key), "2")
+        SettingsSync.retry()
+        tryVerify(() => shell.activeTarget !== stack && shell.activeTarget.buttons[0].activeFocus)
+        verify(shell.back())
+        compare(shell.activeTarget, stack)
+        compare(SettingsSync.status, "conflict")
+        SettingsSync.retry()
+        tryVerify(() => shell.activeTarget !== stack && shell.activeTarget.buttons[0].activeFocus)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Select)
+        compare(shell.activeTarget, stack)
+        shellLoader.active = false
+        Spool.Platform.isTV = wasTV
+        tryVerify(() => record("first", key) === "1")
+        Settings.setValue(key, before)
+        cycle()
+    }
+
+    function test_conflictsTogether() {
+        tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
+        const keys = ["theme/accent", "theme/railLabels", "theme/technicalMetadata"]
+        const before = keys.map(key => Settings.values[key])
+        const here = ["1", "Always", "Hidden"]
+        const there = ["2", "Never", "On details only"]
+        function disagree() {
+            SettingsSync.setSettingsEnabled(keys, false)
+            for (let i = 0; i < keys.length; ++i) {
+                Settings.setValue(keys[i], here[i])
+                Integration.changeAccountSetting("first", keys[i], there[i])
+            }
+            SettingsSync.resetSettingOverrides()
+            cycle()
+            tryVerify(() => conflictPrompt.item && conflictPrompt.item.buttons[0].activeFocus)
+            tryVerify(() => Object.keys(SettingsSync.settingConflicts).length === 3)
+        }
+        function restore() {
+            keys.forEach((key, i) => Settings.setValue(key, before[i]))
+            cycle()
+            tryVerify(() => !SettingsSync.busy && keys.every((key, i) => Settings.values[key] === before[i] && record(
+                                                                             "first", key) === before[i] && state(
+                                                                             key).status === "synced"))
+        }
+        announcements.clear()
+        disagree()
+        const dialog = conflictPrompt.item
+        verify(accessibilityProbe.inspect(dialog).description.includes("1 of 3"), dialog.Accessible.description)
+        tryVerify(() => announcements.signalArguments.some(args => args[0] === dialog && args[1].includes("1 of 3")
+                                                                   && args[2] === Accessible.Assertive))
+        compare(dialog.buttons.length, 5)
+        compare(accessibilityProbe.inspect(dialog.buttons[3]).name, "Keep this device’s for all")
+        compare(accessibilityProbe.inspect(dialog.buttons[4]).name, "Use the account’s for all")
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => dialog.Accessible.description.includes("2 of 3") && dialog.buttons[0].activeFocus)
+        tryVerify(() => announcements.signalArguments.some(args => args[0] === dialog && args[1].includes("2 of 3")))
+        // A zoomed dialog can be taller than the viewport. Remote focus
+        // needs to bring the final answer on screen before Select.
+        Settings.setValue("appearance/uiScalePercent", 180)
+        tryCompare(Metrics, "zoomPercent", 180)
+        verify(waitForRendering(dialog))
+        for (let i = 0; i < 4; ++i)
+            keyClick(Qt.Key_Down)
+        verify(dialog.buttons[4].activeFocus)
+        tryVerify(() => {
+            const button = dialog.buttons[4]
+            const top = button.mapToItem(scene, 0, 0).y
+            return top >= 0 && top + button.height <= scene.height
+        })
+        keyClick(Qt.Key_Select)
+        tryVerify(() => !conflictPrompt.active && Settings.values[keys[1]] === there[1] && Settings.values[keys[2]]
+                        === there[2] && record("first", keys[0]) === here[0])
+        Settings.setValue("appearance/uiScalePercent", 100)
+        tryCompare(Metrics, "zoomPercent", 100)
+        restore()
+        disagree()
+        const keepAll = conflictPrompt.item.buttons[3]
+        verify(waitForRendering(keepAll))
+        const touch = touchEvent(keepAll)
+        touch.press(0, keepAll).commit()
+        touch.release(0, keepAll).commit()
+        tryVerify(() => !conflictPrompt.active && keys.every((key, i) => record("first", key) === here[i]))
+        restore()
+    }
+
     function test_deviceFontOptIn() {
         if (!Settings.systemSubtitleFonts.length)
             skip("System fonts unavailable on this platform")
@@ -262,6 +392,7 @@ TestCase {
         cycle()
         tryVerify(() => conflictPrompt.item)
         const keepHere = conflictPrompt.item.buttons[1]
+        verify(waitForRendering(keepHere))
         const touch = touchEvent(keepHere)
         touch.press(0, keepHere).commit()
         touch.release(0, keepHere).commit()

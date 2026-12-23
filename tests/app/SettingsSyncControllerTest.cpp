@@ -400,7 +400,7 @@ void firstOptInAfterEdit()
     require(resumed.sync->settingConflicts().contains(key) && remoteValue(server.stats(account), key) == "2160"
             && resumed.settings->value(key) == "720",
         "first opt-in asks before replacing an unseen account value");
-    resumed.sync->resolveSettingConflict(key, false);
+    resumed.sync->resolveSettingConflicts({ key }, false);
     resumed.cycle();
     require(resumed.settings->value(key) == "2160", "the unseen account value can be chosen");
 }
@@ -422,7 +422,7 @@ void newerAccountChoiceDuringPause()
     require(replica.sync->settingConflicts().value(key).toMap().value("account") == "Future choice"
             && records(server.stats(account)).value(key) == entries.value(key),
         "a newer build's choice waits for an answer even when this build cannot apply it");
-    replica.sync->resolveSettingConflict(key, false);
+    replica.sync->resolveSettingConflicts({ key }, false);
     replica.cycle();
     require(replica.sync->settingConflicts().isEmpty()
             && records(server.stats(account)).value(key) == entries.value(key)
@@ -499,8 +499,8 @@ void conflictsAfterSyncPause()
     Replica restarted(server, "paused");
     restarted.start();
     require(restarted.sync->settingConflicts().size() == 2, "unanswered choices survive a restart");
-    restarted.sync->resolveSettingConflict(labels, false);
-    restarted.sync->resolveSettingConflict(language, true);
+    restarted.sync->resolveSettingConflicts({ labels }, false);
+    restarted.sync->resolveSettingConflicts({ language }, true);
     restarted.cycle();
     require(restarted.settings->value(labels) == "Never" && remoteValue(server.stats(account), labels) == "Never"
             && server.stats(account).value("native").toMap().value("audioLanguage") == french
@@ -515,7 +515,7 @@ void conflictsAfterSyncPause()
     require(restarted.sync->settingConflicts().contains(labels), "reset asks again on a later conflict");
     other.edit(labels, "Never");
     other.cycle();
-    restarted.sync->resolveSettingConflict(labels, true);
+    restarted.sync->resolveSettingConflicts({ labels }, true);
     restarted.cycle();
     require(
         restarted.sync->settingConflicts().contains(labels) && remoteValue(server.stats(account), labels) == "Never",
@@ -547,7 +547,7 @@ void optOutSourceAndRestart()
             && !remoteValue(server.stats(a), "theme/reducedMotion").toBool()
             && replica->sync->settingConflicts().contains("theme/reducedMotion"),
         "a newer account stamp waits for a choice when the excluded setting was edited");
-    replica->sync->resolveSettingConflict("theme/reducedMotion", true);
+    replica->sync->resolveSettingConflicts({ "theme/reducedMotion" }, true);
     replica->cycle();
     require(remoteValue(server.stats(a), "theme/reducedMotion").toBool() && replica->sync->settingConflicts().isEmpty(),
         "choosing this device sends the excluded edit");
