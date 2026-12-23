@@ -546,7 +546,8 @@ FocusScope {
         anchors.right: parent.right
         height: root.headerHeight
         spacing: Metrics.scaled(4)
-        visible: !root.moveMode && root.count > root.pageStep
+        // A finger pages by swiping, and a phone needs the width for the title.
+        visible: !root.moveMode && !Metrics.mobileLayout && root.count > root.pageStep
 
         IconButton {
             width: root.headerHeight
