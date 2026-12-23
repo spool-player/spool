@@ -214,6 +214,25 @@ SPOOL_TEST_MAIN("remote-targets")
     require(!QCoro::waitFor(remote.play(selected, { hub.scoped(account, "movie") }, 0, "0", "now")),
         "captured stale selection cannot start media");
 
+    setup({ { "commandDelay", 120 } });
+    select();
+    remote.seekRelativeMs(10000);
+    remote.seekRelativeMs(10000);
+    remote.seekRelativeMs(10000);
+    require(
+        remote.busy() && remote.positionTicks() == "310000000", "rapid seeks publish the latest target immediately");
+    settledCommand();
+    const auto seeks = stats().value("commands").toList();
+    require(seeks.size() == 2 && seeks.last().toMap().value("positionTicks") == "310000000",
+        "a burst sends only the first and final destinations, in order");
+
+    remote.seekRelativeMs(-10000);
+    remote.seekRelativeMs(-10000);
+    select(targetB);
+    elapse(250);
+    require(remote.positionTicks() == "10000000" && stats().value("commands").toList().size() <= 3,
+        "changing targets discards queued seeks");
+
     setup({ { "stateDelay", 150 }, { "ignoreCommands", true } });
     select();
     publish();

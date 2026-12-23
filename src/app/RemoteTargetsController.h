@@ -91,7 +91,7 @@ public:
     }
     bool busy() const
     {
-        return m_connecting || m_commandBusy || m_listActive > 0;
+        return m_connecting || !m_inFlightAction.isEmpty() || m_listActive > 0;
     }
     QString problem() const
     {
@@ -119,6 +119,7 @@ public:
     Q_INVOKABLE void refreshTargets();
     Q_INVOKABLE void selectTarget(QString targetId);
     Q_INVOKABLE void disconnectTarget();
+    Q_INVOKABLE void seekRelativeMs(qint64 delta);
     Q_INVOKABLE void send(QVariantMap command);
     Q_INVOKABLE void requestQueuePage(bool reset);
     Q_INVOKABLE void setControlsVisible(bool visible);
@@ -194,7 +195,8 @@ private:
     quint64 m_queueGeneration = 0;
     quint64 m_readSerial = 0;
     bool m_connecting = false;
-    bool m_commandBusy = false;
+    QString m_inFlightAction;
+    QVariantMap m_pendingSeek;
     bool m_readBusy = false;
     bool m_readAgain = false;
     bool m_controlsVisible = false;
