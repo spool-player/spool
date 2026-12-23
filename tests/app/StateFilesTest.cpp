@@ -664,15 +664,14 @@ void damagedAccountList(const QString& directory, const QString& prior)
     // Everything the earlier sign-in left outside the account list, beside
     // the same data of a viewer who has not been removed.
     SourceHub hub(&reopened);
-    QObject::connect(&hub, &SourceHub::homeAccountRemoved, &database, &DatabaseManager::clearHomePayloads);
+    QObject::connect(&hub, &SourceHub::homeOwnersChanged, &database, &DatabaseManager::retainHomePayloads);
     QSettings views;
     QStringList saved;
     for (const auto& owner : { account, peer }) {
         saved.append(SourceHub::scoped(owner, "library"));
         views.setValue(libraryViewSettingsKey(owner, saved.last()), "saved");
         require(QDir().mkpath(localStateDirectory(directory, owner)), "local progress exists");
-        database.saveHomePayload(
-            saved.last().section(':', 0, 0), 1, QJsonObject { { "resumeItems", "Private title" } });
+        database.saveHomePayload(owner, 1, QJsonObject { { "resumeItems", "Private title" } });
     }
     views.setValue("home/libraryOrder", saved);
     views.setValue("home/hiddenLibraries", saved);
@@ -685,7 +684,7 @@ void damagedAccountList(const QString& directory, const QString& prior)
         return QList<bool> { views.contains(libraryViewSettingsKey(owner, library)),
             views.value("home/libraryOrder").toStringList().contains(library),
             libraries.hiddenLibraryIds().contains(library), QDir(localStateDirectory(directory, owner)).exists(),
-            !QCoro::waitFor(database.loadHomePayloadAsync(library.section(':', 0, 0), 1)).isEmpty() };
+            !QCoro::waitFor(database.loadHomePayloadAsync(owner, 1)).isEmpty() };
     };
     require(!traces(account).contains(false), "the earlier sign-in left viewing data in every store");
     // No sync controller on this registry. The removal transaction itself
@@ -728,11 +727,7 @@ void damagedAccountList(const QString& directory, const QString& prior)
         "removing the viewer clears the earlier sign-in credential");
     require(!traces(account).contains(true),
         "removing the viewer clears Home, local progress and library choices under the earlier sign-in");
-    // Home is a cache that could hold either viewer's titles, so a shared
-    // one goes. Everything else the other viewer chose stays.
-    const bool sharedScope = SourceHub::belongsTo(SourceHub::scoped(prior, "library"), peer);
-    require(traces(peer) == QList<bool> { true, true, true, true, !sharedScope },
-        "another viewer in the damaged copy keeps theirs");
+    require(!traces(peer).contains(false), "another viewer in the damaged copy keeps theirs");
     const auto copy = QCoro::waitFor(database.loadSettingAsync(backup));
     require(!copy.contains(account) && !copy.contains("Private name") && copy.contains(peer) && copy.contains("Peer")
             && !reopened.keepSyncState(account) && reopened.keepSyncState(peer),
@@ -766,8 +761,8 @@ void damagedAccountList(const QString& directory, const QString& prior)
             "the last removal retires the remaining sync data protected by the copy");
 }
 
-// Library order, hidden libraries and Home know a viewer only by the start of
-// their ID. Removing one of several who share it must not cost the others.
+// Library order and hidden libraries know a viewer only by the start of their
+// ID. Removing one of several who share it must not cost the others.
 void sharedScopeRemovals(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
@@ -808,9 +803,17 @@ void sharedScopeRemovals(const QString& directory)
     require(registry.keptAccountIds() == QSet<QString> { live, waiting, account } && registry.keepSyncState(u"any"_s),
         "the accounts load without the copy");
 
-    QObject::connect(&hub, &SourceHub::homeAccountRemoved, &database, &DatabaseManager::clearHomePayloads);
+    QObject::connect(&hub, &SourceHub::homeOwnersChanged, &database, &DatabaseManager::retainHomePayloads);
     const auto library = SourceHub::scoped(live, u"library"_s);
-    const auto scope = library.section(':', 0, 0);
+    for (const auto& id : { live, waiting, backedUp })
+        database.saveHomePayload(id, 1, QJsonObject { { "resumeItems", "Private title" } });
+    const auto homes = [&] {
+        QStringList ids;
+        for (const auto& id : { live, waiting, backedUp })
+            if (!QCoro::waitFor(database.loadHomePayloadAsync(id, 1)).isEmpty())
+                ids.append(id);
+        return ids;
+    };
     QSettings settings;
     settings.setValue("home/libraryOrder", QStringList { library });
     settings.setValue("home/hiddenLibraries", QStringList { library });
@@ -821,12 +824,9 @@ void sharedScopeRemovals(const QString& directory)
     const auto remove = [&](const QString& id) {
         const auto view = libraryViewSettingsKey(id, library);
         settings.setValue(view, "saved");
-        database.saveHomePayload(scope, 1, QJsonObject { { "resumeItems", "Private title" } });
         registry.removeAccount(id);
         SpoolTests::waitUntil([&] { return !registry.keptAccountIds().contains(id); }, "a removal commits");
         require(!settings.contains(view), "removal clears what the full ID owns");
-        require(QCoro::waitFor(database.loadHomePayloadAsync(scope, 1)).isEmpty(),
-            "a Home that may show the removed viewer's titles goes");
     };
     const auto kept = [&] {
         return libraries.hiddenLibraryIds() == QStringList { library }
@@ -834,13 +834,15 @@ void sharedScopeRemovals(const QString& directory)
         && settings.value("home/libraryOrder").toStringList() == QStringList { library };
     };
     remove(live);
-    require(kept(), "a waiting viewer with the same scope keeps their library choices");
+    require(kept() && homes() == QStringList { waiting, backedUp },
+        "a waiting viewer with the same scope keeps their library choices and Home");
     remove(waiting);
-    require(kept() && registry.keepSyncState(backedUp) && !registry.keepSyncState(waiting),
+    require(kept() && homes() == QStringList { backedUp } && registry.keepSyncState(backedUp)
+            && !registry.keepSyncState(waiting),
         "so does one named only in a copy that this launch could not read");
     remove(account);
     require(libraries.hiddenLibraryIds().isEmpty() && settings.value("home/libraryOrder").toStringList().isEmpty()
-            && settings.value("home/hiddenLibraries").toStringList().isEmpty(),
+            && settings.value("home/hiddenLibraries").toStringList().isEmpty() && homes().isEmpty(),
         "the last removal leaves nothing behind for any of them");
 }
 

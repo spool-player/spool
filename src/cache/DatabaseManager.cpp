@@ -1153,13 +1153,24 @@ public:
         return {};
     }
 
-    void clearHomePayloads(const QString& prefix)
+    void retainHomePayloads(const QSet<QString>& owners)
     {
         // A merged Home contains titles from every member. Its exact scope
         // cannot be used again after removal. Other scopes are still valid.
         QSqlQuery query(m_cacheDatabase);
-        runCacheQuery(query, QStringLiteral("DELETE FROM home_payload WHERE instr('+' || key || '+', '+' || ? || '+')"),
-            { prefix });
+        if (!runCacheQuery(query, QStringLiteral("SELECT key FROM home_payload")))
+            return;
+        QStringList gone;
+        while (nextCacheRow(query)) {
+            const auto key = query.value(0).toString();
+            if (!std::ranges::all_of(key.split(QLatin1Char('+')), [&](const auto& id) { return owners.contains(id); }))
+                gone.append(key);
+        }
+        // What a locked cache keeps now goes on the next call.
+        QSqlQuery remove(m_cacheDatabase);
+        for (const auto& key : std::as_const(gone))
+            if (!runCacheQuery(remove, QStringLiteral("DELETE FROM home_payload WHERE key = ?"), { key }))
+                return;
     }
 
     void setHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload)
@@ -1394,9 +1405,9 @@ QCoro::Task<QJsonObject> DatabaseManager::loadHomePayloadAsync(QString key, int 
         [worker, key, schemaVersion]() { return worker ? worker->homePayload(key, schemaVersion) : QJsonObject(); });
 }
 
-void DatabaseManager::clearHomePayloads(const QString& accountPrefix)
+void DatabaseManager::retainHomePayloads(const QSet<QString>& owners)
 {
-    invokeOnWorkerAsync([this, accountPrefix] { m_worker->clearHomePayloads(accountPrefix); });
+    invokeOnWorkerAsync([this, owners] { m_worker->retainHomePayloads(owners); });
 }
 
 void DatabaseManager::saveHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload)

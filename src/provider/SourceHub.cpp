@@ -524,10 +524,18 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         }
     });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
-    // Another viewer may share the prefix. Their saved Home goes too: it is
-    // only a cache, and it could show the removed viewer's titles.
-    connect(registry, &ProviderRegistry::accountRemoved, this,
-        [this](const QString& id) { emit homeAccountRemoved(prefixOf(id)); });
+    // Checked at every start too, for a removal that could not finish.
+    const auto updateHomeOwners = [this] {
+        if (!m_registry->retainedAccountsKnown())
+            return;
+        auto owners = m_registry->retainedAccountIds();
+        // Sources without a saved account, such as Downloads.
+        for (const Entry& entry : std::as_const(m_entries))
+            owners.insert(entry.accountId);
+        emit homeOwnersChanged(owners);
+    };
+    connect(registry, &ProviderRegistry::accountRemoved, this, updateHomeOwners);
+    connect(registry, &ProviderRegistry::restoredChanged, this, updateHomeOwners);
     connect(registry, &ProviderRegistry::startupSourcesReady, this, &SourceHub::startupSourcesReady);
     // Every saved account has started or failed by now, so the launch burst
     // is over and Home need not wait out the rest of the settle window.
@@ -1016,7 +1024,7 @@ QString SourceHub::homeScopeKey(const HomeQuery& query) const
 {
     QStringList keys;
     for (Provider *provider : homeSources(query))
-        keys.push_back(prefixOf(provider->id()));
+        keys.push_back(provider->id());
     return keys.join(QLatin1Char('+'));
 }
 

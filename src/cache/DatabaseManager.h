@@ -72,7 +72,8 @@ public:
     void saveDeviceId(const QString& deviceId);
 
     QCoro::Task<QJsonObject> loadHomePayloadAsync(QString key, int schemaVersion);
-    void clearHomePayloads(const QString& accountPrefix);
+    // Deletes each saved Home whose key, account IDs joined by '+', names one not in owners.
+    void retainHomePayloads(const QSet<QString>& owners);
     void saveHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload);
 
     QCoro::Task<QString> loadSettingAsync(QString key, QString defaultValue = {});

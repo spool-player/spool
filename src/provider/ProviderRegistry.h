@@ -155,6 +155,11 @@ public:
     {
         return keptAccountIds() | m_backupAccounts;
     }
+    // Whether an account missing from retainedAccountIds() is known to be gone.
+    bool retainedAccountsKnown() const
+    {
+        return m_accountListSaved && !accountListUnreadable() && m_backupsReadable;
+    }
     // Says that saved accounts wait for their source; empty when none do.
     QString keptAccountsNotice() const;
     QVariantList waitingAccounts() const;
