@@ -1160,6 +1160,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         provider-issue tests/providers/ProviderIssueTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
+        account-transitions tests/providers/AccountTransitionsTest.cpp
         artwork-authentication tests/providers/ArtworkAuthenticationTest.cpp
         provider-extension-data tests/providers/ProviderExtensionDataTest.cpp
         source-hub tests/providers/SourceHubTest.cpp

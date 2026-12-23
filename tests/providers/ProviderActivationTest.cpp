@@ -22,6 +22,7 @@
 using namespace Spool;
 
 namespace {
+using ProviderFixture::activationPackage;
 using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
@@ -51,62 +52,6 @@ ProviderAccount saved(const ProviderRegistry& registry, const QString& id)
             return entry;
     }
     return {};
-}
-ProviderPackageContents package(
-    const QString& id = QStringLiteral("fixture.activation"), const QString& version = QStringLiteral("1.0.0"))
-{
-    auto result = ProviderFixture::package(id, version);
-    auto manifest = QJsonDocument::fromJson(result.files.value("manifest.json")).object();
-    auto ui = manifest.value("ui").toObject();
-    ui.insert("settings", "ui/Selection.qml");
-    manifest.insert("ui", ui);
-    manifest.insert("capabilities", QJsonArray { "accountActivation", "suggestions", "settingsStorage" });
-    result.files["manifest.json"] = QJsonDocument(manifest).toJson();
-    result.manifest = *ProviderManifest::parse(result.files.value("manifest.json"));
-    result.files["logic/provider.mjs"] = R"JS(
-export function createSource(config, host) {
-    let active = false, reason = '', lastUsed = false, hadGrant = false;
-    let denied = false, socket = 0;
-    let background = Promise.resolve();
-    if (config.origin) {
-        background = host.http(config.origin + '/must-not-start', {}).then(function() {}, function(e) {
-            denied = String(e).indexOf('account_locked') >= 0;
-        });
-        try { host.socket(config.origin.replace('http:', 'ws:') + '/must-not-open', {}); socket = 1; }
-        catch (error) { socket = String(error).indexOf('socket_denied') >= 0 ? 0 : -1; }
-    }
-    function check() { if (!active) throw new Error('account_locked'); }
-    return {
-        describe: function() {
-            return {activation: {familyId: config.family || 'home', identityId: active && config.changeIdentity ? 'changed' : config.identity || 'draft'},
-                capabilities: {accountActivation:true, suggestions:true, settingsStorage:true},
-                artwork: active ? 'https://art.invalid/' + config.identity + '/{itemId}' : ''};
-        },
-        activate: function(args, operation) {
-            reason = args.reason; lastUsed = args.lastUsed; hadGrant = !!args.grant;
-            host.emit('configuration', {token:'candidate-' + config.identity});
-            host.emit('changed', {itemId:'private-change'});
-            if (config.activationFailure) throw new Error(config.activationFailure);
-            if (args.reason !== 'linked' && args.reason !== 'family' && !config.unprotected
-                && !(args.reason === 'startup' && args.lastUsed && config.automaticSignIn)) {
-                if (!args.answers) return {pick:{kind:'activationPin'}};
-                if (args.answers.pin !== '1234') throw new Error('invalid_pin');
-            }
-            if (args.reason === 'family' && (!args.grant || args.grant.identity !== config.identity))
-                throw new Error('invalid_grant');
-            active = true;
-            return {grant: config.largeGrant ? new Array(16386).join('x') : {identity:config.identity, proof:'memory-only-grant-proof'}};
-        },
-        state: function() { check(); return background.then(function() { return {reason:reason,lastUsed:lastUsed,hadGrant:hadGrant,backgroundDenied:denied,socket:socket}; }); },
-        suggestions: function() { check(); return {items:[],cursor:null,exhausted:true}; },
-        dataInfo: function() { check(); return {maxBytes:65536,conditionalWrites:false}; },
-        familyOption: function(args) { check(); host.emit('activationConfiguration', {configuration:{automaticSignIn:args.enabled !== false}}); return {}; },
-        hang: function() { check(); while (true) {} },
-        signOut: function() { return {}; }
-    };
-}
-)JS";
-    return result;
 }
 QString link(ProviderRegistry& registry, const QString& identity, const QString& server, const QString& origin = {},
     QVariantMap extra = {}, const QString& module = "fixture.activation")
@@ -140,8 +85,8 @@ SPOOL_TEST_MAIN("provider-activation")
     require(database.initialize(directory.filePath("cache.sqlite")), "database opens");
     QCoro::waitFor(database.schemaVersionAsync());
     const auto installs = directory.filePath("providers");
-    require(ProviderPackage::install(package(), installs).has_value(), "activation fixture installs");
-    require(ProviderPackage::install(package("fixture.isolated"), installs).has_value(),
+    require(ProviderPackage::install(activationPackage(), installs).has_value(), "activation fixture installs");
+    require(ProviderPackage::install(activationPackage("fixture.isolated"), installs).has_value(),
         "isolated activation module installs");
     QTcpServer server;
     require(server.listen(QHostAddress::LocalHost), "loopback listens");
@@ -410,7 +355,7 @@ SPOOL_TEST_MAIN("provider-activation")
         require(revoked.isEmpty() && registry.sourceRunning(a),
             "successful same-identity replacement does not revoke local playback or sibling accounts");
         picker = nullptr;
-        QCoro::waitFor(registry.install(package("fixture.activation", "1.1.0")));
+        QCoro::waitFor(registry.install(activationPackage("fixture.activation", "1.1.0")));
         require(revoked.count(a) == 1 && revoked.count(a2) == 1 && !registry.sourceRunning(a)
                 && !registry.sourceRunning(a2),
             "module replacement revokes every published identity server before leaving them locked");
@@ -433,11 +378,11 @@ SPOOL_TEST_MAIN("provider-activation")
                 && QCoro::waitFor(registry.callSource(a, "state")).value("hadGrant").toBool(),
             "retrying the unchanged source reuses its approved activation");
         waitUntil([&] { return registry.sourceRunning(a2); }, "the same viewer's other server recovers too");
-        QCoro::waitFor(registry.install(package("fixture.activation", "1.2.0")));
+        QCoro::waitFor(registry.install(activationPackage("fixture.activation", "1.2.0")));
         authorizeSaved();
         const int authorizedPublications = publications;
         for (const bool missingDescription : { false, true }) {
-            auto downgraded = package("fixture.activation", missingDescription ? "1.4.0" : "1.3.0");
+            auto downgraded = activationPackage("fixture.activation", missingDescription ? "1.4.0" : "1.3.0");
             auto manifest = QJsonDocument::fromJson(downgraded.files.value("manifest.json")).object();
             auto declarations = manifest.value("capabilities").toArray();
             for (qsizetype index = 0; index < declarations.size(); ++index) {
@@ -473,7 +418,7 @@ export function createSource(config, host) {
                 "saved protected accounts");
         }
         picker = nullptr;
-        QCoro::waitFor(registry.install(package("fixture.activation", "1.5.0")));
+        QCoro::waitFor(registry.install(activationPackage("fixture.activation", "1.5.0")));
         authorizeSaved();
         QCoro::waitFor(registry.uninstall("fixture.activation"));
         require(revoked.count(a) == 5 && revoked.count(a2) == 5 && !hub.source(a) && !hub.source(a2),
