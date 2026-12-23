@@ -653,6 +653,23 @@ FocusScope {
             player.previewSeekBy(delta)
     }
 
+    // A double tap on the picture. The picture is what is being watched, so
+    // the controls stay as they are; the tap shows its own feedback.
+    function touchSkip(delta) {
+        if (!canSeek || !hasPlayer)
+            return
+        scrubbing = false
+        player.previewSeekBy(delta)
+        maybeRestartAutohide()
+    }
+
+    function setPictureFilled(fill) {
+        if (audioOnly || !hasPlayer || !player.pictureModeAvailable)
+            return false
+        player.setPictureMode(fill ? "fill" : "fit")
+        return true
+    }
+
     function canPreviewSeek() {
         return canSeek && (!controlsVisible || focusZone === "timeline")
     }
@@ -1834,6 +1851,10 @@ FocusScope {
             overlay: browsePanelLoader.host
             onDismissed: browsePanelLoader.host.closeBrowsePanel()
         }
+    }
+
+    transform: Translate {
+        y: chrome.pullOffset
     }
 
     PlayerOverlayChrome {

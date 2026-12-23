@@ -304,7 +304,12 @@ KeyRouter {
 
     // Playback takes the whole panel; everything else leaves the system's
     // bars visible and stays clear of them.
-    onInterfaceSharesScreenChanged: NativeWindow.setImmersive(!interfaceSharesScreen)
+    onInterfaceSharesScreenChanged: {
+        NativeWindow.setImmersive(!interfaceSharesScreen)
+        // A brightness set with a finger was for the picture.
+        if (interfaceSharesScreen)
+            NativeWindow.setScreenBrightness(-1)
+    }
 
     function refreshKeyboardAvoidance() {
         if (!Qt.inputMethod.visible) {

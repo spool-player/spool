@@ -1014,6 +1014,36 @@ TestCase {
         ThemeModule.Metrics.viewportHeight = testCase.height
     }
 
+    // The surface that reads swipes on the picture covers the whole player. A
+    // finger on a button must still reach the button.
+    function test_touchReachesTheButtonsOverThePicture() {
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        try {
+            Platform.isTV = false
+            Platform.touchscreen = true
+            ThemeModule.Metrics.coarsePointer = true
+            fitPointerViewport(412)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            verify(findChild(overlay, "playerTouchSurface").enabled)
+            overlay.showControlsFromPointer()
+            waitForRendering(overlay)
+            const settingsButton = findChild(overlay, "playerSettingsButton")
+            verify(settingsButton && settingsButton.visible)
+            const touch = touchEvent(settingsButton)
+            touch.press(0, settingsButton).commit()
+            wait(30)
+            touch.release(0, settingsButton).commit()
+            tryCompare(overlay, "menuKind", "debug")
+            compare(overlay.controlsVisible, true)
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+            ThemeModule.Metrics.coarsePointer = false
+        }
+    }
+
     function test_settingsMenuScroll_data() {
         return [
                     {

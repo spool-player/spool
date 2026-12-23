@@ -119,19 +119,41 @@ Item {
         menuList.activate()
     }
 
+    // Whether a press here is the picture's rather than a control's or an open
+    // panel's.
+    function pictureAt(position) {
+        return !overlay.audioSyncVisible && !overlay.subtitleSettingsVisible && !overlay.queuePanelVisible &&
+                !overlay.chaptersPanelVisible && !overlay.browsePanelVisible && !overlay.isMenuOpen() &&
+                !syncPlayMenuOpen && !containsControl(backButton, position) && !containsControl(hud, position) &&
+                !containsControl(skipSegment, position) && !containsControl(upNextCard, position)
+    }
+
+    readonly property alias pullOffset: touchSurface.pullOffset
+
+    PlayerTouchSurface {
+        id: touchSurface
+        // The whole panel, cut-out strips included, and beneath every control:
+        // it takes each touch it is offered, so one on top would leave the
+        // buttons dead.
+        parent: root.parent
+        anchors.fill: parent
+        z: -1
+        overlay: root.overlay
+        levels: NativeWindow
+        blockedAt: (x, y) => !root.pictureAt(mapToItem(root, x, y))
+    }
+
     TapHandler {
         property bool surfaceTap: false
         acceptedButtons: Qt.LeftButton
+        acceptedDevices: root.overlay.touchscreenControls ? PointerDevice.AllDevices & ~PointerDevice.TouchScreen :
+                                                            PointerDevice.AllDevices
         onPressedChanged: {
             if (!pressed)
                 return
             const overSegment = root.containsControl(skipSegment, point.position)
             const overUpNext = root.containsControl(upNextCard, point.position)
-            surfaceTap = root.overlay.touchscreenControls && !root.overlay.audioSyncVisible &&
-                    !root.overlay.subtitleSettingsVisible && !root.overlay.queuePanelVisible &&
-                    !root.overlay.chaptersPanelVisible && !root.overlay.browsePanelVisible && !root.overlay.isMenuOpen(
-                        ) && !root.syncPlayMenuOpen && !root.containsControl(backButton, point.position) && !root.containsControl(
-                        hud, point.position) && !overSegment && !overUpNext
+            surfaceTap = root.overlay.touchscreenControls && root.pictureAt(point.position)
 
             if (root.overlay.touchscreenControls || overSegment || overUpNext)
                 return
