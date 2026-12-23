@@ -16,6 +16,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDeadlineTimer>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -54,14 +55,46 @@ namespace {
         return map.value(QLatin1String(key)).toString();
     }
 
+    // A file on this device: a path, or what another Android app shares.
+    bool deviceFile(const QUrl& url)
+    {
+#ifdef Q_OS_ANDROID
+        if (url.scheme() == QLatin1String("content"))
+            return true;
+#endif
+        return url.isLocalFile();
+    }
+
+    // Where a provider is published: its package, or the feed next to it.
+    bool providerLink(const QUrl& url)
+    {
+        const QString name = url.fileName();
+        return !deviceFile(url)
+            && (name.endsWith(QLatin1String(".szo"), Qt::CaseInsensitive)
+                || name == QLatin1String("spool-provider.json"));
+    }
+
+    QString displayName(const QUrl& url)
+    {
+        // Only a content address's provider knows what its file is called.
+        return url.isLocalFile() ? url.fileName() : QFileInfo(url.toString(QUrl::FullyEncoded)).fileName();
+    }
+
     // Called only in a worker. On Unix, nonblocking open plus fstat also
     // closes the regular-file -> FIFO substitution race.
     bool openRegularFile(QFile& file, const QUrl& url)
     {
-        if (!url.isLocalFile() || !QFileInfo(url.toLocalFile()).isFile())
+        if (!deviceFile(url))
+            return false;
+        if (!url.isLocalFile()) {
+            file.setFileName(url.toString(QUrl::FullyEncoded));
+            return file.open(QIODevice::ReadOnly);
+        }
+        if (!QFileInfo(url.toLocalFile()).isFile())
             return false;
         file.setFileName(url.toLocalFile());
-#ifdef Q_OS_UNIX
+// iOS grants a file another app lends to QFile, not to its bare path.
+#if defined(Q_OS_UNIX) && !defined(Q_OS_IOS)
         const int fd = ::open(QFile::encodeName(url.toLocalFile()).constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0)
             return false;
@@ -75,6 +108,19 @@ namespace {
 #else
         return file.open(QIODevice::ReadOnly);
 #endif
+    }
+
+    // Why openRegularFile() refused, in words for the viewer.
+    QString whyUnreadable(const QUrl& url)
+    {
+        const QString name = displayName(url);
+        const QFileInfo info(url.toLocalFile());
+        if (url.isLocalFile() && !info.exists())
+            return QStringLiteral("There is no file at “%1”.").arg(QDir::toNativeSeparators(url.toLocalFile()));
+        if (info.isDir())
+            return QStringLiteral("“%1” is a folder. Choose the files inside it.").arg(name);
+        return name.isEmpty() ? QStringLiteral("That file can't be read.")
+                              : QStringLiteral("“%1” can't be read.").arg(name);
     }
 
     bool packageMagic(const QByteArray& magic)
@@ -1078,8 +1124,7 @@ QString ProviderStore::classifyFiles(const QVariantList& urls)
     const QString requestId = QUuid::createUuid().toString(QUuid::Id128);
     if (m_classifying || urls.isEmpty() || urls.size() > 256) {
         QTimer::singleShot(0, this, [this, requestId] {
-            emit filesClassified(
-                requestId, {}, {}, QStringLiteral("Choose up to 256 files after the current drop finishes."));
+            emit filesClassified(requestId, {}, {}, QStringLiteral("Open up to 256 files at a time."));
         });
         return requestId;
     }
@@ -1095,24 +1140,24 @@ QString ProviderStore::classifyFiles(const QVariantList& urls)
             for (const QVariant& value : urls) {
                 const QUrl url = value.toUrl();
                 if (!url.isValid() || url.isEmpty()) {
-                    result.error = QStringLiteral("The drop contains an invalid file location");
+                    result.error = QStringLiteral("That address cannot be opened here.");
                     break;
                 }
-                if (!url.isLocalFile()) {
-                    result.media.append(url);
+                if (!deviceFile(url)) {
+                    (providerLink(url) ? result.packages : result.media).append(url);
                     continue;
                 }
                 QFile file;
                 if (!openRegularFile(file, url)) {
-                    result.error = QStringLiteral("The drop contains an unreadable or special file");
+                    result.error = whyUnreadable(url);
                     break;
                 }
                 const QByteArray magic = file.read(4);
                 if (file.error() != QFileDevice::NoError) {
-                    result.error = QStringLiteral("Couldn't inspect a dropped file");
+                    result.error = whyUnreadable(url);
                     break;
                 }
-                if (url.fileName().endsWith(QStringLiteral(".szo"), Qt::CaseInsensitive) || packageMagic(magic))
+                if (displayName(url).endsWith(QStringLiteral(".szo"), Qt::CaseInsensitive) || packageMagic(magic))
                     result.packages.append(url);
                 else
                     result.media.append(url);
@@ -1130,7 +1175,7 @@ QString ProviderStore::classifyFiles(const QVariantList& urls)
             },
             [this, requestId](const std::exception_ptr&) {
                 m_classifying = false;
-                emit filesClassified(requestId, {}, {}, QStringLiteral("Couldn't classify the dropped files"));
+                emit filesClassified(requestId, {}, {}, QStringLiteral("Those files can't be read."));
             },
             "provider drop classification");
     });
@@ -1161,11 +1206,11 @@ QString ProviderStore::inspectFile(const QUrl& url)
     const QString requestId = QUuid::createUuid().toString(QUuid::Id128);
     QString error;
     if (!linksAllowed())
-        error = QStringLiteral("This version of Spool does not install providers from local files");
+        error = QStringLiteral("This version of Spool only installs providers from its store");
     else if (m_inspecting || m_fileInstalling)
         error = QStringLiteral("A provider file is already being processed. Please wait.");
-    else if (!url.isLocalFile())
-        error = QStringLiteral("Choose a local provider package file");
+    else if (!deviceFile(url) && (!providerLink(url) || !Http::validUrl(url) || url.scheme() != QLatin1String("https")))
+        error = QStringLiteral("Choose a provider package file or its https link");
     if (!error.isEmpty()) {
         QTimer::singleShot(0, this, [this, requestId, error] { failInspection(requestId, error); });
         return requestId;
@@ -1201,13 +1246,55 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         co_return;
     }
     const quint64 revision = m_registryRevision;
+    const bool link = !deviceFile(url);
+    QByteArray downloaded;
+    QString expected;
+    if (link) {
+        QString problem;
+        try {
+            QUrl package = url;
+            if (!url.fileName().endsWith(QLatin1String(".szo"), Qt::CaseInsensitive)) {
+                const QByteArray feed = co_await fetch(url, kCatalogLimit);
+                const QVariantMap entry = QJsonDocument::fromJson(feed).object().toVariantMap();
+                if (!validEntry(entry))
+                    throw std::runtime_error("invalid_feed");
+                package = QUrl(text(entry, "url"));
+                expected = text(entry, "sha256");
+            }
+            downloaded = co_await fetch(package, ProviderPackage::maxArchiveBytes);
+        } catch (const std::exception&) {
+            problem = QStringLiteral("Couldn't download that provider. Check the link and your connection.");
+        }
+        if (!guard)
+            co_return;
+        if (!problem.isEmpty()) {
+            m_inspecting = false;
+            setBusy(QStringLiteral("file"), {});
+            failInspection(requestId, problem);
+            co_return;
+        }
+    }
     struct Result {
         std::optional<ProviderPackageContents> package;
         QString digest;
         QString error;
     };
-    auto result = co_await Async::background([url = std::move(url)] {
+    auto result = co_await Async::background([url, link, downloaded, expected] {
         Result result;
+        const auto read = [&result](const QByteArray& archive) {
+            result.package = ProviderPackage::read(archive, &result.error);
+            if (result.package)
+                result.digest
+                    = QString::fromLatin1(QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex());
+        };
+        if (link) {
+            read(downloaded);
+            if (result.package && !expected.isEmpty() && result.digest != expected) {
+                result.package.reset();
+                result.error = QStringLiteral("The download does not match its published hash");
+            }
+            return result;
+        }
         QFile file;
         if (!openRegularFile(file, url)) {
             result.error = QStringLiteral("Couldn't open that provider package");
@@ -1223,9 +1310,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
             result.error = QStringLiteral("Couldn't read a bounded provider package");
             return result;
         }
-        result.package = ProviderPackage::read(archive, &result.error);
-        if (result.package)
-            result.digest = QString::fromLatin1(QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex());
+        read(archive);
         return result;
     });
     if (!guard)
@@ -1277,7 +1362,8 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         { QStringLiteral("publisher"), manifest.publisher.left(256) }, { QStringLiteral("publisherVerified"), false },
         { QStringLiteral("version"), manifest.version },
         { QStringLiteral("installedVersion"), old ? old->manifest.version : QString() },
-        { QStringLiteral("provenance"), QStringLiteral("local-file") },
+        { QStringLiteral("provenance"), link ? QStringLiteral("link") : QStringLiteral("local-file") },
+        { QStringLiteral("host"), link ? url.host() : QString() },
         { QStringLiteral("installedProvenance"), provenance(manifest.id) },
         { QStringLiteral("isUpdate"), old != nullptr }, { QStringLiteral("capabilities"), manifest.capabilities },
         { QStringLiteral("origins"), manifest.origins },
@@ -1287,10 +1373,10 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         { QStringLiteral("removedOrigins"), difference(oldOrigins, manifest.origins) },
         { QStringLiteral("changes"), accessChanges(old ? &old->manifest : nullptr, manifest) },
         { QStringLiteral("warning"),
-            old ? QStringLiteral("This local-file update is unverified and requires renewed trust. "
+            old ? QStringLiteral("This update is unverified and requires renewed trust. "
                                  "Its code can access saved account credentials and active accounts may restart. "
                                  "The claimed publisher and file hash do not authenticate the publisher.")
-                : QStringLiteral("This local file is unverified. Installing trusts its JavaScript and QML code "
+                : QStringLiteral("This file is unverified. Installing trusts its JavaScript and QML code "
                                  "with credentials supplied to its accounts. The claimed publisher and file hash "
                                  "do not authenticate the publisher.") } };
     inspection->package = std::move(*result.package);

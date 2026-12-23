@@ -716,6 +716,52 @@ SPOOL_TEST_MAIN("provider-store")
         require(!inspectionOutcomes.value(specialRequest).value("error").toString().isEmpty(),
             "the consent inspection path also refuses nonregular files before opening them");
 #endif
+        const QVariantMap missing
+            = classify({ QUrl::fromLocalFile(directory.filePath(QStringLiteral("missing.mkv"))) });
+        const QVariantMap folder = classify({ QUrl::fromLocalFile(directory.path()) });
+        require(missing.value("error").toString().contains(QStringLiteral("missing.mkv"))
+                && folder.value("error").toString().contains(QStringLiteral("folder"))
+                && missing.value("media").toList().isEmpty() && folder.value("media").toList().isEmpty(),
+            "a path that cannot play is refused with its own reason");
+
+        // A provider's link gets the same question as its file; any other link is media.
+        const QString sharedId = QStringLiteral("fixture.shared");
+        const QByteArray shared = ProviderFixture::archive(ProviderFixture::package(sharedId));
+        const QUrl packageLink(QStringLiteral("https://shared.test/fixture.szo"));
+        const QUrl feedLink(QStringLiteral("https://shared.test/spool-provider.json"));
+        const QUrl film(QStringLiteral("https://shared.test/film.mkv"));
+        const QVariantMap links = classify({ packageLink, film, feedLink });
+        require(links.value("packages").toList() == QVariantList { packageLink, feedLink }
+                && links.value("media").toList() == QVariantList { film },
+            "provider links are told apart from media links");
+        const auto inspectLink = [&](const QUrl& url) {
+            const QString request = store.inspectFile(url);
+            waitUntil([&] { return inspectionOutcomes.contains(request); }, "a provider link is inspected");
+            return inspectionOutcomes.value(request);
+        };
+        routes.insert("/shared.test/fixture.szo", shared);
+        const auto publish = [&](const QByteArray& archive) {
+            routes.insert("/shared.test/spool-provider.json",
+                QJsonDocument(QJsonObject::fromVariantMap(
+                                  entryFor(archive, sharedId, QStringLiteral("1.0.0"), packageLink.toString())))
+                    .toJson());
+        };
+        publish(shared);
+        for (const QUrl& url : { packageLink, feedLink }) {
+            const QVariantMap preview = inspectLink(url).value("preview").toMap();
+            require(preview.value("id") == sharedId && preview.value("host") == "shared.test"
+                    && preview.value("publisherVerified") == false && !registry.module(sharedId),
+                "a provider link asks for consent, naming where it came from, before anything installs");
+            store.cancelInspection(preview.value("token").toString());
+        }
+        publish(first);
+        const QVariantMap tampered = inspectLink(feedLink);
+        require(tampered.value("preview").toMap().isEmpty() && !tampered.value("error").toString().isEmpty(),
+            "a download that is not what its feed published is refused");
+        const qsizetype requestsBefore = requested.size();
+        const QVariantMap plain = inspectLink(QUrl(QStringLiteral("http://shared.test/fixture.szo")));
+        require(!plain.value("error").toString().isEmpty() && requested.size() == requestsBefore,
+            "provider code is never fetched over plain http");
     }
 
     {
