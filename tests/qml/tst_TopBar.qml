@@ -397,7 +397,48 @@ TestCase {
         compare(bar.groupMenuOpen, false)
     }
 
+    // An unfolded phone and a tablet hold the bar down their left side.
+    function test_sideRailStacksAndOpensItsMenusBesideIt() {
+        ThemeModule.Metrics.coarsePointer = true
+        capabilities.groupPlayback = true
+        remote.available = true
+        bar.edge = "left"
+        bar.width = 68
+        bar.height = 700
+        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together"]
+        tryVerify(() => button("Watch together").mapToItem(bar, 0, 0).y > button("Settings").mapToItem(bar, 0, 0).y)
+        let previousBottom = 0
+        for (const name of names) {
+            const cell = button(name).parent
+            const place = cell.mapToItem(bar, 0, 0)
+            verify(place.y >= previousBottom - 0.5, name + " overlaps the one above")
+            verify(place.y + cell.height <= bar.height + 0.5, name + " runs off the rail")
+            verify(place.x >= -0.5 && place.x + cell.width <= bar.width + 0.5, name + " is wider than the rail")
+            verify(Math.min(cell.width, cell.height) >= ThemeModule.Metrics.touchTargetPx, name
+                   + " is too small for a finger")
+
+            previousBottom = place.y + cell.height
+        }
+        bar.focusIndex(0)
+        verify(bar.routeKey(Qt.Key_Down, "press", false))
+        verify(button("Search").activeFocus)
+        verify(bar.routeKey(Qt.Key_Up, "press", false))
+        compare(bar.focusedIndex(), 0)
+        verify(bar.routeKey(Qt.Key_Right, "press", false))
+        compare(contentSpy.count, 1)
+        bar.focusIndex(bar.lastIndex())
+        bar.activate()
+        tryVerify(() => bar.groupMenuOpen)
+        const loader = findChild(bar, "groupMenuLoader")
+        tryVerify(() => loader.height > 40)
+        const place = loader.mapToItem(testCase, 0, 0)
+        verify(place.x >= bar.width && place.x + loader.width <= testCase.width, "the menu opens beside the rail")
+        verify(place.y >= 0 && place.y + loader.height <= testCase.height, "the menu stays on the screen")
+        verify(bar.back())
+    }
+
     function cleanup() {
+        ThemeModule.Metrics.coarsePointer = false
         Audit.applyViewport(ThemeModule.Metrics, 1920, 1080, 100, false)
     }
 

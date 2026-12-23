@@ -13,6 +13,7 @@ KeyRouter {
     // A rail across the top of a viewport this narrow is a reach rather than
     // a glance, so it moves to the bottom where a thumb already is.
     readonly property bool navBarAtBottom: lane === "compact"
+    readonly property bool navBarAtSide: Platform.touchscreen && !navBarAtBottom
 
     // The chrome frames the page that is on screen, not the one just asked
     // for. A route change lands on `route` at once, but the page it names
@@ -1279,14 +1280,19 @@ KeyRouter {
                 openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left
-                anchors.right: parent.right
+                width: !root.navBarAtSide ? parent.width : root.setupRoute || Providers.startupChoicePending ? 0 :
+                                                                                                               Math.max(Metrics.topBarHeightPx,
+                                                                                                                        Metrics.touchTargetPx
+                                                                                                                        + Metrics.scaled(
+                                                                                                                            10))
                 // Keep this as ordinary geometry. Conditional anchor bindings are
                 // not ordered when the initial compact lane settles to the real
                 // window lane; top and bottom can briefly coexist and leave the
                 // bar stretched across the viewport.
                 y: root.navBarAtBottom ? Math.max(0, parent.height - height) : 0
-                height: root.setupRoute || Providers.startupChoicePending ? 0 : Metrics.topBarHeightPx
-                edge: root.navBarAtBottom ? "bottom" : "top"
+                height: root.setupRoute || Providers.startupChoicePending ? 0 : root.navBarAtSide ? parent.height :
+                                                                                                    Metrics.topBarHeightPx
+                edge: root.navBarAtSide ? "left" : root.navBarAtBottom ? "bottom" : "top"
                 visible: !root.setupRoute && !Providers.startupChoicePending
                 z: 1
                 // Same reason as the height above: the rail marks where you are,
@@ -1313,8 +1319,10 @@ KeyRouter {
                 objectName: "shellRouteStack"
                 anchors.left: parent.left
                 anchors.right: parent.right
-                y: root.navBarAtBottom ? 0 : navBar.height
-                height: Math.max(0, parent.height - navBar.height - miniPlayer.height - tvRemoteMini.height)
+                anchors.leftMargin: root.navBarAtSide ? navBar.width : 0
+                y: root.navBarAtBottom || root.navBarAtSide ? 0 : navBar.height
+                height: Math.max(0, parent.height - (root.navBarAtSide ? 0 : navBar.height) - miniPlayer.height
+                                 - tvRemoteMini.height)
                 route: root.route
                 shell: root
                 startupReady: App.initialized
@@ -1328,6 +1336,7 @@ KeyRouter {
                 objectName: "shellMiniPlayer"
                 anchors.left: parent.left
                 anchors.right: parent.right
+                anchors.leftMargin: root.navBarAtSide ? navBar.width : 0
                 bottomInset: root.navBarAtBottom ? navBar.height : 0
                 player: root.player
                 remote: RemoteTargets
@@ -1701,7 +1710,8 @@ KeyRouter {
             sourceComponent: DiagnosticsOverlay {
                 route: root.route
                 focusedItemId: RoutePolicy.itemIdFor(root.currentMediaItem())
-                topInset: !root.navBarAtBottom && navBar.visible ? navBar.height + root.safeTopPx : root.safeTopPx
+                topInset: !root.navBarAtBottom && !root.navBarAtSide && navBar.visible ? navBar.height + root.safeTopPx :
+                                                                                         root.safeTopPx
             }
         }
         Rectangle {
