@@ -1624,17 +1624,12 @@ FocusScope {
                 }
                 function scheduleGeometryRelayout() {
                     if (!geometryRelayout.running)
-                        geometryAnchorIndex = topLeftVisibleIndex()
+                        geometryAnchorIndex = shapeAnchor()
                     geometryRelayout.restart()
                 }
 
                 function applyGeometryRelayout() {
-                    forceLayout()
-                    const anchor = count > 0 ? Math.max(0, Math.min(geometryAnchorIndex, count - 1)) : -1
-                    if (anchor === 0)
-                        positionViewAtBeginning()
-                    else if (anchor > 0)
-                        positionViewAtIndex(anchor, GridView.Beginning)
+                    restoreShapeAnchor(geometryAnchorIndex)
                     geometryAnchorIndex = -1
                     requestMoreIfNeeded()
                 }
