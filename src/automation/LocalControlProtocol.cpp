@@ -127,6 +127,14 @@ QString localEndpoint(const QString& registryDirectory, const QString& instance,
 #endif
 }
 
+QString dataDirectoryKey(const QString& path)
+{
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    return canonical.isEmpty()
+        ? QString()
+        : QString::fromLatin1(QCryptographicHash::hash(canonical.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
 bool validInstance(const QString& instance)
 {
     static const QRegularExpression expression(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"));

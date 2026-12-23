@@ -1,7 +1,9 @@
 #pragma once
 
+#include <QList>
 #include <QObject>
 #include <QString>
+#include <QUrl>
 
 #include <functional>
 #include <memory>
@@ -37,6 +39,8 @@ public:
     std::function<void()> stopPlayback;
     std::function<void()> playNext;
     std::function<void()> playPrevious;
+    // Another app wants these opened here.
+    std::function<void(const QList<QUrl>& urls)> openUrls;
 
 signals:
     // The app is between one queue item and the next.

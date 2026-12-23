@@ -1221,7 +1221,8 @@ public:
             }
         }
     }
-    void launch(const QString& executable, const QString& origin, const QString& deviceKind)
+    void launch(
+        const QString& executable, const QString& origin, const QString& deviceKind, const QStringList& media = {})
     {
         if (deviceKind.isEmpty()) {
             app.setProcessEnvironment(environment);
@@ -1236,8 +1237,9 @@ public:
             app.setStandardOutputFile(privateLog("app.stdout.log"));
             app.setStandardErrorFile(privateLog("app.stderr.log"));
             app.start(executable,
-                { "--instance", instance, "--data-dir", environment.value("SPOOL_DATA_HOME"), "--provider-store",
-                    origin + '/' });
+                QStringList { "--instance", instance, "--data-dir", environment.value("SPOOL_DATA_HOME"),
+                    "--provider-store", origin + '/' }
+                    + media);
             require(app.waitForStarted(10000), "built Spool could not start");
         } else {
             device = std::make_unique<DeviceSession>(deviceKind, QFileInfo(screenshotPath).absolutePath(), environment);
@@ -2510,6 +2512,32 @@ QProcessEnvironment isolatedEnvironment(const QString& directory)
 }
 
 namespace AppJourney {
+// A fresh install started with a file plays it, and a second start with
+// another file plays that one in the app that is already open.
+void playsFilesFromTheCommandLine(const QString& app, const QString& control, const QString& origin,
+    const QString& film, const QString& artifactDirectory)
+{
+    const QString directory = artifactDirectory + "/command-line";
+    require(QDir().mkpath(directory), "command-line journey directory could not be created");
+    const auto environment = isolatedEnvironment(directory);
+    const QString second = directory + "/second film.mkv";
+    require(QFile::copy(film, second), "second media fixture could not be copied");
+    Journey journey(control, environment, directory);
+    journey.launch(app, origin, {}, { film });
+    const auto plays = [&](const QString& name) {
+        journey.await(
+            [&] {
+                const auto playback = journey.state(true)["playback"].toObject();
+                return playback["loaded"].toBool() && playback["ready"].toBool()
+                    && playback["title"].toString().contains(name);
+            },
+            "a file named on the command line did not play");
+    };
+    plays("journey");
+    ::run(app, { "--data-dir", environment.value("SPOOL_DATA_HOME"), second }, environment);
+    plays("second film");
+}
+
 int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
 {
     QCoreApplication application(argc, argv);
@@ -2638,6 +2666,11 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                     && !redactedLog.contains(QLatin1String("leak2"))
                     && !redactedLog.contains(QLatin1String("journey-loopback-token")),
                 "offline app log redaction leaked server URL or token");
+        }
+        if (deviceKind.isEmpty() && !emby) {
+            fixturePhase = QStringLiteral("command-line");
+            playsFilesFromTheCommandLine(app, control, fixture.origin(), root.filePath("journey.mkv"), root.path());
+            fixturePhase = QStringLiteral("login");
         }
         Journey journey(control, environment, root.path());
         journey.trackPhase(fixturePhase);
