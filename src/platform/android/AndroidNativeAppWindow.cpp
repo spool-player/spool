@@ -1,9 +1,12 @@
 #include "platform/NativeAppWindow.h"
+#include "platform/PlatformCapabilities.h"
 
 #include <QCoreApplication>
 #include <QExposeEvent>
+#include <QJniEnvironment>
 #include <QJniObject>
 #include <QResizeEvent>
+#include <QStyleHints>
 
 #include <video/out/android_overlay.h>
 
@@ -69,6 +72,15 @@ NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
     setResizeMode(QQuickView::SizeRootObjectToView);
     setTitle(QStringLiteral("Spool"));
     android_overlay_set_callbacks(&PlatformData::overlayAcquire, &PlatformData::overlayPresent, m_platform.get());
+    if (platformCapabilities().isTV)
+        return;
+    // The interface is dark whatever the system's theme, and so must be what
+    // the clock and the gesture bar are drawn for.
+    QStyleHints *hints = QGuiApplication::styleHints();
+    hints->setColorScheme(Qt::ColorScheme::Dark);
+    // Accessibility settings can make this longer.
+    hints->setMousePressAndHoldInterval(
+        QJniObject::callStaticMethod<jint>("android/view/ViewConfiguration", "getLongPressTimeout"));
 }
 
 NativeAppWindow::~NativeAppWindow()
@@ -147,6 +159,72 @@ void NativeAppWindow::exitToLauncher()
         if (activity.isValid())
             activity.callMethod<void>("finishAndRemoveTask");
     });
+}
+
+namespace {
+
+    // The app's own activity. Test bundles run under it too.
+    QJniObject spoolActivity()
+    {
+        const QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        const bool ours = activity.isValid()
+            && QJniEnvironment()->IsInstanceOf(
+                activity.object(), QJniEnvironment().findClass("com/sachk/spool/SpoolActivity"));
+        return ours ? activity : QJniObject();
+    }
+
+} // namespace
+
+void NativeAppWindow::setBackLeavesApp(bool leaves)
+{
+    if (const QJniObject activity = spoolActivity(); activity.isValid())
+        activity.callMethod<void>("setBackLeavesApp", "(Z)V", jboolean(leaves));
+}
+
+// What the system does with Back at the root itself, for the versions that
+// leave it to the app: the task goes behind the launcher and stays as it was.
+void NativeAppWindow::leaveApp()
+{
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([]() {
+        const QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        if (activity.isValid())
+            activity.callMethod<jboolean>("moveTaskToBack", "(Z)Z", jboolean(true));
+    });
+}
+
+void NativeAppWindow::hapticLongPress()
+{
+    if (const QJniObject activity = spoolActivity(); activity.isValid())
+        activity.callMethod<void>("hapticLongPress");
+}
+
+bool NativeAppWindow::touchLevelsAvailable() const
+{
+    return true;
+}
+
+double NativeAppWindow::screenBrightness() const
+{
+    const QJniObject activity = spoolActivity();
+    return activity.isValid() ? double(activity.callMethod<jfloat>("screenBrightness")) : 0;
+}
+
+void NativeAppWindow::setScreenBrightness(double level)
+{
+    if (const QJniObject activity = spoolActivity(); activity.isValid())
+        activity.callMethod<void>("setScreenBrightness", "(F)V", jfloat(level));
+}
+
+double NativeAppWindow::mediaVolume() const
+{
+    const QJniObject activity = spoolActivity();
+    return activity.isValid() ? double(activity.callMethod<jfloat>("mediaVolume")) : 0;
+}
+
+void NativeAppWindow::setMediaVolume(double level)
+{
+    if (const QJniObject activity = spoolActivity(); activity.isValid())
+        activity.callMethod<void>("setMediaVolume", "(F)V", jfloat(level));
 }
 
 QString NativeAppWindow::windowId() const

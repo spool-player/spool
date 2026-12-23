@@ -20,6 +20,7 @@ class NativeAppWindow final : public QQuickView {
     Q_PROPERTY(int overlayWidth READ overlayWidth NOTIFY overlayRevisionChanged)
     Q_PROPERTY(int overlayHeight READ overlayHeight NOTIFY overlayRevisionChanged)
     Q_PROPERTY(qint64 systemMemoryBytes READ systemMemoryBytes CONSTANT)
+    Q_PROPERTY(bool touchLevelsAvailable READ touchLevelsAvailable CONSTANT)
     Q_PROPERTY(bool fullScreen READ fullScreen NOTIFY fullScreenChanged)
     Q_PROPERTY(bool hdrOutput READ hdrOutput NOTIFY hdrOutputChanged)
     Q_PROPERTY(qreal hdrSdrWhiteNits READ hdrSdrWhiteNits NOTIFY hdrOutputChanged)
@@ -99,6 +100,21 @@ public:
     // it. Only a platform where that is a thing a user asks for implements
     // it; elsewhere a window is closed, not exited.
     Q_INVOKABLE void exitToLauncher();
+    // On a handset Back at the top of the app is the system's to carry out, so
+    // it can show where it leads; this says when that is. Elsewhere, and on a
+    // handset too old for it, Back still arrives and leaveApp() answers it.
+    Q_INVOKABLE void setBackLeavesApp(bool leaves);
+    Q_INVOKABLE void leaveApp();
+    // The buzz a handset gives when a long press takes. Silent where there is
+    // no such thing, and where the user has turned it off.
+    Q_INVOKABLE void hapticLongPress();
+    // The panel's brightness and the device's media volume, 0 to 1, for a
+    // finger on the picture. A brightness below 0 hands the panel back.
+    bool touchLevelsAvailable() const;
+    Q_INVOKABLE double screenBrightness() const;
+    Q_INVOKABLE void setScreenBrightness(double level);
+    Q_INVOKABLE double mediaVolume() const;
+    Q_INVOKABLE void setMediaVolume(double level);
 #ifdef Q_OS_MACOS
     Q_INVOKABLE void setTitlebarVisible(bool visible);
     void configureMacOSTitlebar();

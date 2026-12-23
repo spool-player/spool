@@ -264,6 +264,28 @@ bool NativeAppWindow::prepareForPlaybackSurface()
     return !m_platform->windowId.empty();
 }
 
+// Handset manners; nothing here has them.
+void NativeAppWindow::setBackLeavesApp(bool) { }
+void NativeAppWindow::leaveApp()
+{
+    exitToLauncher();
+}
+void NativeAppWindow::hapticLongPress() { }
+bool NativeAppWindow::touchLevelsAvailable() const
+{
+    return false;
+}
+double NativeAppWindow::screenBrightness() const
+{
+    return 0;
+}
+void NativeAppWindow::setScreenBrightness(double) { }
+double NativeAppWindow::mediaVolume() const
+{
+    return 0;
+}
+void NativeAppWindow::setMediaVolume(double) { }
+
 QString NativeAppWindow::windowId() const
 {
     return QString::fromStdString(m_platform->windowId);

@@ -1,8 +1,10 @@
 #include "platform/NativeAppWindow.h"
 
 #include <QExposeEvent>
+#include <QGuiApplication>
 #include <QRegularExpression>
 #include <QResizeEvent>
+#include <QStyleHints>
 
 namespace Spool {
 struct NativeAppWindow::PlatformData { };
@@ -15,6 +17,10 @@ NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
     setColor(Qt::black);
     setResizeMode(QQuickView::SizeRootObjectToView);
     setTitle(QStringLiteral("Spool"));
+#if defined(SPOOL_APPLE_MOBILE)
+    // iOS's own; Qt's default is most of a second.
+    QGuiApplication::styleHints()->setMousePressAndHoldInterval(500);
+#endif
 #ifdef Q_OS_MACOS
     setFlags(flags() | Qt::ExpandedClientAreaHint | Qt::NoTitleBarBackgroundHint);
 #endif
@@ -89,6 +95,28 @@ void NativeAppWindow::exitToLauncher()
 {
     close();
 }
+
+// Handset manners; nothing here has them.
+void NativeAppWindow::setBackLeavesApp(bool) { }
+void NativeAppWindow::leaveApp()
+{
+    exitToLauncher();
+}
+void NativeAppWindow::hapticLongPress() { }
+bool NativeAppWindow::touchLevelsAvailable() const
+{
+    return false;
+}
+double NativeAppWindow::screenBrightness() const
+{
+    return 0;
+}
+void NativeAppWindow::setScreenBrightness(double) { }
+double NativeAppWindow::mediaVolume() const
+{
+    return 0;
+}
+void NativeAppWindow::setMediaVolume(double) { }
 
 QString NativeAppWindow::windowId() const
 {

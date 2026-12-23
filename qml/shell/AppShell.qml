@@ -182,6 +182,18 @@ KeyRouter {
     // Nowhere else asks for this. A desktop window is closed, not exited, and
     // webOS has its own way home that does not come through here.
     readonly property bool backExitsAtRoot: Platform.isAndroid
+    // Nothing left for Back to close, on a handset: the system may take the
+    // gesture and show the home screen behind the app. Every layer back()
+    // knows is named here; one missed would close the app instead of itself.
+    readonly property bool backLeavesApp: backExitsAtRoot && Platform.touchscreen && signedIn && route === "home" &&
+                                          !overlayInputOwned && !shortcutsHelpOpen && !providerInstallDialog.visible &&
+                                          !(fileDropDialog && fileDropDialog.visible) &&
+                                          !remoteGroupConfirmationPending && !providerReviewLoader.item &&
+                                          !providerOverlay && !Downloads.opened && !textInputActive && !navBar.menuOpen
+                                          && !diagnosticsVisible && !itemMenuOpen && !mediaInfoVisible &&
+                                          !updatePrompt.visibleNow && !playerExpanded && !routeStack.loadFailed &&
+                                          !pageInputOwned && !(activePage && activePage.holdsBack)
+    onBackLeavesAppChanged: NativeWindow.setBackLeavesApp(backLeavesApp)
     property int exitConfirmWindowMs: 3000
     property double exitArmedAt: 0
     readonly property bool diagnosticsVisible: Boolean(Settings.values["shell/diagnostics"])
@@ -867,17 +879,6 @@ KeyRouter {
         return videoSurface.openPlaybackSetting(key)
     }
 
-    function releaseTextInput() {
-        let item = root.Window.window ? root.Window.window.activeFocusItem : null
-        while (item) {
-            if (item.releaseTextInput && item.releaseTextInput())
-                return
-            item = item.parent
-        }
-        Qt.inputMethod.hide()
-        InputKeys.focus(routeStack)
-    }
-
     function back() {
         if (updateDialog.open)
             return updateDialog.back()
@@ -910,8 +911,15 @@ KeyRouter {
             return true
         }
         if (textInputActive) {
-            releaseTextInput()
-            return true
+            if (releaseTextInput())
+                return true
+            // This one took focus along with its page, so on a handset its
+            // keyboard goes first and the page next.
+            if (Qt.inputMethod.visible || !Platform.touchscreen) {
+                Qt.inputMethod.hide()
+                InputKeys.focus(routeStack)
+                return true
+            }
         }
         if (navBar.visible && navBar.menuOpen) {
             navBar.back()
@@ -967,6 +975,12 @@ KeyRouter {
     function backAtRoot() {
         if (!backExitsAtRoot)
             return false
+        // A handset's apps go behind the home screen on the first Back and are
+        // found again as they were.
+        if (Platform.touchscreen) {
+            NativeWindow.leaveApp()
+            return true
+        }
         if (exitArmedAt > 0 && Date.now() - exitArmedAt <= exitConfirmWindowMs) {
             exitArmedAt = 0
             NativeWindow.exitToLauncher()
@@ -998,6 +1012,8 @@ KeyRouter {
     }
 
     function openItemMenu(item, anchorItem, context) {
+        if (Metrics.coarsePointer)
+            NativeWindow.hapticLongPress()
         itemMenuLoaded = true
         return itemContextMenuLoader.item ? itemContextMenuLoader.item.openForItem(item || ({}), anchorItem || null,
                                                                                    context || ({})) : false

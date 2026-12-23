@@ -207,6 +207,19 @@ FocusScope {
                            }, key, "release", false)
     }
 
+    // Steps out of the field being typed into. False when no field had
+    // anything to step out to: the walk ends here, short of the router, whose
+    // own function of this name it would otherwise call without end.
+    function releaseTextInput() {
+        let item = router.Window.window ? router.Window.window.activeFocusItem : null
+        while (item && item !== router) {
+            if (item.releaseTextInput && item.releaseTextInput())
+                return true
+            item = item.parent
+        }
+        return false
+    }
+
     function backspaceNavigates() {
         if (textInputActive)
             return backspaceNavigatesInTextInput
@@ -465,7 +478,9 @@ FocusScope {
             }
             return dispatchNormalized(event, key, phase, repeat)
         }
-        Metrics.keyboardFocusActive = true
+        // A handset's Back is a gesture, not a keyboard being picked up.
+        if (!(Metrics.coarsePointer && key === Qt.Key_Back))
+            Metrics.keyboardFocusActive = true
         return dispatchNormalized(event, key, phase, repeat || pressContinuesHold(key))
     }
 

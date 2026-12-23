@@ -231,8 +231,14 @@ FocusScope {
         if (activeLoader !== loader) {
             const previous = activeLoader
             activeLoader = loader
-            if (previous)
+            if (previous) {
                 previous.visible = false
+                // Without a keyboard in use nothing below moves focus to the
+                // new page. Left with the old one, a field there would take it
+                // back when the player closes and raise its keyboard here.
+                if (!Metrics.keyboardFocusActive)
+                    previous.focus = false
+            }
         }
         loader.visible = true
         InputKeys.focus(item)
