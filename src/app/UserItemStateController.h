@@ -53,7 +53,8 @@ public:
     // in a row is asked once per few seconds.
     void refreshAccount(const QString& accountId);
     // The source changed this item and says what it holds now. False when
-    // rows it may join or leave have to be fetched again.
+    // Continue Watching and Next Up, which it may join or leave, have to be
+    // fetched again.
     bool noteSourceState(const QString& itemId, const UserState& state);
     // The player covers the pages: fetch what changed when it is gone.
     void setRefreshHeld(bool held);

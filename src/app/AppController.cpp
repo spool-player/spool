@@ -446,8 +446,11 @@ AppController::AppController(
     });
     connect(m_provider, &Provider::userStateChanged, this, [this](const QString& itemId, const UserState& state) {
         markQueueItemStale(itemId);
-        // The cards show it already; only rows it may join or leave are asked for.
-        if (!m_itemState->noteSourceState(itemId, state))
+        // The cards show it already; only rows it may join or leave are asked
+        // for. A grid may list favourites through a filter or because its
+        // source says so.
+        const bool rowsKept = m_itemState->noteSourceState(itemId, state);
+        if (!rowsKept || state.favorite || libraryQueryFollowsPlays(m_browse->query()))
             m_browse->noteContentChanged();
     });
     connect(m_browse, &BrowseSessionController::refreshRequested, this, &AppController::refreshBrowse);

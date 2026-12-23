@@ -85,7 +85,7 @@ export function createSource(configuration, sourceHost) {
     const browses = [];
     const remoteCommands = [];
     const played = [], reports = [], starts = [], advances = [];
-    let ending = false;
+    let answers = {};
     let offline = false;
     let listing = 'full';
     let missingPage = false;
@@ -115,7 +115,8 @@ export function createSource(configuration, sourceHost) {
             return {};
         },
         announce(args) { sourceHost.emit(args.type, args.payload); return {}; },
-        endPlays() { ending = true; return {}; },
+        // What each kind of report is answered with, by event.
+        answerReports(args) { answers = args; return {}; },
         position(args) {
             items[args.id].resumeTicks = String(args.ticks);
             offline = !!args.offline;
@@ -130,8 +131,7 @@ export function createSource(configuration, sourceHost) {
         report(args) {
             return gated(args.event + ':' + args.itemId, () => {
                 reports.push(args.event);
-                return ending ? {ended: {code: 'stream_limit', severity: 'error',
-                    summary: 'Too many streams are playing.'}} : {};
+                return answers[args.event] || {};
             });
         },
         rename(args) { items[args.id].title = args.title; return {}; },
@@ -152,7 +152,7 @@ export function createSource(configuration, sourceHost) {
         played(args) {
             return gated('played:' + args.itemId, () => { played.push(args.itemId); return {}; });
         },
-        favorite() { return {}; },
+        favorite(args) { return gated('favorite:' + args.itemId, () => ({})); },
         progress() { reports.push('clear'); return {}; },
         expire(args) { expired = args.enabled; return {}; },
         items(args) {
@@ -324,6 +324,11 @@ export function createSource(configuration, sourceHost) {
     void announce(const QString& type, const QVariantMap& payload = {})
     {
         QCoro::waitFor(hub->call(account, QStringLiteral("announce"), { { "type", type }, { "payload", payload } }));
+    }
+
+    void answerReports(const QVariantMap& answers)
+    {
+        QCoro::waitFor(hub->call(account, QStringLiteral("answerReports"), answers));
     }
 
     void changeItems(const QStringList& ids)
@@ -642,6 +647,83 @@ void sourceStatesReplaceFetches()
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the mark lands");
 }
 
+// The grid on screen is fetched again for a state that decides what it lists or
+// in which order, and for no other.
+void sourceStatesRefreshTheGridTheyDecide()
+{
+    Fixture f;
+    f.position(100'000'000);
+    f.app->home()->refreshPlaybackRows();
+    auto *rows = f.app->home()->resumeItems();
+    waitUntil([&] { return rows->count() == 1 && !f.app->home()->loading(); }, "resume shelf loaded");
+    f.openLibrary();
+    turn(700);
+    const auto fetches = [&](const QVariantMap& state) {
+        const auto before = f.browses();
+        f.announce("changed", { { "itemId", "m1" }, { "userState", state } });
+        turn(1000);
+        return f.browses() - before;
+    };
+    const QVariantMap partway { { "played", false }, { "resumeTicks", "200000000" } };
+    require(fetches(partway) == 0, "a new position leaves a grid sorted by name alone");
+    require(fetches({ { "favorite", true } }) == 1, "a favourite may join or leave the grid");
+    const auto before = f.browses();
+    f.app->browse()->setSort("DatePlayed", "Descending");
+    waitUntil([&] { return f.browses() > before && !f.app->browse()->loadingMore(); }, "the grid is sorted again");
+    turn(700);
+    require(fetches(partway) == 1, "a grid sorted by when things were played follows each play");
+    f.app->browse()->setSort("SortName", "Ascending");
+}
+
+// What a source answers to a report reaches the cards like anything else it
+// says: not over a change of the viewer's own that it does not have yet.
+void reportAnswersReachTheCards()
+{
+    Fixture f;
+    f.position(100'000'000);
+    f.app->home()->refreshPlaybackRows();
+    auto *rows = f.app->home()->resumeItems();
+    waitUntil([&] { return rows->count() == 1 && !f.app->home()->loading(); }, "resume shelf loaded");
+    turn(700);
+    // From here on its list cannot be read, so only an answer moves the card.
+    f.position(100'000'000, true);
+    f.app->playQueue()->playNow(f.movies(2), 1);
+    f.play();
+    const auto state = [](const QVariantMap& fields) { return QVariantMap { { "userState", fields } }; };
+    f.answerReports({ { "progress", state({ { "favorite", true } }) } });
+    f.player->setPaused(true);
+    waitUntil([&] { return rows->get(0).favorite; }, "an answer reaches the card");
+
+    f.hold("favorite:m1");
+    f.app->itemState()->setFavorite(f.scoped("m1"), true);
+    waitUntil([&] { return f.heldCalls("favorite:m1") == 1; }, "the viewer's mark is on its way");
+    f.answerReports({ { "progress", state({ { "favorite", false } }) } });
+    const auto answered = f.reports().count("progress");
+    f.player->setPaused(false);
+    waitUntil([&] { return f.reports().count("progress") > answered; }, "the next report is answered");
+    turn(100);
+    require(rows->get(0).favorite, "but not over a mark the source does not have yet");
+    f.release("favorite:m1");
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the mark lands");
+    turn(2200); // Its own echo is not trusted before this.
+
+    f.hold("progress:m1");
+    f.hold("stop:m1");
+    f.answerReports({ { "progress", state({ { "resumeTicks", "50000000" } }) },
+        { "stop", state({ { "resumeTicks", "330000000" } }) } });
+    f.player->setPaused(true);
+    waitUntil([&] { return f.heldCalls("progress:m1") == 1; }, "a report is on its way");
+    f.player->stop();
+    waitUntil([&] { return !f.player->sessionActive(); }, "the viewer stops");
+    const qint64 stoppedAt = rows->get(0).resumeTicks;
+    f.release("progress:m1");
+    waitUntil([&] { return f.heldCalls("stop:m1") == 1; }, "the stop follows it");
+    require(stoppedAt > 50'000'000 && rows->get(0).resumeTicks == stoppedAt,
+        "an answer from before the stop does not move the card back");
+    f.release("stop:m1");
+    waitUntil([&] { return rows->get(0).resumeTicks == 330'000'000; }, "the stop's own answer does");
+}
+
 // However often a source says it may have missed changes, its lists are read
 // at once and then at most every few seconds.
 void staleSourcesAreReadOnceABurst()
@@ -694,7 +776,10 @@ void sourceEndedPlayExplainsItself()
     Fixture f;
     f.app->playQueue()->playNow(f.movies(3), 1);
     f.play();
-    QCoro::waitFor(f.hub->call(f.account, "endPlays"));
+    f.answerReports({ { "progress",
+        QVariantMap { { "ended",
+            QVariantMap { { "code", "stream_limit" }, { "severity", "error" },
+                { "summary", "Too many streams are playing." } } } } } });
     f.player->setPaused(true);
     waitUntil([&] { return !f.player->sessionActive() && f.errorToasts == 1; }, "the source ends the play");
     turn(300);
@@ -1116,6 +1201,8 @@ SPOOL_TEST_MAIN("app-controller")
     itemChangesRefreshOnlyTheGridOnScreen();
     itemChangesRefreshOpenDetails();
     sourceStatesReplaceFetches();
+    sourceStatesRefreshTheGridTheyDecide();
+    reportAnswersReachTheCards();
     staleSourcesAreReadOnceABurst();
     advancingSaysSo();
     sourceEndedPlayExplainsItself();

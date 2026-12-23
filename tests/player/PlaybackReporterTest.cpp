@@ -347,6 +347,22 @@ void reasonsSurviveRetries()
         "a stop says what follows and repeats the known length");
 }
 
+// A report that waits is replaced by the next one, but not its reason.
+void reasonsSurviveWaiting()
+{
+    ReportingSource source;
+    source.holdStart = true;
+    PlaybackReporter reporter(&source);
+    reporter.start(session(), 1, 100, false);
+    reporter.reportProgress(1, true, 1, 100, false, QStringLiteral("pause"));
+    reporter.reportProgress(2, true, 1, 100, false);
+    require(source.calls.size() == 1, "progress waits for the start");
+    source.release(0);
+    waitUntil([&] { return source.calls.size() == 2; }, "the waiting report follows the start");
+    require(source.calls[1]->ticks == 2 && source.calls[1]->session.report.reason == QStringLiteral("pause"),
+        "a tick that overtakes a waiting pause still says there was one");
+}
+
 void sourceEndsPlay()
 {
     ReportingSource source;
@@ -420,6 +436,7 @@ SPOOL_TEST_MAIN("playback-reporter")
     acceptedStops();
     retryOrdering();
     reasonsSurviveRetries();
+    reasonsSurviveWaiting();
     sourceEndsPlay();
     destructionDuringReport();
     std::cout << "playback-reporter: cadence, barriers, stop races and teardown passed\n";
