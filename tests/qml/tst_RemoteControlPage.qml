@@ -25,6 +25,7 @@ TestCase {
         property bool queueHasMore: false
         property bool queueBusy: false
         property bool busy: false
+        property bool commandBusy: false
         property string problem: ""
         property bool chooserVisible: false
         property bool queueVisible: false
@@ -119,6 +120,7 @@ TestCase {
         Metrics.keyboardFocusActive = true
         Metrics.baselinePx = 1440
         Metrics.pixelsPerMm = 3.8
+        player.sessionActive = true
         remote.previewAt = -1
         remote.selectedTargetId = ""
         remote.selectedTarget = ({})
@@ -157,6 +159,7 @@ TestCase {
                 ]
         remote.sent = []
         remote.busy = false
+        remote.commandBusy = false
         remote.queueBusy = false
         app.transfers = 0
     }
@@ -381,6 +384,130 @@ TestCase {
         verify(findChild(item, "remoteSeekBar").visible)
     }
 
+    function test_sectionsAndRepeat() {
+        preparePlayback()
+        remote.state = Object.assign({}, remote.state, {
+                                         commands: remote.state.commands.concat(["audioTrack"]),
+                                         audioTracks: [
+                                             {
+                                                 id: "1",
+                                                 label: "English 5.1"
+                                             }
+                                         ]
+                                     })
+        const item = page()
+        verify(waitForRendering(item))
+        const headings = item.rows.filter(row => row.section)
+        compare(headings.map(row => row.label), ["Sound", "Audio", "Subtitles", "Playback", "Queue", "Devices"])
+        verify(headings.every(row => !item.actionable(row)))
+        compare(item.rows.find(row => row.key === "audio:1").label, "English 5.1")
+        compare(item.rows.find(row => row.key === "subtitle:7").label, "English")
+        const modes = ["RepeatNone", "RepeatAll", "RepeatOne"]
+        const labels = ["Off", "All", "One"]
+        for (let i = 0; i < modes.length; ++i) {
+            remote.state = Object.assign({}, remote.state, {
+                                             repeatMode: modes[i]
+                                         })
+            const repeat = item.rows.filter(row => row.command?.action === "repeat")
+            compare(repeat.length, 1)
+            compare(repeat[0].label, "Repeat: " + labels[i])
+            activate(item, "repeat")
+            compare(remote.sent[i].mode, modes[(i + 1) % modes.length])
+        }
+        item.focusMenu(0)
+        compare(item.focusedKey, "volume")
+        remote.state = Object.assign({}, remote.state, {
+                                         volume: undefined
+                                     })
+        verify(item.focusedIndex >= 0 && !item.rows[item.lastFocusedIndex].section)
+    }
+
+    function test_unfoldedSectionsFit() {
+        preparePlayback()
+        player.sessionActive = false
+        Metrics.mobileLayout = Metrics.coarsePointer = true
+        Metrics.keyboardFocusActive = false
+        Metrics.baselinePx = 720
+        Metrics.pixelsPerMm = 6.3
+        Metrics.viewportWidth = 1047
+        Metrics.viewportHeight = 790
+        remote.state = Object.assign({}, remote.state, {
+                                         commands: remote.state.commands.concat(["audioTrack", "shuffle", "mute"]),
+                                         audioTracks: [
+                                             {
+                                                 id: "1",
+                                                 label: "English 5.1"
+                                             }
+                                         ],
+                                         shuffled: false,
+                                         muted: false
+                                     })
+        const item = createTemporaryObject(pageComponent, testCase, {
+                                               width: 1047,
+                                               height: 790
+                                           })
+        verify(waitForRendering(item))
+        const list = findChild(item, "remoteControlsList")
+        const chooser = item.rows.findIndex(row => row.key === "chooser")
+        verify(chooser > 0)
+        for (let i = 0; i <= chooser; ++i) {
+            const delegate = list.itemAtIndex(i)
+            verify(delegate && delegate.y + delegate.height <= list.height, item.rows[i].key)
+            if (!item.rows[i].section)
+                verify(delegate.height >= Metrics.touchTargetPx)
+        }
+    }
+
+    function test_transportDuringDiscovery() {
+        preparePlayback()
+        const item = page()
+        remote.busy = true
+        const buttons = ["previous", "toggle", "next"]
+        for (const key of buttons) {
+            const button = findChild(item, "remote-" + key)
+            verify(button.enabled)
+            item.pressTransport(key)
+        }
+        compare(remote.sent.map(command => command.action), ["previous", "pause", "next"])
+        remote.commandBusy = true
+        verify(!findChild(item, "remote-toggle").enabled)
+        item.pressTransport("toggle")
+        compare(remote.sent.length, 3)
+    }
+
+    function test_volumeDragDuringCommand() {
+        preparePlayback()
+        const item = page()
+        verify(waitForRendering(item))
+        const slider = findChild(item, "remoteVolume")
+        verify(slider && slider.width > 100)
+        mousePress(slider, slider.width / 4, slider.height / 2)
+        verify(slider.dragging)
+        remote.busy = remote.commandBusy = true
+        const stillDragging = slider.enabled && slider.dragging
+        mouseMove(slider, slider.width * 0.75, slider.height / 2)
+        mouseRelease(slider, slider.width * 0.75, slider.height / 2)
+        verify(stillDragging)
+        compare(remote.sent.length, 1)
+        compare(remote.sent[0].action, "volume")
+        fuzzyCompare(remote.sent[0].value, 75, 2)
+        item.activate()
+        compare(item.editingKey, "volume")
+    }
+
+    function test_transportOutlineFollowsFocus() {
+        preparePlayback()
+        Metrics.keyboardFocusActive = false
+        const item = page()
+        const toggle = findChild(item, "remote-toggle")
+        compare(toggle.background.border.width, 0)
+        Metrics.keyboardFocusActive = true
+        verify(toggle.background.border.width > 0)
+        item.routeKey(Qt.Key_Right, "press", false)
+        compare(toggle.background.border.width, 0)
+        verify(findChild(item, "remote-forward").background.border.width > 0)
+    }
+
     function test_transportTraversal() {
         preparePlayback()
         const item = page()
@@ -405,26 +532,40 @@ TestCase {
         item.routeKey(Qt.Key_Down, "press", false)
         item.routeKey(Qt.Key_Down, "press", false)
         for (let i = 0; i < item.rows.length; ++i) {
+            if (item.rows[i].section)
+                continue
             compare(item.focusedIndex, i)
             item.routeKey(Qt.Key_Down, "press", false)
         }
+        for (let i = item.rows.length - 1; i >= 0; --i) {
+            if (item.rows[i].section)
+                continue
+            compare(item.focusedIndex, i)
+            item.routeKey(Qt.Key_Up, "press", false)
+        }
+        compare(item.focusedKey, "toggle")
+        item.routeKey(Qt.Key_Down, "press", false)
+        compare(item.focusedKey, "volume")
         item.routeKey(Qt.Key_Left, "press", false)
         compare(item.focusedKey, "toggle")
         verify(!item.back())
     }
 
     function test_longPositionReadoutAndTouchTargets_data() {
-        return [[384, 900], [412, 915], [915, 412], [1047, 790], [790, 1047], [1280, 800], [1920, 1080], [384, 480,
-                                                                                                          true]].map(
-                    size => ({
-                        tag: size.join("x"),
-                        width: size[0],
-                        height: size[1],
-                        compact: Boolean(size[2])
-                    }))
+        const sizes = [[384, 900], [412, 915], [915, 412], [1047, 790], [790, 1047], [1280, 800], [1920, 1080], [384,
+                                                                                                                 480, true]]
+        const cases = []
+        for (const size of sizes)
+            cases.push({
+                           tag: size.join("x"),
+                           width: size[0],
+                           height: size[1],
+                           compact: Boolean(size[2])
+                       })
+        return cases
     }
 
-        function test_longPositionReadoutAndTouchTargets(data) {
+    function test_longPositionReadoutAndTouchTargets(data) {
         preparePlayback()
         Metrics.viewportWidth = data.width
         Metrics.viewportHeight = data.height
@@ -435,13 +576,13 @@ TestCase {
         remote.positionTicks = String((1 * 3600 + 24 * 60 + 32) * 10000000)
         remote.runtimeTicks = String((2 * 3600 + 18 * 60 + 45) * 10000000)
         remote.state = Object.assign({}, remote.state, {
-        artwork: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12PocFkFAALOAXd9ePsRAAAAAElFTkSuQmCC"
-    })
+                                         artwork: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12PocFkFAALOAXd9ePsRAAAAAElFTkSuQmCC"
+                                     })
         const item = createTemporaryObject(pageComponent, testCase, {
-        width: data.width,
-        height: data.height,
-        compact: data.compact
-    })
+                                               width: data.width,
+                                               height: data.height,
+                                               compact: data.compact
+                                           })
         verify(item)
         verify(waitForRendering(item))
         const seek = findChild(item, "remoteSeekBar")
@@ -460,45 +601,47 @@ TestCase {
         const timeline = seek.mapToItem(item, 0, 0)
         verify(timeline.x >= 0 && timeline.x + seek.width <= item.width)
         verify(menu.y + view.height <= item.height + 1 && view.height >= Metrics.touchTargetPx)
+        if (data.width === 790 || data.width === 1047)
+            verify(findChild(item, "remote-toggle").mapToItem(item, 0, 0).y > item.height * 0.8)
         let right = 0
         for (const name of ["previous", "back", "toggle", "forward", "next"]) {
-        const button = findChild(item, "remote-" + name)
-        verify(button && button.visible)
-        const point = button.mapToItem(item, 0, 0)
-        verify(button.width >= Metrics.touchTargetPx && button.height >= Metrics.touchTargetPx)
-        verify(point.x >= right && point.x + button.width <= item.width)
-        verify(point.y >= timeline.y + seek.height - 1 && point.y + button.height <= item.height)
-        verify(item.twoPanes ? point.x + button.width <= menu.x : point.y + button.height <= menu.y)
-        right = point.x + button.width
-    }
+            const button = findChild(item, "remote-" + name)
+            verify(button && button.visible)
+            const point = button.mapToItem(item, 0, 0)
+            verify(button.width >= Metrics.touchTargetPx && button.height >= Metrics.touchTargetPx)
+            verify(point.x >= right && point.x + button.width <= item.width)
+            verify(point.y >= timeline.y + seek.height - 1 && point.y + button.height <= item.height)
+            verify(item.twoPanes ? point.x + button.width <= menu.x : point.y + button.height <= menu.y)
+            right = point.x + button.width
+        }
         for (const name of ["remoteTitle", "remoteDevice"]) {
-        const label = findChild(item, name)
-        verify(!label.truncated && label.height >= label.contentHeight)
-        verify(label.mapToItem(item, 0, label.height).y <= timeline.y)
-    }
+            const label = findChild(item, name)
+            verify(!label.truncated && label.height >= label.contentHeight)
+            verify(label.mapToItem(item, 0, label.height).y <= timeline.y)
+        }
     }
 
-        function test_keyHintHiddenWhenPointerOrTouchActive() {
+    function test_keyHintHiddenWhenPointerOrTouchActive() {
         const prevKeyboard = Metrics.keyboardFocusActive
         const prevPointer = Metrics.pointerActive
         const prevCoarse = Metrics.coarsePointer
         try {
-        const item = page()
-        const hint = findChild(item, "remoteControlHint")
-        verify(hint)
-        Metrics.keyboardFocusActive = true
-        Metrics.pointerActive = false
-        Metrics.coarsePointer = false
-        compare(hint.visible, !Platform.touchscreen)
-        Metrics.pointerActive = true
-        compare(hint.visible, false)
-        Metrics.pointerActive = false
-        Metrics.coarsePointer = true
-        compare(hint.visible, false)
-    } finally {
-        Metrics.keyboardFocusActive = prevKeyboard
-        Metrics.pointerActive = prevPointer
-        Metrics.coarsePointer = prevCoarse
+            const item = page()
+            const hint = findChild(item, "remoteControlHint")
+            verify(hint)
+            Metrics.keyboardFocusActive = true
+            Metrics.pointerActive = false
+            Metrics.coarsePointer = false
+            compare(hint.visible, !Platform.touchscreen)
+            Metrics.pointerActive = true
+            compare(hint.visible, false)
+            Metrics.pointerActive = false
+            Metrics.coarsePointer = true
+            compare(hint.visible, false)
+        } finally {
+            Metrics.keyboardFocusActive = prevKeyboard
+            Metrics.pointerActive = prevPointer
+            Metrics.coarsePointer = prevCoarse
+        }
     }
-    }
-    }
+}

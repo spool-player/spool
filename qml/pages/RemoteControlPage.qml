@@ -55,9 +55,10 @@ FocusScope {
     readonly property bool headerFocused: (focusedKey === "seek" && seekKnown) || transport.includes(focusedKey)
     readonly property var rows: buildRows()
     readonly property int focusedIndex: rows.findIndex(row => row.key === focusedKey)
-    property int lastFocusedIndex: 0
-    onFocusedIndexChanged: if (focusedIndex >= 0)
-                               lastFocusedIndex = focusedIndex
+    property int menuAnchor: 0
+    readonly property int lastFocusedIndex: menuIndex(Math.min(menuAnchor, rows.length - 1), 1)
+    onFocusedIndexChanged: if (focusedIndex >= 0 && !rows[focusedIndex].section)
+                               menuAnchor = focusedIndex
     readonly property var preview: snapshot.preview || null
     readonly property bool previewActive: visible && !customContext && editingKey === "seek" && preview !== null
                                           && remote.trickplayAvailable
@@ -95,6 +96,12 @@ FocusScope {
                                  enabled: true
                              }, extra || {})
     }
+    function section(key, label) {
+        return row("section:" + key, label, "", {
+                       section: true,
+                       enabled: false
+                   })
+    }
     function deviceRows() {
         const result = compact ? [] : [row("chooser", choosing ? "Hide device chooser" : "Choose playback device",
                                            "devices")]
@@ -115,6 +122,12 @@ FocusScope {
             }
             result.push(row("refresh", "Refresh devices", "refresh"))
         }
+        if (attached) {
+            result.unshift(section("devices", qsTr("Devices")))
+            if (selected.customControls)
+                result.push(row("advanced", "Advanced device controls", "settings_remote"))
+            result.push(row("disconnect", "Control this device instead", "tv"))
+        }
         return result
     }
     function buildRows() {
@@ -123,31 +136,30 @@ FocusScope {
             result.push(row("local", "Browse and play on this device", "home"))
             return result
         }
-        if (supports("volume") && snapshot.volume !== undefined)
+        const volume = supports("volume") && snapshot.volume !== undefined
+        const mute = supports("mute") && snapshot.muted !== undefined
+        if (volume || mute)
+            result.push(section("sound", qsTr("Sound")))
+        if (volume)
             result.push(row("volume", "Volume", "volume_up", {
                                 adjustable: true
                             }))
-        if (supports("mute") && snapshot.muted !== undefined)
+        if (mute)
             result.push(row("mute", snapshot.muted ? "Unmute" : "Mute", "volume_off", {
                                 command: {
                                     action: "mute",
                                     value: !snapshot.muted
                                 }
                             }))
-        if (localPlayer.sessionActive && supports("play"))
-            result.push(row("transfer", "Transfer this device’s playback here", "cast"))
-        if (supports("stop"))
-            result.push(row("stop", "Stop", "stop", {
-                                command: {
-                                    action: "stop"
-                                }
-                            }))
         for (const kind of ["audio", "subtitle"]) {
             if (!supports(kind + "Track"))
                 continue
             const tracks = snapshot[kind + "Tracks"] || []
+            if (kind === "audio" && !tracks.length)
+                continue
+            result.push(section(kind, kind === "audio" ? qsTr("Audio") : qsTr("Subtitles")))
             if (kind === "subtitle")
-                result.push(row("subtitle:off", "Subtitles: Off", "subtitles", {
+                result.push(row("subtitle:off", qsTr("Off"), "subtitles", {
                                     checked: tracks.length > 0 && !tracks.some(track => track.selected),
                                     command: {
                                         action: "subtitleTrack",
@@ -155,8 +167,7 @@ FocusScope {
                                     }
                                 }))
             for (const track of tracks)
-                result.push(row(kind + ":" + track.id, (kind === "audio" ? "Audio: " : "Subtitles: ") + track.label,
-                                kind === "audio" ? "audiotrack" : "subtitles", {
+                result.push(row(kind + ":" + track.id, track.label, kind === "audio" ? "audiotrack" : "subtitles", {
                                     checked: track.selected,
                                     command: {
                                         action: kind + "Track",
@@ -164,18 +175,30 @@ FocusScope {
                                     }
                                 }))
         }
+        const transfer = localPlayer.sessionActive && supports("play")
+        const shuffle = supports("shuffle") && snapshot.shuffled !== undefined
+        if (transfer || supports("stop") || supports("repeat") || shuffle)
+            result.push(section("playback", qsTr("Playback")))
+        if (transfer)
+            result.push(row("transfer", "Transfer this device’s playback here", "cast"))
+        if (supports("stop"))
+            result.push(row("stop", "Stop", "stop", {
+                                command: {
+                                    action: "stop"
+                                }
+                            }))
         if (supports("repeat")) {
-            for (const mode of ["RepeatNone", "RepeatAll", "RepeatOne"])
-                result.push(row("repeat:" + mode, mode === "RepeatNone" ? "Repeat off" : mode === "RepeatAll"
-                                                                          ? "Repeat all" : "Repeat one", "repeat", {
-                                    checked: snapshot.repeatMode === mode,
-                                    command: {
-                                        action: "repeat",
-                                        mode: mode
-                                    }
-                                }))
+            const modes = ["RepeatNone", "RepeatAll", "RepeatOne"]
+            const labels = [qsTr("Repeat: Off"), qsTr("Repeat: All"), qsTr("Repeat: One")]
+            const current = Math.max(0, modes.indexOf(snapshot.repeatMode))
+            result.push(row("repeat", labels[current], "repeat", {
+                                command: {
+                                    action: "repeat",
+                                    mode: modes[(current + 1) % modes.length]
+                                }
+                            }))
         }
-        if (supports("shuffle") && snapshot.shuffled !== undefined)
+        if (shuffle)
             result.push(row("shuffle", snapshot.shuffled ? "Disable shuffle" : "Enable shuffle", "shuffle", {
                                 checked: snapshot.shuffled,
                                 command: {
@@ -183,6 +206,7 @@ FocusScope {
                                     value: !snapshot.shuffled
                                 }
                             }))
+        result.push(section("queue", qsTr("Queue")))
         result.push(row("queue", queueOpen ? "Hide queue" : "Show queue", "queue_music"))
         if (queueOpen) {
             const entries = remote.queue || []
@@ -245,9 +269,6 @@ FocusScope {
         }
         if (!compact)
             result.push(...deviceRows())
-        if (selected.customControls)
-            result.push(row("advanced", "Advanced device controls", "settings_remote"))
-        result.push(row("disconnect", "Control this device instead", "tv"))
         return result
     }
     function syncVisibility() {
@@ -311,7 +332,7 @@ FocusScope {
                             key: rows[i].key
                         })
         if (!rows.some(entry => entry.key === focusedKey) && !headerFocused) {
-            focusedKey = rows.length ? rows[Math.min(lastFocusedIndex, rows.length - 1)].key : ""
+            focusedKey = rows[lastFocusedIndex]?.key || ""
             editingKey = ""
             Qt.callLater(revealFocusedRow)
         }
@@ -333,8 +354,9 @@ FocusScope {
             return false
         if (entry.entryId && remote.queueBusy)
             return false
-        return !remote.busy || (!entry.command && !entry.adjustable && entry.key !== "refresh" && entry.key
-                                !== "transfer" && !entry.targetId)
+        if (entry.command || entry.key === "transfer")
+            return !remote.commandBusy
+        return !remote.busy || (entry.key !== "refresh" && !entry.targetId)
     }
     function timeLabel(seconds) {
         if (!isFinite(seconds))
@@ -382,7 +404,9 @@ FocusScope {
         commitEditing()
     }
     function focusTransport() {
-        focusedKey = transport.includes("toggle") ? "toggle" : transport[0] || (seekKnown ? "seek" : rows[0]?.key || "")
+        focusedKey = transport.includes("toggle") ? "toggle" : transport[0] || (seekKnown ? "seek" :
+                                                                                            rows[lastFocusedIndex]?.key
+                                                                                            || "")
     }
     function pressTransport(key) {
         editingKey = ""
@@ -390,7 +414,7 @@ FocusScope {
         InputKeys.focus(root)
         if (key === "back" || key === "forward")
             remote.seekRelativeMs(key === "back" ? -10000 : 10000)
-        else if (!remote.busy)
+        else if (!remote.commandBusy)
             remote.send({
                             action: key === "toggle" ? toggleAction : key
                         })
@@ -488,22 +512,29 @@ FocusScope {
         if (editingKey)
             commitEditing()
         const down = key === Qt.Key_Down
+        const step = down ? 1 : -1
+        const next = menuIndex(focusedIndex + step, step)
         if (down && focusedKey === "seek" && transport.length)
             focusTransport()
-        else if (!down && focusedIndex === 0 && transport.length)
+        else if (next >= 0)
+            focusMenu(next)
+        else if (!down && focusedIndex >= 0 && transport.length)
             focusTransport()
-        else if (!down && (control >= 0 || focusedIndex === 0) && seekKnown)
+        else if (!down && focusedKey !== "seek" && seekKnown)
             focusedKey = "seek"
-        else if (!down && focusedIndex <= 0) {
-            if (shell)
-                shell.focusNavBar()
-        } else
-            focusMenu(focusedIndex + (down ? 1 : -1))
+        else if (!down && shell)
+            shell.focusNavBar()
         return true
     }
+    function menuIndex(index, step) {
+        while (rows[index]?.section)
+            index += step
+        return rows[index] ? index : -1
+    }
     function focusMenu(index) {
-        if (rows.length) {
-            focusedKey = rows[Math.min(rows.length - 1, Math.max(0, index))].key
+        const next = menuIndex(Math.min(rows.length - 1, Math.max(0, index)), 1)
+        if (next >= 0) {
+            focusedKey = rows[next].key
             revealFocusedRow()
         }
     }
@@ -525,10 +556,11 @@ FocusScope {
         required property string control
         objectName: "remote-" + control
         visible: root.transport.includes(control)
-        enabled: control === "back" || control === "forward" || !root.remote.busy
+        enabled: control === "back" || control === "forward" || !root.remote.commandBusy
         Layout.preferredWidth: root.buttonSize
         Layout.preferredHeight: root.buttonSize
         selected: control === "toggle"
+        chromeless: selected
         iconRatio: selected ? 0.86 : 0.66
         focused: Metrics.keyboardFocusActive && root.focusedKey === control
         focusOnClick: false
@@ -559,9 +591,11 @@ FocusScope {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.margins: panel.padding
+                height: panel.stacked ? panel.height - 2 * panel.padding : implicitHeight
                 spacing: root.compact ? 0 : Metrics.scaled(8)
                 GridLayout {
                     Layout.fillWidth: true
+                    Layout.fillHeight: panel.stacked
                     columns: panel.stacked ? 1 : 2
                     rowSpacing: Metrics.scaled(18)
                     columnSpacing: Metrics.scaled(16)
@@ -570,6 +604,7 @@ FocusScope {
                         visible: source.toString().length > 0
                         source: root.snapshot.artwork || ""
                         Layout.alignment: Qt.AlignHCenter
+                        Layout.fillHeight: panel.stacked
                         Layout.preferredHeight: panel.stacked ? Math.min(layout.height * 0.42, controls.width * 0.86) :
                                                                 Metrics.scaled(root.compact || root.twoPanes ? 72 : 120)
                         Layout.preferredWidth: panel.stacked ? controls.width : Layout.preferredHeight * 2 / 3
@@ -579,6 +614,8 @@ FocusScope {
                     }
                     ColumnLayout {
                         Layout.fillWidth: true
+                        Layout.fillHeight: false
+                        Layout.alignment: panel.stacked ? Qt.AlignBottom : Qt.AlignVCenter
                         spacing: Metrics.scaled(4)
                         AppText {
                             objectName: "remoteTitle"
@@ -675,6 +712,7 @@ FocusScope {
                 }
                 RowLayout {
                     visible: root.transport.length > 0
+                    Layout.fillHeight: false
                     Layout.alignment: Qt.AlignHCenter
                     spacing: Math.max(0, Math.min(Metrics.scaled(16), (controls.width - 5 * root.buttonSize) / 4))
                     TransportButton {
@@ -764,7 +802,6 @@ FocusScope {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 minimumInteractionHeight: 0
-                                enabled: !root.remote.busy
                                 accented: true
                                 to: 100
                                 value: root.adjustmentValue("volume")
@@ -800,6 +837,9 @@ FocusScope {
                             label: entry.label || ""
                             detail: entry.detail || ""
                             iconName: entry.icon || ""
+                            section: Boolean(entry.section)
+                            // Only headings can give up space on a short touch layout.
+                            height: section && Metrics.mobileLayout ? Metrics.scaled(20) : baseRowHeight
                             checked: Boolean(entry.checked)
                             highlighted: Metrics.keyboardFocusActive && root.focusedKey === entry.key
                             actionable: root.actionable(entry)
@@ -807,8 +847,14 @@ FocusScope {
                                 root.perform(entry)
                                 InputKeys.focus(root)
                             }
-                            Accessible.role: Accessible.Button
-                            Accessible.name: label
+                            Accessible.role: section ? Accessible.StaticText : Accessible.Button
+                            Accessible.name: {
+                                if (entry.command?.action === "audioTrack")
+                                    return qsTr("Audio: %1").arg(label)
+                                if (entry.command?.action === "subtitleTrack")
+                                    return qsTr("Subtitles: %1").arg(label)
+                                return label
+                            }
                             Accessible.description: detail
                             Accessible.selected: checked
                             Accessible.focusable: actionable
