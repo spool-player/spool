@@ -287,6 +287,17 @@ ColumnLayout {
         wrapMode: Text.Wrap
     }
 
+    SecondaryText {
+        readonly property var names: root.module?.unknownCapabilities ?? []
+        objectName: "unknownCapabilities"
+        Layout.fillWidth: true
+        visible: names.length > 0
+        text: "Asks for features this version of Spool does not have: " + names.join(", ")
+        color: Theme.textMuted
+        font.pixelSize: Metrics.metaSizePx
+        wrapMode: Text.Wrap
+    }
+
     Component {
         id: pickerComponent
         OptionPickerDialog {

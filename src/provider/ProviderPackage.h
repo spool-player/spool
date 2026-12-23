@@ -27,6 +27,9 @@ struct ProviderManifest {
     QString entry;
     QString homepage;
     QStringList capabilities;
+    // Features the provider uses where the host has them, as declared: names
+    // this host does not know included.
+    QStringList optionalCapabilities;
     // Origins every account may reach besides the ones it was configured
     // with; "*" allows any HTTP(S) origin.
     QStringList origins;
@@ -40,6 +43,10 @@ struct ProviderManifest {
     {
         return ui.contains(QStringLiteral("login"));
     }
+    // The optional capabilities this host has.
+    QStringList knownOptionalCapabilities() const;
+    // The ones only another version of Spool has.
+    QStringList unknownOptionalCapabilities() const;
     static std::optional<ProviderManifest> parse(const QByteArray& json, QString *error = nullptr);
     bool operator==(const ProviderManifest&) const = default;
 };
