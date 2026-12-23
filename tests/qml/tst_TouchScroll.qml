@@ -82,6 +82,54 @@ TestCase {
         compare(refresher.refreshing, false)
     }
 
+    // The view stands still at its edge while a throw runs on past it, so what
+    // is left of the throw shows only in the next swipe, which it swallowed.
+    function test_swipeAfterAThrowPastTheTopScrolls() {
+        page.contentHeight = 6000
+        try {
+            const down = touchEvent(page)
+            down.press(0, page, 200, 10).commit()
+            for (let y = 86; y <= 390; y += 76) {
+                wait(12)
+                down.move(0, page, 200, y).commit()
+            }
+            down.release(0, page, 200, 390).commit()
+            compare(refreshes, 1)
+            wait(400)
+            const up = touchEvent(page)
+            up.press(0, page, 200, 390).commit()
+            for (let y = 370; y >= 190; y -= 20) {
+                wait(16)
+                up.move(0, page, 200, y).commit()
+            }
+            verify(page.contentY > 130, "the list followed the finger only " + page.contentY)
+            up.release(0, page, 200, 190).commit()
+            compare(refreshes, 1, "scrolling away is not a pull")
+        } finally {
+            page.cancelFlick()
+            page.contentY = 0
+            page.contentHeight = 300
+        }
+    }
+
+    function test_throwTurnsBackAtTheEnd() {
+        rows = 40
+        list.positionViewAtEnd()
+        const end = list.contentY
+        list.contentY = end - 300
+        swipe(-55)
+        tryVerify(() => list.contentY === end)
+        wait(400)
+        const back = touchEvent(list)
+        back.press(0, list, 200, 100).commit()
+        for (let y = 120; y <= 300; y += 20) {
+            wait(16)
+            back.move(0, list, 200, y).commit()
+        }
+        verify(end - list.contentY > 130, "the list followed the finger only " + (end - list.contentY))
+        back.release(0, list, 200, 300).commit()
+    }
+
     function test_pullTakenBackRefreshesNothing() {
         const touch = pull(300)
         for (let y = 300; y >= 40; y -= 20) {

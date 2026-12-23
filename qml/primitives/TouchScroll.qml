@@ -26,6 +26,9 @@ QtObject {
                                                              || view.contentWidth > view.width)
     property real topSpeed: Metrics.maximumFlickVelocityPx
     property real braking: Metrics.flickDecelerationPx
+    // How far past an edge a throw may run before it is turned back.
+    readonly property real edgeGive: Metrics.scaled(48)
+    property bool turnedBack: false
     // Where the finger had the content, and when, over its last moments.
     property var trail: []
 
@@ -61,24 +64,56 @@ QtObject {
 
     // The finger's own speed as it lifted. One that has rested has none, as
     // Android sees it; too few moves to tell leaves it to Qt. Moves arrive once
-    // a frame, except the last, which is handed over early along with the lift:
-    // its time would make every throw look faster than it was.
+    // a frame and never quite evenly, so all of them have a say, except the
+    // last: it is handed over early along with the lift, and its time would
+    // make every throw look faster than it was.
     function fingerSpeed(reported) {
         if (Date.now() - trail[trail.length - 1].at > 50)
             return 0
-        const last = trail[trail.length > 2 ? trail.length - 2 : trail.length - 1]
-        if (last.at <= trail[0].at)
-            return reported
-        return Math.max(Math.abs(last.x - trail[0].x), Math.abs(last.y - trail[0].y)) * 1000 / (last.at - trail[0].at)
+        const moves = trail.length > 2 ? trail.slice(0, -1) : trail
+        return Math.max(slope(moves, "x"), slope(moves, "y")) * 1000 || reported
+    }
+
+    // The steepness of the straight line that fits the moves best, per ms.
+    function slope(moves, axis) {
+        const mean = key => moves.reduce((sum, move) => sum + move[key], 0) / moves.length
+        const at = mean("at"), place = mean(axis)
+        let along = 0, spread = 0
+        for (const move of moves) {
+            along += (move.at - at) * (move[axis] - place)
+            spread += (move.at - at) * (move.at - at)
+        }
+        return spread > 0 ? Math.abs(along / spread) : 0
+    }
+
+    // The content stops at the edge, so Qt never sees a throw arrive there and
+    // lets it run on, out of sight. The next swipe would be spent undoing that.
+    function turnBackAtEdge() {
+        if (turnedBack || view.dragging || !view.flicking)
+            return
+        if (Math.max(Math.abs(view.verticalOvershoot), Math.abs(view.horizontalOvershoot)) <= edgeGive)
+            return
+        turnedBack = true
+        view.returnToBounds()
     }
 
     readonly property Connections release: Connections {
         target: root.view
         enabled: root.active
 
+        function onVerticalOvershootChanged() {
+            root.turnBackAtEdge()
+        }
+        function onHorizontalOvershootChanged() {
+            root.turnBackAtEdge()
+        }
+        function onFlickStarted() {
+            root.turnedBack = false
+        }
         function onDraggingChanged() {
             if (!root.view.dragging)
                 return
+            root.turnedBack = false
             root.trail = []
             root.mark()
             root.topSpeed = Metrics.maximumFlickVelocityPx
