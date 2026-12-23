@@ -3139,7 +3139,9 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
             collect(entry);
         for (const auto& row : m_unloadedAccounts)
             collect(fromJson(row));
-        for (const auto& id : ids) {
+        // Earlier sign-ins found in damaged copies are no longer accounts, but
+        // their Home, local progress and library choices go with the viewer.
+        for (const auto& id : removal->ids) {
             forgetAccount(id, signOut);
             emit accountRemoved(id);
         }

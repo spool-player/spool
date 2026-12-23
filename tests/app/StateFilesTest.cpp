@@ -651,7 +651,7 @@ void damagedAccountList(const QString& directory)
     const auto ledger = u"settingsSync/state/"_s + account;
     database.saveSetting(ledger, "private ledger");
     const auto partial = key + u"/invalid/partial"_s;
-    const auto prior = u"4567cdef-0000-4000-8000-000000000003"_s;
+    const auto prior = u"89abcdef-0000-4000-8000-000000000003"_s;
     database.saveSetting(partial,
         uR"({"accounts":[{"id":"%1","key":"viewer","label":"Old account","module":"fixture.native","origins":[)"_s.arg(
             prior));
@@ -660,6 +660,33 @@ void damagedAccountList(const QString& directory)
     ProviderRegistry reopened(&database);
     addNativeSource(reopened, directory);
     QCoro::waitFor(reopened.restore());
+    // Everything the earlier sign-in left outside the account list, beside
+    // the same data of a viewer who has not been removed.
+    SourceHub hub(&reopened);
+    QObject::connect(&hub, &SourceHub::homeAccountRemoved, &database, &DatabaseManager::clearHomePayloads);
+    QSettings views;
+    QStringList saved;
+    for (const auto& owner : { account, peer }) {
+        saved.append(SourceHub::scoped(owner, "library"));
+        views.setValue(libraryViewSettingsKey(owner, saved.last()), "saved");
+        require(QDir().mkpath(localStateDirectory(directory, owner)), "local progress exists");
+        database.saveHomePayload(
+            saved.last().section(':', 0, 0), 1, QJsonObject { { "resumeItems", "Private title" } });
+    }
+    views.setValue("home/libraryOrder", saved);
+    views.setValue("home/hiddenLibraries", saved);
+    LibraryListModel libraries;
+    TlsTrustController trust;
+    ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+    connectAccountCleanup(reopened, libraries, trust, artwork, directory, directory);
+    const auto traces = [&](const QString& owner) {
+        const auto library = SourceHub::scoped(owner, "library");
+        return QList<bool> { views.contains(libraryViewSettingsKey(owner, library)),
+            views.value("home/libraryOrder").toStringList().contains(library),
+            libraries.hiddenLibraryIds().contains(library), QDir(localStateDirectory(directory, owner)).exists(),
+            !QCoro::waitFor(database.loadHomePayloadAsync(library.section(':', 0, 0), 1)).isEmpty() };
+    };
+    require(!traces(account).contains(false), "the earlier sign-in left viewing data in every store");
     // No sync controller on this registry. The removal transaction itself
     // must clean the controls and ledger, even if sync never loads.
     checkControls();
@@ -672,7 +699,7 @@ void damagedAccountList(const QString& directory)
     require(reopened.accountSaved(returning) && QCoro::waitFor(database.loadSettingAsync(backup)) == damaged
             && QCoro::waitFor(database.loadSettingAsync(ledger)) == "private ledger"
             && !CredentialStore::load(account).isEmpty()
-            && QCoro::waitFor(database.loadSeriesTrackPreferences(oldSeries)).audio,
+            && QCoro::waitFor(database.loadSeriesTrackPreferences(oldSeries)).audio && !traces(account).contains(false),
         "failure to scrub a damaged copy rolls back the entire removal");
     checkControls();
     alter(state, u"DROP TRIGGER reject_backup"_s);
@@ -698,6 +725,9 @@ void damagedAccountList(const QString& directory)
         "removing the viewer clears series tracks under the earlier sign-in");
     SpoolTests::waitUntil([&] { return CredentialStore::load(account).isEmpty(); },
         "removing the viewer clears the earlier sign-in credential");
+    require(!traces(account).contains(true),
+        "removing the viewer clears Home, local progress and library choices under the earlier sign-in");
+    require(!traces(peer).contains(false), "another viewer in the damaged copy keeps theirs");
     const auto copy = QCoro::waitFor(database.loadSettingAsync(backup));
     require(!copy.contains(account) && !copy.contains("Private name") && copy.contains(peer) && copy.contains("Peer")
             && !reopened.keepSyncState(account) && reopened.keepSyncState(peer),
