@@ -287,10 +287,17 @@ return { artwork: server + "/items/{itemId}/images/{type}?tag={tag}",
 
 - They go only to origins the account was granted by name; a manifest `*` does not
   count. Elsewhere the picture is fetched without them.
+- They go only to addresses the template gives. IDs and tags are filled in
+  percent-encoded, and one with `..` in it gets no headers. Any screen may ask for a
+  picture with an ID or tag of its own, though: do not point the template at an
+  endpoint that opens whatever path `{tag}` names, unless opening it is harmless.
 - A redirect to another origin is refused.
-- Pictures stay on disk under their address and a fingerprint of the headers, so
-  accounts never share one and a new token fetches them again. Neither the
-  headers nor their values are written to disk.
+- Pictures stay on disk under their address and a SHA-256 of the header lines, so
+  accounts never share one and a new token fetches them again. The headers
+  themselves are not written to disk. A random token cannot be found from its
+  SHA-256, but a password can be guessed: do not send one here, as `Basic` does.
+- Spool reads them from `describe()` when the account starts. A token that changes
+  later is used from the next start.
 - A host up to 0.12 ignores the field. While such hosts matter, keep the token in
   the address unless the server also serves pictures without one.
 
@@ -337,8 +344,9 @@ Private `activate` is never callable through `request()` or `requestList()`.
 A `report` may be answered with `{}`. Two fields say more:
 
 - `ended` is an `AccountIssue` for a play the server stopped, such as one over its
-  stream limit. Spool stops, shows `summary` and does not resolve again. It still
-  sends one `stop`, so the server can free what it holds.
+  stream limit. Spool stops, shows `summary` as an error and does not resolve again.
+  It still sends one `stop`, so the server can free what it holds. While the play
+  goes on, leave `ended` out or make it falsy.
 - `userState` is what the server now holds for the item, by its own rules. Spool
   shows it unless a change of the viewer's own is still on its way.
 

@@ -305,6 +305,9 @@ SPOOL_TEST_MAIN("portable-provider")
     require(reply.ended && reply.ended->value("code") == "playback_ended"
             && !reply.ended->value("summary").toString().contains("private"),
         "a play whose reason cannot be shown has still ended");
+    require(answer({ { "ended", true } }).ended.has_value(), "so has one that gives none");
+    for (const QVariant& no : QVariantList { false, 0, "", QVariant::fromValue(nullptr) })
+        require(!answer({ { "ended", no } }).ended, "`ended: over && {...}` says nothing while the play goes on");
     for (const QVariant& bad : QVariantList { "played", QVariantMap { { "played", "yes" } },
              QVariantMap { { "resumeTicks", -1 } }, QVariantMap { { "favorite", true }, { "resumeTicks", 1.5 } },
              QVariantMap { { "datePlayed", "2026-01-01T00:00:00Z" } } })

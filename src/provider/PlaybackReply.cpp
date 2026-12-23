@@ -28,6 +28,24 @@ namespace {
         return static_cast<qint64>(number);
     }
 
+    // As JavaScript has it, so that `ended: over && {...}` says nothing while
+    // the play goes on.
+    bool truthy(const QVariant& value)
+    {
+        switch (value.metaType().id()) {
+        case QMetaType::Bool:
+            return value.toBool();
+        case QMetaType::QString:
+            return !value.toString().isEmpty();
+        case QMetaType::Double:
+        case QMetaType::Int:
+        case QMetaType::LongLong:
+            return value.toDouble() != 0 && !std::isnan(value.toDouble());
+        default:
+            return value.isValid() && !value.isNull();
+        }
+    }
+
 } // namespace
 
 std::optional<UserState> decodeUserState(const QVariant& value)
@@ -59,7 +77,7 @@ PlaybackReply decodePlaybackReply(const QVariantMap& reply)
 {
     PlaybackReply decoded;
     decoded.userState = decodeUserState(reply.value(QStringLiteral("userState")));
-    if (const QVariant ended = reply.value(QStringLiteral("ended")); ended.isValid() && !ended.isNull()) {
+    if (const QVariant ended = reply.value(QStringLiteral("ended")); truthy(ended)) {
         // The play is over whether or not its reason can be shown.
         decoded.ended = ProviderIssue::decodeIssue(ended);
         if (!decoded.ended)
