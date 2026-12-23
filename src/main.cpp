@@ -1382,6 +1382,7 @@ int main(int argc, char **argv)
         });
     QObject::connect(
         &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);
+    player->setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
     QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::showProblem);
     // The update schedule hears the preference, the foreground and playback.
     const auto updateProviderPolicy = [&store, settings = controller->settings()] {

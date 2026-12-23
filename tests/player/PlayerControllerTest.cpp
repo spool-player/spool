@@ -15,6 +15,7 @@
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
 #include "provider/ProviderRegistry.h"
+#include "provider/ProviderStore.h"
 #include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
 
@@ -31,6 +32,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaMethod>
+#include <QNetworkAccessManager>
 #include <QPromise>
 #include <QQuickWindow>
 #include <QSemaphore>
@@ -59,6 +61,10 @@
 extern "C" {
 #include <mpv/client.h>
 }
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+#include "LentFiles.h"
+#endif
 
 namespace Spool {
 namespace {
@@ -1466,24 +1472,161 @@ void libraryItemKeepsItsPlaceWhenAFileTakesOver(const QString& directory, Native
     waitUntil([&] { return player.fileLoaded() && app.playingItemId() == itemId; }, "the library item plays");
     player.seek(20.0);
     waitUntil([&] { return at(20.0); }, "the library item reaches twenty seconds");
+    // Past what the seek itself saved: only the switch can save this place.
+    waitUntil([&] { return player.sampledPositionSeconds().value_or(0) > 23.0; }, "the library item plays on");
+    const double left = *player.sampledPositionSeconds();
     app.playLocalFiles({ QUrl(file.url) }, false);
     waitUntil([&] { return player.localPlaylist() && player.fileLoaded(); }, "the opened file takes over");
     player.seek(45.0);
     waitUntil([&] { return at(45.0); }, "the opened file reaches a place of its own");
     app.stopPlayback();
     waitUntil([&] { return !player.sessionActive(); }, "the opened file stops");
-    const auto twenty = [&] { return std::abs(saved().resumeTicks - 200'000'000) < 15'000'000; };
-    waitUntil(twenty, "the library item's place is saved, not the file's");
+    const auto kept = [&] { return std::abs(saved().resumeTicks / 10'000'000.0 - left) < 1.0; };
+    waitUntil(kept, "the library item's place at the switch is saved, not the file's");
     waitForStoredState(state, saved());
     mount();
-    require(twenty(), "a library read from disk again still holds that place");
+    require(kept(), "a library read from disk again still holds that place");
     app.playItemId(itemId);
     waitUntil([&] { return player.fileLoaded() && app.playingItemId() == itemId; }, "the library item plays again");
-    waitUntil([&] { return at(20.0); }, "the library item goes on from its saved place");
+    waitUntil([&] { return at(left); }, "the library item goes on from its saved place");
     app.stopPlayback();
     waitUntil([&] { return !player.sessionActive(); }, "the library item stops");
     player.teardownMpv();
 }
+
+QByteArray wavBytes(const QString& directory, const QString& name, int seconds)
+{
+    QFile file(QUrl(audioSession(directory, name, seconds).url).toLocalFile());
+    require(file.open(QIODevice::ReadOnly), "audio fixture reads back");
+    return file.readAll();
+}
+
+// One list can hold music and films, whatever the files are called. What each
+// entry holds decides whether it plays as music or as video.
+void looseFilesPlayAsWhatTheyHold(const QString& directory, NativeAppWindow& window)
+{
+    const auto copy = [&](const QString& name, const QByteArray& bytes) {
+        QFile file(directory + QLatin1Char('/') + name);
+        require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "loose fixture writes");
+        return QUrl::fromLocalFile(file.fileName());
+    };
+    const QByteArray song = wavBytes(directory, QStringLiteral("loose-song"), 3);
+    // Six seconds of a black MPEG-4 picture without sound.
+    const QByteArray film = QByteArray::fromBase64(
+        "GkXfo6NChoEBQveBAULygQRC84EIQoKIbWF0cm9za2FCh4EEQoWBAhhTgGcBAAAAAAACnBFNm3TAv4RA+TUFTbuLU6uEFUmpZlOs"
+        "gaFNu4tTq4QWVK5rU6yBzE27jFOrhBJUw2dTrIIBYk27jFOrhBxTu2tTrIICgOwBAAAAAAAAUwAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFUmpZqa/hMJmkqoq"
+        "17GDD0JATYCETGF2ZldBhExhdmZEiYhAt3AAAAAAABZUrmtAkL+EVnoRt64BAAAAAAAAgdeBAXPFiAAAAAAAAAABnIEAIrWcg3Vu"
+        "ZIiBAIaPVl9NUEVHNC9JU08vQVNQg4EBI+ODhB3NZQDgmLCBELqBEJqBAlWwjFW5gQFVt4EBVbiBAlXugQDsAQAAAAAAAAIAAGOi"
+        "ngAAAbABAAABtYkTAAABAAAAASAAxI2IABUAhAIUYxJUw2fVv4RBBQygc3PMY8CLY8WIAAAAAAAAAAFnyJdFo4dFTkNPREVSRIeK"
+        "TGF2YyBtcGVnNGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDYuMDAwMDAwMDAwAB9DtnVAor+EXpvPu+eBAKOVgQAAgAAAAbMAEAcA"
+        "AAG2FgUYI9t+o4uBAfQAAAABtl8CN6OLgQPoAAAAAbZrARuji4EF3AAAAAG2XwI3o4uBB9AAAAABtmsBG6OLgQnEAAAAAbZfAjej"
+        "i4ELuAAAAAG2awEbo4uBDawAAAABtl8CN6OLgQ+gAAAAAbZrARuji4ERlAAAAAG2XwI3o4uBE4gAAAABtmsBGx9DtnWXv4RAb8Ct"
+        "54IVfKOLgQAAAAAAAbZfAjccU7trl7+E0Vo0b7uPs4EAt4r3gQHxggG88IEJ");
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    player.playLocalFiles({ copy(QStringLiteral("named-song.wav"), song), copy(QStringLiteral("a-film.mkv"), film),
+        copy(QStringLiteral("song-without-a-suffix"), song) });
+    require(player.mediaKind() == QLatin1String("audio"), "a file with an audio file's name opens as music");
+    const auto plays = [&](int index, const char *kind, const char *message) {
+        const QString id = player.localPlaylistEntries().value(index).toMap().value(QStringLiteral("id")).toString();
+        player.selectLocalPlaylistEntry(id);
+        waitUntil(
+            [&] {
+                return player.fileLoaded() && player.playbackItemId() == QStringLiteral("local-playlist:") + id
+                    && player.mediaKind() == QLatin1String(kind);
+            },
+            message);
+        require(player.localPlaylistEntries().value(index).toMap().value(QStringLiteral("audio")).toBool()
+                == (QLatin1String(kind) == QLatin1String("audio")),
+            message);
+    };
+    waitUntil([&] { return player.fileLoaded(); }, "the first loose file loads");
+    plays(1, "video", "a film after a song plays as video");
+    plays(2, "audio", "a song plays as music whatever it is called");
+    player.stop();
+    player.teardownMpv();
+}
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+// What another app lends plays from the one time it was opened, and lends
+// nothing but itself: a list inside it opens none of the files it names.
+void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window)
+{
+    SpoolTests::Lender lender;
+    const QByteArray song = wavBytes(directory, QStringLiteral("lent-song"), 20);
+    const QString secret = QUrl(audioSession(directory, QStringLiteral("not-lent"), 20).url).toLocalFile();
+    const auto lend = [&](int id, const QString& name, const QByteArray& bytes, bool once) {
+        const QString address = QStringLiteral("content://lender.invalid/document/%1").arg(id);
+        QString path;
+        if (!once) {
+            path = directory + QStringLiteral("/lent-%1").arg(id);
+            QFile file(path);
+            require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "lent fixture writes");
+        }
+        lender.documents[address] = { name, bytes, path };
+        return QUrl(address);
+    };
+
+    QTemporaryDir state;
+    DatabaseManager database;
+    require(database.initialize(state.filePath(QStringLiteral("cache.sqlite"))), "lent file database");
+    ProviderRegistry registry(&database);
+    QNetworkAccessManager network;
+    ProviderStore store(&registry, &database, &network, QUrl(QStringLiteral("https://store.invalid/")));
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    player.setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
+    const auto open = [&](const QUrl& url) {
+        QVariantList media;
+        QString answered;
+        const auto connection = QObject::connect(&store, &ProviderStore::filesClassified, &store,
+            [&](const QString& request, const QVariantList&, const QVariantList& files, const QString&) {
+                answered = request;
+                media = files;
+            });
+        const QString request = store.classifyFiles({ url });
+        waitUntil([&] { return answered == request; }, "a lent file is classified");
+        QObject::disconnect(connection);
+        require(media == QVariantList { url }, "a lent file is something to play");
+        player.playLocalFiles({ url });
+        waitUntil([&] { return player.fileLoaded() || !player.sessionActive(); }, "a lent file starts or fails");
+    };
+
+    open(lend(1, QStringLiteral("Lent song.wav"), song, true));
+    require(player.fileLoaded(), qPrintable(player.errorText()));
+    waitUntil([&] { return player.sampledPositionSeconds().value_or(0) > 0.3; }, "a file that can be read once plays");
+    require(player.title() == QStringLiteral("Lent song.wav") && player.mediaKind() == QLatin1String("audio"),
+        "a lent file goes by its owner's name for it");
+    require(lender.opened == 1 && lender.closed == 0, "a lent file is opened once and stays open while it plays");
+    player.stop();
+    waitUntil([&] { return lender.closed == 1; }, "a lent file is given back once its core is gone");
+
+    // The name, the first bytes and the format each lead to a list of their own.
+    const QByteArray named = secret.toUtf8();
+    const QUrl lists[] = {
+        lend(2, QStringLiteral("list.m3u"), "#EXTM3U\n" + named + '\n', false),
+        lend(3, QStringLiteral("clip"), "#EXTM3U\n" + named + '\n', false),
+        lend(4, QStringLiteral("clip.mkv"), "# mpv EDL v0\n" + named + '\n', false),
+        lend(5, QStringLiteral("clip.cue"), "FILE \"" + named + "\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n",
+            false),
+        lend(6, QStringLiteral("live.m3u8"),
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:20\n#EXTINF:20.0,\nfile://" + named
+                + "\n#EXT-X-ENDLIST\n",
+            false),
+    };
+    for (const QUrl& list : lists) {
+        open(list);
+        require(!player.fileLoaded() && !player.sessionActive(), "a lent list opens nothing it names");
+        require(UserErrorFormatter::format(player.errorText(), UserErrorFormatter::Context::Playback)
+                    .contains(QStringLiteral("isn't a video or audio file")),
+            "a lent list says it cannot play");
+    }
+    waitUntil([&] { return lender.closed == lender.opened; }, "every lent file is given back");
+    require(lender.askedOnGuiThread == 0, "nobody waits for the lending app on the GUI thread");
+    player.teardownMpv();
+}
+#endif
 
 // A web server whose answers may change from one request to the next.
 class LinkServer final {
@@ -1521,13 +1664,6 @@ public:
 private:
     QTcpServer m_server;
 };
-
-QByteArray wavBytes(const QString& directory, const QString& name, int seconds)
-{
-    QFile file(QUrl(audioSession(directory, name, seconds).url).toLocalFile());
-    require(file.open(QIODevice::ReadOnly), "audio fixture reads back");
-    return file.readAll();
-}
 
 // A live HLS address is one stream: its playlist is read again as it moves on,
 // never taken apart into the segments it named at first.
@@ -2645,6 +2781,10 @@ SPOOL_TEST_MAIN("player-controller")
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     localPlaylistLifecycle(directory.path(), window);
     libraryItemKeepsItsPlaceWhenAFileTakesOver(directory.path(), window);
+    looseFilesPlayAsWhatTheyHold(directory.path(), window);
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    lentFilesPlayOnceAndAlone(directory.path(), window);
+#endif
     liveLinkKeepsUpWithItsPlaylist(directory.path(), window);
     linkTitlesHoldNoCredentials(directory.path(), window);
     userConfigCannotOverrideAppVolumeOrVerification(directory.path(), window);

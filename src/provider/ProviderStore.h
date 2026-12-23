@@ -12,6 +12,7 @@
 
 #include "ProviderPackage.h"
 #include "ProviderUpdateSchedule.h"
+#include "common/LentFile.h"
 
 #include <memory>
 #include <optional>
@@ -115,6 +116,10 @@ public:
     }
     Q_INVOKABLE bool isPackageCandidate(const QUrl& url) const;
     Q_INVOKABLE QString classifyFiles(const QVariantList& urls);
+    // The file classifyFiles() opened for an address another app lent. Handed
+    // over once; what nobody takes stays open until it is released.
+    LentFile takeLentFile(const QUrl& url);
+    Q_INVOKABLE void releaseFiles();
     Q_INVOKABLE QString inspectFile(const QUrl& url);
     Q_INVOKABLE void installInspected(const QString& token);
     Q_INVOKABLE void cancelInspection(const QString& operationId = {});
@@ -316,6 +321,8 @@ private:
     Catalog m_official;
     Catalog m_community;
     QList<Update> m_updates;
+    // Opened by the last classification, until taken or released.
+    QList<LentFile> m_lentFiles;
     QVariantMap m_busy;
     QVariantMap m_transferProgress;
     QHash<QNetworkReply *, QString> m_activeReplies;

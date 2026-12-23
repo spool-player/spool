@@ -26,9 +26,7 @@
 #include <QUrl>
 #include <QVariant>
 
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
-#include <QFile>
-#endif
+#include "../common/LentFile.h"
 
 #include <atomic>
 #include <functional>
@@ -259,6 +257,12 @@ public:
     Q_INVOKABLE void play(const Spool::PlaybackSession& session, bool startPaused = false, bool restartActive = false);
     void playLocalFiles(const QList<QUrl>& urls, qint64 startTicks = 0, bool muted = false);
     bool appendLocalFiles(const QList<QUrl>& urls);
+    // Where the player gets files another app lent. They are opened already,
+    // and each is handed over once.
+    void setLentFiles(std::function<LentFile(const QUrl&)> take)
+    {
+        m_takeLentFile = std::move(take);
+    }
     bool localPlaylist() const
     {
         return m_localPlaylist;
@@ -465,14 +469,22 @@ private:
     friend struct GroupPlaybackControllerTestAccess;
     friend struct LiveTvAppTestAccess;
     QHash<int, QByteArray> m_mpvKeys;
+    struct LocalFile {
+        QUrl url;
+        // Open already when another app lent it.
+        LentFile lent;
+    };
+    QList<LocalFile> localFiles(const QList<QUrl>& urls) const;
     void playSession(
-        const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, bool restartActive);
+        const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, bool restartActive);
     void finishPlaySession(
-        const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, quint64 generation);
-    void completePlaySessionLoad(const PlaybackSession& session, const QList<QUrl>& localFiles, quint64 generation);
+        const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, quint64 generation);
+    void completePlaySessionLoad(
+        const PlaybackSession& session, const QList<LocalFile>& localFiles, quint64 generation);
     void refreshLocalPlaylist();
     void beginLocalEntry(qint64 entryId);
-    bool loadLocalFiles(const QList<QUrl>& urls);
+    bool loadLocalFiles(const QList<LocalFile>& files);
+    void setMediaKind(const QString& kind);
     bool m_localPlaylist = false;
     bool m_liveStreamReleased = false;
     bool m_localEntryStarted = false;
@@ -621,17 +633,10 @@ private:
     TrickplayService *m_trickplay = nullptr;
     PlaybackSession m_session;
     PlaybackReporter m_reporter;
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
-    // Files another app lends for this session. Android plays the descriptor
-    // of a content:// address; iOS allows the path while the file is held.
-    struct LentFile {
-        std::unique_ptr<QFile> file;
-        QString name;
-    };
-    const LentFile *borrowFile(const QUrl& url);
+    std::function<LentFile(const QUrl&)> m_takeLentFile;
+    // Files other apps lent to this session, held until its core is gone.
     // Declared before the lifecycle so its destructor also runs after mpv's.
     std::vector<LentFile> m_lentFiles;
-#endif
     MpvLifecycle m_mpvLifecycle;
     quint64 m_mpvTeardownGeneration = 0;
     quint64 m_mpvEventGeneration = 0;

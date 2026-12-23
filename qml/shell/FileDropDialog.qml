@@ -50,6 +50,9 @@ FocusScope {
         drain()
     }
     function drain() {
+        // Whatever is still open from the last request, nobody is going to use.
+        if (!opened)
+            Store.releaseFiles()
         if (blocked || opened || (filePicker.item && filePicker.item.visible) || pendingDrops.length === 0)
             return
         const drop = pendingDrops[0]

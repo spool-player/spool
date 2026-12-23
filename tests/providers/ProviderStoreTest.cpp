@@ -4,6 +4,9 @@
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "provider/ProviderRegistry.h"
+#ifdef Q_OS_LINUX
+#include "LentFiles.h"
+#endif
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -715,6 +718,29 @@ SPOOL_TEST_MAIN("provider-store")
             [&] { return inspectionOutcomes.contains(specialRequest); }, "special-file inspection rejects safely");
         require(!inspectionOutcomes.value(specialRequest).value("error").toString().isEmpty(),
             "the consent inspection path also refuses nonregular files before opening them");
+#endif
+#ifdef Q_OS_LINUX
+        // Another app may lend a provider's file, and may lend it only once.
+        SpoolTests::Lender lender;
+        const QUrl lentPackage(QStringLiteral("content://lender.invalid/document/1"));
+        const QString lentId = QStringLiteral("fixture.lent");
+        lender.documents[lentPackage.toString()]
+            = { QStringLiteral("lent.szo"), ProviderFixture::archive(ProviderFixture::package(lentId)), {} };
+        require(classify({ lentPackage }).value("packages").toList() == QVariantList { lentPackage },
+            "a lent provider package is known by its owner's name for it");
+        const QString lentRequest = store.inspectFile(lentPackage);
+        waitUntil([&] { return inspectionOutcomes.contains(lentRequest); }, "a lent provider package is inspected");
+        const QVariantMap lentPreview = inspectionOutcomes.value(lentRequest).value("preview").toMap();
+        require(lentPreview.value("id") == lentId && lender.opened == 1 && lender.askedOnGuiThread == 0,
+            "a lent provider package is read from the one time it was opened");
+        store.cancelInspection(lentPreview.value("token").toString());
+        // What nobody takes goes back to its owner.
+        const QUrl lentFilm(QStringLiteral("content://lender.invalid/document/2"));
+        lender.documents[lentFilm.toString()] = { QStringLiteral("film.mkv"), "film", {} };
+        require(classify({ lentFilm }).value("media").toList() == QVariantList { lentFilm } && lender.closed == 1,
+            "a lent film waits open for whoever plays it");
+        store.releaseFiles();
+        require(lender.closed == 2 && !store.takeLentFile(lentFilm), "a lent film nobody plays is given back");
 #endif
         const QVariantMap missing
             = classify({ QUrl::fromLocalFile(directory.filePath(QStringLiteral("missing.mkv"))) });

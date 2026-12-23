@@ -18,6 +18,7 @@ TestCase {
         property var classified: []
         property var inspected: []
         property var installs: []
+        property int releases: 0
         signal filesClassified(string requestId, var packages, var media, string error)
         signal fileInspectionFinished(string requestId, var preview, string error)
         signal fileInstallationFinished(string token, string moduleId, string error)
@@ -34,6 +35,10 @@ TestCase {
         }
         function cancelInspection() {
         }
+        function releaseFiles() {
+            ++releases
+            app.playedAtRelease = app.played.length
+        }
         function answer(packages, media, error = "") {
             filesClassified("classify-" + classified.length, packages, media, error)
         }
@@ -42,6 +47,7 @@ TestCase {
     QtObject {
         id: app
         property var played: []
+        property int playedAtRelease: 0
         property var toasts: []
         function playLocalFiles(urls, append) {
             played = played.concat([
@@ -97,6 +103,10 @@ TestCase {
                     }
                 ])
         verify(!dialog.opened)
+        // Files stay open until the player has taken them, and no longer.
+        store.releases = 0
+        tryVerify(() => store.releases > 0)
+        compare(app.playedAtRelease, 1)
         // The next drop still asks.
         dialog.submitUrls(["file:///c.mkv"])
         store.answer([], ["file:///c.mkv"])

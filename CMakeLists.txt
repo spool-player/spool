@@ -371,6 +371,8 @@ set(SPOOL_SHELL_SOURCES
     src/cache/DatabaseManager.cpp
     src/cache/DatabaseManager.h
     src/common/AsyncTask.h
+    src/common/LentFile.cpp
+    src/common/LentFile.h
     src/common/LogRotation.h
     src/common/MetaJson.h
     src/common/HttpRequest.cpp

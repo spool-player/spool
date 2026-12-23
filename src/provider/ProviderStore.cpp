@@ -58,11 +58,7 @@ namespace {
     // A file on this device: a path, or what another Android app shares.
     bool deviceFile(const QUrl& url)
     {
-#ifdef Q_OS_ANDROID
-        if (url.scheme() == QLatin1String("content"))
-            return true;
-#endif
-        return url.isLocalFile();
+        return url.isLocalFile() || LentFile::is(url);
     }
 
     // Where a provider is published: its package, or the feed next to it.
@@ -84,17 +80,10 @@ namespace {
     // closes the regular-file -> FIFO substitution race.
     bool openRegularFile(QFile& file, const QUrl& url)
     {
-        if (!deviceFile(url))
-            return false;
-        if (!url.isLocalFile()) {
-            file.setFileName(url.toString(QUrl::FullyEncoded));
-            return file.open(QIODevice::ReadOnly);
-        }
-        if (!QFileInfo(url.toLocalFile()).isFile())
+        if (!url.isLocalFile() || !QFileInfo(url.toLocalFile()).isFile())
             return false;
         file.setFileName(url.toLocalFile());
-// iOS grants a file another app lends to QFile, not to its bare path.
-#if defined(Q_OS_UNIX) && !defined(Q_OS_IOS)
+#ifdef Q_OS_UNIX
         const int fd = ::open(QFile::encodeName(url.toLocalFile()).constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0)
             return false;
@@ -1131,10 +1120,12 @@ QString ProviderStore::classifyFiles(const QVariantList& urls)
         return requestId;
     }
     m_classifying = true;
+    releaseFiles();
     QTimer::singleShot(0, this, [this, requestId, urls] {
         struct Result {
             QVariantList packages;
             QVariantList media;
+            QList<LentFile> lent;
             QString error;
         };
         const auto work = [urls] {
@@ -1149,17 +1140,24 @@ QString ProviderStore::classifyFiles(const QVariantList& urls)
                     (providerLink(url) ? result.packages : result.media).append(url);
                     continue;
                 }
-                QFile file;
-                if (!openRegularFile(file, url)) {
+                QFile local;
+                const LentFile lent = LentFile::is(url) ? LentFile::open(url) : LentFile {};
+                if (!lent && (LentFile::is(url) || !openRegularFile(local, url))) {
                     result.error = whyUnreadable(url);
                     break;
                 }
-                const QByteArray magic = file.read(4);
-                if (file.error() != QFileDevice::NoError) {
+                QFile& file = lent ? *lent.file : local;
+                // What can be read only once is left whole for whoever plays
+                // it, so such a file is a package by its name alone.
+                const QByteArray magic = file.isSequential() ? QByteArray() : file.read(4);
+                if (file.error() != QFileDevice::NoError || (!file.isSequential() && !file.seek(0))) {
                     result.error = whyUnreadable(url);
                     break;
                 }
-                if (displayName(url).endsWith(QStringLiteral(".szo"), Qt::CaseInsensitive) || packageMagic(magic))
+                if (lent)
+                    result.lent.append(lent);
+                const QString name = lent ? lent.name : displayName(url);
+                if (name.endsWith(QStringLiteral(".szo"), Qt::CaseInsensitive) || packageMagic(magic))
                     result.packages.append(url);
                 else
                     result.media.append(url);
@@ -1172,6 +1170,8 @@ QString ProviderStore::classifyFiles(const QVariantList& urls)
             this, classify(work),
             [this, requestId](Result result) {
                 m_classifying = false;
+                if (result.error.isEmpty())
+                    m_lentFiles = std::move(result.lent);
                 emit filesClassified(requestId, result.error.isEmpty() ? result.packages : QVariantList {},
                     result.error.isEmpty() ? result.media : QVariantList {}, result.error);
             },
@@ -1182,6 +1182,22 @@ QString ProviderStore::classifyFiles(const QVariantList& urls)
             "provider drop classification");
     });
     return requestId;
+}
+
+LentFile ProviderStore::takeLentFile(const QUrl& url)
+{
+    const auto found = std::find_if(
+        m_lentFiles.begin(), m_lentFiles.end(), [&url](const LentFile& lent) { return lent.url == url; });
+    if (found == m_lentFiles.end())
+        return {};
+    LentFile lent = std::move(*found);
+    m_lentFiles.erase(found);
+    return lent;
+}
+
+void ProviderStore::releaseFiles()
+{
+    m_lentFiles.clear();
 }
 
 void ProviderStore::cancelInspection(const QString& operationId)
@@ -1282,7 +1298,8 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         QString digest;
         QString error;
     };
-    auto result = co_await Async::background([url, link, downloaded, expected] {
+    LentFile held = takeLentFile(url);
+    auto result = co_await Async::background([url, link, downloaded, expected, held = std::move(held)] {
         Result result;
         const auto read = [&result](const QByteArray& archive) {
             result.package = ProviderPackage::read(archive, &result.error);
@@ -1298,19 +1315,27 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
             }
             return result;
         }
-        QFile file;
-        if (!openRegularFile(file, url)) {
+        QFile local;
+        const LentFile lent = held || !LentFile::is(url) ? held : LentFile::open(url);
+        if (!lent && (LentFile::is(url) || !openRegularFile(local, url))) {
             result.error = QStringLiteral("Couldn't open that provider package");
             return result;
         }
-        if (file.size() <= 0 || file.size() > ProviderPackage::maxArchiveBytes) {
-            result.error = QStringLiteral("Provider package is empty or exceeds 16 MiB");
+        QFile& file = lent ? *lent.file : local;
+        // A lent file may not know its size, and may arrive in pieces.
+        QByteArray archive;
+        while (archive.size() <= ProviderPackage::maxArchiveBytes) {
+            const QByteArray more = file.read(ProviderPackage::maxArchiveBytes + 1 - archive.size());
+            if (more.isEmpty())
+                break;
+            archive.append(more);
+        }
+        if (file.error() != QFileDevice::NoError) {
+            result.error = QStringLiteral("Couldn't read a bounded provider package");
             return result;
         }
-        const QByteArray archive = file.read(ProviderPackage::maxArchiveBytes + 1);
-        if (file.error() != QFileDevice::NoError || !file.atEnd()
-            || archive.size() > ProviderPackage::maxArchiveBytes) {
-            result.error = QStringLiteral("Couldn't read a bounded provider package");
+        if (archive.isEmpty() || archive.size() > ProviderPackage::maxArchiveBytes) {
+            result.error = QStringLiteral("Provider package is empty or exceeds 16 MiB");
             return result;
         }
         read(archive);
