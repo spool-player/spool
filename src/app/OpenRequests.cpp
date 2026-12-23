@@ -55,7 +55,7 @@ OpenArguments parseOpenArguments(const QStringList& arguments, const QString& wo
         } else if (options && argument.startsWith(QLatin1Char('-'))) {
             result.help |= argument == QLatin1String("--help") || argument == QLatin1String("-h");
             index += takesValue(argument) ? 1 : 0;
-        } else if (!QJsonDocument::fromJson(argument.toUtf8()).isObject()) {
+        } else if (!options || !QJsonDocument::fromJson(argument.toUtf8()).isObject()) {
             result.urls.append(openUrl(argument, workingDirectory));
         }
     }
@@ -75,17 +75,23 @@ QUrl openableAddress(const OpenIntent& intent, const QString& package)
 {
     if (intent.shared)
         return linkInText(intent.data);
+    static const QRegularExpression playable(
+        QRegularExpression::anchoredPattern(QStringLiteral("(video|audio)/(\\*|[a-z0-9][a-z0-9!#$&^_.+-]*)( *;.*)?")),
+        QRegularExpression::CaseInsensitiveOption);
     const QUrl url(intent.data, QUrl::StrictMode);
-    const QString type = intent.type.toLower();
-    if (!url.isValid() || url.host().isEmpty()
-        || !(type.startsWith(QLatin1String("video/")) || type.startsWith(QLatin1String("audio/"))))
+    if (!url.isValid() || url.host().isEmpty() || !playable.match(intent.type).hasMatch())
         return {};
     if (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https"))
         return url;
+    // Android tells addresses apart letter by letter, so one that QUrl spells
+    // differently is not the one that was lent.
+    if (!intent.lent || !intent.data.startsWith(QLatin1String("content://"))
+        || url.toString(QUrl::FullyEncoded) != intent.data)
+        return {};
     // An authority may name the Android user it belongs to first: "10@authority".
     const bool own = url.host().compare(package, Qt::CaseInsensitive) == 0
         || url.host().startsWith(package + QLatin1Char('.'), Qt::CaseInsensitive);
-    return url.scheme() == QLatin1String("content") && intent.readGranted && !own ? url : QUrl();
+    return own ? QUrl() : url;
 }
 
 OpenRequests::OpenRequests(QObject *parent)

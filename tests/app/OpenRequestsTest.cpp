@@ -63,6 +63,8 @@ SPOOL_TEST_MAIN("open-requests")
     require(parse({ QStringLiteral("--"), QStringLiteral("--help") }).urls
             == QList<QUrl> { file(QStringLiteral("--help")) },
         "everything after -- is a file");
+    require(parse({ QStringLiteral("--"), QStringLiteral("{}") }).urls == QList<QUrl> { file(QStringLiteral("{}")) },
+        "after -- a name that reads as launch parameters is still a file");
     require(parse({ QStringLiteral("--help") }).help && !parse({ QStringLiteral("film one.mkv") }).help,
         "help is an option");
 
@@ -93,8 +95,17 @@ SPOOL_TEST_MAIN("open-requests")
         "another app opens no path");
     require(view("content://media/external/video/media/7", "video/mp4", false).isEmpty(),
         "a file that was not lent along stays closed");
+    // Android looks at an address letter by letter. One that QUrl spells
+    // differently is not the one whose loan Android looked at.
+    for (const char *respelled : { "Content://media/external/video/media/7", "content://Media/external/video/media/7",
+             "content://media/external/%76ideo/media/7", "content://10%40com.example.player/film.mkv",
+             "content://com%2Eexample.player/film.mkv", "content:media/7", "content:///video/7" })
+        require(view(respelled, "video/mp4", true).isEmpty(), respelled);
+    require(!view("content://10@some_files.example/document/primary%3AFilm%20(2010).mkv", "video/mp4", true).isEmpty(),
+        "an address QUrl leaves alone opens, whatever it holds");
     require(view("content://com.example.player.files/film.mkv", "video/mp4", true).isEmpty()
             && view("content://10@com.example.player/film.mkv", "video/mp4", true).isEmpty()
+            && view("content://0@com.example.player.files/film.mkv", "video/mp4", true).isEmpty()
             && !view("content://com.example.playerstore/film.mkv", "video/mp4", true).isEmpty(),
         "another app opens none of this app's own files");
     require(view("https://media.example/", "text/html", false).isEmpty()
@@ -102,6 +113,10 @@ SPOOL_TEST_MAIN("open-requests")
             && view("content://media/external/images/media/7", "image/png", true).isEmpty()
             && view("video/mp4", "video/mp4", true).isEmpty(),
         "only what is said to be video or audio opens");
+    for (const char *type : { "video/", "audio//bad", "video/ mp4", "video/mp4/x", "video/;codecs=x", "xvideo/mp4" })
+        require(view("https://media.example/a", type, false).isEmpty(), type);
+    for (const char *type : { "video/*", "audio/x-wav", "video/vnd.dlna.mpeg-tts", "video/mp4; codecs=\"avc1\"" })
+        require(!view("https://media.example/a", type, false).isEmpty(), type);
 
     OpenRequests requests;
     int arrivals = 0;

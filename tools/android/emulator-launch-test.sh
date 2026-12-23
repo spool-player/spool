@@ -494,10 +494,29 @@ PY
   expect_refused "$package" "shared text naming its own file" "$text 'file://$private'"
   expect_refused "$package" "another app's path to its own file" "$view 'file://$private'"
   expect_refused "$package" "a file that was not lent to it" "$view '$video'"
+  # It may still read the first film. That was lent by somebody else, and
+  # Android does not hold a sender to a scheme spelled like this.
+  local lend="--grant-read-uri-permission"
+  expect_refused "$package" "a film under an address Android did not check" "$lend $view '${video/content/Content}'"
+  expect_refused "$package" "its own file with a user in the address" \
+    "$lend $view 'content://0@$package.qtprovider/private.mp4'"
+  expect_refused "$package" "the link in a shared file's caption" \
+    "--eu android.intent.extra.STREAM '$video' $text 'From http://10.0.2.2:$port/spool-shared.mp4'"
+
+  # Android knows a lent document by its exact address, escapes included. The
+  # Shell app owns this one, so the shell may lend it.
+  local documents=/data/user_de/0/com.android.shell/files/bugreports
+  "$ADB" shell "su 0 pm enable com.android.shell/com.android.shell.BugreportStorageProvider && mkdir -p $documents &&
+    cp /sdcard/Movies/$name.mp4 '$documents/Film (2010).mp4'" >/dev/null
+  "$ADB" shell "am start -W -p $package $lend \
+    $view 'content://com.android.shell.documents/document/bugreport%3AFilm%20(2010).mp4'" >/dev/null
+  expect_loaded "$package" 3 "a document with parentheses in its name"
+  "$ADB" logcat -d -s Spool:V | grep -qF 'play requested "Film (2010).mp4"' ||
+    fail "$package" "$package does not show the name of a document opened from another app"
 
   # Music from another app replaces music, with the controls to go with it, and
   # plays on when the app is left.
-  local count=2
+  local count=3
   for song in "$name-one.wav" "$name-two.wav"; do
     song="$(media_address "$package" audio "$media/$song" Music)" || return 1
     count=$((count + 1))
@@ -517,7 +536,7 @@ PY
   "$ADB" logcat -c
   expect_refused "$package" "shared text naming its own file at launch" "$text 'file://$private'"
   "$ADB" shell am force-stop "$package"
-  "$ADB" shell "su 0 rm -f $private"
+  "$ADB" shell "su 0 rm -f $private; rm -f '$documents/Film (2010).mp4'"
   "$ADB" shell rm -f "/sdcard/Movies/$name.mp4" "/sdcard/Music/$name-one.wav" "/sdcard/Music/$name-two.wav"
   printf '%s played a film, a link and music from other apps and refused the rest\n' "$package"
 }
