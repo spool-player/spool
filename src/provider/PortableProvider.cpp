@@ -1106,10 +1106,15 @@ QString PortableProvider::imageUrl(const ImageRequest& request) const
 
 ArtworkSource::ImageResource PortableProvider::resolveImage(const QUrl& url) const
 {
-    // Only the template's own pictures: a tag that is a whole address may
-    // name any host.
-    if (m_artworkHeaders.isEmpty() || m_artworkTemplate.isEmpty()
-        || !m_registry->accountOriginAllowed(m_accountId, url))
+    // Only the template's own pictures: a tag that is a whole address may name
+    // any host, and an ID or tag with ".." in it any path, since filling the
+    // template does not escape dots.
+    const auto climbs = [&url] {
+        const QString path = url.path(QUrl::FullyDecoded).replace(QLatin1Char('\\'), QLatin1Char('/'));
+        return path.split(QLatin1Char('/')).contains(QLatin1String(".."));
+    };
+    if (m_artworkHeaders.isEmpty() || m_artworkTemplate.isEmpty() || !m_registry->accountOriginAllowed(m_accountId, url)
+        || climbs())
         return { url, {} };
     return { url, m_artworkHeaders, true };
 }

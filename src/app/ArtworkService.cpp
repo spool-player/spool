@@ -1016,7 +1016,7 @@ void ArtworkService::prefetch(const QStringList& urls, bool retarget)
         }
         if (target.key.isEmpty() || !m_byteCache || !m_byteCache->get(target.key).isEmpty())
             continue;
-        uncached.push_back(target.headers.isEmpty() ? url : target.key);
+        uncached.push_back(target.key);
     }
     if (uncached.isEmpty() && !retarget)
         return;
@@ -1084,14 +1084,18 @@ void ArtworkService::releaseMemory(bool aggressive)
 
 ArtworkService::Target ArtworkService::targetFor(const QUrl& identity) const
 {
-    if (identity.scheme() != QLatin1String("spool-artwork"))
-        return { identity, {}, artworkCacheKey(identity, identity, {}) };
-    const auto resource = m_source ? m_source->resolveImage(identity) : ArtworkSource::ImageResource {};
+    const bool scoped = identity.scheme() == QLatin1String("spool-artwork");
+    const auto resource = !scoped ? ArtworkSource::ImageResource { identity, {} }
+        : m_source                ? m_source->resolveImage(identity)
+                                  : ArtworkSource::ImageResource {};
     if (resource.keep) {
         const QUrl kept = artworkKeptUrl(resource.url, resource.headers);
         return { kept, resource.headers, cacheKeyForUrl(kept) };
     }
-    return { resource.url, resource.headers, artworkCacheKey(identity, resource.url, resource.headers) };
+    // Only the lines above mark a picture as kept. An address that came with
+    // such a mark would be answered with another account's pictures.
+    const QUrl url = artworkKept(resource.url) ? resource.url.adjusted(QUrl::RemoveFragment) : resource.url;
+    return { url, resource.headers, artworkCacheKey(scoped ? identity : url, url, resource.headers) };
 }
 
 int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResponse *response)

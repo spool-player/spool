@@ -128,7 +128,8 @@ public:
     QCoro::Task<std::vector<PastPlayResult>> recordPastPlays(std::vector<PastPlay> plays);
 
     QString imageUrl(const ImageRequest& request) const override;
-    // With the source's artwork headers, for an address this account may reach.
+    // With the source's artwork headers, for an address imageUrl() gave that
+    // this account may reach.
     ImageResource resolveImage(const QUrl& url) const override;
 
     // Group playback and anything else a provider exposes by name.

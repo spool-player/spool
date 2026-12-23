@@ -4,6 +4,7 @@
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
 
+#include <QCborArray>
 #include <QDateTime>
 #include <QDebug>
 #include <QPointer>
@@ -114,6 +115,29 @@ namespace {
         if (rank > 0 && !item.seriesName.isEmpty())
             rank = std::min(rank, matchRank(folded(item.seriesName), query) + 2);
         return std::min(rank, 4);
+    }
+
+    // The resource of a picture fetched with an account's headers says which
+    // picture, not where it is. Any QML can write one, and with an address in
+    // it could send the headers anywhere on the account's servers; this way
+    // only the source's own template makes the address.
+    constexpr auto pictureEncoding = QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals;
+
+    QString pictureResource(const ArtworkSource::ImageRequest& request)
+    {
+        const QCborArray fields { request.itemId, request.tag, request.imageType, request.maxWidth, request.fillWidth,
+            request.fillHeight, request.format, request.quality };
+        return QString::fromLatin1(QCborValue(fields).toCbor().toBase64(pictureEncoding));
+    }
+
+    // Empty, and so without an address, for anything else.
+    ArtworkSource::ImageRequest pictureRequest(const QString& resource)
+    {
+        const QCborArray fields
+            = QCborValue::fromCbor(QByteArray::fromBase64(resource.toLatin1(), pictureEncoding)).toArray();
+        const auto number = [&](qsizetype index) { return static_cast<int>(fields.at(index).toInteger()); };
+        return { fields.at(0).toString(), fields.at(1).toString(), fields.at(2).toString(), number(3), number(4),
+            number(5), fields.at(6).toString(), number(7) };
     }
 
     // An account Home may draw from: switched on, signed in and not leaving.
@@ -2320,8 +2344,7 @@ QString SourceHub::imageUrl(const ImageRequest& request) const
         return address;
     // Headers never reach QML; this names the account they belong to.
     return QStringLiteral("spool-artwork://account-") + prefixOf(provider->id()) + QStringLiteral("/image/")
-        + QString::fromLatin1(
-            address.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+        + pictureResource(local);
 }
 
 ArtworkSource::ImageResource SourceHub::resolveImage(const QUrl& url) const
@@ -2335,9 +2358,8 @@ ArtworkSource::ImageResource SourceHub::resolveImage(const QUrl& url) const
     if (entry == m_entries.cend() || !entry->provider)
         return {};
     if (url.path().startsWith(QLatin1String("/image/"))) {
-        const QUrl address(QString::fromUtf8(QByteArray::fromBase64(
-            url.path().mid(7).toLatin1(), QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors)));
-        const auto resource = entry->provider->artwork()->resolveImage(address);
+        const auto *artwork = entry->provider->artwork();
+        const auto resource = artwork->resolveImage(QUrl(artwork->imageUrl(pictureRequest(url.path().mid(7)))));
         return resource.headers.isEmpty() ? ImageResource {} : resource;
     }
     if (url.path().startsWith(QLatin1String("/preview/"))) {

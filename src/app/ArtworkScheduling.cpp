@@ -34,7 +34,6 @@ QUrl artworkKeptUrl(QUrl url, const QByteArray& headers)
 
 bool artworkKept(const QUrl& url)
 {
-    // Any other fragment came with a source's own address.
     return StorageSpace::DiskCachePartition::isFingerprint(url.fragment());
 }
 

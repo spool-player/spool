@@ -5,6 +5,7 @@
 #include "app/ArtworkService.h"
 #include "app/TrickplayService.h"
 #include "cache/DatabaseManager.h"
+#include "common/StorageSpace.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 
@@ -448,6 +449,32 @@ export function createSource(config) {
     fetch(origin + "/art/target", false);
     fetch(picture(plain, "film"), false);
     require(artRequests.size() == 9, "nor reaches a request without the headers");
+
+    // QML can spell a picture's resource itself. It must not be able to put an
+    // address in one: the headers would go wherever it liked on the server.
+    const QString resource
+        = QStringLiteral("spool-artwork://account-") + hub.scoped(ours, "film").left(8) + QStringLiteral("/image/");
+    require(picture(ours, "film").startsWith(resource), "a protected picture names its account");
+    const int asked = requests;
+    for (const QString& address : { origin + "/private/never-from-the-template", origin + "/art/film?w=200" })
+        fetch(resource
+                + QString::fromLatin1(
+                    address.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)),
+            false);
+    require(requests == asked, "an address QML made up is never asked for with the account's headers");
+    for (const QString& climbing : { QStringLiteral(".."), QStringLiteral("../private/film") })
+        require(picture(ours, climbing).startsWith(origin + "/art/.."),
+            "an ID that climbs out of the template's path gets no headers");
+
+    // Nor can a source's own address claim to be a picture kept for an account.
+    const QString mark = QLatin1Char('#')
+        + StorageSpace::DiskCachePartition::fingerprint("Authorization: MediaBrowser Token=\"alice-secret\"\n");
+    artRequests.clear();
+    artwork.prefetch({ origin + "/art/unseen" + mark });
+    waitUntil([&] { return artRequests.size() == 1 && !artwork.fetching(); }, "a marked address is fetched ahead");
+    fetch(origin + "/art/film?w=200" + mark, false);
+    require(artRequests.size() == 2 && !artRequests.join().toLower().contains("authorization"),
+        "a marked address reads no account's pictures and gets no account's headers");
 
     QDirIterator kept(directory.filePath("qml-image-cache"), QDir::Files, QDirIterator::Subdirectories);
     while (kept.hasNext()) {
