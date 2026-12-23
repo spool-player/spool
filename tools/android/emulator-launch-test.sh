@@ -390,21 +390,69 @@ expect_loaded() {
   fail "$package" "$package did not play $what"
 }
 
+# How often the app has logged a line since the log was cleared.
+logged() {
+  "$ADB" logcat -d -s Spool:V | grep -cF "$1" || true
+}
+
+# Any app may send any address, past the manifest's filters too. The app says so
+# and leaves what is playing alone.
+expect_refused() {
+  local package="$1" what="$2" plays refusals
+  plays="$(logged 'player: play requested')"
+  refusals="$(logged 'app: refused to open')"
+  shift 2
+  "$ADB" shell "am start -n $package/$SPOOL_ACTIVITY $*" >/dev/null
+  for _ in $(seq 1 30); do
+    (($(logged 'player: play requested') == plays)) || fail "$package" "$package opened $what"
+    (($(logged 'app: refused to open') > refusals)) && return 0
+    sleep 1
+  done
+  fail "$package" "$package did not answer when sent $what"
+}
+
+# The state Android shows for the app's media controls: 3 plays, 2 is paused.
+expect_media_state() {
+  local package="$1" state="$2" what="$3"
+  for _ in $(seq 1 30); do
+    "$ADB" shell dumpsys media_session | tr -d '\r' |
+      awk -v package="package=$package" '/package=/ { own = index($0, package) } own' |
+      grep -qE "state=PlaybackState \{state=([A-Z]+\()?${state}[),]" && return 0
+    sleep 1
+  done
+  fail "$package" "Android's media controls do not show $package $what"
+}
+
+# Puts a file where other apps can lend it and prints its address.
+media_address() {
+  local package="$1" kind="$2" file="$3" folder="$4" id
+  "$ADB" push "$file" "/sdcard/$folder/" >/dev/null
+  "$ADB" shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null
+  id="$("$ADB" shell "content query --uri content://media/external/$kind/media --projection _id \
+    --where \"_display_name='$(basename "$file")'\"" | tr -d '\r' | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | sed -n '1p')"
+  [[ -n "$id" ]] || fail "$package" "Android did not index the test $kind"
+  printf 'content://media/external/%s/media/%s\n' "$kind" "$id"
+}
+
 # "Open with" from a file manager starts the app on a content address it can
 # only read through the grant that comes with it. A link shared from another
-# app then has to play in the same, still running app.
+# app then has to play in the same, still running app, and music has to come
+# with Android's media controls. What no app may send opens nothing.
 open_from_other_apps() {
-  local package="$1" name="spool-opened-$$" id pid server port="" status=0
-  local media="$emulator_work/shared" component
+  local package="$1" name="spool-opened-$$" video song pid server port="" status=0
+  local media="$emulator_work/shared" component private="/data/user/0/$1/cache/private.mp4"
   mkdir -p "$media"
   nix develop "$ROOT#android-journey" -c bash -c '"${SPOOL_E2E_FFMPEG:-ffmpeg}" "$@"' ffmpeg \
     -nostdin -loglevel error -y -f lavfi -i color=c=blue:s=320x180:r=10:d=120 -c:v mpeg4 "$media/$name.mp4"
   cp "$media/$name.mp4" "$media/spool-shared.mp4"
-  "$ADB" push "$media/$name.mp4" "/sdcard/Movies/$name.mp4" >/dev/null
-  "$ADB" shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null
-  id="$("$ADB" shell "content query --uri content://media/external/video/media --projection _id \
-    --where \"_display_name='$name.mp4'\"" | tr -d '\r' | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | sed -n '1p')"
-  [[ -n "$id" ]] || fail "$package" "Android did not index the test video"
+  python3 - "$media/$name-one.wav" "$media/$name-two.wav" <<'PY'
+import sys, wave
+for path in sys.argv[1:]:
+    with wave.open(path, "wb") as song:
+        song.setparams((1, 2, 8000, 0, "NONE", ""))
+        song.writeframes(bytes(2 * 8000 * 120))
+PY
+  video="$(media_address "$package" video "$media/$name.mp4" Movies)" || return 1
 
   # For every video and audio file, never for web pages.
   component="$("$ADB" shell cmd package query-activities --brief -a android.intent.action.VIEW \
@@ -414,7 +462,7 @@ open_from_other_apps() {
   "$ADB" shell am force-stop "$package"
   "$ADB" logcat -c
   "$ADB" shell am start -W -p "$package" -a android.intent.action.VIEW --grant-read-uri-permission \
-    -d "content://media/external/video/media/$id" -t video/mp4 >/dev/null
+    -d "$video" -t video/mp4 >/dev/null
   expect_loaded "$package" 1 "a video opened from another app"
   "$ADB" logcat -d -s Spool:V | grep -qF "play requested \"$name.mp4\"" ||
     fail "$package" "$package does not show the name of a video opened from another app"
@@ -436,9 +484,42 @@ open_from_other_apps() {
   grep -qF 'GET /spool-shared.mp4' "$media/server.log" &&
     [[ "$("$ADB" shell pidof "$package" | tr -d '\r')" == "$pid" ]] ||
     fail "$package" "$package did not play the shared link in the app that was already open"
+
+  # A film only this app may read, as its downloads are.
+  "$ADB" shell "su 0 sh -c 'cp /data/media/0/Movies/$name.mp4 $private &&
+    chown \$(stat -c %u:%g /data/user/0/$package) $private && chmod 600 $private && restorecon $private'" >/dev/null
+  local text="-a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT"
+  local view="-a android.intent.action.VIEW -t video/mp4 -d"
+  expect_refused "$package" "shared text naming a file on the device" "$text '$video'"
+  expect_refused "$package" "shared text naming its own file" "$text 'file://$private'"
+  expect_refused "$package" "another app's path to its own file" "$view 'file://$private'"
+  expect_refused "$package" "a file that was not lent to it" "$view '$video'"
+
+  # Music from another app replaces music, with the controls to go with it, and
+  # plays on when the app is left.
+  local count=2
+  for song in "$name-one.wav" "$name-two.wav"; do
+    song="$(media_address "$package" audio "$media/$song" Music)" || return 1
+    count=$((count + 1))
+    "$ADB" shell am start -W -p "$package" -a android.intent.action.VIEW --grant-read-uri-permission \
+      -d "$song" -t audio/x-wav >/dev/null
+    expect_loaded "$package" "$count" "music opened from another app"
+    expect_media_state "$package" 3 "playing"
+  done
+  "$ADB" shell cmd media_session dispatch pause
+  expect_media_state "$package" 2 "paused after Pause"
+  "$ADB" shell input keyevent KEYCODE_HOME
+  "$ADB" shell cmd media_session dispatch play
+  expect_media_state "$package" 3 "playing after Play from the home screen"
+
+  # The same from a cold start.
   "$ADB" shell am force-stop "$package"
-  "$ADB" shell rm -f "/sdcard/Movies/$name.mp4"
-  printf '%s played a file and a link from other apps\n' "$package"
+  "$ADB" logcat -c
+  expect_refused "$package" "shared text naming its own file at launch" "$text 'file://$private'"
+  "$ADB" shell am force-stop "$package"
+  "$ADB" shell "su 0 rm -f $private"
+  "$ADB" shell rm -f "/sdcard/Movies/$name.mp4" "/sdcard/Music/$name-one.wav" "/sdcard/Music/$name-two.wav"
+  printf '%s played a film, a link and music from other apps and refused the rest\n' "$package"
 }
 
 adb_retry install -r "$APK"
