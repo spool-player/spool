@@ -6,9 +6,11 @@ import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.qtproject.qt.android.bindings.QtActivity;
 
@@ -86,7 +88,9 @@ public class SpoolActivity extends QtActivity {
         requestOpen(intent);
     }
 
-    // Addresses and shared text waiting for the app, which may still be loading.
+    // What other apps asked for, waiting for the app, which may still be
+    // loading. Four strings each: action, address or text, type, "granted" or
+    // empty. The app decides which of them it opens.
     private static final List<String> openRequests = new ArrayList<>();
 
     private static native void nativeOpenRequested();
@@ -98,21 +102,42 @@ public class SpoolActivity extends QtActivity {
         return requests;
     }
 
-    private static synchronized void queueOpenRequest(String request)
+    private void requestOpen(Intent intent)
     {
-        openRequests.add(request);
-    }
-
-    private static void requestOpen(Intent intent)
-    {
+        final String action = intent.getAction();
         CharSequence request = null;
-        if (Intent.ACTION_VIEW.equals(intent.getAction()))
+        if (Intent.ACTION_VIEW.equals(action))
             request = intent.getDataString();
-        else if (Intent.ACTION_SEND.equals(intent.getAction()))
+        else if (Intent.ACTION_SEND.equals(action))
             request = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
         if (request == null)
             return;
-        queueOpenRequest(request.toString());
+        final String data = request.toString();
+        final String granted = (intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0 ? "granted" : "";
+        final String type = intent.getType();
+        final Uri address = intent.getData();
+        if (type != null || !Intent.ACTION_VIEW.equals(action) || !"content".equals(address.getScheme())) {
+            queueOpenRequest(action, data, type == null ? "" : type, granted);
+            return;
+        }
+        // Only the app that lends the file knows its type, and may take its time.
+        final Context context = getApplicationContext();
+        new Thread(() -> {
+            String known = null;
+            try {
+                known = context.getContentResolver().getType(address);
+            } catch (RuntimeException refused) {
+                // Without a type it is not opened.
+            }
+            queueOpenRequest(action, data, known == null ? "" : known, granted);
+        }).start();
+    }
+
+    private static void queueOpenRequest(String action, String data, String type, String granted)
+    {
+        synchronized (SpoolActivity.class) {
+            openRequests.addAll(Arrays.asList(action, data, type, granted));
+        }
         try {
             nativeOpenRequested();
         } catch (UnsatisfiedLinkError notLoaded) {

@@ -72,6 +72,37 @@ SPOOL_TEST_MAIN("open-requests")
     require(linkInText(QStringLiteral("ftp://media.example/a and https:// too")).isEmpty(),
         "text without a web link has none");
 
+    // Any Android app can send anything to this one, past the manifest too.
+    const QString package = QStringLiteral("com.example.player");
+    const auto view = [&](const char *address, const char *type, bool granted) {
+        return openableAddress({ false, QLatin1String(address), QLatin1String(type), granted }, package);
+    };
+    const auto share = [&](const char *text) {
+        return openableAddress({ true, QLatin1String(text), QStringLiteral("text/plain"), true }, package);
+    };
+    require(view("content://media/external/video/media/7", "video/mp4", true)
+                == QUrl(QStringLiteral("content://media/external/video/media/7"))
+            && view("https://media.example/a", "Audio/MPEG", false) == QUrl(QStringLiteral("https://media.example/a"))
+            && share("Watch https://media.example/a.mkv!") == QUrl(QStringLiteral("https://media.example/a.mkv")),
+        "a lent media file, a media link and a shared link open");
+    require(share("content://media/external/video/media/7").isEmpty()
+            && share("file:///data/user/0/com.example.player/files/film.mkv").isEmpty()
+            && share("/data/user/0/com.example.player/files/film.mkv").isEmpty(),
+        "shared text names nothing on this device");
+    require(view("file:///data/user/0/com.example.player/files/film.mkv", "video/mp4", true).isEmpty(),
+        "another app opens no path");
+    require(view("content://media/external/video/media/7", "video/mp4", false).isEmpty(),
+        "a file that was not lent along stays closed");
+    require(view("content://com.example.player.files/film.mkv", "video/mp4", true).isEmpty()
+            && view("content://10@com.example.player/film.mkv", "video/mp4", true).isEmpty()
+            && !view("content://com.example.playerstore/film.mkv", "video/mp4", true).isEmpty(),
+        "another app opens none of this app's own files");
+    require(view("https://media.example/", "text/html", false).isEmpty()
+            && view("https://media.example/a", "", false).isEmpty()
+            && view("content://media/external/images/media/7", "image/png", true).isEmpty()
+            && view("video/mp4", "video/mp4", true).isEmpty(),
+        "only what is said to be video or audio opens");
+
     OpenRequests requests;
     int arrivals = 0;
     QObject::connect(&requests, &OpenRequests::arrived, &app, [&] { ++arrivals; });

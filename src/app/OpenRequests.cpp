@@ -71,6 +71,23 @@ QUrl linkInText(const QString& text)
     return url.host().isEmpty() ? QUrl() : url;
 }
 
+QUrl openableAddress(const OpenIntent& intent, const QString& package)
+{
+    if (intent.shared)
+        return linkInText(intent.data);
+    const QUrl url(intent.data, QUrl::StrictMode);
+    const QString type = intent.type.toLower();
+    if (!url.isValid() || url.host().isEmpty()
+        || !(type.startsWith(QLatin1String("video/")) || type.startsWith(QLatin1String("audio/"))))
+        return {};
+    if (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https"))
+        return url;
+    // An authority may name the Android user it belongs to first: "10@authority".
+    const bool own = url.host().compare(package, Qt::CaseInsensitive) == 0
+        || url.host().startsWith(package + QLatin1Char('.'), Qt::CaseInsensitive);
+    return url.scheme() == QLatin1String("content") && intent.readGranted && !own ? url : QUrl();
+}
+
 OpenRequests::OpenRequests(QObject *parent)
     : QObject(parent)
 {

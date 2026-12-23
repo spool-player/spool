@@ -6,6 +6,7 @@
 #include "platform/AudioRouteLookup.h"
 #include "player/PlayerController.h"
 
+#include <QDebug>
 #include <QGuiApplication>
 #include <QJniArray>
 #include <QJniObject>
@@ -23,14 +24,17 @@ namespace {
         const auto requests = QJniObject::callStaticMethod<jobjectArray>(
             "com/sachk/spool/SpoolActivity", "takeOpenRequests", "()[Ljava/lang/String;");
         const QJniArray<QString> data(requests);
+        const QString package = QJniObject(QNativeInterface::QAndroidApplication::context())
+                                    .callObjectMethod<jstring>("getPackageName")
+                                    .toString();
         QList<QUrl> urls;
-        for (qsizetype index = 0; requests.isValid() && index < data.size(); ++index) {
-            const QUrl url(data.at(index), QUrl::StrictMode);
-            const bool web = url.scheme().startsWith(QLatin1String("http")) && !url.host().isEmpty();
-            const bool address = web || url.scheme() == QLatin1String("content") || url.isLocalFile();
-            // Shared text has its link somewhere in it. One without a link
-            // stays an empty address, which the shell reports.
-            urls.append(address ? url : linkInText(data.at(index)));
+        for (qsizetype index = 0; requests.isValid() && index + 3 < data.size(); index += 4) {
+            const bool shared = data.at(index) == QLatin1String("android.intent.action.SEND");
+            urls.append(openableAddress(
+                { shared, data.at(index + 1), data.at(index + 2), !data.at(index + 3).isEmpty() }, package));
+            // The shell reports an empty address and leaves what is playing alone.
+            if (urls.constLast().isEmpty())
+                qInfo() << "app: refused to open what another app sent";
         }
         return urls;
     }

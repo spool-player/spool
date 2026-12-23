@@ -23,6 +23,21 @@ OpenArguments parseOpenArguments(const QStringList& arguments, const QString& wo
 // The first web link in shared text, which often has a title around it.
 QUrl linkInText(const QString& text);
 
+// What another Android app asked this one to open, and what the system says
+// about it. Any app can send any of it, whatever the manifest asks for.
+struct OpenIntent {
+    bool shared = false; // Text from a share sheet rather than an address.
+    QString data;
+    QString type;
+    bool readGranted = false;
+};
+
+// The address to open, or an empty one. Shared text is only ever searched for a
+// web link. An address has to be a web address or a file its sender may read
+// and lends with it, said to be video or audio: never a path, and never one of
+// `package`'s own files, which only this app can read.
+QUrl openableAddress(const OpenIntent& intent, const QString& package);
+
 // Files and links the system asks this process to open: launch arguments, a
 // second launch, "Open with", a share sheet. They wait here until the shell
 // can take them, whatever start-up was doing when they arrived.
