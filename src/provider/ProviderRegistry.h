@@ -295,6 +295,11 @@ public:
     void endContext(const QString& sourceId);
 
 signals:
+    // An account changed phase, or its data needs handling in the phase it is
+    // in. Follows whichever of the older signals below say part of the same.
+    // Whatever a listener has to suspend, the account's source can still take a
+    // last report; only an account that is Gone has lost it already.
+    void accountChanged(const Spool::AccountTransition& change);
     void modulesChanged();
     void accountsChanged();
     void restoredChanged();
@@ -339,6 +344,8 @@ private:
         QPointer<Provider> provider;
         QList<QUrl> origins;
         bool draft = false;
+        // Being stopped: attached for a last report, but no longer in use.
+        bool leaving = false;
         QVariantMap setupConfiguration;
         bool enableOnCommit = false;
         QVariantMap declaredCapabilities;
@@ -360,11 +367,16 @@ private:
     ScriptRuntime *runtimeFor(ProviderModule& module);
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
-    QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
+    QCoro::Task<bool> removeAccounts(QStringList ids, AccountCause cause);
     void forgetAccount(const QString& accountId, bool signOut);
     void retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
         QVariantMap& options, QVariantMap& endpoints) const;
-    void stop(const QString& sourceId, bool revokeIdentity = false);
+    // Announces where an account stands once what decides its phase is written.
+    void transition(const QString& accountId, AccountCause cause);
+    // The same for every account, or those of one source.
+    void transitionAll(AccountCause cause, const QString& moduleId = {});
+    // With a cause, the account's listeners are told before its source goes.
+    void stop(const QString& sourceId, std::optional<AccountCause> cause = {});
     void stopPublished(const QString& accountId, bool signOut = false);
     QString runtimeSourceId(const QString& sourceId) const;
     bool lastUsedIdentity(const ProviderAccount& candidate) const;
@@ -466,6 +478,8 @@ private:
     QHash<QString, QHash<QString, quint64>> m_networkPointSamples;
     QTimer m_networkSaveTimer;
     QSet<QString> m_removingAccounts;
+    // The last transition of each account that is not Gone.
+    QHash<QString, AccountTransition> m_announced;
     std::shared_ptr<QPromise<bool>> m_consentPromise;
     QString m_consentSource;
     QString m_consentScope;

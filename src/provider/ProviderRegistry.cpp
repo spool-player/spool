@@ -755,13 +755,45 @@ AccountPhase ProviderRegistry::sourcePhase(const ProviderAccount& account) const
         return AccountPhase::NeedsSignIn;
     if (m_failedAccounts.contains(account.id) || (owner && owner->failed))
         return AccountPhase::Failed;
-    if (m_running.value(account.id).provider)
+    if (const auto running = m_running.constFind(account.id);
+        running != m_running.cend() && running->provider && !running->leaving)
         return AccountPhase::Running;
     if (m_lockedAccounts.contains(account.id))
         return AccountPhase::Locked;
     if (m_awaitingChoice.contains(profileSet(account)))
         return AccountPhase::Choosing;
     return account.enabled ? AccountPhase::Starting : AccountPhase::Off;
+}
+
+void ProviderRegistry::transition(const QString& accountId, AccountCause cause)
+{
+    const auto *entry = account(accountId);
+    const auto running = m_running.constFind(accountId);
+    const auto stopped = running == m_running.cend() || !running->leaving ? AccountSource::None
+        : entry && !entry->activationFamily.isEmpty()                     ? AccountSource::Protected
+                                                                          : AccountSource::Open;
+    const auto last = m_announced.value(accountId);
+    const auto to = phase(accountId);
+    const AccountTransition change { accountId, last.to, to, cause, accountDataPolicy(to, cause, stopped) };
+    // The same phase again matters only when listeners have something to do.
+    if (to == last.to && (cause == last.cause || change.data == AccountData::Keep))
+        return;
+    if (to == AccountPhase::Gone)
+        m_announced.remove(accountId);
+    else
+        m_announced.insert(accountId, change);
+    emit accountChanged(change);
+}
+
+void ProviderRegistry::transitionAll(AccountCause cause, const QString& moduleId)
+{
+    QStringList ids;
+    for (const ProviderAccount& account : m_accounts) {
+        if (moduleId.isEmpty() || account.module == moduleId)
+            ids.append(account.id);
+    }
+    for (const QString& id : std::as_const(ids))
+        transition(id, cause);
 }
 
 QStringList ProviderRegistry::expectedAccountIds() const
@@ -975,6 +1007,12 @@ QCoro::Task<void> ProviderRegistry::restore()
     m_restored = true;
     if (prunedNetworkProfiles)
         m_networkSaveTimer.start();
+    QStringList waiting;
+    for (const QJsonObject& row : m_unloadedAccounts)
+        waiting.append(row.value(QStringLiteral("id")).toString());
+    for (const QString& id : std::as_const(waiting))
+        transition(id, AccountCause::SourceMissing);
+    transitionAll(AccountCause::Startup);
     // Accounts first: the shell picks its first route when restored changes,
     // from bindings on the account list.
     emit accountsChanged();
@@ -1161,7 +1199,9 @@ void ProviderRegistry::commitSelection(const ProviderAccount& candidate)
     for (const auto& id : revoked)
         emit accountIdentityRevoked(id, true);
     for (const auto& id : retired)
-        stop(id);
+        stop(id, revoked.contains(id) ? std::optional(AccountCause::SetAside) : std::nullopt);
+    // Those not in use were being asked about, or were still opening.
+    transitionAll(AccountCause::Selected, candidate.module);
 }
 
 QCoro::Task<void> ProviderRegistry::start(
@@ -1180,6 +1220,10 @@ QCoro::Task<void> ProviderRegistry::start(
     if (!m_modules.contains(candidate.module))
         co_return;
     const bool linked = reason == QStringLiteral("linked") && replacement.has_value();
+    AccountCause cause = reason == QStringLiteral("startup") ? AccountCause::Startup
+        : reason == QStringLiteral("restart")                ? AccountCause::ConfigurationChanged
+        : replacement                                        ? AccountCause::Added
+                                                             : AccountCause::Selected;
     const bool hadAccount = saved != nullptr;
     if (saved) {
         candidate.activationFamily = saved->activationFamily;
@@ -1223,11 +1267,14 @@ QCoro::Task<void> ProviderRegistry::start(
         return guard && m_preparing.value(accountId) == preparedId
             && m_running.value(preparedId).generation == generation && (native || runtime);
     };
-    const auto cleanup = qScopeGuard([guard, preparedId] {
-        if (guard && guard->m_running.contains(preparedId))
+    const auto cleanup = qScopeGuard([guard, preparedId, accountId, &cause] {
+        if (guard && guard->m_running.contains(preparedId)) {
             guard->stop(preparedId);
+            guard->transition(accountId, cause);
+        }
     });
     emit accountsChanged();
+    transition(accountId, cause);
     QVariantMap description;
     QVariant grant;
     bool authorizedFamily = false;
@@ -1380,8 +1427,10 @@ QCoro::Task<void> ProviderRegistry::start(
         Diagnostics::userError(QString::fromUtf8(error.what()));
         Diagnostics::Report::recordProviderError(candidate.module, QString::fromUtf8(error.what()));
         const bool signIn = requiresSignIn(error);
-        if (signIn)
+        if (signIn) {
             m_expired.insert(accountId);
+            cause = AccountCause::SignInExpired;
+        }
         const QString message = activationError(error);
         m_accountErrors.insert(accountId, message);
         // A rejected PIN leaves the profile waiting for its unlock; anything
@@ -1445,6 +1494,7 @@ QCoro::Task<void> ProviderRegistry::start(
     m_accountErrors.remove(accountId);
     persist(true);
     emit sourceStarted(m_running[accountId].provider);
+    transition(accountId, cause);
     emit capabilitiesChanged(accountId);
     // Choosing a viewer brings their other servers in this family along,
     // authorized by the proof just granted rather than another prompt.
@@ -1523,16 +1573,22 @@ void ProviderRegistry::stopPublished(const QString& sourceId, bool signOut)
     emit accountsChanged();
 }
 
-void ProviderRegistry::stop(const QString& sourceId, bool revokeIdentity)
+void ProviderRegistry::stop(const QString& sourceId, std::optional<AccountCause> cause)
 {
     const QString prepared = m_preparing.value(sourceId);
     if (!prepared.isEmpty())
         stopPublished(prepared);
-    if (const auto *entry = account(sourceId); revokeIdentity && entry && m_running.value(sourceId).provider) {
+    const bool restarting = cause == AccountCause::SourceUpdated || cause == AccountCause::SourceInterrupted;
+    if (const auto *entry = account(sourceId); restarting && entry && m_running.value(sourceId).provider) {
         const bool protectedIdentity = !entry->activationFamily.isEmpty();
         emit sourceRestarting(sourceId);
         if (protectedIdentity)
             emit accountIdentityRevoked(sourceId, true);
+    }
+    if (cause && account(sourceId)) {
+        if (const auto running = m_running.find(sourceId); running != m_running.end())
+            running->leaving = true;
+        transition(sourceId, *cause);
     }
     stopPublished(sourceId);
 }
@@ -1543,7 +1599,7 @@ void ProviderRegistry::restartModule(const QString& moduleId, bool retryInterrup
         clearGrants(moduleId);
     for (const QString& id : m_running.keys()) {
         if (m_running.value(id).module == moduleId)
-            stop(id, true);
+            stop(id, AccountCause::SourceUpdated);
     }
     ProviderModule& module = m_modules[moduleId];
     auto *previous = std::exchange(module.runtime, nullptr);
@@ -1557,6 +1613,7 @@ void ProviderRegistry::restartModule(const QString& moduleId, bool retryInterrup
     }
     delete previous;
     module.failed = false;
+    transitionAll(AccountCause::SourceUpdated, moduleId);
     QStringList ids;
     for (const ProviderAccount& account : m_accounts) {
         if (account.enabled && account.module == moduleId)
@@ -2021,7 +2078,7 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
             if (row.value(QStringLiteral("module")).toString() == moduleId)
                 ids.append(row.value(QStringLiteral("id")).toString());
         }
-        if (!ids.isEmpty() && !(co_await removeAccounts(ids, false)))
+        if (!ids.isEmpty() && !(co_await removeAccounts(ids, AccountCause::SourceUninstalled)))
             co_return;
         if (!guard)
             co_return;
@@ -2032,7 +2089,7 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
     clearGrants(moduleId);
     for (const QString& id : m_running.keys()) {
         if (m_running.value(id).module == moduleId)
-            stop(id, true);
+            stop(id, AccountCause::SourceUpdated);
     }
     delete std::exchange(m_modules[moduleId].runtime, nullptr);
     m_modules.remove(moduleId);
@@ -2091,6 +2148,7 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
                 if (const ProviderAccount *entry = account(sourceId))
                     reportProblem(QStringLiteral("Sign in to %1 again").arg(entry->label), true);
                 emit accountsChanged();
+                transition(sourceId, AccountCause::SignInExpired);
             } else if (connectionFailure(error) && !m_failedAccounts.contains(sourceId)) {
                 m_failedAccounts.insert(sourceId);
                 const QString message = activationError(error);
@@ -2098,6 +2156,7 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
                 if (account(sourceId))
                     reportProblem(message, true);
                 emit accountsChanged();
+                transition(sourceId, AccountCause::ConnectionLost);
             }
         }
         throw;
@@ -2189,6 +2248,7 @@ QCoro::Task<QVariantMap> ProviderRegistry::callSource(
         && m_failedAccounts.remove(sourceId)) {
         m_accountErrors.remove(sourceId);
         emit accountsChanged();
+        transition(sourceId, AccountCause::ConnectionRestored);
     }
     if (preferences)
         result = ProviderExtensionData::preferenceResult(operation, result);
@@ -2489,9 +2549,10 @@ void ProviderRegistry::handleInterrupted(const QString& moduleId)
             const auto state = m_running.value(id);
             if (!state.accountId.isEmpty())
                 m_failedAccounts.insert(state.accountId);
-            stop(id, true);
+            stop(id, AccountCause::SourceInterrupted);
         }
     }
+    transitionAll(AccountCause::SourceInterrupted, moduleId);
     reportProblem(QStringLiteral("%1 stopped responding and was turned off").arg(module.manifest.name), true);
     emit modulesChanged();
     emit accountsChanged();
@@ -3068,6 +3129,7 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
         m_accounts.push_back(std::move(pending));
     }
     emit accountSetupStarted(id);
+    transition(id, AccountCause::Added);
     Async::runScoped(
         this, start(id, draft.draft ? QStringLiteral("linked") : QStringLiteral("switch"), true, candidate), [] { },
         [](const std::exception_ptr&) { }, "provider link");
@@ -3217,7 +3279,9 @@ void ProviderRegistry::setAccountEnabled(const QString& accountId, bool enabled)
         clearGrants(entry->module, entry->activationFamily);
         if (wasEnabled)
             emit accountIdentityRevoked(accountId, true);
-        stop(accountId);
+        else
+            cancelActivation(accountId);
+        stop(accountId, wasEnabled ? std::optional(AccountCause::TurnedOff) : std::nullopt);
         persist();
         emit accountsChanged();
     }
@@ -3289,7 +3353,7 @@ void ProviderRegistry::retireProfile(const ProviderAccount& gone, const QStringL
     endpoints.remove(gone.id);
 }
 
-QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut)
+QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, AccountCause cause)
 {
     const QPointer<ProviderRegistry> guard(this);
     // Serialize removals, so each save knows which other profiles still
@@ -3316,6 +3380,7 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         if (const auto prepared = m_preparing.value(id); !prepared.isEmpty())
             stopPublished(prepared);
         emit accountRemovalStarted(id);
+        transition(id, cause);
     }
     emit accountsChanged();
     const auto removal = std::make_shared<AccountRemoval>(ids);
@@ -3353,8 +3418,9 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         // Earlier sign-ins found in damaged copies are no longer accounts, but
         // their Home, local progress and library choices go with the viewer.
         for (const auto& id : removal->ids) {
-            forgetAccount(id, signOut);
+            forgetAccount(id, cause == AccountCause::Removed);
             emit accountRemoved(id);
+            transition(id, cause);
         }
         if (!removedOrigins.isEmpty())
             emit accountOriginsRemoved(removedOrigins, keptOrigins);
@@ -3367,9 +3433,12 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         m_removingAccounts.remove(id);
     m_removalSave = {};
     emit accountsChanged();
-    if (!committed)
-        for (const auto& id : ids)
+    if (!committed) {
+        for (const auto& id : ids) {
             emit accountRemovalFailed(id);
+            transition(id, cause);
+        }
+    }
     if (std::exchange(m_saveAgain, false))
         persist(true);
     co_return committed;
@@ -3380,14 +3449,17 @@ void ProviderRegistry::removeAccount(const QString& accountId)
     if (removingAccount(accountId) || !keptAccountIds().contains(accountId))
         return;
     Async::runScoped(
-        this, removeAccounts({ accountId }, true), [](bool) { }, [](const std::exception_ptr&) { }, "remove account");
+        this, removeAccounts({ accountId }, AccountCause::Removed), [](bool) { }, [](const std::exception_ptr&) { },
+        "remove account");
 }
 
 void ProviderRegistry::cancelActivation(const QString& accountId)
 {
     const QString prepared = m_preparing.value(accountId);
-    if (!prepared.isEmpty())
-        stopPublished(prepared);
+    if (prepared.isEmpty())
+        return;
+    stopPublished(prepared);
+    transition(accountId, AccountCause::Selected);
 }
 
 bool ProviderRegistry::setStartupChoice(const QString& accountId, const QString& mode)
