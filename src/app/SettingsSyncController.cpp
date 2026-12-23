@@ -581,6 +581,7 @@ void SettingsSyncController::resetKey(const QString& key)
     auto row = m_keys.value(key).toMap();
     row.remove(QStringLiteral("policyPaused"));
     row.insert(QStringLiteral("bootstrap"), true);
+    row.insert(QStringLiteral("rejoining"), true);
     m_keys.insert(key, row);
     m_conflicts.remove(key);
     m_deferred.remove(key);
@@ -811,9 +812,10 @@ bool SettingsSyncController::needsChoice(const QString& key, QVariantMap& row, c
     const auto local = intent.value(QStringLiteral("value"));
     const bool native = observed.clock.isEmpty();
     const auto previous = native ? row.value(QStringLiteral("nativeValue")) : m_replica.value(key).value;
-    // An edit during first sign-in still wins its in-flight read. An edit
-    // while excluded has no such authority over an unseen account value.
-    bool changed = intent.value(QStringLiteral("paused")).toBool();
+    // An edit during first sign-in still wins its in-flight read. A setting
+    // that sync left and rejoined has no such authority over an unseen account
+    // value, however often it is edited before the viewer answers.
+    bool changed = row.value(QStringLiteral("rejoining")).toBool();
     if (previous.isValid())
         changed = native ? previous != observed.value : Doc::compareStamps(observed, m_replica.value(key)) > 0;
     if (!native && row.value(QStringLiteral("sent")).toMap() == entryMap(observed))
@@ -1114,8 +1116,6 @@ void SettingsSyncController::setIntent(const QString& key, const QVariant& value
     QVariantMap intent { { QStringLiteral("value"), value },
         { QStringLiteral("generation"), row.value(QStringLiteral("generation"), QStringLiteral("0")) },
         { QStringLiteral("provisional"), provisional } };
-    if (provisional && (!m_enabled || !keyEnabled(key, value)))
-        intent.insert(QStringLiteral("paused"), true);
     if (!provisional && backend(key) == QStringLiteral("spool")) {
         const auto entry = Doc::makeEntry(value, m_counter);
         m_counter = entry.clock;
@@ -1354,6 +1354,7 @@ QCoro::Task<void> SettingsSyncController::nativeCycle(Token token)
         else
             row.remove(QStringLiteral("nativeValue"));
         m_conflicts.remove(key);
+        row.remove(QStringLiteral("rejoining"));
         row.insert(QStringLiteral("bootstrap"), false);
         m_keys.insert(key, row);
         auto intent = row.value(QStringLiteral("intent")).toMap();
@@ -1453,6 +1454,7 @@ void SettingsSyncController::observeDocument(const Entries& observed, const QMap
             if (observed.contains(key) && needsChoice(key, row, observed.value(key)))
                 continue;
             row.remove(QStringLiteral("sent"));
+            row.remove(QStringLiteral("rejoining"));
             m_conflicts.remove(key);
             m_replica.remove(key);
             if (observed.contains(key))

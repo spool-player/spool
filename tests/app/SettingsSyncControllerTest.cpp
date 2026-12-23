@@ -400,9 +400,37 @@ void firstOptInAfterEdit()
     require(resumed.sync->settingConflicts().contains(key) && remoteValue(server.stats(account), key) == "2160"
             && resumed.settings->value(key) == "720",
         "first opt-in asks before replacing an unseen account value");
+    resumed.sync->deferSettingConflicts();
+    resumed.edit(key, "1080");
+    resumed.cycle();
+    require(resumed.sync->settingConflicts().contains(key) && remoteValue(server.stats(account), key) == "2160"
+            && resumed.settings->value(key) == "1080",
+        "editing again after Decide later still asks before replacing the account value");
     resumed.sync->resolveSettingConflicts({ key }, false);
     resumed.cycle();
     require(resumed.settings->value(key) == "2160", "the unseen account value can be chosen");
+}
+
+void editBeforeOptInIsAnswered()
+{
+    Server server;
+    const auto key = QStringLiteral("playback/maxStreamingHeight");
+    const auto account = server.add("opt-in-wait", { { "document", document({ { key, entry("2160") } }) } });
+    Replica replica(server, "opt-in-wait");
+    replica.start();
+    server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList { "dataRead" } } } } });
+    replica.sync->setSettingEnabled(key, true);
+    waitUntil([&] { return server.stats(account).value("blockedResponses").toMap().value("dataRead").toInt() == 1; },
+        "the opt-in read awaits an explicit release");
+    replica.edit(key, "720");
+    server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList {} } } } });
+    replica.cycle();
+    require(replica.sync->settingConflicts().contains(key) && remoteValue(server.stats(account), key) == "2160"
+            && replica.settings->value(key) == "720",
+        "an edit made before the account first answers cannot replace its unseen value");
+    replica.sync->resolveSettingConflicts({ key }, true);
+    replica.cycle();
+    require(remoteValue(server.stats(account), key) == "720", "the device's value is sent once chosen");
 }
 
 void newerAccountChoiceDuringPause()
@@ -1606,6 +1634,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     unsentEditSurvivesSyncPause();
     excludedLocalEditSurvivesReEnabling();
     firstOptInAfterEdit();
+    editBeforeOptInIsAnswered();
     newerAccountChoiceDuringPause();
     ownUploadBeforePause();
     conflictsAfterSyncPause();
