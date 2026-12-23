@@ -1577,7 +1577,7 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
     PlayerController player(&window, nullptr, nullptr, {});
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     player.setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
-    const auto open = [&](const QUrl& url) {
+    const auto classify = [&](const QUrl& url) {
         QVariantList media;
         QString answered;
         const auto connection = QObject::connect(&store, &ProviderStore::filesClassified, &store,
@@ -1589,6 +1589,9 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
         waitUntil([&] { return answered == request; }, "a lent file is classified");
         QObject::disconnect(connection);
         require(media == QVariantList { url }, "a lent file is something to play");
+    };
+    const auto open = [&](const QUrl& url) {
+        classify(url);
         player.playLocalFiles({ url });
         waitUntil([&] { return player.fileLoaded() || !player.sessionActive(); }, "a lent file starts or fails");
     };
@@ -1601,6 +1604,33 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
     require(lender.opened == 1 && lender.closed == 0, "a lent file is opened once and stays open while it plays");
     player.stop();
     waitUntil([&] { return lender.closed == 1; }, "a lent file is given back once its core is gone");
+
+    // A queue holds what it may still play, and nothing it no longer lists.
+    open(lend(7, QStringLiteral("first.wav"), song, false));
+    for (const int id : { 8, 9 }) {
+        const QUrl next = lend(id, QStringLiteral("next-%1.wav").arg(id), song, false);
+        classify(next);
+        require(player.appendLocalFiles({ next }), "a lent file joins the queue");
+    }
+    const auto entry = [&](int index) {
+        return player.localPlaylistEntries().value(index).toMap().value(QStringLiteral("id")).toString();
+    };
+    require(player.localPlaylistEntries().size() == 3 && lender.closed == 1, "the queue holds every file it lists");
+    player.removeLocalPlaylistEntry(entry(2));
+    waitUntil([&] { return lender.closed == 2; }, "a file taken off the queue is given back");
+    require(player.sessionActive() && player.fileLoaded(), "taking a file off the queue leaves what plays alone");
+    const QString second = entry(1);
+    player.removeLocalPlaylistEntry(entry(0));
+    waitUntil(
+        [&] {
+            return lender.closed == 3 && player.fileLoaded()
+                && player.playbackItemId() == QStringLiteral("local-playlist:") + second
+                && player.sampledPositionSeconds().value_or(0) > 0.3;
+        },
+        "the playing file is given back once mpv has left it, and the next one plays");
+    require(player.title() == QStringLiteral("next-8.wav") && lender.closed == 3, "what plays stays open");
+    player.stop();
+    waitUntil([&] { return lender.closed == lender.opened; }, "the rest of the queue is given back with the core");
 
     // The name, the first bytes and the format each lead to a list of their own.
     const QByteArray named = secret.toUtf8();

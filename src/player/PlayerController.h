@@ -482,6 +482,7 @@ private:
     void completePlaySessionLoad(
         const PlaybackSession& session, const QList<LocalFile>& localFiles, quint64 generation);
     void refreshLocalPlaylist();
+    void releaseLentFiles(const QSet<QByteArray>& listed);
     void beginLocalEntry(qint64 entryId);
     bool loadLocalFiles(const QList<LocalFile>& files);
     void setMediaKind(const QString& kind);
@@ -634,7 +635,7 @@ private:
     PlaybackSession m_session;
     PlaybackReporter m_reporter;
     std::function<LentFile(const QUrl&)> m_takeLentFile;
-    // Files other apps lent to this session, held until its core is gone.
+    // Files other apps lent to this session, held while its core may read them.
     // Declared before the lifecycle so its destructor also runs after mpv's.
     std::vector<LentFile> m_lentFiles;
     MpvLifecycle m_mpvLifecycle;

@@ -2365,6 +2365,7 @@ void PlayerController::refreshLocalPlaylist()
     if (mpv_get_property(handle, "playlist", MPV_FORMAT_NODE, &node) < 0)
         return;
     QVariantList entries;
+    QSet<QByteArray> listed;
     if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
         for (int index = 0; index < node.u.list->num; ++index) {
             const mpv_node& entry = node.u.list->values[index];
@@ -2380,10 +2381,11 @@ void PlayerController::refreshLocalPlaylist()
                     && value.format == MPV_FORMAT_STRING)
                     row.insert(key, QString::fromUtf8(value.u.string));
             }
+            const QString filename = row.value(QStringLiteral("filename")).toString();
+            listed.insert(filename.toUtf8());
             const bool current = row.value(QStringLiteral("id")).toString() == QString::number(m_localEntryId);
             row.insert(QStringLiteral("current"), current);
             if (!row.contains(QStringLiteral("title"))) {
-                const QString filename = row.value(QStringLiteral("filename")).toString();
                 const QUrl link(filename);
                 QString title = link.host().isEmpty() ? QFileInfo(filename).fileName() : looseTitle(link);
                 for (const LentFile& lent : m_lentFiles) {
@@ -2399,10 +2401,25 @@ void PlayerController::refreshLocalPlaylist()
         }
     }
     mpv_free_node_contents(&node);
+    releaseLentFiles(listed);
     if (entries != m_localPlaylistEntries) {
         m_localPlaylistEntries = entries;
         emit localPlaylistChanged();
     }
+}
+
+// Gives back the lent files that mpv no longer lists and does not play.
+void PlayerController::releaseLentFiles(const QSet<QByteArray>& listed)
+{
+    const auto unlisted = [&listed](const LentFile& lent) { return !listed.contains(lent.location()); };
+    if (std::none_of(m_lentFiles.cbegin(), m_lentFiles.cend(), unlisted))
+        return;
+    // Asked after the list was read: what had left it by then cannot start any
+    // more, and mpv forgets the path only once it has closed the file.
+    char *path = mpv_get_property_string(m_mpvLifecycle.handle(), "path");
+    const QByteArray playing(path);
+    mpv_free(path);
+    std::erase_if(m_lentFiles, [&](const LentFile& lent) { return unlisted(lent) && lent.location() != playing; });
 }
 
 // What a loose file turned out to hold.
