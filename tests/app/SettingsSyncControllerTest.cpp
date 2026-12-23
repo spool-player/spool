@@ -382,6 +382,81 @@ void excludedLocalEditSurvivesReEnabling()
         "a change made while a setting was excluded survives re-enabling its sync");
 }
 
+void firstOptInAfterEdit()
+{
+    Server server;
+    const auto key = QStringLiteral("playback/maxStreamingHeight");
+    const auto account = server.add("opt-in", { { "document", document({ { key, entry("2160") } }) } });
+    {
+        Replica replica(server, "opt-in");
+        replica.start();
+        require(!replica.state(key).value("enabled").toBool(), "resolution is device-only by default");
+        replica.edit(key, "720");
+    }
+    Replica resumed(server, "opt-in");
+    resumed.start();
+    resumed.sync->setSettingEnabled(key, true);
+    resumed.cycle();
+    require(resumed.sync->settingConflicts().contains(key) && remoteValue(server.stats(account), key) == "2160"
+            && resumed.settings->value(key) == "720",
+        "first opt-in asks before replacing an unseen account value");
+    resumed.sync->resolveSettingConflict(key, false);
+    resumed.cycle();
+    require(resumed.settings->value(key) == "2160", "the unseen account value can be chosen");
+}
+
+void newerAccountChoiceDuringPause()
+{
+    Server server;
+    const auto key = QStringLiteral("theme/railLabels");
+    const auto account = server.add("newer");
+    Replica replica(server, "newer");
+    replica.start();
+    replica.sync->setSettingEnabled(key, false);
+    replica.edit(key, "Always");
+    auto entries = records(server.stats(account));
+    entries.insert(key, entry("Future choice", "10000"));
+    server.configure(account, { { "document", document(entries) } });
+    replica.sync->resetSettingOverrides();
+    replica.cycle();
+    require(replica.sync->settingConflicts().value(key).toMap().value("account") == "Future choice"
+            && records(server.stats(account)).value(key) == entries.value(key),
+        "a newer build's choice waits for an answer even when this build cannot apply it");
+    replica.sync->resolveSettingConflict(key, false);
+    replica.cycle();
+    require(replica.sync->settingConflicts().isEmpty()
+            && records(server.stats(account)).value(key) == entries.value(key)
+            && replica.settings->value(key) == "Always",
+        "keeping an unsupported account choice neither replaces it nor applies it here");
+}
+
+void ownUploadBeforePause()
+{
+    Server server;
+    const auto key = QStringLiteral("theme/railLabels");
+    const auto account = server.add("own-upload");
+    {
+        Replica replica(server, "own-upload");
+        replica.start();
+        server.configure(
+            account, { { "options", QVariantMap { { "blockedOperations", QVariantList { "dataWrite" } } } } });
+        replica.edit(key, "Always");
+        replica.sync->retry();
+        waitUntil(
+            [&] { return remoteValue(server.stats(account), key) == "Always"; }, "the upload lands before its reply");
+        replica.sync->setEnabled(false);
+        server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList {} } } } });
+        replica.edit(key, "Never");
+        replica.database.flush();
+    }
+    Replica resumed(server, "own-upload");
+    resumed.load();
+    resumed.sync->setEnabled(true);
+    resumed.cycle();
+    require(resumed.sync->settingConflicts().isEmpty() && remoteValue(server.stats(account), key) == "Never",
+        "the last upload from this device is not a competing edit after a pause and restart");
+}
+
 void conflictsAfterSyncPause()
 {
     Server server;
@@ -1530,6 +1605,9 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     weakConvergenceAndCas();
     unsentEditSurvivesSyncPause();
     excludedLocalEditSurvivesReEnabling();
+    firstOptInAfterEdit();
+    newerAccountChoiceDuringPause();
+    ownUploadBeforePause();
     conflictsAfterSyncPause();
     optOutSourceAndRestart();
     invalidLocalState();

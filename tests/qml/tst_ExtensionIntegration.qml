@@ -95,6 +95,26 @@ TestCase {
             image.save(path)
         }
     }
+    function test_deviceFontOptIn() {
+        if (!Settings.systemSubtitleFonts.length)
+            skip("System fonts unavailable on this platform")
+        tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
+        const key = "subtitles/font"
+        const before = Settings.values[key]
+        const font = "system:" + Settings.systemSubtitleFonts[0]
+        SettingsSync.setSettingEnabled(key, false)
+        Settings.setValue(key, font)
+        tryVerify(() => Settings.values[key] === font)
+        SettingsSync.setSettingEnabled(key, true)
+        cycle()
+        compare(Settings.values[key], font)
+        compare(record("first", key), font)
+        Settings.setValue(key, before)
+        cycle()
+        SettingsSync.resetSettingOverrides()
+        cycle()
+    }
+
     function test_endToEnd() {
         tryVerify(() => testCase.Window.window.active && Qt.application.state === Qt.ApplicationActive, 10000,
         "Provider integration requires a natively active application window")

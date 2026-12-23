@@ -801,22 +801,28 @@ void SettingsSyncController::resolveSettingConflict(const QString& key, bool kee
 bool SettingsSyncController::needsChoice(const QString& key, QVariantMap& row, const Doc::Entry& observed)
 {
     const auto intent = row.value(QStringLiteral("intent")).toMap();
+    if (intent.isEmpty())
+        return false;
     const auto local = intent.value(QStringLiteral("value"));
     const bool native = observed.clock.isEmpty();
     const auto previous = native ? row.value(QStringLiteral("nativeValue")) : m_replica.value(key).value;
-    const bool changed = previous.isValid()
-        && (native ? previous != observed.value : Doc::compareStamps(observed, m_replica.value(key)) > 0);
-    if (!intent.isEmpty() && valueSupported(key, observed.value) && keyEnabled(key, observed.value)) {
-        if (local == observed.value || (changed && local == previous))
-            row.remove(QStringLiteral("intent"));
-        else if (changed) {
-            if (!m_conflicts.contains(key) || m_conflicts.value(key).value != observed.value)
-                m_conflictsDeferred = false;
-            m_conflicts.insert(key, observed);
-            return true;
-        }
+    // An edit during first sign-in still wins its in-flight read. An edit
+    // while excluded has no such authority over an unseen account value.
+    bool changed = intent.value(QStringLiteral("paused")).toBool();
+    if (previous.isValid())
+        changed = native ? previous != observed.value : Doc::compareStamps(observed, m_replica.value(key)) > 0;
+    if (!native && row.value(QStringLiteral("sent")).toMap() == entryMap(observed))
+        changed = false;
+    if (local == observed.value || (changed && local == previous)) {
+        row.remove(QStringLiteral("intent"));
+        return false;
     }
-    return false;
+    if (!changed)
+        return false;
+    if (!m_conflicts.contains(key) || m_conflicts.value(key).value != observed.value)
+        m_conflictsDeferred = false;
+    m_conflicts.insert(key, observed);
+    return true;
 }
 
 bool SettingsSyncController::audioFilterRecoveryAvailable() const
@@ -1103,6 +1109,8 @@ void SettingsSyncController::setIntent(const QString& key, const QVariant& value
     QVariantMap intent { { QStringLiteral("value"), value },
         { QStringLiteral("generation"), row.value(QStringLiteral("generation"), QStringLiteral("0")) },
         { QStringLiteral("provisional"), provisional } };
+    if (provisional && (!m_enabled || !keyEnabled(key, value)))
+        intent.insert(QStringLiteral("paused"), true);
     if (!provisional && backend(key) == QStringLiteral("spool")) {
         const auto entry = Doc::makeEntry(value, m_counter);
         m_counter = entry.clock;
@@ -1138,6 +1146,7 @@ QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values
         // A device-only font is an automatic policy change. Returning to a
         // portable font still takes the remote baseline unless explicitly excluded.
         const bool deviceFont = !enabled && spec->syncPolicy == SettingSyncPolicy::PortableDefault
+            && !m_overrides.value(m_accountId).toMap().contains(it.key())
             && settingSyncPolicy(*spec, it.value()) == SettingSyncPolicy::DeviceOptIn;
         if (deviceFont || (enabled && row.value(QStringLiteral("policyPaused")).toBool())) {
             row.remove(QStringLiteral("intent"));
@@ -1438,6 +1447,7 @@ void SettingsSyncController::observeDocument(const Entries& observed, const QMap
         if (bootstrap) {
             if (observed.contains(key) && needsChoice(key, row, observed.value(key)))
                 continue;
+            row.remove(QStringLiteral("sent"));
             m_conflicts.remove(key);
             m_replica.remove(key);
             if (observed.contains(key))
@@ -1939,6 +1949,16 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
                     throw std::runtime_error("missing_storage_revision");
                 revision = response ? response->revision : QString();
             }
+            // A pause can cancel the reply after the account accepted the
+            // write. Keep the sent stamp across later edits and the pause.
+            for (auto it = captured.cbegin(); it != captured.cend(); ++it) {
+                auto row = m_keys.value(it.key()).toMap();
+                const auto sent = row.value(QStringLiteral("intent")).toMap().value(QStringLiteral("entry"));
+                if (sent.isValid() && sent.toMap() == entryMap(desired.value(it.key()))) {
+                    row.insert(QStringLiteral("sent"), sent);
+                    m_keys.insert(it.key(), row);
+                }
+            }
             try {
                 co_await m_storage->write(m_accountId, DocumentId, encoded, revision);
             } catch (const std::exception& error) {
@@ -1972,6 +1992,7 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
                     || Doc::compareStamps(mapEntry(intent.value(QStringLiteral("entry")).toMap()), *entry) != 0))
                 continue;
             row.remove(QStringLiteral("intent"));
+            row.remove(QStringLiteral("sent"));
             m_keys.insert(it.key(), row);
             if (keyEnabled(it.key(), actual->value) && valueSupported(it.key(), actual->value))
                 acknowledged.insert(it.key());
