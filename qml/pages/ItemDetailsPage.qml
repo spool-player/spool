@@ -2734,7 +2734,7 @@ FocusScope {
     TechnicalDetailsBar {
         id: technicalInfoBar
         objectName: "detailTechnicalBar"
-        visible: root.technicalInfo !== null && Theme.technicalMetadataMode === "Always" && hasContent
+        visible: root.technicalInfo !== null && Theme.technicalMetadataMode !== "Hidden" && hasContent
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         width: Math.max(0, parent.width - root.contentMargin)

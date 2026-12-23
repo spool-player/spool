@@ -328,6 +328,39 @@ TestCase {
                                           && item.text.length > 0 && item.opacity > 0)
     }
 
+    function test_technicalDetailsShowUnlessHidden_data() {
+        return [
+                    {
+                        tag: "Always",
+                        shown: true
+                    },
+                    {
+                        tag: "On details only",
+                        shown: true
+                    },
+                    {
+                        tag: "Hidden",
+                        shown: false
+                    }
+                ]
+    }
+    function test_technicalDetailsShowUnlessHidden(data) {
+        ThemeModule.Theme.technicalMetadataMode = data.tag
+        content.detailInfo = {
+            "resolution": "4K UHD",
+            "videoCodec": "HEVC"
+        }
+        openDetails({
+                        "movieId": "film",
+                        "itemType": "Movie",
+                        "title": "Film",
+                        "playable": true
+                    })
+        const bar = findChild(page, "detailTechnicalBar")
+        verify(bar)
+        compare(bar.visible, data.shown)
+    }
+
     function test_typeLabelsCoverProviderSchemaAndPassThroughUnknown() {
         const schemaTypes = ["Movie", "Series", "Season", "Episode", "Audio", "MusicAlbum", "MusicArtist", "Playlist",
                              "BoxSet", "Folder", "Video", "MusicVideo", "Book", "Photo", "PhotoAlbum", "TvChannel",

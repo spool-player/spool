@@ -292,17 +292,17 @@ void weakConvergenceAndCas()
     const auto acknowledged = records(server.stats(account)).value("theme/reducedMotion");
     auto raced = records(server.stats(account));
     raced.remove("theme/reducedMotion");
-    raced.insert("theme/railLabels", entry("Always", "10000", QLatin1Char('b')));
+    raced.insert("theme/technicalMetadata", entry("Hidden", "10000", QLatin1Char('b')));
     server.configure(account, { { "document", document(raced) } });
     second.cycle();
     first.cycle();
     second.cycle();
     const auto converged = records(server.stats(account));
     require(converged.value("theme/reducedMotion") == acknowledged
-            && converged.value("theme/railLabels") == raced.value("theme/railLabels"),
+            && converged.value("theme/technicalMetadata") == raced.value("theme/technicalMetadata"),
         "retained acknowledged maxima repair weak overwrites while preserving another device's different-key edit");
-    require(
-        first.settings->value("theme/railLabels") == "Always" && second.settings->value("theme/reducedMotion").toBool(),
+    require(first.settings->value("theme/technicalMetadata") == "Hidden"
+            && second.settings->value("theme/reducedMotion").toBool(),
         "two independent local replicas converge after reconnecting");
 
     server.configure(
@@ -352,7 +352,7 @@ void optOutSourceAndRestart()
     auto remote = records(server.stats(a));
     remote.insert("theme/reducedMotion", entry(false, "10000"));
     server.configure(a, { { "document", document(remote) } });
-    replica->edit("theme/railLabels", "Always");
+    replica->edit("theme/technicalMetadata", "Hidden");
     replica->cycle();
     require(records(server.stats(a)).value("theme/reducedMotion") == remote.value("theme/reducedMotion"),
         "opted-out writes carry latest remote records, never a retained local winner");
@@ -527,16 +527,16 @@ void editDeferralMalformedAndPolicy()
         "completed user edit wins over queued remote application");
 
     remote = records(server.stats(account));
-    remote.insert("theme/railLabels", entry("Future Unsupported Choice", "20000"));
+    remote.insert("theme/technicalMetadata", entry("Future Unsupported Choice", "20000"));
     remote.insert("subtitles/font", entry("system:RemoteDeviceOnlyFont", "20001"));
     server.configure(account, { { "document", document(remote) } });
     replica.cycle();
-    require(replica.settings->value("theme/railLabels") != "Future Unsupported Choice"
+    require(replica.settings->value("theme/technicalMetadata") != "Future Unsupported Choice"
             && !replica.settings->value("subtitles/font").toString().startsWith("system:"),
         "unsupported enum and unopted system font remain unapplied rather than clamped");
     replica.edit("theme/reducedMotion", true);
     replica.cycle();
-    require(records(server.stats(account)).value("theme/railLabels") == remote.value("theme/railLabels")
+    require(records(server.stats(account)).value("theme/technicalMetadata") == remote.value("theme/technicalMetadata")
             && records(server.stats(account)).value("subtitles/font") == remote.value("subtitles/font"),
         "unsupported values and remote device font survive unrelated writes intact");
     replica.edit("subtitles/font", "system:LocalDeviceFont");

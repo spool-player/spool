@@ -80,12 +80,6 @@ KeyRouter {
     }
     Binding {
         target: Theme
-        property: "sideRailLabels"
-        value: String(Settings.values["theme/railLabels"])
-        restoreMode: Binding.RestoreNone
-    }
-    Binding {
-        target: Theme
         property: "antialiasedText"
         value: Boolean(Settings.values["theme/antialiasedText"])
         restoreMode: Binding.RestoreNone
