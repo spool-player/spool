@@ -35,6 +35,8 @@ TestCase {
             id: router
             anchors.fill: parent
             activeTarget: menu
+            textInputActive: InputKeys.isTextInputItem(testCase.Window.window ? testCase.Window.window.activeFocusItem :
+                                                                                null)
 
             Shell.OpenMenu {
                 id: menu
@@ -216,6 +218,30 @@ TestCase {
         field.text = "half a li"
         findChild(menu, "openLinkPaste").clicked()
         compare(field.text, "https://media.invalid/pasted.mkv")
+    }
+
+    function test_keysReachEveryButton_data() {
+        return [
+                    {
+                        tag: "Cancel",
+                        left: 2
+                    },
+                    {
+                        tag: "Play",
+                        left: 0,
+                        sent: "https://media.invalid/film.mkv"
+                    }
+                ]
+    }
+
+    function test_keysReachEveryButton(data) {
+        openLink().text = data.sent || ""
+        keyClick(Qt.Key_Down)
+        for (let i = 0; i < data.left; ++i)
+            keyClick(Qt.Key_Left)
+        keyClick(Qt.Key_Return)
+        verify(!menu.opened)
+        compare(links.count, data.sent ? 1 : 0)
     }
 
     function test_backLeavesTheDialog() {
