@@ -1470,6 +1470,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         if(DESKTOP_FILE_VALIDATE)
             add_test(NAME desktop-entry
                 COMMAND "${DESKTOP_FILE_VALIDATE}" "${CMAKE_CURRENT_SOURCE_DIR}/app/com.sachk.spool.desktop")
+            set_tests_properties(desktop-entry PROPERTIES LABELS traditional)
         endif()
         add_test(NAME webos-tooling
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/WebosToolingTest.py")
