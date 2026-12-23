@@ -74,12 +74,25 @@ TestCase {
         }
     }
 
-    Pages.PlayerTouchSurface {
-        id: surface
+    // The glass stays where it is; the player under the finger moves with it.
+    Item {
+        id: glass
         anchors.fill: parent
-        overlay: overlay
-        levels: device
-        blockedAt: (x, y) => y > 340
+
+        Item {
+            anchors.fill: parent
+            transform: Translate {
+                y: surface.pullOffset
+            }
+
+            Pages.PlayerTouchSurface {
+                id: surface
+                anchors.fill: parent
+                overlay: overlay
+                levels: device
+                blockedAt: (x, y) => y > 340
+            }
+        }
     }
 
     function init() {
@@ -94,22 +107,22 @@ TestCase {
     }
 
     function tap(x, y) {
-        const touch = touchEvent(surface)
-        touch.press(0, surface, x, y).commit()
+        const touch = touchEvent(glass)
+        touch.press(0, glass, x, y).commit()
         wait(10)
-        touch.release(0, surface, x, y).commit()
+        touch.release(0, glass, x, y).commit()
         wait(30)
     }
 
     function drag(fromX, fromY, toX, toY, release) {
-        const touch = touchEvent(surface)
-        touch.press(0, surface, fromX, fromY).commit()
+        const touch = touchEvent(glass)
+        touch.press(0, glass, fromX, fromY).commit()
         for (let i = 1; i <= 10; ++i) {
             wait(8)
-            touch.move(0, surface, fromX + (toX - fromX) * i / 10, fromY + (toY - fromY) * i / 10).commit()
+            touch.move(0, glass, fromX + (toX - fromX) * i / 10, fromY + (toY - fromY) * i / 10).commit()
         }
         if (release !== false)
-            touch.release(0, surface, toX, toY).commit()
+            touch.release(0, glass, toX, toY).commit()
         return touch
     }
 
@@ -161,7 +174,7 @@ TestCase {
         const touch = drag(300, 200, 500, 205, false)
         verify(overlay.preview > 20 && overlay.preview < 50, "previewed " + overlay.preview)
         compare(overlay.commits, 0)
-        touch.release(0, surface, 500, 205).commit()
+        touch.release(0, glass, 500, 205).commit()
         compare(overlay.commits, 1)
         compare(overlay.controlsVisible, false)
     }
@@ -169,13 +182,13 @@ TestCase {
     function test_dragBackToTheStartSeeksNowhere() {
         const touch = drag(300, 200, 500, 200, false)
         for (let x = 480; x >= 320; x -= 20)
-            touch.move(0, surface, x, 200).commit()
-        touch.move(0, surface, 340, 200).commit()
+            touch.move(0, glass, x, 200).commit()
+        touch.move(0, glass, 340, 200).commit()
         while (Math.abs(surface.soughtSeconds) >= 1) {
             const next = surface.lastX - surface.soughtSeconds / surface.secondsPerPixel
-            touch.move(0, surface, next, 200).commit()
+            touch.move(0, glass, next, 200).commit()
         }
-        touch.release(0, surface, surface.lastX, 200).commit()
+        touch.release(0, glass, surface.lastX, 200).commit()
         compare(overlay.commits, 0)
         compare(overlay.cancels, 1)
     }
@@ -229,24 +242,32 @@ TestCase {
     }
 
     function test_pinchFillsAndFitsWithoutSeeking() {
-        const touch = touchEvent(surface)
-        touch.press(0, surface, 350, 200).commit()
-        touch.move(0, surface, 300, 200).commit()
-        touch.stationary(0).press(1, surface, 450, 200).commit()
+        const touch = touchEvent(glass)
+        touch.press(0, glass, 350, 200).commit()
+        touch.move(0, glass, 300, 200).commit()
+        touch.stationary(0).press(1, glass, 450, 200).commit()
         for (let i = 1; i <= 8; ++i) {
-            touch.move(0, surface, 300 - i * 12, 200).move(1, surface, 450 + i * 12, 200).commit()
+            touch.move(0, glass, 300 - i * 12, 200).move(1, glass, 450 + i * 12, 200).commit()
         }
         compare(overlay.filled, true)
-        touch.release(0, surface, 204, 200).release(1, surface, 546, 200).commit()
+        touch.release(0, glass, 204, 200).release(1, glass, 546, 200).commit()
         compare(overlay.commits, 0)
         compare(overlay.controlsVisible, false)
         wait(50)
-        touch.press(0, surface, 250, 200).press(1, surface, 550, 200).commit()
+        touch.press(0, glass, 250, 200).press(1, glass, 550, 200).commit()
         for (let i = 1; i <= 8; ++i)
-            touch.move(0, surface, 250 + i * 10, 200).move(1, surface, 550 - i * 10, 200).commit()
+            touch.move(0, glass, 250 + i * 10, 200).move(1, glass, 550 - i * 10, 200).commit()
         compare(overlay.filled, false)
-        touch.release(0, surface, 330, 200).release(1, surface, 470, 200).commit()
+        touch.release(0, glass, 330, 200).release(1, glass, 470, 200).commit()
         compare(overlay.commits, 0)
+    }
+
+    function test_playerStaysUnderThePullingFinger() {
+        overlay.canMinimize = true
+        const touch = drag(400, 60, 400, 210, false)
+        verify(Math.abs(surface.pullOffset - 135) <= 15, "150 px down moved it " + surface.pullOffset)
+        touch.release(0, glass, 400, 210).commit()
+        compare(overlay.exits, 1)
     }
 
     function test_musicIsPulledDownToTheMiniPlayer() {

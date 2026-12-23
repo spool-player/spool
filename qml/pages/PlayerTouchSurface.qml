@@ -23,6 +23,9 @@ MultiPointTouchArea {
     readonly property real secondsPerPixel: 0.25
 
     property string gesture: ""
+    // Which part of the picture was touched. Everything after that is measured
+    // against the window, since a pull carries this surface along.
+    property real pressX: 0
     property real startX: 0
     property real startY: 0
     property real lastX: 0
@@ -103,9 +106,9 @@ MultiPointTouchArea {
         } else if (along > across * 1.5) {
             if (overlay.canMinimize)
                 gesture = dy > 0 ? "pull" : "none"
-            else if (levelsAvailable && startX < width / 3)
+            else if (levelsAvailable && pressX < width / 3)
                 begin("brightness")
-            else if (levelsAvailable && startX > width * 2 / 3)
+            else if (levelsAvailable && pressX > width * 2 / 3)
                 begin("volume")
             else
                 gesture = "none"
@@ -162,12 +165,12 @@ MultiPointTouchArea {
             else
                 overlay.cancelSeekPreview()
         } else if (ended === "pull") {
-            const leave = keep && (pullOffset > height * 0.25 || (fallSpeed > 900 && pullOffset > slop))
+            const leave = keep && (pullOffset > height * 0.25 || (fallSpeed > 500 && pullOffset > slop))
             if (leave)
                 overlay.leavePlayback()
             settle.start()
         } else if (ended === "touch" && keep) {
-            tapped(startX)
+            tapped(pressX)
         }
     }
 
@@ -192,8 +195,9 @@ MultiPointTouchArea {
         }
         const point = first.pressed ? first : second
         settle.stop()
-        startX = lastX = point.x
-        startY = lastY = point.y
+        pressX = point.x
+        startX = lastX = point.sceneX
+        startY = lastY = point.sceneY
         fallSpeed = 0
         edgeTouch = point.x < systemEdge || point.x > width - systemEdge || point.y < systemEdge || point.y > height
                 - systemEdge
@@ -211,7 +215,7 @@ MultiPointTouchArea {
             return
         }
         const point = first.pressed ? first : second
-        moved(point.x, point.y)
+        moved(point.sceneX, point.sceneY)
     }
 
     onReleased: {
