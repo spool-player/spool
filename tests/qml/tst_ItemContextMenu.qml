@@ -284,15 +284,17 @@ TestCase {
     }
 
     function test_playAndQueueFollowWhatTheQueueTakes_data() {
-        return Object.keys(ItemTypes.TYPE_LABELS).map(type => ({
-            tag: type
-        }))
+        return Object.keys(ItemTypes.TYPE_LABELS).map(type => {
+            return {
+                tag: type
+            }
+        })
     }
-        function test_playAndQueueFollowWhatTheQueueTakes(data) {
+    function test_playAndQueueFollowWhatTheQueueTakes(data) {
         const item = film({
-        itemType: data.tag,
-        tunable: data.tag === "TvChannel"
-    })
+                              itemType: data.tag,
+                              tunable: data.tag === "TvChannel"
+                          })
         open(item)
         compare(Boolean(option("playNext")), item.playable)
         compare(Boolean(option("addQueue")), item.playable)
@@ -301,36 +303,36 @@ TestCase {
 
         // The stand-in a details page uses while its item is still loading.
         open(RoutePolicy.detailsContext({
-        itemId: "fixture-item",
-        itemType: data.tag
-    }, null).item)
+                                            itemId: "fixture-item",
+                                            itemType: data.tag
+                                        }, null).item)
         compare(Boolean(option("playNext")), item.playable && data.tag !== "TvChannel",
-        "a stand-in is offered to the queue only when its type can be queued")
+                "a stand-in is offered to the queue only when its type can be queued")
     }
 
-        function test_removeFromPlaylistOrCollection_data() {
+    function test_removeFromPlaylistOrCollection_data() {
         return [
-        {
-        tag: "playlist",
-        view: "playlist",
-        label: "Remove from playlist",
-        entry: "occurrence-2"
-    },
-        {
-        tag: "collection",
-        view: "boxset",
-        label: "Remove from collection",
-        entry: ""
+                    {
+                        tag: "playlist",
+                        view: "playlist",
+                        label: "Remove from playlist",
+                        entry: "occurrence-2"
+                    },
+                    {
+                        tag: "collection",
+                        view: "boxset",
+                        label: "Remove from collection",
+                        entry: ""
+                    }
+                ]
     }
-        ]
-    }
-        function test_removeFromPlaylistOrCollection(data) {
+    function test_removeFromPlaylistOrCollection(data) {
         const item = film({
-        playlistItemId: data.entry
-    })
+                              playlistItemId: data.entry
+                          })
         const place = {
-        containerId: "fixture-container"
-    }
+            containerId: "fixture-container"
+        }
         browse.viewKind = data.view
         open(item, place)
         verify(!option("removeEntry"), "an account that cannot edit its lists is not offered removal")
@@ -348,29 +350,29 @@ TestCase {
         compare(calls, [["removeItem", "fixture-container", "fixture-film", data.entry]])
     }
 
-        function test_menuAtReviewSizes_data() {
+    function test_menuAtReviewSizes_data() {
         return [
-        {
-        tag: "412x915",
-        width: 412,
-        height: 915,
-        touch: true
-    },
-        {
-        tag: "1047x790",
-        width: 1047,
-        height: 790,
-        touch: false
-    },
-        {
-        tag: "1440x900",
-        width: 1440,
-        height: 900,
-        touch: false
+                    {
+                        tag: "412x915",
+                        width: 412,
+                        height: 915,
+                        touch: true
+                    },
+                    {
+                        tag: "1047x790",
+                        width: 1047,
+                        height: 790,
+                        touch: false
+                    },
+                    {
+                        tag: "1440x900",
+                        width: 1440,
+                        height: 900,
+                        touch: false
+                    }
+                ]
     }
-        ]
-    }
-        function test_menuAtReviewSizes(data) {
+    function test_menuAtReviewSizes(data) {
         testCase.width = data.width
         testCase.height = data.height
         tryCompare(testCase.Window.window, "width", data.width)
@@ -381,18 +383,18 @@ TestCase {
         downloads.enabled = true
         browse.viewKind = "playlist"
         const rows = open(film({
-        resumeTicks: 36000000000,
-        playlistItemId: "occurrence"
-    }), {
-        containerId: "fixture-container"
-    })
+                                   resumeTicks: 36000000000,
+                                   playlistItemId: "occurrence"
+                               }), {
+                              containerId: "fixture-container"
+                          })
         settle([
-        {
-        id: "playlist",
-        label: "Add to playlist",
-        icon: "playlist_add"
-    }
-        ])
+                   {
+                       id: "playlist",
+                       label: "Add to playlist",
+                       icon: "playlist_add"
+                   }
+               ])
         const panel = findChild(menu, "itemContextMenuPanel")
         tryVerify(() => panel.height === menu.menuPanelHeight)
         verify(panel.x >= 0 && panel.x + panel.width <= testCase.width)
@@ -401,51 +403,51 @@ TestCase {
         ScreenshotUtils.save(testCase, testCase, "item-menu-" + data.tag)
     }
 
-        function test_downloadCapabilityMatrix_data() {
+    function test_downloadCapabilityMatrix_data() {
         return [
-        {
-        tag: "unsupported",
-        supported: false,
-        enabled: true,
-        offered: true,
-        existing: false,
-        shown: false
-    },
-        {
-        tag: "disabled",
-        supported: true,
-        enabled: false,
-        offered: true,
-        existing: false,
-        shown: false
-    },
-        {
-        tag: "no-source",
-        supported: true,
-        enabled: true,
-        offered: false,
-        existing: false,
-        shown: false
-    },
-        {
-        tag: "available",
-        supported: true,
-        enabled: true,
-        offered: true,
-        existing: false,
-        shown: true
-    },
-        {
-        tag: "manage-existing",
-        supported: true,
-        enabled: false,
-        offered: false,
-        existing: true,
-        shown: true
+                    {
+                        tag: "unsupported",
+                        supported: false,
+                        enabled: true,
+                        offered: true,
+                        existing: false,
+                        shown: false
+                    },
+                    {
+                        tag: "disabled",
+                        supported: true,
+                        enabled: false,
+                        offered: true,
+                        existing: false,
+                        shown: false
+                    },
+                    {
+                        tag: "no-source",
+                        supported: true,
+                        enabled: true,
+                        offered: false,
+                        existing: false,
+                        shown: false
+                    },
+                    {
+                        tag: "available",
+                        supported: true,
+                        enabled: true,
+                        offered: true,
+                        existing: false,
+                        shown: true
+                    },
+                    {
+                        tag: "manage-existing",
+                        supported: true,
+                        enabled: false,
+                        offered: false,
+                        existing: true,
+                        shown: true
+                    }
+                ]
     }
-        ]
-    }
-        function test_downloadCapabilityMatrix(data) {
+    function test_downloadCapabilityMatrix(data) {
         downloads.supported = data.supported
         downloads.enabled = data.enabled
         downloads.existing = data.existing
@@ -455,10 +457,10 @@ TestCase {
         compare(Boolean(option("download")), data.shown)
     }
 
-        function test_collectionEditingNeedsContainerSupport() {
+    function test_collectionEditingNeedsContainerSupport() {
         open(undefined, {
-        containerId: "fixture-collection"
-    })
+                 containerId: "fixture-collection"
+             })
         settle()
         verify(!option("collectionEditor"))
         sources.canEdit = true
@@ -469,11 +471,11 @@ TestCase {
         verify(!option("collectionEditor"))
     }
 
-        function test_nonActionableAndUnplayableItems() {
+    function test_nonActionableAndUnplayableItems() {
         open({
-        title: "Metadata only",
-        itemType: "Movie"
-    })
+                 title: "Metadata only",
+                 itemType: "Movie"
+             })
         settle()
         verify(!option("favorite"))
         verify(!option("played"))
@@ -481,11 +483,11 @@ TestCase {
         verify(option("info"))
         menu.closeMenu()
         open({
-        movieId: "fixture-folder",
-        title: "Folder",
-        itemType: "Folder",
-        playable: false
-    })
+                 movieId: "fixture-folder",
+                 title: "Folder",
+                 itemType: "Folder",
+                 playable: false
+             })
         settle()
         verify(!option("playNext"))
         verify(!option("addQueue"))
@@ -493,22 +495,22 @@ TestCase {
         verify(option("played"))
     }
 
-        function test_rowActionsAreOfferedAndRun() {
+    function test_rowActionsAreOfferedAndRun() {
         let ran = 0
         open(undefined, {
-        "rowActions": [
-        {
-        "icon": "chevron_right",
-        "label": "See all",
-        "run": () => ++ran
-    },
-        {
-        "icon": "visibility_off",
-        "label": "Hide row",
-        "run": () => {}
-    }
-        ]
-    })
+                 "rowActions": [
+                     {
+                         "icon": "chevron_right",
+                         "label": "See all",
+                         "run": () => ++ran
+                     },
+                     {
+                         "icon": "visibility_off",
+                         "label": "Hide row",
+                         "run": () => {}
+                     }
+                 ]
+             })
         settle()
         compare(option("row:0").label, "See all")
         compare(option("row:1").label, "Hide row")
@@ -517,42 +519,42 @@ TestCase {
         verify(!menu.opened, "a row action closes the menu")
     }
 
-        function test_favoriteAndWatchedLabelsAndDispatch_data() {
+    function test_favoriteAndWatchedLabelsAndDispatch_data() {
         return [
-        {
-        tag: "favorite-on",
-        action: "favorite",
-        initial: false,
-        label: "Add favourite"
-    },
-        {
-        tag: "favorite-off",
-        action: "favorite",
-        initial: true,
-        label: "Remove favourite"
-    },
-        {
-        tag: "watched-on",
-        action: "played",
-        initial: false,
-        label: "Mark watched"
-    },
-        {
-        tag: "watched-off",
-        action: "played",
-        initial: true,
-        label: "Mark unwatched"
+                    {
+                        tag: "favorite-on",
+                        action: "favorite",
+                        initial: false,
+                        label: "Add favourite"
+                    },
+                    {
+                        tag: "favorite-off",
+                        action: "favorite",
+                        initial: true,
+                        label: "Remove favourite"
+                    },
+                    {
+                        tag: "watched-on",
+                        action: "played",
+                        initial: false,
+                        label: "Mark watched"
+                    },
+                    {
+                        tag: "watched-off",
+                        action: "played",
+                        initial: true,
+                        label: "Mark unwatched"
+                    }
+                ]
     }
-        ]
-    }
-        function test_favoriteAndWatchedLabelsAndDispatch(data) {
+    function test_favoriteAndWatchedLabelsAndDispatch(data) {
         const list = open({
-        movieId: "fixture-film",
-        itemType: "Movie",
-        title: "Film",
-        favorite: data.initial,
-        played: data.initial
-    })
+                              movieId: "fixture-film",
+                              itemType: "Movie",
+                              title: "Film",
+                              favorite: data.initial,
+                              played: data.initial
+                          })
         settle()
         compare(option(data.action).label, data.label)
         compare(option(data.action).checked, data.initial)
@@ -566,30 +568,30 @@ TestCase {
         verify(returnFocus.activeFocus)
     }
 
-        function test_providerActionsIgnoreStaleRepliesAndPreserveSelection() {
+    function test_providerActionsIgnoreStaleRepliesAndPreserveSelection() {
         const list = open()
         verify(option("providerStatus"))
         list.currentIndex = menu.menuOptions.findIndex(entry => entry.action === "favorite")
         const before = menu.menuOptions
         sources.itemActionsReady(menu.actionsRequest + 1, [
-        {
-        id: "stale",
-        label: "Stale"
-    }
-        ], "")
+                                     {
+                                         id: "stale",
+                                         label: "Stale"
+                                     }
+                                 ], "")
         compare(menu.menuOptions, before)
         settle([
-        {
-        id: "custom",
-        label: "Custom action"
-    },
-        {
-        id: "blocked",
-        label: "Unavailable action",
-        enabled: false,
-        reason: "No permission"
-    }
-        ])
+                   {
+                       id: "custom",
+                       label: "Custom action"
+                   },
+                   {
+                       id: "blocked",
+                       label: "Unavailable action",
+                       enabled: false,
+                       reason: "No permission"
+                   }
+               ])
         compare(menu.menuOptions[menu.menuIndex].action, "favorite")
         verify(list.activeFocus)
         verify(!option("providerStatus"))
@@ -605,19 +607,19 @@ TestCase {
         verify(!menu.opened)
     }
 
-        function test_remoteNavigationAndBackFocus_data() {
+    function test_remoteNavigationAndBackFocus_data() {
         return [
-        {
-        tag: "escape",
-        key: Qt.Key_Escape
-    },
-        {
-        tag: "remote",
-        key: Qt.Key_Back
+                    {
+                        tag: "escape",
+                        key: Qt.Key_Escape
+                    },
+                    {
+                        tag: "remote",
+                        key: Qt.Key_Back
+                    }
+                ]
     }
-        ]
-    }
-        function test_remoteNavigationAndBackFocus(data) {
+    function test_remoteNavigationAndBackFocus(data) {
         const list = open()
         settle()
         compare(menu.menuIndex, 0)
@@ -631,22 +633,22 @@ TestCase {
         verify(returnFocus.activeFocus)
         verify(!menu.back())
         sources.itemActionsReady(sources.requestId, [
-        {
-        id: "late",
-        label: "Late"
-    }
-        ], "")
+                                     {
+                                         id: "late",
+                                         label: "Late"
+                                     }
+                                 ], "")
         compare(menu.menuOptions.length, 0)
     }
 
-        function test_opaqueGroundAndExclusiveFocusFill() {
+    function test_opaqueGroundAndExclusiveFocusFill() {
         const list = open({
-        movieId: "fixture-film",
-        itemType: "Movie",
-        title: "Film",
-        favorite: true,
-        played: true
-    })
+                              movieId: "fixture-film",
+                              itemType: "Movie",
+                              title: "Film",
+                              favorite: true,
+                              played: true
+                          })
         settle()
         const panel = findChild(menu, "itemContextMenuPanel")
         verify(panel)
@@ -667,4 +669,4 @@ TestCase {
         verify(favTick.visible)
         compare(favTick.iconColor, ThemeModule.Theme.accent)
     }
-    }
+}
