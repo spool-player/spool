@@ -3,6 +3,7 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
+#include "app/AppController.h"
 #include "app/AudioChainFile.h"
 #include "app/SettingsController.h"
 #include "app/UserItemStateController.h"
@@ -13,6 +14,8 @@
 #include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
+#include "provider/ProviderRegistry.h"
+#include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
 
 #include <QCoroFuture>
@@ -1417,6 +1420,71 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
     unplayable.teardownMpv();
 }
 
+// Opening a file in place of a library item is the end of that item's play:
+// where the viewer was is saved for it, and outlives this run.
+void libraryItemKeepsItsPlaceWhenAFileTakesOver(const QString& directory, NativeAppWindow& window)
+{
+    QTemporaryDir state;
+    require(state.isValid(), "library switch fixture directory opens");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QFile::encodeName(state.filePath(QStringLiteral("credentials"))));
+    const PlaybackSession media = audioSession(directory, QStringLiteral("library-switch"), 60);
+    const PlaybackSession file = audioSession(directory, QStringLiteral("opened-file"), 60);
+    const QVariantList inventory { QVariantMap { { QStringLiteral("path"), QUrl(media.url).toLocalFile() },
+        { QStringLiteral("metadata"),
+            QVariantMap { { QStringLiteral("title"), media.title }, { QStringLiteral("type"), QStringLiteral("Audio") },
+                { QStringLiteral("runtimeTicks"), media.runtimeTicks } } } } };
+    DatabaseManager database;
+    require(database.initialize(state.filePath(QStringLiteral("cache.sqlite"))), "library switch database");
+    ProviderRegistry registry(&database);
+    SourceHub hub(&registry);
+    const QString account = QStringLiteral("library-switch");
+    std::unique_ptr<LocalProvider> library;
+    const auto mount = [&] {
+        hub.replaceSource(account, [&]() -> Provider * {
+            library.reset();
+            library = std::make_unique<LocalProvider>(account, QStringList {}, nullptr, inventory, state.path());
+            library->scan();
+            return library.get();
+        });
+    };
+    mount();
+    const auto items = QCoro::waitFor(library->fetchLatestItems());
+    require(items.size() == 1, "the library holds the fixture");
+    const QString rawId = items.front().id;
+    const QString itemId = hub.scoped(account, rawId);
+    const auto saved = [&] { return QCoro::waitFor(library->fetchItemDetails(rawId)); };
+    PlayerController player(&window, hub.playback(), nullptr, {});
+    AppController app(&database, &hub, nullptr, &player);
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const auto at = [&](double seconds) {
+        // Where mpv says it is: a seek's target shows before mpv has gone there.
+        const auto sampled = player.sampledPositionSeconds();
+        return player.fileLoaded() && !player.seeking() && sampled && std::abs(*sampled - seconds) < 1.0;
+    };
+
+    app.playItemId(itemId);
+    waitUntil([&] { return player.fileLoaded() && app.playingItemId() == itemId; }, "the library item plays");
+    player.seek(20.0);
+    waitUntil([&] { return at(20.0); }, "the library item reaches twenty seconds");
+    app.playLocalFiles({ QUrl(file.url) }, false);
+    waitUntil([&] { return player.localPlaylist() && player.fileLoaded(); }, "the opened file takes over");
+    player.seek(45.0);
+    waitUntil([&] { return at(45.0); }, "the opened file reaches a place of its own");
+    app.stopPlayback();
+    waitUntil([&] { return !player.sessionActive(); }, "the opened file stops");
+    const auto twenty = [&] { return std::abs(saved().resumeTicks - 200'000'000) < 15'000'000; };
+    waitUntil(twenty, "the library item's place is saved, not the file's");
+    waitForStoredState(state, saved());
+    mount();
+    require(twenty(), "a library read from disk again still holds that place");
+    app.playItemId(itemId);
+    waitUntil([&] { return player.fileLoaded() && app.playingItemId() == itemId; }, "the library item plays again");
+    waitUntil([&] { return at(20.0); }, "the library item goes on from its saved place");
+    app.stopPlayback();
+    waitUntil([&] { return !player.sessionActive(); }, "the library item stops");
+    player.teardownMpv();
+}
+
 // A web server whose answers may change from one request to the next.
 class LinkServer final {
 public:
@@ -2576,6 +2644,7 @@ SPOOL_TEST_MAIN("player-controller")
 #endif
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     localPlaylistLifecycle(directory.path(), window);
+    libraryItemKeepsItsPlaceWhenAFileTakesOver(directory.path(), window);
     liveLinkKeepsUpWithItsPlaylist(directory.path(), window);
     linkTitlesHoldNoCredentials(directory.path(), window);
     userConfigCannotOverrideAppVolumeOrVerification(directory.path(), window);
