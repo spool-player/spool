@@ -486,16 +486,21 @@ PY
     fail "$package" "$package did not play the shared link in the app that was already open"
 
   # Android knows a lent document by its exact address, escapes included. The
-  # Shell app owns this one, so the shell may lend it.
-  local lend="--grant-read-uri-permission"
+  # Shell app owns this one, so the shell may lend it, once root has switched
+  # its provider on. The TV image has no root.
+  local count=2 lend="--grant-read-uri-permission"
   local documents=/data/user_de/0/com.android.shell/files/bugreports
-  "$ADB" shell "su 0 pm enable com.android.shell/com.android.shell.BugreportStorageProvider && mkdir -p $documents &&
-    cp /sdcard/Movies/$name.mp4 '$documents/Film (2010).mp4'" >/dev/null
-  "$ADB" shell "am start -W -p $package $lend -a android.intent.action.VIEW -t video/mp4 \
-    -d 'content://com.android.shell.documents/document/bugreport%3AFilm%20(2010).mp4'" >/dev/null
-  expect_loaded "$package" 3 "a document with parentheses in its name"
-  "$ADB" logcat -d -s Spool:V | grep -qF 'play requested "Film (2010).mp4"' ||
-    fail "$package" "$package does not show the name of a document opened from another app"
+  if "$ADB" shell su 0 pm enable com.android.shell/com.android.shell.BugreportStorageProvider >/dev/null 2>&1; then
+    "$ADB" shell "mkdir -p $documents && cp /sdcard/Movies/$name.mp4 '$documents/Film (2010).mp4'"
+    "$ADB" shell "am start -W -p $package $lend -a android.intent.action.VIEW -t video/mp4 \
+      -d 'content://com.android.shell.documents/document/bugreport%3AFilm%20(2010).mp4'" >/dev/null
+    count=3
+    expect_loaded "$package" "$count" "a document with parentheses in its name"
+    "$ADB" logcat -d -s Spool:V | grep -qF 'play requested "Film (2010).mp4"' ||
+      fail "$package" "$package does not show the name of a document opened from another app"
+  else
+    echo "not checked: a lent document, which takes a rooted emulator"
+  fi
 
   # A film only this app may read, as its downloads are.
   "$ADB" shell "su 0 sh -c 'cp /data/media/0/Movies/$name.mp4 $private &&
@@ -516,7 +521,6 @@ PY
 
   # Music from another app replaces music, with the controls to go with it, and
   # plays on when the app is left.
-  local count=3
   for song in "$name-one.wav" "$name-two.wav"; do
     song="$(media_address "$package" audio "$media/$song" Music)" || return 1
     count=$((count + 1))
