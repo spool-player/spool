@@ -4,6 +4,7 @@
 #include "app/ArtworkService.h"
 #include "app/CollectionEditingController.h"
 #include "app/CpuTopology.h"
+#include "app/DisplayFormat.h"
 #include "app/DownloadManager.h"
 #include "app/GraphicsStartup.h"
 #include "app/GroupPlaybackController.h"
@@ -1511,6 +1512,8 @@ int main(int argc, char **argv)
         &Spool::AppController::showErrorToast);
     QObject::connect(
         &downloads, &Spool::DownloadManager::toastRequested, controller.get(), &Spool::AppController::showToast);
+    QObject::connect(&collectionEditing, &Spool::CollectionEditingController::toastRequested, controller.get(),
+        &Spool::AppController::showToast);
     Spool::PlatformApplicationServices platformServices(app, window, applicationHooks, *router);
     platformServices.start();
     QQmlPropertyMap *platformInfo = QQmlPropertyMap::create(&app);

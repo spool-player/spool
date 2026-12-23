@@ -350,6 +350,7 @@ set(SPOOL_SHELL_SOURCES
     src/app/AudioFilterSharing.h
     src/app/FilterCatalog.cpp
     src/app/FilterCatalog.h
+    src/app/DisplayFormat.h
     src/app/ShortcutRegistry.cpp
     src/app/ShortcutRegistry.h
     src/app/LaunchParameters.cpp
@@ -369,6 +370,8 @@ set(SPOOL_SHELL_SOURCES
     src/cache/DatabaseManager.cpp
     src/cache/DatabaseManager.h
     src/common/AsyncTask.h
+    src/common/ByteSize.cpp
+    src/common/ByteSize.h
     src/common/LogRotation.h
     src/common/MetaJson.h
     src/common/HttpRequest.cpp
@@ -1117,6 +1120,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         http-retry tests/common/HttpRetryTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
+        byte-size tests/common/ByteSizeTest.cpp
         bounded-zstd tests/common/BoundedZstdTest.cpp
         test-supervisor tests/common/TestSupervisorTest.cpp
     )

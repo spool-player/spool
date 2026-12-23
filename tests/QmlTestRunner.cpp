@@ -1,5 +1,6 @@
 #include "TestMain.h"
 #include "app/ArtworkService.h"
+#include "app/DisplayFormat.h"
 #include "app/PendingRowGuard.h"
 #include "app/SearchController.h"
 #include "app/ShortcutRegistry.h"
@@ -404,6 +405,8 @@ public slots:
         auto *screenshots = QQmlPropertyMap::create(this);
         screenshots->insert(QStringLiteral("directory"), qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
         qmlRegisterSingletonInstance("Spool", 1, 0, "TestScreenshots", screenshots);
+        qmlRegisterSingletonType<Spool::DisplayFormat>(
+            "Spool", 1, 0, "Format", [](QQmlEngine *, QJSEngine *) { return new Spool::DisplayFormat; });
         qmlRegisterSingletonType<Spool::ShortcutRegistry>(
             "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");

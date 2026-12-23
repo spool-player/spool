@@ -617,7 +617,7 @@ SPOOL_TEST_MAIN("source-hub")
         auto choices = QCoro::waitFor(identityHub.sourceChoices(winner->id));
         require(choices.size() == 2 && choices[0].candidate.itemId == copy && choices[0].problem.isEmpty()
                 && choices[0].quality == QStringLiteral("4K · HDR10 · HEVC · 40 Mbps")
-                && choices[1].quality == QStringLiteral("1080p · H.264 · 9.0 GB") && choices[1].problem.isEmpty(),
+                && choices[1].quality == QStringLiteral("1080p · H.264 · 8.4 GB") && choices[1].problem.isEmpty(),
             "the copies rank by quality from their details; unknown bandwidth deranks nothing");
         identityHub.setVideoCodecs({ QStringLiteral("h264") }, true);
         choices = QCoro::waitFor(identityHub.sourceChoices(copy));

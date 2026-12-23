@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import Spool
 import "../theme"
 import "../primitives"
 
@@ -82,10 +83,6 @@ FocusScope {
     anchors.fill: parent
     visible: open
     focus: visible
-
-    function formatMegabytes(bytes) {
-        return (Math.max(0, Number(bytes)) / 1000000).toFixed(1) + " MB"
-    }
 
     function visibleActions() {
         return [changelogButton, secondaryButton, primaryButton].filter(function (button) {
@@ -277,14 +274,13 @@ FocusScope {
 
                 AppText {
                     Layout.fillWidth: true
-                    text: root.formatMegabytes(root.updateReceivedBytes) + (root.updateTotalBytes > 0 ? " of " + root.formatMegabytes(
-                                                                                                            root.updateTotalBytes) :
-                                                                                                        "") + (root.updateBytesPerSecond
-                                                                                                               > 0 ? "  ·  "
-                                                                                                                     + (root.updateBytesPerSecond
-                                                                                                                        / 1000000).toFixed(
-                                                                                                                         1) + " MB/s" :
-                                                                                                                     "")
+                    text: Format.bytes(root.updateReceivedBytes) + (root.updateTotalBytes > 0 ? " of " + Format.bytes(
+                                                                                                    root.updateTotalBytes) :
+                                                                                                "") + (root.updateBytesPerSecond
+                                                                                                       > 0 ? "  ·  "
+                                                                                                             + Format.bytes(
+                                                                                                                 root.updateBytesPerSecond)
+                                                                                                             + "/s" : "")
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
                     horizontalAlignment: Text.AlignHCenter
