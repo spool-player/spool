@@ -593,7 +593,9 @@ void missingDatabase(const QString& directory)
     require(read(file) != before, "history of an account the viewer removed still goes");
 }
 
-void damagedAccountList(const QString& directory)
+// The earlier sign-in in the partial copy either has a scope of its own or
+// shares the first eight characters of its ID with a viewer who stays.
+void damagedAccountList(const QString& directory, const QString& prior)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
     DatabaseManager database;
@@ -651,7 +653,6 @@ void damagedAccountList(const QString& directory)
     const auto ledger = u"settingsSync/state/"_s + account;
     database.saveSetting(ledger, "private ledger");
     const auto partial = key + u"/invalid/partial"_s;
-    const auto prior = u"89abcdef-0000-4000-8000-000000000003"_s;
     database.saveSetting(partial,
         uR"({"accounts":[{"id":"%1","key":"viewer","label":"Old account","module":"fixture.native","origins":[)"_s.arg(
             prior));
@@ -727,7 +728,11 @@ void damagedAccountList(const QString& directory)
         "removing the viewer clears the earlier sign-in credential");
     require(!traces(account).contains(true),
         "removing the viewer clears Home, local progress and library choices under the earlier sign-in");
-    require(!traces(peer).contains(false), "another viewer in the damaged copy keeps theirs");
+    // Home is a cache that could hold either viewer's titles, so a shared
+    // one goes. Everything else the other viewer chose stays.
+    const bool sharedScope = SourceHub::belongsTo(SourceHub::scoped(prior, "library"), peer);
+    require(traces(peer) == QList<bool> { true, true, true, true, !sharedScope },
+        "another viewer in the damaged copy keeps theirs");
     const auto copy = QCoro::waitFor(database.loadSettingAsync(backup));
     require(!copy.contains(account) && !copy.contains("Private name") && copy.contains(peer) && copy.contains("Peer")
             && !reopened.keepSyncState(account) && reopened.keepSyncState(peer),
@@ -755,9 +760,88 @@ void damagedAccountList(const QString& directory)
     SpoolTests::waitUntil([&] { return reopened.keptAccountIds().isEmpty(); }, "last removal committed");
     require(QCoro::waitFor(database.loadSettingAsync(backup, "missing")) == "missing",
         "the last saved removal deletes the set-aside account list");
+    require(!traces(peer).contains(true), "and everything kept for the viewers it named");
     for (const auto& control : keys)
         require(!QCoro::waitFor(database.loadSettingAsync(control)).contains(peer),
             "the last removal retires the remaining sync data protected by the copy");
+}
+
+// Library order, hidden libraries and Home know a viewer only by the start of
+// their ID. Removing one of several who share it must not cost the others.
+void sharedScopeRemovals(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    const auto state = QDir(directory).filePath(u"state.sqlite"_s);
+    const auto live = u"4567cdef-0000-4000-8000-000000000001"_s;
+    const auto waiting = u"4567cdef-0000-4000-8000-000000000002"_s;
+    const auto backedUp = u"4567cdef-0000-4000-8000-000000000003"_s;
+    const auto row = [](const QString& id, const QString& module) {
+        return QJsonObject { { "id", id }, { "module", module }, { "key", id }, { "label", "Viewer" } };
+    };
+    const auto list = [](const QJsonArray& rows) {
+        return QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", rows } }).toJson());
+    };
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "shared scope database opens");
+    const QString key(ProviderAccountsKey);
+    require(database
+                .commitSetting(key,
+                    list({ row(live, u"fixture.native"_s), row(waiting, u"fixture.absent"_s),
+                        row(account, u"fixture.absent"_s) }))
+                .result(),
+        "accounts are saved");
+    require(database.commitSetting(key + u"/invalid/copy"_s, list({ row(backedUp, u"fixture.other"_s) })).result(),
+        "a damaged copy names one more viewer");
+
+    // This launch cannot read the copy, so it does not know that viewer yet.
+    alter(state, u"ALTER TABLE kv RENAME TO kv_away"_s);
+    alter(state,
+        u"CREATE VIEW kv AS SELECT key, CASE WHEN key GLOB 'providers/accounts/2/invalid/*' "
+        "THEN abs(-9223372036854775808) ELSE value END AS value FROM kv_away"_s);
+    ProviderRegistry registry(&database);
+    addNativeSource(registry, directory);
+    SourceHub hub(&registry);
+    QCoro::waitFor(registry.restore());
+    database.flush();
+    alter(state, u"DROP VIEW kv"_s);
+    alter(state, u"ALTER TABLE kv_away RENAME TO kv"_s);
+    require(registry.keptAccountIds() == QSet<QString> { live, waiting, account } && registry.keepSyncState(u"any"_s),
+        "the accounts load without the copy");
+
+    QObject::connect(&hub, &SourceHub::homeAccountRemoved, &database, &DatabaseManager::clearHomePayloads);
+    const auto library = SourceHub::scoped(live, u"library"_s);
+    const auto scope = library.section(':', 0, 0);
+    QSettings settings;
+    settings.setValue("home/libraryOrder", QStringList { library });
+    settings.setValue("home/hiddenLibraries", QStringList { library });
+    LibraryListModel libraries;
+    TlsTrustController trust;
+    ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+    connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+    const auto remove = [&](const QString& id) {
+        const auto view = libraryViewSettingsKey(id, library);
+        settings.setValue(view, "saved");
+        database.saveHomePayload(scope, 1, QJsonObject { { "resumeItems", "Private title" } });
+        registry.removeAccount(id);
+        SpoolTests::waitUntil([&] { return !registry.keptAccountIds().contains(id); }, "a removal commits");
+        require(!settings.contains(view), "removal clears what the full ID owns");
+        require(QCoro::waitFor(database.loadHomePayloadAsync(scope, 1)).isEmpty(),
+            "a Home that may show the removed viewer's titles goes");
+    };
+    const auto kept = [&] {
+        return libraries.hiddenLibraryIds() == QStringList { library }
+        && settings.value("home/hiddenLibraries").toStringList() == QStringList { library }
+        && settings.value("home/libraryOrder").toStringList() == QStringList { library };
+    };
+    remove(live);
+    require(kept(), "a waiting viewer with the same scope keeps their library choices");
+    remove(waiting);
+    require(kept() && registry.keepSyncState(backedUp) && !registry.keepSyncState(waiting),
+        "so does one named only in a copy that this launch could not read");
+    remove(account);
+    require(libraries.hiddenLibraryIds().isEmpty() && settings.value("home/libraryOrder").toStringList().isEmpty()
+            && settings.value("home/hiddenLibraries").toStringList().isEmpty(),
+        "the last removal leaves nothing behind for any of them");
 }
 
 void damagedSyncControls(const QString& directory)
@@ -856,7 +940,9 @@ SPOOL_TEST_MAIN("state-files")
     sharedServerRemovals(directory(u"shared-server"_s));
     missingDatabase(directory(u"missing-database"_s));
     damagedSyncControls(directory(u"damaged-controls"_s));
-    damagedAccountList(directory(u"damaged-account-list"_s));
+    damagedAccountList(directory(u"damaged-account-list"_s), u"89abcdef-0000-4000-8000-000000000003"_s);
+    damagedAccountList(directory(u"damaged-shared-scope"_s), u"4567cdef-0000-4000-8000-000000000003"_s);
+    sharedScopeRemovals(directory(u"shared-scope"_s));
     unreadableDatabase(directory(u"unreadable-database"_s));
 
     DatabaseManager database;

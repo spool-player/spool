@@ -3123,11 +3123,11 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         m_savedAccountIds = kept;
         for (const auto& id : removal->ids) {
             m_savedAccountIds.remove(id);
-            m_backupAccounts.remove(id);
             m_database->clearSeriesTrackPreferences(id);
-            if (!m_backupsReadable)
-                m_removedSinceBackupFailure.insert(id);
         }
+        // The removal read every damaged copy, even if this launch could not.
+        m_backupAccounts = removal->backedUp;
+        m_backupsReadable = true;
         m_accountListSaved = true;
         m_invalidAccountList = false;
         QList<QUrl> removedOrigins;
@@ -3147,12 +3147,8 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         }
         if (!removedOrigins.isEmpty())
             emit accountOriginsRemoved(removedOrigins, keptOrigins);
-        if (keptAccountIds().isEmpty()) {
-            m_backupAccounts.clear();
-            m_removedSinceBackupFailure.clear();
-            m_backupsReadable = true;
+        if (keptAccountIds().isEmpty())
             emit lastAccountRemoved();
-        }
     } else {
         reportProblem(tr("The account could not be removed. Try again."));
     }

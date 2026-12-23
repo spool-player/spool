@@ -503,9 +503,13 @@ private:
         } else {
             for (auto it = backups.cbegin(); it != backups.cend(); ++it) {
                 QJsonArray kept;
-                for (const auto& row : it.value())
-                    if (!removal.ids.contains(row.toObject().value(QStringLiteral("id")).toString()))
-                        kept.append(row);
+                for (const auto& row : it.value()) {
+                    const auto id = row.toObject().value(QStringLiteral("id")).toString();
+                    if (removal.ids.contains(id))
+                        continue;
+                    kept.append(row);
+                    removal.backedUp.insert(id);
+                }
                 values.insert(it.key(),
                     QString::fromUtf8(QJsonDocument(QJsonObject { { QStringLiteral("accounts"), kept } })
                             .toJson(QJsonDocument::Compact)));

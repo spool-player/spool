@@ -524,6 +524,8 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         }
     });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
+    // Another viewer may share the prefix. Their saved Home goes too: it is
+    // only a cache, and it could show the removed viewer's titles.
     connect(registry, &ProviderRegistry::accountRemoved, this,
         [this](const QString& id) { emit homeAccountRemoved(prefixOf(id)); });
     connect(registry, &ProviderRegistry::startupSourcesReady, this, &SourceHub::startupSourcesReady);

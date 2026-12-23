@@ -134,8 +134,7 @@ public:
     }
     bool keepSyncState(const QString& id) const
     {
-        return accountListUnreadable() || accountSaved(id) || m_backupAccounts.contains(id)
-            || (!m_backupsReadable && !m_removedSinceBackupFailure.contains(id));
+        return accountListUnreadable() || accountSaved(id) || m_backupAccounts.contains(id) || !m_backupsReadable;
     }
     // Accounts whose source is meant to run: while it does not, what belongs to
     // them is unavailable, not gone.
@@ -151,6 +150,11 @@ public:
     // accountList() and the saved accounts whose source did not load: what is
     // kept per account is kept for these.
     QSet<QString> keptAccountIds() const;
+    // Those, and the viewers named only in a copy of a damaged list.
+    QSet<QString> retainedAccountIds() const
+    {
+        return keptAccountIds() | m_backupAccounts;
+    }
     // Says that saved accounts wait for their source; empty when none do.
     QString keptAccountsNotice() const;
     QVariantList waitingAccounts() const;
@@ -417,7 +421,6 @@ private:
     bool m_invalidAccountList = false;
     bool m_backupsReadable = false;
     QSet<QString> m_backupAccounts;
-    QSet<QString> m_removedSinceBackupFailure;
     bool m_accountListSaved = false;
     QFuture<void> m_removalTail;
     std::optional<QFuture<bool>> m_removalSave;

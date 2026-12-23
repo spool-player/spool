@@ -35,6 +35,8 @@ inline constexpr QLatin1StringView ProviderAccountsKey("providers/accounts/2");
 struct AccountRemoval {
     QStringList ids;
     QSet<std::pair<QString, QString>> identities;
+    // Viewers still named in a damaged copy once the removal commits.
+    QSet<QString> backedUp;
 };
 
 struct StartupState {
