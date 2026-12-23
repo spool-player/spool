@@ -11,13 +11,56 @@ namespace Spool {
 namespace {
     constexpr int MaximumPages = 256;
     constexpr int MaximumEntries = 10000;
-    // Apart from the editor's, whose requests end when it closes.
-    const QString RemovalScope = QStringLiteral("collection-removal");
+    // Edits, apart from the editor's reads: closing it ends those, but a change
+    // already sent is seen through, or nobody could tell when the next may go.
+    const QString EditScope = QStringLiteral("collection-edit");
 
     bool isRefusal(const QString& code)
     {
         return code.contains(QStringLiteral("http_403")) || code.contains(QStringLiteral("permission_denied"));
     }
+
+    struct ListInfo {
+        bool removable = false;
+        bool movable = false;
+    };
+
+    // What the provider allows, refusing an answer that is not a plain yes or
+    // no: as a QVariant even the text "no" converts to true.
+    ListInfo listInfo(const QVariantMap& info)
+    {
+        const QString mode = info.value(QStringLiteral("moveMode")).toString();
+        const QVariant ordered = info.value(QStringLiteral("ordered"));
+        const QVariant removable = info.value(QStringLiteral("removable"));
+        if ((mode != QStringLiteral("none") && mode != QStringLiteral("index") && mode != QStringLiteral("after"))
+            || ordered.metaType().id() != QMetaType::Bool || removable.metaType().id() != QMetaType::Bool)
+            throw std::runtime_error("invalid_collection_info");
+        return { removable.toBool(), ordered.toBool() && mode != QStringLiteral("none") };
+    }
+}
+
+void CollectionEditingController::EntryReader::requireRoom() const
+{
+    if (pages >= MaximumPages || entryIds.size() >= MaximumEntries)
+        throw std::runtime_error("response_limit");
+}
+
+void CollectionEditingController::EntryReader::accept(const PagedMovieItems& page)
+{
+    ++pages;
+    if (!page.exhausted && (!page.nextCursor || page.nextCursor->isEmpty() || cursors.contains(*page.nextCursor)))
+        throw std::runtime_error("invalid_pagination");
+    if (entryIds.size() + qsizetype(page.items.size()) > MaximumEntries)
+        throw std::runtime_error("response_limit");
+    for (const auto& item : page.items) {
+        if (item.playlistItemId.isEmpty() || entryIds.contains(item.playlistItemId))
+            throw std::runtime_error("invalid_collection_entry");
+        entryIds.insert(item.playlistItemId);
+    }
+    if (!page.exhausted)
+        cursors.insert(*page.nextCursor);
+    cursor = page.exhausted ? std::nullopt : page.nextCursor;
+    exhausted = page.exhausted;
 }
 
 CollectionEditingController::CollectionEditingController(SourceHub *sources, QObject *parent)
@@ -65,10 +108,7 @@ void CollectionEditingController::clearEntries()
     m_entries.clear();
     m_rows.clear();
     m_selected.clear();
-    m_seenCursors.clear();
-    m_cursor.reset();
-    m_pages = 0;
-    m_exhausted = true;
+    m_reader = { .exhausted = true };
     m_removable = false;
     m_movable = false;
 }
@@ -99,7 +139,11 @@ void CollectionEditingController::open(const QString& containerId, const QString
         emit changed();
         return;
     }
-    beginLoad(true);
+    // With an edit under way the list is read when that ends.
+    if (busy())
+        emit changed();
+    else
+        beginLoad(true);
 }
 
 void CollectionEditingController::selectEntry(const QString& entryId)
@@ -122,7 +166,7 @@ void CollectionEditingController::requestNextPage()
 
 void CollectionEditingController::beginLoad(bool reset)
 {
-    if (m_busy || m_containerId.isEmpty())
+    if (busy() || m_containerId.isEmpty())
         return;
     m_busy = true;
     m_problem.clear();
@@ -153,7 +197,7 @@ void CollectionEditingController::fail(quint64 generation, bool mutation)
     } else {
         m_removable = false;
         m_movable = false;
-        m_exhausted = true;
+        m_reader.exhausted = true;
     }
     m_busy = false;
     m_problem = tr("Could not refresh the collection. Retry before making another change.");
@@ -166,52 +210,24 @@ QCoro::Task<void> CollectionEditingController::load(quint64 generation, bool res
 {
     QPointer<CollectionEditingController> guard(this);
     const QString container = m_containerId;
-    bool removable = m_removable;
-    bool movable = m_movable;
+    ListInfo allowed { m_removable, m_movable };
     if (reset) {
         const auto info = co_await m_sources->collectionCall(container, QStringLiteral("collectionInfo"));
         if (!guard || generation != m_generation)
             co_return;
-        const QString mode = info.value(QStringLiteral("moveMode")).toString();
-        if (mode != QStringLiteral("none") && mode != QStringLiteral("index") && mode != QStringLiteral("after"))
-            throw std::runtime_error("invalid_collection_info");
-        if (info.value(QStringLiteral("ordered")).metaType().id() != QMetaType::Bool
-            || info.value(QStringLiteral("removable")).metaType().id() != QMetaType::Bool)
-            throw std::runtime_error("invalid_collection_info");
-        removable = info.value(QStringLiteral("removable")).toBool();
-        movable = info.value(QStringLiteral("ordered")).toBool() && mode != QStringLiteral("none");
+        allowed = listInfo(info);
     }
-    auto cursor = reset ? std::optional<QString>() : m_cursor;
-    auto cursors = reset ? QSet<QString>() : m_seenCursors;
+    EntryReader reader = reset ? EntryReader() : m_reader;
     const size_t baseCount = reset ? 0 : m_entries.size();
     std::vector<MovieItem> entries;
-    int pages = reset ? 0 : m_pages;
-    bool exhausted = reset ? false : m_exhausted;
-    QSet<QString> entryIds;
-    if (!reset)
-        for (const auto& item : m_entries)
-            entryIds.insert(item.playlistItemId);
-    while (!exhausted && int(baseCount + entries.size()) < desiredCount) {
-        if (pages >= MaximumPages || baseCount + entries.size() >= MaximumEntries)
-            throw std::runtime_error("response_limit");
-        auto page = co_await m_sources->collectionEntries(container, cursor);
+    while (!reader.exhausted && int(baseCount + entries.size()) < desiredCount) {
+        reader.requireRoom();
+        auto page = co_await m_sources->collectionEntries(container, reader.cursor);
         if (!guard || generation != m_generation)
             co_return;
-        ++pages;
-        if (!page.exhausted && (!page.nextCursor || page.nextCursor->isEmpty() || cursors.contains(*page.nextCursor)))
-            throw std::runtime_error("invalid_pagination");
-        if (!page.exhausted)
-            cursors.insert(*page.nextCursor);
-        if (baseCount + entries.size() + page.items.size() > MaximumEntries)
-            throw std::runtime_error("response_limit");
-        for (auto& item : page.items) {
-            if (item.playlistItemId.isEmpty() || entryIds.contains(item.playlistItemId))
-                throw std::runtime_error("invalid_collection_entry");
-            entryIds.insert(item.playlistItemId);
-            entries.push_back(std::move(item));
-        }
-        cursor = page.exhausted ? std::nullopt : page.nextCursor;
-        exhausted = page.exhausted;
+        reader.accept(page);
+        entries.insert(
+            entries.end(), std::make_move_iterator(page.items.begin()), std::make_move_iterator(page.items.end()));
     }
     const QString selected = m_selected;
     const int nearest = std::max(0, selectedIndex());
@@ -222,12 +238,9 @@ QCoro::Task<void> CollectionEditingController::load(quint64 generation, bool res
         m_entries.insert(
             m_entries.end(), std::make_move_iterator(entries.begin()), std::make_move_iterator(entries.end()));
     }
-    m_cursor = std::move(cursor);
-    m_seenCursors = std::move(cursors);
-    m_pages = pages;
-    m_exhausted = exhausted;
-    m_removable = removable;
-    m_movable = movable;
+    m_reader = std::move(reader);
+    m_removable = allowed.removable;
+    m_movable = allowed.movable;
     m_selected = indexOf(selected) >= 0 ? selected
         : m_entries.empty()             ? QString()
                                         : m_entries[std::min(nearest, int(m_entries.size()) - 1)].playlistItemId;
@@ -252,30 +265,68 @@ void CollectionEditingController::moveEntry(const QString& entryId, int directio
         mutate(entryId, direction);
 }
 
+void CollectionEditingController::queueEdit(const QString& containerId, std::function<void()> start)
+{
+    auto& edits = m_edits[containerId];
+    edits.append(start);
+    const bool first = edits.size() == 1;
+    if (containerId == m_containerId)
+        emit changed();
+    if (first)
+        start();
+}
+
+void CollectionEditingController::finishEdit(const QString& containerId, bool reload)
+{
+    auto edits = m_edits.find(containerId);
+    edits->removeFirst();
+    if (!edits->isEmpty()) {
+        const auto next = edits->constFirst();
+        next();
+        return;
+    }
+    m_edits.erase(edits);
+    if (!reload || containerId != m_containerId)
+        return;
+    // Whatever the editor has, or is reading, is the list before the edit.
+    ++m_generation;
+    m_busy = false;
+    beginLoad(true);
+}
+
 void CollectionEditingController::removeItem(const QString& containerId, const QString& itemId, const QString& entryId)
 {
-    Async::runScoped(
-        this, removal(containerId, itemId, entryId), [] {},
-        [this](const std::exception_ptr& error) {
-            const QString code = exceptionMessage(error);
-            emit toastRequested(isRefusal(code) ? tr("This account cannot remove entries from this list.")
-                    : code == QStringLiteral("repeated_entry")
-                    ? tr("This title is in the list more than once. Use Manage entries to choose which one to remove.")
-                    : code == QStringLiteral("missing_entry")
-                    ? tr("This title is no longer in the list.")
-                    : tr("The removal could not be confirmed. Check the list before trying again."),
-                true);
-        },
-        "collection removal");
+    queueEdit(containerId, [this, containerId, itemId, entryId] {
+        Async::runScoped(
+            this, removal(containerId, itemId, entryId),
+            [this, containerId] {
+                finishEdit(containerId, true);
+                emit toastRequested(tr("Entry removed."), false);
+            },
+            [this, containerId](const std::exception_ptr& error) {
+                finishEdit(containerId, true);
+                const QString code = exceptionMessage(error);
+                emit toastRequested(isRefusal(code) ? tr("This account cannot remove entries from this list.")
+                        : code == QStringLiteral("repeated_entry")
+                        ? tr("This title is in the list more than once. Use Manage entries to choose which one to "
+                             "remove.")
+                        : code == QStringLiteral("missing_entry") ? tr("This title is no longer in the list.")
+                        : code == QStringLiteral("unconfirmed_removal")
+                        ? tr("The removal could not be confirmed. Check the list before trying again.")
+                        : tr("The list could not be read, so nothing was removed."),
+                    true);
+            },
+            "collection removal");
+    });
 }
 
 QCoro::Task<void> CollectionEditingController::removal(QString container, QString itemId, QString entryId)
 {
     QPointer<CollectionEditingController> guard(this);
-    const auto info = co_await m_sources->collectionCall(container, QStringLiteral("collectionInfo"), {}, RemovalScope);
+    const auto info = co_await m_sources->collectionCall(container, QStringLiteral("collectionInfo"), {}, EditScope);
     if (!guard)
         co_return;
-    if (!info.value(QStringLiteral("removable")).toBool())
+    if (!listInfo(info).removable)
         throw std::runtime_error("permission_denied");
     if (entryId.isEmpty()) {
         entryId = co_await findEntry(container, itemId);
@@ -283,32 +334,31 @@ QCoro::Task<void> CollectionEditingController::removal(QString container, QStrin
             co_return;
     }
     QVariantMap args { { QStringLiteral("entryId"), entryId } };
-    std::exception_ptr failure;
+    const char *failure = nullptr;
     try {
-        co_await m_sources->collectionCall(
-            container, QStringLiteral("collectionRemove"), std::move(args), RemovalScope);
-    } catch (...) {
-        failure = std::current_exception();
+        co_await m_sources->collectionCall(container, QStringLiteral("collectionRemove"), std::move(args), EditScope);
+    } catch (const std::exception& error) {
+        failure = isRefusal(QString::fromUtf8(error.what())) ? "permission_denied" : "unconfirmed_removal";
     }
     if (!guard)
         co_return;
     // Without a reply the entry may still be gone, so the listing asks again either way.
     m_sources->collectionChanged(container);
     if (failure)
-        std::rethrow_exception(failure);
-    emit toastRequested(tr("Entry removed."), false);
+        throw std::runtime_error(failure);
 }
 
 QCoro::Task<QString> CollectionEditingController::findEntry(QString container, QString itemId)
 {
     QPointer<CollectionEditingController> guard(this);
     QString found;
-    std::optional<QString> cursor;
-    QSet<QString> seen;
-    for (int pages = 0; pages < MaximumPages; ++pages) {
-        const auto page = co_await m_sources->collectionEntries(container, cursor, RemovalScope);
+    EntryReader reader;
+    while (!reader.exhausted) {
+        reader.requireRoom();
+        const auto page = co_await m_sources->collectionEntries(container, reader.cursor, EditScope);
         if (!guard)
             throw std::runtime_error("cancelled");
+        reader.accept(page);
         for (const auto& item : page.items) {
             if (item.id != itemId)
                 continue;
@@ -316,37 +366,40 @@ QCoro::Task<QString> CollectionEditingController::findEntry(QString container, Q
                 throw std::runtime_error("repeated_entry");
             found = item.playlistItemId;
         }
-        if (page.exhausted) {
-            if (found.isEmpty())
-                throw std::runtime_error("missing_entry");
-            co_return found;
-        }
-        if (!page.nextCursor || page.nextCursor->isEmpty() || seen.contains(*page.nextCursor))
-            throw std::runtime_error("invalid_pagination");
-        seen.insert(*page.nextCursor);
-        cursor = page.nextCursor;
     }
-    throw std::runtime_error("response_limit");
+    if (found.isEmpty())
+        throw std::runtime_error("missing_entry");
+    co_return found;
 }
 
 void CollectionEditingController::mutate(const QString& entryId, int direction)
 {
-    if (m_busy || indexOf(entryId) < 0 || (direction == 0 ? !m_removable : !m_movable))
+    if (busy() || indexOf(entryId) < 0 || (direction == 0 ? !m_removable : !m_movable))
         return;
     m_selected = entryId;
     m_busy = true;
     m_problem.clear();
     const auto generation = ++m_generation;
-    emit changed();
-    Async::runScoped(
-        this, mutation(generation, entryId, direction), [this, generation] { finish(generation); },
-        [this, generation](const std::exception_ptr&) { fail(generation, true); }, "collection mutation");
+    queueEdit(m_containerId, [this, container = m_containerId, generation, entryId, direction] {
+        // It reads the list again itself, unless the editor was closed under it.
+        Async::runScoped(
+            this, mutation(generation, entryId, direction),
+            [this, container, generation] {
+                finishEdit(container, generation != m_generation);
+                finish(generation);
+            },
+            [this, container, generation](const std::exception_ptr&) {
+                finishEdit(container, generation != m_generation);
+                fail(generation, true);
+            },
+            "collection mutation");
+    });
 }
 
 QCoro::Task<void> CollectionEditingController::mutation(quint64 generation, QString entryId, int direction)
 {
     QPointer<CollectionEditingController> guard(this);
-    if (direction == 1 && indexOf(entryId) == int(m_entries.size()) - 1 && !m_exhausted) {
+    if (direction == 1 && indexOf(entryId) == int(m_entries.size()) - 1 && !m_reader.exhausted) {
         // An anchor on the next page must be known before sending a move. No
         // full-container lookup and no index-to-anchor translation request.
         co_await load(generation, false, int(m_entries.size()) + 1);
@@ -372,14 +425,17 @@ QCoro::Task<void> CollectionEditingController::mutation(quint64 generation, QStr
     bool permissionDenied = false;
     try {
         co_await m_sources->collectionCall(container,
-            direction == 0 ? QStringLiteral("collectionRemove") : QStringLiteral("collectionMove"), std::move(args));
+            direction == 0 ? QStringLiteral("collectionRemove") : QStringLiteral("collectionMove"), std::move(args),
+            EditScope);
     } catch (const std::exception& error) {
         uncertain = true;
         permissionDenied = isRefusal(QString::fromUtf8(error.what()));
     }
-    if (!guard || generation != m_generation)
+    if (!guard)
         co_return;
     m_sources->collectionChanged(container);
+    if (!guard || generation != m_generation)
+        co_return;
     // Re-read permissions as well as rows after success, 403, disappearance or
     // an uncertain transport error. Never retry a mutation automatically.
     co_await load(generation, true, desired);

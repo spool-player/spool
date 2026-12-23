@@ -2,9 +2,11 @@
 
 #include "../media/MediaTypes.h"
 #include <QCoroTask>
+#include <QHash>
 #include <QObject>
 #include <QSet>
 #include <QVariantList>
+#include <functional>
 
 namespace Spool {
 
@@ -46,11 +48,11 @@ public:
     int selectedIndex() const;
     bool busy() const
     {
-        return m_busy;
+        return m_busy || m_edits.contains(m_containerId);
     }
     bool hasMore() const
     {
-        return !m_exhausted && !m_containerId.isEmpty();
+        return !m_reader.exhausted && !m_containerId.isEmpty();
     }
     bool removable() const
     {
@@ -80,9 +82,22 @@ signals:
     void changed();
 
 private:
+    // One read of a list, page by page. An occurrence ID is what an edit names,
+    // so a page that lacks or repeats one is refused rather than edited.
+    struct EntryReader {
+        std::optional<QString> cursor;
+        QSet<QString> cursors;
+        QSet<QString> entryIds;
+        int pages = 0;
+        bool exhausted = false;
+        void requireRoom() const;
+        void accept(const PagedMovieItems& page);
+    };
     int indexOf(const QString& entryId) const;
     void beginLoad(bool reset);
     void mutate(const QString& entryId, int direction);
+    void queueEdit(const QString& containerId, std::function<void()> start);
+    void finishEdit(const QString& containerId, bool reload);
     QCoro::Task<void> load(quint64 generation, bool reset, int desiredCount);
     QCoro::Task<void> removal(QString container, QString itemId, QString entryId);
     QCoro::Task<QString> findEntry(QString container, QString itemId);
@@ -98,12 +113,13 @@ private:
     QString m_problem;
     std::vector<MovieItem> m_entries;
     QVariantList m_rows;
-    std::optional<QString> m_cursor;
-    QSet<QString> m_seenCursors;
+    EntryReader m_reader { .exhausted = true };
     quint64 m_generation = 0;
-    int m_pages = 0;
     bool m_busy = false;
-    bool m_exhausted = true;
+    // Edits under way (the first) and waiting, by list. An edit names rows as
+    // the one before it left them, so they go one at a time wherever they were
+    // asked for, and closing the editor does not let the next one overtake.
+    QHash<QString, QList<std::function<void()>>> m_edits;
     bool m_removable = false;
     bool m_movable = false;
 };
