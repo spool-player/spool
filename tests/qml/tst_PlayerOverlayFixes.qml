@@ -145,7 +145,7 @@ TestCase {
             positionSeconds += 10
         }
         property bool paused: false
-        property bool buffering: false
+        property bool bufferingShown: false
         property bool seeking: false
         property bool backAllowed: true
         property string mediaKind: "video"
@@ -524,6 +524,22 @@ TestCase {
             }
             overlay.destroy()
         }
+    }
+
+    function test_signWhileOutOfData() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const sign = Utils.find(overlay, it => it.objectName === "playbackBusyBadge")
+        verify(!sign.visible)
+        player.bufferingShown = true
+        verify(sign.visible)
+        compare(sign.message, "Buffering…")
+        app.busy = true
+        app.busyText = "Changing quality…"
+        compare(sign.message, "Changing quality…", "what the viewer asked for comes first")
+        app.busy = false
+        app.busyText = ""
+        player.bufferingShown = false
+        verify(!sign.visible)
     }
 
     function test_chapterFocusDuringRestart() {

@@ -142,8 +142,8 @@ Item {
             anchors.bottom: parent.bottom
             width: Math.max(parent.height, parent.width * root.ratio)
             radius: parent.radius
-            color: root.overlay.hasPlayer && root.overlay.player.buffering ? Qt.lighter(Theme.accent, 1.2) :
-                                                                             Theme.accent
+            color: root.overlay.hasPlayer && root.overlay.player.bufferingShown ? Qt.lighter(Theme.accent, 1.2) :
+                                                                                  Theme.accent
         }
 
         Repeater {

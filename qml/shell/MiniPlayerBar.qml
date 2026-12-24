@@ -55,7 +55,7 @@ FocusScope {
                                                     targetName
         if (playbackTransition || !player.fileLoaded)
             return qsTr("Starting…")
-        if (player.buffering)
+        if (player.bufferingShown)
             return qsTr("Buffering…")
         return [localItem.albumArtist, localItem.album].filter(Boolean).join(" · ")
     }

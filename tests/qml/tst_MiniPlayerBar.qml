@@ -28,7 +28,7 @@ TestCase {
         property bool fileLoaded: false
         property string title: ""
         property bool paused: false
-        property bool buffering: false
+        property bool bufferingShown: false
     }
 
     QtObject {
@@ -121,7 +121,7 @@ TestCase {
         endLocal()
         player.title = ""
         player.paused = false
-        player.buffering = false
+        player.bufferingShown = false
         remote.disconnectTarget()
         remote.busy = false
         remote.sent = []
@@ -225,7 +225,7 @@ TestCase {
         startLocal()
         player.title = "All Blues"
         bar.playbackTransition = false
-        player.buffering = true
+        player.bufferingShown = true
         tryCompare(bar, "title", "All Blues")
         compare(bar.subtitle, "Buffering…")
         compare(bar.height, oldHeight)

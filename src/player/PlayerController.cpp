@@ -599,6 +599,8 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         m_renderStrainReported = true;
         emit renderQualityStrained(m_outputDroppedFrames + m_delayedFrames);
     });
+    m_bufferingNoticeTimer.setSingleShot(true);
+    connect(&m_bufferingNoticeTimer, &QTimer::timeout, this, &PlayerController::playbackStateChanged);
     connect(&m_backGuardTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive || m_backAllowed)
             return;
@@ -613,6 +615,12 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     connect(&m_seekWatchdogTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive || !(m_seeking || m_positionTracker.seekInFlight()))
             return;
+
+        // Still on its way: the place it goes to has no data yet.
+        if (m_mpvSeeking) {
+            m_seekWatchdogTimer.start();
+            return;
+        }
 
         // mpv coalesces seeks queued in the same iteration into one restart, so
         // a seek can be waiting for a confirmation that will never arrive. Give
@@ -1240,7 +1248,6 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
 {
     mpv_observe_property(handle, 0, "pause", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "paused-for-cache", MPV_FORMAT_FLAG);
-    mpv_observe_property(handle, 0, "cache-buffering-state", MPV_FORMAT_INT64);
     mpv_observe_property(handle, 0, "seeking", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "seekable", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE);
@@ -1413,11 +1420,6 @@ QString PlayerController::errorText() const
 bool PlayerController::buffering() const
 {
     return m_buffering;
-}
-
-int PlayerController::bufferingPercent() const
-{
-    return m_bufferingPercent;
 }
 
 bool PlayerController::seeking() const
@@ -2015,8 +2017,7 @@ void PlayerController::playSession(
     m_seekable = false;
     m_seekDispatchReady = false;
     m_buffering = false;
-    m_bufferingPercent = 0;
-    m_seeking = false;
+    m_seeking = m_mpvSeeking = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_initialSubtitleAdds = 0;
@@ -2366,7 +2367,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     m_pendingSeekFlags.clear();
     m_initialTrackSelectionPending = false;
     m_initialSubtitleAdds = 0;
-    m_seeking = false;
+    m_seeking = m_mpvSeeking = false;
     m_buffering = false;
     m_errorText.clear();
     if (secondarySubtitleIndex() > 0)
@@ -3965,8 +3966,7 @@ void PlayerController::resetPlaybackUiState()
     m_paused = false;
     m_pauseCommandState.clear();
     m_buffering = false;
-    m_bufferingPercent = 0;
-    m_seeking = false;
+    m_seeking = m_mpvSeeking = false;
     m_seekable = false;
     m_scrubbing = false;
     m_pendingSeek = false;
@@ -4514,14 +4514,6 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const bool buffering = *static_cast<int *>(property->data);
             postMpvEvent(generation, [this, buffering]() {
                 m_buffering = buffering;
-                if (!buffering)
-                    m_bufferingPercent = 0;
-                notifyPlaybackStateChanged();
-            });
-        } else if (strcmp(property->name, "cache-buffering-state") == 0 && property->format == MPV_FORMAT_INT64) {
-            const auto percent = static_cast<int>(*static_cast<int64_t *>(property->data));
-            postMpvEvent(generation, [this, percent]() {
-                m_bufferingPercent = percent;
                 notifyPlaybackStateChanged();
             });
         } else if (strcmp(property->name, "vo-delayed-frame-count") == 0 && property->format == MPV_FORMAT_INT64) {
@@ -4566,7 +4558,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         } else if (strcmp(property->name, "seeking") == 0 && property->format == MPV_FORMAT_FLAG) {
             const bool seeking = *static_cast<int *>(property->data);
             postMpvEvent(generation, [this, seeking]() {
-                m_seeking = seeking;
+                m_seeking = m_mpvSeeking = seeking;
                 // mpv can clear this before it restarts playback. The seek is
                 // not settled until the restart, so the watchdog stays armed.
                 if (m_seeking || m_positionTracker.seekInFlight())
@@ -4858,10 +4850,7 @@ void PlayerController::updatePlaybackStatusText()
     }
 
     if (m_buffering) {
-        if (m_bufferingPercent > 0)
-            m_statusText = QStringLiteral("Buffering %1%").arg(m_bufferingPercent);
-        else
-            m_statusText = QStringLiteral("Buffering…");
+        m_statusText = QStringLiteral("Buffering…");
         return;
     }
 
@@ -4877,6 +4866,11 @@ void PlayerController::notifyPlaybackStateChanged()
     if (wasAdvancing && !m_uiPositionTimer.isActive() && !m_positionTracker.seekInFlight())
         notifyPositionChanged();
     updatePlaybackStatusText();
+    // A seek is given longer: the viewer asked for it and expects a moment.
+    const bool waiting = m_buffering || m_seeking;
+    if (waiting && !m_waitingForData)
+        m_bufferingNoticeTimer.start(m_buffering ? 500 : 1500);
+    m_waitingForData = waiting;
     emit playbackStateChanged();
 }
 
@@ -4891,6 +4885,8 @@ void PlayerController::updateUiPositionTimer()
     if (!positionAdvancing()) {
         m_uiPositionTimer.stop();
     } else if (!m_uiPositionTimer.isActive()) {
+        // The clock goes on from where it stood, not from when it stopped.
+        m_positionTracker.update(m_positionTracker.position());
         m_uiPositionTimer.start();
     }
 }
