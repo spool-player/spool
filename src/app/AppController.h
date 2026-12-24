@@ -89,9 +89,8 @@ class AppController final : public QObject {
     Q_PROPERTY(QVariantMap bufferingPrompt READ bufferingPrompt NOTIFY bufferingPromptChanged)
 
 public:
-    // `ledger` is the one `provider` was given.
-    AppController(DatabaseManager *database, SourceHub *provider, ItemStateLedger *ledger, ArtworkService *artwork,
-        PlayerController *player, QObject *parent = nullptr);
+    AppController(DatabaseManager *database, SourceHub *provider, ArtworkService *artwork, PlayerController *player,
+        QObject *parent = nullptr);
     void attachSettingsSync(SettingsSyncController *sync)
     {
         m_settingsSync = sync;

@@ -50,9 +50,14 @@ class SourceHub final : public Provider,
     Q_PROPERTY(bool multipleSources READ multipleSources NOTIFY browseSourcesChanged)
 
 public:
-    // `ledger`: what this session did with items; they leave the hub with it applied.
-    explicit SourceHub(ProviderRegistry *registry, ItemStateLedger *ledger = nullptr, QObject *parent = nullptr);
+    explicit SourceHub(ProviderRegistry *registry, QObject *parent = nullptr);
     ~SourceHub() override;
+
+    // What this session did with items. They leave the hub with it applied.
+    ItemStateLedger *itemStates() const
+    {
+        return m_ledger;
+    }
 
     QString id() const override
     {

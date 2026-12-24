@@ -5,7 +5,6 @@
 #include "TestWait.h"
 #include "app/AppController.h"
 #include "app/AudioChainFile.h"
-#include "app/ItemStateLedger.h"
 #include "app/SettingsController.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
@@ -15,6 +14,7 @@
 #include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderStore.h"
 #include "provider/SourceHub.h"
@@ -1418,10 +1418,9 @@ void retryFailedLooseFile(const QString& directory, NativeAppWindow& window)
     DatabaseManager database;
     require(database.initialize(directory + "/retry.sqlite"), "retry database");
     ProviderRegistry registry(&database);
-    ItemStateLedger ledger;
-    SourceHub hub(&registry, &ledger);
+    SourceHub hub(&registry);
     PlayerController player(&window, hub.playback(), nullptr, {});
-    AppController app(&database, &hub, &ledger, nullptr, &player);
+    AppController app(&database, &hub, nullptr, &player);
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     const auto retryAvailable = [&] { return !app.playbackRetryMessage().isEmpty(); };
     const QUrl first(SpoolTests::audioSession(directory, "first", 1).url);
@@ -1582,8 +1581,7 @@ void libraryItemKeepsItsPlaceWhenAFileTakesOver(const QString& directory, Native
     DatabaseManager database;
     require(database.initialize(state.filePath(QStringLiteral("cache.sqlite"))), "library switch database");
     ProviderRegistry registry(&database);
-    ItemStateLedger ledger;
-    SourceHub hub(&registry, &ledger);
+    SourceHub hub(&registry);
     const QString account = QStringLiteral("library-switch");
     std::unique_ptr<LocalProvider> library;
     const auto mount = [&] {
@@ -1601,7 +1599,7 @@ void libraryItemKeepsItsPlaceWhenAFileTakesOver(const QString& directory, Native
     const QString itemId = hub.scoped(account, rawId);
     const auto saved = [&] { return QCoro::waitFor(library->fetchItemDetails(rawId)); };
     PlayerController player(&window, hub.playback(), nullptr, {});
-    AppController app(&database, &hub, &ledger, nullptr, &player);
+    AppController app(&database, &hub, nullptr, &player);
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     const auto at = [&](double seconds) {
         // Where mpv says it is: a seek's target shows before mpv has gone there.
@@ -1715,10 +1713,9 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
     ProviderRegistry registry(&database);
     QNetworkAccessManager network;
     ProviderStore store(&registry, &database, &network, QUrl(QStringLiteral("https://store.invalid/")));
-    ItemStateLedger ledger;
-    SourceHub hub(&registry, &ledger);
+    SourceHub hub(&registry);
     PlayerController player(&window, hub.playback(), nullptr, {});
-    AppController app(&database, &hub, &ledger, nullptr, &player);
+    AppController app(&database, &hub, nullptr, &player);
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     player.setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
     const auto classify = [&](const QUrl& url) {

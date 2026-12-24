@@ -5,9 +5,9 @@
 #include "../common/AsyncTask.h"
 #include "../player/PlayQueueController.h"
 #include "../player/PlayerController.h"
+#include "../provider/ItemStateLedger.h"
 #include "../provider/SourceHub.h"
 #include "GroupPlaybackController.h"
-#include "ItemStateLedger.h"
 
 #include <QCoreApplication>
 #include <QDebug>

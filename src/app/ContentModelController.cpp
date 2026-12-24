@@ -1,7 +1,7 @@
 #include "ContentModelController.h"
 
 #include "../common/AsyncTask.h"
-#include "ItemStateLedger.h"
+#include "../provider/ItemStateLedger.h"
 #include "LibraryPrefetchController.h"
 
 #include <QDebug>

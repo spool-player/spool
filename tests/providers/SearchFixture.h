@@ -2,9 +2,9 @@
 
 #include "ProviderFixture.h"
 #include "TestWait.h"
-#include "app/ItemStateLedger.h"
 #include "app/SearchController.h"
 #include "cache/DatabaseManager.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
@@ -19,8 +19,8 @@ struct SearchFixture {
     Spool::DatabaseManager database;
     Spool::ProviderRegistry registry { &database };
     Spool::LocalProvider downloads { "spool-downloads", {}, nullptr, {}, directory.filePath("offline-state") };
-    Spool::ItemStateLedger ledger;
-    Spool::SourceHub hub { &registry, &ledger };
+    Spool::SourceHub hub { &registry };
+    Spool::ItemStateLedger& ledger = *hub.itemStates();
     Spool::SearchController search { &hub, &ledger, nullptr };
 
     SearchFixture()

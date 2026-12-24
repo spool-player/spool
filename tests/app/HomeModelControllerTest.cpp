@@ -2,10 +2,10 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
-#include "app/ItemStateLedger.h"
 #include "app/LibraryPrefetchController.h"
 #include "cache/DatabaseManager.h"
 #include "common/MetaJson.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderRegistry.h"
 
 #include <QCoreApplication>
@@ -283,8 +283,8 @@ void testMergeAndScope(const QString& path)
             return source;
         });
     }
-    ItemStateLedger ledger;
-    SourceHub hub(&registry, &ledger);
+    SourceHub hub(&registry);
+    ItemStateLedger& ledger = *hub.itemStates();
     hub.setPlaybackActive(true); // Prevent unrelated background speed probes.
     // Home never asks an account whose source is missing, so it must not
     // decide whether an empty Home can be saved.
@@ -414,15 +414,16 @@ void testLockedRemoval(const QString& path)
         // Built in, so no saved account names it, but it is part of Home.
         HomeCatalog downloads { QStringLiteral("spool-downloads") };
         ProviderRegistry registry;
-        ItemStateLedger ledger;
         SourceHub hub;
+        ItemStateLedger& ledger;
         LibraryPrefetchController prefetch;
         LibraryListModel libraries;
         HomeModelController home;
 
         Session(DatabaseManager& database, const QString& module)
             : registry(&database)
-            , hub(&registry, &ledger)
+            , hub(&registry)
+            , ledger(*hub.itemStates())
             , prefetch(&hub, &ledger)
             , home(&database, &hub, &ledger, &prefetch, libraries)
         {

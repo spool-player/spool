@@ -3,10 +3,10 @@
 #include "app/ArtworkImageProvider.h"
 #include "app/ArtworkService.h"
 #include "app/BrowseSessionController.h"
-#include "app/ItemStateLedger.h"
 #include "models/LibraryListModel.h"
 #include "models/MovieGridModel.h"
 #include "provider/ArtworkSource.h"
+#include "provider/ItemStateLedger.h"
 #include <QBuffer>
 #include <QImage>
 #include <QQmlContext>

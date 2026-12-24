@@ -3,7 +3,6 @@
 // unopened database or exiting silently before the UI can surface it.
 #include "app/AppController.h"
 #include "app/ArtworkService.h"
-#include "app/ItemStateLedger.h"
 #include "cache/DatabaseManager.h"
 #include "platform/NativeAppWindow.h"
 #include "player/PlayerController.h"
@@ -70,12 +69,11 @@ SPOOL_TEST_MAIN("startup-database-failure")
     require(recoveryMessage.isEmpty(), "missing QSQLITE driver does not emit a false recovery notice");
 
     ProviderRegistry registry(&database);
-    ItemStateLedger ledger;
-    SourceHub hub(&registry, &ledger);
+    SourceHub hub(&registry);
     ArtworkService artwork(directory.filePath(QStringLiteral("artwork")), 0, 1024, 1, nullptr);
     NativeAppWindow window(QStringLiteral("startup-database-failure-test"));
     PlayerController player(&window, hub.playback(), nullptr, {});
-    AppController controller(&database, &hub, &ledger, &artwork, &player);
+    AppController controller(&database, &hub, &artwork, &player);
 
     controller.initialize();
     QElapsedTimer wait;

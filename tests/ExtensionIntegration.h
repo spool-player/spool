@@ -4,7 +4,6 @@
 
 #include "app/DownloadManager.h"
 #include "app/HomeModelController.h"
-#include "app/ItemStateLedger.h"
 #include "app/LibraryPrefetchController.h"
 #include "app/LocalizationManager.h"
 #include "app/RemoteTargetsController.h"
@@ -12,6 +11,7 @@
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
 #include "cache/DatabaseManager.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderCapabilities.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
@@ -129,7 +129,7 @@ public:
         registry = std::make_unique<Spool::ProviderRegistry>(&database);
         registry->setInstallDirectory(installs);
         registry->loadModules();
-        hub = std::make_unique<Spool::SourceHub>(registry.get(), &itemStates);
+        hub = std::make_unique<Spool::SourceHub>(registry.get());
         QCoro::waitFor(registry->restore());
         connect(registry.get(), &Spool::ProviderRegistry::componentRequested, this, [this](QObject *value) {
             context = value;
@@ -149,9 +149,9 @@ public:
         downloads = std::make_unique<Spool::DownloadManager>(hub.get(), directory.filePath("downloads"));
         QCoro::waitFor(settings->loadLocalAsync());
         QCoro::waitFor(sync->loadLocalAsync());
-        prefetch = std::make_unique<Spool::LibraryPrefetchController>(hub->catalog(), &itemStates);
+        prefetch = std::make_unique<Spool::LibraryPrefetchController>(hub->catalog(), hub->itemStates());
         home = std::make_unique<Spool::HomeModelController>(
-            &database, hub->catalog(), &itemStates, prefetch.get(), libraries);
+            &database, hub->catalog(), hub->itemStates(), prefetch.get(), libraries);
         home->attachSettings(settings.get());
     }
     void expose(QQmlEngine *engine)
@@ -317,7 +317,6 @@ private:
     Spool::LocalizationManager localization;
     QHash<QString, QVariantMap> states;
     std::unique_ptr<Spool::ProviderRegistry> registry;
-    Spool::ItemStateLedger itemStates;
     std::unique_ptr<Spool::SourceHub> hub;
     std::unique_ptr<Spool::SettingsController> settings;
     std::unique_ptr<Spool::LibraryPrefetchController> prefetch;

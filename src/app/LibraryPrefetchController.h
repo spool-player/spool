@@ -3,7 +3,7 @@
 #include "../common/RequestGeneration.h"
 #include "../media/MediaTypes.h"
 #include "../provider/Catalog.h"
-#include "ItemStateLedger.h"
+#include "../provider/ItemStateLedger.h"
 
 #include <QHash>
 #include <QObject>

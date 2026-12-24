@@ -2,8 +2,8 @@
 
 #include "../common/RequestGeneration.h"
 #include "../models/MovieGridModel.h"
+#include "../provider/ItemStateLedger.h"
 #include "../provider/UserItemStateSink.h"
-#include "ItemStateLedger.h"
 
 #include <QHash>
 #include <QObject>

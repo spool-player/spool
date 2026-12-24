@@ -6,7 +6,6 @@
 #include "TestWait.h"
 #include "app/ArtworkService.h"
 #include "app/HomeModelController.h"
-#include "app/ItemStateLedger.h"
 #include "app/LibraryPrefetchController.h"
 #include "app/SearchController.h"
 #include "cache/DatabaseManager.h"
@@ -14,6 +13,7 @@
 #include "common/MetaJson.h"
 #include "platform/CredentialStore.h"
 #include "player/PlayQueueController.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/PortableProvider.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
@@ -87,11 +87,11 @@ SPOOL_TEST_MAIN("source-hub")
         ProviderRegistry restored(&fixture.database);
         restored.setInstallDirectory(fixture.directory.filePath("providers"));
         restored.loadModules();
-        SourceHub restarted(&restored, &fixture.ledger);
+        SourceHub restarted(&restored);
         restarted.addSource(&fixture.downloads);
         QCoro::waitFor(restored.restore());
         require(!restarted.source(jo), "saved account failed to open");
-        SearchController search(&restarted, &fixture.ledger, nullptr);
+        SearchController search(&restarted, restarted.itemStates(), nullptr);
         search.search("alien");
         waitUntil([&] { return !search.busy(); }, "offline search settles");
         require(search.failed() && search.needsSignIn() && search.warning().contains("Study"),
@@ -122,11 +122,11 @@ SPOOL_TEST_MAIN("source-hub")
         ProviderRegistry missing(&fixture.database);
         missing.setInstallDirectory(fixture.directory.filePath("no-modules"));
         missing.loadModules();
-        SourceHub hub(&missing, &fixture.ledger);
+        SourceHub hub(&missing);
         hub.addSource(&fixture.downloads);
         QCoro::waitFor(missing.restore());
         require(missing.expectedAccountIds().contains(jo) && !hub.source(jo), "enabled account awaits its module");
-        SearchController search(&hub, &fixture.ledger, nullptr);
+        SearchController search(&hub, hub.itemStates(), nullptr);
         search.search("film");
         waitUntil([&] { return !search.busy(); }, "missing provider search settles");
         require(search.failed() && search.warning().contains("Jo on Study"),
@@ -1120,8 +1120,8 @@ SPOOL_TEST_MAIN("source-hub")
         ProviderRegistry homeRegistry(&homeDatabase);
         homeRegistry.setInstallDirectory(installs);
         homeRegistry.loadModules();
-        ItemStateLedger ledger;
-        SourceHub homeHub(&homeRegistry, &ledger);
+        SourceHub homeHub(&homeRegistry);
+        ItemStateLedger& ledger = *homeHub.itemStates();
         homeHub.setPlaybackActive(true);
         QCoro::waitFor(homeRegistry.restore());
         LibraryPrefetchController homePrefetch(&homeHub, &ledger);

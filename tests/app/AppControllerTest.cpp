@@ -10,7 +10,6 @@
 #include "app/ContentModelController.h"
 #include "app/GroupPlaybackController.h"
 #include "app/HomeModelController.h"
-#include "app/ItemStateLedger.h"
 #include "app/RemoteTargetsController.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
@@ -18,6 +17,7 @@
 #include "platform/NativeAppWindow.h"
 #include "player/PlayQueueController.h"
 #include "player/PlayerController.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 
@@ -55,8 +55,8 @@ public:
     QTemporaryDir directory;
     DatabaseManager database;
     std::unique_ptr<ProviderRegistry> registry;
-    ItemStateLedger ledger;
     std::unique_ptr<SourceHub> hub;
+    ItemStateLedger *ledger = nullptr;
     std::unique_ptr<NativeAppWindow> window;
     std::unique_ptr<PlayerController> player;
     std::unique_ptr<AppController> app;
@@ -229,7 +229,8 @@ export function createSource(configuration, sourceHost) {
         registry = std::make_unique<ProviderRegistry>(&database);
         registry->setInstallDirectory(installs);
         registry->loadModules();
-        hub = std::make_unique<SourceHub>(registry.get(), &ledger);
+        hub = std::make_unique<SourceHub>(registry.get());
+        ledger = hub->itemStates();
         hub->setPlaybackActive(true);
         QCoro::waitFor(registry->restore());
         account = registry->finishSetup({},
@@ -246,7 +247,7 @@ export function createSource(configuration, sourceHost) {
         }
         window = std::make_unique<NativeAppWindow>(QStringLiteral("app-controller-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
-        app = std::make_unique<AppController>(&database, hub.get(), &ledger, nullptr, player.get());
+        app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
         QObject::connect(app.get(), &AppController::playbackRetryMessageChanged, [this] {
             if (!retryMessage().isEmpty())
                 ++errorToasts;
@@ -686,7 +687,7 @@ void openPlaylist(Fixture& f)
     item.id = f.scoped(QStringLiteral("list"));
     item.title = QStringLiteral("Road trip");
     item.itemType = QStringLiteral("Playlist");
-    MovieGridModel listing(&f.ledger);
+    MovieGridModel listing(f.ledger);
     listing.setMovies({ item });
     f.app->playFromModel(&listing, 0);
 }
@@ -855,7 +856,7 @@ void stateReachesEveryCopy()
     };
     std::vector<MovieGridModel *> lists { f.app->browse()->items(), row(home->latestLibraryRows().front()),
         row(content->personItemRows().front()) };
-    MovieGridModel anyOther(&f.ledger);
+    MovieGridModel anyOther(f.ledger);
     for (auto *list :
         { home->resumeItems(), home->nextUpItems(), content->detailSeasons(), content->detailSeasonOptions(),
             content->detailSimilarItems(), content->detailTrailers(), content->detailExtras(), content->linkedItems(),
@@ -932,12 +933,12 @@ void stateReachesEveryCopy()
 void largeChangesAreBounded()
 {
     Fixture f;
-    MovieGridModel wall(&f.ledger);
+    MovieGridModel wall(f.ledger);
     std::vector<MovieItem> many(500);
     for (size_t i = 0; i < many.size(); ++i)
         many[i].id = f.scoped(QStringLiteral("x%1").arg(i));
     wall.setMovies(many);
-    MovieGridModel shelf(&f.ledger);
+    MovieGridModel shelf(f.ledger);
     shelf.setMovies(f.movies(3));
     const auto before = f.asked().size();
     const auto ids = [&] { return f.asked().mid(before).join(',').split(',', Qt::SkipEmptyParts); };
@@ -963,7 +964,7 @@ void keptStateStaysWithItsAccount()
     const auto kept = [&] {
         MovieItem copy;
         copy.id = id;
-        f.ledger.overlay(copy);
+        f.ledger->overlay(copy);
         return copy.favorite;
     };
     require(shows(), "an accepted heart outranks the source's lists");
@@ -1367,7 +1368,7 @@ void failedRemovalKeepsViewer(bool followTransitions)
     f.app->itemState()->applyFavorite(favourite.id, true);
     const auto kept = [&] {
         MovieItem copy = favourite;
-        f.ledger.overlay(copy);
+        f.ledger->overlay(copy);
         return copy.favorite;
     };
     f.registry->removeAccount(f.account);
@@ -1426,7 +1427,7 @@ void uninstallForgetsQueue()
     f.registry->setAccountEnabled(f.account, false);
     QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
     int published = 0;
-    QObject::connect(&f.ledger, &ItemStateLedger::changed, [&] { ++published; });
+    QObject::connect(f.ledger, &ItemStateLedger::changed, [&] { ++published; });
     f.app->itemState()->keepAccount(f.account);
     turn(50);
     require(!published && !f.app->itemState()->writesPending() && !f.errorToasts,
@@ -1494,12 +1495,12 @@ void failedFeedPreservesState()
     f.app->itemState()->refreshFromSource();
     waitUntil([&] { return f.stats().value("reads").toInt() > before; }, "offline refresh attempted");
     turn(200);
-    require(rows->count() == 1 && f.ledger.overlay(item) && item.resumeTicks == 200'000'000,
+    require(rows->count() == 1 && f.ledger->overlay(item) && item.resumeTicks == 200'000'000,
         "a failed feed retains its rows and local override");
     f.position(0);
     f.app->itemState()->refreshFromSource();
     waitUntil([&] { return !rows->count(); }, "a successful empty feed clears the old row");
-    require(!f.ledger.overlay(item), "successful feed releases local state");
+    require(!f.ledger->overlay(item), "successful feed releases local state");
 }
 
 void sourceHiddenFromHomeStillReconciles()
@@ -1512,7 +1513,8 @@ void sourceHiddenFromHomeStillReconciles()
     require(!f.app->home()->includesItem(item.id), "the account is hidden from Home");
     f.app->itemState()->applyResumeTicks(item.id, 200'000'000);
     f.changeItems({ "m1" });
-    waitUntil([&] { return !f.ledger.overlay(item); }, "a change elsewhere reaches an account that Home does not show");
+    waitUntil(
+        [&] { return !f.ledger->overlay(item); }, "a change elsewhere reaches an account that Home does not show");
 }
 
 void stopAndEdit()
@@ -1546,9 +1548,9 @@ void editAfterFailedStop()
     turn(3200);
     MovieItem probe;
     probe.id = item.id;
-    require(!f.ledger.overlay(probe), "a successful edit supersedes a failed stop for that item");
+    require(!f.ledger->overlay(probe), "a successful edit supersedes a failed stop for that item");
     probe.id = other;
-    require(f.ledger.overlay(probe), "the other covered item remains protected");
+    require(f.ledger->overlay(probe), "the other covered item remains protected");
 }
 
 void stopAcceptance(bool reporting)
@@ -1558,19 +1560,19 @@ void stopAcceptance(bool reporting)
     f.play();
     f.hold("stop:m1");
     f.player->stop();
-    require(f.ledger.overlay(item) && item.resumeTicks > 0, "the stop protects a local resume point");
+    require(f.ledger->overlay(item) && item.resumeTicks > 0, "the stop protects a local resume point");
     if (reporting) {
         waitUntil([&] { return f.heldCalls("stop:m1") == 1; }, "stop held for acceptance");
         f.changeItems({ "m1" });
         turn(700);
-        require(f.ledger.overlay(item), "an echo cannot release an in-flight stop");
+        require(f.ledger->overlay(item), "an echo cannot release an in-flight stop");
         f.release("stop:m1");
-        waitUntil([&] { return !f.ledger.overlay(item); }, "a real accepted stop releases the override");
+        waitUntil([&] { return !f.ledger->overlay(item); }, "a real accepted stop releases the override");
     } else {
         turn(2700);
         f.app->itemState()->refreshFromSource();
         turn(800);
-        require(f.ledger.overlay(item), "a non-reporting account keeps its local resume point");
+        require(f.ledger->overlay(item), "a non-reporting account keeps its local resume point");
     }
 }
 

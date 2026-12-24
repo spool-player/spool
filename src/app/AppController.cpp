@@ -11,6 +11,7 @@
 #include "../player/PlayerController.h"
 #include "../provider/Catalog.h"
 #include "../provider/GroupPlayback.h"
+#include "../provider/ItemStateLedger.h"
 #include "../provider/PlaybackSource.h"
 #include "../provider/SourceHub.h"
 #include "../provider/StreamQualityControl.h"
@@ -18,7 +19,6 @@
 #include "ContentModelController.h"
 #include "GroupPlaybackController.h"
 #include "HomeModelController.h"
-#include "ItemStateLedger.h"
 #include "LibraryPrefetchController.h"
 #include "LibraryQuery.h"
 #include "SearchController.h"
@@ -90,13 +90,13 @@ namespace {
 
 }
 
-AppController::AppController(DatabaseManager *database, SourceHub *provider, ItemStateLedger *ledger,
-    ArtworkService *artwork, PlayerController *player, QObject *parent)
+AppController::AppController(
+    DatabaseManager *database, SourceHub *provider, ArtworkService *artwork, PlayerController *player, QObject *parent)
     : QObject(parent)
     , m_database(database)
     , m_provider(provider)
     , m_catalog(provider->catalog())
-    , m_ledger(ledger)
+    , m_ledger(provider->itemStates())
     , m_playback(provider->playback())
     , m_quality(provider->streamQuality())
     , m_artwork(artwork)

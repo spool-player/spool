@@ -301,8 +301,6 @@ set(SPOOL_SHELL_SOURCES
     src/app/RemoteTargetsController.h
     src/app/HomeModelController.cpp
     src/app/HomeModelController.h
-    src/app/ItemStateLedger.cpp
-    src/app/ItemStateLedger.h
     src/app/LiveSessionOpener.cpp
     src/app/LiveSessionOpener.h
     src/app/LiveTvController.cpp
@@ -423,6 +421,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/ItemStateLedger.cpp
+    src/provider/ItemStateLedger.h
     src/provider/PlaybackReply.cpp
     src/provider/PlaybackReply.h
     src/provider/ProviderIssue.cpp

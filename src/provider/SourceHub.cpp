@@ -1,7 +1,7 @@
 #include "SourceHub.h"
 
-#include "../app/ItemStateLedger.h"
 #include "../common/AsyncTask.h"
+#include "ItemStateLedger.h"
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
 
@@ -547,15 +547,13 @@ private:
     quint64 m_resolveGeneration = 0;
 };
 
-SourceHub::SourceHub(ProviderRegistry *registry, ItemStateLedger *ledger, QObject *parent)
+SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
     : Provider(parent)
     , m_registry(registry)
-    , m_ledger(ledger)
+    , m_ledger(new ItemStateLedger(this))
     , m_playback(new Playback(this))
 {
-    if (m_ledger)
-        m_ledger->setOwnerLookup(
-            [hub = QPointer(this)](const QString& itemId) { return hub ? hub->ownerOf(itemId) : QString(); });
+    m_ledger->setOwnerLookup([this](const QString& itemId) { return ownerOf(itemId); });
     m_speedTestTimer.setSingleShot(true);
     m_speedTestTimer.setInterval(5000);
     connect(&m_speedTestTimer, &QTimer::timeout, this, &SourceHub::startNextSpeedTest);
@@ -1730,8 +1728,7 @@ std::vector<MovieItem> SourceHub::scopedItems(std::vector<MovieItem> items, cons
 {
     for (MovieItem& item : items) {
         item = scopedItem(std::move(item), accountId);
-        if (m_ledger)
-            m_ledger->overlay(item);
+        m_ledger->overlay(item);
     }
     return items;
 }
@@ -1740,7 +1737,7 @@ std::vector<MovieItem> SourceHub::scopedRows(std::vector<MovieItem> items, const
 {
     for (MovieItem& item : items)
         item = scopedItem(std::move(item), accountId);
-    return m_ledger ? m_ledger->joinEpisodes(std::move(items)) : collapseMultiEpisodeItems(std::move(items));
+    return m_ledger->joinEpisodes(std::move(items));
 }
 
 template <typename Fetch> QCoro::Task<std::vector<MovieItem>> SourceHub::gather(Fetch fetch, int limit, bool searchOnly)
@@ -1861,8 +1858,7 @@ QCoro::Task<MovieItem> SourceHub::fetchItemDetails(QString itemId, QString scope
     if (!guard)
         throw std::runtime_error("source_changed");
     item = scopedItem(std::move(item), account);
-    if (m_ledger)
-        m_ledger->overlay(item);
+    m_ledger->overlay(item);
     co_return item;
 }
 

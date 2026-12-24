@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../media/MediaTypes.h"
-#include "../provider/PlaybackReply.h"
+#include "PlaybackReply.h"
 
 #include <QHash>
 #include <QObject>

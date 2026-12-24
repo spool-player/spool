@@ -1,8 +1,8 @@
 #include "LibraryPrefetchController.h"
 
 #include "../common/AsyncTask.h"
+#include "../provider/ItemStateLedger.h"
 #include "ArtworkPrefetcher.h"
-#include "ItemStateLedger.h"
 #include "LibraryQuery.h"
 
 #include <QDateTime>

@@ -2,7 +2,6 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "app/AppController.h"
-#include "app/ItemStateLedger.h"
 #include "cache/DatabaseManager.h"
 #include "diagnostics/Diagnostics.h"
 #include "media/MediaTypes.h"
@@ -161,10 +160,9 @@ SPOOL_TEST_MAIN("user-error-formatter")
     Spool::DatabaseManager database;
     Spool::ProviderRegistry registry(&database);
     Spool::ProviderStore store(&registry, &database, nullptr, {}, Spool::ProviderSources::Bundled);
-    Spool::ItemStateLedger ledger;
-    Spool::SourceHub hub(&registry, &ledger);
+    Spool::SourceHub hub(&registry);
     Spool::PlayerController player(nullptr, hub.playback(), nullptr, {});
-    Spool::AppController controller(&database, &hub, &ledger, nullptr, &player);
+    Spool::AppController controller(&database, &hub, nullptr, &player);
     QStringList toasts;
     QList<bool> toastErrors;
     QObject::connect(&controller, &Spool::AppController::toastMessage, [&](const QString& message, bool isError) {

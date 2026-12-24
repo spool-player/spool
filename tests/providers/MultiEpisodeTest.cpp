@@ -3,7 +3,6 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
-#include "app/ItemStateLedger.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "player/PlayQueueController.h"
@@ -364,8 +363,7 @@ void testMediaBrowserMultiEpisode(
             && !playing.value(QStringLiteral("genericEpisodeTitle")).toBool(),
         "multi-episode queue entry carries the range code and shared title to the player");
 
-    ItemStateLedger ledger;
-    UserItemStateController itemState(&hub, &ledger);
+    UserItemStateController itemState(&hub, hub.itemStates());
     itemState.recordPlaybackStopped(doubleEp, doubleEp.id, doubleEp.runtimeTicks, true, ep3, 7);
     itemState.persistPlaybackWatched(doubleEp.id, 7);
     waitFor([&] { return fixture.playedItems.contains(QStringLiteral("journey-multi-episode")); },
@@ -442,8 +440,7 @@ void testPlexMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
         "queue collapses raw Plex split items, starts on the merged file and advances to E03");
 
     // Verify finishing playback scrobbles BOTH covered ratingKeys on the Plex server.
-    ItemStateLedger ledger;
-    UserItemStateController itemState(&hub, &ledger);
+    UserItemStateController itemState(&hub, hub.itemStates());
     itemState.recordPlaybackStopped(merged, merged.id, merged.runtimeTicks, true, ep3, 9);
     itemState.persistPlaybackWatched(merged.id, 9);
     waitFor([&] { return fixture.scrobbled == QSet<QString> { QStringLiteral("101"), QStringLiteral("102") }; },
@@ -454,7 +451,7 @@ void testPlexMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
 
     // Search, details and group playback hand over a split item alone. Played
     // to the end, it still marks the rest of its file watched.
-    UserItemStateController lone(&hub, &ledger, &hub);
+    UserItemStateController lone(&hub, hub.itemStates(), &hub);
     lone.recordPlaybackStopped(rawEp2, rawEp2.id, rawEp2.runtimeTicks, true, ep3, 10);
     lone.persistPlaybackWatched(rawEp2.id, 10);
     waitFor([&] { return fixture.scrobbled == QSet<QString> { QStringLiteral("101"), QStringLiteral("102") }; },
