@@ -802,6 +802,17 @@ void sourceStatesReplaceFetches()
     f.position(0);
     f.release("played:m1");
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the mark lands");
+
+    // One that adds a row has the rows read, not the item again.
+    turn(3000); // Until the mark has settled and its own refresh is over.
+    require(!rows->count(), "the watched item is not in Continue Watching");
+    const auto asked = f.asked();
+    const int settledReads = reads();
+    f.position(300'000'000);
+    announcePosition();
+    waitUntil([&] { return rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000; },
+        "an announced position brings the item back");
+    require(settled() > settledReads && f.asked() == asked, "without a second question for the item");
 }
 
 // The grid on screen is fetched again for a state that decides what it lists or

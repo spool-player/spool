@@ -2,7 +2,7 @@
 # Fails when core reaches into a native provider. Everything under src/ is
 # core except src/providers/ and the composition root, src/main.cpp; core
 # reaches media only through src/provider/. Fails too when an item's watch state
-# is pushed into a list by hand instead of published to app/ItemStateLedger.
+# is pushed into a list by hand instead of published to provider/ItemStateLedger.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -15,8 +15,9 @@ if [[ -n "$violations" ]]; then
   exit 1
 fi
 
-pushed=$(grep -rnwE 'updateResumeTicks|updateFavorite|updatePlayed|applyLocalPlaybackState' src \
-  --include='*.cpp' --include='*.h' --include='*.mm' || true)
+pushed=$(grep -rnE '\b(updateResumeTicks|updateFavorite|updatePlayed|applyLocalPlaybackState)\b|(->|\.)applyUserState\(' src \
+  --include='*.cpp' --include='*.h' --include='*.mm' \
+  | grep -v '^src/provider/ItemStateLedger\.cpp:' || true)
 if [[ -n "$pushed" ]]; then
   echo "watch state bypasses ItemStateLedger::publish:" >&2
   echo "$pushed" >&2

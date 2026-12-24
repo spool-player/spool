@@ -553,9 +553,6 @@ void testCacheAndFailures()
     ledger.publish(warm.id, { .favorite = true }, true);
     require(
         home.resumeItems()->count() == 1 && home.resumeItems()->get(0).favorite, "a favourite leaves the rows alone");
-    ledger.publish(warm.id, { .played = true, .resumeTicks = 120 * 10'000'000LL }, false);
-    require(home.resumeItems()->count() == 0,
-        "an item its source calls watched leaves Continue Watching, whatever position it holds");
 }
 
 void testSupersededRequests()
@@ -707,6 +704,28 @@ void testFavoriteLeavesPlaybackRows()
     catalog.resume = {};
     home.refreshPlaybackRows();
     require(home.resumeItems()->count() == 0, "a favourite does not hold an item in Continue Watching");
+}
+
+// Some sources keep an item watched while it is watched again.
+void testRewatchStaysInContinueWatching()
+{
+    HomeCatalog catalog;
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+    constexpr qint64 position = 120 * 10'000'000LL;
+    auto film = movie("film", "Movie");
+    film.played = true;
+    film.resumeTicks = position;
+    catalog.resume = { film };
+    home.refresh({});
+    require(home.resumeItems()->count() == 1, "a watched film begun again is in Continue Watching");
+    ledger.publish(film.id, { .played = true, .resumeTicks = 2 * position }, false);
+    require(home.resumeItems()->count() == 1 && home.resumeItems()->get(0).resumeTicks == 2 * position,
+        "and stays when its source says it is watched, at a later position");
+    ledger.publish(film.id, { .played = true, .resumeTicks = 0 }, false);
+    require(home.resumeItems()->count() == 0, "until it has been watched to the end again");
 }
 
 void testHomeOnlyLibraries()
@@ -885,6 +904,7 @@ SPOOL_TEST_MAIN("home-model-controller")
     testDiskCache(temporary.filePath("payload.sqlite"));
     testPlaybackReconciliation();
     testFavoriteLeavesPlaybackRows();
+    testRewatchStaysInContinueWatching();
     testHomeOnlyLibraries();
     testHomeOnlyRowFailureAndHiding();
     testLibraryPrefetchBehavior();

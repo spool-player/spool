@@ -473,12 +473,15 @@ AppController::AppController(
         refreshBrowse();
     });
     connect(m_provider, &Provider::userStateChanged, this, [this](const QString& itemId, const UserState& state) {
-        // The cards show it already; only rows it may join or leave are asked
-        // for. A grid may list favourites through a filter or because its
-        // source says so.
-        const bool rowsKept = m_itemState->applySourceState(itemId, state) && m_home->keepsPlaybackRows(itemId, state);
-        if (!rowsKept)
+        // Every copy shows it already; only rows it may join or leave are
+        // asked for. A grid may list favourites through a filter or because
+        // its source says so.
+        const bool shown = m_itemState->applySourceState(itemId, state);
+        const bool rowsKept = shown && m_home->keepsPlaybackRows(itemId, state);
+        if (!shown)
             m_itemState->noteSourceChange(itemId);
+        else if (!rowsKept)
+            m_itemState->notePlaybackRowsChanged();
         if (!rowsKept || state.favorite || libraryQueryFollowsPlays(m_browse->query()))
             m_browse->noteContentChanged();
     });

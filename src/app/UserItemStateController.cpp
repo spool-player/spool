@@ -250,6 +250,12 @@ void UserItemStateController::refreshAccount(const QString& accountId)
         startAccountRefresh();
 }
 
+void UserItemStateController::notePlaybackRowsChanged()
+{
+    m_rowsChanged = true;
+    scheduleRefresh();
+}
+
 void UserItemStateController::startAccountRefresh()
 {
     if (m_staleAccounts.isEmpty())
@@ -325,7 +331,7 @@ bool UserItemStateController::unsaved(const QString& itemId, quint64 acceptedSto
 void UserItemStateController::scheduleRefresh()
 {
     if (!m_refreshHeld && !m_refreshTimer.isActive()
-        && (m_allChanged || !m_changedAccounts.isEmpty() || !m_waitingChanges.isEmpty()))
+        && (m_allChanged || m_rowsChanged || !m_changedAccounts.isEmpty() || !m_waitingChanges.isEmpty()))
         m_refreshTimer.start();
 }
 
@@ -334,6 +340,7 @@ void UserItemStateController::refreshChanged()
     if (m_refreshHeld)
         return;
     const bool all = std::exchange(m_allChanged, false);
+    const bool rows = std::exchange(m_rowsChanged, false);
     const auto accounts = std::exchange(m_changedAccounts, {});
     const auto changed = std::exchange(m_waitingChanges, {});
     const auto mustWait
@@ -345,8 +352,11 @@ void UserItemStateController::refreshChanged()
         else
             news = true;
     }
-    if (!news)
+    if (!news) {
+        if (rows)
+            emit playbackRowsStale();
         return;
+    }
     // One request answers for every copy of an item there is. An item nobody
     // holds is up to date whenever a list next delivers it.
     QHash<QString, QStringList> questions;

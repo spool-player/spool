@@ -774,11 +774,10 @@ void HomeModelController::applyChange(const QString& itemId, const UserState& st
         return;
     // An answer on its way predates this.
     m_playbackRowsGeneration.invalidate();
+    // A watched item that was begun again belongs there too.
     m_resumeItems.removeUnresumable();
-    if (state.played.value_or(false)) {
-        removePlayedItem(m_resumeItems, itemId);
+    if (state.played.value_or(false))
         removePlayedItem(m_nextUpItems, itemId);
-    }
 }
 
 bool HomeModelController::keepsPlaybackRows(const QString& itemId, const UserState& state) const

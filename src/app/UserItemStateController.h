@@ -65,15 +65,18 @@ public:
     // This account's changes may have gone unannounced. A source that says so
     // in a row is asked once per few seconds.
     void refreshAccount(const QString& accountId);
+    // Continue Watching or Next Up may gain or lose an item that is shown as
+    // its source has it already.
+    void notePlaybackRowsChanged();
     // Whether the source has changed this item, or may have, and has yet to say
     // what it holds. False while a change of the viewer's own is on its way.
     bool awaitsSource(const MovieItem& item) const;
-    // Asks for these items now. Throws when their source does not have them.
-    QCoro::Task<void> readNow(QStringList itemIds);
     // The source says what it holds for this item now. False when a change of
     // the viewer's own is still on its way there. `acceptedStop`: a stop
     // report the source has answered.
     bool applySourceState(const QString& itemId, const UserState& state, quint64 acceptedStop = 0);
+    // Asks its source for these items at once. Throws when it has none of them.
+    QCoro::Task<void> readNow(QStringList itemIds);
     // The player covers the pages: fetch what changed when it is gone.
     void setRefreshHeld(bool held);
     void playbackStopAccepted(quint64 reportId);
@@ -165,6 +168,7 @@ private:
     QHash<QString, quint64> m_asked;
     quint64 m_request = 0;
     bool m_allChanged = false;
+    bool m_rowsChanged = false;
     QSet<QString> m_changedAccounts;
     QSet<QString> m_staleAccounts;
     QTimer m_staleTimer;
