@@ -31,6 +31,10 @@ struct PlaybackSourceSwitchTestAccess {
     {
         app.offerBetterSource(app.m_activePlaybackItem.id);
     }
+    static void forgetOffers(AppController& app)
+    {
+        app.m_offeredSourcePrompts.clear();
+    }
 };
 } // namespace Spool
 
@@ -213,9 +217,15 @@ SPOOL_TEST_MAIN("playback-source-switch")
 
     // A switch that fails to start leaves everything on the copy still playing.
     f.configure(f.second, "failResolves", { { QStringLiteral("failing"), true } });
-    f.app->switchPlaybackSource(b);
+    Access::forgetOffers(*f.app);
+    Access::heavyBuffering(*f.app);
+    waitUntil([&] { return !f.app->bufferingPrompt().isEmpty(); }, "another film gets its own offer");
+    f.app->acceptBufferingPrompt();
     waitUntil([&] { return !f.resolves(f.second).isEmpty() && !f.app->property("busy").toBool(); },
         "the failed switch finishes");
+    Access::heavyBuffering(*f.app);
+    turn(50);
+    require(f.app->bufferingPrompt().isEmpty(), "an accepted offer is not made again for the same film either");
     // Quality settings are read for the account playback requests go to.
     QString preferencesAccount;
     f.hub->setPlaybackPreferenceResolver([&](const QString& account) {
