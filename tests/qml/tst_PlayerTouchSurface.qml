@@ -420,6 +420,44 @@ TestCase {
         compare(data.level(), 50)
     }
 
+    function test_aLevelKeepsTheWholeWay_data() {
+        const rows = []
+        for (const what of ["brightness", "volume"])
+            for (const from of [20, 95])
+                rows.push({
+                              tag: what + " at " + from,
+                              x: what === "volume" ? 700 : 100,
+                              from: from,
+                              level: () => what === "volume" ? speaker.volume : Math.round(device.brightness * 100)
+                          })
+        return rows
+    }
+
+    // Past either end the finger still travels: it has to come all the way
+    // back before the level moves again, and ends where it began.
+    function test_aLevelKeepsTheWholeWay(data) {
+        speaker.volume = data.from
+        device.ownScreenBrightness = data.from / 100
+        const range = surface.height * 0.7
+        const low = data.from < 50
+        const start = low ? 150 : 250
+        const far = low ? 330 : 70
+        const touch = testCase.touchEvent(glass)
+        touch.press(0, glass, data.x, start).commit()
+        touch.move(0, glass, data.x, far).commit()
+        arrive(data.x, far)
+        compare(data.level(), low ? 0 : 100)
+        const partly = start + (low ? 1 : -1) * (surface.slop + range * 0.02)
+        touch.move(0, glass, data.x, partly).commit()
+        arrive(data.x, partly)
+        compare(data.level(), data.from + (low ? -2 : 2))
+        touch.move(0, glass, data.x, start).commit()
+        arrive(data.x, start)
+        compare(data.level(), data.from)
+        touch.release(0, glass, data.x, start).commit()
+        compare(data.level(), data.from)
+    }
+
     function test_aQuickSeekCountsFromItsFirstMove() {
         const touch = testCase.touchEvent(glass)
         touch.press(0, glass, 300, 200).commit()

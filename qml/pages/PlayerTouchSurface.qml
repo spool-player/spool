@@ -34,6 +34,7 @@ MultiPointTouchArea {
     property real lastY: 0
     property bool edgeTouch: false
     property real pinchStart: 0
+    // Where the level was when the finger went down.
     property real level: 0
     // What to put back if the gesture turns out not to have been one.
     property var levelBefore: null
@@ -160,11 +161,10 @@ MultiPointTouchArea {
         }
     }
 
-    // A quick finger is reported a little further on than it is, and then put
-    // right: a little past either end counts, or full would never stay full.
+    // Only what is shown and set ends at either end. The finger goes on past
+    // it, and has to come all the way back.
     function setLevel(value) {
-        level = Math.max(-0.05, Math.min(1.05, value))
-        const shown = Math.max(0, Math.min(1, level))
+        const shown = Math.max(0, Math.min(1, value))
         if (gesture === "brightness") {
             levels.setScreenBrightness(shown)
             feedback.show("brightness_6", "", shown, 0)
@@ -190,20 +190,19 @@ MultiPointTouchArea {
     function moved(x, y) {
         if (x === lastX && y === lastY)
             return
-        const before = gesture === "touch" ? 0 : past(lastY - startY, slop)
         lastX = x
         lastY = y
         // A quick finger gets far in the very move that decides what it does.
         if (gesture === "touch")
             decide(x - startX, y - startY)
-        const dy = past(y - startY, slop) - before
+        const dy = past(y - startY, slop)
         if (gesture === "seek") {
             soughtSeconds = past(x - startX, slop * 2) * secondsPerPixel
             overlay.dragSeekTo(soughtSeconds)
         } else if (gesture === "brightness" || gesture === "volume") {
             setLevel(level - dy / Math.max(1, height * 0.7))
         } else if (gesture === "pull") {
-            pullOffset = Math.max(0, pullOffset + dy)
+            pullOffset = Math.max(0, dy)
         }
     }
 
