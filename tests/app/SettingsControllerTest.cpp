@@ -20,6 +20,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -800,26 +801,43 @@ SPOOL_TEST_MAIN("settings-controller")
         require(QDir().mkpath(folder), "custom mpv configuration folder");
         SettingsController withConfig(&database, nullptr, nullptr);
         QCoro::waitFor(withConfig.loadLocalAsync());
+        const QString scaleKey = QStringLiteral("subtitles/scalePercent");
+        QCoro::waitFor(withConfig.applyValues(
+            { { modeKey, "custom" }, { dirKey, folder }, { scaleKey, 125 } }, Spool::ChangeOrigin::RemoteSync));
+        require(withConfig.value(modeKey) == "disabled" && withConfig.value(dirKey).toString().isEmpty()
+                && withConfig.value(scaleKey).toInt() == 125,
+            "sync ignores device-local mpv configuration while applying other settings");
+#if defined(SPOOL_APPLE_MOBILE)
+        // Simulate a database containing a folder chosen on a build that allows it.
+        QCoro::waitFor(database.saveSettings({ { modeKey, "custom" }, { dirKey, folder } }));
+        const QString savedFolder = folder;
+#else
+        const QString savedFolder = QFileInfo(folder).canonicalFilePath();
+        require(!savedFolder.isEmpty(), "resolve the custom mpv folder before unmounting it");
         QCoro::waitFor(withConfig.applyValues(
             { { modeKey, QStringLiteral("custom") }, { dirKey, folder } }, Spool::ChangeOrigin::User));
-        require(QCoro::waitFor(database.loadSettingAsync(dirKey)) == folder
+        require(QCoro::waitFor(database.loadSettingAsync(dirKey)) == savedFolder
                 && QCoro::waitFor(database.loadSettingAsync(modeKey)) == QStringLiteral("custom"),
             "the custom mpv folder was saved");
         require(QDir(folder).removeRecursively(), "the folder is unmounted for this launch");
+#endif
         SettingsController withoutFolder(&database, nullptr, nullptr);
         int notices = 0;
         QObject::connect(&withoutFolder, &SettingsController::errorOccurred, [&] { ++notices; });
         QCoro::waitFor(withoutFolder.loadLocalAsync());
         QCoro::waitFor(withoutFolder.loadLocalAsync());
         require(notices == 1 && withoutFolder.value(modeKey) == "disabled", "disable custom config and explain once");
-        require(QCoro::waitFor(database.loadSettingAsync(dirKey)) == folder
+        require(QCoro::waitFor(database.loadSettingAsync(dirKey)) == savedFolder
                 && QCoro::waitFor(database.loadSettingAsync(modeKey)) == QStringLiteral("custom"),
             "an mpv folder that is only unavailable keeps its saved choice");
+        require(withoutFolder.value(scaleKey).toInt() == 125, "refusing the folder preserves other settings");
+#if !defined(SPOOL_APPLE_MOBILE)
         require(QDir().mkpath(folder), "the drive returns");
         SettingsController restored(&database, nullptr, nullptr);
         QCoro::waitFor(restored.loadLocalAsync());
-        require(restored.value(modeKey) == "custom" && restored.value(dirKey) == folder,
+        require(restored.value(modeKey) == "custom" && restored.value(dirKey) == savedFolder,
             "the saved folder is used on the next launch");
+#endif
     }
     database.shutdown();
     return EXIT_SUCCESS;
