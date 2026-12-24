@@ -333,7 +333,7 @@ FocusScope {
                             "action": "picture",
                             "label": qsTr("Picture size")
                         })
-        if (!audioOnly && hasPlayer && player.selectedSubtitleIndex > 0 && player.subtitleTracks.length > 2)
+        if (!audioOnly && hasPlayer && player.selectedSubtitleIndex > 0 && secondSubtitleChoices.length > 1)
             values.push({
                             "action": "secondary",
                             "label": qsTr("Second subtitle")
@@ -362,6 +362,18 @@ FocusScope {
                     })
         return values
     }
+    readonly property var secondSubtitleChoices: {
+        const choices = []
+        const tracks = hasPlayer ? player.subtitleTracks : []
+        for (let track = 0; track < tracks.length; ++track) {
+            if (track !== player.selectedSubtitleIndex && player.canBeSecondSubtitle(track))
+                choices.push({
+                                 "label": tracks[track],
+                                 "track": track
+                             })
+        }
+        return choices
+    }
     property var qualityOptions: []
     property var sourceOptions: []
 
@@ -374,17 +386,8 @@ FocusScope {
     readonly property var menuOptions: {
         if (menuKind === "picture")
             return pictureOptions
-        if (menuKind === "secondary") {
-            const choices = []
-            for (let track = 0; track < player.subtitleTracks.length; ++track) {
-                if (track !== player.selectedSubtitleIndex)
-                    choices.push({
-                                     "label": player.subtitleTracks[track],
-                                     "track": track
-                                 })
-            }
-            return choices
-        }
+        if (menuKind === "secondary")
+            return secondSubtitleChoices
         if (menuKind === "subtitles")
             return hasPlayer ? player.subtitleTracks : []
         if (menuKind === "audio")

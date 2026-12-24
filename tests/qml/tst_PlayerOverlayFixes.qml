@@ -208,6 +208,9 @@ TestCase {
         function selectSubtitle(idx) {
             selectedSubtitleIndex = idx
         }
+        function canBeSecondSubtitle(index) {
+            return true
+        }
         function selectSecondarySubtitle(idx) {
             secondarySubtitleIndex = idx
         }
