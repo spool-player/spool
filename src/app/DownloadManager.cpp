@@ -147,21 +147,14 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     m_progressTimer = new QTimer(this);
     m_progressTimer->setSingleShot(true);
     m_progressTimer->setInterval(progressIntervalMs);
-    connect(m_progressTimer, &QTimer::timeout, this, &DownloadManager::changed);
+    connect(m_progressTimer, &QTimer::timeout, this, &DownloadManager::notifyChanged);
     m_destination = defaultDestination();
     restore();
     updateMarks();
-    // First connection wins: snapshots are stale before any QML dependent
-    // re-reads the inventory on this notification.
-    connect(this, &DownloadManager::changed, this, [this] {
-        m_jobsSnapshotValid = false;
-        m_libraryFilesSnapshotValid = false;
-        updateMarks();
-    });
     connect(m_androidStorage, &AndroidDownloadStorage::folderSelected, this, &DownloadManager::setDestination);
     connect(m_androidStorage, &AndroidDownloadStorage::problem, this, [this](const QString& problem) {
         m_problem = problem;
-        emit changed();
+        notifyChanged();
     });
     connect(sources, &SourceHub::browseSourcesChanged, this, [this] {
         const QPointer<DownloadManager> guard(this);
@@ -324,7 +317,7 @@ void DownloadManager::setEnabled(bool enabled)
     if (guard)
         emit enabledChanged();
     if (guard)
-        emit changed();
+        notifyChanged();
 }
 
 void DownloadManager::open(const QString& itemId, const QVariantMap& about)
@@ -333,7 +326,7 @@ void DownloadManager::open(const QString& itemId, const QVariantMap& about)
         && statusFor(itemId, about.value(QStringLiteral("coveredItemIds")).toStringList()).isEmpty()) {
         m_problem = tr("Enable Allow downloads in Settings → Downloads first.");
         const QPointer<DownloadManager> guard(this);
-        emit changed();
+        notifyChanged();
         if (guard)
             emit toastRequested(m_problem, true);
         return;
@@ -353,7 +346,7 @@ void DownloadManager::open(const QString& itemId, const QVariantMap& about)
     if (!returned.isEmpty()) {
         resolveCanonicalPathsAsync(returned);
         const QPointer<DownloadManager> guard(this);
-        emit changed();
+        notifyChanged();
         if (!guard)
             return;
         emit libraryChanged();
@@ -449,14 +442,14 @@ bool DownloadManager::refuseStart()
     const QPointer<DownloadManager> guard(this);
     if (!m_enabled) {
         m_problem = tr("Enable Allow downloads in Settings → Downloads first.");
-        emit changed();
+        notifyChanged();
         if (guard)
             emit toastRequested(m_problem, true);
         return true;
     }
     if (const QString notice = lockedNotice(); !notice.isEmpty()) {
         m_problem = notice;
-        emit changed();
+        notifyChanged();
         if (guard)
             emit toastRequested(notice, true);
         return true;
@@ -488,7 +481,7 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option, co
     if (const auto existing = liveJobFor(itemIds, mediaFileId, {})) {
         mergeFile(*existing, itemIds, mediaFileId);
         persist();
-        emit changed();
+        notifyChanged();
         return;
     }
     const auto options = m_sources ? m_sources->downloadOptions(itemId) : QVariantList {};
@@ -496,7 +489,7 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option, co
         options.cbegin(), options.cend(), [&option](const QVariant& value) { return value.toMap() == option; });
     if (!valid) {
         m_problem = tr("Downloads are unavailable for this account.");
-        emit changed();
+        notifyChanged();
         return;
     }
     const auto job = addJob(itemId, option, known);
@@ -510,7 +503,7 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option, co
         return;
     }
     m_queue.push_back(job->id);
-    emit changed();
+    notifyChanged();
     if (guard && !m_opened)
         emit announced((waitsForWifi(*job) ? tr("%1 will download on Wi-Fi") : tr("Downloading %1"))
                 .arg(labelOf(job->title, job->metadata)));
@@ -539,7 +532,7 @@ void DownloadManager::startEpisodes(const QVariantMap& option)
     if (!guard || added == 0)
         return;
     persist();
-    emit changed();
+    notifyChanged();
     const QString episodes
         = added == 1 ? tr("1 episode of %1").arg(series) : tr("%1 episodes of %2").arg(added).arg(series);
     if (guard)
@@ -663,7 +656,7 @@ void DownloadManager::mobileDataChanged()
         if (!guard)
             return;
     }
-    emit changed();
+    notifyChanged();
     if (guard)
         retryWaiting();
 }
@@ -718,7 +711,7 @@ void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseco
     }
     requeue(job);
     if (guard)
-        emit changed();
+        notifyChanged();
     if (guard)
         startQueued();
 }
@@ -751,7 +744,7 @@ void DownloadManager::connected(const Job& job)
         return;
     QTimer::singleShot(0, this, [this] {
         const QPointer<DownloadManager> guard(this);
-        emit changed();
+        notifyChanged();
         if (guard)
             startQueued();
     });
@@ -795,7 +788,7 @@ void DownloadManager::startQueued()
         job->state = QStringLiteral("preparing");
         const int generation = ++job->generation;
         job->attempts = 0;
-        emit changed();
+        notifyChanged();
         if (!guard)
             return;
         if (job->stopped || job->generation != generation)
@@ -813,7 +806,7 @@ void DownloadManager::startQueued()
                         // Its source restarted under it, as for an update.
                         guard->requeue(job);
                         if (guard)
-                            emit guard->changed();
+                            guard->notifyChanged();
                     } else if (category == UserErrorFormatter::Category::Unreachable
                         || category == UserErrorFormatter::Category::Timeout) {
                         guard->waitForConnection(job);
@@ -860,7 +853,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         m_jobs.remove(job->id);
         m_order.removeAll(job->id);
         persist();
-        emit changed();
+        notifyChanged();
         if (guard && !job->batch.isEmpty())
             announceBatch(*job);
         else if (guard)
@@ -869,7 +862,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
             startQueued();
         co_return;
     }
-    emit changed();
+    notifyChanged();
     if (!guard || job->stopped || job->generation != generation)
         co_return;
     if (!sources) {
@@ -1020,7 +1013,7 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
     }
     const QPointer<DownloadManager> guard(this);
     const int generation = job->generation;
-    emit changed();
+    notifyChanged();
     if (!guard || job->stopped || job->generation != generation)
         return;
     requestTransfer(job, request);
@@ -1219,6 +1212,17 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
     }
     reportProgress();
 }
+void DownloadManager::notifyChanged()
+{
+    // QML bindings run before any connection to changed(), so what they read
+    // has to be new before the signal is sent.
+    m_jobsSnapshotValid = false;
+    m_libraryFilesSnapshotValid = false;
+    const QPointer<DownloadManager> guard(this);
+    updateMarks();
+    if (guard)
+        emit changed();
+}
 void DownloadManager::reportProgress()
 {
     m_jobsSnapshotValid = false;
@@ -1367,7 +1371,7 @@ void DownloadManager::finish(
     release(m_sources, std::move(job->plan)).then([] { });
     if (!guard)
         return;
-    emit changed();
+    notifyChanged();
     if (!guard)
         return;
     const QString state = job->state;
@@ -1409,7 +1413,7 @@ void DownloadManager::settle()
 {
     const QPointer<DownloadManager> guard(this);
     persist();
-    emit changed();
+    notifyChanged();
     if (guard)
         startQueued();
 }
@@ -1436,7 +1440,7 @@ void DownloadManager::resume(const QString& id)
         return;
     }
     const QPointer<DownloadManager> guard(this);
-    emit changed();
+    notifyChanged();
     if (guard)
         startQueued();
 }
@@ -1486,7 +1490,7 @@ bool DownloadManager::removeJob(const std::shared_ptr<Job>& job)
         && !(content ? AndroidDownloadStorage::removeFile(QUrl(job->path)) : QFile::remove(job->path))
         && (content ? !job->unavailable : QFileInfo::exists(job->path))) {
         m_problem = tr("Could not remove the downloaded file.");
-        emit changed();
+        notifyChanged();
         return false;
     }
     discardPartial(job);
@@ -1502,7 +1506,7 @@ void DownloadManager::remove(const QString& id)
         return;
     persist();
     const QPointer<DownloadManager> guard(this);
-    emit changed();
+    notifyChanged();
     if (guard)
         emit libraryChanged();
 }
@@ -1599,7 +1603,7 @@ void DownloadManager::setDestination(const QUrl& folder)
         m_destination = folder.toString(QUrl::FullyEncoded);
         if (!persist())
             m_destination = previous;
-        emit changed();
+        notifyChanged();
         return;
     }
     const QString path = QDir::cleanPath(folder.toLocalFile());
@@ -1617,7 +1621,7 @@ void DownloadManager::setDestination(const QUrl& folder)
         if (!persist())
             m_destination = previous;
     }
-    emit changed();
+    notifyChanged();
 }
 void DownloadManager::resetDestination()
 {
@@ -1625,7 +1629,7 @@ void DownloadManager::resetDestination()
     m_destination = defaultDestination();
     if (!persist())
         m_destination = previous;
-    emit changed();
+    notifyChanged();
 }
 void DownloadManager::chooseFolder()
 {

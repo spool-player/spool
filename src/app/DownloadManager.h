@@ -146,6 +146,7 @@ private:
     bool refuseStart();
     std::shared_ptr<Job> addJob(const QString& itemId, const QVariantMap& option, const QVariantMap& about);
     // Announces bytes received, a few times a second.
+    void notifyChanged();
     void reportProgress();
     void updateMarks();
     // Whether a title's account can hand over files: now, once its source has

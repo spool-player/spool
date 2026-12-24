@@ -15,6 +15,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QQmlComponent>
+#include <QQmlEngine>
 #include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -26,6 +28,7 @@
 #include <clocale>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <mpv/client.h>
 
 #ifdef Q_OS_LINUX
@@ -734,7 +737,15 @@ export function createSource(config, sourceHost) {
         downloads.setOnMobileData(true);
         require(field(atHome, "waiting") == "wifi" && field(atHome, "received").toLongLong() == 64,
             "a running transfer waits for Wi-Fi and keeps what it has");
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(
+            "import QtQml\nQtObject { property var downloads; property int rows: downloads.jobs.length }", {});
+        const std::unique_ptr<QObject> screen(
+            component.createWithInitialProperties({ { "downloads", QVariant::fromValue<QObject *>(&downloads) } }));
+        const int rows = screen->property("rows").toInt();
         const QString onTheWay = begin("queue-wifi-1");
+        require(screen->property("rows").toInt() == rows + 1, "a screen shows a new download that only waits");
         require(field(onTheWay, "waiting") == "wifi" && news.back() == "queue-wifi-1 will download on Wi-Fi",
             "a new download says that it waits for Wi-Fi");
         downloads.downloadNow(field(onTheWay, "id").toString());
