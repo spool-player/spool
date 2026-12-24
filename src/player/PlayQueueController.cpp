@@ -1350,7 +1350,7 @@ bool PlayQueueController::moveRange(int from, int count, int to)
     return true;
 }
 
-void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode)
+void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode, const std::shared_ptr<void>& asking)
 {
     cancelEpisodeSuccessors();
     const quint64 generation = m_successorGeneration;
@@ -1361,7 +1361,7 @@ void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode)
     m_successorItemId = episode.id;
     Async::runScoped(
         this, m_api->fetchSeriesEpisodes(episode.seriesId),
-        [this, episode, generation](const std::vector<MovieItem>& episodes) {
+        [this, episode, generation, asking](const std::vector<MovieItem>& episodes) {
             if (generation != m_successorGeneration || currentItem().id != episode.id)
                 return;
             m_successorItemId.clear();
@@ -1401,7 +1401,7 @@ void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode)
                 return;
             m_successorItemId.clear();
             qWarning() << "play queue: episode successor lookup failed" << exceptionMessage(error);
-            emit successorLookupFinished(false);
+            emit successorLookupFinished(false, error);
         });
 }
 

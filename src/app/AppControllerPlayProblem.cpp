@@ -53,10 +53,14 @@ void AppController::connectPlayProblems()
             },
             Qt::QueuedConnection);
     });
+    m_group->setStepsAtEnd([guard = QPointer(this)] { return guard && !guard->beforeOpening(); });
     // What the group cannot fetch or queue will not start here.
     connect(m_group, &GroupPlaybackController::queueItemFailed, this,
         [this](const QString& itemId, const std::exception_ptr& error) {
-            if (playbackStarting() && m_attempt->playedId == itemId) {
+            // A step or a row the group has moved past comes back without one.
+            if (playbackStarting()
+                && (m_attempt->playedId == itemId
+                    || (itemId.isEmpty() && m_attempt->stage == PlayAttempt::Stage::Grouping))) {
                 m_group->cancelPendingUnpause();
                 startFailed(error);
             } else if (exceptionMessage(error) == QLatin1String("item_not_found")) {
@@ -66,13 +70,28 @@ void AppController::connectPlayProblems()
             }
         });
     connect(m_group, &GroupPlaybackController::errorText, this, [this](const QString& message) {
-        if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping)
+        if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping) {
             endAttempt();
+            m_group->withdrawSentPlays();
+        }
         showErrorToast(message);
     });
-    connect(m_group, &GroupPlaybackController::groupChanged, this, [this] {
-        if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping && !inGroup())
+    connect(m_group, &GroupPlaybackController::queueLoadOvertaken, this, [this] {
+        if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping)
             endAttempt();
+    });
+    connect(m_group, &GroupPlaybackController::playUnanswered, this, [this] {
+        if (!m_attempt || m_attempt->stage != PlayAttempt::Stage::Grouping)
+            return;
+        // The request itself may still be out, and would answer once more.
+        m_playbackLoadGeneration.next();
+        m_group->cancelPendingUnpause();
+        startFailed(std::make_exception_ptr(std::runtime_error("operation_timeout")));
+    });
+    connect(m_group, &GroupPlaybackController::groupChanged, this, [this] {
+        // What the group was to start does not start without it.
+        if (playbackStarting() && m_attempt->grouped && m_attempt->stage != PlayAttempt::Stage::Opening && !inGroup())
+            cancelPendingPlaybackRequests();
         offerOtherSource();
     });
     connect(m_player, &PlayerController::tracksChanged, this, [this] {
@@ -185,6 +204,8 @@ void AppController::setStage(PlayAttempt::Stage stage)
 {
     const QString item = startingPlayItemId();
     m_attempt->stage = stage;
+    if (stage == PlayAttempt::Stage::Opening)
+        m_openingReplaced = false;
     if (startingPlayItemId() != item)
         emit playbackStartingChanged();
 }
@@ -203,14 +224,20 @@ std::optional<PlayAttempt> AppController::takeAttempt()
 bool AppController::beginAttempt(PlayAttempt attempt)
 {
     const QPointer<AppController> guard(this);
+    if (m_player->sessionActive() && !m_player->playbackStarted())
+        m_openingReplaced = true;
     const auto generation = cancelPendingPlaybackRequests();
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return false;
+    m_liveTv->dropPending();
+    if (attempt.asker != PlayAttempt::Asker::Group)
+        m_group->withdrawSentPlays();
     // The dialog is about one attempt; whatever plays next takes it away.
     dismissPlayProblem();
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return false;
     attempt.stage = PlayAttempt::Stage::LookingUp;
+    attempt.grouped = false;
     attempt.destination = attempt.local ? std::nullopt : userPlayDestination();
     attempt.playedId = attempt.itemId;
     attempt.startTicks.reset();
@@ -220,8 +247,13 @@ bool AppController::beginAttempt(PlayAttempt attempt)
 
 void AppController::startAttempt(PlayAttempt attempt)
 {
-    if (m_shuttingDown || attempt.itemId.isEmpty() || (m_attempt && m_attempt->isRepeatedBy(attempt)))
+    if (m_shuttingDown || attempt.itemId.isEmpty())
         return;
+    if (m_attempt && m_attempt->isRepeatedBy(attempt)) {
+        // Still newer than a channel change in between.
+        m_liveTv->dropPending();
+        return;
+    }
     const auto run = attempt.run;
     if (beginAttempt(std::move(attempt)))
         run();
@@ -244,6 +276,13 @@ RequestGeneration::Token AppController::lookUp(const QString& busyText)
     const auto generation = m_playbackLoadGeneration.next();
     setBusy(true, busyText);
     return generation;
+}
+
+void AppController::waitForGroup(const QString& busyText)
+{
+    lookUp(busyText);
+    setStage(PlayAttempt::Stage::Grouping);
+    m_attempt->grouped = true;
 }
 
 bool AppController::attemptGoesOn()
@@ -285,6 +324,8 @@ bool AppController::cancelPendingPlayback()
 void AppController::leavePage()
 {
     dismissPlayProblem();
+    m_liveTv->dropPending();
+    m_waitingRemotePlay = {};
     if (!startingPlayItemId().isEmpty())
         cancelPendingPlayback();
 }
@@ -320,6 +361,8 @@ void AppController::noteAttemptItem(const MovieItem& item)
 void AppController::startFailed(const std::exception_ptr& error)
 {
     const auto attempt = takeAttempt();
+    if (m_liveTv->stepping())
+        return clearPlaybackWait();
     const bool lookingUp = attempt && attempt->lookingUp();
     const QString message = Diagnostics::userError(exceptionMessage(error),
         lookingUp ? UserErrorFormatter::Context::General : UserErrorFormatter::Context::Playback);
@@ -339,6 +382,11 @@ void AppController::startFailed(const std::exception_ptr& error)
 void AppController::streamFailed(const QString& detail)
 {
     constexpr auto context = UserErrorFormatter::Context::Playback;
+    // The viewer has moved on to the next channel.
+    if (m_liveTv->stepping()) {
+        endAttempt();
+        return clearPlaybackWait();
+    }
     if (attemptPlays(m_activePlaybackItem.id)) {
         const auto attempt = takeAttempt();
         const bool unplayable = UserErrorFormatter::classify(detail, context) == UserErrorFormatter::Family::Media;
@@ -399,19 +447,30 @@ bool AppController::explain(const PlayAttempt& failed, const std::exception_ptr&
     return true;
 }
 
+std::shared_ptr<void> AppController::asking(const QString& accountId)
+{
+    m_askedAccounts.append(accountId);
+    return { this, [guard = QPointer(this), accountId](void *) {
+                if (guard)
+                    guard->m_askedAccounts.removeOne(accountId);
+            } };
+}
+
 void AppController::showAccountProblem(const QString& message, bool background, const QString& accountId)
 {
     // Whatever is asking this account for a stream or a queue gives its own
-    // answer about it.
-    const QString asking = playbackStarting() ? m_attempt->itemId : m_busy ? m_activePlaybackItem.id : QString();
+    // answer about it, or was called off and needs none.
     if (background && !accountId.isEmpty()
-        && (m_provider->accountOf(asking) == accountId || m_remoteQueueAccounts.contains(accountId)))
+        && (m_askedAccounts.contains(accountId) || (m_group->asking() && m_group->accountId() == accountId)
+            || (playbackStarting() && m_provider->accountOf(m_attempt->itemId) == accountId)))
         return;
     showProblem(message, background);
 }
 
 void AppController::noteFirstPicture()
 {
+    if (m_player->playbackStarted())
+        m_openingReplaced = false;
     if (!m_attempt || m_attempt->stage != PlayAttempt::Stage::Opening || !m_player->playbackStarted()
         || (!m_attempt->playedId.isEmpty() && m_player->playbackItemId() != m_attempt->playedId))
         return;

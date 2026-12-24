@@ -1104,6 +1104,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         live-tv-app tests/app/LiveTvAppTest.cpp
         app-controller tests/app/AppControllerTest.cpp
         playback-source-switch tests/app/PlaybackSourceSwitchTest.cpp
+        play-sequences tests/app/PlaySequenceTest.cpp
         play-problem tests/app/PlayProblemTest.cpp
         play-problem-rules tests/app/PlayProblemRulesTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp

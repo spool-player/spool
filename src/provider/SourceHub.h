@@ -227,6 +227,7 @@ public:
         QStringList authoritativeFailedAccounts;
         QStringList accountFailedAccounts;
         bool hadTransientFailures = false;
+        std::exception_ptr failure = {}; // the last account's own error
     };
     static ItemLookupFailure classifyItemLookupFailure(const QString& detail);
     QCoro::Task<ItemLookup> fetchItemLookup(QStringList itemIds);

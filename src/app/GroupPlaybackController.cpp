@@ -281,6 +281,8 @@ void GroupPlaybackController::cancelPendingPlayback()
     const QPointer<GroupPlaybackController> self(this);
     const quint64 generation = ++m_queueGeneration;
     ++m_playbackCancellationGeneration;
+    for (const auto& sent : std::as_const(m_sentQueues))
+        sent->wanted = false;
     m_queueLoading = false;
     m_waitingForPlaybackStart = false;
     m_queueHandoff.cancel();
@@ -314,6 +316,18 @@ void GroupPlaybackController::cancelPendingPlayback()
         m_player->clearSyncPlaybackSpeed();
     if (self && generation == m_queueGeneration && statusChanged)
         emit syncStatusChanged();
+}
+
+void GroupPlaybackController::withdrawSentPlays()
+{
+    for (const auto& sent : std::as_const(m_sentQueues))
+        sent->wanted = false;
+    if (!m_queueLoading)
+        return;
+    ++m_queueGeneration;
+    m_queueLoading = false;
+    m_queueHandoff.cancel();
+    setWaitingForGroupPlayback(false);
 }
 
 void GroupPlaybackController::requestTogglePause()
@@ -357,14 +371,29 @@ void GroupPlaybackController::requestRelativeSeek(double deltaSeconds)
 
 void GroupPlaybackController::requestNextItem()
 {
-    if (enabled() && !m_entryId.isEmpty())
-        send(QStringLiteral("next"), { { QStringLiteral("entryId"), m_entryId } });
+    requestStep(QStringLiteral("next"));
 }
 
 void GroupPlaybackController::requestPreviousItem()
 {
-    if (enabled() && !m_entryId.isEmpty())
-        send(QStringLiteral("previous"), { { QStringLiteral("entryId"), m_entryId } });
+    requestStep(QStringLiteral("previous"));
+}
+
+void GroupPlaybackController::requestStep(const QString& action)
+{
+    if (!enabled() || m_entryId.isEmpty())
+        return;
+    const QVariantMap arguments { { QStringLiteral("action"), action }, { QStringLiteral("entryId"), m_entryId } };
+    // Without items it only says who is out: nothing answers to it.
+    const auto sent = addSentQueue({}, {});
+    Async::runScoped(
+        this, m_hub->call(m_account, QStringLiteral("groupSend"), arguments),
+        [this, sent](QVariantMap) { m_sentQueues.removeOne(sent); },
+        [this, sent](const std::exception_ptr& error) {
+            if (m_sentQueues.removeOne(sent) && sent->wanted)
+                emit queueItemFailed({}, error);
+        },
+        "group step");
 }
 
 void GroupPlaybackController::requestMoveItem(const QString& entryId, int newIndex)
@@ -430,23 +459,85 @@ void GroupPlaybackController::setIgnoreWait(bool ignore)
 // a round trip of each other can still restart it twice.
 void GroupPlaybackController::handlePlaybackStopped(const QString& itemId, bool reachedEnd, bool autoAdvanceAllowed)
 {
-    if (reachedEnd && autoAdvanceAllowed && !itemId.isEmpty() && itemId == m_entryItemId)
+    if (reachedEnd && autoAdvanceAllowed && !itemId.isEmpty() && itemId == m_entryItemId
+        && (!m_stepsAtEnd || m_stepsAtEnd()))
         requestNextItem();
+}
+
+std::shared_ptr<void> GroupPlaybackController::lookingUp()
+{
+    auto lookup = m_lookups.lock();
+    if (!lookup)
+        m_lookups = lookup = std::make_shared<char>();
+    return lookup;
 }
 
 void GroupPlaybackController::requestPlayItem(const QString& entryId)
 {
-    if (enabled() && !entryId.isEmpty())
-        send(QStringLiteral("play"), { { QStringLiteral("entryId"), entryId } });
+    if (!enabled() || entryId.isEmpty())
+        return;
+    const QString itemId = m_queueItemIds.value(m_queueEntryIds.indexOf(entryId));
+    auto itemIds = m_queueItemIds;
+    itemIds.sort();
+    // The group answers a second press of the same row no second time.
+    const auto pressed = std::ranges::find_if(
+        m_sentQueues, [&](const auto& sent) { return sent->playingItemId == itemId && sent->itemIds == itemIds; });
+    if (pressed != m_sentQueues.end()) {
+        (*pressed)->wanted = true;
+        return;
+    }
+    const auto sent = addSentQueue(m_queueItemIds, itemId);
+    const QVariantMap arguments { { QStringLiteral("action"), QStringLiteral("play") },
+        { QStringLiteral("entryId"), entryId } };
+    Async::runScoped(
+        this, m_hub->call(m_account, QStringLiteral("groupSend"), arguments), [](QVariantMap) {},
+        [this, sent](const std::exception_ptr& error) {
+            if (m_sentQueues.removeOne(sent) && sent->wanted)
+                emit queueItemFailed(sent->playingItemId, error);
+        },
+        "group row");
 }
 
 QCoro::Task<void> GroupPlaybackController::publishQueue(
     QStringList itemIds, int playingIndex, qint64 startPositionTicks)
 {
-    co_await m_hub->call(m_account, QStringLiteral("groupSend"),
-        { { QStringLiteral("action"), QStringLiteral("setQueue") }, { QStringLiteral("itemIds"), itemIds },
-            { QStringLiteral("index"), playingIndex },
-            { QStringLiteral("positionTicks"), QString::number(startPositionTicks) } });
+    const QPointer<GroupPlaybackController> self(this);
+    const auto sent = addSentQueue(itemIds, itemIds.value(playingIndex));
+    const QVariantMap arguments { { QStringLiteral("action"), QStringLiteral("setQueue") },
+        { QStringLiteral("itemIds"), itemIds }, { QStringLiteral("index"), playingIndex },
+        { QStringLiteral("positionTicks"), QString::number(startPositionTicks) } };
+    try {
+        co_await m_hub->call(m_account, QStringLiteral("groupSend"), arguments);
+    } catch (...) {
+        // Refused, so there is no answer to come.
+        if (self)
+            m_sentQueues.removeOne(sent);
+        throw;
+    }
+}
+
+std::shared_ptr<GroupPlaybackController::SentQueue> GroupPlaybackController::addSentQueue(
+    QStringList itemIds, const QString& playingItemId)
+{
+    itemIds.sort();
+    const auto sent = std::make_shared<SentQueue>(SentQueue { playingItemId, std::move(itemIds) });
+    m_sentQueues.append(sent);
+    QTimer::singleShot(m_answerWaitMs, this, [this, late = std::weak_ptr(sent)] {
+        const auto unanswered = late.lock();
+        if (unanswered && m_sentQueues.removeOne(unanswered) && unanswered->wanted)
+            emit playUnanswered();
+    });
+    return sent;
+}
+
+std::shared_ptr<GroupPlaybackController::SentQueue> GroupPlaybackController::takeSentQueue(
+    QStringList itemIds, int playingIndex)
+{
+    const QString playing = itemIds.value(playingIndex);
+    itemIds.sort();
+    const auto found = std::ranges::find_if(
+        m_sentQueues, [&](const auto& sent) { return sent->playingItemId == playing && sent->itemIds == itemIds; });
+    return found == m_sentQueues.end() ? nullptr : m_sentQueues.takeAt(found - m_sentQueues.begin());
 }
 
 void GroupPlaybackController::handleEvent(const QString& accountId, const QVariantMap& event)
@@ -548,9 +639,28 @@ void GroupPlaybackController::handleCommand(const QVariantMap& event)
 
 void GroupPlaybackController::applyQueue(const QVariantMap& event)
 {
-    const qint64 updatedAt = ms(event, "at");
-    if (updatedAt > 0 && updatedAt < m_lastQueueUpdateMs)
+    const QVariantList entries = event.value(QStringLiteral("items")).toList();
+    const int playingIndex = event.value(QStringLiteral("index"), -1).toInt();
+    QStringList itemIds;
+    QStringList entryIds;
+    for (const QVariant& value : entries) {
+        const QVariantMap entry = value.toMap();
+        itemIds.append(m_hub->scoped(m_account, entry.value(QStringLiteral("itemId")).toString()));
+        entryIds.append(entry.value(QStringLiteral("entryId")).toString());
+    }
+    // Before anything else, the time included: an answer that was overtaken
+    // is still the answer, and one to a stopped play changes nothing here.
+    const auto answered = takeSentQueue(itemIds, playingIndex);
+    if (answered && !answered->wanted)
         return;
+
+    const qint64 updatedAt = ms(event, "at");
+    if (updatedAt > 0 && updatedAt < m_lastQueueUpdateMs) {
+        // Too old to act on, so the play is still without an answer.
+        if (answered)
+            m_sentQueues.append(answered);
+        return;
+    }
     m_lastQueueUpdateMs = std::max(m_lastQueueUpdateMs, updatedAt);
     // Every queue update carries the group's policy, even an empty queue.
     const QString repeatMode = event.value(QStringLiteral("repeatMode")).toString();
@@ -561,22 +671,13 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
         m_shuffled = shuffled;
         emit groupChanged();
     }
-    const QVariantList entries = event.value(QStringLiteral("items")).toList();
-    const int playingIndex = event.value(QStringLiteral("index"), -1).toInt();
-    if (entries.isEmpty() || playingIndex < 0 || playingIndex >= entries.size())
-        return;
-    QStringList itemIds;
-    QStringList entryIds;
-    for (const QVariant& value : entries) {
-        const QVariantMap entry = value.toMap();
-        itemIds.append(m_hub->scoped(m_account, entry.value(QStringLiteral("itemId")).toString()));
-        entryIds.append(entry.value(QStringLiteral("entryId")).toString());
-    }
-    if (itemIds.contains(QString()))
+    if (entries.isEmpty() || playingIndex < 0 || playingIndex >= entries.size() || itemIds.contains(QString()))
         return;
 
     const quint64 generation = ++m_queueGeneration;
     m_queueHandoff.observeQueueUpdate();
+    m_queueItemIds = itemIds;
+    m_queueEntryIds = entryIds;
     m_entryId = entryIds.at(playingIndex);
     const QString selectedItemId = itemIds.at(playingIndex);
     m_entryItemId = selectedItemId;
@@ -588,7 +689,8 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
         = [this, self = QPointer<GroupPlaybackController>(this), generation, itemIds, entryIds, playingIndex] {
               Async::runScoped(
                   this, m_hub->fetchItemsByIds(itemIds),
-                  [this, self, generation, itemIds, entryIds, playingIndex](const std::vector<MovieItem>& fetched) {
+                  [this, self, generation, itemIds, entryIds, playingIndex, lookup = lookingUp()](
+                      const std::vector<MovieItem>& fetched) {
                       if (generation != m_queueGeneration)
                           return;
                       std::vector<MovieItem> ordered;
@@ -627,7 +729,10 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
     const QString reason = event.value(QStringLiteral("reason")).toString();
     const bool restart = reason == QStringLiteral("NextItem") || reason == QStringLiteral("PreviousItem")
         || reason == QStringLiteral("SetCurrentItem");
-    if (!restart && m_player->sessionActive() && m_playQueue->currentItem().id == selectedItemId) {
+    if (std::exchange(m_queueLoading, false) && !answered)
+        emit queueLoadOvertaken();
+    // The queue may name it long before it plays: a Play from here has set it.
+    if (!restart && m_player->sessionActive() && m_player->playbackItemId() == selectedItemId) {
         m_queueLoading = false;
         hydrate();
         sendPlayerBufferingState(true);
@@ -637,12 +742,13 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
     m_queueLoading = true;
     setWaitingForGroupPlayback(true);
     Async::runScoped(
-        this, m_hub->fetchItemsByIds({ selectedItemId }),
+        this, m_hub->fetchItemLookup({ selectedItemId }),
         [this, self = QPointer<GroupPlaybackController>(this), generation, selectedItemId, entry = m_entryId,
-            requestedTicks, hydrate](const std::vector<MovieItem>& fetched) {
+            requestedTicks, hydrate, lookingUp = lookingUp()](const SourceHub::ItemLookup& lookup) {
             if (generation != m_queueGeneration)
                 return;
             m_queueLoading = false;
+            const auto& fetched = lookup.items;
             const auto selected = std::find_if(
                 fetched.cbegin(), fetched.cend(), [&](const MovieItem& item) { return item.id == selectedItemId; });
             MovieItem item = selected == fetched.cend() ? MovieItem {} : *selected;
@@ -655,7 +761,8 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
                 return;
             if (!queued) {
                 setWaitingForGroupPlayback(false);
-                emit queueItemFailed(selectedItemId, std::make_exception_ptr(std::runtime_error("item_not_found")));
+                emit queueItemFailed(selectedItemId,
+                    lookup.failure ? lookup.failure : std::make_exception_ptr(std::runtime_error("item_not_found")));
                 return;
             }
             m_waitingForPlaybackStart = true;
@@ -696,6 +803,9 @@ void GroupPlaybackController::clearGroup()
     m_participants.clear();
     m_entryId.clear();
     m_entryItemId.clear();
+    m_queueItemIds.clear();
+    m_queueEntryIds.clear();
+    m_sentQueues.clear();
     m_repeatMode = QStringLiteral("RepeatNone");
     m_shuffled = false;
     m_ignoreWait = false;

@@ -53,6 +53,8 @@ public:
         // Tunes a channel item: one the viewer pressed, or a step from the
         // channel before it.
         std::function<void(const MovieItem&, bool pressed)> play;
+        // A step away from this channel, which tunes a moment later.
+        std::function<void(const QString& from)> stepped = {};
     };
 
     LiveTvController(LiveTvSource *source, Hooks hooks, Catalog *catalog = nullptr, QObject *parent = nullptr);
@@ -138,6 +140,13 @@ public:
     // Stop or Back: presses and digits still gathering tune nothing once the
     // viewer has left.
     void cancelPending();
+    // The same once something else is on its way: that came after the presses.
+    void dropPending();
+    // Another channel is about to open for the presses so far.
+    bool stepping() const
+    {
+        return m_zapTimer.isActive();
+    }
 
 signals:
     void accountsChanged();

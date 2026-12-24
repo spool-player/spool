@@ -11,7 +11,9 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+
 #include <exception>
+#include <memory>
 
 namespace Spool {
 
@@ -228,6 +230,20 @@ public:
     void requestUnpauseWhenReady() override;
     void cancelPendingUnpause() override;
     void cancelPendingPlayback() override;
+    // Something else is asked for: what was sent before and what the group has
+    // just moved to are not to start any more. What plays goes on with it.
+    void withdrawSentPlays();
+    // The account may still answer about a play sent to the group.
+    bool asking() const
+    {
+        return m_queueLoading || !m_sentQueues.isEmpty() || !m_lookups.expired();
+    }
+    // False while something newer is on its way here: the group is not asked
+    // for the next item at the end of this one.
+    void setStepsAtEnd(std::function<bool()> steps)
+    {
+        m_stepsAtEnd = std::move(steps);
+    }
     QCoro::Task<void> publishQueue(QStringList itemIds, int playingIndex, qint64 startPositionTicks) override;
 
     // A `group` event from the account hosting the group.
@@ -240,12 +256,19 @@ signals:
     void clockChanged();
     void syncStatusChanged();
     void errorText(const QString& text);
-    // The item the group moved to cannot be fetched or queued here.
+    // The item the group moved to cannot be fetched or queued here, or the
+    // group would not move; without an item nobody here pressed for it.
     void queueItemFailed(const QString& itemId, const std::exception_ptr& error);
+    // The group never started the last play sent to it.
+    void playUnanswered();
+    // Someone moved the group on before what it had just moved to could start.
+    void queueLoadOvertaken();
 
 private:
     friend struct GroupPlaybackControllerTestAccess;
+    friend struct PlaySequenceTestAccess;
     void send(const QString& action, QVariantMap arguments = {}, const char *failure = nullptr);
+    void requestStep(const QString& action);
     void handleCommand(const QVariantMap& event);
     void applyQueue(const QVariantMap& event);
     void applyInfo(const QVariantMap& info);
@@ -255,6 +278,9 @@ private:
     void finishSpeedCorrection();
     void handlePlayerStateChanged();
     void handlePlaybackStopped(const QString& itemId, bool reachedEnd, bool autoAdvanceAllowed);
+    std::shared_ptr<void> lookingUp();
+    std::function<bool()> m_stepsAtEnd;
+    std::weak_ptr<void> m_lookups; // items being fetched for the queue
     void sendPlayerBufferingState(bool force = false);
     void sendPendingUnpause();
     void requestGroupUnpause();
@@ -295,6 +321,24 @@ private:
     qint64 m_suppressSeekBufferingUntilMs = 0;
     qint64 m_joinedAtServerMs = 0;
     qint64 m_lastQueueUpdateMs = 0;
+    // Every play sent to the group and not answered yet, oldest first. The
+    // answer comes as the group's own queue, like anybody's, and does not say
+    // whose it is: it settles the oldest entry that asked for the same. So of
+    // two equal plays a stopped one is answered first, and the wanted one waits
+    // in vain if that answer never comes. That is the side to err on: a stopped
+    // film must not start. An entry nobody answers goes after a while.
+    struct SentQueue {
+        QString playingItemId;
+        QStringList itemIds; // sorted: a shuffled group answers in its order
+        bool wanted = true; // follows AppController's attempt
+    };
+    std::shared_ptr<SentQueue> addSentQueue(QStringList itemIds, const QString& playingItemId);
+    // The entry these answer, taken off the list; null for anybody else's.
+    std::shared_ptr<SentQueue> takeSentQueue(QStringList itemIds, int playingIndex);
+    QList<std::shared_ptr<SentQueue>> m_sentQueues;
+    int m_answerWaitMs = 15000;
+    QStringList m_queueItemIds; // as the group last sent them
+    QStringList m_queueEntryIds;
     double m_playbackDiffMs = 0.0;
     quint64 m_queueGeneration = 0;
     // Queue hydration can refresh without canceling an in-flight seek or

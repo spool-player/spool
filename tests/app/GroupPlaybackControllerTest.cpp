@@ -24,8 +24,9 @@ namespace Spool {
 // Model the state mpv would deliver without creating an audio/video core. Drive
 // the controller's actual timer handlers with explicit time instead of sleeps.
 struct GroupPlaybackControllerTestAccess {
-    static void loaded(PlayerController& player, double position = 10, bool paused = false)
+    static void loaded(PlayerController& player, double position = 10, bool paused = false, const QString& itemId = {})
     {
+        player.m_session.itemId = itemId;
         player.m_idleMpvPreparationEnabled = false;
         player.m_sessionActive = true;
         player.m_fileLoaded = true;
@@ -54,6 +55,10 @@ struct GroupPlaybackControllerTestAccess {
     static void finishSpeed(GroupPlaybackController& group)
     {
         group.finishSpeedCorrection();
+    }
+    static void answerWait(GroupPlaybackController& group, int milliseconds)
+    {
+        group.m_answerWaitMs = milliseconds;
     }
     static bool timersStopped(const GroupPlaybackController& group)
     {
@@ -348,7 +353,7 @@ void queueBroadcastAndHandoff()
         "queue hydration restores server order and distinct duplicate occurrences");
     require(f.actionCount(QStringLiteral("unpause")) == 0 && f.group->waitingForPlayback(),
         "queue echo alone cannot unpause an unloaded player");
-    Access::loaded(*f.player, 12, true);
+    Access::loaded(*f.player, 12, true, f.queue->currentItem().id);
     emit f.player->playbackStateChanged();
     require(f.actionCount(QStringLiteral("unpause")) == 1, "loaded player completes the queue handoff once");
     f.event(f.queueEvent(3000));
@@ -372,6 +377,177 @@ void queueBroadcastAndHandoff()
     f.group->leaveGroup();
     require(Access::timersStopped(*f.group) && !f.group->waitingForPlayback(),
         "leave cancels queue handoff and scheduled commands");
+}
+
+// Stop can come between asking the group for a queue and the group saying so.
+void stoppedBeforeTheGroupAnswers()
+{
+    Fixture f;
+    f.join();
+    int requests = 0;
+    QObject::connect(f.group.get(), &GroupPlayback::queuePlaybackRequested, f.group.get(), [&](qint64) { ++requests; });
+    const auto scoped = [&](const char *id) { return f.hub->scoped(f.account, QString::fromLatin1(id)); };
+    const QStringList film { scoped("a"), scoped("b"), scoped("a") };
+    const auto publish = [&](const QStringList& ids, int index) {
+        QCoro::waitFor(f.group->publishQueue(ids, index, 0));
+        f.group->requestUnpauseWhenReady();
+    };
+    // A provider round trip drains whatever lookup an event started.
+    const auto settle = [&] {
+        f.actions();
+        QCoreApplication::sendPostedEvents();
+        f.actions();
+    };
+    publish(film, 1);
+    f.group->cancelPendingPlayback();
+    f.event(f.queueEvent(2000));
+    settle();
+    require(requests == 0 && !f.group->waitingForPlayback(), "the answer to a stopped play starts nothing");
+    f.event(f.queueEvent(3000));
+    waitUntil([&] { return requests == 1; }, "somebody else choosing it does");
+
+    // Stopped, then something else: only the second is wanted.
+    Access::loaded(*f.player);
+    f.group->cancelPendingPlayback();
+    publish(film, 0);
+    f.group->cancelPendingPlayback();
+    publish({ scoped("c") }, 0);
+    f.event(f.queueEvent(4000, 0));
+    settle();
+    require(requests == 1, "the first answer is not taken for the second");
+    f.event({ { QStringLiteral("type"), QStringLiteral("queue") }, { QStringLiteral("at"), 5000 },
+        { QStringLiteral("index"), 0 }, { QStringLiteral("positionTicks"), QStringLiteral("0") },
+        { QStringLiteral("items"),
+            QVariantList { QVariantMap { { QStringLiteral("itemId"), QStringLiteral("c") },
+                { QStringLiteral("entryId"), QStringLiteral("entry-c") } } } } });
+    waitUntil([&] { return requests == 2; }, "the second one starts");
+    require(f.queue->currentItem().id == scoped("c"), "with what was chosen last");
+
+    // A queue the group refused has no answer to wait for.
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("refuse"), { { QStringLiteral("value"), true } }));
+    bool refused = false;
+    try {
+        publish(film, 1);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    f.group->cancelPendingPlayback();
+    f.event(f.queueEvent(6000));
+    waitUntil([&] { return requests == 3; }, "so the next one is somebody else's");
+    require(refused, "the fixture refuses");
+}
+
+// Every play sent is its own: what stops, refuses or answers one of them
+// leaves the others as they are.
+void eachSentPlayIsItsOwn(const char *only)
+{
+    Fixture f;
+    f.join();
+    int requests = 0;
+    QObject::connect(f.group.get(), &GroupPlayback::queuePlaybackRequested, f.group.get(), [&](qint64) { ++requests; });
+    const auto publish = [&](const char *id) {
+        f.group->requestUnpauseWhenReady();
+        QCoro::waitFor(f.group->publishQueue({ f.hub->scoped(f.account, QString::fromLatin1(id)) }, 0, 0));
+    };
+    const auto answer = [&](const char *id, qint64 at = 0) {
+        const QString item = QString::fromLatin1(id);
+        QVariantMap event { { QStringLiteral("type"), QStringLiteral("queue") }, { QStringLiteral("index"), 0 },
+            { QStringLiteral("positionTicks"), QStringLiteral("0") },
+            { QStringLiteral("items"),
+                QVariantList { QVariantMap { { QStringLiteral("itemId"), item },
+                    { QStringLiteral("entryId"), QStringLiteral("entry-") + item } } } } };
+        if (at > 0)
+            event.insert(QStringLiteral("at"), at);
+        f.event(event);
+    };
+    const auto settle = [&] {
+        f.actions();
+        QCoreApplication::sendPostedEvents();
+        f.actions();
+    };
+    const auto call = [&](const char *name, QVariantMap arguments = {}) {
+        QCoro::waitFor(f.hub->call(f.account, QString::fromLatin1(name), arguments));
+    };
+    const auto is = [&](const char *name) { return qstrcmp(only, name) == 0; };
+
+    if (is("two")) {
+        publish("a");
+        publish("b");
+        f.group->cancelPendingPlayback();
+        answer("a");
+        settle();
+        require(requests == 0, "Back stops the first of two films as well");
+        answer("b");
+        settle();
+        require(requests == 0 && !f.group->waitingForPlayback(), "and the second");
+    } else if (is("refused")) {
+        publish("a");
+        f.group->cancelPendingPlayback();
+        call("refuse", { { QStringLiteral("value"), true } });
+        bool refused = false;
+        try {
+            publish("a");
+        } catch (const std::exception&) {
+            refused = true;
+        }
+        require(refused, "the fixture refuses");
+        answer("a");
+        settle();
+        require(requests == 0, "a refused retry leaves the first one stopped");
+        answer("a");
+        waitUntil([&] { return requests == 1; }, "and nothing more is held back");
+    } else if (is("retried")) {
+        publish("a");
+        f.group->cancelPendingPlayback();
+        publish("a");
+        answer("a");
+        settle();
+        require(requests == 0, "of two equal plays the oldest is answered first");
+        answer("a");
+        waitUntil([&] { return requests == 1; }, "then the retry starts");
+    } else if (is("late")) {
+        publish("a");
+        f.group->cancelPendingPlayback();
+        publish("b");
+        call("holdItems");
+        answer("b");
+        answer("a");
+        call("releaseItems");
+        waitUntil([&] { return requests == 1; }, "a stopped answer does not take the wanted film's place");
+        require(f.queue->currentItem().id == f.hub->scoped(f.account, QStringLiteral("b"))
+                && f.lastAction(QStringLiteral("buffering")).value(QStringLiteral("entryId"))
+                    == QStringLiteral("entry-b"),
+            "the group hears about the film that starts");
+    } else if (is("overtaken")) {
+        publish("a");
+        f.group->cancelPendingPlayback();
+        publish("b");
+        answer("b", 5000);
+        waitUntil([&] { return requests == 1; }, "the wanted film starts");
+        answer("a", 4000);
+        settle();
+        require(requests == 1, "an overtaken answer starts nothing");
+        answer("a", 6000);
+        waitUntil([&] { return requests == 2; }, "but it was the answer, so somebody else can choose that film");
+    } else if (is("unanswered")) {
+        Access::answerWait(*f.group, 50);
+        int unanswered = 0;
+        QObject::connect(f.group.get(), &GroupPlaybackController::playUnanswered, f.group.get(), [&] { ++unanswered; });
+        publish("a");
+        f.group->cancelPendingPlayback();
+        waitUntil([&] { return !f.group->asking(); }, "the wait for a stopped play ends");
+        require(unanswered == 0, "without a word");
+        Access::answerWait(*f.group, 15000);
+        publish("a");
+        answer("a");
+        waitUntil([&] { return requests == 1; }, "so the same film starts at once later");
+        Access::answerWait(*f.group, 50);
+        publish("b");
+        waitUntil([&] { return unanswered == 1; }, "a wanted play that nobody answers says so");
+        require(requests == 1 && !f.group->asking(), "once");
+    } else {
+        require(false, "a known case");
+    }
 }
 
 void clockDriftAndDisconnect()
@@ -464,7 +640,7 @@ void groupRestartOfThePlayingItem()
     QObject::connect(f.group.get(), &GroupPlayback::queuePlaybackRequested, f.group.get(), [&](qint64) { ++requests; });
     f.event(f.queueEvent(2000, 1));
     waitUntil([&] { return f.queue->count() == 3; }, "server queue hydrates");
-    Access::loaded(*f.player, 590);
+    Access::loaded(*f.player, 590, false, f.queue->currentItem().id);
     emit f.player->playbackStateChanged();
     QVariantMap mode = f.queueEvent(3000, 1);
     mode.insert(QStringLiteral("reason"), QStringLiteral("RepeatMode"));
@@ -617,6 +793,9 @@ SPOOL_TEST_MAIN("group-playback-controller")
     lifecycleAndAccountIsolation();
     localRequestsAndServerReconciliation();
     queueBroadcastAndHandoff();
+    stoppedBeforeTheGroupAnswers();
+    for (const char *name : { "two", "refused", "retried", "late", "overtaken", "unanswered" })
+        eachSentPlayIsItsOwn(name);
     clockDriftAndDisconnect();
     groupPolicyAndEndOfItem();
     survivingGroupReply();

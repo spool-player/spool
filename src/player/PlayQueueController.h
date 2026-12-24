@@ -187,7 +187,8 @@ public:
     bool addToQueue(const MovieItem& item);
     // Queue a whole season or series in one go, either next or at the end.
     bool addToQueue(const std::vector<MovieItem>& items, bool next);
-    void enqueueEpisodeSuccessors(const MovieItem& episode);
+    // `asking` is held for as long as the lookup is out.
+    void enqueueEpisodeSuccessors(const MovieItem& episode, const std::shared_ptr<void>& asking = {});
     void cancelEpisodeSuccessors();
     MovieItem nextUnplayedEpisode(const MovieItem& episode) const;
     bool updateResumeTicks(const QString& itemId, qint64 resumeTicks);
@@ -200,7 +201,8 @@ signals:
     void queueChanged();
     void currentIndexChanged();
 
-    void successorLookupFinished(bool ready);
+    // Nothing follows, or `error` says why nobody knows.
+    void successorLookupFinished(bool ready, const std::exception_ptr& error = {});
 
 private:
     static bool isQueueable(const MovieItem& item);

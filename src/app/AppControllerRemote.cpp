@@ -73,21 +73,43 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
         ticks = isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks) ? item.resumeTicks : 0;
     }
     const auto selection = *target;
-    Async::runScoped(
-        this, m_remoteTargets->play(selection, ids, index, QString::number(ticks), mode),
-        [this, selection, startsPlayback](bool accepted) {
-            if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
-                return;
-            if (accepted && startsPlayback)
-                stopPlayback();
-        },
-        [this, selection](const std::exception_ptr& error) {
-            if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
-                return;
-            showFailure(exceptionMessage(error));
-        },
-        "outbound remote playback");
+    // What starts here meanwhile is newer than this.
+    const auto generation = m_playbackLoadGeneration.current();
+    auto send = [this, selection, ids, index, ticks, mode, startsPlayback, generation] {
+        if (startsPlayback && !m_playbackLoadGeneration.isCurrent(generation))
+            return;
+        Async::runScoped(
+            this, m_remoteTargets->play(selection, ids, index, QString::number(ticks), mode),
+            [this, selection, startsPlayback, generation, quiet = asking(selection.accountId)](bool accepted) {
+                if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
+                    return;
+                if (accepted && startsPlayback && m_playbackLoadGeneration.isCurrent(generation))
+                    stopPlayback();
+            },
+            [this, selection](const std::exception_ptr& error) {
+                if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
+                    return;
+                showFailure(exceptionMessage(error));
+            },
+            "outbound remote playback");
+    };
+    // The device takes one command at a time: the last Play asked for goes
+    // out after the one it is busy with.
+    if (startsPlayback && m_remoteTargets->commandBusy()) {
+        m_waitingRemotePlay = std::move(send);
+        connect(m_remoteTargets, &RemoteTargetsController::busyChanged, this, &AppController::sendWaitingRemotePlay,
+            Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+    } else {
+        send();
+    }
     return true;
+}
+
+void AppController::sendWaitingRemotePlay()
+{
+    if (!m_waitingRemotePlay || !m_remoteTargets || m_remoteTargets->commandBusy())
+        return;
+    std::exchange(m_waitingRemotePlay, {})();
 }
 
 void AppController::transferPlaybackToRemote()
@@ -318,7 +340,8 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
             const auto generation = lookUp(QStringLiteral("Starting playback…"));
             Async::runLatest(
                 this, m_catalog->fetchItemsByIds(itemIds), m_playbackLoadGeneration, generation,
-                [this, itemIds, requestedIndex, startTicks, shuffled](const std::vector<MovieItem>& items) {
+                [this, itemIds, requestedIndex, startTicks, shuffled,
+                    quiet = asking(m_provider->accountOf(itemIds.constFirst()))](const std::vector<MovieItem>& items) {
                     if (!attemptGoesOn())
                         return;
                     // Preserve the requested order and the identity of the requested
@@ -350,23 +373,17 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
 // that play's queue.
 void AppController::queueRemoteItems(const QStringList& itemIds, bool next)
 {
-    const QString accountId = m_provider->accountOf(itemIds.value(0));
-    m_remoteQueueAccounts.append(accountId);
     Async::runScoped(
         this, m_catalog->fetchItemsByIds(itemIds),
-        [this, accountId, itemIds, next](const std::vector<MovieItem>& items) {
-            m_remoteQueueAccounts.removeOne(accountId);
+        [this, itemIds, next, quiet = asking(m_provider->accountOf(itemIds.value(0)))](
+            const std::vector<MovieItem>& items) {
             const std::vector<MovieItem> ordered = inRequestedOrder(itemIds, items);
             if (ordered.empty())
                 showErrorToast(QStringLiteral("That item isn't available here."));
             else if (!enqueueItems(ordered, next))
                 showErrorToast(QStringLiteral("This item cannot be queued."));
         },
-        [this, accountId](const std::exception_ptr& error) {
-            m_remoteQueueAccounts.removeOne(accountId);
-            showFailure(exceptionMessage(error));
-        },
-        "remote queue");
+        [this](const std::exception_ptr& error) { showFailure(exceptionMessage(error)); }, "remote queue");
 }
 
 } // namespace Spool

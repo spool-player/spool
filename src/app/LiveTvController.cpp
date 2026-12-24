@@ -287,6 +287,12 @@ void LiveTvController::cancelPending()
     }
 }
 
+void LiveTvController::dropPending()
+{
+    if (stepping() || m_numberTimer.isActive() || m_pendingZap != 0)
+        cancelPending();
+}
+
 bool LiveTvController::zap(int step)
 {
     // Each press steps from the channel last asked for, which may still be
@@ -304,6 +310,8 @@ bool LiveTvController::zap(int step)
     }
     setTarget(m_channels.movieAt(((row + step) % count + count) % count));
     m_zapTimer.start();
+    if (m_hooks.stepped)
+        m_hooks.stepped(from);
     return true;
 }
 

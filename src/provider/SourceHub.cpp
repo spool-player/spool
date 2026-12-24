@@ -2166,6 +2166,7 @@ QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemId
                 found.insert(id, std::move(item));
             }
         } catch (const std::exception& error) {
+            lookup.failure = std::current_exception();
             const ItemLookupFailure kind = classifyItemLookupFailure(QString::fromUtf8(error.what()));
             if (kind == ItemLookupFailure::Transient) {
                 qWarning().noquote() << "hub: items transiently unavailable from"

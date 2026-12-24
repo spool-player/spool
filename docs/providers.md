@@ -184,8 +184,10 @@ in plain words; forgotten on that operation's next success, on restart and on
 no capability needed, accepted while the account starts, at most 4 issues with
 a `^[a-z][a-z0-9_]{0,47}$` code, a single-line summary of at most 120
 characters and up to 8 detail lines of at most 80 (text that is not plain
-words, numbers, times and versions is dropped, so no address, path or token can
-show; `UserErrorFormatter::plainWords`), cleared when the account stops. An `info` issue never asks for
+words, numbers, counts such as 2/2, times and versions is dropped, so no
+address, path or token can show; `UserErrorFormatter::plainWords`), cleared when
+the account stops. A valid action outlives a summary that is dropped: Spool puts
+its own sentence there. An `info` issue never asks for
 anything; `error` and `warning` issues with an action become the card's action
 and light the Accounts dot in the nav bar.
 
@@ -223,7 +225,13 @@ again and Sign in again start it anew. The next start, Stop, Back
 (`cancelPendingPlayback`) and, for a Play the viewer pressed, leaving the page
 (`leavePage`) end it, and later answers for it are dropped. While it runs
 (`playbackStarting`) a second press of the same Play does nothing and its
-account's own notice stays quiet. `AppController::startFailed` holds the one
+account's own notice stays quiet. A title still opening when the next start
+takes over has nothing to say if it fails. In a group, `GroupPlaybackController`
+keeps one entry (`SentQueue`) for each queue it sent, wanted until the viewer
+asks for something else, so an answer to a stopped play starts nothing; an entry
+without an answer goes after 15 seconds, with one message if it was still
+wanted. `tests/app/PlaySequenceTest.cpp` runs random steps against these rules.
+`AppController::startFailed` holds the one
 rule for who answers a failure: a Play the viewer pressed gets the dialog;
 playback that breaks later, queue steps, channel zapping, remote commands, the
 group and launches from outside get one toast, with Try again when there is an

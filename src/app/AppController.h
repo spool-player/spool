@@ -60,6 +60,7 @@ class AppController final : public QObject {
     Q_OBJECT
     friend struct LiveTvAppTestAccess;
     friend struct PlaybackSourceSwitchTestAccess;
+    friend struct PlaySequenceTestAccess;
     Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ watchHistory CONSTANT)
     Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
     // A play is on its way: from the tap until its first picture, a failure or
@@ -445,6 +446,12 @@ private:
     {
         return playbackStarting() && m_attempt->lookingUp();
     }
+    // The same up to the moment the player gets it, which may be the title that
+    // plays, asked for again: its end is not a reason to go on in the queue.
+    bool beforeOpening() const
+    {
+        return playbackStarting() && m_attempt->stage != PlayAttempt::Stage::Opening;
+    }
     void fetchPlayItem(const QString& historyAccount = {});
     void playRow(MovieGridModel *model, int index);
     void playAlbumFrom(const MovieItem& track);
@@ -584,7 +591,16 @@ private:
     QVariantMap m_bufferingPrompt;
     QTimer m_bufferingPromptExpiry;
     QSet<QString> m_dismissedSourcePrompts; // by the title's first copy
+    // Hands the attempt to the group and waits for it to start the title.
+    void waitForGroup(const QString& busyText);
+    // A row of the queue panel, or a step to it, while in a group.
+    void playGroupRow(int index, bool autoAdvance = false);
     std::optional<PlayAttempt> m_attempt;
+    // The player still opens a title that was not the last one asked for. It
+    // may play until that one does, but has nothing to say if it cannot.
+    bool m_openingReplaced = false;
+    std::function<void()> m_waitingRemotePlay; // for a device still busy
+    void sendWaitingRemotePlay();
     // The tracks each title last played with, for its other copies.
     QHash<QString, SeriesTrackPreferences> m_playedTracks;
     struct RememberedProblem {
@@ -625,8 +641,10 @@ private:
     int m_librarySourceOffset = 0;
     RequestGeneration m_libraryListGeneration;
     RequestGeneration m_playbackLoadGeneration;
-    // Accounts another device is adding to the queue through right now.
-    QStringList m_remoteQueueAccounts;
+    // Accounts with a request out whose failure gets, or no longer needs, an
+    // answer of its own. An entry lasts as long as what asking() returned.
+    std::shared_ptr<void> asking(const QString& accountId);
+    QStringList m_askedAccounts;
     bool m_shuttingDown = false;
     bool m_codecFallbackAttempted = false;
     // The ceiling a quality change moved away from, kept only until that

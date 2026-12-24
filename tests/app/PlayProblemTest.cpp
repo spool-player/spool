@@ -824,13 +824,16 @@ void containersExplainThemselves()
     const QString show = f.hub->scoped(f.den, QStringLiteral("show"));
     const QString season = f.hub->scoped(f.den, QStringLiteral("season"));
     MovieGridModel *tracks = f.app->content()->detailSeasons();
-    tracks->setMovies({ QCoro::waitFor(f.hub->fetchItemDetails(a)) });
+    const QString second = f.hub->scoped(f.den, QStringLiteral("pilot-a"));
+    tracks->setMovies({ QCoro::waitFor(f.hub->fetchItemDetails(a)), QCoro::waitFor(f.hub->fetchItemDetails(second)) });
     f.press([&] { f.app->playModel(tracks, false); }, f.den, "an album fails");
     require(f.problem().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty(),
         "an album that can't start explains itself");
     f.press([&] { f.app->retryPlay(); }, f.den, "trying the album again");
-    require(!f.problem().isEmpty() && f.toasts.isEmpty() && f.app->playQueue()->count() == 1,
-        "trying again plays the album again");
+    const auto *queue = f.app->playQueue();
+    require(!f.problem().isEmpty() && f.toasts.isEmpty() && queue->count() == 2 && queue->currentIndex() == 0
+            && queue->itemAt(0).id == a && queue->itemAt(1).id == second,
+        "trying again plays the whole album again, in its order");
     const struct {
         QString seriesId;
         QString seasonId;
@@ -1042,6 +1045,23 @@ void leavingThePageCallsThePlayOff()
     waitUntil([&] { return f.player->fileLoaded(); }, "what another device asked for goes on");
 }
 
+// An account's first failure has a notice of its own, but not for a Play that
+// is no longer wanted: the page after Back has nothing to do with it.
+void aCalledOffPlaySaysNothing()
+{
+    for (const char *failure : { "http_401", "http_500" }) {
+        Fixture f;
+        f.mode(f.den, failure);
+        f.configure(f.den, "holdNext", {});
+        f.app->playItemId(f.hub->scoped(f.den, QStringLiteral("a")));
+        waitUntil([&] { return f.resolves(f.den) == 1; }, "the server is asked for the first time");
+        leavePage(*f.app);
+        f.configure(f.den, "release", {});
+        turn(200);
+        require(f.problem().isEmpty() && f.toasts.isEmpty(), "its first refusal is not shown on the next page");
+    }
+}
+
 // From the press to the first picture there is one start, however often the
 // button is pressed.
 void aPressUntilTheFirstPicture()
@@ -1065,6 +1085,21 @@ void aPressUntilTheFirstPicture()
     f.app->stopPlayback();
     f.app->playItemId(a);
     waitUntil([&] { return f.resolves(f.den) == 2 && f.player->fileLoaded(); }, "after a stop it is a new Play");
+
+    // Another quality before the first picture opens another stream for the
+    // same start, which owns the player until that one shows something.
+    f.app->stopPlayback();
+    f.app->playItemId(a);
+    waitUntil([&] { return f.player->sessionActive(); }, "the player has the title");
+    require(f.app->playbackStarting() && !f.player->playbackStarted(), "but no picture yet");
+    f.app->selectStreamingQuality(4'000'000, 0);
+    waitUntil(
+        [&] {
+            require(f.app->playbackStarting() || f.player->playbackStarted(), "one start until the first picture");
+            return f.resolves(f.den) == 4 && f.player->playbackStarted();
+        },
+        "the other stream plays");
+    waitUntil([&] { return !f.app->playbackStarting(); }, "and ends the start");
 }
 
 // A sign-in that fails ends the Play that waited for it.
@@ -1093,9 +1128,18 @@ void aGroupPlaysFromItsOwnServer()
     const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
     f.findCopies("same film", a, 2);
     f.joinGroup(f.den);
-    f.mode(f.den, "http_403");
+    // Given to the group, answered by it, and playing here for it.
+    f.mode(f.den, "play");
     f.app->playItemId(a);
     waitUntil([&] { return f.published(f.den) == 1; }, "the group is given the title");
+    require(f.app->playbackStarting() && !f.player->sessionActive(), "and it waits for the group");
+    f.groupQueue(f.den, QStringLiteral("a"));
+    waitUntil([&] { return f.player->playbackStarted() && !f.app->playbackStarting(); }, "the group starts it");
+    require(f.app->playingItemId() == a && f.toasts.isEmpty(), "here as well");
+    f.app->stopPlayback();
+    f.mode(f.den, "http_403");
+    f.app->playItemId(a);
+    waitUntil([&] { return f.published(f.den) == 2; }, "the group is given the title once more");
     f.groupQueue(f.den, QStringLiteral("a"));
     waitUntil([&] { return !f.problem().isEmpty(); }, "its server refuses it");
     turn(100);
@@ -1105,7 +1149,7 @@ void aGroupPlaysFromItsOwnServer()
     // The group's own server may no longer have it.
     f.configure(f.den, "setMissing", { { QStringLiteral("missing"), true } });
     f.app->playItemId(a);
-    waitUntil([&] { return f.published(f.den) == 2; }, "the group is given the title again");
+    waitUntil([&] { return f.published(f.den) == 3; }, "the group is given the title again");
     f.groupQueue(f.den, QStringLiteral("a"));
     waitUntil([&] { return !f.busy(); }, "a title the group cannot fetch ends the Play");
     turn(100);
@@ -1229,7 +1273,7 @@ SPOOL_TEST_MAIN("play-problem")
     void (*const cases[])() { onePressIsOneAnswer, historyStaysOnThisDevice, theButtonPlaysTheCopyItNames,
         theOtherCopyResumesWhereTheViewerWas, everyCopyRefusesOnce, theDialogGoesWhenSomethingElsePlays,
         containersExplainThemselves, onePlayAtATime, recoveryWaitsForTheDialog, signingInGoesOnWithThePlay,
-        everyFailureHasOneAnswer, leavingThePageCallsThePlayOff, aPressUntilTheFirstPicture,
+        everyFailureHasOneAnswer, leavingThePageCallsThePlayOff, aCalledOffPlaySaysNothing, aPressUntilTheFirstPicture,
         aFailedSignInForgetsThePlay, aGroupPlaysFromItsOwnServer, oneMessageWhoeverAsked, tryAgainRepeatsWhatWasRefused,
         theFixOutlivesLaterRefusals };
     for (const auto run : cases)
