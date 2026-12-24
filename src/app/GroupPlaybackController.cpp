@@ -479,8 +479,12 @@ void GroupPlaybackController::handleEvent(const QString& accountId, const QVaria
             m_participants.append(name);
         emit groupChanged();
     } else if (type == QStringLiteral("state")) {
+        const bool held = heldForAnotherMember();
         m_groupState = event.value(QStringLiteral("state")).toString();
         m_groupStateReason = event.value(QStringLiteral("reason")).toString();
+        // A member that is held stays so until the unpause that follows.
+        if (heldForAnotherMember() != held)
+            setWaitingForGroupPlayback(!held || m_player->paused());
         if (m_groupState == QStringLiteral("Waiting") && m_groupStateReason == QStringLiteral("Unpause"))
             setWaitingForGroupPlayback(true);
         else if (m_groupState == QStringLiteral("Paused")
@@ -749,7 +753,7 @@ void GroupPlaybackController::executeScheduledCommand()
         m_seekResume.cancel();
         finishSpeedCorrection();
         m_unpauseRequestPending = false;
-        setWaitingForGroupPlayback(false);
+        setWaitingForGroupPlayback(heldForAnotherMember());
         m_player->setPaused(true);
         if (positionDelta > 0.1)
             m_player->seek(targetSeconds);
@@ -860,6 +864,12 @@ void GroupPlaybackController::handlePlayerStateChanged()
     sendPendingUnpause();
 }
 
+bool GroupPlaybackController::heldForAnotherMember() const
+{
+    return m_groupState == QStringLiteral("Waiting") && m_groupStateReason == QStringLiteral("Buffer")
+        && !m_player->buffering();
+}
+
 void GroupPlaybackController::sendPlayerBufferingState(bool force)
 {
     if (!enabled() || !m_player->sessionActive())
@@ -876,6 +886,13 @@ void GroupPlaybackController::sendPlayerBufferingState(bool force)
         m_bufferingDebounceTimer.stop();
     if (!force && m_playerStateKnown && buffering == m_lastPlayerBuffering)
         return;
+    // The server takes the place a member stalled at as the group's, and holds
+    // the others until this one has caught up with them. Nothing tells this
+    // member so: measured against the old start it would skip what it missed.
+    if (!buffering && m_lastPlayerBuffering && !m_player->paused() && m_scheduledCommand == QStringLiteral("unpause")) {
+        m_scheduledPositionTicks = playbackPositionTicks(m_player->positionSeconds());
+        m_scheduledServerTimeMs = serverNowMs();
+    }
     m_playerStateKnown = true;
     m_lastPlayerBuffering = buffering;
     send(QStringLiteral("buffering"),

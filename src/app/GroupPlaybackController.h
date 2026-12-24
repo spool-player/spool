@@ -248,6 +248,7 @@ private:
     void handlePlayerStateChanged();
     void handlePlaybackStopped(const QString& itemId, bool reachedEnd, bool autoAdvanceAllowed);
     void sendPlayerBufferingState(bool force = false);
+    bool heldForAnotherMember() const;
     void sendPendingUnpause();
     void requestGroupUnpause();
     void setWaitingForGroupPlayback(bool waiting);

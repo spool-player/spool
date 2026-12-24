@@ -51,6 +51,28 @@ struct GroupPlaybackControllerTestAccess {
         group.m_lastCorrectionAtMs = 0;
         group.correctPlaybackDrift(now);
     }
+    // This member ran out of data `behindMs` ago, as the group plays on.
+    static void stall(GroupPlaybackController& group, PlayerController& player, double behindMs)
+    {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        loaded(player, 10);
+        group.m_clock.reset();
+        group.m_clock.addMeasurement({ 1000, 1000, 1000, 1000 });
+        group.m_scheduledCommand = QStringLiteral("unpause");
+        group.m_scheduledServerTimeMs = now;
+        group.m_scheduledPositionTicks = 100'000'000 + qint64(behindMs * 10000);
+        group.m_lastCorrectionAtMs = 0;
+        setBuffering(player, true);
+    }
+    static void setBuffering(PlayerController& player, bool buffering)
+    {
+        player.m_buffering = buffering;
+        emit player.playbackStateChanged();
+    }
+    static void correct(GroupPlaybackController& group)
+    {
+        group.correctPlaybackDrift(QDateTime::currentMSecsSinceEpoch());
+    }
     static void finishSpeed(GroupPlaybackController& group)
     {
         group.finishSpeedCorrection();
@@ -403,6 +425,42 @@ void clockDriftAndDisconnect()
         "server disconnect restores user's speed and clears synchronization state");
 }
 
+// One member runs out of data. The group waits for it, and takes its place in
+// the film as the group's when it can go on: it must not skip what it missed.
+void groupWaitsForStalledMember()
+{
+    Fixture f;
+    f.join();
+    Access::loaded(*f.player, 10);
+    Access::setBuffering(*f.player, false);
+    const int before = f.actionCount(QStringLiteral("buffering"));
+    Access::stall(*f.group, *f.player, 6000);
+    require(f.actionCount(QStringLiteral("buffering")) == before,
+        "a stop shorter than a second is not the group's concern");
+    waitUntil(
+        [&] { return f.actionCount(QStringLiteral("buffering")) == before + 1; }, "the group hears of a longer one");
+    QVariantMap told = f.lastAction(QStringLiteral("buffering"));
+    require(told.value(QStringLiteral("buffering")).toBool() && told.value(QStringLiteral("playing")).toBool(),
+        "this member waits for data, it did not pause");
+    Access::setBuffering(*f.player, false);
+    told = f.lastAction(QStringLiteral("buffering"));
+    require(f.actionCount(QStringLiteral("buffering")) == before + 2
+            && !told.value(QStringLiteral("buffering")).toBool() && told.value(QStringLiteral("playing")).toBool(),
+        "the group hears at once that it can go on");
+    Access::correct(*f.group);
+    require(std::abs(f.player->positionSeconds() - 10) < 0.5 && f.group->syncMethod() == QStringLiteral("None"),
+        "the group resumes from this member's place, so nothing is skipped");
+
+    // The others: held by the server, and told why.
+    f.event(
+        { { QStringLiteral("type"), QStringLiteral("state") }, { QStringLiteral("state"), QStringLiteral("Waiting") },
+            { QStringLiteral("reason"), QStringLiteral("Buffer") } });
+    f.command(QStringLiteral("pause"), 100'000'000);
+    require(f.group->waitingForPlayback(), "a film held for another member shows that it waits");
+    f.command(QStringLiteral("unpause"), 100'000'000);
+    require(!f.group->waitingForPlayback(), "and stops saying so when it goes on");
+}
+
 void groupPolicyAndEndOfItem()
 {
     Fixture f;
@@ -616,6 +674,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     localRequestsAndServerReconciliation();
     queueBroadcastAndHandoff();
     clockDriftAndDisconnect();
+    groupWaitsForStalledMember();
     groupPolicyAndEndOfItem();
     survivingGroupReply();
     removedGroupAccount();
