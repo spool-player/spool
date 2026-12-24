@@ -30,5 +30,10 @@
             <meta-data android:name="android.app.arguments" android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
             <meta-data android:name="android.app.background_running" android:value="true" />
         </activity>
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="@SPOOL_MOBILE_TEST_IDENTIFIER@.lender"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/lent_paths" />
+        </provider>
     </application>
 </manifest>

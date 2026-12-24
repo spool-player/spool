@@ -29,6 +29,10 @@ TestCase {
         Primitives.GridPointerArea {
             id: taps
             view: grid
+            // Where the delivered touch is, for the test to follow.
+            PointHandler {
+                id: finger
+            }
         }
     }
     SignalSpy {
@@ -61,7 +65,6 @@ TestCase {
     function tapAt(x, y) {
         const touch = touchEvent(grid)
         touch.press(0, grid, x, y).commit()
-        wait(20)
         touch.release(0, grid, x, y).commit()
     }
 
@@ -77,8 +80,10 @@ TestCase {
         const touch = touchEvent(grid)
         touch.press(0, grid, 150, 350).commit()
         for (let y = 320; y >= 80; y -= 30) {
-            wait(16)
             touch.move(0, grid, 150, y).commit()
+            // Qt merges the moves of one frame, and a swipe merged into a
+            // single move does not scroll: go on once this one has arrived.
+            tryVerify(() => finger.point.scenePosition.y === y)
         }
         touch.release(0, grid, 150, 80).commit()
         verify(grid.contentY > 100)
@@ -86,7 +91,7 @@ TestCase {
         compare(grid.currentIndex, 0)
         compare(keyboardTarget.activeFocus, true)
         grid.flick(0, -2000)
-        wait(30)
+        verify(grid.moving, "the grid coasts when it is touched")
         tapAt(150, 150)
         compare(activation.count, 0, "touching a coasting grid stops it, not opens a poster")
         compare(grid.currentIndex, 0)
@@ -96,7 +101,6 @@ TestCase {
     function test_scrolledTapUsesViewportCoordinates() {
         grid.contentY = 600
         grid.forceLayout()
-        wait(30)
         tapAt(150, 75)
         compare(activation.count, 1)
         compare(activation.signalArguments[0][0], 17)
@@ -105,7 +109,7 @@ TestCase {
     function test_holdOpensContextWithoutActivating() {
         const touch = touchEvent(grid)
         touch.press(0, grid, 150, 75).commit()
-        tryCompare(context, "count", 1, 1200)
+        tryCompare(context, "count", 1)
         touch.release(0, grid, 150, 75).commit()
         compare(context.signalArguments[0][0], 1)
         compare(contextEnded.count, 1)

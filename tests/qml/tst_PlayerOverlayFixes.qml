@@ -38,6 +38,7 @@ TestCase {
                                   })
         property string upNextEpisodeCode: ""
         property real upNextProgress: 0
+        property bool upNextHasCredits: false
         property string playingItemId: "mov-01"
         property var bufferingPrompt: ({})
         property real upNextRemainingSeconds: 0
@@ -258,6 +259,12 @@ TestCase {
         property var targetChannel: ({})
         property string pendingNumber: ""
         signal numberNotFound(string number)
+        function enterDigit(digit) {
+            pendingNumber += digit
+        }
+        function enterSeparator() {
+            pendingNumber += "."
+        }
     }
 
     ListModel {
@@ -776,6 +783,13 @@ TestCase {
         verify(overlay)
         overlay.hideControls()
         return overlay
+    }
+
+    function test_liveSubchannelNumber() {
+        const overlay = liveOverlay(false)
+        for (const key of [Qt.Key_1, Qt.Key_1, Qt.Key_Period, Qt.Key_1])
+            verify(overlay.routeKey(key, "press", false, Qt.NoModifier))
+        compare(liveTv.pendingNumber, "11.1")
     }
 
     function test_liveSeekableKeysButtonsAndRemoteReadout() {

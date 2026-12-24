@@ -2,9 +2,10 @@
 Type=Application
 Name=Spool
 Comment=Browse and play your media
-Exec=spool
+Exec=spool %U
 Icon=com.sachk.spool
 Categories=AudioVideo;Video;
 Keywords=Media;Player;TV;Jellyfin;Emby;Plex;
 StartupWMClass=com.sachk.spool
 Terminal=false
+MimeType=video/mp4;video/x-m4v;video/x-matroska;video/webm;video/quicktime;video/vnd.avi;video/x-msvideo;video/mpeg;video/mp2t;video/x-ms-wmv;video/x-flv;video/ogg;video/3gpp;video/3gpp2;audio/mpeg;audio/mp4;audio/aac;audio/flac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/x-wav;audio/vnd.wave;audio/x-matroska;audio/webm;audio/x-ms-wma;audio/x-aiff;audio/x-ape;audio/x-wavpack;

@@ -3,11 +3,13 @@
 #include "SceneQuery.h"
 #include "app/AppController.h"
 #include "app/DownloadManager.h"
+#include "app/OpenRequests.h"
 #include "app/RouterController.h"
 #include "app/SettingsSchema.h"
 #include "app/SettingsSyncController.h"
 #include "common/AsyncTask.h"
 #include "platform/NativeAppWindow.h"
+#include "platform/PlatformPaths.h"
 #include "provider/SourceHub.h"
 #ifdef Q_OS_IOS
 #include "platform/ios/IOSKeyboardInput.h"
@@ -171,12 +173,13 @@ namespace {
 }
 
 LocalCommandServer::LocalCommandServer(AppController *app, RouterController *router, NativeAppWindow *window,
-    DownloadManager *downloads, SourceHub *sources)
+    DownloadManager *downloads, SourceHub *sources, OpenRequests *openRequests)
     : m_app(app)
     , m_router(router)
     , m_window(window)
     , m_downloads(downloads)
     , m_sources(sources)
+    , m_openRequests(openRequests)
 {
     m_inputClock.start();
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
@@ -285,7 +288,8 @@ bool LocalCommandServer::startInternal(const QString& requestedInstance, int tcp
         return false;
     }
     QJsonObject data { { QStringLiteral("instance"), m_instance }, { QStringLiteral("endpoint"), endpoint },
-        { QStringLiteral("token"), m_token }, { QStringLiteral("pid"), QCoreApplication::applicationPid() } };
+        { QStringLiteral("token"), m_token }, { QStringLiteral("pid"), QCoreApplication::applicationPid() },
+        { QStringLiteral("dataDirectory"), LocalControl::dataDirectoryKey(persistentDataRoot()) } };
     if (tcpPort >= 0) {
         data.insert(QStringLiteral("transport"), QStringLiteral("tcp"));
         data.insert(QStringLiteral("endpoint"), QStringLiteral("127.0.0.1"));
@@ -361,7 +365,7 @@ void LocalCommandServer::acceptSocket(QIODevice *socket)
         }
         *buffer += socket->readAll();
         if (buffer->size() > LocalControl::MaxRequestBytes) {
-            reject(socket, {}, QStringLiteral("request_too_large"), QStringLiteral("Request exceeds 64 KiB"));
+            reject(socket, {}, QStringLiteral("request_too_large"), QStringLiteral("Request exceeds 1 MiB"));
             return;
         }
         const qsizetype newline = buffer->indexOf('\n');
@@ -809,6 +813,29 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
     };
     if (command == QStringLiteral("status") || command == QStringLiteral("state")) {
         done(state());
+        return;
+    }
+    if (command == QStringLiteral("open-urls")) {
+        // From a second launch, which may come while this one still starts.
+        QList<QUrl> urls;
+        const QJsonArray values = args.value(QStringLiteral("urls")).toArray();
+        for (const QJsonValue& value : values) {
+            const QUrl url = QUrl::fromEncoded(value.toString().toLatin1(), QUrl::StrictMode);
+            if (!url.isValid() || url.scheme().isEmpty())
+                break;
+            urls.append(url);
+        }
+        // All of it or nothing: the launch that sent it says which.
+        if (urls.isEmpty() || urls.size() != values.size() || !m_openRequests || !m_openRequests->add(urls)) {
+            invalid(QStringLiteral("Supply up to %1 encoded URLs").arg(OpenRequests::MaxWaiting));
+            return;
+        }
+        // The launch the viewer clicked owns the right to raise a window.
+        const QByteArray activationToken = args.value(QStringLiteral("activationToken")).toString().toUtf8();
+        if (!activationToken.isEmpty())
+            qputenv("XDG_ACTIVATION_TOKEN", activationToken);
+        m_window->bringToFront();
+        done({ { QStringLiteral("accepted"), true } });
         return;
     }
     if (!m_app->initialized()) {

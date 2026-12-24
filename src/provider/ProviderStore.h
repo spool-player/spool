@@ -12,7 +12,9 @@
 
 #include "ProviderPackage.h"
 #include "ProviderUpdateSchedule.h"
+#include "common/LentFile.h"
 
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -62,7 +64,6 @@ class ProviderStore final : public QObject {
     Q_PROPERTY(QVariantList transfers READ transfers NOTIFY busyChanged)
     Q_PROPERTY(bool storeAvailable READ storeAvailable CONSTANT)
     Q_PROPERTY(bool linksAllowed READ linksAllowed CONSTANT)
-    Q_PROPERTY(QVariantMap inspectedPackage READ inspectedPackage NOTIFY inspectedPackageChanged)
     Q_PROPERTY(QVariantList installedProviders READ installedProviders NOTIFY catalogChanged)
     // Installed provider id to { state, installedVersion, version, notes,
     // changes, installedAt, previousVersion, checkedAt, checkError }. state is
@@ -106,7 +107,6 @@ public:
     }
 
     QVariantList transfers() const;
-    QVariantMap inspectedPackage() const;
     QVariantList installedProviders() const;
     QVariantMap updateInfo() const;
     bool checking() const
@@ -114,7 +114,13 @@ public:
         return m_checking;
     }
     Q_INVOKABLE bool isPackageCandidate(const QUrl& url) const;
+    // Answers with filesClassified(), unless the next request or releaseFiles()
+    // comes first: then nobody wants the answer, nor the files that go with it.
     Q_INVOKABLE QString classifyFiles(const QVariantList& urls);
+    // The file classifyFiles() opened for an address another app lent. Handed
+    // over once; what nobody takes stays open until it is released.
+    LentFile takeLentFile(const QUrl& url);
+    Q_INVOKABLE void releaseFiles();
     Q_INVOKABLE QString inspectFile(const QUrl& url);
     Q_INVOKABLE void installInspected(const QString& token);
     Q_INVOKABLE void cancelInspection(const QString& operationId = {});
@@ -168,7 +174,6 @@ signals:
     void catalogChanged();
     void updatesChanged();
     void busyChanged();
-    void inspectedPackageChanged();
     void installed(const QString& id, const QString& name);
     // An installed provider was replaced by a newer release, by the viewer
     // or (background) on its own.
@@ -226,7 +231,7 @@ private:
     // conditional: send If-None-Match with this process's last answer; a 304
     // returns that answer and sets *unchanged.
     QCoro::Task<QByteArray> fetch(QUrl url, qint64 limit, QString transferId = {}, std::shared_ptr<bool> cancelled = {},
-        bool conditional = false, bool *unchanged = nullptr);
+        bool conditional = false, bool *unchanged = nullptr, QUrl *servedFrom = nullptr);
     struct CatalogAnswer {
         QVariantList entries;
         bool unchanged = false;
@@ -316,6 +321,8 @@ private:
     Catalog m_official;
     Catalog m_community;
     QList<Update> m_updates;
+    // Opened by the last classification, until taken or released.
+    QList<LentFile> m_lentFiles;
     QVariantMap m_busy;
     QVariantMap m_transferProgress;
     QHash<QNetworkReply *, QString> m_activeReplies;
@@ -354,12 +361,14 @@ private:
     QString m_error;
     int m_loading = 0;
     bool m_originsLoaded = false;
+    bool m_originsReadReported = false;
     std::unique_ptr<Inspection> m_inspection;
     quint64 m_inspectionGeneration = 0;
     quint64 m_registryRevision = 0;
     bool m_inspecting = false;
     bool m_fileInstalling = false;
-    bool m_classifying = false;
+    // Cleared, for its worker too, once nobody waits for a classification.
+    std::shared_ptr<std::atomic_bool> m_classificationWanted;
     QString m_inspectionRequestId;
     QString m_installingToken;
 };

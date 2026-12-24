@@ -467,12 +467,6 @@ FocusScope {
         function onSettingsValuesChanged() {
             root.rebuildRows()
         }
-        function onValuesChanged() {
-            root.rebuildRows()
-        }
-        function onSettingsSchemaChanged() {
-            root.rebuildRows()
-        }
     }
 
     onHdrPlaybackChanged: Qt.callLater(root.rebuildRows)

@@ -37,6 +37,9 @@
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#if defined(Q_OS_LINUX)
+#include <sys/prctl.h>
+#endif
 #if defined(Q_OS_WIN)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -571,6 +574,7 @@ public:
         QElapsedTimer deadline;
         deadline.start();
         QJsonObject descriptor;
+        bool ready = false;
         while (deadline.elapsed() < 60000) {
             if (!productRunning()) {
                 propagateObservedCrash();
@@ -592,16 +596,32 @@ public:
             }
             if (bytes.size() <= 4096)
                 descriptor = QJsonDocument::fromJson(bytes).object();
-            if (descriptor["transport"] == "tcp" && descriptor["endpoint"] == "127.0.0.1"
+            ready = descriptor["transport"] == "tcp" && descriptor["endpoint"] == "127.0.0.1"
                 && descriptor["token"].toString().size() == 64 && descriptor["instance"] == instance
-                && descriptor["port"].toInt() > 0 && descriptor["port"].toInt() <= 65535)
+                && descriptor["port"].toInt() > 0 && descriptor["port"].toInt() <= 65535;
+            if (ready)
                 break;
             turn(200);
         }
-        require(descriptor["transport"] == "tcp" && descriptor["endpoint"] == "127.0.0.1"
-                && descriptor["token"].toString().size() == 64 && descriptor["instance"] == instance
-                && descriptor["port"].toInt() > 0 && descriptor["port"].toInt() <= 65535,
-            "actual mobile app did not publish its private authenticated automation descriptor");
+        if (!ready) {
+            QString reason = "actual mobile app did not publish its private authenticated automation descriptor";
+            if (this->kind == "android") {
+                try {
+                    const auto activities = QString::fromUtf8(run(
+                        tool, { "-s", device, "shell", "dumpsys", "activity", "activities" }, environment, {}, 3000));
+                    // Relay only the component. The public failure log rejects paths, including slashes.
+                    const QRegularExpression resumed(
+                        QStringLiteral(R"(topResumedActivity=ActivityRecord\{\S+ u\d+ ([\w.]+)/([\w.$]+)\s)"));
+                    const auto match = resumed.match(activities);
+                    if (match.hasMatch() && match.captured(1) != bundle)
+                        reason += QStringLiteral(", foreground package %1 activity %2")
+                                      .arg(match.captured(1), match.captured(2).replace('$', '.'));
+                } catch (const std::runtime_error&) {
+                    // A failed diagnostic must preserve the original timeout.
+                }
+            }
+            throw std::runtime_error(reason.toStdString());
+        }
         require(descriptor["pid"].toInteger() == processPid,
             "actual mobile app capability did not match the launched OS process identity");
         if (this->kind == "android") {
@@ -1215,13 +1235,34 @@ public:
     {
         if (app.state() != QProcess::NotRunning) {
             app.terminate();
-            if (!finish(app, 10000)) {
-                app.kill();
-                app.waitForFinished(5000);
-            }
+            if (!finish(app, AwaitTimeoutMs))
+                return;
         }
+        if (app.exitStatus() != QProcess::CrashExit)
+            return;
+        // A journey that already failed keeps its own reason.
+        if (std::uncaught_exceptions() > 0)
+            unwindingCleanupFailure = QStringLiteral("built Spool crashed (code=%1)").arg(app.exitCode());
+        else
+            propagateAppCrash();
     }
-    void launch(const QString& executable, const QString& origin, const QString& deviceKind)
+    // Ends the app in the middle of a film, when the most is still running.
+    void quitDuringPlayback(const QString& itemId)
+    {
+        command({ "play", itemId, "--from-start" });
+        await(
+            [&] {
+                const auto playback = state(true)["playback"].toObject();
+                return playback["loaded"].toBool() && playback["ready"].toBool();
+            },
+            "the film to quit from did not play");
+        app.terminate();
+        require(finish(app, AwaitTimeoutMs), "built Spool did not quit during playback");
+        if (app.exitStatus() == QProcess::CrashExit)
+            propagateAppCrash();
+    }
+    void launch(
+        const QString& executable, const QString& origin, const QString& deviceKind, const QStringList& media = {})
     {
         if (deviceKind.isEmpty()) {
             app.setProcessEnvironment(environment);
@@ -1235,9 +1276,11 @@ public:
             };
             app.setStandardOutputFile(privateLog("app.stdout.log"));
             app.setStandardErrorFile(privateLog("app.stderr.log"));
+            app.setWorkingDirectory(QFileInfo(screenshotPath).absolutePath());
             app.start(executable,
-                { "--instance", instance, "--data-dir", environment.value("SPOOL_DATA_HOME"), "--provider-store",
-                    origin + '/' });
+                QStringList { "--instance", instance, "--data-dir", environment.value("SPOOL_DATA_HOME"),
+                    "--provider-store", origin + '/' }
+                    + media);
             require(app.waitForStarted(10000), "built Spool could not start");
         } else {
             device = std::make_unique<DeviceSession>(deviceKind, QFileInfo(screenshotPath).absolutePath(), environment);
@@ -2303,17 +2346,20 @@ private:
         return device ? device->blockedProcessSample()
                       : sampleBlockedProcess(app.processId(), QFileInfo(screenshotPath).absolutePath(), environment);
     }
+    [[noreturn]] void propagateAppCrash() const
+    {
+        // The signal skips run()'s handler, which names the phase of every other failure.
+        if (phase)
+            std::cerr << "app-journey: failure phase " << phase->toStdString() << '\n';
+        std::cerr << "app-journey: actual product crashed; private artifacts retained at "
+                  << QFileInfo(screenshotPath).absolutePath().toStdString() << std::endl;
+        SpoolTests::propagateCrash(app.exitCode());
+    }
     void ensureRunning() const
     {
         if (!device && app.state() == QProcess::NotRunning) {
-            if (app.exitStatus() == QProcess::CrashExit) {
-                // The signal skips run()'s handler, which names the phase of every other failure.
-                if (phase)
-                    std::cerr << "app-journey: failure phase " << phase->toStdString() << '\n';
-                std::cerr << "app-journey: actual product crashed; private artifacts retained at "
-                          << QFileInfo(screenshotPath).absolutePath().toStdString() << std::endl;
-                SpoolTests::propagateCrash(app.exitCode());
-            }
+            if (app.exitStatus() == QProcess::CrashExit)
+                propagateAppCrash();
             throw std::runtime_error(QStringLiteral("built Spool exited during the journey (code=%1, status=normal)")
                     .arg(app.exitCode())
                     .toStdString());
@@ -2510,6 +2556,45 @@ QProcessEnvironment isolatedEnvironment(const QString& directory)
 }
 
 namespace AppJourney {
+// A fresh install started with files plays them, and a second start with
+// another file plays that one in the app that is already open. After "--" a
+// name is a file even when it reads like an option of Spool or of Qt.
+void playsFilesFromTheCommandLine(const QString& app, const QString& control, const QString& origin,
+    const QString& film, const QString& artifactDirectory)
+{
+    const QString directory = artifactDirectory + "/command-line";
+    require(QDir().mkpath(directory), "command-line journey directory could not be created");
+    const auto environment = isolatedEnvironment(directory);
+    const QString second = directory + "/second film.mkv";
+    for (const QString& name : { second, directory + "/--platform", directory + "/--version" })
+        require(QFile::copy(film, name), "media fixture could not be copied");
+    Journey journey(control, environment, directory);
+    journey.launch(app, origin, {}, { "--", "--platform", film });
+    const auto plays = [&](const QString& name) {
+        journey.await(
+            [&] {
+                const auto playback = journey.state(true)["playback"].toObject();
+                return playback["loaded"].toBool() && playback["ready"].toBool()
+                    && playback["title"].toString().contains(name);
+            },
+            "a file named on the command line did not play");
+    };
+    plays("--platform");
+    const auto launchAgain = [&](const QStringList& arguments) {
+        QProcess later;
+        later.setProcessEnvironment(environment);
+        later.setWorkingDirectory(directory);
+        later.setStandardErrorFile(QProcess::nullDevice());
+        later.start(app, QStringList { "--data-dir", environment.value("SPOOL_DATA_HOME") } + arguments);
+        require(later.waitForStarted(5000) && finish(later, 15000) && later.exitCode() == 0,
+            "a second launch did not hand over its file");
+    };
+    launchAgain({ second });
+    plays("second film");
+    launchAgain({ "--", "--version" });
+    plays("--version");
+}
+
 int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
 {
     QCoreApplication application(argc, argv);
@@ -2639,6 +2724,11 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                     && !redactedLog.contains(QLatin1String("journey-loopback-token")),
                 "offline app log redaction leaked server URL or token");
         }
+        if (deviceKind.isEmpty() && !emby) {
+            fixturePhase = QStringLiteral("command-line");
+            playsFilesFromTheCommandLine(app, control, fixture.origin(), root.filePath("journey.mkv"), root.path());
+            fixturePhase = QStringLiteral("login");
+        }
         Journey journey(control, environment, root.path());
         journey.trackPhase(fixturePhase);
         journey.launch(app, fixture.origin(), deviceKind);
@@ -2661,7 +2751,9 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.expect(byLabel("Username"));
         journey.text("journey", television);
         journey.command({ "key", "ok" });
-        journey.text("incorrect-password", television);
+        // Desktops select the failed attempt. A remote or touchscreen
+        // leaves the caret at the end so the viewer can finish typing.
+        journey.text("journey-", television);
         journey.command({ "key", "ok" });
         try {
             journey.await(
@@ -2678,12 +2770,12 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                     .arg(fixture.unexpected.size())
                     .toStdString());
         }
-        journey.expect(byLabel("Wrong username or password"));
+        journey.expect(byLabel("Wrong username or password."));
         // Go on iOS's keyboard dismisses it, and Qt's plugin drops the field's
         // focus with it. A person taps the field to type again.
         if (deviceKind == "ios")
             journey.activate(byObject("signInPassword"));
-        journey.text("journey-password", television);
+        journey.text(deviceKind.isEmpty() ? "journey-password" : "password", television);
         // The first library listings fail, as they do when a stalled simulator
         // runs out the provider's request deadline. Home must keep asking and
         // show the library once the server answers, without another visit.
@@ -2726,6 +2818,28 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.expect(byItem(itemId, "libraryResultsGrid"));
         journey.await([&] { return posterVisible(journey.capture()); },
             "browse card is shown but independent fixture artwork is not rendered");
+        // The last step of both desktop journeys. The server still has to hear
+        // where the film stopped, and nothing it does not expect.
+        const auto quitDuringPlayback = [&] {
+            if (!deviceKind.isEmpty())
+                return;
+            fixturePhase = QStringLiteral("quit");
+            const auto reportsBefore = fixture.reports.size();
+            journey.quitDuringPlayback(itemId);
+            const auto stopReported = [&] {
+                return std::any_of(
+                    fixture.reports.cbegin() + reportsBefore, fixture.reports.cend(), [](const QJsonObject& report) {
+                        return report["endpoint"] == "/Sessions/Playing/Stopped" && report["ItemId"] == "journey-movie";
+                    });
+            };
+            // The app is gone, but what it sent last may still wait to be read.
+            QElapsedTimer clock;
+            clock.start();
+            while (!stopReported() && clock.elapsed() < AwaitTimeoutMs)
+                turn();
+            require(stopReported(), "quitting during playback did not report the stop");
+            require(fixture.unexpected.isEmpty(), "quitting sent unexpected or unauthorized traffic");
+        };
         if (smoke) {
             fixturePhase = QStringLiteral("smoke-details");
             journey.activate(byItem(itemId, "libraryResultsGrid"));
@@ -2758,6 +2872,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
             require(fixture.unexpected.isEmpty(), "fixture observed unexpected or unauthorized production traffic");
             require(fixture.connectionsAhead <= fixture.playbackNegotiations,
                 "the player connected to the server ahead of a play that was never resolved");
+            quitDuringPlayback();
             fixturePhase = QStringLiteral("complete");
             std::cout << "app-journey: smoke launch/sign-in/details/playback/back journey completed on "
                       << (deviceKind.isEmpty() ? std::string("desktop") : deviceKind.toStdString()) << '\n';
@@ -2837,6 +2952,28 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.awaitRoute("itemDetails", "returning from nested details lost the library's remote selection", itemId);
         journey.command({ "key", "back" });
         journey.awaitRoute("libraryGrid", "reopened movie did not return to the library before downloading");
+
+        // A genre chip opens its titles over the details; Back retraces the
+        // way there, chip and library included.
+        fixturePhase = QStringLiteral("genre-chip-return");
+        const auto browseShows = [&](int count) {
+            return !journey.state()["browseLoading"].toBool()
+                && journey.command({ "items", "browse" })["count"].toInt(-1) == count;
+        };
+        journey.activate(byItem(itemId, "libraryResultsGrid"));
+        journey.awaitRoute("itemDetails", "the movie did not reopen for its genre", itemId);
+        journey.activate(byLabel("Journey Genre", "shellRouteStack"), true);
+        journey.awaitRoute("libraryGrid", "the genre chip did not open its titles");
+        journey.await([&] { return browseShows(1); }, "the genre grid did not list its one movie");
+        journey.command({ "key", "back" });
+        journey.awaitRoute("itemDetails", "Back from a genre did not return to the movie it was opened from", itemId);
+        journey.command({ "key", "ok" });
+        journey.awaitRoute("libraryGrid", "Back from a genre did not leave the focus on its chip");
+        journey.command({ "key", "back" });
+        journey.awaitRoute("itemDetails", "a second Back from the genre did not return to the movie", itemId);
+        journey.command({ "key", "back" });
+        journey.awaitRoute("libraryGrid", "Back from the movie did not return to its library");
+        journey.await([&] { return browseShows(2); }, "Back to the library still showed the genre's titles");
 
         // Open and operate the real item-menu/download dialog; list is only an observer.
         fixturePhase = QStringLiteral("movie-download");
@@ -3522,6 +3659,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         require(fixture.unboundSockets == 0, "the provider opened an event socket Emby could not pair with a session");
         require(fixture.connectionsAhead <= fixture.playbackNegotiations,
             "the player connected to the server ahead of a play that was never resolved");
+        quitDuringPlayback();
         fixturePhase = QStringLiteral("complete");
         std::cout << (emby ? "app-journey-emby" : "app-journey")
                   << ": real login/filter/retained-details/settings/download/offline/online/repeat/sleep "
@@ -3539,6 +3677,34 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         return 1;
     }
 }
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+int quitCrash(int argc, char **argv)
+{
+    QCoreApplication application(argc, argv);
+    const QString program = application.applicationFilePath();
+    const QStringList child { "--child", "app-journey-quit-crash" };
+    if (application.arguments().contains("--app")) {
+        ::prctl(PR_SET_DUMPABLE, 0); // A crash on purpose, not one to report.
+        std::signal(SIGTERM, [](int) { SpoolTests::propagateCrash(SIGSEGV); });
+        std::cout << "ready" << std::endl;
+        return application.exec();
+    }
+    if (application.arguments().contains("--journey")) {
+        ::prctl(PR_SET_DUMPABLE, 0);
+        Journey journey({}, QProcessEnvironment::systemEnvironment(), QDir::tempPath());
+        journey.app.start(program, child + QStringList { "--app" });
+        return journey.app.waitForReadyRead(10000) ? 0 : 2;
+    }
+    QProcess journey;
+    journey.setProcessChannelMode(QProcess::ForwardedChannels);
+    journey.start(program, child + QStringList { "--journey" });
+    if (journey.waitForFinished(30000) && journey.exitStatus() == QProcess::CrashExit && journey.exitCode() == SIGSEGV)
+        return 0;
+    std::cerr << "app-journey: an app that crashed while it quit did not fail its journey\n";
+    return 1;
+}
+#endif
 } // namespace AppJourney
 
 SPOOL_TEST_MAIN("app-journey")

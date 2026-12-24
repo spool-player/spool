@@ -11,6 +11,8 @@
 #include <QDir>
 #include <QSettings>
 
+#include <algorithm>
+
 namespace Spool {
 
 inline QString localStateDirectory(const QString& dataRoot, const QString& account)
@@ -27,10 +29,19 @@ inline void connectAccountCleanup(ProviderRegistry& providers, LibraryListModel&
             trust.forgetUnusedOrigins(removed, kept, bundleDirectory);
         });
     QObject::connect(&providers, &ProviderRegistry::lastAccountRemoved, &artwork, &ArtworkService::clearCache);
-    QObject::connect(&providers, &ProviderRegistry::accountRemoved, &libraries, [&libraries](const QString& id) {
-        QSettings().remove(libraryViewSettingsGroup(id));
-        libraries.forgetLibraries([&](const QString& library) { return SourceHub::belongsTo(library, id); });
-    });
+    QObject::connect(
+        &providers, &ProviderRegistry::accountRemoved, &libraries, [&providers, &libraries](const QString& id) {
+            QSettings().remove(libraryViewSettingsGroup(id));
+            // Order and hidden entries name only the start of the ID. While
+            // another viewer shares it, an entry may belong to either, so it
+            // goes with the last of them.
+            const auto retained = providers.retainedAccountIds();
+            libraries.forgetLibraries([&](const QString& library) {
+                return SourceHub::belongsTo(library, id) && std::ranges::none_of(retained, [&](const auto& other) {
+                    return SourceHub::belongsTo(library, other);
+                });
+            });
+        });
     // Earlier keys hashed both IDs together. Only the last removal can
     // retire choices for libraries that were never reopened.
     QObject::connect(&providers, &ProviderRegistry::lastAccountRemoved, &libraries,

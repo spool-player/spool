@@ -76,6 +76,7 @@ class AppController final : public QObject {
     Q_PROPERTY(QString upNextEpisodeCode READ upNextEpisodeCode NOTIFY upNextItemChanged)
     Q_PROPERTY(int upNextRemainingSeconds READ upNextRemainingSeconds NOTIFY upNextCountdownChanged)
     Q_PROPERTY(double upNextProgress READ upNextProgress NOTIFY upNextCountdownChanged)
+    Q_PROPERTY(bool upNextHasCredits READ upNextHasCredits NOTIFY upNextCountdownChanged)
     // The playing item and its other copies (empty when it has none, or when
     // a group or live stream pins the source).
     Q_PROPERTY(QString playingItemId READ playingItemId NOTIFY playbackSourcesChanged)
@@ -214,6 +215,10 @@ public:
     {
         return m_upNextCountdown.progress;
     }
+    bool upNextHasCredits() const
+    {
+        return m_upNextCountdown.hasCredits;
+    }
     Q_INVOKABLE void setUpNextScrubbing(bool scrubbing);
     Q_INVOKABLE void playUpNext();
     Q_INVOKABLE void watchUpNextCredits();
@@ -233,6 +238,11 @@ public:
     Q_INVOKABLE void playModel(MovieGridModel *model, bool shuffled = false);
     Q_INVOKABLE void playEpisodicContainer(const QString& seriesId, const QString& seasonId = {});
     Q_INVOKABLE void cancelEpisodicPlaybackSelection();
+    // What the browse grid is showing, for the route it is left on, and that
+    // listing back again. There is one grid, so another visit may have
+    // replaced it; false when nothing had to change.
+    Q_INVOKABLE QVariantMap browsePlace() const;
+    Q_INVOKABLE bool returnToBrowse(const QVariantMap& place);
     Q_INVOKABLE void openNamedCollection(const QString& kind, const QString& name, const QString& collectionType = {});
     Q_INVOKABLE void onMemoryPressure(const QString& level);
     Q_INVOKABLE void clearError();
@@ -314,6 +324,7 @@ private:
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetVisibleModels();
+    void suspendAccountItems(const QString& accountId);
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
     bool hasMissingSourceLibraries() const;

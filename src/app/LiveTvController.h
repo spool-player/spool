@@ -13,6 +13,7 @@
 
 namespace Spool {
 
+class Catalog;
 class LiveTvSource;
 
 // Live TV for the shell: the lineup of one account, what is on now across
@@ -29,7 +30,6 @@ class LiveTvController final : public QObject {
     Q_PROPERTY(bool loadFailed READ loadFailed NOTIFY loadErrorChanged)
     Q_PROPERTY(QString loadError READ loadError NOTIFY loadErrorChanged)
     Q_PROPERTY(bool favoritesOnly READ favoritesOnly WRITE setFavoritesOnly NOTIFY queryChanged)
-    Q_PROPERTY(Spool::MovieItem currentChannel READ currentChannel NOTIFY currentChannelChanged)
     // The channel last asked for: the one being tuned, else the playing one.
     Q_PROPERTY(Spool::MovieItem targetChannel READ targetChannel NOTIFY targetChannelChanged)
     Q_PROPERTY(QString pendingNumber READ pendingNumber NOTIFY pendingNumberChanged)
@@ -53,7 +53,7 @@ public:
         std::function<void(const MovieItem&)> play;
     };
 
-    LiveTvController(LiveTvSource *source, Hooks hooks, QObject *parent = nullptr);
+    LiveTvController(LiveTvSource *source, Hooks hooks, Catalog *catalog = nullptr, QObject *parent = nullptr);
 
     QVariantList accounts() const
     {
@@ -93,10 +93,6 @@ public:
         return m_favoritesOnly;
     }
     void setFavoritesOnly(bool favoritesOnly);
-    MovieItem currentChannel() const
-    {
-        return m_current;
-    }
     MovieItem targetChannel() const
     {
         return m_target.id.isEmpty() ? m_current : m_target;
@@ -121,9 +117,15 @@ public:
     Q_INVOKABLE bool channelDown();
     Q_INVOKABLE bool lastChannel();
     // Channel number entry: digits gather until a pause or a unique match.
-    Q_INVOKABLE void enterDigit(int digit);
+    Q_INVOKABLE void enterDigit(int digit, bool focusOnly = false);
+    Q_INVOKABLE void enterSeparator();
+    Q_INVOKABLE void cancelNumber();
     Q_INVOKABLE bool commitNumber();
     Q_INVOKABLE int rowOfChannel(const QString& channelId) const;
+
+    // A programme sheet has its own request scope, independent of item pages.
+    Q_INVOKABLE void requestProgramme(const QString& itemId);
+    Q_INVOKABLE void cancelProgramme();
 
     // What started playing; a channel becomes the one zapping moves from.
     void notePlaying(const MovieItem& item);
@@ -138,12 +140,12 @@ signals:
     void loadErrorChanged();
     void loadErrorToast(const QString& message);
     void queryChanged();
-    void currentChannelChanged();
     void targetChannelChanged();
     void pendingNumberChanged();
-    void lineupLoaded();
     void numberNotFound(const QString& number);
     void guideRangeChanged();
+    void programmeDetailsReady(const Spool::MovieItem& item, bool failed);
+    void channelSelected(int row);
 
 private:
     void loadLineup();
@@ -157,6 +159,8 @@ private:
 
     LiveTvSource *m_source;
     Hooks m_hooks;
+    Catalog *m_catalog;
+    RequestGeneration m_programmeGeneration;
     QVariantList m_accounts;
     QString m_accountId;
     MovieGridModel m_channels;
@@ -171,6 +175,7 @@ private:
     bool m_favoritesOnly = false;
     MovieItem m_current;
     MovieItem m_previous;
+    bool m_focusOnly = false;
     QString m_pendingNumber;
     QTimer m_numberTimer;
     MovieItem m_target;

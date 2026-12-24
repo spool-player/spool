@@ -1,7 +1,10 @@
 import QtQuick
 import QtTest
 import "../../qml/shell" as Shell
+import "../../qml/primitives/ItemTypes.js" as ItemTypes
+import "../../qml/shell/RoutePolicy.js" as RoutePolicy
 import "../../qml/theme" as ThemeModule
+import "ScreenshotUtils.js" as ScreenshotUtils
 import "SurfaceTestUtils.js" as Utils
 
 TestCase {
@@ -12,8 +15,46 @@ TestCase {
     visible: true
     when: windowShown
     property var menu
+    property var calls: []
+    Rectangle {
+        id: host
+        width: 1280
+        height: 900
+        color: ThemeModule.Theme.bg
+    }
     Item {
         id: returnFocus
+    }
+    QtObject {
+        id: app
+        function playFromModel(model, index, fromStart) {
+            testCase.calls.push(["playFromModel", model.name, index, fromStart])
+        }
+        function playItemId(itemId, fromStart) {
+            testCase.calls.push(["playItemId", itemId, fromStart])
+        }
+        function playEpisodicContainer(seriesId, seasonId) {
+            testCase.calls.push(["playEpisodicContainer", seriesId, seasonId])
+        }
+        function playNextFromItem(item) {
+            testCase.calls.push(["playNextFromItem", item.movieId])
+        }
+    }
+    QtObject {
+        id: collectionEditing
+        function removeItem(containerId, itemId, entryId) {
+            testCase.calls.push(["removeItem", containerId, itemId, entryId])
+        }
+    }
+    // The list a menu was opened from.
+    QtObject {
+        id: list
+        readonly property string name: "list"
+        property var rows: []
+        readonly property int count: rows.length
+        function get(index) {
+            return rows[index]
+        }
     }
     QtObject {
         id: sources
@@ -81,8 +122,7 @@ TestCase {
     Component {
         id: menuComponent
         Shell.ItemContextMenu {
-            width: testCase.width
-            height: testCase.height
+            anchors.fill: parent
             onClosed: returnFocus.forceActiveFocus()
         }
     }
@@ -112,6 +152,8 @@ TestCase {
         SurfaceFixture.install("ItemState", state)
         SurfaceFixture.install("Browse", browse)
         SurfaceFixture.install("Libraries", libraries)
+        SurfaceFixture.install("App", app)
+        SurfaceFixture.install("CollectionEditing", collectionEditing)
     }
     function init() {
         ThemeModule.Metrics.keyboardFocusActive = true
@@ -123,13 +165,20 @@ TestCase {
         downloads.enabled = false
         downloads.existing = false
         browse.viewKind = ""
+        calls = []
+        list.rows = []
         closedSpy.clear()
         providerSpy.clear()
         favoriteSpy.clear()
         playedSpy.clear()
-        menu = createTemporaryObject(menuComponent, testCase)
+        menu = createTemporaryObject(menuComponent, host)
         verify(menu)
         closedSpy.target = menu
+    }
+    function cleanup() {
+        host.width = 1280
+        host.height = 900
+        ScreenshotUtils.resetMetrics(ThemeModule.Metrics, returnFocus)
     }
     function open(item, context) {
         verify(menu.openForItem(item || {
@@ -146,6 +195,246 @@ TestCase {
     }
     function settle(actions) {
         sources.itemActionsReady(menu.actionsRequest, actions || [], "")
+    }
+    function choose(action) {
+        verify(option(action), action + " is offered")
+        menu.activateMenuIndex(menu.menuOptions.indexOf(option(action)))
+        verify(!menu.opened, action + " closes the menu")
+    }
+    function film(values) {
+        return SurfaceFixture.mediaItem(Object.assign({
+                                                          movieId: "fixture-film",
+                                                          itemType: "Movie",
+                                                          title: "Fixture film",
+                                                          runtimeTicks: 72000000000
+                                                      }, values || {}))
+    }
+
+    function test_playComesFirst() {
+        open(film(), {
+                 source: "resumeItems"
+             })
+        settle()
+        compare(menu.menuOptions[0].action, "play")
+        compare(menu.menuOptions[0].label, "Play")
+        verify(!option("playFromStart"), "a title with no progress has one way to play")
+        choose("play")
+        compare(calls, [["playItemId", "fixture-film", false]])
+
+        calls = []
+        open(film({
+                      resumeTicks: 36000000000
+                  }))
+        settle()
+        compare(menu.menuOptions.slice(0, 2).map(entry => entry.label), ["Resume", "Play from beginning"])
+        choose("play")
+        compare(calls, [["playItemId", "fixture-film", false]])
+        open(film({
+                      resumeTicks: 36000000000
+                  }))
+        choose("playFromStart")
+        compare(calls[1], ["playItemId", "fixture-film", true])
+    }
+
+    function test_playKeepsTheListItWasOpenedFrom() {
+        const twice = film({
+                               playlistItemId: "second"
+                           })
+        list.rows = [film({
+                              movieId: "other"
+                          }), film({
+                                       playlistItemId: "first"
+                                   }), twice]
+        const place = {
+            model: list,
+            index: 2
+        }
+        open(twice, place)
+        choose("play")
+        compare(calls, [["playFromModel", "list", 2, false]], "the chosen copy plays, not the first of the same title")
+
+        // The list can refresh under an open menu.
+        calls = []
+        open(twice, place)
+        list.rows = [twice]
+        choose("play")
+        compare(calls, [["playFromModel", "list", 0, false]])
+
+        calls = []
+        open(twice, place)
+        list.rows = [film({
+                              movieId: "other"
+                          }), film({
+                                       movieId: "another"
+                                   }), film({
+                                                playlistItemId: "first"
+                                            })]
+        choose("play")
+        compare(calls, [["playItemId", "fixture-film", false]], "its twin in the same row is not played instead")
+
+        calls = []
+        open(twice, place)
+        list.rows = []
+        choose("play")
+        compare(calls, [["playItemId", "fixture-film", false]])
+    }
+
+    function test_seriesAndSeasonsPlayTheirNextEpisode() {
+        open(film({
+                      movieId: "show",
+                      itemType: "Series"
+                  }))
+        compare(menu.menuOptions[0].label, "Play")
+        choose("play")
+        open(film({
+                      movieId: "season",
+                      seriesId: "show",
+                      itemType: "Season"
+                  }))
+        compare(menu.menuOptions[0].label, "Play")
+        choose("play")
+        compare(calls, [["playEpisodicContainer", "show", ""], ["playEpisodicContainer", "show", "season"]])
+
+        // They play whichever episode is next, so there is no beginning to
+        // play from; their details page offers none either.
+        for (const type of ["Series", "Season"]) {
+            open(film({
+                          itemType: type,
+                          seriesId: "show",
+                          resumeTicks: 36000000000
+                      }))
+            verify(option("play"), type)
+            verify(!option("playFromStart"), type)
+            menu.closeMenu()
+        }
+    }
+
+    function test_playAndQueueFollowWhatTheQueueTakes_data() {
+        return Object.keys(ItemTypes.TYPE_LABELS).map(type => {
+            return {
+                tag: type
+            }
+        })
+    }
+    function test_playAndQueueFollowWhatTheQueueTakes(data) {
+        const item = film({
+                              itemType: data.tag,
+                              tunable: data.tag === "TvChannel"
+                          })
+        open(item)
+        compare(Boolean(option("playNext")), item.playable)
+        compare(Boolean(option("addQueue")), item.playable)
+        compare(Boolean(option("play")), item.playable || data.tag === "Series")
+        menu.closeMenu()
+
+        // The stand-in a details page uses while its item is still loading.
+        open(RoutePolicy.detailsContext({
+                                            itemId: "fixture-item",
+                                            itemType: data.tag
+                                        }, null).item)
+        compare(Boolean(option("playNext")), item.playable && data.tag !== "TvChannel",
+                "a stand-in is offered to the queue only when its type can be queued")
+    }
+
+    function test_removeFromPlaylistOrCollection_data() {
+        return [
+                    {
+                        tag: "playlist",
+                        view: "playlist",
+                        label: "Remove from playlist",
+                        entry: "occurrence-2"
+                    },
+                    {
+                        tag: "collection",
+                        view: "boxset",
+                        label: "Remove from collection",
+                        entry: ""
+                    }
+                ]
+    }
+    function test_removeFromPlaylistOrCollection(data) {
+        const item = film({
+                              playlistItemId: data.entry
+                          })
+        const place = {
+            containerId: "fixture-container"
+        }
+        browse.viewKind = data.view
+        open(item, place)
+        verify(!option("removeEntry"), "an account that cannot edit its lists is not offered removal")
+        menu.closeMenu()
+
+        sources.canEdit = true
+        open(item)
+        verify(!option("removeEntry"), "a title outside the list, such as one on Home, is not in it")
+        menu.closeMenu()
+
+        open(item, place)
+        settle([
+                   {
+                       id: "playlist",
+                       label: "Add to playlist"
+                   }
+               ])
+        compare(option("removeEntry").label, data.label)
+        compare(menu.menuOptions.slice(-3).map(entry => entry.label), ["Add to playlist", data.label, "Media info"],
+                "the one entry that cannot be undone sits apart from the common ones")
+        choose("removeEntry")
+        compare(calls, [["removeItem", "fixture-container", "fixture-film", data.entry]])
+    }
+
+    function test_menuAtReviewSizes_data() {
+        return [
+                    {
+                        tag: "412x915",
+                        width: 412,
+                        height: 915,
+                        touch: true
+                    },
+                    {
+                        tag: "1047x790",
+                        width: 1047,
+                        height: 790,
+                        touch: false
+                    },
+                    {
+                        tag: "1440x900",
+                        width: 1440,
+                        height: 900,
+                        touch: false
+                    }
+                ]
+    }
+    function test_menuAtReviewSizes(data) {
+        host.width = data.width
+        host.height = data.height
+        tryCompare(menu, "width", data.width)
+        tryCompare(menu, "height", data.height)
+        ScreenshotUtils.applySize(ThemeModule.Metrics, data, returnFocus)
+        sources.canEdit = true
+        sources.canDownload = true
+        downloads.supported = true
+        downloads.enabled = true
+        browse.viewKind = "playlist"
+        const rows = open(film({
+                                   resumeTicks: 36000000000,
+                                   playlistItemId: "occurrence"
+                               }), {
+                              containerId: "fixture-container"
+                          })
+        settle([
+                   {
+                       id: "playlist",
+                       label: "Add to playlist",
+                       icon: "playlist_add"
+                   }
+               ])
+        const panel = findChild(menu, "itemContextMenuPanel")
+        tryVerify(() => panel.height === menu.menuPanelHeight)
+        verify(panel.x >= 0 && panel.x + panel.width <= host.width)
+        verify(panel.y >= 0 && panel.y + panel.height <= host.height)
+        compare(rows.contentHeight <= rows.height + 1, true, "every action fits without scrolling")
+        ScreenshotUtils.save(testCase, host, "item-menu-" + data.tag)
     }
 
     function test_downloadCapabilityMatrix_data() {

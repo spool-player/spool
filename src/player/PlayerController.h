@@ -26,9 +26,7 @@
 #include <QUrl>
 #include <QVariant>
 
-#ifdef Q_OS_ANDROID
-#include <QFile>
-#endif
+#include "../common/LentFile.h"
 
 #include <atomic>
 #include <functional>
@@ -61,7 +59,6 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QString mediaKind READ mediaKind NOTIFY playbackStateChanged)
     Q_PROPERTY(bool paused READ paused NOTIFY playbackStateChanged)
     Q_PROPERTY(QString title READ title NOTIFY playbackStateChanged)
-    Q_PROPERTY(QString statusText READ statusText NOTIFY playbackStateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY playbackStateChanged)
     Q_PROPERTY(bool buffering READ buffering NOTIFY playbackStateChanged)
     Q_PROPERTY(bool bufferingShown READ bufferingShown NOTIFY playbackStateChanged)
@@ -75,7 +72,6 @@ class PlayerController final : public QObject {
     Q_PROPERTY(qint64 delayedFrames READ delayedFrames NOTIFY performanceStatsChanged)
     Q_PROPERTY(double outputFps READ outputFps NOTIFY performanceStatsChanged)
     Q_PROPERTY(double containerFps READ containerFps NOTIFY performanceStatsChanged)
-    Q_PROPERTY(bool subtitlesEnabled READ subtitlesEnabled NOTIFY tracksChanged)
     Q_PROPERTY(QStringList subtitleTracks READ subtitleTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedSubtitleIndex READ selectedSubtitleIndex NOTIFY tracksChanged)
     Q_PROPERTY(int secondarySubtitleIndex READ secondarySubtitleIndex NOTIFY tracksChanged)
@@ -125,7 +121,6 @@ public:
     {
         return m_session.itemId;
     }
-    QString statusText() const;
     QString errorText() const;
     bool buffering() const;
     // Out of data for long enough that the viewer should be told why nothing
@@ -206,7 +201,6 @@ public:
             metrics.insert(it.key(), it.value());
         return metrics;
     }
-    bool subtitlesEnabled() const;
     QStringList subtitleTracks() const;
     int selectedSubtitleIndex() const;
     QStringList audioTracks() const;
@@ -264,6 +258,12 @@ public:
     Q_INVOKABLE void play(const Spool::PlaybackSession& session, bool startPaused = false, bool restartActive = false);
     void playLocalFiles(const QList<QUrl>& urls, qint64 startTicks = 0, bool muted = false);
     bool appendLocalFiles(const QList<QUrl>& urls);
+    // Where the player gets files another app lent. They are opened already,
+    // and each is handed over once.
+    void setLentFiles(std::function<LentFile(const QUrl&)> take)
+    {
+        m_takeLentFile = std::move(take);
+    }
     bool localPlaylist() const
     {
         return m_localPlaylist;
@@ -475,14 +475,23 @@ private:
     friend struct GroupPlaybackControllerTestAccess;
     friend struct LiveTvAppTestAccess;
     QHash<int, QByteArray> m_mpvKeys;
+    struct LocalFile {
+        QUrl url;
+        // Open already when another app lent it.
+        LentFile lent;
+    };
+    QList<LocalFile> localFiles(const QList<QUrl>& urls) const;
     void playSession(
-        const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, bool restartActive);
+        const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, bool restartActive);
     void finishPlaySession(
-        const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, quint64 generation);
-    void completePlaySessionLoad(const PlaybackSession& session, const QList<QUrl>& localFiles, quint64 generation);
+        const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, quint64 generation);
+    void completePlaySessionLoad(
+        const PlaybackSession& session, const QList<LocalFile>& localFiles, quint64 generation);
     void refreshLocalPlaylist();
+    void releaseLentFiles(const QSet<QByteArray>& listed);
     void beginLocalEntry(qint64 entryId);
-    bool loadLocalFiles(const QList<QUrl>& urls);
+    bool loadLocalFiles(const QList<LocalFile>& files);
+    void setMediaKind(const QString& kind);
     bool m_localPlaylist = false;
     bool m_liveStreamReleased = false;
     bool m_localEntryStarted = false;
@@ -590,7 +599,6 @@ private:
     bool beginRelativeSeekCommand(double deltaSeconds);
     void stepChapter(int delta);
     void flushPendingSeek();
-    void updatePlaybackStatusText();
     void notifyPlaybackStateChanged();
     void setPositionSeconds(double seconds, bool publishImmediately = false);
     void notifyPositionChanged();
@@ -633,10 +641,10 @@ private:
     TrickplayService *m_trickplay = nullptr;
     PlaybackSession m_session;
     PlaybackReporter m_reporter;
-#ifdef Q_OS_ANDROID
+    std::function<LentFile(const QUrl&)> m_takeLentFile;
+    // Files other apps lent to this session, held while its core may read them.
     // Declared before the lifecycle so its destructor also runs after mpv's.
-    QFile m_contentPlaybackFile;
-#endif
+    std::vector<LentFile> m_lentFiles;
     MpvLifecycle m_mpvLifecycle;
     quint64 m_mpvTeardownGeneration = 0;
     quint64 m_mpvEventGeneration = 0;
@@ -791,7 +799,6 @@ private:
     int m_initialSubtitleAdds = 0;
     bool m_backAllowed = true;
     QString m_title;
-    QString m_statusText = QStringLiteral("Ready");
     QString m_errorText;
     int m_mpvEndReason = -1;
     int m_mpvEndError = 0;

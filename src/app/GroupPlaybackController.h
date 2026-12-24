@@ -99,7 +99,6 @@ class GroupPlaybackController final : public GroupPlayback {
     Q_PROPERTY(QVariantList groups READ groups NOTIFY groupsChanged)
     Q_PROPERTY(bool loadingGroups READ loadingGroups NOTIFY groupsChanged)
     Q_PROPERTY(bool available READ available NOTIFY availableChanged)
-    Q_PROPERTY(QString currentGroupId READ currentGroupId NOTIFY groupChanged)
     Q_PROPERTY(QString currentGroupName READ currentGroupName NOTIFY groupChanged)
     Q_PROPERTY(bool enabled READ enabled NOTIFY groupChanged)
     Q_PROPERTY(QStringList participants READ participants NOTIFY groupChanged)
@@ -133,10 +132,6 @@ public:
         return !m_loadingGroups.isEmpty();
     }
     bool available() const;
-    QString currentGroupId() const
-    {
-        return m_groupId;
-    }
     QString currentGroupName() const
     {
         return m_groupName;
