@@ -132,6 +132,8 @@ SPOOL_TEST_MAIN("user-error-formatter")
 
     for (const QString& safe : { QStringLiteral("This folder is read-only. Choose another folder."),
              QStringLiteral("That PIN wasn't accepted. Try again."), QStringLiteral("Sign in to Carol again"),
+             QStringLiteral("Maximum number of streams reached (2 of 2)."), QStringLiteral("All streams in use: 2/2"),
+             QStringLiteral("Closed for maintenance until 10:30."),
              QString::fromUtf8("Ce dossier est indisponible. Réessayez."),
              QString::fromUtf8("Android could not open the ‘Install unknown apps’ setting."),
              QStringLiteral("Try again. ").repeated(16).trimmed() }) {

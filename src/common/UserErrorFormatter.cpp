@@ -70,7 +70,8 @@ bool UserErrorFormatter::plainWords(const QString& text)
     static const QRegularExpression word(QStringLiteral(
         // Letters, an apostrophe or hyphen between them; 4K and v3 are words.
         "^(?:\\d{0,4}[\\p{L}\\p{M}]+(?:['\u2019\u2010-][\\p{L}\\p{M}]+)*\\d{0,2}"
-        "|\\d{1,5}(?:st|nd|rd|th)?|\\d{1,2}(?::\\d{2}){1,2}|\\d{1,2}(?:\\.\\d{1,2}){1,2}|\\d{1,3},\\d{3}"
+        "|\\d{1,5}(?:st|nd|rd|th)?|\\d{1,3}/"
+        "\\d{1,3}|\\d{1,2}(?::\\d{2}){1,2}(?:[ap]m)?|\\d{1,2}(?:\\.\\d{1,2}){1,2}|\\d{1,3},\\d{3}"
         "|\\p{L}(?:\\.\\p{L})+)$"));
     static const QRegularExpression edges(QStringLiteral("^[(\"'\u2018\u201C]+|[)\"'\u2019\u201D.,;:!?\u2026]+$"));
     // French sets a hard space before some marks. Line breaks and tabs are no
@@ -94,7 +95,7 @@ bool UserErrorFormatter::readable(const QString& text)
     // A response body is untrusted even if it contains a helpful-looking field.
     // Reject the whole body rather than extracting or truncating arbitrary data.
     static const QRegularExpression unsafe = pattern(
-        R"([{}\[\]<>\\=:@/|`"&%_]|\b(?:token|password|secret|authorization|bearer|cookie|api.?key|stack|traceback|exception|launch\w*|payload\w*|jellyfin|nginx|apache|kestrel|http|stacktrace|sql|errno|hresult|mpv|system\.|internal server error)\b)");
+        R"([{}\[\]<>\\=@|`"&%_]|\b(?:token|password|secret|authorization|bearer|cookie|api.?key|stack|traceback|exception|launch\w*|payload\w*|jellyfin|nginx|apache|kestrel|http|stacktrace|sql|errno|hresult|mpv|system\.|internal server error)\b)");
     if (unsafe.match(text).hasMatch())
         return false;
     // Long opaque identifiers and filenames with implementation suffixes

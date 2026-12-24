@@ -60,7 +60,8 @@ SPOOL_TEST_MAIN("provider-issue")
     for (const char *words :
         { "Needs version 1.32.5 or later.", "At 9 a.m. the U.S. list changes, 10:30:15 at the latest.",
             "These streams are torrents, which need a streaming server.",
-            "Watching in 4K needs a \u2018Premium\u2019 plan (v2).",
+            "Watching in 4K needs a \u2018Premium\u2019 plan (v2).", "Maximum number of streams reached (2 of 2).",
+            "All streams in use: 2/2", "Closed for maintenance until 10:30.", "Back at 10:30pm",
             "The server\u2019s sign-in ended \u2014 sign in again!", "Le serveur n'a pas r\u00E9pondu\u2026" }) {
         require(
             !rejected(issue(QStringLiteral("plain_words"), QStringLiteral("error"), QString::fromUtf8(words))), words);
@@ -73,6 +74,15 @@ SPOOL_TEST_MAIN("provider-issue")
     require(
         rejected(issue(QStringLiteral("empty"), QStringLiteral("error"), QStringLiteral("   "))), "a blank summary");
     require(!Issue::decodeIssue(QStringLiteral("not a map")).has_value(), "a value that is not an issue");
+    // Words that may not be shown do not take a valid way out with them.
+    for (const char *action : { "signIn", "settings", "retry" }) {
+        const auto kept = Issue::decodeIssue(issue(QStringLiteral("busy_server"), QStringLiteral("error"),
+            QStringLiteral("Ask at media.example.net"), { { QStringLiteral("action"), QLatin1String(action) } }));
+        require(kept && kept->value(QStringLiteral("action")) == QLatin1String(action)
+                && !kept->value(QStringLiteral("summary")).toString().isEmpty()
+                && !kept->value(QStringLiteral("summary")).toString().contains(QStringLiteral("example")),
+            "an action stays, with Spool's own words");
+    }
 
     // Detail lines and labels are dropped on their own; the issue stays.
     const QVariantList details { QStringLiteral("One"), QStringLiteral("Two"), QStringLiteral("see https://x.invalid"),
