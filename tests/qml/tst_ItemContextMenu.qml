@@ -200,6 +200,13 @@ TestCase {
         compare(row.Accessible.role, Accessible.MenuItem)
         compare(row.Accessible.name, "Add favourite")
         compare(row.Accessible.focusable, true)
+        // Something that can be turned on says that it is off.
+        compare(row.Accessible.checkable, true)
+        compare(row.Accessible.checked, false)
+        const watched = list.itemAtIndex(menu.menuOptions.findIndex(entry => entry.action === "played"))
+        compare(watched.Accessible.checkable, true)
+        const info = list.itemAtIndex(menu.menuOptions.findIndex(entry => entry.action === "info"))
+        compare(info.Accessible.checkable, false, "opening something turns nothing on")
         row.Accessible.pressAction()
         compare(favoriteSpy.count, 1)
         compare(menu.opened, false)

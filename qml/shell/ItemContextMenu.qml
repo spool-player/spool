@@ -227,6 +227,7 @@ FocusScope {
                                  action: "played",
                                  icon: playedState ? "visibility" : "visibility_off",
                                  label: playedState ? "Mark unwatched" : "Mark watched",
+                                 checkable: true,
                                  checked: playedState
                              })
                 if (partialEpisode)
@@ -241,6 +242,7 @@ FocusScope {
                              action: "favorite",
                              icon: favoriteState ? "favorite" : "favorite_border",
                              label: favoriteState ? "Remove favourite" : "Add favourite",
+                             checkable: true,
                              checked: favoriteState
                          })
             const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
@@ -557,6 +559,7 @@ FocusScope {
                 width: menuList.width
                 label: modelData.label || ""
                 iconName: modelData.icon || "more_horiz"
+                checkable: Boolean(modelData.checkable)
                 checked: Boolean(modelData.checked)
                 destructive: Boolean(modelData.destructive)
                 actionable: modelData.enabled !== false
