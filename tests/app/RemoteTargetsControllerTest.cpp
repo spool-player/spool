@@ -111,6 +111,36 @@ SPOOL_TEST_MAIN("remote-targets")
         QCoro::waitFor(hub.call(account, "setup", { { "listDelay", n == 0 ? 300 : 30 } }));
     }
     const QString account = accounts.first();
+    {
+        MovieItem episode;
+        episode.id = hub.scoped(account, "episode");
+        episode.itemType = "Episode";
+        episode.seriesName = "Northern Lights";
+        episode.seasonNumber = 2;
+        episode.episodeNumber = 5;
+        episode.runtimeTicks = 27000000000LL;
+        const auto row = hub.remoteQueueRow(episode);
+        require(row.value("subtitle") == "Northern Lights · S02E05"
+                && row.value("runtimeTicks").toLongLong() == episode.runtimeTicks,
+            "queue episode shows series, code and duration");
+
+        episode.episodeNumberEnd = 6;
+        require(hub.remoteQueueRow(episode).value("subtitle") == "Northern Lights · S02E05–E06",
+            "a double episode includes both episode numbers");
+
+        MovieItem track;
+        track.id = hub.scoped(account, "track");
+        track.itemType = "Audio";
+        track.albumArtist = "Night Train";
+        track.year = 2023;
+        require(hub.remoteQueueRow(track).value("subtitle") == track.albumArtist, "queue track shows the artist");
+
+        MovieItem film;
+        film.id = hub.scoped(account, "film");
+        film.itemType = "Movie";
+        film.year = 2024;
+        require(hub.remoteQueueRow(film).value("subtitle") == "2024", "queue film shows the year");
+    }
     const QString targetA = hub.scoped(account, "a");
     const QString targetB = hub.scoped(account, "b");
     const auto stats = [&] { return QCoro::waitFor(hub.call(account, "stats")); };
@@ -165,15 +195,21 @@ SPOOL_TEST_MAIN("remote-targets")
     require(remote.state().value("item").toMap().value("id") == hub.scoped(account, "a-movie")
             && !remote.state().contains("volume"),
         "media IDs are account scoped and unknown volume is not fabricated");
+    QString observedOwner;
     QString observedTarget;
     const auto remoteEvents = QObject::connect(
         &hub, &SourceHub::accountEvent, [&](const QString& owner, const QString& type, const QVariantMap& payload) {
-            if (owner == account && type == "remoteChanged")
+            if (type == "remoteChanged") {
+                observedOwner = owner;
                 observedTarget = payload.value("targetId").toString();
+            }
         });
     publish({ { "targetId", "b" } });
-    waitUntil([&] { return observedTarget == targetB; }, "outbound events cross the hub with scoped target identity");
+    waitUntil([&] { return observedOwner == account && observedTarget == targetB; },
+        "outbound events cross the hub with scoped target identity");
     QCoro::waitFor(hub.call(accounts[1], "publish", { { "targetId", "a" } }));
+    waitUntil([&] { return observedOwner == accounts[1] && observedTarget == hub.scoped(accounts[1], "a"); },
+        "the other account's event reaches the hub");
     require(stats().value("stateReads").toList().isEmpty(),
         "another target or another account cannot invalidate the selected target");
     QObject::disconnect(remoteEvents);

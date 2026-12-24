@@ -27,6 +27,17 @@ FocusScope {
     readonly property bool contentReady: true
     property bool choosing: true
     property bool queueOpen: false
+    property string queueAction: ""
+    property var pendingEdit: null
+    readonly property bool editingQueue: pendingEdit !== null && (remote.commandBusy || remote.queueBusy)
+    // OK may go down on one occurrence and come up on its replacement.
+    readonly property string activationKey: focusedRow?.entry ? queueAction + ":" + focusedKey : ""
+    property bool moveMenuOpen: false
+    readonly property var focusedRow: rows[focusedIndex]
+    onFocusedKeyChanged: {
+        queueAction = ""
+        moveMenuOpen = false
+    }
     property string focusedKey: compact ? "target:" : "chooser"
     property string editingKey: ""
     property real editedValue: 0
@@ -58,7 +69,8 @@ FocusScope {
     readonly property int focusedIndex: rows.findIndex(row => row.key === focusedKey)
     property int menuAnchor: 0
     readonly property int lastFocusedIndex: menuIndex(Math.min(menuAnchor, rows.length - 1), 1)
-    onFocusedIndexChanged: if (focusedIndex >= 0 && !rows[focusedIndex].section)
+    onFocusedIndexChanged: if (focusedIndex >= 0 && !rows[focusedIndex].section && rows[focusedIndex].key
+                                   !== "queueHint")
                                menuAnchor = focusedIndex
     readonly property var preview: snapshot.preview || null
     readonly property bool previewActive: visible && !customContext && editingKey === "seek" && preview !== null
@@ -200,8 +212,7 @@ FocusScope {
                             }))
         }
         if (shuffle)
-            result.push(row("shuffle", snapshot.shuffled ? "Disable shuffle" : "Enable shuffle", "shuffle", {
-                                checked: snapshot.shuffled,
+            result.push(row("shuffle", snapshot.shuffled ? qsTr("Shuffle: On") : qsTr("Shuffle: Off"), "shuffle", {
                                 command: {
                                     action: "shuffle",
                                     value: !snapshot.shuffled
@@ -211,57 +222,44 @@ FocusScope {
         result.push(row("queue", queueOpen ? "Hide queue" : "Show queue", "queue_music"))
         if (queueOpen) {
             const entries = remote.queue || []
+            const remove = selected.queueEditing !== "none" && supports("queueRemove")
+            const move = selected.queueEditing !== "none" && supports("queueMove")
+            if (selected.queueEditing === "replace" && (remove || move) && snapshot.currentEntryId)
+                result.push(row("queueHint", qsTr("Moving or removing a title briefly interrupts playback."), "", {
+                                    enabled: false
+                                }))
             for (let i = 0; i < entries.length; ++i) {
                 const entry = entries[i]
-                const prefix = "entry:" + entry.entryId
-                result.push(row(prefix, String(i + 1) + ". " + entry.title, "play_arrow", {
-                                    entryId: entry.entryId,
-                                    checked: snapshot.currentEntryId === entry.entryId,
-                                    enabled: supports("queuePlay"),
-                                    command: {
-                                        action: "queuePlay",
-                                        entryId: entry.entryId
-                                    }
+                const entryId = entry.entryId
+                const loadAdjacent = move && i + 1 === entries.length && remote.queueHasMore
+                result.push(row("entry:" + entryId, entry.title, "", {
+                                    entry: entry,
+                                    position: i + 1,
+                                    loadAdjacent: loadAdjacent,
+                                    command: supports("queuePlay") ? {
+                                                                         action: "queuePlay",
+                                                                         entryId: entryId
+                                                                     } : null,
+                                    remove: remove ? {
+                                                         action: "queueRemove",
+                                                         entryId: entryId
+                                                     } : null,
+                                    up: move && i > 0 ? {
+                                                            action: "queueMove",
+                                                            entryId: entryId,
+                                                            index: i - 1,
+                                                            afterEntryId: i > 1 ? entries[i - 2].entryId : null
+                                                        } : null,
+                                    down: move && i + 1 < entries.length ? {
+                                                                               action: "queueMove",
+                                                                               entryId: entryId,
+                                                                               index: i + 1,
+                                                                               afterEntryId: entries[i + 1].entryId
+                                                                           } : null
                                 }))
-                if (supports("queueRemove") && selected.queueEditing !== "none")
-                    result.push(row(prefix + ":remove", "Remove “" + entry.title + "”", "remove_circle_outline", {
-                                        entryId: entry.entryId,
-                                        command: {
-                                            action: "queueRemove",
-                                            entryId: entry.entryId
-                                        }
-                                    }))
-                if (supports("queueMove") && selected.queueEditing !== "none") {
-                    if (i > 0)
-                        result.push(row(prefix + ":up", "Move up", "arrow_upward", {
-                                            entryId: entry.entryId,
-                                            command: {
-                                                action: "queueMove",
-                                                entryId: entry.entryId,
-                                                index: i - 1,
-                                                afterEntryId: i > 1 ? entries[i - 2].entryId : null
-                                            }
-                                        }))
-                    if (i + 1 < entries.length)
-                        result.push(row(prefix + ":down", "Move down", "arrow_downward", {
-                                            entryId: entry.entryId,
-                                            command: {
-                                                action: "queueMove",
-                                                entryId: entry.entryId,
-                                                index: i + 1,
-                                                afterEntryId: entries[i + 1].entryId
-                                            }
-                                        }))
-                    else if (remote.queueHasMore)
-                        result.push(row(prefix + ":down", "Load next queue page to move down", "expand_more", {
-                                            entryId: entry.entryId,
-                                            loadAdjacent: true,
-                                            enabled: !remote.queueBusy
-                                        }))
-                }
             }
             if (remote.queueHasMore)
-                result.push(row("more", "Load more queue entries", "expand_more", {
+                result.push(row("more", qsTr("Load more"), "expand_more", {
                                     enabled: !remote.queueBusy
                                 }))
             result.push(row("queueRefresh", "Refresh queue", "refresh", {
@@ -278,7 +276,11 @@ FocusScope {
     }
     onVisibleChanged: syncVisibility()
     onChoosingChanged: syncVisibility()
-    onQueueOpenChanged: syncVisibility()
+    onQueueOpenChanged: {
+        if (!queueOpen)
+            pendingEdit = null
+        syncVisibility()
+    }
     onAttachedChanged: {
         editingKey = ""
         if (!attached) {
@@ -295,7 +297,18 @@ FocusScope {
                 root.previewFrame = ({})
             root.previewSelectionPending = root.previewActive
         }
+        function onQueueChanged() {
+            // A state poll can arrive between command completion and the
+            // replacement queue. Retire the edit only after the rows update.
+            const edit = root.pendingEdit
+            if (edit)
+                Qt.callLater(() => {
+                    if (root.pendingEdit === edit && !root.editingQueue)
+                        root.pendingEdit = null
+                })
+        }
         function onSelectionChanged() {
+            root.pendingEdit = null
             root.editingKey = ""
             root.customContext = null
             root.syncVisibility()
@@ -330,19 +343,45 @@ FocusScope {
             menu.remove(first, menu.count - first - tail)
         for (let i = first; i < rows.length - tail; ++i)
             menu.insert(i, {
-                            key: rows[i].key
+                            key: rows[i].key,
+                            kind: rows[i].entry ? "entry" : rows[i].key
                         })
-        if (!rows.some(entry => entry.key === focusedKey) && !headerFocused) {
-            focusedKey = rows[lastFocusedIndex]?.key || ""
+        const edit = pendingEdit
+        let focused = rows.find(entry => entry.key === focusedKey)
+        if (!focused && !headerFocused) {
+            if (attached && edit?.key === focusedKey) {
+                // Replacing a queue can give every occurrence a new ID.
+                const destination = remote.queue[Math.min(edit.index, remote.queue.length - 1)]
+                // A failed poll can empty the list until the edit reloads it.
+                if (!destination && (remote.commandBusy || remote.queueBusy))
+                    return
+                const selectedAction = queueAction
+                const moved = edit.action !== "remove" && edit.itemId && remote.queue[edit.index]?.itemId
+                      === edit.itemId
+                focusedKey = destination ? "entry:" + destination.entryId : "queue"
+                if (moved)
+                    queueAction = selectedAction
+            } else if (attached && focusedKey.startsWith("entry:")) {
+                const next = rows[menuAnchor]?.entry ? rows[menuAnchor] : rows[menuAnchor - 1]
+                focusedKey = next?.entry ? next.key : "queue"
+            } else
+                focusedKey = rows[lastFocusedIndex]?.key || ""
+            focused = rows.find(entry => entry.key === focusedKey)
             editingKey = ""
             Qt.callLater(revealFocusedRow)
+        }
+        if (queueAction && !hasAction(focused, queueAction)) {
+            const other = queueAction === "up" ? "down" : "up"
+            queueAction = queueAction !== "remove" && hasAction(focused, other) ? other : ""
+            if (!queueAction)
+                moveMenuOpen = false
         }
     }
     onSeekKnownChanged: if (!seekKnown && focusedKey === "seek") {
                             editingKey = ""
                             focusMenu(lastFocusedIndex)
                         }
-    onTransportChanged: if (!headerFocused && focusedIndex < 0 && rows.length)
+    onTransportChanged: if (!headerFocused && focusedIndex < 0 && rows.length && pendingEdit?.key !== focusedKey)
                             focusMenu(lastFocusedIndex)
     function revealFocusedRow() {
         if (visible && Metrics.keyboardFocusActive && focusedIndex >= 0) {
@@ -353,8 +392,8 @@ FocusScope {
     function actionable(entry) {
         if (!entry || !entry.enabled)
             return false
-        if (entry.entryId && remote.queueBusy)
-            return false
+        if (entry.entry)
+            return Boolean(entry.command) && !remote.queueBusy && !remote.commandBusy
         if (entry.command || entry.key === "transfer")
             return !remote.commandBusy
         return !remote.busy || (entry.key !== "refresh" && !entry.targetId)
@@ -411,7 +450,9 @@ FocusScope {
     }
     function pressTransport(key) {
         editingKey = ""
-        focusedKey = key
+        // A skip from the transport must leave the queue selection in place.
+        if (!focusedRow?.entry || key === "toggle")
+            focusedKey = key
         InputKeys.focus(root)
         if (key === "back" || key === "forward")
             remote.seekRelativeMs(key === "back" ? -10000 : 10000)
@@ -420,12 +461,41 @@ FocusScope {
                             action: key === "toggle" ? toggleAction : key
                         })
     }
+    function hasAction(row, action) {
+        return Boolean(row?.entry && (row[action] || (action === "down" && row.loadAdjacent)))
+    }
+    function stepAction(step) {
+        const actions = ["", "up", "down", "remove"].filter(action => !action || hasAction(focusedRow, action))
+        const next = actions[actions.indexOf(queueAction) + step]
+        if (next !== undefined)
+            queueAction = next
+    }
+    function queueCommand(row, action) {
+        if (!hasAction(row, action) || remote.queueBusy || remote.commandBusy)
+            return
+        editingKey = ""
+        focusedKey = row.key
+        queueAction = action
+        moveMenuOpen = false
+        if (action === "down" && row.loadAdjacent) {
+            remote.requestQueuePage(false)
+            return
+        }
+        pendingEdit = {
+            key: row.key,
+            itemId: row.entry.itemId,
+            action: action,
+            index: action === "remove" ? row.position - 1 : row[action].index
+        }
+        remote.send(row[action])
+    }
     function perform(entry) {
         if (!actionable(entry))
             return
         if (editingKey !== entry.key)
             editingKey = ""
         focusedKey = entry.key
+        queueAction = ""
         if (entry.adjustable) {
             if (editingKey === entry.key)
                 commitEditing()
@@ -435,8 +505,6 @@ FocusScope {
             remote.selectTarget(entry.targetId)
         } else if (entry.command)
             remote.send(entry.command)
-        else if (entry.loadAdjacent)
-            remote.requestQueuePage(false)
         else if (entry.key === "chooser")
             choosing = !choosing
         else if (entry.key === "refresh")
@@ -470,8 +538,10 @@ FocusScope {
                 beginEditing("seek")
         } else if (transport.includes(focusedKey))
             pressTransport(focusedKey)
+        else if (queueAction)
+            queueCommand(focusedRow, queueAction)
         else
-            perform(rows[focusedIndex])
+            perform(focusedRow)
     }
     function back() {
         if (customContext) {
@@ -481,6 +551,11 @@ FocusScope {
         }
         if (editingKey) {
             editingKey = ""
+            return true
+        }
+        if (moveMenuOpen) {
+            moveMenuOpen = false
+            queueAction = ""
             return true
         }
         if (queueOpen) {
@@ -497,6 +572,12 @@ FocusScope {
             return false
         if (phase === "release")
             return true
+        if (moveMenuOpen) {
+            const action = key === Qt.Key_Up ? "up" : key === Qt.Key_Down ? "down" : ""
+            if (action && hasAction(focusedRow, action))
+                queueAction = action
+            return true
+        }
         const control = transport.indexOf(focusedKey)
         if (InputKeys.isHorizontal(key)) {
             const step = key === Qt.Key_Right ? 1 : -1
@@ -504,6 +585,8 @@ FocusScope {
                 adjust(editingKey, step)
             else if (control >= 0 && transport[control + step])
                 focusedKey = transport[control + step]
+            else if (focusedRow?.entry && (step > 0 || queueAction))
+                stepAction(step)
             else if (twoPanes && !headerFocused && step < 0)
                 focusTransport()
             else if (twoPanes && headerFocused && step > 0)
@@ -528,7 +611,7 @@ FocusScope {
         return true
     }
     function menuIndex(index, step) {
-        while (rows[index]?.section)
+        while (rows[index]?.section || rows[index]?.key === "queueHint")
             index += step
         return rows[index] ? index : -1
     }
@@ -752,21 +835,13 @@ FocusScope {
             AppText {
                 objectName: "remoteControlHint"
                 Layout.fillWidth: true
-                visible: root.remote.problem.length > 0 || (!root.compact && Metrics.keyboardFocusActive &&
-                                                            !Metrics.pointerActive && !Metrics.coarsePointer &&
-                                                            !Platform.touchscreen)
+                visible: root.remote.problem.length > 0 || (!root.compact && (!root.queueOpen || root.editingKey)
+                                                            && Metrics.keyboardFocusActive && !Metrics.pointerActive &&
+                                                            !Metrics.coarsePointer && !Platform.touchscreen)
                 text: root.remote.problem || (root.editingKey ? qsTr("Left and Right adjust. OK saves. Back cancels.") :
                                                                 qsTr("Use the arrows to choose a control. OK activates or edits."))
                 color: root.remote.problem ? Theme.errorText : Theme.textSecondary
                 font.pixelSize: Metrics.bodySizePx
-                wrapMode: Text.WordWrap
-            }
-            AppText {
-                visible: root.queueOpen && root.selected.queueEditing === "replace"
-                Layout.fillWidth: true
-                text: "Queue changes restart remote playback. The current position is preserved when its entry remains."
-                font.pixelSize: Metrics.bodySizePx
-                color: Theme.textSecondary
                 wrapMode: Text.WordWrap
             }
             ListView {
@@ -775,11 +850,85 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
+                // A poll can remove a row while ListView is creating it in
+                // the background. Keep only visible rows so no pending
+                // delegate refers to an index the menu has already dropped.
+                cacheBuffer: 0
                 model: menu
                 currentIndex: Metrics.keyboardFocusActive ? root.focusedIndex : -1
                 boundsBehavior: Flickable.StopAtBounds
                 delegate: DelegateChooser {
-                    role: "key"
+                    role: "kind"
+                    DelegateChoice {
+                        roleValue: "queueHint"
+                        AppText {
+                            required property int index
+                            width: list.width
+                            bottomPadding: Metrics.scaled(6)
+                            text: root.rows[index]?.label || ""
+                            color: Theme.textMuted
+                            font.pixelSize: Metrics.metaSizePx
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                    DelegateChoice {
+                        roleValue: "entry"
+                        PlayerQueueRow {
+                            required property int index
+                            readonly property var dataRow: root.rows[index] || ({})
+                            readonly property var media: dataRow.entry || ({})
+                            width: list.width
+                            dp: Metrics.scaled
+                            actionSize: Math.max(48, Metrics.controlHeightPx)
+                            entryHeight: Math.max(actionSize, dp(Platform.isTV ? 78 : 62))
+                            title: dataRow.label || ""
+                            subtitle: media.subtitle || ""
+                            entryType: media.itemType || ""
+                            artworkUrl: media.artwork || ""
+                            artShape: audio ? "square" : "poster"
+                            artHeight: entryHeight - dp(4)
+                            artSlotWidth: artHeight
+                            showArt: width >= 420
+                            compactActions: !showArt
+                            runtimeTicks: media.runtimeTicks || 0
+                            position: dataRow.position || 0
+                            current: Boolean(media.entryId) && root.snapshot.currentEntryId === media.entryId
+                            highlighted: Metrics.keyboardFocusActive && root.focusedKey === dataRow.key
+                            actionFocus: highlighted && !root.moveMenuOpen ? root.queueAction : ""
+                            pointerEnabled: !Platform.isTV && Metrics.pointerActive
+                            playable: true
+                            enabled: !root.remote.commandBusy && !root.editingQueue
+                            busy: root.editingQueue && root.pendingEdit?.key === dataRow.key
+                            opacity: enabled ? 1 : 0.6
+                            activatable: root.actionable(dataRow)
+                            selectOnHold: false
+                            canMoveUp: Boolean(dataRow.up)
+                            canMoveDown: Boolean(dataRow.down || dataRow.loadAdjacent)
+                            canRemove: Boolean(dataRow.remove)
+                            loadAdjacent: Boolean(dataRow.loadAdjacent)
+                            onActivated: root.perform(dataRow)
+                            onMoveUpRequested: root.queueCommand(dataRow, "up")
+                            onMoveDownRequested: root.queueCommand(dataRow, "down")
+                            onRemoveRequested: root.queueCommand(dataRow, "remove")
+                            onMoreRequested: {
+                                root.editingKey = ""
+                                root.focusedKey = dataRow.key
+                                root.queueAction = canMoveUp ? "up" : "down"
+                                root.moveMenuOpen = true
+                            }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: {
+                                if (root.remote.queueHasMore)
+                                    return (current ? qsTr("%1, %2, playing") : qsTr("%1, %2")).arg(title).arg(position)
+                                return (current ? qsTr("%1, %2 of %3, playing") : qsTr("%1, %2 of %3")).arg(title).arg(
+                                            position).arg(root.remote.queue.length)
+                            }
+                            Accessible.description: subtitle
+                            Accessible.focusable: true
+                            Accessible.focused: highlighted && !actionFocus && !root.moveMenuOpen
+                            Accessible.onPressAction: root.perform(dataRow)
+                        }
+                    }
                     DelegateChoice {
                         roleValue: "volume"
                         RowLayout {
@@ -870,6 +1019,57 @@ FocusScope {
 
                 TouchScroll {
                     view: list
+                }
+            }
+        }
+    }
+    Item {
+        anchors.fill: parent
+        visible: root.moveMenuOpen
+        Item {
+            anchors.fill: parent
+            TapHandler {
+                gesturePolicy: TapHandler.ReleaseWithinBounds
+                onTapped: root.back()
+            }
+        }
+        PopupMenuPanel {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 2 * root.inset, Metrics.scaled(320))
+            open: root.moveMenuOpen
+            openHeight: moves.implicitHeight + 2 * Metrics.scaled(8)
+            Column {
+                id: moves
+                anchors.centerIn: parent
+                width: parent.width - 2 * Metrics.scaled(8)
+                AppText {
+                    width: parent.width
+                    padding: Metrics.scaled(10)
+                    text: root.focusedRow?.label || ""
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    font.pixelSize: Metrics.bodySizePx
+                    font.weight: Font.DemiBold
+                }
+                Repeater {
+                    model: ["up", "down"]
+                    MenuRow {
+                        required property string modelData
+                        readonly property bool up: modelData === "up"
+                        visible: root.hasAction(root.focusedRow, modelData)
+                        label: up ? qsTr("Move up") : root.focusedRow?.loadAdjacent ? qsTr("Load more of the queue") : qsTr(
+                                                                                          "Move down")
+                        iconName: up ? "arrow_upward" : "arrow_downward"
+                        minimumRowHeight: Math.max(48, Metrics.touchTargetPx)
+                        highlighted: Metrics.keyboardFocusActive && root.queueAction === modelData
+                        onActivated: root.queueCommand(root.focusedRow, modelData)
+                        Accessible.role: Accessible.MenuItem
+                        Accessible.focused: highlighted
+                        Accessible.name: !up && root.focusedRow?.loadAdjacent ? label : (up ? qsTr("Move %1 up") : qsTr(
+                                                                                                  "Move %1 down")).arg(
+                                                                                    root.focusedRow?.label || "")
+                        Accessible.onPressAction: activated()
+                    }
                 }
             }
         }
