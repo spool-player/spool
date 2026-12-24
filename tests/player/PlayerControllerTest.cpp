@@ -156,6 +156,15 @@ struct PlayerControllerTestAccess {
         player.m_seekWatchdogTimer.setInterval(200);
     }
 
+    static void leaveSeekOpen(PlayerController& player)
+    {
+        // mpv finishes some paused seeks, to the start of a film with sound
+        // for one, only once the film resumes.
+        player.m_seeking = player.m_mpvSeeking = true;
+        player.m_positionTracker.beginBlindSeek();
+        player.m_seekWatchdogTimer.start(200);
+    }
+
     static void changeStream(PlayerController& player)
     {
         player.m_reporter.setStreamIndexes(99, 99);
@@ -1529,6 +1538,12 @@ void runningOutOfDataStopsPlayback(const QString& directory, NativeAppWindow& wi
     until([&] { return player.positionSeconds() > 21; }, "it plays from its target once there is some");
     require(!player.seeking() && !player.buffering() && !player.bufferingShown(), "without the sign");
     require(back < 0.2, "the clock never jumped back after the seek");
+
+    // A paused film with data at hand has got where it was going.
+    player.setPaused(true);
+    until([&] { return player.paused(); }, "it pauses");
+    PlayerControllerTestAccess::leaveSeekOpen(player);
+    until([&] { return !player.seeking(); }, "a paused seek is not waited for until the film resumes");
     player.stop();
     player.teardownMpv();
 }

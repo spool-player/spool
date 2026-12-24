@@ -657,8 +657,10 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         if (!m_sessionActive || !(m_seeking || m_positionTracker.seekInFlight()))
             return;
 
-        // Still on its way: the place it goes to has no data yet.
-        if (m_mpvSeeking) {
+        // Still on its way: the place it goes to has no data yet. With data
+        // there and the film paused, mpv may only finish it on resuming, as it
+        // does at the very start of a film, and a group waits for us to be done.
+        if (m_mpvSeeking && !(m_paused && m_networkBufferSeconds > 0)) {
             m_seekWatchdogTimer.start();
             return;
         }
