@@ -409,6 +409,7 @@ TestCase {
         const summary = findChild(dialog, "downloadsSummary")
         const start = findChild(dialog, "startDownloadButton")
         verify(!start.visible, "nothing to start before the episodes are known")
+        tryVerify(() => findChild(dialog, "closeDownloadsButton").activeFocus)
         downloads.selectionEpisodes = {
             total: 12,
             present: 2,
@@ -418,6 +419,7 @@ TestCase {
         compare(findChild(dialog, "downloadsTitle").text, "Download Season 1")
         compare(summary.text, "12 episodes · 2 already in Downloads · about 14.0 GB · 31.0 GB free")
         compare(start.text, "Download 10 episodes")
+        tryVerify(() => start.activeFocus, 1000, "OK on a remote starts what was asked for")
 
         downloads.freeBytes = 9 * gigabyte
         compare(summary.text, "Needs about 14.0 GB. 9.0 GB free.")

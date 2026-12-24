@@ -350,6 +350,13 @@ OverlayDialog {
     onInputActiveChanged: if (inputActive)
                               Qt.callLater(focusEntry)
     onRowsChanged: Qt.callLater(syncRows)
+    // A season's versions show once its episodes are counted.
+    readonly property bool answerable: selecting && options.length > 0
+    onAnswerableChanged: if (answerable)
+                             Qt.callLater(function () {
+                                 syncRows()
+                                 focusEntry()
+                             })
     onSelectingChanged: Qt.callLater(function () {
         syncRows()
         focusEntry()
