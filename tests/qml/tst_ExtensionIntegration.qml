@@ -580,11 +580,12 @@ TestCase {
         remotePage.focusedKey = "queue"
         remotePage.activate()
         tryVerify(() => RemoteTargets.queue.length === 2 && !RemoteTargets.queueBusy, 10000)
-        const remove = remotePage.rows.find(row => row.command && row.command.action === "queueRemove" && row.entryId
-                                                   === "two")
-
-        verify(remove)
-        remotePage.focusedKey = remove.key
+        remotePage.focusedKey = "entry:two"
+        verify(remotePage.focusedIndex >= 0)
+        verify(remotePage.routeKey(Qt.Key_Right, "press", false))
+        compare(remotePage.queueAction, "remove")
+        compare(remotePage.focusedRow.remove.action, "queueRemove")
+        compare(remotePage.focusedRow.remove.entryId, "two")
         remotePage.activate()
         tryVerify(() => Integration.stats("first").queue.length === 1, 10000)
         compare(Integration.stats("first").queue[0].entryId, "one")

@@ -2,6 +2,8 @@ import QtQuick
 import QtTest
 import Spool
 import "../../qml/pages" as Pages
+import "../../qml/shell" as Shell
+import "SurfaceTestUtils.js" as Utils
 
 TestCase {
     id: testCase
@@ -24,6 +26,7 @@ TestCase {
         property var queue: []
         property bool queueHasMore: false
         property bool queueBusy: false
+        property int pageRequests: 0
         property bool busy: false
         property bool commandBusy: false
         property string problem: ""
@@ -67,6 +70,8 @@ TestCase {
         function refreshTargets() {
         }
         function requestQueuePage(reset) {
+            if (!reset)
+                ++pageRequests
         }
         function openAdvancedControls() {
         }
@@ -90,6 +95,10 @@ TestCase {
             remote: testCase.remoteController
             app: testCase.appController
             localPlayer: player
+            // RouteStack offers a long press, so KeyRouter defers OK until release.
+            function longPress() {
+                return false
+            }
         }
     }
     SignalSpy {
@@ -161,6 +170,8 @@ TestCase {
         remote.busy = false
         remote.commandBusy = false
         remote.queueBusy = false
+        remote.queueHasMore = false
+        remote.pageRequests = 0
         app.transfers = 0
     }
     function page() {
@@ -213,9 +224,15 @@ TestCase {
         const item = page()
         activate(item, "queue")
         verify(remote.queueVisible)
-        activate(item, "entry:second:remove")
+        item.focusedKey = "entry:second"
+        direction(item, Qt.Key_Right)
+        direction(item, Qt.Key_Right)
+        item.activate()
+        compare(remote.sent[0].action, "queueRemove")
         compare(remote.sent[0].entryId, "second")
-        activate(item, "entry:second:up")
+        direction(item, Qt.Key_Left)
+        item.activate()
+        compare(remote.sent[1].action, "queueMove")
         compare(remote.sent[1].index, 0)
         compare(remote.sent[1].afterEntryId, null)
         activate(item, "subtitle:off")
@@ -241,33 +258,470 @@ TestCase {
         compare(remote.selectedTargetId, "")
         compare(remote.sent.length, 0)
     }
-    function test_queueMutationKeepsFocusedRowInView() {
-        Metrics.keyboardFocusActive = true
-        remote.selectTarget("account/target")
+    function direction(item, key) {
+        verify(item.routeKey(key, "press", false))
+        verify(item.routeKey(key, "release", false))
+    }
+
+    function openQueue(count) {
+        preparePlayback()
         const entries = []
-        for (let index = 0; index < 25; ++index)
+        for (let i = 0; i < count; ++i)
             entries.push({
-                             itemId: "account/film",
-                             entryId: "entry" + index,
-                             title: "Occurrence " + index
+                             itemId: "account/film" + i,
+                             entryId: String(i),
+                             title: i === 1 ? "Northern Lights" : "Occurrence " + i,
+                             subtitle: "Series · S2E5",
+                             runtimeTicks: 27000000000
                          })
         remote.queue = entries
+        remote.state = Object.assign({}, remote.state, {
+                                         currentEntryId: "1"
+                                     })
         const item = page()
         item.queueOpen = true
-        item.focusedKey = "entry:entry20:remove"
+        item.focusedKey = "queue"
+        direction(item, Qt.Key_Down)
+        compare(item.focusedKey, "entry:0")
+        compare(item.rows.filter(row => row.entry).length, count)
+        return item
+    }
+
+    function test_queueOrder_data() {
+        return [
+                    {
+                        tag: "one",
+                        count: 1
+                    },
+                    {
+                        tag: "two",
+                        count: 2
+                    },
+                    {
+                        tag: "five",
+                        count: 5
+                    }
+                ]
+    }
+
+    function test_queueOrder(data) {
+        const item = openQueue(data.count)
+        for (let i = 0; i < data.count; ++i) {
+            compare(item.focusedKey, "entry:" + i)
+            compare(item.queueAction, "")
+            const actions = []
+            if (i > 0)
+                actions.push("up")
+            if (i + 1 < data.count)
+                actions.push("down")
+            actions.push("remove")
+            for (const action of actions) {
+                direction(item, Qt.Key_Right)
+                compare(item.queueAction, action)
+            }
+            direction(item, Qt.Key_Right)
+            compare(item.queueAction, "remove")
+            while (actions.length) {
+                actions.pop()
+                direction(item, Qt.Key_Left)
+                compare(item.queueAction, actions[actions.length - 1] || "")
+            }
+            direction(item, Qt.Key_Right)
+            direction(item, Qt.Key_Down)
+        }
+        compare(item.focusedKey, "queueRefresh")
+        direction(item, Qt.Key_Up)
+        direction(item, Qt.Key_Right)
+        direction(item, Qt.Key_Up)
+        compare(item.queueAction, "")
+        compare(item.focusedKey, data.count === 1 ? "queue" : "entry:" + (data.count - 2))
+        item.focusedKey = "entry:0"
+        direction(item, Qt.Key_Left)
+        compare(item.focusedKey, "toggle")
+        for (const key of ["forward", "next", "entry:0"]) {
+            direction(item, Qt.Key_Right)
+            compare(item.focusedKey, key)
+        }
+        verify(item.back())
+        verify(!item.queueOpen)
+        compare(item.focusedKey, "queue")
+    }
+
+    function test_moveAndRemoveFocus() {
+        const item = openQueue(5)
+        direction(item, Qt.Key_Right)
+        item.activate()
+        compare(remote.sent[0].afterEntryId, "1")
+        const entries = remote.queue.slice()
+        entries.splice(1, 0, entries.shift())
+        remote.queue = entries.slice()
+        compare(item.focusedKey, "entry:0")
+        compare(item.queueAction, "down")
+        direction(item, Qt.Key_Left)
+        item.activate()
+        compare(remote.sent[1].afterEntryId, null)
+        entries.unshift(entries.splice(1, 1)[0])
+        remote.queue = entries.slice()
+        compare(item.focusedKey, "entry:0")
+        compare(item.queueAction, "down")
+        item.focusedKey = "entry:4"
+        direction(item, Qt.Key_Right)
+        direction(item, Qt.Key_Right)
+        item.activate()
+        remote.queue = entries.slice(0, 4)
+        compare(item.focusedKey, "entry:3")
+        compare(item.queueAction, "")
+        remote.queue = entries.slice(0, 1)
+        item.focusedKey = "entry:0"
+        direction(item, Qt.Key_Right)
+        item.activate()
+        remote.queue = []
+        compare(item.focusedKey, "queue")
+        compare(item.queueAction, "")
+    }
+
+    function replaceIds(entries) {
+        return entries.map((entry, i) => Object.assign({}, entry, {
+                                                           entryId: "new" + i
+                                                       }))
+    }
+
+    function test_moveReplacesAllEntryIds() {
+        const item = openQueue(5)
+        const entries = remote.queue.slice()
+        direction(item, Qt.Key_Right)
+        item.activate()
+        remote.commandBusy = true
+        remote.commandBusy = false
+        remote.state = Object.assign({}, remote.state, {
+                                         currentEntryId: "new1"
+                                     })
+        remote.queueBusy = true
+        entries.splice(1, 0, entries.shift())
+        remote.queue = replaceIds(entries)
+        remote.queueBusy = false
+        compare(item.focusedKey, "entry:new1")
+        compare(item.queueAction, "down")
+        item.activate()
+        compare(remote.sent[1].action, "queueMove")
+        compare(remote.sent[1].entryId, "new1")
+        compare(remote.sent[1].index, 2)
+    }
+
+    function test_changeButtonDuringMove_data() {
+        return [
+                    {
+                        tag: "left",
+                        key: Qt.Key_Left,
+                        button: "up",
+                        command: "queueMove"
+                    },
+                    {
+                        tag: "right",
+                        key: Qt.Key_Right,
+                        button: "remove",
+                        command: "queueRemove"
+                    }
+                ]
+    }
+
+    function test_changeButtonDuringMove(data) {
+        const item = openQueue(5)
+        direction(item, Qt.Key_Down)
+        direction(item, Qt.Key_Right)
+        direction(item, Qt.Key_Right)
+        item.activate()
+        remote.commandBusy = true
+        direction(item, data.key)
+        compare(item.queueAction, data.button)
+        const entries = remote.queue.slice()
+        entries.splice(2, 0, entries.splice(1, 1)[0])
+        remote.commandBusy = false
+        remote.queue = replaceIds(entries)
+        compare(item.focusedKey, "entry:new2")
+        compare(item.queueAction, data.button)
+        item.activate()
+        compare(remote.sent[1].action, data.command)
+        compare(remote.sent[1].entryId, "new2")
+    }
+
+    function test_failedPollDuringMove() {
+        const item = openQueue(5)
+        const entries = remote.queue.slice()
+        direction(item, Qt.Key_Right)
+        item.activate()
+        remote.commandBusy = true
+        remote.queueBusy = true
+        remote.queueBusy = false
+        remote.queue = []
+        wait(0)
+        remote.commandBusy = false
+        remote.queueBusy = true
+        remote.state = Object.assign({}, remote.state, {
+                                         currentEntryId: "new0"
+                                     })
+        entries.splice(1, 0, entries.shift())
+        remote.queue = replaceIds(entries)
+        remote.queueBusy = false
+        compare(item.focusedKey, "entry:new1")
+        compare(item.queueAction, "down")
+    }
+
+    function test_uncertainMoveUsesDestinationWithoutButton() {
+        const item = openQueue(5)
+        direction(item, Qt.Key_Right)
+        item.activate()
+        remote.queue = replaceIds(remote.queue)
+        compare(item.focusedKey, "entry:new1")
+        compare(item.queueAction, "")
+    }
+
+    function test_moveAtBoundaryWithNewIds() {
+        const item = openQueue(2)
+        direction(item, Qt.Key_Right)
+        item.activate()
+        remote.queue = replaceIds(remote.queue.slice().reverse())
+        compare(item.focusedKey, "entry:new1")
+        compare(item.queueAction, "up")
+    }
+
+    Component {
+        id: routerComponent
+        Shell.KeyRouter {}
+    }
+
+    function test_heldOkCannotActivateReplacement() {
+        const item = openQueue(2)
+        const router = createTemporaryObject(routerComponent, testCase, {
+                                                 activeTarget: item
+                                             })
+        direction(item, Qt.Key_Right)
+        direction(item, Qt.Key_Right)
+        router.pressAccept(Qt.Key_Return, false)
+        router.releaseAccept(Qt.Key_Return, false)
+        compare(remote.sent[0].action, "queueRemove")
+        remote.commandBusy = true
+        router.pressAccept(Qt.Key_Return, false)
+        remote.commandBusy = false
+        remote.queue = replaceIds(remote.queue.slice(1))
+        compare(item.focusedKey, "entry:new0")
+        compare(item.queueAction, "")
+        router.releaseAccept(Qt.Key_Return, true)
+        router.pressAccept(Qt.Key_Return, true)
+        router.pressAccept(Qt.Key_Return, false)
+        router.releaseAccept(Qt.Key_Return, false)
+        compare(remote.sent.length, 1)
+        router.pressAccept(Qt.Key_Return, false)
+        router.releaseAccept(Qt.Key_Return, false)
+        compare(remote.sent[1].action, "queuePlay")
+        compare(remote.sent[1].entryId, "new0")
+    }
+
+    function test_navigationDuringPoll() {
+        const item = openQueue(5)
+        const view = findChild(item, "remoteControlsList")
+        tryVerify(() => view.currentItem && view.currentItem.position === 1)
+        const row = view.currentItem
+        remote.queueBusy = true
+        verify(row.enabled)
+        direction(item, Qt.Key_Right)
+        compare(item.queueAction, "down")
+        direction(item, Qt.Key_Left)
+        compare(item.queueAction, "")
+        remote.queueBusy = false
+    }
+
+    function test_editBusyMark() {
+        const item = openQueue(5)
+        const view = findChild(item, "remoteControlsList")
+        tryVerify(() => view.currentItem && view.currentItem.position === 1)
+        const row = view.currentItem
+        direction(item, Qt.Key_Right)
+        item.activate()
+        remote.commandBusy = true
+        verify(!row.enabled && row.opacity < 1)
+        tryVerify(() => findChild(row, "queueEditSpinner")?.visible)
+        direction(item, Qt.Key_Down)
+        direction(item, Qt.Key_Right)
+        item.activate()
+        compare(remote.sent.length, 1)
+        verify(!findChild(view.currentItem, "queueEditSpinner"))
+        remote.commandBusy = false
+        remote.queueBusy = true
+        verify(!row.enabled)
+        remote.queueBusy = false
+        tryVerify(() => row.enabled && row.opacity === 1 && !findChild(row, "queueEditSpinner"))
+    }
+
+    function test_mixedQueueAlignsTitles() {
+        const item = openQueue(2)
+        remote.queue = [remote.queue[0], Object.assign({}, remote.queue[1], {
+                                                           itemType: "Audio"
+                                                       })]
+        const view = findChild(item, "remoteControlsList")
+        direction(item, Qt.Key_Down)
+        verify(waitForRendering(item))
+        const film = Utils.text(view.itemAtIndex(item.focusedIndex - 1), "Occurrence 0")
+        const music = Utils.text(view.currentItem, "Northern Lights")
+        verify(film && music)
+        compare(film.mapToItem(view, 0, 0).x, music.mapToItem(view, 0, 0).x)
+    }
+
+    function test_queueMutationKeepsFocusedRowInView() {
+        const item = openQueue(25)
+        verify(waitForRendering(item))
+        item.focusedKey = "entry:20"
         item.revealFocusedRow()
         const view = findChild(item, "remoteControlsList")
         verify(view !== null)
-        tryVerify(function () {
-            return view.currentItem && view.contentY > 0
-        })
+        tryVerify(() => view.currentItem && view.contentY > 0 && !view.moving)
+        const y = view.currentItem.y
+        const scroll = view.contentY
+        const top = view.mapToItem(item, 0, 0).y
+        Metrics.pointerActive = true
+        item.pressTransport("next")
+        compare(remote.sent[0].action, "next")
+        remote.state = Object.assign({}, remote.state, {
+                                         currentEntryId: "20"
+                                     })
+        waitForPolish(view)
+        const afterSkip = view.mapToItem(item, 0, 0).y
+        Metrics.pointerActive = false
+        compare(afterSkip, top)
+        compare(item.focusedKey, "entry:20")
+        verify(view.currentItem.current)
+        compare(view.currentItem.y, y)
+        compare(view.contentY, scroll)
+        for (let i = 0; i < 3; ++i)
+            direction(item, Qt.Key_Right)
+        item.activate()
+        compare(remote.sent[1].action, "queueRemove")
         remote.busy = true
-        remote.queue = entries.filter(entry => entry.entryId !== "entry20")
+        remote.queue = remote.queue.filter(entry => entry.entryId !== "20")
         remote.busy = false
-        tryVerify(function () {
-            return item.focusedIndex >= 0 && view.currentItem && view.currentItem.y >= view.contentY - 1
-                    && view.currentItem.y + view.currentItem.height <= view.contentY + view.height + 1
-        })
+        tryVerify(() => item.focusedIndex >= 0 && view.currentItem && view.currentItem.y >= view.contentY - 1
+                        && view.currentItem.y + view.currentItem.height <= view.contentY + view.height + 1)
+        waitForPolish(view)
+        compare(item.focusedKey, "entry:21")
+        compare(item.queueAction, "")
+        compare(view.currentItem.y, y)
+        compare(view.contentY, scroll)
+    }
+
+    function test_readOnlyAndHint() {
+        const item = openQueue(2)
+        const hint = () => item.rows.find(row => row.key === "queueHint")
+        compare(hint().label, "Moving or removing a title briefly interrupts playback.")
+        compare(item.rows.indexOf(hint()), item.rows.findIndex(row => row.key === "queue") + 1)
+        item.queueOpen = false
+        verify(!hint())
+        item.queueOpen = true
+        remote.state = Object.assign({}, remote.state, {
+                                         currentEntryId: ""
+                                     })
+        verify(!hint())
+        remote.state = {
+            commands: ["queuePlay"],
+            currentEntryId: "1"
+        }
+        verify(!hint())
+        remote.state = {
+            commands: ["queueRemove"],
+            currentEntryId: "1"
+        }
+        verify(hint())
+        remote.selectedTarget = {
+            queueEditing: "in-place"
+        }
+        verify(!hint())
+        remote.selectedTarget = {
+            queueEditing: "none"
+        }
+        remote.state = {
+            commands: ["queueMove", "queueRemove"],
+            currentEntryId: "1"
+        }
+        verify(!hint())
+        item.focusedKey = "entry:1"
+        const view = findChild(item, "remoteControlsList")
+        item.revealFocusedRow()
+        tryVerify(() => view.currentItem && view.currentItem.current)
+        const row = view.currentItem
+        verify(row.playable && !row.activatable && !row.actionsVisible)
+        verify(Utils.text(row, "45:00"))
+        direction(item, Qt.Key_Right)
+        compare(item.queueAction, "")
+        item.activate()
+        mouseClick(row)
+        compare(remote.sent.length, 0)
+    }
+
+    function test_queueNamesAndPagination() {
+        const item = openQueue(5)
+        direction(item, Qt.Key_Down)
+        const view = findChild(item, "remoteControlsList")
+        tryVerify(() => view.currentItem && view.currentItem.current)
+        const row = view.currentItem
+        compare(row.Accessible.role, Accessible.Button)
+        compare(row.Accessible.name, "Northern Lights, 2 of 5, playing")
+        compare(row.Accessible.description, "Series · S2E5")
+        for (const name of ["Move Northern Lights up", "Move Northern Lights down",
+                            "Remove Northern Lights from queue"])
+            verify(Utils.find(row, child => child.visible && child.Accessible.name === name), name)
+        remote.queueHasMore = true
+        compare(row.Accessible.name, "Northern Lights, 2, playing")
+        item.focusedKey = "entry:4"
+        item.revealFocusedRow()
+        remote.queueBusy = true
+        direction(item, Qt.Key_Right)
+        compare(item.queueAction, "up")
+        direction(item, Qt.Key_Right)
+        compare(item.queueAction, "down")
+        remote.queueBusy = false
+        tryVerify(() => Utils.find(view.currentItem, child => child.visible && child.Accessible.name
+                                                              === "Load more of the queue"))
+        item.activate()
+        compare(remote.pageRequests, 1)
+        compare(remote.sent.length, 0)
+        remote.queue = remote.queue.concat([
+                                               {
+                                                   entryId: "5",
+                                                   title: "Next"
+                                               }
+                                           ])
+        item.activate()
+        compare(remote.sent[0].afterEntryId, "5")
+    }
+
+    function test_compactQueueActions() {
+        const item = openQueue(2)
+        item.width = 384
+        Metrics.keyboardFocusActive = false
+        const view = findChild(item, "remoteControlsList")
+        view.positionViewAtIndex(item.focusedIndex, ListView.Beginning)
+        waitForPolish(view)
+        const row = view.itemAtIndex(item.focusedIndex)
+        verify(row && !row.showArt && row.showMore)
+        const more = Utils.find(row, child => child.iconName === "more_vert")
+        verify(more.visible && more.width >= 48 && more.height >= 48)
+        mouseClick(more)
+        verify(item.moveMenuOpen)
+        const down = Utils.find(item, child => child.visible && child.label === "Move down")
+        verify(down)
+        verify(Utils.find(down.parent, child => child.visible && child.text === row.title && child.maximumLineCount
+                                                === 1))
+        Metrics.keyboardFocusActive = true
+        verify(down.Accessible.focused)
+        Metrics.keyboardFocusActive = false
+        mouseClick(down)
+        verify(!item.moveMenuOpen)
+        compare(remote.sent.length, 1)
+        compare(remote.sent[0].action, "queueMove")
+        remote.queue = remote.queue.slice(0, 1)
+        verify(!row.showMore)
+        mouseClick(findChild(row, "queueRowRemoveButton"))
+        compare(remote.sent.length, 2)
+        compare(remote.sent[1].action, "queueRemove")
     }
 
     function preparePlayback() {
@@ -387,7 +841,8 @@ TestCase {
     function test_sectionsAndRepeat() {
         preparePlayback()
         remote.state = Object.assign({}, remote.state, {
-                                         commands: remote.state.commands.concat(["audioTrack"]),
+                                         commands: remote.state.commands.concat(["audioTrack", "shuffle"]),
+                                         shuffled: false,
                                          audioTracks: [
                                              {
                                                  id: "1",
@@ -413,6 +868,16 @@ TestCase {
             compare(repeat[0].label, "Repeat: " + labels[i])
             activate(item, "repeat")
             compare(remote.sent[i].mode, modes[(i + 1) % modes.length])
+        }
+        for (const enabled of [false, true]) {
+            remote.state = Object.assign({}, remote.state, {
+                                             shuffled: enabled
+                                         })
+            const shuffle = item.rows.find(row => row.key === "shuffle")
+            compare(shuffle.label, enabled ? "Shuffle: On" : "Shuffle: Off")
+            verify(!shuffle.checked)
+            activate(item, "shuffle")
+            compare(remote.sent[remote.sent.length - 1].value, !enabled)
         }
         item.focusMenu(0)
         compare(item.focusedKey, "volume")
@@ -450,6 +915,7 @@ TestCase {
         const list = findChild(item, "remoteControlsList")
         const chooser = item.rows.findIndex(row => row.key === "chooser")
         verify(chooser > 0)
+        tryVerify(() => list.itemAtIndex(chooser) !== null)
         for (let i = 0; i <= chooser; ++i) {
             const delegate = list.itemAtIndex(i)
             verify(delegate && delegate.y + delegate.height <= list.height, item.rows[i].key)
@@ -479,8 +945,9 @@ TestCase {
         preparePlayback()
         const item = page()
         verify(waitForRendering(item))
+        // The first frame can precede layout of the volume delegate.
+        tryVerify(() => findChild(item, "remoteVolume")?.width > 100)
         const slider = findChild(item, "remoteVolume")
-        verify(slider && slider.width > 100)
         mousePress(slider, slider.width / 4, slider.height / 2)
         verify(slider.dragging)
         remote.busy = remote.commandBusy = true
