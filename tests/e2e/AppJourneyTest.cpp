@@ -2531,6 +2531,11 @@ QProcessEnvironment isolatedEnvironment(const QString& directory)
     environment.insert("QT_LOGGING_RULES", "*.debug=false");
     environment.insert("LC_ALL", "C.UTF-8");
     environment.insert("LANG", "C.UTF-8");
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    // glibc overwrites freed memory, so an app that still uses it fails here
+    // every time and not only when something else has moved in.
+    environment.insert("MALLOC_PERTURB_", "171");
+#endif
     return environment;
 }
 }
