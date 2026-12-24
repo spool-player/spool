@@ -375,11 +375,11 @@ set(SPOOL_SHELL_SOURCES
     src/common/AsyncTask.h
     src/common/ByteSize.cpp
     src/common/ByteSize.h
-    src/common/LentFile.cpp
-    src/common/LentFile.h
     src/common/LogRotation.h
     src/common/MetaJson.h
     src/common/HttpRequest.cpp
+    src/common/LentFile.cpp
+    src/common/LentFile.h
     src/common/QrCode.cpp
     src/common/QrCode.h
     src/common/qrcodegen/qrcodegen.cpp
