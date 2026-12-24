@@ -80,9 +80,10 @@ public:
     // The player covers the pages: fetch what changed when it is gone.
     void setRefreshHeld(bool held);
     void playbackStopAccepted(quint64 reportId);
-    // The source this stop was for is gone. Its successor is told where
-    // playback ended, unless the first one was.
-    void playbackStopLost(const QString& itemId, quint64 reportId, std::optional<qint64> unsentTicks);
+    // The source this stop was for is gone. How playback `ended` is then the
+    // weakest thing known of the item: any newer word drops it, and the next
+    // source is told only if it still holds what was `known`.
+    void playbackStopLost(const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended);
     bool writesPending() const;
     MovieItem menuItem() const
     {
@@ -113,6 +114,8 @@ private:
         WriteKind kind;
         qint64 value;
         bool publish;
+        // Left by a lost stop.
+        bool rescued;
         RequestGeneration::Token playbackRevision;
     };
     struct ItemWrites {
@@ -125,7 +128,8 @@ private:
     void askAgain(const QString& itemId);
     // False when the source has none of them.
     QCoro::Task<bool> readItems(QStringList itemIds);
-    void enqueueWrite(const QString& itemId, WriteKind kind, qint64 value, bool publish = true);
+    void rescueStop(const QString& itemId);
+    void enqueueWrite(const QString& itemId, WriteKind kind, qint64 value, bool publish = true, bool rescued = false);
     void startNextWrite(const QString& itemId);
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
         const std::exception_ptr& error = {});
@@ -160,6 +164,13 @@ private:
     quint64 m_attempt = 0;
     // Only the latest unsaved stop can still protect an item's position.
     QHash<QString, quint64> m_unacceptedStops;
+    struct LostStop {
+        QString account;
+        quint64 reportId = 0;
+        UserState known;
+        UserState ended;
+    };
+    QHash<QString, LostStop> m_lostStops;
     // Written a moment ago, by the write that will stop protecting them.
     QHash<QString, quint64> m_settling;
     quint64 m_settleToken = 0;

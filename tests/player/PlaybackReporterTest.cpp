@@ -258,76 +258,116 @@ void orderedStopsAndContextReplacement()
     reporter.start(session(), 1, 100, false);
     source.context = nullptr;
     reporter.reportProgress(3, false, 1, 100, false);
-    const auto third = reporter.stop(4, false, 1, true);
-    require(source.calls.size() == 4 && watched.back() == third,
-        "a replaced source hears nothing more, and the completion is written on its own");
+    reporter.stop(4, false, 1, true);
+    require(source.calls.size() == 4 && watched.back() == second,
+        "a replaced source hears nothing more, and nobody marks its completion unasked");
 }
 
 // A session is only ever reported to the source it began with. When that one is
-// gone, whoever writes the viewer's changes takes over what it was not told.
+// gone, whoever writes the viewer's changes hears what it knew and how it ended.
 void stopsWithoutTheirSource()
 {
+    constexpr qint64 begun = 1'000'000'000;
     constexpr qint64 position = 2'000'000'000;
     ReportingSource source;
     ReportingSource successor;
     PlaybackReporter reporter(&source);
+    // The mark and the position that were known, and those it ended with.
     struct Lost {
         quint64 id;
+        std::optional<bool> knownPlayed;
+        std::optional<qint64> knownTicks;
+        std::optional<bool> played;
         std::optional<qint64> ticks;
         bool operator==(const Lost&) const = default;
     };
     std::vector<Lost> lost;
     int accepted = 0;
+    int marked = 0;
     QObject::connect(&reporter, &PlaybackReporter::stopLost, &reporter,
-        [&](const QString&, quint64 id, std::optional<qint64> ticks) { lost.push_back({ id, ticks }); });
+        [&](const QString&, quint64 id, const UserState& known, const UserState& ended) {
+            lost.push_back({ id, known.played, known.resumeTicks, ended.played, ended.resumeTicks });
+        });
     QObject::connect(&reporter, &PlaybackReporter::stopAccepted, &reporter, [&](quint64) { ++accepted; });
-    const auto begin = [&](bool live = false) {
+    QObject::connect(&reporter, &PlaybackReporter::watchedPersistenceRequested, &reporter,
+        [&](const QString&, quint64) { ++marked; });
+    const auto begin = [&](const char *type = "Movie", bool live = false) {
         source.context = &source;
         auto playing = session();
+        playing.itemType = QLatin1StringView(type);
+        playing.played = true;
+        playing.startTimeTicks = begun;
         playing.runtimeTicks = 5 * position;
         playing.live = live;
         reporter.start(playing, 1, 100, false);
     };
-    const auto last = [&](quint64 id, std::optional<qint64> ticks, const char *rule) {
-        require(!lost.empty() && lost.back() == Lost { id, ticks }, rule);
-    };
+    const auto last
+        = [&](const Lost& expected, const char *rule) { require(!lost.empty() && lost.back() == expected, rule); };
 
     begin();
     source.context = &successor;
     reporter.reportProgress(position, false, 1, 100, false);
-    last(reporter.stop(position, false), position, "a stop its source never heard of keeps its position");
+    last({ reporter.stop(position, false), true, begun, {}, position }, "a stop its source never heard of is not lost");
+    begin();
+    reporter.reportProgress(position, false, 1, 100, false);
+    source.context = &successor;
+    last({ reporter.stop(2 * position, false), {}, position, {}, 2 * position },
+        "a source that was told a position is known to hold that");
     begin();
     source.context = &successor;
-    last(reporter.stop(1, false), 0, "one too early to resume from clears it");
+    last({ reporter.stop(1, false), true, begun, {}, 0 }, "one too early to resume from clears it");
     begin();
     source.context = &successor;
-    last(reporter.stop(position, true), std::nullopt, "a failed play says nothing about it");
-    begin(true);
+    last({ reporter.stop(position, false, 1, true), true, begun, true, {} }, "a completion ends as a mark");
+    require(!marked, "and is not written without asking");
+    begin();
     source.context = &successor;
-    last(reporter.stop(position, false), std::nullopt, "nor does a live channel");
+    last({ reporter.stop(position, true), true, begun, {}, {} }, "a failed play says nothing about its item");
+    begin("TvChannel", true);
+    source.context = &successor;
+    last({ reporter.stop(position, false), true, begun, {}, {} }, "nor does a live channel");
+    for (const char *type : { "Audio", "AudioBook", "Trailer" }) {
+        begin(type);
+        source.context = &successor;
+        last({ reporter.stop(position, false, 1, true), true, begun, {}, {} }, "nor does what carries no mark");
+    }
 
     source.holdStop = true;
-    for (const bool refused : { true, false }) {
+    const auto before = lost.size();
+    for (const bool refused : { false, true }) {
         begin();
         const auto sent = reporter.stop(position, false);
         source.context = &successor;
         source.release(source.calls.size() - 1, refused);
         waitUntil([&] { return !reporter.stopInFlight(); }, "the old source's answer arrives");
         if (refused)
-            last(sent, std::nullopt, "one that was sent is not sent twice");
+            last({ sent, true, begun, {}, position }, "one that may have arrived is for the next source to say");
+        else
+            require(accepted == 1 && lost.size() == before, "one the old source still took is not lost");
     }
-    require(accepted == 1 && lost.size() == 5, "nor is one the old source still took");
+    begin();
+    const auto replayed = reporter.stop(position, false);
+    const auto held = source.calls.size() - 1;
+    begin();
+    source.context = &successor;
+    source.release(held, true);
+    waitUntil([&] { return lost.back().id == replayed; }, "a stop is lost after the item was played again");
+    last({ replayed, true, begun, {}, {} }, "and has no say then");
+    reporter.stop(position, false);
     require(successor.calls.empty(), "the next source is not told of a play it did not see");
 
-    const auto before = lost.size();
+    const auto others = lost.size();
     source.reports = false;
     begin();
     source.context = &successor;
     reporter.stop(position, false);
     source.context = nullptr;
     reporter.start(session(), 1, 100, false);
-    require(reporter.stop(position, false) == 0 && lost.size() == before,
+    require(reporter.stop(position, false) == 0 && lost.size() == others,
         "a source that keeps no reports loses none, and neither does a play without one");
+    begin();
+    source.context = &successor;
+    last({ reporter.stop(position, false, 1, true), true, begun, true, {} }, "but its completions are written here");
 }
 
 void acceptedStops()

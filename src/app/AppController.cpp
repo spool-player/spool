@@ -2116,6 +2116,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_settings->preparePlayback(m_provider->accountOf(session.itemId));
     session.initialMute = initialMute;
     session.autoAdvance = autoAdvance;
+    session.played = playItem.played;
     m_activePlaybackLive = session.live;
     if (session.live)
         m_retryPositionTicks = 0;

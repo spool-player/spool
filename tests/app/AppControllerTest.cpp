@@ -152,7 +152,8 @@ export function createSource(configuration, sourceHost) {
             return {};
         },
         announce(args) { sourceHost.emit(args.type, args.payload); return {}; },
-        // What each kind of report is answered with, by event.
+        // What each kind of report is answered with, by event. `keeps`: items
+        // remember their position. `refuses`: this event has no good answer.
         answerReports(args) { answers = args; return {}; },
         position(args) {
             items[args.id].resumeTicks = String(args.ticks);
@@ -172,6 +173,10 @@ export function createSource(configuration, sourceHost) {
                 reports.push(args.event);
                 if (args.event === 'stop')
                     stopped.push(args.itemId);
+                if (answers.keeps && args.event !== 'start')
+                    items[args.itemId].resumeTicks = args.positionTicks;
+                if (answers.refuses === args.event)
+                    throw new Error('http_500');
                 return answers[args.event] || {};
             });
         },
@@ -197,7 +202,15 @@ export function createSource(configuration, sourceHost) {
             return gated('played:' + args.itemId, () => { played.push(args.itemId); return {}; });
         },
         favorite(args) { return gated('favorite:' + args.itemId, () => ({})); },
-        progress(args) { reports.push('clear'); positions.push(args.itemId + '@' + args.positionTicks); return {}; },
+        progress(args) {
+            return gated('position:' + args.itemId, () => {
+                if (answers.refuses === 'position')
+                    throw new Error('http_500');
+                reports.push('clear');
+                positions.push(args.itemId + '@' + args.positionTicks);
+                return {};
+            });
+        },
         expire(args) { expired = args.enabled; return {}; },
         items(args) {
             asked.push(args.ids.join(','));
@@ -318,6 +331,18 @@ export function createSource(configuration, sourceHost) {
         waitUntil([this] { return registry->sourceRunning(account); }, "the source restarts");
     }
 
+    // Plays a film from where its server has it, until its source restarts. The
+    // server still has what it was told by then.
+    void playThroughUpdate(int from = 10)
+    {
+        answerReports({ { "keeps", true } });
+        set("m1", { { "resumeTicks", QString::number(from * 10'000'000LL) } });
+        play(from, QStringLiteral("Movie"));
+        const auto now = QCoro::waitFor(hub->fetchSourceItems({ scoped("m1") })).front().resumeTicks;
+        update();
+        set("m1", { { "resumeTicks", QString::number(now) } });
+    }
+
     void hold(const QString& call)
     {
         QCoro::waitFor(hub->call(account, QStringLiteral("hold"), { { QStringLiteral("call"), call } }));
@@ -378,11 +403,16 @@ export function createSource(configuration, sourceHost) {
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
     }
 
-    void play(int from = 10)
+    void play(int from = 10, const QString& type = QStringLiteral("Audio"))
     {
         configureSilentPlayback();
         auto session = SpoolTests::audioSession(directory.path(), QStringLiteral("audio"), 60);
         session.itemId = scoped(QStringLiteral("m1"));
+        session.itemType = type;
+        // Sound alone needs no surface to play on.
+        MediaStreamInfo sound;
+        sound.type = QStringLiteral("Audio");
+        session.mediaStreams = { sound };
         session.startTimeTicks = from * 10'000'000LL;
         player->play(session);
         waitUntil([&] { return player->sampledPositionSeconds().value_or(0) >= from - 1; }, "playback starts");
@@ -1848,9 +1878,7 @@ void stopOutlivesItsSource(bool watched)
 {
     Fixture f;
     f.player->setWatchedThresholdPercent(50);
-    f.play(watched ? 40 : 10);
-    f.update();
-    waitUntil([&] { return !f.stats().isEmpty(); }, "the new source answers");
+    f.playThroughUpdate(watched ? 40 : 10);
     MovieItem item = f.movies(2).at(1);
     f.player->stop();
     require(f.ledger->overlay(item) && item.played == watched && (item.resumeTicks > 0) != watched,
@@ -1877,6 +1905,135 @@ void stopOutlivesItsSource(bool watched)
         "a later change from elsewhere shows");
 }
 
+// Where playback ended is the weakest word on an item once the source it was
+// meant for has gone. The question to the next one is held back here, so each
+// newer word comes before its answer.
+void lostStopGivesWay()
+{
+    const auto check = [](const char *rule, const std::function<void(Fixture&)>& newer, const QStringList& told = {}) {
+        Fixture f;
+        f.playThroughUpdate();
+        f.hold("items:m1");
+        f.player->stop();
+        newer(f);
+        f.release("items:m1");
+        waitUntil([&] { return !f.app->itemState()->writesPending(); }, "what is left to say is said");
+        turn(50);
+        require(f.stats().value("positions").toStringList() == told && !f.errorToasts, rule);
+    };
+    const auto elsewhere = [](const QVariantMap& state) { return [state](Fixture& f) { f.set("m1", state); }; };
+    check("progress cleared at once stays cleared",
+        [](Fixture& f) { f.app->itemState()->clearProgress(f.scoped("m1")); }, { "m1@0" });
+    check("a replay has the last word", [](Fixture& f) {
+        f.play(30, "Movie");
+        f.player->stop();
+        waitUntil([&] { return f.reports().endsWith("stop"); }, "the replay is reported");
+    });
+    check("so has an announcement", [](Fixture& f) {
+        waitUntil([&] { return f.heldCalls("items:m1") == 1; }, "the next source is asked");
+        turn(2100); // Longer than anything is given to settle.
+        f.announceState("m1", { { "resumeTicks", "450000000" } });
+    });
+    check("so has a position from another device", elsewhere({ { "resumeTicks", "450000000" } }));
+    check("so has a mark from another device", elsewhere({ { "played", true } }));
+    check("a source that takes no position is no news",
+        [](Fixture& f) { f.answerReports({ { "refuses", "position" } }); });
+    check("an item the source no longer has is left alone",
+        [](Fixture& f) { QCoro::waitFor(f.hub->call(f.account, "drop", { { "id", "m1" } })); });
+}
+
+// The same while the item has an edit on its way, or the source is away.
+void lostStopWaits()
+{
+    const auto positions = [](Fixture& f) { return f.stats().value("positions").toStringList(); };
+    const auto pause = [](Fixture& f) {
+        emit f.hub->accountChanged({ f.account, AccountPhase::Running, AccountPhase::Starting, AccountData::Hold });
+    };
+    {
+        Fixture f;
+        f.playThroughUpdate();
+        f.hold("favorite:m1");
+        f.app->itemState()->setFavorite(f.scoped("m1"), true);
+        f.player->stop();
+        f.play(30, "Movie");
+        f.player->stop();
+        waitUntil([&] { return f.reports().endsWith("stop"); }, "the replay is reported");
+        f.release("favorite:m1");
+        waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the favourite is saved");
+        require(positions(f).isEmpty(), "a stop cannot wait behind an edit and then undo a replay");
+    }
+    for (const bool changed : { false, true }) {
+        Fixture f;
+        f.playThroughUpdate();
+        pause(f);
+        f.player->stop();
+        turn(50);
+        require(
+            positions(f).isEmpty() && f.asked().filter("m1").size() <= 1, "nobody is asked while the source is away");
+        if (changed)
+            f.set("m1", { { "resumeTicks", "450000000" } });
+        emit f.hub->sourceAvailable(f.account);
+        waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the source that is back is asked");
+        require(positions(f).size() == (changed ? 0 : 1), "and is told unless another device was there first");
+    }
+    {
+        Fixture f;
+        f.playThroughUpdate();
+        f.hold("items:m1");
+        f.player->stop();
+        waitUntil([&] { return f.heldCalls("items:m1") == 1; }, "the source is asked");
+        pause(f);
+        f.release("items:m1");
+        turn(50);
+        f.set("m1", { { "resumeTicks", "450000000" } });
+        emit f.hub->sourceAvailable(f.account);
+        waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the source is back");
+        require(positions(f).isEmpty(), "an answer from before a pause is too old to act on");
+    }
+    {
+        Fixture f;
+        f.playThroughUpdate();
+        pause(f);
+        f.player->stop();
+        turn(50);
+        f.app->itemState()->forgetAccount(f.account);
+        emit f.hub->sourceAvailable(f.account);
+        turn(100);
+        require(positions(f).isEmpty(), "nothing is left to say for an account that was removed");
+    }
+    {
+        Fixture f;
+        f.playThroughUpdate();
+        f.hold("position:m1");
+        f.player->stop();
+        waitUntil([&] { return f.heldCalls("position:m1") == 1; }, "the position is on its way");
+        pause(f);
+        f.set("m1", { { "resumeTicks", "450000000" } });
+        emit f.hub->sourceAvailable(f.account);
+        f.release("position:m1");
+        turn(100);
+        require(positions(f).size() == 1 && !f.app->itemState()->writesPending(), "and is not sent a second time");
+    }
+}
+
+// The server has the stop, but its answer never came.
+void refusedStopIsNotRepeated()
+{
+    Fixture f;
+    f.answerReports({ { "keeps", true }, { "refuses", "stop" } });
+    f.play(20, "Movie");
+    f.player->setPaused(true); // So the stop repeats what was told before.
+    waitUntil([&] { return f.player->paused() && f.reports().contains("progress"); }, "the pause is reported");
+    f.player->stop();
+    waitUntil([&] { return f.reports().contains("stop"); }, "the stop arrives");
+    const auto kept = QCoro::waitFor(f.hub->fetchSourceItems({ f.scoped("m1") })).front().resumeTicks;
+    f.update();
+    f.set("m1", { { "resumeTicks", QString::number(kept) } });
+    turn(5500); // The second attempt.
+    require(kept >= 200'000'000 && f.stats().value("positions").toList().isEmpty() && !f.reports().contains("stop"),
+        "a stop its server has already is not sent again");
+}
+
 void removalStopsOwnedPlayback()
 {
     Fixture f;
@@ -1890,6 +2047,15 @@ void removalStopsOwnedPlayback()
 
 void lifecycle(QGuiApplication& application)
 {
+    {
+        Fixture f;
+        f.playThroughUpdate();
+        QTimer::singleShot(0, &application, &QCoreApplication::quit);
+        application.exec();
+        f.app.reset(); // Asking the source would run what was left undone.
+        require(f.stats().value("positions").toList().size() == 1,
+            "application exit tells a source that took over where playback ended");
+    }
     Fixture f;
     f.play();
     f.app->playQueue()->addToQueue(f.movies(3).back());
@@ -1935,6 +2101,7 @@ void retryUsesTrackDefaults(bool failLoad)
     Fixture f;
     const auto media = f.enableAudio();
     f.setMedia(failLoad ? QUrl::fromLocalFile(f.directory.filePath("missing.wav")).toString() : QString());
+    f.set("m1", { { "played", true } });
     emit f.player->streamSelectionChanged(3, 7);
     f.app->playItemId(f.scoped("m1"));
     waitUntil([&] { return !f.retryMessage().isEmpty(); }, "failed negotiation or load offers retry");
@@ -1944,6 +2111,7 @@ void retryUsesTrackDefaults(bool failLoad)
     const auto& session = AppControllerTestAccess::session(*f.player);
     require(!session.restoreStreamSelection && session.audioStreamIndex == -1 && session.subtitleStreamIndex == -1,
         "retry before track selection leaves both indexes to defaults and remembered preferences");
+    require(session.played, "a session knows the mark its item had");
     f.app->stopPlayback();
 }
 
@@ -2128,6 +2296,9 @@ SPOOL_TEST_MAIN("app-controller")
     stopAcceptance(false);
     stopOutlivesItsSource(false);
     stopOutlivesItsSource(true);
+    lostStopGivesWay();
+    lostStopWaits();
+    refusedStopIsNotRepeated();
     retryUsesTrackDefaults(false);
     retryUsesTrackDefaults(true);
     failedQualityChangeKeepsPlaying();

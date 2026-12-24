@@ -25,9 +25,8 @@ UserItemStateController::UserItemStateController(
     connect(&m_staleTimer, &QTimer::timeout, this, &UserItemStateController::startAccountRefresh);
     if (m_reporter) {
         connect(m_reporter, &PlaybackReporter::userStateReceived, this, &UserItemStateController::applySourceState);
-        // The reporter can know before the player has said that it stopped.
-        connect(m_reporter, &PlaybackReporter::stopLost, this, &UserItemStateController::playbackStopLost,
-            Qt::QueuedConnection);
+        connect(m_reporter, &PlaybackReporter::stopLost, this, &UserItemStateController::playbackStopLost);
+        connect(m_reporter, &PlaybackReporter::started, this, [this](const QString& id) { m_lostStops.remove(id); });
     }
 }
 
@@ -173,6 +172,11 @@ void UserItemStateController::keepAccount(const QString& accountId)
             pending != m_pendingWrites.cend() && pending->account == accountId && pending->attempt == 0)
             startNextWrite(id);
     }
+    const auto stops = m_lostStops.keys();
+    for (const auto& id : stops) {
+        if (m_lostStops.value(id).account == accountId)
+            rescueStop(id);
+    }
     for (const QString& id : m_ledger->keptItems()) {
         if (m_ledger->owns(accountId, id))
             m_waitingChanges.insert(id);
@@ -184,11 +188,16 @@ void UserItemStateController::holdAccount(const QString& accountId)
 {
     m_awayAccounts.insert(accountId);
     // The old instance can finish after its replacement. Only the new
-    // attempt may acknowledge the write at the head of an item's queue.
-    for (ItemWrites& writes : m_pendingWrites) {
-        if (writes.account == accountId)
-            writes.attempt = 0;
-    }
+    // attempt may acknowledge the write at the head of an item's queue. What a
+    // lost stop left is not sent again: something newer may be known by then.
+    m_pendingWrites.removeIf([&](const auto& entry) {
+        ItemWrites& writes = entry.value();
+        if (writes.account != accountId)
+            return false;
+        writes.attempt = 0;
+        writes.requests.removeIf([](const PendingWrite& write) { return write.rescued; });
+        return writes.requests.isEmpty();
+    });
     const auto asked = m_asked.keys();
     for (const QString& id : asked) {
         if (m_ledger->owns(accountId, id))
@@ -211,6 +220,7 @@ void UserItemStateController::forgetAccount(const QString& accountId)
     m_pendingPlaybackWatched.removeIf([&](const auto& entry) { return entry.value().account == accountId; });
     const auto owned = [&](const auto& entry) { return m_ledger->owns(accountId, entry.key()); };
     m_unacceptedStops.removeIf(owned);
+    m_lostStops.removeIf(owned);
     m_settling.removeIf(owned);
     m_waitingChanges.removeIf([&](const QString& id) { return m_ledger->owns(accountId, id); });
     m_changedAccounts.remove(accountId);
@@ -222,6 +232,7 @@ void UserItemStateController::noteSourceChange(const QString& itemId)
 {
     if (itemId.isEmpty())
         return;
+    m_lostStops.remove(itemId);
     m_waitingChanges.insert(itemId);
     scheduleRefresh();
 }
@@ -289,11 +300,41 @@ void UserItemStateController::playbackStopAccepted(quint64 reportId)
 }
 
 void UserItemStateController::playbackStopLost(
-    const QString& itemId, quint64 reportId, std::optional<qint64> unsentTicks)
+    const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended)
 {
-    if (unsentTicks && m_unacceptedStops.value(itemId) == reportId)
-        enqueueWrite(itemId, WriteKind::Position, *unsentTicks, false);
-    playbackStopAccepted(reportId);
+    // An edit still on its way counts as newer.
+    if (m_catalog && (ended.played || ended.resumeTicks) && !m_pendingWrites.contains(itemId))
+        m_lostStops.insert(itemId, { m_ledger->ownerOf(itemId), reportId, known, ended });
+    // The player has yet to say that it stopped.
+    QTimer::singleShot(0, this, [this, itemId, reportId] {
+        m_pendingPlaybackWatched.removeIf([&](const auto& entry) { return entry.value().reportId == reportId; });
+        playbackStopAccepted(reportId);
+        rescueStop(itemId);
+    });
+}
+
+void UserItemStateController::rescueStop(const QString& itemId)
+{
+    const LostStop stop = m_lostStops.value(itemId);
+    if (!stop.reportId || m_awayAccounts.contains(stop.account))
+        return;
+    const auto answered = [this, itemId, stop](const std::vector<MovieItem>& items) {
+        if (m_lostStops.value(itemId).reportId != stop.reportId)
+            return;
+        m_lostStops.remove(itemId);
+        scheduleRefresh();
+        if (items.empty() || m_awayAccounts.contains(stop.account))
+            return;
+        const qint64 now = normalizedResumeTicks(items[0].resumeTicks, items[0].runtimeTicks);
+        if (now != stop.known.resumeTicks || now == stop.ended.resumeTicks
+            || stop.known.played.value_or(items[0].played) != items[0].played)
+            return;
+        enqueueWrite(itemId, stop.ended.played ? WriteKind::Played : WriteKind::Position,
+            stop.ended.played ? 1 : *stop.ended.resumeTicks, false, true);
+    };
+    Async::runScoped(
+        this, m_catalog->fetchSourceItems({ itemId }), answered,
+        [answered](const std::exception_ptr&) { answered({}); }, "lost stop");
 }
 
 void UserItemStateController::settle(const QStringList& ids)
@@ -315,12 +356,12 @@ bool UserItemStateController::writesPending() const
         return std::any_of(pending.cbegin(), pending.cend(),
             [this](const auto& entry) { return !m_awayAccounts.contains(entry.account); });
     };
-    return visible(m_pendingWrites) || visible(m_pendingPlaybackWatched);
+    return visible(m_pendingWrites) || visible(m_pendingPlaybackWatched) || visible(m_lostStops);
 }
 
 bool UserItemStateController::unsaved(const QString& itemId, quint64 acceptedStop) const
 {
-    return m_pendingWrites.contains(itemId) || m_settling.contains(itemId)
+    return m_pendingWrites.contains(itemId) || m_settling.contains(itemId) || m_lostStops.contains(itemId)
         || std::any_of(m_pendingPlaybackWatched.cbegin(), m_pendingPlaybackWatched.cend(),
             [&itemId](const PendingPlaybackWatched& pending) { return pending.coveredIds.contains(itemId); })
         || m_unacceptedStops.value(itemId, acceptedStop) != acceptedStop;
@@ -493,11 +534,14 @@ void UserItemStateController::clearProgress(const QString& itemId, const QString
     }
 }
 
-void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind, qint64 value, bool publish)
+void UserItemStateController::enqueueWrite(
+    const QString& itemId, WriteKind kind, qint64 value, bool publish, bool rescued)
 {
     const QString account = m_ledger->ownerOf(itemId);
     if (itemId.isEmpty() || !m_api || (!m_api->signedIn() && !m_awayAccounts.contains(account)))
         return;
+    if (publish)
+        m_lostStops.remove(itemId);
 
     // Serialize writes for an item so the server sees the same order as the
     // client. Manual edits become visible only after the server accepts them;
@@ -507,7 +551,7 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
         pending = {};
         pending.account = account;
     }
-    pending.requests.enqueue({ kind, value, publish, pending.playbackRevision.current() });
+    pending.requests.enqueue({ kind, value, publish, rescued, pending.playbackRevision.current() });
     if (pending.requests.size() == 1)
         startNextWrite(itemId);
 }
@@ -555,8 +599,7 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
         // collapsed multi-episode row never claims every covered item is watched.
         if (!write.publish && write.kind == WriteKind::Played && write.value && revisionCurrent)
             keep(itemId, { .played = false });
-        // Not every source lets a position be set, and nobody asked for this one.
-        if (write.publish || write.kind != WriteKind::Position)
+        if (!write.rescued)
             emit errorOccurred(exceptionMessage(error));
     } else if (publish) {
         if (write.kind == WriteKind::Favorite) {

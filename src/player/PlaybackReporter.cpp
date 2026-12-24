@@ -13,6 +13,9 @@ namespace {
     constexpr int kReportRetryDelayMs = 5000;
     constexpr int kMaxStopReportAttempts = 3;
     const QString kTick = QStringLiteral("tick");
+    // What is played and can be marked as watched, as in ItemTypes.js.
+    const QStringList kWatchable { QStringLiteral("Movie"), QStringLiteral("Episode"), QStringLiteral("Video"),
+        QStringLiteral("MusicVideo") };
 
 } // namespace
 
@@ -37,6 +40,8 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
     m_report->context = m_api ? m_api->reportingContext(session.itemId) : nullptr;
     m_report->active = !m_api || m_report->context;
     m_report->kept = m_report->context && m_report->context->reportsPlayback();
+    m_report->known = { .played = session.played,
+        .resumeTicks = normalizedResumeTicks(session.startTimeTicks, session.runtimeTicks) };
     m_report->id = ++m_nextReportId;
     m_startPlaybackRate = playbackRate;
     m_startVolume = volume;
@@ -44,6 +49,7 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
     m_progressPending = false;
     m_startRetryTimer.stop();
     m_progressRetryTimer.stop();
+    emit started(session.itemId);
     const auto report = m_report;
     report->startInFlight = true;
     const auto begin = [this, report] {
@@ -165,7 +171,7 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
         return;
     report->stopRetryWaiting = false;
     if (!contextCurrent(report)) {
-        loseStop(report, false);
+        loseStop(report);
         return;
     }
     Async::runScoped(
@@ -180,7 +186,7 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
         },
         [this, report, attempt](const std::exception_ptr& error) {
             if (!contextCurrent(report)) {
-                loseStop(report, true);
+                loseStop(report);
                 return;
             }
             qWarning() << "player: playback stop report attempt" << attempt << "failed:" << exceptionMessage(error);
@@ -195,15 +201,19 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
         "playback stop report");
 }
 
-void PlaybackReporter::loseStop(const ReportPtr& report, bool sent)
+void PlaybackReporter::loseStop(const ReportPtr& report)
 {
-    // A completion is written on its own, and so is what waits for this stop.
-    const bool position
-        = !sent && !report->watched && !report->stopFailed && !report->session.live && report->waiting.isEmpty();
-    if (report->kept)
-        emit stopLost(report->session.itemId, report->id,
-            position ? std::optional(normalizedResumeTicks(report->stopPositionTicks, report->session.runtimeTicks))
-                     : std::nullopt);
+    const auto& session = report->session;
+    UserState ended;
+    // What waits for this stop is newer.
+    if (!report->stopFailed && !session.live && report->waiting.isEmpty() && kWatchable.contains(session.itemType)) {
+        if (report->watched)
+            ended.played = true;
+        else
+            ended.resumeTicks = normalizedResumeTicks(report->stopPositionTicks, session.runtimeTicks);
+    }
+    if (std::exchange(report->watched, false) || report->kept)
+        emit stopLost(session.itemId, report->id, report->known, ended);
     finishStop(report);
 }
 
@@ -287,8 +297,11 @@ void PlaybackReporter::sendProgress()
         report->session.report.runtimeTicks = m_pendingDetails.runtimeTicks;
     Async::runScoped(
         this, m_api->reportPlaybackProgress(session, positionTicks, paused, playbackRate, volume, muted),
-        [this, report](const PlaybackReply& reply) {
+        [this, report, positionTicks](const PlaybackReply& reply) {
             report->progressInFlight = false;
+            if (const auto told = normalizedResumeTicks(positionTicks, report->session.runtimeTicks);
+                told && report->kept)
+                report->known = { .resumeTicks = told };
             takeReply(report, reply);
             sendStopIfReady(report);
             if (report == m_report && report->active)
