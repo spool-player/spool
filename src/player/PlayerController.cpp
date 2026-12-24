@@ -79,6 +79,7 @@ namespace {
     // the same pause.
     constexpr double kSamePauseSeconds = 0.5;
     constexpr qint64 kStallMemoryMs = 120'000;
+    constexpr double kEndMarginSeconds = 1.0;
 
     int mpvLogLevelRank(const QByteArray& level)
     {
@@ -4118,7 +4119,12 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     if (!m_sessionActive)
         return false;
 
-    const double clampedTarget = clampedPosition(targetSeconds);
+    double clampedTarget = clampedPosition(targetSeconds);
+    // Going to the very end leaves a moment to play: an end counts only when
+    // something played before it, or a lost connection would look the same.
+    if (const double duration = m_positionTracker.duration(); duration > 0.0 && !m_session.live)
+        clampedTarget
+            = qMin(clampedTarget, qMax(m_positionTracker.position(), qMax(0.0, duration - kEndMarginSeconds)));
     // A keyframe seek can land before its requested target. Use the settled
     // position to decide which segments the viewer is replaying.
     const double seekFrom = m_segmentSeekFrom.value_or(m_positionTracker.position());
@@ -4318,6 +4324,9 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 m_segmentSeekFrom = m_positionTracker.position();
                 setSegmentPrompt({});
             }
+            // The seek to a start position is part of loading the file.
+            if (m_seekDispatchReady)
+                m_positionTracker.expectNewPosition();
         });
         break;
     case MPV_EVENT_SET_PROPERTY_REPLY: {
@@ -4855,8 +4864,9 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             m_mpvEndError = endFileError;
             if (m_localPlaylist) {
                 if (endFileReason != MPV_END_FILE_REASON_REDIRECT) {
-                    const bool completed = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason,
-                                               m_positionTracker.position(), m_positionTracker.duration())
+                    const bool completed
+                        = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason, m_positionTracker.position(),
+                              m_positionTracker.duration(), playedSinceSeek())
                         == PlaybackFailurePolicy::FileEnd::Completed;
                     if (failed)
                         m_errorText = localPlaybackProblem(endFileError, m_session.url);
@@ -4881,15 +4891,15 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const double positionSeconds = m_positionTracker.position();
             const double durationSeconds = m_positionTracker.duration();
             const bool live = m_session.live;
-            const auto fileEnd = live
-                ? PlaybackFailurePolicy::classifyLiveFileEnd(failed, endFileReason)
-                : PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason, positionSeconds, durationSeconds);
+            const auto fileEnd = live ? PlaybackFailurePolicy::classifyLiveFileEnd(failed, endFileReason)
+                                      : PlaybackFailurePolicy::classifyFileEnd(
+                                            failed, endFileReason, positionSeconds, durationSeconds, playedSinceSeek());
             const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
             const bool interrupted = fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted;
             qInfo() << "player: end file (main thread) failed=" << failed << "completed=" << completed
                     << "interrupted=" << interrupted << "position=" << positionSeconds << "duration=" << durationSeconds
-                    << "sessionActive=" << m_sessionActive << "reason=" << endFileReason
-                    << endFileReasonName(endFileReason) << "error=" << endFileError
+                    << "played=" << playedSinceSeek() << "sessionActive=" << m_sessionActive
+                    << "reason=" << endFileReason << endFileReasonName(endFileReason) << "error=" << endFileError
                     << (endFileError < 0 ? mpv_error_string(endFileError) : "");
             if (failed) {
                 m_errorText
@@ -4899,6 +4909,9 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 qWarning() << "player: playback failed method=" << m_session.playMethod
                            << "url=" << sanitizedDiagnosticUrl(m_session.url);
             }
+            // A viewer who had just sought somewhere wants to be there.
+            const qint64 interruptedTicks
+                = playbackPositionTicks(playedSinceSeek() ? m_positionTracker.confirmedPosition() : positionSeconds);
             const QString failedItemId = m_session.itemId;
             const qint64 failedPositionTicks = playbackPositionTicks(m_positionTracker.confirmedPosition());
             const QString failureMessage = m_errorText;
@@ -4916,7 +4929,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 return;
             if (interrupted) {
                 // A live stream rejoins at its live edge, never a position.
-                emit playbackInterrupted(failedItemId, live ? 0 : failedPositionTicks,
+                emit playbackInterrupted(failedItemId, live ? 0 : interruptedTicks,
                     PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute);
             }
             if (failedBeforeLoad) {
@@ -4971,6 +4984,12 @@ void PlayerController::notifyPlaybackStateChanged()
         m_bufferingNoticeTimer.start(m_buffering ? 500 : 1500);
     m_waitingForData = waiting;
     emit playbackStateChanged();
+}
+
+bool PlayerController::playedSinceSeek() const
+{
+    // The last moment of a file may pass between two reports of the clock.
+    return m_positionTracker.played() || (positionAdvancing() && m_positionTracker.sampleAgeMs() >= 50);
 }
 
 bool PlayerController::positionAdvancing() const

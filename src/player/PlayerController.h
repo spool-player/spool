@@ -607,6 +607,7 @@ private:
     void updateUiPositionTimer();
     bool requestMpvPositionRefresh(const char *reason);
     double clampedPosition(double seconds) const;
+    bool playedSinceSeek() const;
     double seekAnchorPosition();
     void resetPlaybackUiState();
     void restoreSessionMute();

@@ -1449,6 +1449,14 @@ struct StallingOrigin {
             replies.append({ socket, first, end });
         send(available);
     }
+    void lose()
+    {
+        server.close();
+        for (const Reply& reply : std::as_const(replies)) {
+            if (reply.socket)
+                reply.socket->abort();
+        }
+    }
     void send(qint64 upTo)
     {
         available = upTo;
@@ -1579,6 +1587,55 @@ void nextEntryForgetsStalls(const QString& directory, NativeAppWindow& window)
     require(gather() == 1.0, "which is its first time");
     player.stop();
     player.teardownMpv();
+}
+
+// The connection is lost while a seek near the end still waits for its data.
+// The file then ends at the target without a moment of it having played.
+void unseenEndIsNotAFinishedFilm(const QString& directory, NativeAppWindow& window)
+{
+    for (const bool lost : { true, false }) {
+        PlaybackSession session = audioSession(directory, QStringLiteral("unseen-end"), 40, 6);
+        StallingOrigin origin(QUrl(session.url).toLocalFile());
+        session.url = QStringLiteral("http://127.0.0.1:%1/film.wav").arg(origin.server.serverPort());
+        session.itemId = QStringLiteral("film");
+        session.runtimeTicks = 400'000'000;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        bool ended = false;
+        bool finished = false;
+        qint64 saved = 0;
+        qint64 interrupted = -1;
+        QObject::connect(&player, &PlayerController::playbackStopped, &player,
+            [&](const QString&, qint64 ticks, bool watched, bool reachedEnd, quint64, bool) {
+                ended = true;
+                finished = watched || reachedEnd;
+                saved = ticks;
+            });
+        QObject::connect(&player, &PlayerController::playbackInterrupted, &player,
+            [&](const QString&, qint64 ticks, bool, std::optional<bool>) { interrupted = ticks; });
+        origin.send(lost ? 8000 * 2 * 6 * 3 : origin.body.size());
+        player.play(session);
+        waitUntil([&] { return player.positionSeconds() > 0.5; }, "the film plays");
+        if (!lost) {
+            player.seek(40);
+            waitUntil([&] { return ended; }, "a film whose end is there plays to it");
+            require(finished && saved == session.runtimeTicks && interrupted < 0, "and is finished");
+            player.teardownMpv();
+            continue;
+        }
+        player.seek(39);
+        QElapsedTimer waiting;
+        waiting.start();
+        waitUntil([&] { return waiting.elapsed() > 1500; }, "nothing comes");
+        require(player.seeking() && !ended, "the seek still waits");
+        origin.lose();
+        waitUntil([&] { return ended; }, "the lost connection ends the file");
+        require(!finished, "a film is not finished when nothing played after the seek");
+        require(saved < 100'000'000, "nor is its running time saved as the place reached");
+        require(player.errorText().isEmpty() ? interrupted == 390'000'000 : interrupted < 0,
+            "it is taken up again where the viewer wanted to be");
+        player.teardownMpv();
+    }
 }
 
 void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
@@ -3083,6 +3140,7 @@ SPOOL_TEST_MAIN("player-controller")
     localPlaylistLifecycle(directory.path(), window);
     runningOutOfDataStopsPlayback(directory.path(), window);
     nextEntryForgetsStalls(directory.path(), window);
+    unseenEndIsNotAFinishedFilm(directory.path(), window);
     libraryItemKeepsItsPlaceWhenAFileTakesOver(directory.path(), window);
     looseFilesPlayAsWhatTheyHold(directory.path(), window);
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)

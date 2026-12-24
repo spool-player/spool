@@ -37,6 +37,15 @@ public:
     double duration() const;
     // A settled sample from mpv, rather than the resume seed or seek target.
     bool hasPlaybackPosition() const;
+    // Whether playback has run since the last seek, or since a start that is
+    // not the beginning. The clock must have moved after a seek: one whose data
+    // never comes can still report its target.
+    bool played() const
+    {
+        return m_played;
+    }
+    // mpv has begun a seek, perhaps one it was not asked for through here.
+    void expectNewPosition();
     void setDuration(double seconds);
     double clamp(double seconds) const;
 
@@ -69,6 +78,8 @@ private:
     quint64 m_issuedSeeks = 0;
     quint64 m_settledSeeks = 0;
     bool m_hasMpvPosition = false;
+    bool m_played = true;
+    bool m_sought = false;
     QElapsedTimer m_positionClock;
 };
 

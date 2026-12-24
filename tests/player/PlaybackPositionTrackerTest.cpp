@@ -43,6 +43,24 @@ SPOOL_TEST_MAIN("playback-position-tracker")
     require(near(tracker.position(), 80.0), "a sample from before the seek was taken");
     require(near(tracker.estimatedPosition(1.0, true), 80.0), "the seek target was extrapolated past");
 
+    // Reporting the target is not playing it: a seek whose data never comes
+    // does that too.
+    PlaybackPositionTracker ended;
+    ended.reset();
+    ended.setDuration(100.0);
+    require(ended.played(), "a file played from its beginning needs no more proof");
+    ended.beginSeek(99.0);
+    ended.settleSeek();
+    require(!ended.played(), "a seek alone was taken for playback");
+    ended.update(99.0);
+    require(!ended.played(), "a report of the seek's own target was taken for playback");
+    ended.update(99.04);
+    require(ended.played(), "a clock that moved on after a seek was not taken for playback");
+    ended.reset(99.0);
+    require(!ended.played(), "a start near the end was taken for playback");
+    ended.update(99.0);
+    require(ended.played(), "a file that starts where it was asked to did not count as playing");
+
     // The restart is what says the seek landed; from there mpv is the
     // position again, keyframe rounding and all.
     tracker.settleSeek();
