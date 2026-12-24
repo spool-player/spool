@@ -2414,9 +2414,14 @@ void ProviderRegistry::handleEvent(const QString& runtimeId, const QString& type
     const QPointer<Provider> provider = state->provider;
     if (!provider)
         return;
-    if (type == QStringLiteral("changed"))
-        emit provider->contentChanged(payload.value(QStringLiteral("itemId")).toString());
-    else
+    if (type == QStringLiteral("changed")) {
+        const QString itemId = payload.value(QStringLiteral("itemId")).toString();
+        const auto userState = decodeUserState(payload.value(QStringLiteral("userState")));
+        if (userState && !itemId.isEmpty())
+            emit provider->userStateChanged(itemId, *userState);
+        else
+            emit provider->contentChanged(itemId);
+    } else
         emit provider->sourceEvent(type, payload);
 }
 

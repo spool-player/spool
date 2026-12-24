@@ -5,6 +5,7 @@ import Spool
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
+import "../primitives/Artwork.js" as Artwork
 import "../shell"
 
 FocusScope {
@@ -448,8 +449,9 @@ FocusScope {
         RowLayout {
             Layout.fillWidth: true
             Image {
+                objectName: "remoteArtwork"
                 visible: source.toString().length > 0
-                source: root.snapshot.artwork || ""
+                source: Artwork.source(root.snapshot.artwork || "")
                 Layout.preferredWidth: Metrics.scaled(90)
                 Layout.preferredHeight: Metrics.scaled(90)
                 fillMode: Image.PreserveAspectFit

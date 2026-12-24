@@ -1,6 +1,8 @@
 import QtQuick
 import QtTest
 import Spool
+import "../../qml/pages" as Pages
+import "../../qml/shell" as Shell
 import "ViewIncubation.js" as Incubation
 
 TestCase {
@@ -20,7 +22,7 @@ TestCase {
         cardWidth: Math.round(testCase.width / 4)
     }
     function imageCard(item) {
-        if (typeof item.artworkSource === "function")
+        if (item.appliedSource !== undefined)
             return item
         for (const child of item.children || []) {
             const found = imageCard(child)
@@ -95,6 +97,60 @@ TestCase {
                                                   "collectionType": "movies"
                                               })
         compare(Art.url(mapWithExtraKey, "poster"), personUrl)
+    }
+    QtObject {
+        id: remotePlayback
+        property var targets: []
+        property string selectedTargetId: "01234567:target"
+        property var selectedTarget: ({})
+        property var state: ({
+                                 "state": "playing",
+                                 "title": "Film",
+                                 "artwork": Art.url({
+                                                        "id": "01234567:protected-remote",
+                                                        "imageTag": "poster"
+                                                    }, "poster")
+                             })
+        property string positionTicks: ""
+        property string runtimeTicks: ""
+        property var queue: []
+        property bool queueHasMore: false
+        property bool queueBusy: false
+        property bool busy: false
+        property string problem: ""
+        signal selectionChanged
+        function setChooserVisible() {
+        }
+        function setQueueVisible() {
+        }
+    }
+    Component {
+        id: remoteBarComponent
+        Shell.RemoteNowPlaying {
+            width: testCase.width
+            remote: remotePlayback
+        }
+    }
+    Component {
+        id: remotePageComponent
+        Pages.RemoteControlPage {
+            width: testCase.width
+            height: testCase.height
+            remote: remotePlayback
+            app: remotePlayback
+            localPlayer: remotePlayback
+        }
+    }
+    // What a protected source's remote plays has no address Qt can load.
+    function test_remoteArtworkLoads() {
+        verify(remotePlayback.state.artwork.indexOf("spool-artwork:") === 0)
+        for (const component of [remoteBarComponent, remotePageComponent]) {
+            const item = createTemporaryObject(component, testCase)
+            verify(item)
+            const picture = findChild(item, "remoteArtwork")
+            verify(picture)
+            tryCompare(picture, "status", Image.Ready)
+        }
     }
     QtObject {
         id: nativeWindow

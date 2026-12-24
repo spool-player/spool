@@ -5,6 +5,7 @@
 #include "app/ArtworkService.h"
 #include "app/TrickplayService.h"
 #include "cache/DatabaseManager.h"
+#include "common/StorageSpace.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 
@@ -15,6 +16,7 @@
 #include <QImage>
 #include <QQuickImageResponse>
 #include <QQuickTextureFactory>
+#include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -57,16 +59,28 @@ SPOOL_TEST_MAIN("artwork-authentication")
     QTcpServer foreignServer;
     require(foreignServer.listen(QHostAddress::LocalHost), "foreign-origin sentinel listens");
     int foreignRequests = 0;
+    QByteArray foreignRequest;
     QObject::connect(&foreignServer, &QTcpServer::newConnection, &foreignServer, [&] {
         while (auto *socket = foreignServer.nextPendingConnection()) {
             ++foreignRequests;
-            socket->write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-            socket->disconnectFromHost();
+            // Answering before the request is read would leave nothing to check,
+            // and closing then resets the connection, so Qt asks again.
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                foreignRequest += socket->readAll();
+                if (!foreignRequest.endsWith("\r\n\r\n"))
+                    return;
+                socket->write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket->disconnectFromHost();
+            });
             QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
         }
     });
     int requests = 0;
     int unauthorized = 0;
+    QByteArrayList artRequests;
+    // Without repeats: following a redirect, Qt can send the request that was
+    // redirected once more, if its HTTP thread has not let go of it yet.
+    QSet<QByteArray> movedRequests;
     QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
         while (auto *socket = server.nextPendingConnection()) {
             QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
@@ -78,6 +92,14 @@ SPOOL_TEST_MAIN("artwork-authentication")
                     return;
                 }
                 socket->setProperty("answered", true);
+                if (request.startsWith("GET /art/moved")) {
+                    movedRequests.insert(request);
+                    socket->write("HTTP/1.1 302 Found\r\nLocation: /art/target\r\n"
+                                  "Cache-Control: public, max-age=86400\r\nContent-Length: 0\r\n"
+                                  "Connection: close\r\n\r\n");
+                    socket->disconnectFromHost();
+                    return;
+                }
                 ++requests;
                 if (request.startsWith("GET /redirect")) {
                     socket->write("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:"
@@ -94,6 +116,8 @@ SPOOL_TEST_MAIN("artwork-authentication")
                     socket->disconnectFromHost();
                     return;
                 }
+                if (request.startsWith("GET /art/"))
+                    artRequests.append(request);
                 const QByteArray normalized = request.toLower();
                 const bool alice = normalized.contains("authorization: mediabrowser token=\"alice-secret\"");
                 const bool bob = normalized.contains("authorization: mediabrowser token=\"bob-secret\"");
@@ -121,7 +145,13 @@ SPOOL_TEST_MAIN("artwork-authentication")
 export function createSource(config) {
     let remoteRevision = 0;
     return {
-        describe: function() { return {capabilities: {remoteTargets: true}}; },
+        describe: function() {
+            const description = {capabilities: {remoteTargets: true}};
+            if (config.artwork) description.artwork = config.artwork;
+            if (config.artworkHeaders)
+                description.artworkHeaders = {Authorization: 'MediaBrowser Token="' + config.token + '"'};
+            return description;
+        },
         remoteState: function() {
             const revision = remoteRevision++;
             const token = revision < 2 ? config.token : 'bob-secret';
@@ -374,5 +404,103 @@ export function createSource(config) {
         ++cacheFiles;
     }
     require(cacheFiles > 0, "the poster is on disk");
+
+    // Library pictures of a source that sends its token as a header.
+    const auto library = [&](const QString& token, const QString& artworkTemplate, bool withHeaders) {
+        const QString id = registry.finishSetup({},
+            { { "module", "fixture.test" }, { "account", token + artworkTemplate }, { "label", "Fixture" },
+                { "configuration",
+                    QVariantMap { { "origin", origin }, { "token", token }, { "artwork", artworkTemplate },
+                        { "artworkHeaders", withHeaders } } } });
+        waitUntil([&] { return registry.sourceRunning(id); }, "a library source activates");
+        return id;
+    };
+    const auto picture = [&](const QString& account, const QString& item) {
+        return hub.imageUrl({ hub.scoped(account, item), QStringLiteral("tag"), QStringLiteral("Primary"), 200 });
+    };
+    const QString pictures = origin + QStringLiteral("/art/{itemId}?w={width}");
+    const QString plain = library("plain-secret", pictures, false);
+    require(picture(plain, "film") == origin + "/art/film?w=200",
+        "without artworkHeaders a picture keeps the address the template gives");
+    fetch(picture(plain, "film"), false);
+    require(artRequests.size() == 1 && !artRequests[0].toLower().contains("authorization"),
+        "and is asked for without a header");
+    const QString elsewhere = library(
+        "elsewhere-secret", QStringLiteral("http://127.0.0.1:%1/art/{itemId}").arg(foreignServer.serverPort()), true);
+    fetch(picture(elsewhere, "film"), false);
+    require(!picture(elsewhere, "film").startsWith("spool-artwork") && foreignRequests == 1
+            && foreignRequest.startsWith("GET /art/film HTTP/1.1\r\n")
+            && !foreignRequest.toLower().contains("authorization") && !foreignRequest.contains("elsewhere-secret"),
+        "another origin's pictures never get the account's headers");
+
+    artRequests.clear();
+    const QString ours = library("alice-secret", pictures, true);
+    const QString theirs = library("bob-secret", pictures, true);
+    const auto shows = [&](const QString& account, const QString& item, QColor color) {
+        return fetch(picture(account, item), true).pixelColor(8, 8) == color;
+    };
+    require(!picture(ours, "film").contains("secret"), "a picture's address does not hold the token");
+    require(shows(ours, "film", Qt::green) && shows(theirs, "film", Qt::red) && artRequests.size() == 2,
+        "one address shows each account its own picture");
+    require(artRequests[0].startsWith("GET /art/film?w=200 HTTP/1.1\r\n"),
+        "the server sees the address as the template gives it");
+    artwork.releaseMemory(false);
+    require(shows(ours, "film", Qt::green) && shows(theirs, "film", Qt::red) && artRequests.size() == 2,
+        "both come back from disk, each to its own account");
+
+    // The server can see a request before the service says it is fetching, so
+    // only a fetch that was seen to start and end is over.
+    const auto fetchAhead = [&](const QString& url, const char *message) {
+        const auto seen = fetchingTransitions.size();
+        artwork.prefetch({ url });
+        waitUntil([&] { return fetchingTransitions.size() == seen + 2; }, message);
+    };
+    fetchAhead(picture(ours, "ahead"), "a picture is fetched ahead");
+    require(artRequests.size() == 3, "and asked for once");
+    artwork.releaseMemory(false);
+    require(shows(ours, "ahead", Qt::green) && artRequests.size() == 3, "and kept with its headers");
+
+    // Qt keeps the redirect and its target too: both belong to the account.
+    require(shows(ours, "moved", Qt::green) && movedRequests.size() == 1 && artRequests.size() == 4,
+        "a picture may move within its origin");
+    artwork.releaseMemory(false);
+    require(shows(theirs, "moved", Qt::red) && movedRequests.size() == 2 && artRequests.size() == 5,
+        "a moved picture never crosses accounts");
+    fetch(origin + "/art/target", false);
+    fetch(picture(plain, "film"), false);
+    require(artRequests.size() == 7, "nor reaches a request without the headers");
+
+    // QML can spell a picture's resource itself. It must not be able to put an
+    // address in one: the headers would go wherever it liked on the server.
+    const QString resource
+        = QStringLiteral("spool-artwork://account-") + hub.scoped(ours, "film").left(8) + QStringLiteral("/image/");
+    require(picture(ours, "film").startsWith(resource), "a protected picture names its account");
+    const int asked = requests;
+    for (const QString& address : { origin + "/private/never-from-the-template", origin + "/art/film?w=200" })
+        fetch(resource
+                + QString::fromLatin1(
+                    address.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)),
+            false);
+    require(requests == asked, "an address QML made up is never asked for with the account's headers");
+    for (const QString& climbing : { QStringLiteral(".."), QStringLiteral("../private/film") })
+        require(picture(ours, climbing).startsWith(origin + "/art/.."),
+            "an ID that climbs out of the template's path gets no headers");
+
+    // Nor can a source's own address claim to be a picture kept for an account.
+    const QString mark = QLatin1Char('#')
+        + StorageSpace::DiskCachePartition::fingerprint("Authorization: MediaBrowser Token=\"alice-secret\"\n");
+    artRequests.clear();
+    fetchAhead(origin + "/art/unseen" + mark, "a marked address is fetched ahead");
+    fetch(origin + "/art/film?w=200" + mark, false);
+    require(artRequests.size() == 2 && !artRequests.join().toLower().contains("authorization"),
+        "a marked address reads no account's pictures and gets no account's headers");
+
+    QDirIterator kept(directory.filePath("qml-image-cache"), QDir::Files, QDirIterator::Subdirectories);
+    while (kept.hasNext()) {
+        QFile file(kept.next());
+        require(file.open(QIODevice::ReadOnly), "a cache file opens");
+        const QByteArray bytes = file.readAll();
+        require(!bytes.contains("alice-secret") && !bytes.contains("bob-secret"), "no cache file holds a header");
+    }
     return 0;
 }
