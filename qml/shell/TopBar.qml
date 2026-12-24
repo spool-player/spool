@@ -24,6 +24,8 @@ FocusScope {
     property bool openFilesAvailable: false
     property bool openFilesEnabled: true
     signal openFilesRequested
+    // What a menu for the entry above points at.
+    readonly property Item openFilesAnchor: overflowToMore ? moreButton : openFilesButton
     readonly property real moreMenuHeight: moreMenuOpen ? moreMenuPanel.openHeight + Metrics.scaled(8) : 0
     readonly property bool menuOpen: groupMenuOpen || remoteMenuOpen || moreMenuOpen
     readonly property bool remoteVisible: RemoteTargets.available
@@ -84,7 +86,7 @@ FocusScope {
         if (openFilesAvailable)
             list.push({
                           "id": "openFiles",
-                          "label": qsTr("Open files"),
+                          "label": qsTr("Open…"),
                           "detail": "",
                           "enabled": openFilesEnabled
                       })
@@ -489,7 +491,7 @@ FocusScope {
                 width: root.buttonSize
                 height: Math.min(parent.height, root.buttonSize)
                 iconName: "folder_open"
-                accessibleName: "Open files (Ctrl+O)"
+                accessibleName: qsTr("Open…")
                 railStyle: true
                 enabled: root.openFilesEnabled
                 onClicked: root.openFilesRequested()

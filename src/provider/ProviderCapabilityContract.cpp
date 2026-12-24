@@ -159,6 +159,7 @@ QString operationCapability(const QString& operation)
         { "favorite", "userState" },
         { "played", "userState" },
         { "progress", "userState" },
+        { "pastPlays", "userState" },
         { "report", "reporting" },
         { "segments", "segments" },
         { "groups", "groupPlayback" },

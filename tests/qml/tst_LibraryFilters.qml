@@ -25,6 +25,130 @@ TestCase {
         property int uiScalePercent: 100
     }
 
+    QtObject {
+        id: app
+        function browsePlace() {
+            return {}
+        }
+    }
+    QtObject {
+        id: router
+        property var kept: ({})
+        function checkpoint(args) {
+            kept = Object.assign({}, kept, args)
+        }
+    }
+
+    function answerPage(message) {
+        tryVerify(() => ArtworkFixture.pagedListWaits(), 1000, message)
+        ArtworkFixture.answerPagedList()
+    }
+
+    // The page over a playlist read 50 rows at a time, on row `row`.
+    function openPagedList(rows, row) {
+        ArtworkFixture.install("App", app)
+        ArtworkFixture.install("Router", router)
+        ArtworkFixture.preparePagedList(nativeWindow, settings, rows)
+        answerPage()
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        const page = createTemporaryObject(component, testCase, {
+                                               width: testCase.width,
+                                               height: testCase.height
+                                           })
+        verify(page)
+        page.forceActiveFocus()
+        const grid = findChild(page, "libraryResultsGrid")
+        while (grid.count <= row) {
+            grid.currentIndex = grid.count - 1
+            answerPage()
+        }
+        grid.currentIndex = row
+        return page
+    }
+
+    function test_returnsToARowOnALaterPage_data() {
+        return [
+                    {
+                        tag: "opened again",
+                        inPlace: false
+                    },
+                    {
+                        tag: "refreshed in place, as after a removal",
+                        inPlace: true
+                    }
+                ]
+    }
+    function test_returnsToARowOnALaterPage(data) {
+        failOnWarning(/.*/)
+        const page = openPagedList(180, 130)
+        const grid = findChild(page, "libraryResultsGrid")
+        tryVerify(() => grid.currentItem && grid.currentItem.item.title === "Movie 130")
+
+        ArtworkFixture.reloadPagedList(data.inPlace)
+        if (!data.inPlace)
+            page.returnToPlace(130)
+        answerPage()
+        compare(grid.count, 50)
+        page.rememberPlace()
+        compare(router.kept.focusIndex, 130, "leaving before the row has loaded keeps the place")
+        while (grid.count <= 130)
+            answerPage("the list is read on to the row")
+        tryCompare(grid, "currentIndex", 130)
+        tryVerify(() => grid.currentItem && grid.currentItem.item.title === "Movie 130")
+        tryVerify(() => grid.currentItem.y >= grid.contentY && grid.currentItem.y + grid.currentItem.height
+                        <= grid.contentY + grid.height + 1, 5000, "the row is on screen")
+    }
+
+    function test_returnStopsWhereTheListEnds() {
+        const page = openPagedList(180, 130)
+        const grid = findChild(page, "libraryResultsGrid")
+        ArtworkFixture.setPagedRows(70)
+        ArtworkFixture.reloadPagedList(false)
+        page.returnToPlace(130)
+        answerPage()
+        answerPage()
+        compare(grid.count, 70)
+        tryCompare(grid, "currentIndex", 69)
+        page.rememberPlace()
+        compare(router.kept.focusIndex, 69)
+    }
+
+    function test_movingEndsTheWaitForALaterRow_data() {
+        return [
+                    {
+                        tag: "to another row",
+                        move: page => page.routeKey(Qt.Key_Up, "press", false)
+                    },
+                    {
+                        tag: "against the end of what has loaded",
+                        move: page => page.routeKey(Qt.Key_Down, "press", false)
+                    },
+                    {
+                        tag: "by scrolling",
+                        move: page => page.beginPointerNavigation(null)
+                    }
+                ]
+    }
+    function test_movingEndsTheWaitForALaterRow(data) {
+        const page = openPagedList(180, 130)
+        const grid = findChild(page, "libraryResultsGrid")
+        ArtworkFixture.reloadPagedList(false)
+        page.returnToPlace(130)
+        answerPage()
+        data.move(page)
+        const chosen = grid.currentIndex
+        verify(chosen < 50)
+        page.rememberPlace()
+        compare(router.kept.focusIndex, chosen)
+        while (grid.count < 180) {
+            Browse.prefetchNextPage()
+            answerPage()
+            wait(0)
+        }
+        compare(grid.currentIndex, chosen, "a later page does not take the selection back")
+    }
+
     function choose(page, indexName, entries, label) {
         const target = entries.findIndex(entry => !entry.section && entry.label === label)
         verify(target >= 0, "Expected menu entry: " + label)

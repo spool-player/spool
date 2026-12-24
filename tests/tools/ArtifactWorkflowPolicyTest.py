@@ -6,6 +6,7 @@ import os
 import runpy
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 import unittest
@@ -160,6 +161,8 @@ class QueueCoverage(unittest.TestCase):
             return self.SCRIPT["verified_run"]("abc", get)
 
         self.assertEqual(verify([run]), 42)
+        self.assertEqual(verify([run], [job for job in jobs if not job["name"].startswith(
+            ("macOS ", "iOS / ", "tvos / "))]), 42)
         for runs in ([], [run, run], [dict(run, head_sha="def")], [dict(run, event="push")],
                      [dict(run, head_branch="gh-readonly-queue/other/pr-1-abc")],
                      [dict(run, status="in_progress")], [dict(run, conclusion="failure")]):
@@ -180,67 +183,92 @@ class QueueCoverage(unittest.TestCase):
         self.assertIn("Running full CI", result.stdout)
 
     def test_evidence_step_names_track_the_workflows(self):
-        workflows = self.TEXT + "".join((WORKFLOWS / name).read_text() for name in ("ios-review.yml", "tvos.yml"))
         for steps in self.SCRIPT["REQUIRED"].values():
             for step in steps:
-                self.assertIn(f"- name: {step}\n", workflows)
+                self.assertIn(f"- name: {step}\n", self.TEXT)
 
-    def test_nightly_skips_unrelated_builds_and_a_queue_hit_preserves_packages(self):
-        names = {"github.event_name": "event", "inputs.cache_only": "warm",
-                 "needs.toolchain.outputs.queue_passed": "passed"}
+    def test_platform_selection(self):
+        apple = {"ios", "tvos", "macos-dmg"}
         packages = {"linux-packages", "windows-x64", "webos-ipk", "android-apks", "android-universal-apk"}
-        nightly = {"ios", "tvos", "macos-dmg", "linux-sanitizers"}
-        for job in packages | nightly:
+        other = packages | {"linux-sanitizers"}
+        all_jobs = apple | other
+        names = {"github.event_name": "event", "inputs.cache_only": "warm", "inputs.release": "release",
+                 "needs.toolchain.outputs.queue_passed": "passed",
+                 "needs.toolchain.outputs.nightly_passed": "nightly"}
+        for platform in ("linux", "windows", "android", "webos", "ios", "tvos", "macos"):
+            names[f"inputs.build_{platform}"] = str(platform in {"ios", "tvos", "macos"})
+        for job in all_jobs:
             body = self.TEXT.split(f"\n  {job}:\n", 1)[1]
             condition = re.search(r"^    if: \$\{\{ (.*?) \}\}", body, re.MULTILINE).group(1)
-            for event, warm, passed, expected in (
-                    ("schedule", False, "", job in nightly),
-                    ("schedule", True, "", job not in {"linux-sanitizers", "android-universal-apk"}),
-                    ("push", False, "true", job != "linux-sanitizers"),
-                    ("push", False, "", True), ("pull_request", False, "", True), ("merge_group", False, "", True)):
-                with self.subTest(job=job, event=event, warm=warm, passed=passed):
-                    self.assertEqual(evaluate(condition, names, event=event, warm=warm, passed=passed), expected)
+            for event, options, expected in (
+                    ("pull_request", {}, other), ("merge_group", {}, other),
+                    ("push", {}, other), ("push", dict(passed="true"), packages),
+                    ("push", dict(release=True), all_jobs),
+                    ("schedule", {}, apple | {"linux-sanitizers"}),
+                    ("schedule", dict(nightly="true"), {"linux-sanitizers"}),
+                    ("schedule", dict(warm=True), all_jobs - {"linux-sanitizers", "android-universal-apk"}),
+                    ("workflow_dispatch", {}, apple)):
+                with self.subTest(job=job, event=event, options=options):
+                    values = dict(event=event, warm=False, release=False, passed="", nightly="")
+                    self.assertEqual(evaluate(condition, names, **dict(values, **options)), job in expected)
+
+    def test_only_a_successful_daily_run_of_this_commit_suppresses_the_next(self):
+        self.assertIn("cron: '17 22 * * *'", self.TEXT)
+        step = self.TEXT.split("id: nightly\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("github.event_name == 'schedule' && !inputs.cache_only", step)
+        self.assertIn('gh run list --workflow build-artifacts.yml --event schedule --branch master', step)
+        self.assertIn('--commit "$GITHUB_SHA" --status success', step)
+        self.assertIn("nightly_passed: ${{ steps.nightly.outputs.passed }}", self.TEXT)
+
+    @unittest.skipIf(os.name == "nt", "runs the lookup step's bash")
+    def test_a_failed_or_empty_daily_lookup_runs_the_apple_jobs(self):
+        step = self.TEXT.split("id: nightly\n", 1)[1].split("\n      - ", 1)[0]
+        script = textwrap.dedent(step.split("run: |\n", 1)[1].split("\n  lint:", 1)[0])
+        for lookup, expected in (("echo 123", "passed=true"), ("true", ""), ("return 1", "")):
+            with self.subTest(lookup=lookup), tempfile.NamedTemporaryFile() as output:
+                subprocess.run(["bash", "-ec", f"gh() {{ {lookup}; }}\n{script}"], check=True,
+                               env=dict(os.environ, GITHUB_SHA="abc", GITHUB_OUTPUT=output.name),
+                               capture_output=True)
+                self.assertEqual(output.read().decode().strip(), expected)
 
 
 class AppleRunnerShare(unittest.TestCase):
-    def test_apple_matrices_cover_devices_after_the_queue_and_both_architectures_on_release(self):
-        names = {"github.event_name": "event", "inputs.cache_only": "warm", "inputs.queue_passed": "covered",
-                 "needs.toolchain.outputs.queue_passed": "passed"}
-        mac, = expressions("build-artifacts.yml", "arch")
+    def test_every_apple_run_builds_both_macs_and_devices_and_simulators(self):
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        apple = text.split("\n  macos-dmg:", 1)[1].split("\n  webos-ipk:", 1)[0]
+        self.assertIn("arch: [arm64, x86_64]", apple)
+        self.assertNotIn("queue_passed", apple)
+        self.assertIn("if: ${{ !inputs.cache_only }}\n        id: macos-tests", apple)
         for workflow, device, simulator in (("ios-review.yml", "iphoneos", "iphonesimulator"),
                                             ("tvos.yml", "appletvos", "appletvsimulator")):
-            sdk, = [value for value in expressions(workflow, "sdk") if value.startswith("fromJSON(")]
-            for event, warm, covered, archs, sdks in (
-                    ("pull_request", False, False, ["arm64"], [simulator]),
-                    ("merge_group", False, False, ["arm64"], [simulator]),
-                    ("push", False, True, ["arm64"], [device]),
-                    ("schedule", False, False, ["x86_64"], [simulator]),
-                    ("schedule", True, False, ["arm64", "x86_64"], [device, simulator]),
-                    ("workflow_dispatch", False, False, ["arm64", "x86_64"], [device, simulator]),
-                    ("push", False, False, ["arm64", "x86_64"], [device, simulator])):
-                with self.subTest(workflow=workflow, event=event, warm=warm, covered=covered):
-                    values = dict(GITHUB_FUNCTIONS, event=event, warm=warm, covered=covered,
-                                  passed="true" if covered else "")
-                    self.assertEqual(evaluate(mac, names, **values), archs)
-                    self.assertEqual(evaluate(sdk, names, **values), sdks)
+            text = (WORKFLOWS / workflow).read_text()
+            self.assertIn(f"sdk: [{device}, {simulator}]", text)
+            self.assertNotIn("queue_passed", text)
+            self.assertNotIn("\n  push:", text)
+            self.assertEqual(text.count("continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}"), 2)
 
-    def test_only_a_newer_pull_request_head_cancels_tvos(self):
-        (cancel,) = expressions("tvos.yml", "cancel-in-progress")
+    def test_a_release_tag_requires_the_intel_mac_suite_to_pass(self):
+        text = (ROOT / ".github/workflows/build-artifacts.yml").read_text()
+        step = text.split("- name: Run macOS traditional and real GUI e2e tests", 1)[1].split("\n      - name:", 1)[0]
+        line, = [row for row in step.splitlines() if "continue-on-error:" in row]
+        expression = line.split("${{", 1)[1].rsplit("}}", 1)[0]
+        names = {"inputs.release": "release", "github.ref_type": "reftype", "matrix.arch": "arch"}
+        for arch, warns in (("arm64", True), ("x86_64", False)):
+            with self.subTest(arch=arch):
+                self.assertEqual(evaluate(expression, names, true=True, release=True, reftype="tag", arch=arch), warns)
+        self.assertFalse(evaluate(expression, names, true=True, release=False, reftype="branch", arch="arm64"))
 
-        def concurrency(event, ref, sha):
-            return (concurrency_group("tvos.yml", event, ref, sha),
-                    evaluate(cancel, CONCURRENCY_NAMES, event=event))
-
-        pr = [concurrency("pull_request", "refs/pull/7/merge", sha) for sha in ("a1", "b2")]
-        self.assertEqual(pr[0], pr[1])
-        self.assertTrue(pr[0][1])
-        for event, ref in (("push", "refs/heads/master"), ("push", "refs/tags/v1.0.0"),
-                           ("workflow_dispatch", "refs/heads/master"),
-                           ("merge_group", "refs/heads/gh-readonly-queue/master/pr-7-a1")):
-            with self.subTest(event=event, ref=ref):
-                first, second = (concurrency(event, ref, sha) for sha in ("a1", "b2"))
-                self.assertNotEqual(first[0], second[0])
-                self.assertFalse(first[1])
+    def test_daily_build_caches_are_available_to_tags_and_weekly_warmups(self):
+        self.assertIn("cache_only: true", (WORKFLOWS / "warm-caches.yml").read_text())
+        self.assertIn("release: true", (WORKFLOWS / "release.yml").read_text())
+        for workflow, cache in (("build-artifacts.yml", "macos-build-cache"),
+                                ("ios-review.yml", "ios-build-cache"), ("tvos.yml", "app")):
+            text = (WORKFLOWS / workflow).read_text()
+            restore = text.split(f"id: {cache}\n", 1)[1].split("\n      - ", 1)[0]
+            self.assertNotIn("if:", restore)
+            self.assertNotIn("github.ref", restore)
+            self.assertIn(f"steps.{cache}.outputs.cache-primary-key", text)
+            self.assertIn(f"steps.{cache}.outputs.cache-hit != 'true'", text)
 
     def test_only_master_writes_the_pinned_source_cache(self):
         for workflow in ("ios-review.yml", "tvos.yml"):
@@ -327,7 +355,7 @@ class InfrastructureRetry(unittest.TestCase):
         for change, expected in (({}, True), ({"conclusion": "cancelled"}, True), ({"event": "push"}, True),
                                  ({"event": "merge_group"}, True),
                                  ({"attempt": 2}, False), ({"conclusion": "success"}, False),
-                                 ({"head": "fork/spool"}, False), ({"event": "schedule"}, False),
+                                 ({"head": "fork/spool"}, False), ({"event": "schedule"}, True),
                                  ({"event": "workflow_dispatch"}, False)):
             with self.subTest(change=change):
                 self.assertEqual(evaluate(condition, names, **functions, **dict(base, **change)), expected)
@@ -480,10 +508,11 @@ class MergeQueue(unittest.TestCase):
                                           ("pull_request", "fork/spool", False)):
                 with self.subTest(workflow=workflow, event=event, head=head):
                     self.assertEqual(bool(evaluate(expression, names, **dict(base, event=event, head=head))),
-                                     expected)
-        for event, expected in (("merge_group", False), ("pull_request", False), ("push", True), ("schedule", False)):
+                                     expected if workflow == "build-artifacts.yml" else event == "schedule")
+        for event, expected in (("merge_group", False), ("pull_request", False), ("push", True), ("schedule", True)):
             with self.subTest(trusted=event):
                 self.assertEqual(bool(evaluate(trusted, names, **dict(base, event=event))), expected)
+                self.assertFalse(evaluate(trusted, names, **dict(base, event=event, cache_only=True)))
 
     def test_gate_needs_every_build_and_test_job(self):
         jobs = set(self.JOB.findall(self.TEXT.split("\njobs:\n", 1)[1])) - {"ci-gate"}
@@ -505,21 +534,37 @@ class MergeQueue(unittest.TestCase):
                 self.assertEqual(evaluate(require_all, {"github.event_name": "event"}, event=event,
                                           **GITHUB_FUNCTIONS), queued)
 
+    def test_apple_jobs_required_for_fresh_daily_runs_and_tags(self):
+        condition, = expressions("build-artifacts.yml", "REQUIRE_APPLE")
+        names = {"github.event_name": "event", "inputs.release": "release",
+                 "needs.toolchain.outputs.nightly_passed": "nightly"}
+        for event, release, nightly, expected in (("schedule", False, "", True), ("schedule", False, "true", False),
+                                                  ("push", True, "", True), ("push", False, "", False),
+                                                  ("workflow_dispatch", False, "", False)):
+            self.assertEqual(evaluate(condition, names, event=event, release=release, nightly=nightly), expected)
+
     def test_gate_fails_unless_each_job_succeeded_or_skipped_by_design(self):
         script = textwrap.dedent(re.search(r"<<'PY'\n(.*?)\n *PY\n", self.GATE, re.DOTALL).group(1))
 
-        def gate(require_all, **results):
+        def gate(require_all, require_apple=False, **results):
             needs = json.dumps({job: {"result": result, "outputs": {}} for job, result in results.items()})
-            env = dict(os.environ, NEEDS=needs, REQUIRE_ALL="true" if require_all else "false")
+            env = dict(os.environ, NEEDS=needs, REQUIRE_ALL=str(require_all).lower(),
+                       REQUIRE_APPLE=str(require_apple).lower())
             return subprocess.run([sys.executable, "-I", "-c", script], env=env, capture_output=True,
                                   text=True, timeout=10).returncode == 0
 
+        for job in ("macos-dmg", "ios", "tvos"):
+            with self.subTest(required_apple=job):
+                self.assertFalse(gate(False, True, **{job: "skipped"}))
         for require_all in (True, False):
             with self.subTest(require_all=require_all):
                 self.assertTrue(gate(require_all, lint="success", ios="success"))
-                self.assertEqual(gate(require_all, lint="success", ios="skipped"), not require_all)
+                skipped = {"macos-dmg": "skipped", "ios": "skipped", "tvos": "skipped"}
+                self.assertTrue(gate(require_all, lint="success", **skipped))
+                self.assertEqual(gate(require_all, **skipped, **{"linux-packages": "skipped"}), not require_all)
                 for result in ("failure", "cancelled"):
-                    self.assertFalse(gate(require_all, lint="success", ios=result))
+                    for job in (*skipped, "linux-packages"):
+                        self.assertFalse(gate(require_all, **dict(skipped, **{job: result})))
 
 
 class AppleParallelismPolicy(unittest.TestCase):

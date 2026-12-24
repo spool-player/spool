@@ -371,6 +371,11 @@ export function createSource(config, sourceHost) {
             "pause persists partial file, offset and validators");
         require(!readFile(QDir(ledger).filePath("downloads.json")).contains("account-secret"),
             "manifest never retains negotiated credentials");
+        downloads->setEnabled(false);
+        require(QFileInfo(saved.value("temporary").toString()).size() == offset
+                && downloads->statusFor(item).value("state") == "paused",
+            "turning Allow downloads off keeps a partial download and its row");
+        downloads->setEnabled(true);
         downloads->resume(pausedId);
         require(completedBytes(item) == media, "206 pause/resume appends exact bytes");
         require(requests[path].size() == 2
@@ -665,7 +670,13 @@ export function createSource(config, sourceHost) {
         waitUntil([&] { return downloads.statusFor(cancelItem).value("received").toLongLong() > 0; },
             "cancel transfer starts");
         const QString cancelledId = downloads.statusFor(cancelItem).value("id").toString();
+        const auto received = downloads.statusFor(cancelItem).value("received");
         downloads.setEnabled(false);
+        downloads.resume(cancelledId);
+        require(downloads.statusFor(cancelItem).value("state") == "paused"
+                && downloads.statusFor(cancelItem).value("received") == received,
+            "turning downloads off pauses a transfer and blocks resume without losing progress");
+        downloads.cancel(cancelledId);
         require(downloads.statusFor(cancelItem).value("state").toString() == "cancelled",
             "cancel is explicit and terminal");
         require(QDir(destination).entryList(QDir::Files).size() == 1,
@@ -910,6 +921,92 @@ export function createSource(config, sourceHost) {
         restarted.remove(completedId);
         require(!QFileInfo::exists(completedPath) && restarted.libraryFiles().isEmpty(),
             "remove deletes downloaded media and offline inventory");
+    }
+    // A download folder that is only unmounted: the finished file must not become
+    // something "Clear finished" throws away.
+    {
+        const QString ledger = root.filePath("unmounted-ledger");
+        require(QDir().mkpath(ledger), "unmounted ledger directory exists");
+        const QString folder = root.filePath("usb-downloads");
+        require(QDir().mkpath(folder), "usb download folder exists");
+        const QString file = folder + QStringLiteral("/kept.mkv");
+        {
+            QFile out(file);
+            require(out.open(QIODevice::WriteOnly) && out.write(media) == media.size(), "finished download file");
+        }
+        const QString detached = root.filePath("unmounted");
+        require(QDir().rename(folder, detached), "disconnect the download drive");
+        const QJsonObject job { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) },
+            { "itemId", "unmounted-item" }, { "title", "Kept" }, { "destination", folder }, { "path", file },
+            { "state", "complete" }, { "received", QString::number(media.size()) },
+            { "total", QString::number(media.size()) } };
+        const QByteArray ledgerBytes = QJsonDocument(
+            QJsonObject { { QStringLiteral("version"), 2 }, { QStringLiteral("destination"), folder },
+                { QStringLiteral("jobs"),
+                    QJsonArray { job } } }).toJson();
+        QFile list(QDir(ledger).filePath("downloads.json"));
+        require(list.open(QIODevice::WriteOnly) && list.write(ledgerBytes) > 0, "unmounted download ledger");
+        list.close();
+        DownloadManager unmounted(&hub, ledger);
+        require(unmounted.jobs().size() == 1, "the unmounted download is listed");
+        const auto id = job.value("id").toString();
+        const auto before = unmounted.jobs().first().toMap();
+        require(before.value("state") == "complete" && before.value("error").toString().contains("Drive not connected")
+                && unmounted.offlineItemId(id).isEmpty(),
+            "an unavailable download is still complete");
+        require(unmounted.libraryFiles().isEmpty(), "unavailable files stay out of the offline library");
+        unmounted.retry(id);
+        unmounted.clearFinished();
+        require(unmounted.jobs().size() == 1 && unmounted.jobs().first().toMap() == before,
+            "retry and clear leave an unavailable download alone");
+        require(QDir().rename(detached, folder), "reconnect the download drive");
+        int refreshes = 0;
+        QObject::connect(&unmounted, &DownloadManager::libraryChanged, [&] { ++refreshes; });
+        unmounted.open();
+        require(refreshes == 1 && !unmounted.offlineItemId(id).isEmpty()
+                && unmounted.jobs().first().toMap().value("error").toString().isEmpty(),
+            "opening downloads makes a reconnected file playable without restarting");
+        unmounted.clearFinished();
+        require(unmounted.jobs().size() == 1 && unmounted.libraryFiles().size() == 1 && QFileInfo::exists(file),
+            "clearing finished downloads keeps a file whose folder was only unmounted");
+
+        QFile sidecar(file + QStringLiteral(".spool.json"));
+        require(sidecar.open(QIODevice::WriteOnly), "create download metadata");
+        sidecar.close();
+        require(QDir().rename(folder, detached), "disconnect before opening Downloads");
+        DownloadManager openList(&hub, ledger);
+        openList.open();
+        require(openList.libraryFiles().isEmpty(), "the drive is missing when Downloads opens");
+        require(QDir().rename(detached, folder), "reconnect while Downloads stays open");
+        // A drive pulled without ejecting often comes back read-only.
+        QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        if (!QFileInfo(folder).isWritable()) {
+            openList.remove(id);
+            require(openList.jobs().size() == 1 && QFileInfo::exists(file) && !openList.problem().isEmpty(),
+                "Remove keeps and reports a file that a read-only drive would not delete");
+        }
+        QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        openList.remove(id);
+        require(openList.jobs().isEmpty() && !QFileInfo::exists(file) && !sidecar.exists(),
+            "Remove deletes the file and metadata from a drive reconnected while Downloads was open");
+    }
+    {
+        const auto ledger = root.filePath("missing-document");
+        require(QDir().mkpath(ledger), "missing document ledger directory");
+        const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QJsonObject job { { "id", id }, { "itemId", "missing" }, { "path", "content://fixture/gone" },
+            { "state", "complete" } };
+        QFile list(QDir(ledger).filePath("downloads.json"));
+        require(list.open(QIODevice::WriteOnly)
+                && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { job } } }).toJson())
+                    > 0,
+            "missing document ledger");
+        list.close();
+        DownloadManager missing(&hub, ledger);
+        require(missing.jobs().size() == 1, "the missing document can be managed");
+        missing.remove(id);
+        require(missing.jobs().isEmpty() && missing.statusFor("missing").isEmpty(),
+            "removing a missing Android document frees its download slot");
     }
     return 0;
 }

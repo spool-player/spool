@@ -2,6 +2,8 @@
 
 #include "../common/AsyncTask.h"
 
+#include <QDateTime>
+
 #include <algorithm>
 
 namespace Spool {
@@ -10,6 +12,7 @@ namespace {
 
     constexpr int kReportRetryDelayMs = 5000;
     constexpr int kMaxStopReportAttempts = 3;
+    const QString kTick = QStringLiteral("tick");
 
 } // namespace
 
@@ -30,6 +33,7 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
 {
     m_report = std::make_shared<Report>();
     m_report->session = session;
+    m_report->session.report.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     m_report->context = m_api ? m_api->reportingContext(session.itemId) : nullptr;
     m_report->id = ++m_nextReportId;
     m_startPlaybackRate = playbackRate;
@@ -84,7 +88,8 @@ bool PlaybackReporter::setQueue(const std::vector<PlaybackQueueItem>& queue, con
     return true;
 }
 
-void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double playbackRate, int volume, bool muted)
+void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double playbackRate, int volume, bool muted,
+    const QString& reason, bool buffering, qint64 runtimeTicks)
 {
     if (!m_report || !m_report->active || !m_api)
         return;
@@ -96,11 +101,17 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     m_pendingPlaybackRate = playbackRate;
     m_pendingVolume = volume;
     m_pendingMuted = muted;
+    if (!m_progressPending || reason != kTick)
+        m_pendingDetails.reason = reason;
+    m_pendingDetails.buffering = buffering;
+    m_pendingDetails.runtimeTicks = runtimeTicks;
+    m_pendingDetails.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     m_progressPending = true;
     sendProgress();
 }
 
-quint64 PlaybackReporter::stop(qint64 positionTicks, bool failed, double playbackRate, bool watched)
+quint64 PlaybackReporter::stop(
+    qint64 positionTicks, bool failed, double playbackRate, bool watched, const QString& transition)
 {
     const ReportPtr report = m_report;
     if (!report || !report->active)
@@ -112,6 +123,9 @@ quint64 PlaybackReporter::stop(qint64 positionTicks, bool failed, double playbac
     report->stopFailed = failed;
     report->stopPlaybackRate = playbackRate;
     report->watched = watched;
+    auto& details = report->session.report;
+    details.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
+    details.transition = transition;
     m_stopTails.insert(report->session.itemId, report);
     m_startRetryTimer.stop();
     m_progressRetryTimer.stop();
@@ -157,7 +171,8 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
         this,
         m_api->reportPlaybackStopped(
             report->session, report->stopPositionTicks, report->stopFailed, report->stopPlaybackRate),
-        [this, report]() {
+        [this, report](const PlaybackReply& reply) {
+            takeReply(report, reply);
             if (contextCurrent(report) && report->context->reportsPlayback())
                 emit stopAccepted(report->id);
             finishStop(report);
@@ -170,7 +185,7 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
             }
             qWarning() << "player: playback stop report attempt" << attempt << "failed:" << exceptionMessage(error);
             emit reportFailed(QStringLiteral("playback stop"), exceptionMessage(error));
-            if (!report->waiting.isEmpty() || attempt >= kMaxStopReportAttempts) {
+            if (report->ended || !report->waiting.isEmpty() || attempt >= kMaxStopReportAttempts) {
                 finishStop(report);
                 return;
             }
@@ -194,6 +209,23 @@ void PlaybackReporter::finishStop(const ReportPtr& report)
         write();
 }
 
+void PlaybackReporter::takeReply(const ReportPtr& report, const PlaybackReply& reply)
+{
+    if (!contextCurrent(report))
+        return;
+    if (reply.userState)
+        emit userStateReceived(
+            report->session.itemId, *reply.userState, report->stopPending || report->active ? 0 : report->id);
+    // A stop already under way has nothing left to end.
+    if (!reply.ended || report->ended)
+        return;
+    report->ended = true;
+    if (report == m_report && report->active) {
+        m_progressPending = false;
+        emit endedBySource(*reply.ended);
+    }
+}
+
 void PlaybackReporter::sendStart()
 {
     const ReportPtr report = m_report;
@@ -207,9 +239,10 @@ void PlaybackReporter::sendStart()
     report->startInFlight = true;
     Async::runScoped(
         this, m_api->reportPlaybackStart(report->session, m_startPlaybackRate, m_startVolume, m_startMuted),
-        [this, report]() {
+        [this, report](const PlaybackReply& reply) {
             report->startInFlight = false;
             report->startReported = true;
+            takeReply(report, reply);
             sendStopIfReady(report);
             if (report == m_report && report->active)
                 sendProgress();
@@ -243,20 +276,28 @@ void PlaybackReporter::sendProgress()
     const double playbackRate = m_pendingPlaybackRate;
     const int volume = m_pendingVolume;
     const bool muted = m_pendingMuted;
+    PlaybackSession session = report->session;
+    session.report = m_pendingDetails;
+    // The stop repeats the length the player last knew.
+    if (m_pendingDetails.runtimeTicks > 0)
+        report->session.report.runtimeTicks = m_pendingDetails.runtimeTicks;
     Async::runScoped(
-        this, m_api->reportPlaybackProgress(report->session, positionTicks, paused, playbackRate, volume, muted),
-        [this, report]() {
+        this, m_api->reportPlaybackProgress(session, positionTicks, paused, playbackRate, volume, muted),
+        [this, report](const PlaybackReply& reply) {
             report->progressInFlight = false;
+            takeReply(report, reply);
             sendStopIfReady(report);
             if (report == m_report && report->active)
                 sendProgress();
         },
-        [this, report](const std::exception_ptr& error) {
+        [this, report, reason = session.report.reason](const std::exception_ptr& error) {
             report->progressInFlight = false;
             if (report == m_report && report->active) {
-                if (m_progressPending)
+                if (m_progressPending) {
+                    if (m_pendingDetails.reason == kTick)
+                        m_pendingDetails.reason = reason;
                     sendProgress();
-                else {
+                } else {
                     m_progressPending = true;
                     m_progressRetryTimer.start();
                 }

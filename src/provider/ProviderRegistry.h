@@ -27,6 +27,7 @@
 namespace Spool {
 
 class DatabaseManager;
+struct AccountRemoval;
 class PortableProvider;
 class Provider;
 class ProviderUiContext;
@@ -149,7 +150,7 @@ public:
     }
     bool keepSyncState(const QString& id) const
     {
-        return accountListUnreadable() || !m_backupsReadable || m_backupAccounts.contains(id) || accountSaved(id);
+        return accountListUnreadable() || accountSaved(id) || m_backupAccounts.contains(id) || !m_backupsReadable;
     }
     // Accounts whose source is meant to run: while it does not, what belongs to
     // them is unavailable, not gone.
@@ -165,6 +166,16 @@ public:
     // accountList() and the saved accounts whose source did not load: what is
     // kept per account is kept for these.
     QSet<QString> keptAccountIds() const;
+    // Those, and the viewers named only in a copy of a damaged list.
+    QSet<QString> retainedAccountIds() const
+    {
+        return keptAccountIds() | m_backupAccounts;
+    }
+    // Whether an account missing from retainedAccountIds() is known to be gone.
+    bool retainedAccountsKnown() const
+    {
+        return m_accountListSaved && !accountListUnreadable() && m_backupsReadable;
+    }
     // Says that saved accounts wait for their source; empty when none do.
     QString keptAccountsNotice() const;
     QVariantList waitingAccounts() const;
@@ -292,6 +303,7 @@ signals:
     void sourceStopped(const QString& accountId);
     void sourceRestarting(const QString& accountId);
     void accountRemovalStarted(const QString& accountId);
+    void accountRemovalFailed(const QString& accountId);
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
     void accountIdentityRevoked(const QString& accountId, bool restarting = false);
     void activationConfigurationChanged(const QString& accountId);
@@ -375,10 +387,10 @@ private:
     QCoro::Task<void> startRestored(QStringList ids);
     // Adds the stored configuration to each account, or marks it unavailable.
     QCoro::Task<std::vector<ProviderAccount>> withConfigurations(std::vector<ProviderAccount> accounts);
-    void restartModule(const QString& moduleId);
+    void restartModule(const QString& moduleId, bool retryInterrupted = false);
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
-    QFuture<bool> persist(bool credentials = false, const QStringList& removed = {});
+    QFuture<bool> persist(bool credentials = false, std::shared_ptr<AccountRemoval> removal = {});
     void handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed);
     void registerPackage(ProviderManifest manifest, QUrl root, bool bundled);
     // What was agreed for one installed package's optional capabilities.

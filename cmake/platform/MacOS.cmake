@@ -46,6 +46,7 @@ function(spool_configure_macos_targets native_target core_target)
     target_link_libraries(${native_target} PRIVATE "-framework IOKit")
     set_target_properties(${native_target} PROPERTIES
         MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/app/macos/Info.plist.in"
         MACOSX_BUNDLE_BUNDLE_NAME "Spool"
         MACOSX_BUNDLE_GUI_IDENTIFIER "com.sachk.spool"
         MACOSX_BUNDLE_ICON_FILE "spool.icns"
