@@ -255,6 +255,7 @@ AppController::AppController(
         qInfo() << "app: the source ended playback" << issue.value(QStringLiteral("code")).toString();
         showPlaybackFailure(issue.value(QStringLiteral("summary")).toString());
     });
+    connect(m_player, &PlayerController::pictureFailed, this, &AppController::showPlaybackFailure);
     connect(m_player, &PlayerController::visibleChanged, m_itemState,
         [this] { m_itemState->setRefreshHeld(m_player->visible()); });
     // Changes made elsewhere while the app was away may never be announced: a
@@ -495,7 +496,8 @@ AppController::AppController(
     // marked played and the next one started. Pick up where the stream broke
     // instead, holding the surface as a queue advance would.
     connect(m_player, &PlayerController::playbackInterrupted, this,
-        [this](const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute) {
+        [this](
+            const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute, bool paused) {
             if (itemId.isEmpty() || itemId != m_activePlaybackItem.id)
                 return;
             // A dropped live stream is rejoined at once if it had been
@@ -519,10 +521,10 @@ AppController::AppController(
             const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
             setPlaybackTransition(true);
             setBusy(true, QStringLiteral("Reconnecting…"));
-            auto reconnect = [this, resumeItem, retryMute] {
+            auto reconnect = [this, resumeItem, retryMute, paused] {
                 Async::runScoped(
                     this,
-                    startPlayback(resumeItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex,
+                    startPlayback(resumeItem, paused, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex,
                         false, retryMute),
                     []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                     "interrupted playback resume");

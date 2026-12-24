@@ -431,7 +431,10 @@ signals:
     // The stream ended before the item did. Emitted after playbackStopped,
     // which has already recorded the position as a resume point.
     void playbackInterrupted(
-        const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute);
+        const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute, bool paused);
+    // The film was started anew for its picture and still has none. It has
+    // stopped by now.
+    void pictureFailed(const QString& message);
     void playbackSeekOutsideStream(const QString& itemId, qint64 positionTicks);
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
         bool retryableCodecFailure, int audioStreamIndex, int subtitleStreamIndex, std::optional<bool> retryMute);
@@ -463,7 +466,7 @@ public:
     // stops accepting render jobs. Safe to call repeatedly. Pass async from
     // playback paths: the core is then destroyed on a worker, and the next
     // core's preparation waits for it there rather than on the GUI thread.
-    void teardownMpv(bool async = false);
+    void teardownMpv();
 
 private:
     friend struct GroupPlaybackControllerTestAccess;
@@ -604,6 +607,8 @@ private:
     void discardPreparedMpvForOptionChange(const char *reason);
     void discardPreparedMpvForRuntimeOptionChange(const char *reason);
     void handleVideoRenderError(const QString& message);
+    void checkPicture(bool restarted);
+    void losePicture();
     void changePlaybackSpeed(double speed, bool syncOverride, bool clearSyncOverride = false);
     void updateHdrOutput(bool applySubtitleOptions);
     // Ask the window what it is presenting into and tell mpv, once a session
@@ -770,6 +775,12 @@ private:
     QTimer m_renderStrainTimer;
     bool m_renderStrainReported = false;
     bool m_embeddedVideoOutput = false;
+    // Whether the film has shown its picture, or was started anew to get it back.
+    enum class Picture { None, Shown, Retried };
+    Picture m_picture = Picture::None;
+    // The surface to draw on is gone. After its return the picture is due.
+    bool m_pictureAway = false;
+    QTimer m_pictureTimer;
     PlaybackTrackState m_tracks;
     std::vector<MpvOption> m_savedSubtitleLayout;
     QString m_pictureMode = QStringLiteral("fit");

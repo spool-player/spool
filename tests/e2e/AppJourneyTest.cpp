@@ -1255,6 +1255,8 @@ public:
         require(finish(app, AwaitTimeoutMs), "built Spool did not quit during playback");
         if (app.exitStatus() == QProcess::CrashExit)
             propagateAppCrash();
+        // Also not zero when an mpv core hung and was left behind.
+        require(app.exitCode() == 0, "built Spool did not quit cleanly during playback");
     }
     QImage display()
     {
@@ -2415,20 +2417,21 @@ bool posterVisible(const QImage& image)
         }
     return orange > 100 && magenta > 100;
 }
-// FFV1 is exact, but no hardware decodes it, which direct output needs.
+// FFV1 is exact, but no hardware decodes it, which direct output needs. That
+// film has sound too: mpv ends one that has nothing left, but plays on without
+// a picture as long as there is something to hear.
 QByteArray media(const QString& directory, const QProcessEnvironment& environment, bool hardware = false)
 {
     const QString path = directory + (hardware ? "/journey-h264.mkv" : "/journey.mkv");
     const QStringList encoder = hardware
-        ? QStringList { "-c:v", "libx264", "-profile:v", "main", "-pix_fmt", "yuv420p", "-g", "50" }
-        : QStringList { "-c:v", "ffv1", "-level", "3", "-g", "1" };
+        ? QStringList { "-c:v", "libx264", "-profile:v", "main", "-pix_fmt", "yuv420p", "-g", "50", "-c:a", "aac" }
+        : QStringList { "-c:v", "ffv1", "-level", "3", "-g", "1", "-an" };
     const QString ffmpeg = executable("SPOOL_E2E_FFMPEG", QStandardPaths::findExecutable("ffmpeg"));
     run(ffmpeg,
         QStringList { "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-            "color=c=blue:s=640x360:r=10:d=90", "-vf",
+            "color=c=blue:s=640x360:r=10:d=90", "-f", "lavfi", "-i", "sine=frequency=440:duration=90", "-vf",
             "drawbox=x=0:y=0:w=640:h=180:color=red:t=fill:enable='lt(t,12)',"
-            "drawbox=x=0:y=0:w=640:h=180:color=lime:t=fill:enable='gte(t,12)'",
-            "-an" }
+            "drawbox=x=0:y=0:w=640:h=180:color=lime:t=fill:enable='gte(t,12)'" }
             + encoder + QStringList { "-threads", "1", path },
         environment, {}, 60000);
     QFile file(path);

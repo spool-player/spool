@@ -132,6 +132,32 @@ struct PlayerControllerTestAccess {
         return player.m_mpvLifecycle.core();
     }
 
+    static bool showsPicture(const PlayerController& player)
+    {
+        return player.m_picture == PlayerController::Picture::Shown;
+    }
+
+    static void losePicture(PlayerController& player)
+    {
+        player.losePicture();
+    }
+
+    static bool awaitsPicture(const PlayerController& player)
+    {
+        return player.m_pictureTimer.isActive();
+    }
+
+    // mpv says it opened an output, or its null output, and nothing after that.
+    static void openOutput(PlayerController& player, const char *name)
+    {
+        player.m_pictureTimer.setInterval(100);
+        player.m_networkBufferSeconds = 5;
+        mpv_event_property property { "current-vo", MPV_FORMAT_STRING, &name };
+        mpv_event event { MPV_EVENT_PROPERTY_CHANGE, 0, 0, &property };
+        player.handleMpvEvent(&event, player.m_mpvEventGeneration, player.m_mpvLifecycle.handle());
+        QCoreApplication::sendPostedEvents(&player);
+    }
+
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runPreparedWebOSAudioContract(NativeAppWindow& window);
@@ -277,7 +303,7 @@ struct PlayerControllerTestAccess {
             QObject::connect(&player, &PlayerController::playbackCheckpoint, &player,
                 [&](const QString&, qint64, qint64, bool) { ++checkpoints; });
             QObject::connect(&player, &PlayerController::playbackInterrupted, &player,
-                [&](const QString&, qint64 ticks, bool, std::optional<bool>) {
+                [&](const QString&, qint64 ticks, bool, std::optional<bool>, bool) {
                     ++interruptions;
                     interruptedTicks = ticks;
                 });
@@ -2316,7 +2342,7 @@ void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
     delivered = false;
     PlayerControllerTestAccess::queueVideoEnd(player, delivered);
     delayedWindow.hide();
-    player.teardownMpv(true);
+    player.teardownMpv();
     require(!kept.expired(), "the renderer of a hidden window keeps the core");
     processFor(100);
     require(delivered && player.sessionActive() && failures == 0, "a core its renderer keeps cannot end the session");
@@ -2339,7 +2365,7 @@ void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
             player.play(offlineMovie, false, true);
         },
         Qt::QueuedConnection);
-    player.teardownMpv(true);
+    player.teardownMpv();
     require(played, "giving back the surface runs the play that waits");
     waitUntil([&] { return player.playbackReady(); }, "a play that arrives during a teardown starts");
     require(going.expired() && failures == 0, "the core that was going serves nobody");
@@ -2354,6 +2380,109 @@ void writeFixture(const QString& path, const QByteArray& contents)
     QFile file(path);
     require(file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(contents) == contents.size(),
         "player fixture file writes");
+}
+
+// mpv plays the sound on over black when it cannot open its video output again.
+void filmWithoutItsPictureStartsAnewOnce(const QString& directory)
+{
+    using Access = PlayerControllerTestAccess;
+    NativeAppWindow window(QStringLiteral("picture-window"));
+    window.resize(320, 180);
+    MpvVideoItem video(window.contentItem());
+    video.setSize(QSizeF(window.size()));
+    window.show();
+
+    QTemporaryDir configuration;
+    PlaybackSession film = audioSession(directory, QStringLiteral("film"), 60);
+    const QByteArray settings = "ao=null\nhwdec=no\naudio-files=" + QUrl(film.url).toLocalFile().toUtf8() + '\n';
+    const QString settingsPath = configuration.filePath(QStringLiteral("mpv.conf"));
+    writeFixture(settingsPath, settings);
+    // Half a second of picture, a hundred and twenty times.
+    const QString filmPath = configuration.filePath(QStringLiteral("film.edl"));
+    writeFixture(filmPath,
+        "# mpv EDL v0\n"
+            + (SpoolTests::fixturePath("tests/fixtures/local-thumbnail.mkv").toUtf8() + ",0,0.5\n").repeated(120));
+    film.url = QUrl::fromLocalFile(filmPath).toString();
+    film.itemType = QStringLiteral("Movie");
+
+    TlsTrustController trust;
+    PlayerController player(&window, nullptr, &trust, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configuration.path() });
+    int restarts = 0;
+    int failures = 0;
+    bool restartPaused = false;
+    QObject::connect(&player, &PlayerController::playbackInterrupted, &player,
+        [&](const QString& itemId, qint64 ticks, bool resumable, std::optional<bool>, bool paused) {
+            require(itemId == film.itemId && resumable, "a film without its picture can start anew");
+            ++restarts;
+            film.startTimeTicks = ticks;
+            restartPaused = paused;
+        });
+    QObject::connect(&player, &PlayerController::pictureFailed, &player, [&] { ++failures; });
+    const auto set = [&](const char *name, const QByteArray& value) {
+        require(mpv_set_property_string(Access::core(player).lock()->handle(), name, value.constData()) >= 0,
+            "mpv takes the property");
+    };
+    const auto leaveAndReturn = [&](const char *output) {
+        set("vo-image-outdir", settingsPath.toUtf8()); // No directory, so "image" does not open.
+        set("vo", "null");
+        processFor(300);
+        set("vo", output);
+    };
+    const auto start = [&](bool paused) {
+        player.play(film, paused);
+        waitUntil([&] { return Access::showsPicture(player); }, "the film shows its picture");
+    };
+
+    start(true);
+    player.seek(20);
+    waitUntil([&] { return qAbs(player.positionSeconds() - 20) < 0.5; }, "the film seeks");
+    leaveAndReturn("libmpv");
+    waitUntil([&] { return Access::awaitsPicture(player); }, "the film awaits its picture after the return");
+    waitUntil([&] { return !Access::awaitsPicture(player); }, "the picture is back");
+    set("vid", "no");
+    processFor(300);
+    require(player.sessionActive() && restarts == 0, "a viewer may switch the picture off");
+    set("vid", "auto");
+    processFor(300);
+
+    leaveAndReturn("image");
+    waitUntil([&] { return restarts == 1; }, "a film whose picture does not come back starts anew");
+    require(!player.sessionActive() && restartPaused && qAbs(film.startTimeTicks - 200'000'000) < 5'000'000,
+        "it starts anew where it was and as it was");
+    start(false);
+    waitUntil([&] { return player.positionSeconds() > 20; }, "the film plays on");
+
+    // An output that opens and never shows a picture. Leaving again is no loss.
+    Access::openOutput(player, "null");
+    Access::openOutput(player, "libmpv");
+    Access::openOutput(player, "null");
+    processFor(300);
+    require(player.sessionActive() && restarts == 1, "nobody waits for the picture of a film left behind");
+    Access::openOutput(player, "libmpv");
+    waitUntil([&] { return restarts == 2; }, "a picture that stays away starts the film anew");
+    require(!restartPaused, "a film that played goes on playing");
+
+    // Spool chooses the output, so here it is the decoder that never opens.
+    writeFixture(settingsPath, settings + "vd=none,-\n");
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configuration.path() });
+    player.play(film);
+    waitUntil([&] { return failures == 1; }, "a film that is still without its picture fails");
+    require(!player.sessionActive() && restarts == 2, "it does not start a third time");
+
+    film.itemId = QStringLiteral("another-film");
+    player.play(film);
+    waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > film.startTimeTicks / 1e7 + 1; },
+        "a film that never had a picture plays its sound");
+    require(failures == 1 && restarts == 2, "a film that never had a picture is not started anew");
+
+    // Its surface is refused while it loads.
+    const qint64 startTicks = film.startTimeTicks;
+    player.play(film);
+    require(!player.fileLoaded(), "the film still loads");
+    Access::losePicture(player);
+    require(restarts == 3 && film.startTimeTicks == startTicks, "it starts anew from where it was to start");
+    player.stop();
 }
 
 void userConfigCannotOverrideAppVolumeOrVerification(const QString& directory, NativeAppWindow& window)
@@ -2569,6 +2698,7 @@ SPOOL_TEST_MAIN("player-controller")
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     localPlaylistLifecycle(directory.path(), window);
     userConfigCannotOverrideAppVolumeOrVerification(directory.path(), window);
+    filmWithoutItsPictureStartsAnewOnce(directory.path());
     offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(directory.path(), window);
 #endif
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)

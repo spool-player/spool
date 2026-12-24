@@ -6,7 +6,10 @@
 #include <mpv/client.h>
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QProcess>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QUrl>
 
 #include <chrono>
@@ -64,10 +67,36 @@ void unloadsWhileItsRendererKeepsIt(std::shared_ptr<MpvCore> core)
     require(!has(*renderer, "path") && !has(*renderer, "current-ao"), "neither file nor sound is left over");
 }
 
+#if QT_CONFIG(process) && !defined(Q_OS_ANDROID)
+// Quits, in a process of its own, while a core never comes to its end.
+void quitsWithoutACoreThatHangs(const char *program)
+{
+    QProcess app;
+    app.setProcessChannelMode(QProcess::MergedChannels);
+    QElapsedTimer clock;
+    clock.start();
+    app.start(QString::fromLocal8Bit(program), { "--child", "mpv-core", "--hang" });
+    require(app.waitForFinished(MpvCore::kQuitLimitMs + 60000), "an app with a core that hangs quits");
+    require(clock.elapsed() >= MpvCore::kQuitLimitMs, "it gives the core time to end");
+    require(app.exitStatus() == QProcess::NormalExit && app.exitCode() == MpvCore::kHungExitCode,
+        "its exit code says why it left");
+    require(app.readAll().contains("an mpv core still hangs"), "it leaves a word in the log");
+}
+#endif
+
 } // namespace
 
 SPOOL_TEST_MAIN("mpv-core")
 {
+    if (argc > 1 && qstrcmp(argv[argc - 1], "--hang") == 0) {
+        QCoreApplication app(argc, argv);
+        std::setlocale(LC_NUMERIC, "C");
+        MpvCore::own(mpv_create())->keep(std::shared_ptr<void>(nullptr, [](void *) {
+            for (;;)
+                QThread::sleep(1);
+        }));
+        return EXIT_SUCCESS;
+    }
     std::weak_ptr<int> ended;
     {
         QCoreApplication app(argc, argv);
@@ -93,6 +122,9 @@ SPOOL_TEST_MAIN("mpv-core")
         const auto last = std::make_shared<int>();
         ended = last;
         playing(file)->keep(last);
+#if QT_CONFIG(process) && !defined(Q_OS_ANDROID)
+        quitsWithoutACoreThatHangs(argv[0]);
+#endif
     }
     require(ended.expired(), "the application waits for the end of every core");
     return EXIT_SUCCESS;

@@ -32,6 +32,7 @@ extern "C" {
 #include <QMetaObject>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QScopeGuard>
 #include <QSet>
 #include <QStandardPaths>
 #include <QThread>
@@ -223,6 +224,7 @@ namespace {
     constexpr uint64_t kQueuedSetReply = 0x7173000000000000ULL;
     constexpr uint64_t kFullscreenObservation = 0x666f000000000000ULL;
     constexpr uint64_t kOutputDiagnosticObservation = 0x6f64000000000000ULL;
+    constexpr uint64_t kPictureReply = 0x7063000000000000ULL;
     constexpr uint64_t kMpvReplyKindMask = 0xffff000000000000ULL;
     constexpr uint64_t kMpvReplySerialMask = ~kMpvReplyKindMask;
 
@@ -530,7 +532,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     m_mpvTeardownTimer.setInterval(1000);
     connect(&m_mpvTeardownTimer, &QTimer::timeout, this, [this] {
         qInfo() << "player: deferred mpv teardown";
-        teardownMpv(true);
+        teardownMpv();
     });
     m_backgroundTeardownTimer.setSingleShot(true);
     m_backgroundTeardownTimer.setInterval(750);
@@ -564,7 +566,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         const quint64 generation = m_mpvEventGeneration;
         stopWithReason(QStringLiteral("background"));
         if (generation == m_mpvEventGeneration)
-            teardownMpv(true);
+            teardownMpv();
     });
     // Five seconds of real playback is enough to tell a device that cannot
     // keep up from one that merely stuttered while the cache filled, and it
@@ -604,6 +606,15 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
             return;
         m_renderStrainReported = true;
         emit renderQualityStrained(m_outputDroppedFrames + m_delayedFrames);
+    });
+    m_pictureTimer.setSingleShot(true);
+    m_pictureTimer.setInterval(5000);
+    connect(&m_pictureTimer, &QTimer::timeout, this, [this] {
+        // Without data the source is late, not the picture.
+        if (m_networkBufferSeconds < 1.0)
+            m_pictureTimer.start();
+        else if (m_fileLoaded)
+            losePicture();
     });
     connect(&m_backGuardTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive || m_backAllowed)
@@ -690,7 +701,7 @@ void PlayerController::prepareForShutdown()
         mpvCommand({ QByteArrayLiteral("stop") });
 }
 
-void PlayerController::teardownMpv(bool async)
+void PlayerController::teardownMpv()
 {
     releaseMpvKeys();
     Diagnostics::Phase phase(QStringLiteral("shutdown"), QStringLiteral("player_teardown_mpv"));
@@ -703,8 +714,9 @@ void PlayerController::teardownMpv(bool async)
     // releasing its surface below runs GUI events, among them perhaps its end
     // or the next play.
     ++m_mpvEventGeneration;
-    const auto unloaded = m_mpvLifecycle.retire();
-    if (unloaded.valid())
+    // The next core's preparation waits for this one, so that they never
+    // compete for media resources. The GUI thread never does.
+    if (const auto unloaded = m_mpvLifecycle.retire(); unloaded.valid())
         m_retiringMpv = unloaded;
     ++m_demuxerCacheSerial;
     m_demuxerCacheReplies = 0;
@@ -726,12 +738,9 @@ void PlayerController::teardownMpv(bool async)
         emit audioPassthroughEnabledChanged();
     m_videoWidth = 0;
     m_videoHeight = 0;
+    m_pictureAway = false;
+    m_pictureTimer.stop();
     releasePlatformMpvSurface(std::exchange(m_embeddedVideoOutput, false));
-    // Only shutdown waits for the core here. Otherwise the next one's
-    // preparation does (m_retiringMpv), so that they never compete for media
-    // resources and the GUI thread never waits on a stalled core.
-    if (!async && unloaded.valid())
-        unloaded.wait();
 }
 
 void PlayerController::scheduleIdleMpvPreparation()
@@ -849,76 +858,79 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     for (auto& option : MpvOptionProfile::subtitleOptions(m_subtitlePreferences, subtitlesEnabled, m_hdrPlayback))
         preparation->runtimeOptions.push_back(std::move(option));
     m_mpvPreparation = preparation;
-    auto *worker = QThread::create([preparation] {
-        QElapsedTimer timer;
-        timer.start();
-        QByteArray certificateBundle = QFile::encodeName(
-            writeTrustBundle(preparation->trustBundleDirectory, preparation->rememberedCertificatePems));
-        if (certificateBundle.isEmpty())
-            certificateBundle = MpvOptionProfile::systemCertificateBundle();
-        preparation->options = MpvOptionProfile::preInitializeOptions(preparation->configPolicy);
-        auto applicationOptions = MpvOptionProfile::applicationOptions(preparation->platform,
-            preparation->needsVideoSurface, preparation->audioOutputMode, {}, preparation->streamingOptions,
-            QByteArray::number(preparation->metadata.demuxerTarget.forwardBytes),
-            QByteArray::number(preparation->metadata.demuxerTarget.backBytes), preparation->embeddedVideo,
-            preparation->shaderCachePath, certificateBundle, preparation->renderQuality, preparation->alsaBufferMs);
-        applicationOptions.push_back({ "sub-fonts-dir", preparation->subtitleFontsPath });
-        applicationOptions.push_back({ "osd-fonts-dir", preparation->subtitleFontsPath });
-        applicationOptions.push_back({ "osd-font", QByteArrayLiteral("IBM Plex Sans Var") });
-        for (auto& option : applicationOptions)
-            preparation->options.push_back(std::move(option));
-        // The last core may still hold the audio output or a hardware decoder.
-        // The next one starts once it has given them back.
-        if (preparation->retiringCore.valid()
-            && preparation->retiringCore.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
-            qWarning() << "player: previous mpv core still unloading after 10 s; starting the next core";
-        preparation->handle = mpv_create();
-        if (preparation->handle && !configureAndInitializeMpv(preparation->handle, *preparation)) {
-            mpv_terminate_destroy(std::exchange(preparation->handle, nullptr));
-        } else if (preparation->handle) {
-            preparation->metadata.transportCapabilities = parseTransportCapabilities(preparation->handle);
-        }
-        preparation->elapsedMs = timer.elapsed();
-    });
-    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
-    connect(
-        worker, &QThread::finished, this,
-        [this, preparation] {
-            if (m_mpvPreparation != preparation)
-                return; // The snapshot owns and disposes of stale cores off-thread.
-            m_mpvPreparation.reset();
-            if (!preparation->handle) {
-                qWarning() << "player: background mpv initialization failed";
-                m_wantedMediaOrigin.clear();
-                if (m_mpvPreparationContinuation) {
-                    m_mpvPreparationContinuation = {};
-                    m_errorText = QStringLiteral("Failed to initialize libmpv.");
-                    m_statusText = QStringLiteral("Playback unavailable");
-                    stopProgressReporting(true);
-                }
-                return;
+    auto prepared = Async::background(
+        [preparation] {
+            QThread::currentThread()->setPriority(QThread::LowPriority);
+            // The pool uses this thread again.
+            const auto restore = qScopeGuard([] { QThread::currentThread()->setPriority(QThread::NormalPriority); });
+            QElapsedTimer timer;
+            timer.start();
+            QByteArray certificateBundle = QFile::encodeName(
+                writeTrustBundle(preparation->trustBundleDirectory, preparation->rememberedCertificatePems));
+            if (certificateBundle.isEmpty())
+                certificateBundle = MpvOptionProfile::systemCertificateBundle();
+            preparation->options = MpvOptionProfile::preInitializeOptions(preparation->configPolicy);
+            auto applicationOptions = MpvOptionProfile::applicationOptions(preparation->platform,
+                preparation->needsVideoSurface, preparation->audioOutputMode, {}, preparation->streamingOptions,
+                QByteArray::number(preparation->metadata.demuxerTarget.forwardBytes),
+                QByteArray::number(preparation->metadata.demuxerTarget.backBytes), preparation->embeddedVideo,
+                preparation->shaderCachePath, certificateBundle, preparation->renderQuality, preparation->alsaBufferMs);
+            applicationOptions.push_back({ "sub-fonts-dir", preparation->subtitleFontsPath });
+            applicationOptions.push_back({ "osd-fonts-dir", preparation->subtitleFontsPath });
+            applicationOptions.push_back({ "osd-font", QByteArrayLiteral("IBM Plex Sans Var") });
+            for (auto& option : applicationOptions)
+                preparation->options.push_back(std::move(option));
+            // The last core may still hold the audio output or a hardware decoder.
+            // The next one starts once it has given them back.
+            if (preparation->retiringCore.valid()
+                && preparation->retiringCore.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+                qWarning() << "player: previous mpv core still unloading after 10 s; starting the next core";
+            preparation->handle = mpv_create();
+            if (preparation->handle && !configureAndInitializeMpv(preparation->handle, *preparation)) {
+                mpv_terminate_destroy(std::exchange(preparation->handle, nullptr));
+            } else if (preparation->handle) {
+                preparation->metadata.transportCapabilities = parseTransportCapabilities(preparation->handle);
             }
-            m_idleMpvHandle = std::exchange(preparation->handle, nullptr);
-            m_idleMpvMetadata = preparation->metadata;
-            if (m_transportCapabilities != preparation->metadata.transportCapabilities) {
-                m_transportCapabilities = preparation->metadata.transportCapabilities;
-                emit transportCapabilitiesChanged();
-            }
-            m_idleMpvNeedsVideoSurface = preparation->needsVideoSurface;
-            m_idleMpvEmbeddedVideo = preparation->embeddedVideo;
-            qInfo() << "player: idle-prepared mpv initialized in" << preparation->elapsedMs << "ms";
-            auto continuation = std::move(m_mpvPreparationContinuation);
-            m_mpvPreparationContinuation = {};
-            // A play that is already waiting loads at once; a connection
-            // opened now would only stand in its way.
-            const QUrl wanted = std::exchange(m_wantedMediaOrigin, {});
-            if (continuation)
-                continuation();
-            else if (!wanted.isEmpty())
-                warmForPlay(m_idleMpvHandle, wanted);
+            preparation->elapsedMs = timer.elapsed();
         },
-        Qt::QueuedConnection);
-    worker->start(QThread::LowPriority);
+        &MpvCore::threads());
+    auto *watcher = new QFutureWatcher<void>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, preparation] {
+        watcher->deleteLater();
+        if (m_mpvPreparation != preparation)
+            return; // The snapshot owns and disposes of stale cores off-thread.
+        m_mpvPreparation.reset();
+        if (!preparation->handle) {
+            qWarning() << "player: background mpv initialization failed";
+            m_wantedMediaOrigin.clear();
+            if (m_mpvPreparationContinuation) {
+                m_mpvPreparationContinuation = {};
+                m_errorText = QStringLiteral("Failed to initialize libmpv.");
+                m_statusText = QStringLiteral("Playback unavailable");
+                stopProgressReporting(true);
+            }
+            return;
+        }
+        m_idleMpvHandle = std::exchange(preparation->handle, nullptr);
+        m_idleMpvMetadata = preparation->metadata;
+        if (m_transportCapabilities != preparation->metadata.transportCapabilities) {
+            m_transportCapabilities = preparation->metadata.transportCapabilities;
+            emit transportCapabilitiesChanged();
+        }
+        m_idleMpvNeedsVideoSurface = preparation->needsVideoSurface;
+        m_idleMpvEmbeddedVideo = preparation->embeddedVideo;
+        qInfo() << "player: idle-prepared mpv initialized in" << preparation->elapsedMs << "ms";
+        auto continuation = std::move(m_mpvPreparationContinuation);
+        m_mpvPreparationContinuation = {};
+        // A play that is already waiting loads at once; a connection
+        // opened now would only stand in its way.
+        const QUrl wanted = std::exchange(m_wantedMediaOrigin, {});
+        if (continuation)
+            continuation();
+        else if (!wanted.isEmpty())
+            warmForPlay(m_idleMpvHandle, wanted);
+    });
+    watcher->setFuture(std::move(prepared));
     return true;
 }
 
@@ -1242,6 +1254,7 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
     mpv_observe_property(handle, 0, "current-ao", MPV_FORMAT_STRING);
     mpv_observe_property(handle, 0, "audio-out-params/hr-channels", MPV_FORMAT_STRING);
     mpv_observe_property(handle, 0, "track-list", MPV_FORMAT_NODE);
+    mpv_observe_property(handle, 0, "current-tracks/video/id", MPV_FORMAT_INT64);
     mpv_observe_property(handle, 0, "chapter-list", MPV_FORMAT_NODE);
     mpv_observe_property(handle, 0, "chapter", MPV_FORMAT_INT64);
     mpv_observe_property(handle, 0, "playlist", MPV_FORMAT_NODE);
@@ -1743,7 +1756,13 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     QString attachmentError;
     if (!attachPlatformMpvSurface(
             core, needsVideoSurface, embeddedVideo, *this,
-            [this](const QString& message) { handleVideoRenderError(message); }, attachmentError)) {
+            [this, embeddedVideo, output = std::weak_ptr(core)](const QString& message) {
+                if (embeddedVideo)
+                    handleVideoRenderError(message);
+                else if (const auto mine = output.lock(); mine && mine->handle() == m_mpvLifecycle.handle())
+                    losePicture();
+            },
+            attachmentError)) {
         m_statusText = QStringLiteral("Playback unavailable");
         return fail(attachmentError);
     }
@@ -1786,6 +1805,44 @@ void PlayerController::handleVideoRenderError(const QString& message)
     m_errorText = message;
     m_statusText = QStringLiteral("Playback unavailable");
     emit playbackStateChanged();
+}
+
+// mpv gives a film up only when neither picture nor sound is left. If its video
+// output or decoder does not open, it plays the sound on over black. Asks
+// whether the film still has its picture, and whether the viewer wants one.
+void PlayerController::checkPicture(bool restarted)
+{
+    if (m_mediaKind != QStringLiteral("video"))
+        return;
+    const char *tracks[] = { "expand-text", "${options/vid} ${vid}", nullptr };
+    mpv_command_async(m_mpvLifecycle.handle(), kPictureReply | uint64_t(restarted), tracks);
+}
+
+// Starts the film anew where it was, once. If its picture does not come then
+// either, playback ends with an error.
+void PlayerController::losePicture()
+{
+    m_pictureTimer.stop();
+    if (!m_sessionActive)
+        return;
+    const bool again = m_picture != Picture::Retried && !m_localPlaylist;
+    m_picture = again ? Picture::Retried : Picture::None;
+    qWarning() << "player: the film lost its picture; starting it anew=" << again;
+    const QString itemId = m_session.itemId;
+    const qint64 positionTicks = m_session.live ? 0
+        : m_fileLoaded                          ? playbackPositionTicks(m_positionTracker.confirmedPosition())
+                                                : m_session.startTimeTicks;
+    const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
+    const bool paused = mpvPauseRequestPending() ? m_pauseCommandTarget : m_paused;
+    const quint64 generation = m_mpvEventGeneration;
+    scheduleMpvTeardown();
+    stopProgressReporting(!again);
+    if (generation != m_mpvEventGeneration)
+        return;
+    if (again)
+        emit playbackInterrupted(itemId, positionTicks, true, retryMute, paused);
+    else
+        emit pictureFailed(tr("The picture did not come back. Play it again to retry."));
 }
 
 void PlayerController::reportStartFailure(const QString& message)
@@ -1853,11 +1910,13 @@ void PlayerController::playSession(
 
     if (m_mpvLifecycle.handle()) {
         qInfo() << "player: retiring stale mpv before play";
-        teardownMpv(true);
+        teardownMpv();
         if (generation != m_playGeneration)
             return;
     }
     const bool restartingSession = restartActive && m_sessionActive && m_session.itemId == session.itemId;
+    if (m_picture != Picture::Retried || m_session.itemId != session.itemId)
+        m_picture = Picture::None;
     if (!restartingSession)
         m_pictureMode = QStringLiteral("fit");
     if (restartingSession) {
@@ -3002,7 +3061,7 @@ quint64 PlayerController::releaseLiveStream()
     // The old core's events retire with it, so its end of file is not read
     // as the channel dropping.
     if (m_mpvLifecycle.handle())
-        teardownMpv(true);
+        teardownMpv();
     return reportId;
 }
 
@@ -4141,6 +4200,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
     case MPV_EVENT_PLAYBACK_RESTART:
         postMpvEvent(generation, [this]() {
             qInfo() << "player: playback restart";
+            m_pictureTimer.stop();
+            checkPicture(true);
             // The first restart has the final output parameters. Collect them
             // without holding up GUI synchronization or draining mpv events.
             if (!m_seekDispatchReady)
@@ -4253,6 +4314,20 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         break;
     }
     case MPV_EVENT_COMMAND_REPLY: {
+        if ((event->reply_userdata & kMpvReplyKindMask) == kPictureReply) {
+            const auto *reply = static_cast<mpv_event_command *>(event->data);
+            if (event->error < 0 || !reply || reply->result.format != MPV_FORMAT_STRING)
+                break;
+            const QByteArray tracks(reply->result.u.string);
+            postMpvEvent(generation, [this, tracks, restarted = (event->reply_userdata & 1) != 0] {
+                const bool wanted = !tracks.startsWith("no ");
+                if (wanted && tracks.endsWith(" no") && m_picture != Picture::None)
+                    losePicture();
+                else if (wanted && restarted && !tracks.endsWith(" no"))
+                    m_picture = Picture::Shown;
+            });
+            break;
+        }
         if (event->reply_userdata == kInitialSubtitleAddReply) {
             postMpvEvent(generation, [this] {
                 if (m_initialTrackSelectionPending && m_initialSubtitleAdds > 0 && --m_initialSubtitleAdds == 0)
@@ -4429,6 +4504,22 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         if (property && strcmp(property->name, "audio-spdif") == 0) {
             postMpvEvent(generation, [this]() { refreshAudioFilters(); });
             break;
+        }
+        if (property && strcmp(property->name, "current-tracks/video/id") == 0) {
+            if (property->format == MPV_FORMAT_NONE)
+                postMpvEvent(generation, [this] { checkPicture(false); });
+            break;
+        }
+        if (property && strcmp(property->name, "current-vo") == 0) {
+            // Without a surface to draw on, a film goes to mpv's null output.
+            const bool away = property->format == MPV_FORMAT_STRING
+                && strcmp(*static_cast<const char **>(property->data), "null") == 0;
+            postMpvEvent(generation, [this, away] {
+                if (std::exchange(m_pictureAway, away) && !away && m_fileLoaded)
+                    m_pictureTimer.start();
+                else if (away)
+                    m_pictureTimer.stop();
+            });
         }
         if (!property || !property->data)
             break;
@@ -4726,6 +4817,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 if (generation != m_mpvEventGeneration)
                     return;
                 m_localEntryId = -1;
+                m_picture = Picture::None;
                 m_fileLoaded = false;
                 m_seekable = false;
                 m_seekDispatchReady = false;
@@ -4777,7 +4869,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             if (interrupted) {
                 // A live stream rejoins at its live edge, never a position.
                 emit playbackInterrupted(failedItemId, live ? 0 : failedPositionTicks,
-                    PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute);
+                    PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute, false);
             }
             if (failedBeforeLoad) {
                 emit playbackLoadFailed(failedItemId, failedPositionTicks, failureMessage, retryableCodecFailure,

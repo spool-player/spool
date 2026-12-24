@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+class QThreadPool;
 struct mpv_handle;
 
 namespace Spool {
@@ -16,9 +17,15 @@ namespace Spool {
 // aborts when a core goes before its render context.
 class MpvCore final : public std::enable_shared_from_this<MpvCore> {
 public:
+    // Where cores are made and end. Only the application object waits for these
+    // threads, before it goes. When one hangs for longer than this, the process
+    // leaves at once, without destructors and with an exit code of its own.
+    static constexpr int kQuitLimitMs = 10000;
+    static constexpr int kHungExitCode = 86;
+    static QThreadPool& threads();
+
     // No owner waits for the end of a core: mpv takes its time there, and the
-    // last one may be a thread that draws. Only the application object waits,
-    // for all of them, before it goes.
+    // last one may be a thread that draws.
     static std::shared_ptr<MpvCore> own(mpv_handle *handle);
 
     // For the player, which has stopped reading the core's events. The core

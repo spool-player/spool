@@ -8,31 +8,32 @@ extern "C" {
 #include <QDebug>
 #include <QThreadPool>
 
+#include <cstdlib>
 #include <limits>
 #include <utility>
 
 namespace Spool {
 
-namespace {
-
-    // Every core ends in here, each on a thread of its own, so that one that
-    // hangs holds up no other.
-    QThreadPool& endings()
-    {
-        static QThreadPool& pool = []() -> QThreadPool& {
-            auto *pool = new QThreadPool;
-            pool->setMaxThreadCount(std::numeric_limits<int>::max());
-            qAddPostRoutine([] { endings().waitForDone(); });
-            return *pool;
-        }();
-        return pool;
-    }
-
+// Each core has a thread of its own, so that one that hangs holds up no other.
+QThreadPool& MpvCore::threads()
+{
+    static QThreadPool& pool = []() -> QThreadPool& {
+        auto *pool = new QThreadPool;
+        pool->setMaxThreadCount(std::numeric_limits<int>::max());
+        qAddPostRoutine([] {
+            if (threads().waitForDone(kQuitLimitMs))
+                return;
+            qCritical() << "player: an mpv core still hangs" << kQuitLimitMs << "ms after quitting; leaving without it";
+            std::_Exit(kHungExitCode);
+        });
+        return *pool;
+    }();
+    return pool;
 }
 
 std::shared_ptr<MpvCore> MpvCore::own(mpv_handle *handle)
 {
-    return { new MpvCore(handle), [](MpvCore *core) { endings().start([core] { delete core; }); } };
+    return { new MpvCore(handle), [](MpvCore *core) { threads().start([core] { delete core; }); } };
 }
 
 MpvCore::MpvCore(mpv_handle *handle)
@@ -67,7 +68,7 @@ std::shared_future<void> MpvCore::retire(std::shared_ptr<MpvCore> core)
 {
     auto unloaded = core->m_unloaded.future();
     if (core.use_count() > 1) {
-        endings().start([core = std::move(core)] {
+        threads().start([core = std::move(core)] {
             while (core.use_count() > 1) {
                 if (!core->unloading()) {
                     core->m_unloaded.set();

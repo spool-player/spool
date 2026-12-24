@@ -11,13 +11,23 @@
 #include <QTemporaryDir>
 #include <QThread>
 
+#include <atomic>
 #include <clocale>
+#include <cstdio>
 #include <memory>
 
 // Phones and televisions own the visibility of their one window.
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE) && !defined(SPOOL_WEBOS)
 
 using SpoolTests::require;
+
+std::atomic<int> coresGone = 0;
+
+void countCoresGone(QtMsgType, const QMessageLogContext&, const QString& message)
+{
+    std::fprintf(stderr, "%s\n", qPrintable(message));
+    coresGone += message.contains(QLatin1String("mpv_terminate_destroy returned"));
+}
 
 // Quits in the middle of a film whose window shows nothing. No frame can free
 // the render context then, and mpv aborts if its core goes first.
@@ -28,7 +38,8 @@ SPOOL_TEST_MAIN("player-quit-hidden")
     if (!qEnvironmentVariableIsSet("QSG_RENDER_LOOP"))
         qputenv("QSG_RENDER_LOOP", "threaded");
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
-    QGuiApplication app(argc, argv);
+    qInstallMessageHandler(countCoresGone);
+    auto app = std::make_unique<QGuiApplication>(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
     QTemporaryDir configuration;
     QFile config(configuration.filePath(QStringLiteral("mpv.conf")));
@@ -63,13 +74,21 @@ SPOOL_TEST_MAIN("player-quit-hidden")
     // The order in which the app quits: its page goes before its player, and
     // its window last. Waiting for a frame would run the event loop.
     bool waited = false;
-    QMetaObject::invokeMethod(&app, [&] { waited = true; }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(app.get(), [&] { waited = true; }, Qt::QueuedConnection);
     player->prepareForShutdown();
     player->teardownMpv();
     require(!waited, "a hidden window quits without waiting for a frame");
     video.reset();
     player.reset();
+
+    // Another player quits while its core is still being made.
+    player = std::make_unique<Spool::PlayerController>(window.get(), nullptr, nullptr, QString());
+    player->play(session);
+    player->prepareForShutdown();
+    player.reset();
     window.reset();
+    app.reset();
+    require(coresGone == 2, "the application waits for a core that is still being made");
     return EXIT_SUCCESS;
 }
 
