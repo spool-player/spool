@@ -954,6 +954,14 @@ void AppController::playFromModel(QObject *model, int index, bool fromStart)
             showErrorToast(QStringLiteral("This item is no longer in the play queue."));
             return;
         }
+        // The page the player returns to is opened from the queue.
+        const QString id = queue->itemAt(index).id;
+        beginViewerPlay(id, fromStart, [this, index, id, fromStart] {
+            if (m_playQueue->itemAt(index).id == id)
+                playFromModel(m_playQueue, index, fromStart);
+            else
+                playItemId(id, fromStart);
+        });
         startQueuedPlayback(fromStart);
         return;
     }

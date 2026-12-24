@@ -466,6 +466,26 @@ SPOOL_TEST_MAIN("play-problem")
     require(f.toasts.size() == 1, "the account's notice still shows while no Play is starting");
     f.toasts.clear();
 
+    // So does one that finds the sign-in expired, whose fix is signing in.
+    f.app->dismissPlayProblem();
+    f.configure(f.den, "setMode", { { QStringLiteral("mode"), QStringLiteral("http_401") } });
+    f.press([&] { f.app->playItemId(a); }, f.den, "a Play meets an expired sign-in");
+    require(f.problem().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty()
+            && f.issue().value(QStringLiteral("action")).toString() == QStringLiteral("signIn"),
+        "an expired sign-in is explained once, with its fix");
+
+    // Back from the player opens the title's page out of the play queue, so
+    // Play there starts from the queue's own row.
+    f.app->dismissPlayProblem();
+    require(f.app->playQueue()->currentItem().id == a, "the failed title is the queue's row");
+    const int queueRow = f.app->playQueue()->currentIndex();
+    f.press([&] { f.app->playFromModel(f.app->playQueue(), queueRow); }, f.den, "a Play from the queue's page fails");
+    require(f.problem().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty(),
+        "a Play from the page the player returns to explains itself");
+    f.press([&] { f.app->retryPlay(); }, f.den, "trying again repeats it");
+    require(f.problem().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty(),
+        "trying again from that page explains itself");
+
     // Closing the source's own picker calls the Play off: nothing went wrong.
     f.app->dismissPlayProblem();
     f.configure(f.den, "setMode", { { QStringLiteral("mode"), QStringLiteral("playback_cancelled") } });
