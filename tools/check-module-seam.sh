@@ -15,8 +15,9 @@ if [[ -n "$violations" ]]; then
   exit 1
 fi
 
-pushed=$(grep -rnwE 'updateResumeTicks|updateFavorite|updatePlayed|applyLocalPlaybackState' src \
-  --include='*.cpp' --include='*.h' --include='*.mm' || true)
+pushed=$(grep -rnE '\b(updateResumeTicks|updateFavorite|updatePlayed|applyLocalPlaybackState)\b|->applyUserState\(' src \
+  --include='*.cpp' --include='*.h' --include='*.mm' \
+  | grep -v '^src/app/ItemStateLedger\.cpp:' || true)
 if [[ -n "$pushed" ]]; then
   echo "watch state bypasses ItemStateLedger::publish:" >&2
   echo "$pushed" >&2

@@ -65,6 +65,8 @@ public:
     // the viewer's own is still on its way there. `acceptedStop`: a stop
     // report the source has answered.
     bool applySourceState(const QString& itemId, const UserState& state, quint64 acceptedStop = 0);
+    // Asks its source for these items at once. Throws when it has none of them.
+    QCoro::Task<void> readNow(QStringList itemIds);
     // The player covers the pages: fetch what changed when it is gone.
     void setRefreshHeld(bool held);
     void playbackStopAccepted(quint64 reportId);
@@ -105,7 +107,8 @@ private:
     void keep(const QString& itemId, const UserState& state);
     bool publishSourceState(const QString& itemId, const UserState& state);
     void askAgain(const QString& itemId);
-    QCoro::Task<void> readItems(QStringList itemIds);
+    // False when the source has none of them.
+    QCoro::Task<bool> readItems(QStringList itemIds);
     void enqueueWrite(const QString& itemId, WriteKind kind, bool value, bool publish = true);
     void startNextWrite(const QString& itemId);
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,

@@ -400,11 +400,21 @@ void UserItemStateController::refreshChanged()
         if (!guard)
             return;
         Async::runScoped(
-            this, readItems(ids), answered, [answered](const std::exception_ptr&) { answered(); }, "changed items");
+            this, readItems(ids), [answered](bool) { answered(); },
+            [answered](const std::exception_ptr&) { answered(); }, "changed items");
     }
 }
 
-QCoro::Task<void> UserItemStateController::readItems(QStringList itemIds)
+QCoro::Task<void> UserItemStateController::readNow(QStringList itemIds)
+{
+    for (const QString& id : std::as_const(itemIds))
+        m_waitingChanges.remove(id);
+    const bool found = m_catalog && co_await readItems(std::move(itemIds));
+    if (!found)
+        throw std::runtime_error("source_unavailable");
+}
+
+QCoro::Task<bool> UserItemStateController::readItems(QStringList itemIds)
 {
     const quint64 request = ++m_request;
     for (const QString& id : std::as_const(itemIds))
@@ -418,7 +428,8 @@ QCoro::Task<void> UserItemStateController::readItems(QStringList itemIds)
         failure = std::current_exception();
     }
     if (!guard)
-        co_return;
+        co_return false;
+    const bool found = !items.empty();
     itemIds.removeIf([&](const QString& id) { return m_asked.value(id) != request; });
     for (const QString& id : std::as_const(itemIds))
         m_asked.remove(id);
@@ -442,8 +453,9 @@ QCoro::Task<void> UserItemStateController::readItems(QStringList itemIds)
         if (unsaved(id))
             m_waitingChanges.insert(id);
         else if (!publishSourceState(id, states.value(id)))
-            co_return;
+            co_return false;
     }
+    co_return found;
 }
 
 void UserItemStateController::setFavorite(const QString& itemId, bool favorite)

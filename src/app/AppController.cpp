@@ -2004,17 +2004,14 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
             session = std::move(*opened);
         } else {
             if (resumeQueueItem && m_staleQueueItems.contains(playItem.id)) {
-                auto rows = co_await m_catalog->fetchItemsByIds(itemCoveredIds(playItem));
+                co_await m_itemState->readNow(itemCoveredIds(playItem));
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     co_return;
-                if (rows.empty())
-                    throw std::runtime_error("source_unavailable");
-                const auto fresh = m_ledger->joinEpisodes(std::move(rows)).front();
-                playItem.resumeTicks = normalizedResumeTicks(fresh.resumeTicks, playItem.runtimeTicks);
+                m_staleQueueItems.remove(playItem.id);
+                const MovieItem current = m_playQueue->currentItem();
+                playItem.resumeTicks = normalizedResumeTicks(current.resumeTicks, playItem.runtimeTicks);
                 m_activePlaybackItem.resumeTicks = playItem.resumeTicks;
                 m_retryPositionTicks = playItem.resumeTicks;
-                m_staleQueueItems.remove(playItem.id);
-                m_playQueue->applyUserState(playItem.id, { .resumeTicks = playItem.resumeTicks });
             }
             session = co_await m_playback->resolvePlayback(playItem, forceTranscode, autoAdvance);
         }
