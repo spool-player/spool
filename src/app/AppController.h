@@ -165,8 +165,8 @@ public:
 
     Q_INVOKABLE void initialize();
     void shutdown();
-    // Waits for the last stop report and item writes on their way to a source,
-    // which go with the providers. Runs its own event loop.
+    // Waits for the last stop report, item writes and the group's farewell on
+    // their way to a source, which go with the providers. Runs its own event loop.
     void finishReports(int timeoutMs);
     Q_INVOKABLE void goHome();
     Q_INVOKABLE void openLibrary(int index);

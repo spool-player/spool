@@ -2035,6 +2035,8 @@ void AppController::shutdown()
     m_playQueue->flushPersistence();
     m_playQueue->setPersistenceEnabled(false);
     cancelSleepTimer();
+    // Before the player stops, so that the others do not wait for this member.
+    m_group->leaveGroup();
     m_player->prepareForShutdown();
     m_prefetch->stop();
     m_libraryRetry.stop();
@@ -2044,7 +2046,9 @@ void AppController::shutdown()
 
 void AppController::finishReports(int timeoutMs)
 {
-    const auto busy = [this] { return m_player->reporter()->stopInFlight() || m_itemState->writesPending(); };
+    const auto busy = [this] {
+        return m_player->reporter()->stopInFlight() || m_itemState->writesPending() || m_group->leaveInFlight();
+    };
     if (!busy())
         return;
     QEventLoop loop;
