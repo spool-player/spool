@@ -60,6 +60,7 @@ TestCase {
                                                                     }, liveTv, sources, shell)
         verify(open("aaaaaaaa:tv", "livetv"))
         compare(routes, [["liveTv", "aaaaaaaa"]])
+        compare(liveTv.accountId, "aaaaaaaa", "a page that stayed built shows this account")
         verify(!open("bbbbbbbb:tv", "livetv"), "an account without Live TV keeps an ordinary library")
         verify(!open("aaaaaaaa:films", "movies"))
         compare(routes.length, 1)

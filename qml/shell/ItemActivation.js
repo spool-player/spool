@@ -42,8 +42,11 @@ function openLiveTvLibrary(library, liveTv, sources, shell) {
     const libraryId = String((library && library.libraryId) || "")
     if (!shell || String((library && library.collectionType) || "") !== "livetv" || !liveTv.offers(libraryId))
         return false
+    const accountId = sources.accountOf(libraryId)
+    // The page stays built, perhaps from another account's visit, and reads the route only once.
+    liveTv.accountId = accountId
     shell.pushRoute("liveTv", {
-        "accountId": sources.accountOf(libraryId)
+        "accountId": accountId
     })
     return true
 }
