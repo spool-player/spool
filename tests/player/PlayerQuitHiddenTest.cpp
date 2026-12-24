@@ -1,12 +1,12 @@
 #include "AudioSession.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "platform/NativeAppWindow.h"
 #include "player/MpvCore.h"
 #include "player/MpvVideoItem.h"
 #include "player/PlayerController.h"
 
-#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QQuickWindow>
@@ -22,21 +22,22 @@
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE) && !defined(SPOOL_WEBOS)
 
 using SpoolTests::require;
+using SpoolTests::waitUntil;
 
 std::atomic<int> coresMade = 0;
 std::atomic<int> coresGone = 0;
-std::atomic<bool> slow = false;
 
 // Each message is said on the thread that makes or ends the core.
 void countCores(QtMsgType, const QMessageLogContext&, const QString& message)
 {
     std::fprintf(stderr, "%s\n", qPrintable(message));
     if (message.contains(QLatin1String("initialized mpv mpv-version"))) {
-        // The first that is slow is in time to quit, a second is too much.
+        // The third takes longer to make than the others to end, so it goes
+        // only if the app waits for it. A fourth is too much.
         const int made = ++coresMade;
-        if (slow)
-            QThread::msleep(made == 3 ? 1000 : Spool::MpvCore::kQuitLimitMs);
-    } else if (slow && message.contains(QLatin1String("calling mpv_terminate_destroy"))) {
+        if (made >= 3)
+            QThread::msleep(made == 3 ? 4000 : Spool::MpvCore::kQuitLimitMs);
+    } else if (coresGone == 0 && message.contains(QLatin1String("calling mpv_terminate_destroy"))) {
         QThread::msleep(2000);
     } else if (message.contains(QLatin1String("mpv_terminate_destroy returned"))) {
         ++coresGone;
@@ -74,16 +75,9 @@ SPOOL_TEST_MAIN("player-quit-hidden")
     session.url = QUrl::fromLocalFile(SpoolTests::fixturePath("tests/fixtures/local-thumbnail.mkv")).toString();
     session.playMethod = QStringLiteral("DirectPlay");
     player->play(session);
-    QElapsedTimer clock;
-    clock.start();
-    while (!player->playbackReady() && clock.elapsed() < 20000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
-    require(player->playbackReady(), "the film to quit from plays");
+    waitUntil([&] { return player->playbackReady(); }, "the film to quit from plays");
     window->hide();
-    while (window->isExposed())
-        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+    waitUntil([&] { return !window->isExposed(); }, "the window hides");
 
     // The order in which the app quits: its page goes before its player, and
     // its window last. Waiting for a frame would run the event loop.
@@ -95,19 +89,17 @@ SPOOL_TEST_MAIN("player-quit-hidden")
     video.reset();
     player.reset();
 
-    // The app quits during a change of film: the next core waits for the last
-    // one, which is slow to end. Another core is just being made.
+    // The first core goes with the window, which its renderer needs. The app
+    // quits during a change of film: the next core waits for the last one, which
+    // is slow to end. Another core is just being made.
     auto changing = std::make_unique<Spool::PlayerController>(window.get(), nullptr, nullptr, QString());
     changing->setMpvConfigPolicy({ Spool::MpvConfigPolicy::Mode::Custom, configuration.path() });
     changing->play(SpoolTests::audioSession(configuration.path(), QStringLiteral("last"), 60));
-    while (!changing->fileLoaded())
-        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
-    slow = true;
+    waitUntil([&] { return changing->fileLoaded(); }, "the film to change from plays");
     changing->play(SpoolTests::audioSession(configuration.path(), QStringLiteral("next"), 60));
     player = std::make_unique<Spool::PlayerController>(window.get(), nullptr, nullptr, QString());
     player->play(session);
-    while (coresMade < 3)
-        QThread::msleep(1);
+    waitUntil([] { return coresMade == 3; }, "another core is being made");
     changing->prepareForShutdown();
     player->prepareForShutdown();
     changing.reset();
