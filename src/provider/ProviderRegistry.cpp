@@ -1706,10 +1706,12 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
     // accounts durable state holds, and lets those take a new secret.
     // Runs where saved finishes, on the database thread, in commit order;
     // the destructor flushes the database before this pool goes.
+    // The caller gets the commit's own answer, which nothing done about the
+    // credentials can change: a removal acts on what the list now says.
     const QPointer<ProviderRegistry> guard(this);
-    return saved.then(QtFuture::Launch::Sync,
+    saved.then(QtFuture::Launch::Sync,
         [this, guard, credentials, ids, secrets, removal, stored = m_savedAccountIds](QFuture<bool> result) {
-            const bool committed = result.resultCount() > 0 && result.result();
+            const bool committed = result.result();
             if (committed && !removal)
                 QMetaObject::invokeMethod(
                     this,
@@ -1720,7 +1722,7 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
                     },
                     Qt::QueuedConnection);
             if (!credentials)
-                return committed;
+                return;
             QHash<QString, QString> saving = secrets;
             // The transaction also found earlier sign-ins in damaged copies.
             const QStringList removing = committed && removal ? removal->ids : QStringList {};
@@ -1728,7 +1730,7 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
                 saving.removeIf(
                     [&stored](QHash<QString, QString>::iterator entry) { return !stored.contains(entry.key()); });
             if (saving.isEmpty() && removing.isEmpty())
-                return committed;
+                return;
             // One thread, so saves land in the order they were made.
             Async::background(
                 [this, guard, saving, removing] {
@@ -1753,8 +1755,8 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
                         Qt::QueuedConnection);
                 },
                 &m_credentialPool);
-            return committed;
         });
+    return saved;
 }
 
 void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed)
