@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 import Spool
@@ -16,17 +18,17 @@ import "../theme"
 Item {
     id: row
 
-    required property var overlay
+    required property var dp
     // The whole MovieItem. Art.url() reads every artwork tag off the gadget,
     // where a plain map would only carry the handful ArtworkService unpacks.
-    required property var entry
+    property var entry: null
     required property string entryType
     required property string title
     required property string subtitle
-    required property string episodeCode
-    required property bool genericEpisodeTitle
+    property string episodeCode: ""
+    property bool genericEpisodeTitle: false
     required property bool playable
-    required property real progress
+    property real progress: 0
     required property int position
 
     // Outline shape, from PlayQueueOutlineModel.
@@ -38,8 +40,25 @@ Item {
     property bool userQueuedRunStart: false
 
     property bool current: false
+    property bool busy: false
+    property real artSlotWidth: artWidth
     property bool highlighted: false
-    property bool removeFocused: false
+    property bool activatable: playable
+    property bool selectOnHold: true
+    property string accessibleTitle: title
+    property string artworkUrl: ""
+    property string artShape: audio ? "square" : "landscape"
+    property bool showArt: true
+    property real runtimeTicks: entry?.runtimeTicks || 0
+    property bool canMoveUp: false
+    property bool canMoveDown: false
+    property bool canRemove: true
+    property bool loadAdjacent: false
+    property bool compactActions: false
+    property string actionFocus: ""
+    readonly property bool removeFocused: actionFocus === "remove"
+    readonly property bool showMore: compactActions && !actionFocus && (canMoveUp || canMoveDown)
+    property int actionSize: Math.max(Metrics.touchTargetPx, Metrics.scaled(44))
     property bool grabbed: false
     property bool reordering: false
     property bool pointerEnabled: false
@@ -54,29 +73,32 @@ Item {
     readonly property bool showsEntry: !folded
 
     // Tapping a row starts playback, so touch must expose Remove up front.
-    readonly property bool actionsVisible: showsEntry && !reordering && (Platform.touchscreen || highlighted
-                                                                         || removeFocused || (pointerEnabled
-                                                                                              && rowHover.hovered))
+    readonly property bool actionsVisible: showsEntry && !reordering && (canRemove || canMoveUp || canMoveDown) && (
+                                               compactActions || Platform.touchscreen || highlighted || actionFocus || (
+                                                   pointerEnabled && rowHover.hovered))
 
+    signal moveUpRequested
+    signal moveDownRequested
+    signal moreRequested
     signal activated
     signal selectRequested
     signal removeRequested
     signal toggleRequested
 
     readonly property bool audio: entryType === "Audio" || entryType === "AudioBook"
-    readonly property real artHeight: overlay.dp(audio ? 46 : 40)
-    readonly property real artWidth: audio ? artHeight : Math.round(artHeight * 16 / 9)
-    readonly property real bandHeight: overlay.dp(Platform.isTV ? 50 : 40)
-    readonly property real entryHeight: overlay.dp(Platform.isTV ? 78 : 62)
-    readonly property real dividerHeight: userQueuedRunStart ? overlay.dp(Platform.isTV ? 34 : 28) : 0
+    property real artHeight: row.dp(audio ? 46 : 40)
+    readonly property real artWidth: artShape === "square" ? artHeight : Math.round(artHeight * (artShape === "poster" ? 2 / 3 :
+                                                                                                                         16 / 9))
+    readonly property real bandHeight: row.dp(Platform.isTV ? 50 : 40)
+    property real entryHeight: row.dp(Platform.isTV ? 78 : 62)
+    readonly property real dividerHeight: userQueuedRunStart ? row.dp(Platform.isTV ? 34 : 28) : 0
 
     implicitHeight: dividerHeight + (hasBand ? bandHeight : 0) + (showsEntry ? entryHeight : 0)
 
     function durationText() {
-        const ticks = Number(entry && entry.runtimeTicks ? entry.runtimeTicks : 0)
-        if (!(ticks > 0))
+        if (!(runtimeTicks > 0))
             return ""
-        const total = Math.round(ticks / 10000000)
+        const total = Math.round(runtimeTicks / 10000000)
         const hours = Math.floor(total / 3600)
         const minutes = Math.floor((total % 3600) / 60)
         const seconds = total % 60
@@ -95,17 +117,13 @@ Item {
                                                                  + " · " + title
     }
 
-    function artworkKind() {
-        return audio ? "square" : "landscape"
-    }
-
     // Where the run that opened above this row is ruled, so its members read
     // as one block without being pushed out of line.
     Rectangle {
         visible: row.inGroup
-        x: overlay.dp(4)
+        x: row.dp(4)
         y: row.dividerHeight
-        width: Math.max(1, overlay.dp(2))
+        width: Math.max(1, row.dp(2))
         height: row.height - row.dividerHeight
         radius: width / 2
         color: Qt.alpha(Theme.accent, 0.45)
@@ -124,7 +142,7 @@ Item {
         Rectangle {
             anchors.left: parent.left
             anchors.right: dividerLabel.left
-            anchors.rightMargin: overlay.dp(10)
+            anchors.rightMargin: row.dp(10)
             anchors.verticalCenter: parent.verticalCenter
             height: 1
             color: Theme.borderStrong
@@ -141,7 +159,7 @@ Item {
 
         Rectangle {
             anchors.left: dividerLabel.right
-            anchors.leftMargin: overlay.dp(10)
+            anchors.leftMargin: row.dp(10)
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             height: 1
@@ -173,18 +191,18 @@ Item {
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: overlay.dp(8)
-            anchors.rightMargin: overlay.dp(8)
-            spacing: overlay.dp(12)
+            anchors.leftMargin: row.dp(8)
+            anchors.rightMargin: row.dp(8)
+            spacing: row.dp(12)
 
             Item {
-                Layout.preferredWidth: overlay.dp(24)
+                Layout.preferredWidth: row.dp(24)
                 Layout.fillHeight: true
 
                 MaterialIcon {
                     anchors.centerIn: parent
                     name: "chevron_right"
-                    iconSize: overlay.dp(20)
+                    iconSize: row.dp(20)
                     iconColor: row.highlighted ? Theme.accent : Theme.textSecondary
                     rotation: row.unfolded ? 90 : 0
 
@@ -238,7 +256,7 @@ Item {
             anchors.fill: parent
             radius: Theme.radiusSmall
             color: row.grabbed ? Theme.focusedFill : row.highlighted ? Theme.bgHover : "transparent"
-            border.width: row.grabbed || (row.highlighted && !row.removeFocused) ? Theme.focusBorderWidth : 0
+            border.width: row.grabbed || (row.highlighted && !row.actionFocus) ? Theme.focusBorderWidth : 0
             border.color: Theme.accent
         }
 
@@ -247,7 +265,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            height: Math.max(2, overlay.dp(2))
+            height: Math.max(2, row.dp(2))
             radius: height / 2
             visible: row.dropTarget
             color: Theme.accent
@@ -255,18 +273,28 @@ Item {
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: overlay.dp(8)
-            anchors.rightMargin: overlay.dp(8)
-            spacing: overlay.dp(12)
+            anchors.leftMargin: row.dp(8)
+            anchors.rightMargin: row.dp(8)
+            spacing: row.dp(12)
 
             // Position, or the state that replaces it: playing, or picked up.
             Item {
-                Layout.preferredWidth: overlay.dp(24)
+                Layout.preferredWidth: row.dp(24)
                 Layout.fillHeight: true
 
+                Loader {
+                    anchors.centerIn: parent
+                    active: row.busy
+                    width: row.dp(20)
+                    height: width
+                    sourceComponent: BusySpinner {
+                        objectName: "queueEditSpinner"
+                        color: Theme.accent
+                    }
+                }
                 SecondaryText {
                     anchors.centerIn: parent
-                    visible: !row.current && !row.grabbed
+                    visible: !row.current && !row.grabbed && !row.busy
                     text: String(row.position)
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
@@ -274,9 +302,9 @@ Item {
 
                 MaterialIcon {
                     anchors.centerIn: parent
-                    visible: row.current && !row.grabbed
+                    visible: row.current && !row.grabbed && !row.busy
                     name: "graphic_eq"
-                    iconSize: overlay.dp(18)
+                    iconSize: row.dp(18)
                     iconColor: Theme.accent
                 }
 
@@ -284,15 +312,19 @@ Item {
                     anchors.centerIn: parent
                     visible: row.grabbed
                     name: "drag_indicator"
-                    iconSize: overlay.dp(18)
+                    iconSize: row.dp(18)
                     iconColor: Theme.accent
                 }
             }
 
             ImageCard {
                 Layout.preferredWidth: row.artWidth
+                Layout.leftMargin: Math.floor((row.artSlotWidth - row.artWidth) / 2)
+                Layout.rightMargin: Math.ceil((row.artSlotWidth - row.artWidth) / 2)
                 Layout.preferredHeight: row.artHeight
-                imageUrl: Art.url(row.entry, row.artworkKind(), Math.round(row.artWidth * 2))
+                visible: row.showArt
+                imageUrl: !visible ? "" : row.artworkUrl || (row.entry ? Art.url(row.entry, row.artShape, Math.round(
+                                                                                     row.artWidth * 2)) : "")
                 fallbackIcon: row.audio ? "music_note" : row.entryType === "Episode" ? "tv" : "movie"
                 fallbackTint: row.highlighted ? Theme.bgRaised : Theme.bgHover
 
@@ -301,7 +333,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
-                    height: overlay.dp(3)
+                    height: row.dp(3)
                     visible: row.progress > 0
                     color: Qt.alpha("#000000", 0.55)
 
@@ -341,45 +373,85 @@ Item {
             }
 
             SecondaryText {
-                visible: !removeButton.visible && text.length > 0
+                visible: !row.actionsVisible && text.length > 0
                 text: row.durationText()
                 color: Theme.textMuted
                 font.pixelSize: Metrics.metaSizePx
             }
 
-            // Right then OK on a remote. Focus stays on the list so Up/Down
-            // still moves row-by-row.
-            IconButton {
-                id: removeButton
-                objectName: "queueRowRemoveButton"
+            // The list owns focus even when Right selects an action.
+            Row {
+                id: actions
                 visible: row.actionsVisible
-                focusPolicy: Qt.NoFocus
-                chromeless: !row.removeFocused
-                focused: row.removeFocused
-                iconName: "delete"
-                accessibleName: qsTr("Remove from queue")
-                Accessible.focused: row.highlighted && row.removeFocused && visible
-                onClicked: row.removeRequested()
+                Layout.preferredWidth: implicitWidth
+                Layout.preferredHeight: row.actionSize
+
+                QueueButton {
+                    visible: row.canMoveUp && !row.showMore
+                    focused: row.actionFocus === "up"
+                    iconName: "arrow_upward"
+                    accessibleName: qsTr("Move %1 up").arg(row.accessibleTitle)
+                    onClicked: row.moveUpRequested()
+                }
+                QueueButton {
+                    visible: row.canMoveDown && !row.showMore
+                    focused: row.actionFocus === "down"
+                    iconName: "arrow_downward"
+                    accessibleName: row.loadAdjacent ? qsTr("Load more of the queue") : qsTr("Move %1 down").arg(
+                                                           row.accessibleTitle)
+                    onClicked: row.moveDownRequested()
+                }
+                QueueButton {
+                    visible: row.showMore
+                    iconName: "more_vert"
+                    accessibleName: qsTr("Move %1").arg(row.accessibleTitle)
+                    onClicked: row.moreRequested()
+                }
+                QueueButton {
+                    objectName: "queueRowRemoveButton"
+                    visible: row.canRemove
+                    focused: row.removeFocused
+                    iconName: "delete"
+                    accessibleName: qsTr("Remove from queue")
+                    Accessible.name: row.accessibleTitle ? qsTr("Remove %1 from queue").arg(row.accessibleTitle) :
+                                                           accessibleName
+                    onClicked: row.removeRequested()
+                }
             }
         }
 
-        TapHandler {
-            property bool longPressHandled: false
-            enabled: row.playable && !row.reordering
-            onPressedChanged: if (pressed)
-                                  longPressHandled = false
-            onLongPressed: {
-                longPressHandled = true
-                row.selectRequested()
-            }
-            onTapped: {
-                if (longPressHandled) {
-                    longPressHandled = false
-                    return
+        Item {
+            anchors.fill: parent
+            anchors.rightMargin: actions.visible ? actions.width + row.dp(8) : 0
+            TapHandler {
+                property bool longPressHandled: false
+                enabled: row.activatable && !row.reordering
+                onPressedChanged: if (pressed)
+                                      longPressHandled = false
+                onLongPressed: {
+                    if (!row.selectOnHold)
+                        return
+                    longPressHandled = true
+                    row.selectRequested()
                 }
-                row.activated()
+                onTapped: {
+                    if (longPressHandled) {
+                        longPressHandled = false
+                        return
+                    }
+                    row.activated()
+                }
             }
         }
+    }
+
+    component QueueButton: IconButton {
+        width: row.actionSize
+        height: width
+        focusPolicy: Qt.NoFocus
+        focusOnClick: false
+        chromeless: !focused
+        Accessible.focused: row.highlighted && focused && visible
     }
 
     HoverHandler {

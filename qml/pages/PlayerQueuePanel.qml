@@ -527,7 +527,8 @@ FocusScope {
             readonly property int sourceRow: root.outline.sourceRowAt(index)
 
             width: ListView.view.width
-            overlay: root.overlay
+            dp: root.overlay.dp
+            accessibleTitle: model.displayTitle
             entry: model.item
             entryType: model.itemType
             title: model.displayTitle
@@ -545,7 +546,7 @@ FocusScope {
             userQueuedRunStart: model.userQueuedRunStart
             current: sourceRow === root.queue.currentIndex
             highlighted: index === list.currentIndex && list.activeFocus
-            removeFocused: root.removeFocused && index === list.currentIndex && list.activeFocus
+            actionFocus: root.removeFocused && highlighted ? "remove" : ""
             grabbed: root.grabbedRow >= 0 && sourceRow >= root.grabbedRow && sourceRow < root.grabbedRow
                      + root.grabbedCount
             reordering: root.reordering
