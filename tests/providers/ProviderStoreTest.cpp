@@ -273,21 +273,21 @@ SPOOL_TEST_MAIN("provider-store")
         const QString saved = QStringLiteral(
             R"({"kept":{"channel":"url","feed":"https://example.test/feed.json","dismissedVersion":"2"}})");
         QCoro::waitFor(database.saveSettings({ { key, saved } }));
+        QCoro::waitFor(registry.install(ProviderFixture::package("fixture.retry")));
         auto db = QSqlDatabase::addDatabase("QSQLITE", "origins-fault");
         db.setDatabaseName(directory.filePath("state.sqlite"));
         require(db.open() && QSqlQuery(db).exec("ALTER TABLE kv RENAME TO unavailable"), "fail the origins read");
         ProviderStore store(&registry, &database, &network, QUrl("https://store.test/"));
         int notices = 0;
         QObject::connect(&store, &ProviderStore::problem, [&] { ++notices; });
-        // The database worker processes reads in order. Restore the table after the first read.
-        QCoro::waitFor(database.loadSettingAsync(key));
+        // A successful retry can supersede a failed read whose continuation is still queued.
+        waitUntil([&] { return notices > 0; }, "a failed origins read is reported");
         require(QSqlQuery(db).exec("ALTER TABLE unavailable RENAME TO kv"), "restore the origins table");
-        store.uninstall("other");
-        QCoro::waitFor(database.loadSettingAsync(key));
+        store.uninstall("fixture.retry");
+        waitUntil([&] { return !registry.module("fixture.retry"); }, "uninstall retries the origins read");
         require(QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8())
                 == QJsonDocument::fromJson(saved.toUtf8()),
             "an origins read failure cannot erase another source's feed and dismissal");
-        waitUntil([&] { return notices > 0; }, "a failed origins read is reported");
         QCoreApplication::processEvents();
         require(notices == 1, "a failed origins read is reported once");
         db = {};
@@ -363,12 +363,11 @@ SPOOL_TEST_MAIN("provider-store")
         waitUntil([&] { return !store.loading() && notices == 1; }, "the damaged update settings are reported");
         for (int attempt = 1; attempt <= 2; ++attempt) {
             store.install("fixture.test");
-            QCoro::waitFor(database.loadSettingAsync(key));
+            waitUntil([&] { return notices >= attempt + 1; }, "the refused install reports a problem");
             require(notices == attempt + 1 && !registry.module("fixture.test"),
                 "every install refused for unreadable origins explains why");
         }
         store.uninstall("fixture.removable");
-        QCoro::waitFor(database.loadSettingAsync(key));
         waitUntil([&] { return !registry.module("fixture.removable"); }, "damaged origins allow uninstall");
         require(QCoro::waitFor(database.loadSettingAsync(key)) == damaged, "uninstall preserves unreadable origins");
         QCoro::waitFor(database.saveSettings({ { key, QString() } }));

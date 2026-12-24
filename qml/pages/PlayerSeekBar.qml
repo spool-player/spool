@@ -10,40 +10,51 @@ Item {
     id: root
     objectName: "playerSeekBar"
 
-    required property var overlay
-    readonly property bool liveMode: Boolean(overlay.liveStream)
+    // The remote page owns its clock and gesture lifetime. Local playback also
+    // supplies the overlay for live programmes, chapter marks and hover.
+    property var overlay: null
+    readonly property bool hasPlayer: Boolean(overlay && overlay.hasPlayer)
+    property double duration: hasPlayer ? overlay.player.durationSeconds : 0
+    property double position: hasPlayer ? overlay.positionSeconds() : 0
+    property var formatClock: overlay ? overlay.formatClock : null
+    readonly property bool liveMode: Boolean(overlay && overlay.liveStream)
     // mpv exposes no seekable range here. Programme progress is a clock,
     // never a stream offset. The elapsed label follows keys and remote seeks.
     readonly property bool hasLiveProgramme: liveMode && overlay.liveUntil.length > 0
     readonly property bool showElapsed: !hasLiveProgramme || overlay.canSeek
-    readonly property double labelSeconds: overlay.scrubbing || overlay.remoteScrubbing ? overlay.scrubSeconds :
-                                                                                          overlay.timelineHovering
-                                                                                          && overlay.controlsReason
-                                                                                          !== "remote"
-                                                                                          ? overlay.timelineHoverSeconds :
-                                                                                            overlay.positionSeconds()
-    readonly property string chapterTitle: liveMode ? "" : ChapterNavigation.titleAt(overlay.hasPlayer
-                                                                                     ? overlay.player.chapters : [],
-                                                                                     labelSeconds)
+    readonly property double labelSeconds: !overlay ? position : overlay.scrubbing || overlay.remoteScrubbing
+                                                      ? overlay.scrubSeconds : overlay.timelineHovering
+                                                        && overlay.controlsReason !== "remote"
+                                                        ? overlay.timelineHoverSeconds : overlay.positionSeconds()
+    readonly property string chapterTitle: liveMode ? "" : ChapterNavigation.titleAt(hasPlayer ? overlay.player.chapters :
+                                                                                                 [], labelSeconds)
     readonly property double ratio: {
         if (liveMode)
             return overlay.programmeProgress
-        return overlay.hasPlayer && overlay.player.durationSeconds > 0 ? Math.max(0, Math.min(1, overlay.positionSeconds(
-                                                                                                  ) / overlay.player.durationSeconds)) :
-                                                                         0
+        return duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0
     }
-    readonly property bool focused: (!liveMode || overlay.canSeek) && overlay.isControlsActive() && overlay.focusZone
-                                    === "timeline"
-    readonly property bool hasActiveSegment: !liveMode && overlay.hasPlayer && overlay.player.activeSegmentType.length
-                                             > 0 && overlay.player.durationSeconds > 0
+    property bool focused: Boolean(overlay && (!liveMode || overlay.canSeek) && overlay.isControlsActive() && overlay.focusZone
+                                   === "timeline")
+    readonly property bool hasActiveSegment: !liveMode && hasPlayer && overlay.player.activeSegmentType.length > 0
+                                             && overlay.player.durationSeconds > 0
 
     function dp(value) {
-        return overlay.dp(value)
+        return overlay ? overlay.dp(value) : Metrics.scaled(value)
+    }
+
+    function speedBadgeText() {
+        if (!hasPlayer)
+            return ""
+        const speed = Number(overlay.player.effectivePlaybackSpeed || 1)
+        if (!Number.isFinite(speed) || Math.abs(speed - 1) < 0.005)
+            return ""
+        const rounded = Math.round(speed * 100) / 100
+        return String(rounded) + "×"
     }
 
     function endsAtText() {
         // A track is over in minutes: the clock time it ends at is noise.
-        if (liveMode || overlay.audioOnly || !overlay.hasPlayer || overlay.player.durationSeconds <= 0)
+        if (!hasPlayer || liveMode || overlay.audioOnly || overlay.player.durationSeconds <= 0)
             return ""
         const remainingSeconds = Math.max(0, overlay.player.durationSeconds - overlay.positionSeconds())
         const playbackSpeed = Math.max(0.01, Number(overlay.player.effectivePlaybackSpeed))
@@ -70,11 +81,12 @@ Item {
             font.weight: Font.Medium
         }
         AppText {
+            id: positionLabel
             objectName: "seekPositionLabel"
             visible: root.showElapsed
             Layout.leftMargin: root.hasLiveProgramme ? root.dp(12) : 0
             text: {
-                const time = root.overlay.formatClock(root.labelSeconds)
+                const time = root.formatClock(root.labelSeconds)
                 return root.hasLiveProgramme ? qsTr("Elapsed %1").arg(time) : time
             }
             Rectangle {
@@ -94,7 +106,11 @@ Item {
         AppText {
             objectName: "seekChapterTitle"
             Layout.fillWidth: true
-            visible: text.length > 0
+            visible: {
+                const space = durationLabel.available - durationLabel.width - root.dp(12)
+                const minimum = Math.max(root.dp(72), Math.min(implicitWidth, root.dp(112)))
+                return text.length > 0 && space >= minimum
+            }
             text: root.chapterTitle
             color: Theme.textSecondary
             font.pixelSize: root.dp(22)
@@ -102,21 +118,41 @@ Item {
             elide: Text.ElideRight
         }
     }
+    FontMetrics {
+        id: durationMetrics
+        font: durationLabel.font
+    }
     AppText {
         id: durationLabel
         objectName: "seekDurationLabel"
         anchors.right: parent.right
         anchors.top: parent.top
-        width: Math.min(implicitWidth, parent.width / 2)
+        // Reserve elapsed time first. Duration and speed take precedence
+        // over the finish time and chapter title on a narrow screen.
+        readonly property real available: root.liveMode ? root.width / 2 : Math.max(0, root.width
+                                                                                    - positionLabel.implicitWidth
+                                                                                    - root.dp(20))
+        width: Math.min(Math.ceil(implicitWidth) + 1, available)
         maximumLineCount: 1
         elide: Text.ElideRight
         text: {
-            if (root.liveMode)
-                return root.overlay.liveUntil
-            const duration = root.overlay.hasPlayer ? root.overlay.player.durationSeconds : 0
+            const speedText = root.speedBadgeText()
+            if (root.liveMode) {
+                const liveParts = []
+                if (speedText.length > 0)
+                    liveParts.push(speedText)
+                if (root.overlay.liveUntil.length > 0)
+                    liveParts.push(root.overlay.liveUntil)
+                return liveParts.join(" · ")
+            }
+            const duration = root.duration
             const endsAt = root.endsAtText()
-            return endsAt.length > 0 ? root.overlay.formatClock(duration) + "  ·  " + endsAt : root.overlay.formatClock(
-                                           duration)
+            const clock = root.formatClock(duration)
+            const summary = speedText ? clock + " · " + speedText : clock
+            const full = summary + " · " + endsAt
+            if (endsAt && durationMetrics.advanceWidth(full) + root.dp(8) <= available)
+                return full
+            return durationMetrics.advanceWidth(summary) + 1 <= available ? summary : clock
         }
         color: Theme.textSecondary
         font.pixelSize: root.dp(22)
@@ -142,17 +178,18 @@ Item {
             anchors.bottom: parent.bottom
             width: Math.max(parent.height, parent.width * root.ratio)
             radius: parent.radius
-            color: root.overlay.hasPlayer && root.overlay.player.buffering ? Qt.lighter(Theme.accent, 1.2) :
-                                                                             Theme.accent
+            color: root.hasPlayer && root.overlay.player.buffering ? Qt.lighter(Theme.accent, 1.2) : Theme.accent
         }
 
         Repeater {
-            model: !root.liveMode && root.overlay.hasPlayer ? root.overlay.player.chapters : []
+            model: !root.liveMode && root.hasPlayer ? root.overlay.player.chapters : []
             delegate: Rectangle {
                 required property var modelData
-                readonly property double startRatio: root.overlay.hasPlayer && root.overlay.player.durationSeconds > 0
-                                                     ? Math.max(0, Math.min(1, (modelData.start || 0)
-                                                                            / root.overlay.player.durationSeconds)) : 0
+                readonly property double startRatio: root.hasPlayer && root.overlay.player.durationSeconds > 0 ? Math.max(
+                                                                                                                     0, Math.min(
+                                                                                                                         1, (modelData.start
+                                                                                                                             || 0) / root.overlay.player.durationSeconds)) :
+                                                                                                                 0
                 x: Math.max(0, Math.min(track.width - width, track.width * startRatio - width / 2))
                 anchors.verticalCenter: track.verticalCenter
                 width: Math.max(1, root.dp(2))
@@ -181,7 +218,7 @@ Item {
             visible: !root.liveMode
             x: Math.max(0, Math.min(track.width - width, track.width * root.ratio - width / 2))
             anchors.verticalCenter: track.verticalCenter
-            width: root.focused || root.overlay.scrubbing ? root.dp(30) : root.dp(18)
+            width: root.focused || (root.overlay && root.overlay.scrubbing) ? root.dp(30) : root.dp(18)
             height: width
             radius: width / 2
             color: Theme.textPrimary
@@ -194,12 +231,12 @@ Item {
         id: hoverArea
 
         anchors.fill: parent
-        enabled: !root.liveMode
+        enabled: root.overlay !== null && !root.liveMode
         acceptedButtons: Qt.LeftButton
         hoverEnabled: true
 
         function secondsForX(x) {
-            return root.overlay.clampSeconds(x / Math.max(1, width) * (root.overlay.hasPlayer
+            return root.overlay.clampSeconds(x / Math.max(1, width) * (root.hasPlayer
                                                                        ? root.overlay.player.durationSeconds : 0))
         }
 
@@ -216,7 +253,8 @@ Item {
         }
 
         onEntered: updateHover(mouseX)
-        onExited: root.overlay.timelineHovering = false
+        onExited: if (root.overlay)
+                      root.overlay.timelineHovering = false
         onPressed: mouse => updatePosition(mouse)
         onPositionChanged: mouse => {
             if (pressed)

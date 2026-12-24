@@ -2222,7 +2222,7 @@ void PlayerController::completePlaySessionLoad(
     const double startSeconds
         = session.startTimeTicks > 0 ? static_cast<double>(session.startTimeTicks) / 10000000.0 : 0.0;
     const double streamStartSeconds = m_timeline.streamSeconds(startSeconds);
-    if (streamStartSeconds >= 0.001) {
+    if (!m_localPlaylist && streamStartSeconds >= 0.001) {
         const QByteArray startValue = QByteArray::number(streamStartSeconds, 'f', 3);
         if (!setAsyncMpvProperty(handle, "start", startValue.constData()))
             return failLoad(QStringLiteral("libmpv rejected the resume position."));
@@ -2245,7 +2245,7 @@ void PlayerController::completePlaySessionLoad(
             return failLoad(QStringLiteral("libmpv rejected the playback settings."));
         // Hold mpv before it advances to the next entry so a failed audio
         // filter can restart this one without skipping or stopping its successor.
-        if (mpv_hook_add(handle, 0, "on_after_end_file", 0) < 0 || !loadLocalFiles(localFiles))
+        if (mpv_hook_add(handle, 0, "on_after_end_file", 0) < 0 || !loadLocalFiles(localFiles, streamStartSeconds))
             return failLoad(QStringLiteral("mpv could not open the local playlist or files."));
         int64_t playlistCount = 0;
         if (mpv_get_property(handle, "playlist-count", MPV_FORMAT_INT64, &playlistCount) < 0 || playlistCount == 0)
@@ -2327,7 +2327,7 @@ void PlayerController::failLoad(const QString& message)
     stopProgressReporting(true);
 }
 
-bool PlayerController::loadLocalFiles(const QList<LocalFile>& files)
+bool PlayerController::loadLocalFiles(const QList<LocalFile>& files, double startSeconds)
 {
     auto *handle = m_mpvLifecycle.handle();
     if (!handle)
@@ -2341,7 +2341,11 @@ bool PlayerController::loadLocalFiles(const QList<LocalFile>& files)
             // Only this file was lent. A list or an index inside it could name
             // anything else Spool may read, so mpv follows nothing it names.
             const QByteArray path = entry.lent.location();
-            const char *command[] = { "loadfile", path.constData(), "append", "-1", "access-references=no", nullptr };
+            QByteArray options("access-references=no");
+            if (startSeconds >= 0.001)
+                options += ",start=" + QByteArray::number(startSeconds, 'f', 3);
+            startSeconds = 0;
+            const char *command[] = { "loadfile", path.constData(), "append", "-1", options.constData(), nullptr };
             if (mpv_command(handle, command) < 0)
                 return false;
             continue;
@@ -2353,7 +2357,13 @@ bool PlayerController::loadLocalFiles(const QList<LocalFile>& files)
         const QString suffix = QFileInfo(url.path()).suffix().toLower();
         const bool playlist = url.isLocalFile()
             && (suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8") || suffix == QStringLiteral("pls"));
-        const char *command[] = { playlist ? "loadlist" : "loadfile", path.constData(), "append", nullptr };
+        // A core-wide start would seek every successor to the failed file's
+        // timestamp. Give only the resumed entry a file-local start option.
+        const bool resume = !playlist && startSeconds >= 0.001;
+        const QByteArray option = resume ? "start=" + QByteArray::number(startSeconds, 'f', 3) : QByteArray();
+        const char *command[] = { playlist ? "loadlist" : "loadfile", path.constData(), "append",
+            resume ? "-1" : nullptr, option.constData(), nullptr };
+        startSeconds = 0;
         if (mpv_command(handle, command) < 0)
             return false;
     }
@@ -2450,11 +2460,13 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     // Only an internal retry suppresses END_FILE and keeps the current id.
     if (entryId != m_localEntryId)
         m_audioFilterRetryEntry = -1;
+    const qint64 startTicks = m_localEntryStarted && entryId != m_localEntryId ? 0 : m_session.startTimeTicks;
     m_localEntryStarted = true;
     m_localEntryId = entryId;
     refreshLocalPlaylist();
     m_session = {};
     m_session.itemId = QStringLiteral("local-playlist:") + QString::number(entryId);
+    m_session.startTimeTicks = startTicks;
     for (const QVariant& value : std::as_const(m_localPlaylistEntries)) {
         const QVariantMap entry = value.toMap();
         if (entry.value(QStringLiteral("id")).toString() != QString::number(entryId))
@@ -2467,7 +2479,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     m_segmentTracker.reset();
     setSegmentPrompt({});
     m_segmentSeekFrom.reset();
-    m_positionTracker.reset(0);
+    m_positionTracker.reset(static_cast<double>(startTicks) / 10000000.0);
     m_fileLoaded = false;
     m_seekable = false;
     m_seekDispatchReady = false;
@@ -2541,7 +2553,12 @@ void PlayerController::removeLocalPlaylistEntry(const QString& entryId)
     refreshLocalPlaylist();
     for (qsizetype index = 0; index < m_localPlaylistEntries.size(); ++index) {
         if (m_localPlaylistEntries[index].toMap().value(QStringLiteral("id")).toString() == entryId) {
-            mpvCommand({ QByteArrayLiteral("playlist-remove"), QByteArray::number(index) });
+            // An append followed by a removal can leave mpv's observed playlist
+            // unchanged. Refresh after the command so we also release the loan.
+            const QByteArray position = QByteArray::number(index);
+            const char *command[] = { "playlist-remove", position.constData(), nullptr };
+            if (auto *handle = m_mpvLifecycle.handle(); handle && mpv_command(handle, command) >= 0)
+                refreshLocalPlaylist();
             return;
         }
     }
@@ -3985,6 +4002,10 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     m_liveStreamReleased = false;
 
     const auto session = m_session;
+    const auto generation = m_playGeneration;
+    const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
+    const bool codecFailure
+        = failed && PlaybackFailurePolicy::isRetryableCodecFailure(session.playMethod, !m_fileLoaded, m_mpvEndError);
     reachedEnd = reachedEnd && !failed && m_fileLoaded;
     const bool autoAdvanceAllowed
         = reachedEnd && !m_paused && !m_seeking && !m_scrubbing && !m_positionTracker.seekInFlight();
@@ -4026,6 +4047,11 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
         m_localPlaylistEntries.clear();
         emit localPlaylistChanged();
     }
+    // Synchronous load rejection, startup errors and a stream breaking after
+    // FILE_LOADED all finish here. A stop handler may already have replaced us.
+    if (failed && generation == m_playGeneration)
+        emit playbackLoadFailed(session.itemId, positionTicks, m_errorText, codecFailure, session.audioStreamIndex,
+            session.subtitleStreamIndex, retryMute);
 }
 
 void PlayerController::setDirectVideoOutput(bool direct)
@@ -4861,8 +4887,15 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     const bool completed = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason,
                                                m_positionTracker.position(), m_positionTracker.duration())
                         == PlaybackFailurePolicy::FileEnd::Completed;
-                    if (failed)
-                        m_errorText = localPlaybackProblem(endFileError, m_session.url);
+                    if (failed) {
+                        const auto message = localPlaybackProblem(endFileError, m_session.url);
+                        // Let mpv advance normally. Only the last entry ends
+                        // the session and can offer a retry.
+                        if (m_localPlaylistEntries.isEmpty()
+                            || m_localPlaylistEntries.last().toMap().value("current").toBool())
+                            return failLoad(message);
+                        emit localEntrySkipped(message);
+                    }
                     emit localEntryEnded(QString::number(m_localEntryId),
                         playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);
                 }
@@ -4879,7 +4912,6 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 emit playbackStateChanged();
                 return;
             }
-            const bool failedBeforeLoad = failed && !m_fileLoaded;
             m_mpvLifecycle.cancelFileLoad();
             const double positionSeconds = m_positionTracker.position();
             const double durationSeconds = m_positionTracker.duration();
@@ -4904,11 +4936,6 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             }
             const QString failedItemId = m_session.itemId;
             const qint64 failedPositionTicks = playbackPositionTicks(m_positionTracker.confirmedPosition());
-            const QString failureMessage = m_errorText;
-            const int audioStreamIndex = m_session.audioStreamIndex;
-            const int subtitleStreamIndex = m_session.subtitleStreamIndex;
-            const bool retryableCodecFailure
-                = PlaybackFailurePolicy::isRetryableCodecFailure(m_session.playMethod, failedBeforeLoad, endFileError);
             const double startSeconds = static_cast<double>(m_session.startTimeTicks) / 10000000.0;
             // playbackStopped may synchronously start the successor. Schedule
             // against the ending core before emitting it, never its replacement.
@@ -4921,10 +4948,6 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 // A live stream rejoins at its live edge, never a position.
                 emit playbackInterrupted(failedItemId, live ? 0 : failedPositionTicks,
                     PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute);
-            }
-            if (failedBeforeLoad) {
-                emit playbackLoadFailed(failedItemId, failedPositionTicks, failureMessage, retryableCodecFailure,
-                    audioStreamIndex, subtitleStreamIndex, retryMute);
             }
         });
         if (playlistHook)

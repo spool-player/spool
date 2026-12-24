@@ -236,6 +236,8 @@ KeyRouter {
     textInputActive: Qt.inputMethod.visible || InputKeys.isTextInputItem(root.Window.window
                                                                          ? root.Window.window.activeFocusItem : null)
     property var navigationTarget: routeStack
+    readonly property var playbackTarget: toast.retryActionVisible && !conflictPrompt.active && !textInputActive &&
+                                          !providerReviewLoader.item ? toast : playerExpanded ? videoSurface : null
     activeTarget: startupFailurePending ? startupFailureLoader.item : updateDialog.open ? updateDialog :
                                                                                           tlsTrustPending
                                                                                           ? tlsTrustDialog :
@@ -258,12 +260,10 @@ KeyRouter {
                                                                                                           ? itemContextMenuLoader.item :
                                                                                                             mediaInfoVisible
                                                                                                             ? mediaInfoOverlayLoader.item :
-                                                                                                              playerExpanded
-                                                                                                              ? videoSurface :
-                                                                                                                providerReviewLoader.item
-                                                                                                                ? providerReviewLoader.item :
-                                                                                                                  conflictPrompt.item
-                                                                                                                  || navigationTarget
+                                                                                                              playbackTarget
+                                                                                                              || providerReviewLoader.item
+                                                                                                              || conflictPrompt.item
+                                                                                                              || navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -1399,6 +1399,14 @@ KeyRouter {
                 }
                 onExpandRemoteRequested: root.pushRoute("remoteControl")
                 onToggleLocalRequested: videoSurface.togglePlayback()
+                onSkipLocalRequested: seconds => {
+                    if (ProviderCapabilities.groupPlayback && Group.enabled)
+                        Group.requestRelativeSeek(seconds)
+                    else if (seconds < 0)
+                        root.player.seekBack()
+                    else
+                        root.player.seekForward()
+                }
                 onStopLocalRequested: root.player.stopWithReason("mini-player-stop", true)
                 onMoveFocusRequested: key => {
                     if (key === Qt.Key_Down && root.navBarAtBottom)
@@ -1782,6 +1790,10 @@ KeyRouter {
 
         ToastLayer {
             id: toast
+            app: App
+            retryInPlayer: root.playerExpanded && root.player.errorText.length > 0
+            fallbackTarget: root.playerExpanded ? videoSurface : root.navigationTarget
+            actionFocused: root.inputTarget === toast
             anchors.fill: parent
             // Toasts sit above the gesture bar, bottom navigation bar / mini
             // player, and Home's update prompt so they never overlap them.

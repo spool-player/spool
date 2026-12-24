@@ -2080,26 +2080,45 @@ public:
     }
     void selectAndroidTvRepeatCurrent()
     {
-        require(device != nullptr, "Android TV remote input requires an owned device");
+        command({ "pointer", "move", "8", "8" });
+        // Exercise the same focus sequence on native builds. Device runs must
+        // still deliver real Android key events through the emulator.
+        const auto remoteKey = [this](const QString& androidKey, const QString& nativeKey) {
+            if (device)
+                device->androidTvRemoteKey(androidKey);
+            else
+                command({ "key", nativeKey });
+        };
         const auto waitForFocus = [this](int expected, const char *message) {
-            await(
-                [&] {
-                    const auto menu = state()["visual"].toObject()["playerOptions"].toObject();
-                    return menu["repeatFocusIndex"].toInt(-1) == expected;
-                },
-                message);
+            int focused = -1;
+            try {
+                await(
+                    [&] {
+                        const auto menu = state()["visual"].toObject()["playerOptions"].toObject();
+                        focused = menu["repeatFocusIndex"].toInt(-1);
+                        return focused == expected;
+                    },
+                    message);
+            } catch (const std::exception& error) {
+                throw std::runtime_error(QStringLiteral("%1 (focused index=%2, expected=%3)")
+                        .arg(QString::fromUtf8(error.what()))
+                        .arg(focused)
+                        .arg(expected)
+                        .toStdString());
+            }
         };
         waitForFocus(0, "Android TV Repeat menu did not focus Off");
-        device->androidTvRemoteKey("KEYCODE_DPAD_DOWN");
+        remoteKey("KEYCODE_DPAD_DOWN", "down");
         waitForFocus(1, "Android TV remote did not focus Repeat queue");
-        device->androidTvRemoteKey("KEYCODE_DPAD_DOWN");
+        remoteKey("KEYCODE_DPAD_DOWN", "down");
         waitForFocus(2, "Android TV remote did not focus Repeat current item");
-        device->androidTvRemoteKey("KEYCODE_DPAD_CENTER");
+        expect(byLabel("Repeat current item", "playerOptionMenu"));
+        remoteKey("KEYCODE_DPAD_CENTER", "ok");
         await([&] { return !state()["visual"].toObject().contains("playerOptions"); },
             "Android TV remote did not accept the focused repeat option");
         openPlaybackSettings();
-        expect(byObject("playerRepeatDetail", "Current item"));
-        device->androidTvRemoteKey("KEYCODE_BACK");
+        expect(byObject("playerRepeatDetail", "Current item"), true);
+        remoteKey("KEYCODE_BACK", "back");
         await([&] { return !state()["visual"].toObject().contains("playerOptions"); },
             "Android TV remote did not dismiss playback settings");
     }
@@ -3492,13 +3511,11 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         // QML -> application queue -> mpv -> production provider reporting.
         fixturePhase = QStringLiteral("repeat-current-eof");
         journey.openPlaybackSettings();
-        journey.activate(byLabel("Repeat", "playerOptionMenu"));
-        if (qEnvironmentVariable("SPOOL_E2E_ANDROID_TV") == "1") {
-            journey.expect(byLabel("Repeat current item", "playerOptionMenu"));
+        journey.activate(byLabel("Repeat", "playerOptionMenu"), true);
+        if (qEnvironmentVariable("SPOOL_E2E_ANDROID_TV") == "1")
             journey.selectAndroidTvRepeatCurrent();
-        } else {
-            journey.activate(byLabel("Repeat current item", "playerOptionMenu"));
-        }
+        else
+            journey.activate(byLabel("Repeat current item", "playerOptionMenu"), true);
         const qsizetype reportsBeforeRepeat = fixture.reports.size();
         const int negotiationsBeforeRepeat = fixture.playbackNegotiations;
         journey.command({ "seek", "88" });
@@ -3546,16 +3563,16 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         // merely clearing the repeat setting would make this a false positive.
         fixturePhase = QStringLiteral("sleep-after-current-eof");
         journey.openPlaybackSettings();
-        journey.expect(byObject("playerRepeatDetail", "Current item"));
-        journey.activate(byLabel("Sleep timer", "playerOptionMenu"));
-        journey.activate(byLabel("15 minutes", "playerOptionMenu"));
+        journey.expect(byObject("playerRepeatDetail", "Current item"), true);
+        journey.activate(byLabel("Sleep timer", "playerOptionMenu"), true);
+        journey.activate(byLabel("15 minutes", "playerOptionMenu"), true);
         journey.openPlaybackSettings();
-        journey.expect({ "playerSleepDetail", {}, "remaining", {}, true });
-        journey.activate(byLabel("Sleep timer", "playerOptionMenu"));
-        journey.activate(byLabel("After current item", "playerOptionMenu"));
+        journey.expect({ "playerSleepDetail", {}, "remaining", {}, true }, true);
+        journey.activate(byLabel("Sleep timer", "playerOptionMenu"), true);
+        journey.activate(byLabel("After current item", "playerOptionMenu"), true);
         journey.openPlaybackSettings();
-        journey.expect(byObject("playerSleepDetail", "After current item"));
-        journey.expect(byObject("playerRepeatDetail", "Current item"));
+        journey.expect(byObject("playerRepeatDetail", "Current item"), true);
+        journey.expect(byObject("playerSleepDetail", "After current item"), true);
         journey.command({ "key", "back" });
         journey.command({ "seek", "88" });
         journey.await([&] { return journey.state()["playback"].toObject()["position"].toDouble() > 87.5; },

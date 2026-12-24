@@ -27,7 +27,9 @@ T.Control {
     // focus policy gates.
     property bool focusOnClick: true
     property alias acceptedButtons: tap.acceptedButtons
-    readonly property bool focusRingVisible: Metrics.keyboardFocusActive && root.activeFocus
+    // Lists can own the actual focus while routing OK to a row action.
+    property bool focused: false
+    readonly property bool focusRingVisible: focused || (Metrics.keyboardFocusActive && root.activeFocus)
     signal clicked
 
     width: Math.max(Metrics.touchTargetPx, Metrics.scaled(44))

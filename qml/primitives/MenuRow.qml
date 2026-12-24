@@ -46,20 +46,23 @@ Item {
                                                                                   detailLines > 1
                                                                                   ? textColumn.implicitHeight
                                                                                     + Metrics.scaled(20) : 0)
-    readonly property real stepperButtonWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(root.compact ? 34 : 44))
-    readonly property real stepperControlHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(root.compact ? 34 : 44))
+    readonly property real stepperButtonWidth: Math.max(minimumRowHeight, Metrics.scaled(root.compact ? 34 : 44))
+    readonly property real stepperControlHeight: stepperButtonWidth
+    readonly property real stepperPillHeight: Math.max(minimumRowHeight - Metrics.scaled(8), Metrics.scaled(compact ? 26 :
+                                                                                                                      34))
     readonly property real stepperValueWidth: Math.max(root.stepperEditable ? Metrics.touchTargetPx : 0, Metrics.scaled(
                                                            root.compact ? 54 : 68), root.stepperEditable ? 0 : Math.ceil(
                                                                                                                stepperValueLabel.implicitWidth)
                                                                                                            + Metrics.scaled(
                                                                                                                16))
     readonly property real stepperTotalWidth: root.stepperVisible ? stepperButtonWidth * 2 + stepperValueWidth : 0
-    readonly property bool stepperStacked: root.stepperVisible && width > 0 && (stepperTotalWidth + (
-                                                                                    root.iconName.length > 0
-                                                                                    ? Metrics.scaled(root.compact ? 30 :
-                                                                                                                    38) : 0)
-                                                                                + Metrics.scaled(120) + Metrics.scaled(
-                                                                                    20)) > width
+    readonly property bool stepperStacked: {
+        if (!stepperVisible || width <= 0)
+            return false
+        const iconWidth = iconName.length > 0 ? Metrics.scaled(compact ? 30 : 38) : 0
+        const labelWidth = Math.max(Metrics.scaled(120), rowLabel.implicitWidth + Metrics.scaled(10))
+        return stepperTotalWidth + iconWidth + labelWidth + Metrics.scaled(20) > width
+    }
 
     width: parent ? parent.width : Metrics.scaled(320)
     // Keep padding inside each delegate: adjacent rows share an edge, not a
@@ -124,6 +127,7 @@ Item {
                 spacing: Metrics.scaled(1)
 
                 AppText {
+                    id: rowLabel
                     Layout.fillWidth: true
                     text: root.label
                     color: root.actionable || root.highlighted ? Theme.textPrimary : Theme.textSecondary
@@ -169,12 +173,13 @@ Item {
                 objectName: "menuRowStepperDecrease"
                 Layout.preferredWidth: root.stepperButtonWidth
                 Layout.minimumWidth: root.stepperButtonWidth
+                Layout.minimumHeight: root.minimumRowHeight
                 Layout.preferredHeight: root.stepperStacked ? root.stepperControlHeight : root.baseRowHeight
 
                 Rectangle {
                     anchors.centerIn: parent
                     width: parent.width - Metrics.scaled(4)
-                    height: Metrics.scaled(root.compact ? 26 : 34)
+                    height: root.stepperPillHeight
                     radius: Theme.radiusSmall
                     color: minusHover.hovered && root.stepperEnabled ? Theme.bgHover : Theme.bgPanel
                     border.width: Theme.hoverBorderWidth
@@ -274,12 +279,13 @@ Item {
                 objectName: "menuRowStepperIncrease"
                 Layout.preferredWidth: root.stepperButtonWidth
                 Layout.minimumWidth: root.stepperButtonWidth
+                Layout.minimumHeight: root.minimumRowHeight
                 Layout.preferredHeight: root.stepperStacked ? root.stepperControlHeight : root.baseRowHeight
 
                 Rectangle {
                     anchors.centerIn: parent
                     width: parent.width - Metrics.scaled(4)
-                    height: Metrics.scaled(root.compact ? 26 : 34)
+                    height: root.stepperPillHeight
                     radius: Theme.radiusSmall
                     color: plusHover.hovered && root.stepperEnabled ? Theme.bgHover : Theme.bgPanel
                     border.width: Theme.hoverBorderWidth
