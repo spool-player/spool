@@ -42,9 +42,10 @@ QtObject {
                                                                                                              root.view.verticalOvershoot
 
         // The edge being pulled stays where it is: negative overshoot is the
-        // beginning of the view, positive the end.
-        origin.x: root.view.contentX + (pulledX > 0 ? root.view.width : 0)
-        origin.y: root.view.contentY + (pulledY > 0 ? root.view.height : 0)
+        // beginning of the view, positive the end. Nothing here follows the
+        // scrolling itself, which would cost every frame of it.
+        origin.x: pulledX === 0 ? 0 : root.view.contentX + (pulledX > 0 ? root.view.width : 0)
+        origin.y: pulledY === 0 ? 0 : root.view.contentY + (pulledY > 0 ? root.view.height : 0)
         xScale: root.stretchFor(pulledX, root.view.width)
         yScale: root.stretchFor(pulledY, root.view.height)
     }
@@ -133,5 +134,10 @@ QtObject {
         when: root.active
     }
 
-    Component.onCompleted: view.contentItem.transform = [stretch]
+    onActiveChanged: attach()
+    Component.onCompleted: attach()
+
+    function attach() {
+        view.contentItem.transform = active ? [stretch] : []
+    }
 }

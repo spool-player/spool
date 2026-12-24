@@ -46,11 +46,15 @@ TestCase {
         Primitives.PullToRefresh {
             id: refresher
             view: page
-            onRequested: testCase.refreshes++
+            onRequested: {
+                testCase.refreshes++
+                busy = testCase.slowLoad
+            }
         }
     }
 
     property int refreshes: 0
+    property bool slowLoad: false
 
     function pull(distance) {
         const touch = touchEvent(page)
@@ -72,7 +76,7 @@ TestCase {
         compare(refreshes, 0, "nor does a long one until it is let go")
         verify(refresher.armed)
         compare(pageScroll.stretch.yScale, 1, "the pull is the indicator's")
-        refresher.busy = true
+        slowLoad = true
         touch.release(0, page, 200, 320).commit()
         compare(refreshes, 1)
         verify(refresher.refreshing)
@@ -137,6 +141,30 @@ TestCase {
         back.release(0, list, 200, 300).commit()
     }
 
+    // Asking again would throw away the page that is on its way.
+    function test_pullWhileLoadingAsksForNothing() {
+        refresher.busy = true
+        const touch = pull(300)
+        compare(refresher.visible, false)
+        touch.release(0, page, 200, 320).commit()
+        compare(refreshes, 0)
+        refresher.busy = false
+        compare(refresher.refreshing, false)
+        tryCompare(page, "verticalOvershoot", 0)
+        tryCompare(page, "moving", false)
+    }
+
+    // A television and a desktop scroll through the same views.
+    function test_scrollingCostsNothingExtraPerFrame() {
+        list.contentY = 700
+        compare(list.contentItem.transform[0].origin.y, 0, "at rest between the edges nothing follows the scrolling")
+        compare(list.contentItem.transform.length, 1)
+        Metrics.coarsePointer = false
+        compare(list.contentItem.transform.length, 0, "without a finger there is nothing to stretch")
+        Metrics.coarsePointer = true
+        compare(list.contentItem.transform.length, 1)
+    }
+
     function test_pullTakenBackRefreshesNothing() {
         const touch = pull(300)
         for (let y = 300; y >= 40; y -= 20) {
@@ -149,6 +177,8 @@ TestCase {
 
     function init() {
         refreshes = 0
+        slowLoad = false
+        refresher.busy = false
         rows = 400
         Metrics.mobileLayout = true
         Metrics.coarsePointer = true
@@ -329,7 +359,7 @@ TestCase {
             wait(16)
             touch.move(0, list, 200, y).commit()
         }
-        compare(list.contentItem.transform[0].yScale, 1)
+        compare(list.contentItem.transform.length, 0, "there is nothing to stretch it with")
         verify(!list.dragging, "the drag is left to whatever holds the list")
         touch.release(0, list, 200, 400).commit()
     }
