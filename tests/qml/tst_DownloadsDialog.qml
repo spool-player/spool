@@ -28,6 +28,7 @@ TestCase {
         property string problem: ""
         property real freeBytes: -1
         property var calls: []
+        property bool startsJobs: false
         function statusFor(id) {
             return jobs.find(job => job.itemId === id) || ({})
         }
@@ -51,6 +52,13 @@ TestCase {
         }
         function start(id, option) {
             calls = calls.concat(["start:" + id + ":" + option.label])
+            // As the service does: the title joins the list and is no longer asked about.
+            if (startsJobs) {
+                jobs = jobs.concat([testCase.job("new", "preparing", {
+                                                     itemId: id
+                                                 })])
+                selectionItemId = ""
+            }
         }
         function startEpisodes(option) {
             calls = calls.concat(["startEpisodes:" + option.label])
@@ -281,6 +289,19 @@ TestCase {
         mouseRelease(list.itemAtIndex(1))
         compare(downloads.calls, [])
         verify(findChild(dialog, "removeDownloadButton").visible)
+    }
+
+    function test_startedDownloadIsTheSelectedRow() {
+        downloads.startsJobs = true
+        downloads.jobs = [job("old", "complete")]
+        downloads.selectionItemId = "another"
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        dialog.choose({
+                          label: "Original"
+                      })
+        downloads.startsJobs = false
+        tryCompare(findChild(dialog, "downloadsList"), "count", 2)
+        compare(dialog.selectedJobId, "new", "the buttons are about the title just started")
     }
 
     function test_seriesStandTogetherUnderOneHeading() {

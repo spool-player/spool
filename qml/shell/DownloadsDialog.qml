@@ -164,10 +164,14 @@ OverlayDialog {
     }
 
     function choose(option) {
-        if (severalEpisodes)
+        const id = root.itemId
+        if (severalEpisodes) {
             root.downloads.startEpisodes(option)
-        else
-            root.downloads.start(root.itemId, option)
+        } else {
+            root.downloads.start(id, option)
+            // The whole list follows: the buttons are about the new download.
+            selectedJobId = String(root.downloads.statusFor(id, []).id || selectedJobId)
+        }
         root.choosingAgain = false
     }
 
