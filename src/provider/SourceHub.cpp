@@ -1770,8 +1770,11 @@ template <typename Fetch> QCoro::Task<std::vector<MovieItem>> SourceHub::gather(
         co_return {};
     // Scoped once all are in: an item can change while a slower account answers.
     std::vector<std::vector<MovieItem>> lists;
-    for (auto& [accountId, items] : answers)
-        lists.push_back(scopedRows(std::move(items), accountId, read));
+    // Its viewer can have stepped aside since, or be on their way out.
+    for (auto& [accountId, items] : answers) {
+        if (accountEnabled(accountId))
+            lists.push_back(scopedRows(std::move(items), accountId, read));
+    }
     co_return interleave(std::move(lists), limit);
 }
 

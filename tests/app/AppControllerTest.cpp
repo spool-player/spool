@@ -123,7 +123,7 @@ export function createSource(configuration, sourceHost) {
         search(args) {
             return asAsked('search', () => ({items: Object.values(items).filter(item => item.title === args.query), exhausted: true}));
         },
-        onNow() { return {items: [items['ch1']], exhausted: true}; },
+        onNow() { return asAsked('onNow', () => ({items: [items['ch1']], exhausted: true})); },
         setListing(args) { listing = args.state; return {}; },
         fill(args) {
             for (let i = 20; i < args.count; ++i)
@@ -1538,24 +1538,41 @@ void failedRemovalKeepsViewer(bool followTransitions)
         f.ledger->overlay(copy);
         return copy.favorite;
     };
+    // As Home's page does.
     const auto *onNow = f.app->liveTv()->onNow();
+    QObject::connect(f.app->home(), &HomeModelController::loadingChanged, f.app->liveTv(), [&] {
+        if (!f.app->home()->loading())
+            f.app->liveTv()->refreshOnNow();
+    });
+    const auto shows = [&](const QString& account, const QString& title) {
+        return std::ranges::any_of(onNow->movies(),
+            [&](const MovieItem& item) { return item.id == SourceHub::scoped(account, "ch1") && item.title == title; });
+    };
     f.app->liveTv()->refreshOnNow();
-    waitUntil([&] { return onNow->count() == 2; }, "both servers have something on now");
+    waitUntil([&] { return shows(f.account, "Channel 1") && shows(witness, "Channel 1"); },
+        "both servers have something on now");
     f.hold("items:m0");
     f.remotePlay({ "m0" }, "last");
     waitUntil([&] { return f.heldCalls("items:m0") == 1; }, "another device adds to the queue");
+    // Home, slow for whoever stays, does not ask for On Now a second time.
+    QCoro::waitFor(f.hub->call(witness, "hold", { { "call", "latest" } }));
+    QCoro::waitFor(f.hub->call(witness, "rename", { { "id", "ch1" }, { "title", "Later" } }));
     execute("BEGIN IMMEDIATE"); // The removal waits to be saved until this ends.
     f.registry->removeAccount(f.account);
-    require(!queue->count() && !f.app->itemState()->writesPending() && onNow->count() == 1
-            && onNow->get(0).id == SourceHub::scoped(witness, "ch1"),
+    require(
+        !queue->count() && !f.app->itemState()->writesPending() && onNow->count() == 1 && shows(witness, "Channel 1"),
         "removal immediately hides the viewer's state");
+    waitUntil([&] { return shows(witness, "Later"); }, "the page asks what is on once more");
+    require(onNow->count() == 1, "and is not told of the leaving viewer's channels");
+    const int refused = f.errorToasts;
     f.release("items:m0");
-    turn(100);
-    require(f.registry->removingAccount(f.account) && !queue->count(),
-        "and what was on its way to them does not bring it back");
+    waitUntil([&] { return queue->count() || f.errorToasts > refused; }, "what the other device added is answered");
+    require(f.registry->removingAccount(f.account) && !queue->count(), "and does not bring the queue back");
     execute("COMMIT");
+    QCoro::waitFor(f.hub->call(witness, "release", { { "call", "latest" } }));
     waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
         "a rejected removal restores the viewer and queue in the same session");
+    waitUntil([&] { return onNow->count() == 2; }, "and what is on now at their server");
     require(kept(), "with what was done in it");
     require(f.player->sessionActive() && f.app->sleepTimerMode() == "timed",
         "a rejected removal leaves playback and its sleep timer running");
