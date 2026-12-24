@@ -36,6 +36,7 @@
 #include "media/MediaTypes.h"
 #include "platform/CoreDumps.h"
 #include "platform/NativeAppWindow.h"
+#include "platform/NetworkInUse.h"
 #include "platform/PlatformApplicationServices.h"
 #include "platform/PlatformCapabilities.h"
 #include "platform/PlatformPaths.h"
@@ -89,7 +90,6 @@
 #include <QMessageLogContext>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
-#include <QNetworkInformation>
 #include <QPointer>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -1361,22 +1361,10 @@ int main(int argc, char **argv)
         QObject::connect(
             controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateMobileData);
         updateMobileData();
-        if (QNetworkInformation::loadDefaultBackend()) {
-            const auto *network = QNetworkInformation::instance();
-            const auto updateNetwork = [&downloads, network] {
-                using Medium = QNetworkInformation::TransportMedium;
-                const auto medium = network->transportMedium();
-                // Behind a VPN only the price of the connection is known.
-                downloads.setOnMobileData(
-                    medium == Medium::Cellular || (medium == Medium::Unknown && network->isMetered()));
-                if (network->reachability() != QNetworkInformation::Reachability::Disconnected)
-                    downloads.retryWaiting();
-            };
-            QObject::connect(network, &QNetworkInformation::transportMediumChanged, &downloads, updateNetwork);
-            QObject::connect(network, &QNetworkInformation::isMeteredChanged, &downloads, updateNetwork);
-            QObject::connect(network, &QNetworkInformation::reachabilityChanged, &downloads, updateNetwork);
-            updateNetwork();
-        }
+        Spool::watchNetworkInUse(&downloads, [&downloads](bool onMobileData) {
+            downloads.setOnMobileData(onMobileData);
+            downloads.retryWaiting();
+        });
     }
     const auto updateTrickplayDecoding = [&hub, &trickplay, &remoteTrickplay, settings = controller->settings()] {
         const bool accurate = settings->value(QStringLiteral("playback/accurateTrickplay")).toBool();

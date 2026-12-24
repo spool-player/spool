@@ -297,6 +297,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/DownloadManager.h
     src/platform/AndroidDownloadStorage.cpp
     src/platform/AndroidDownloadStorage.h
+    src/platform/NetworkInUse.cpp
+    src/platform/NetworkInUse.h
     src/app/RemoteTargetsController.cpp
     src/app/RemoteTargetsController.h
     src/app/HomeModelController.cpp
