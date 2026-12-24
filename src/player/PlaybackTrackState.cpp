@@ -219,9 +219,9 @@ bool PlaybackTrackState::needsNewStream(TrackKind kind, int index) const
     // A file the source does not know cannot be asked for.
     if (index > 0 && stream < 0)
         return false;
-    // A drawn subtitle only leaves the picture with the stream. Off, chosen
-    // while it already shows, is asked for again unless the server says so.
-    return m_picture.maybeThere() || (index == 0 && !m_picture.confirmed && selectedSubtitleIndex() == 0);
+    // A drawn subtitle only leaves the picture with the stream. Once a stream
+    // was asked for without one, that is believed until the server says else.
+    return m_picture.maybeThere();
 }
 
 StreamChoice PlaybackTrackState::playingStreams() const

@@ -101,6 +101,36 @@ namespace {
             choice.subtitle = PlaybackTrackParser::streamFor(streams, TrackKind::Subtitle, *remembered.subtitle);
     }
 
+    // Off, or a file mpv loads itself: the server only has to draw nothing.
+    bool besideTheStream(const PlaybackSession& session, int subtitle)
+    {
+        return subtitle < 0
+            || std::any_of(
+                session.mediaStreams.cbegin(), session.mediaStreams.cend(),
+                [subtitle](const MediaStreamInfo& stream) {
+                    return stream.index == subtitle && !stream.deliveryUrl.isEmpty();
+                });
+    }
+    // Whether this answer was made for another track than the one wanted now,
+    // which it can neither play nor was asked for.
+    bool madeForAnother(const PlaybackSession& session, const StreamChoice& wanted, TrackKind kind)
+    {
+        const auto of = [kind](StreamChoice choice) { return choice.of(kind); };
+        const std::optional<int> track = of(wanted);
+        const std::optional<int> asked = of(session.requestedStreams);
+        const std::optional<int> sent = of(session.deliveredStreams);
+        if (!session.converted() || !track || track == asked || track == sent)
+            return false;
+        if (kind == TrackKind::Audio)
+            return true;
+        const std::optional<int> drawn = sent ? sent : asked;
+        return !besideTheStream(session, *track) || !drawn || !besideTheStream(session, *drawn);
+    }
+    bool madeForOthers(const PlaybackSession& session, const StreamChoice& wanted)
+    {
+        return madeForAnother(session, wanted, TrackKind::Audio)
+            || madeForAnother(session, wanted, TrackKind::Subtitle);
+    }
     void nameMediaSource(MovieItem& item, const QString& id)
     {
         if (id.isEmpty())
@@ -2033,15 +2063,20 @@ QCoro::Task<std::optional<PlaybackSession>> AppController::resolveWithTracks(Mov
     std::optional<PlaybackSession> playable;
     StreamChoice refused;
     StreamChoice refusedChoice;
+    // What the stream should have by now, chosen on this device or another.
+    const auto wanted = [&] {
+        if (start != PlayStart::Fresh && !refused.any())
+            return m_player->wantedStreams();
+        StreamChoice choice = m_player->awaitedTracks();
+        if (start == PlayStart::Fresh)
+            addRememberedStreams(choice, streams, remembered);
+        return choice;
+    };
     for (;;) {
         if (start == PlayStart::Replace || start == PlayStart::Tracks)
             item.resumeTicks = playbackPositionTicks(m_player->positionSeconds());
         const StreamChoice awaited = m_player->awaitedTracks();
-        StreamChoice asked = awaited;
-        if (start == PlayStart::Fresh)
-            addRememberedStreams(asked, streams, remembered);
-        else if (!refused.any())
-            asked = m_player->wantedStreams();
+        const StreamChoice asked = wanted();
         // Stream numbers mean something only within the file they are from.
         if (start != PlayStart::Fresh && asked.any() && item.mediaSources.isEmpty())
             nameMediaSource(item, m_activeMediaSourceId);
@@ -2054,14 +2089,12 @@ QCoro::Task<std::optional<PlaybackSession>> AppController::resolveWithTracks(Mov
         }
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return std::nullopt;
-        if (m_player->awaitedTracks() != awaited) {
-            if (start == PlayStart::Tracks && !m_player->awaitedTracks().any())
-                co_return std::nullopt;
-            // Direct play needs no other stream for another track.
-            if (failure || session->converted()) {
-                refused = {};
-                continue;
-            }
+        if (start == PlayStart::Tracks && !m_player->awaitedTracks().any())
+            co_return std::nullopt;
+        // Chosen meanwhile. Direct play needs no other stream for that.
+        if (failure ? wanted() != asked : madeForOthers(*session, wanted())) {
+            refused = {};
+            continue;
         }
         if (failure) {
             if (playable) {
@@ -2083,8 +2116,12 @@ QCoro::Task<std::optional<PlaybackSession>> AppController::resolveWithTracks(Mov
             m_player->forgetAwaitedTracks();
             continue;
         }
-        if (refused.any())
-            sayUnavailable(refused, streams);
+        if (refused.any()) {
+            StreamChoice missing = refused;
+            if (missing.subtitle && besideTheStream(*session, *missing.subtitle))
+                missing.subtitle.reset();
+            sayUnavailable(missing, streams);
+        }
         // The viewer went back past the start of this stream meanwhile.
         if ((start == PlayStart::Replace || start == PlayStart::Tracks)
             && playbackPositionTicks(m_player->positionSeconds()) + kHandoverSlackTicks < session->timelineOriginTicks)
@@ -2092,10 +2129,11 @@ QCoro::Task<std::optional<PlaybackSession>> AppController::resolveWithTracks(Mov
         if (start == PlayStart::Fresh && streams.isEmpty() && session->converted() && !session->live) {
             // Nothing listed this title's streams before the answer did.
             streams = session->mediaStreams;
-            StreamChoice complete = awaited;
-            addRememberedStreams(complete, streams, remembered);
             const bool drawnAnyway = asked.subtitle == -1 && session->deliveredStreams.subtitle.value_or(-1) >= 0;
-            if (complete != asked || drawnAnyway) {
+            if ((wanted() != asked || drawnAnyway) && playable) {
+                qInfo() << "app: asked once more for the remembered tracks; playing what came, subtitle drawn"
+                        << session->deliveredStreams.subtitle.value_or(-1);
+            } else if (wanted() != asked || drawnAnyway) {
                 if (item.mediaSources.isEmpty())
                     nameMediaSource(item, session->mediaSourceId);
                 playable = std::move(session);
@@ -2215,6 +2253,12 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
             || (start == PlayStart::Tracks && !m_player->awaitedTracks().any())) {
             setBusy(false);
             co_return;
+        }
+        // Chosen after the last answer was checked: asked for once this plays.
+        StreamChoice latest = m_player->wantedStreams();
+        for (const TrackKind kind : { TrackKind::Audio, TrackKind::Subtitle }) {
+            if (madeForAnother(session, latest, kind))
+                m_player->awaitTrack(kind, *latest.of(kind));
         }
         startPaused = m_player->paused();
         // The film ran on while the server answered.

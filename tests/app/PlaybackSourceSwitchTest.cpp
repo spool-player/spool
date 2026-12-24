@@ -19,6 +19,7 @@
 
 #include <clocale>
 #include <cmath>
+#include <functional>
 #include <iostream>
 
 using namespace Spool;
@@ -108,24 +109,31 @@ export function createSource(configuration, host) {
     // a title (`bare`) or the episode list (`unlisted`) leaves its streams out,
     // the tracks it refuses, whether it says which ones it took (`silent`) or
     // takes its own (`deaf`), whether its stream starts at the position, and
-    // whether a subtitle file comes with it (`text`), and the quality it
-    // refuses (`badQuality`) or sends a broken stream for (`brokenQuality`).
+    // whether a subtitle file comes with it (`text`), the quality it refuses
+    // (`badQuality`) or sends a broken stream for (`brokenQuality`), whether it
+    // draws a subtitle unasked or `always` (`draws`), whether its answer leaves
+    // the streams out (`unnamed`), and whether the original with every track
+    // inside can be played (`original`).
     let mode = {};
     let holding = false;
     let held = [];
     const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
         runtimeTicks: runtime,
         variants: [{id: 'file', streams: [{index: 0, type: 'Video', codec: configuration.codec, height: 1080}]}]});
+    const listedStreams = () => mode.text
+        ? sourceStreams.concat(Object.assign({url: configuration.text}, textFile)) : sourceStreams;
     const episode = (id, listed) => ({id: id, title: id, type: 'Episode', seriesId: 'series', season: 1,
         episode: id === 'episode' ? 1 : 2, runtimeTicks: runtime,
-        variants: listed ? [{id: 'file', streams: sourceStreams}] : []});
+        variants: listed ? [{id: 'file', streams: listedStreams()}] : []});
     const converted = args => {
         const audio = mode.deaf ? 1 : args.audioStreamIndex === undefined ? 1 : args.audioStreamIndex;
-        const drawn = !mode.deaf && args.subtitleStreamIndex === 3 ? 3 : -1;
-        return Object.assign({url: mode.brokenQuality === args.maxBitrate ? 'missing.wav' : configuration.media,
+        const drawn = mode.draws === 'always' || mode.draws && args.subtitleStreamIndex === undefined
+            || !mode.deaf && args.subtitleStreamIndex === 3 ? 3 : -1;
+        return Object.assign({url: mode.brokenQuality === args.maxBitrate ? 'missing.wav'
+                : mode.original ? 'film-tracks.mka' : configuration.media,
             playMethod: mode.answer, variantId: 'file', headers: headers,
             timelineOriginTicks: mode.fromPosition ? String(args.positionTicks) : '0',
-            streams: mode.text ? sourceStreams.concat(Object.assign({url: configuration.text}, textFile)) : sourceStreams},
+            streams: mode.unnamed ? [] : listedStreams()},
             mode.silent || mode.answer === 'DirectPlay' ? {} : {audioStreamIndex: audio, subtitleStreamIndex: drawn});
     };
     return {
@@ -188,6 +196,10 @@ export function createSource(configuration, host) {
         first = add("first", "a", "h264");
         second = add("second", "b", "hevc");
         waitUntil([&] { return hub->sources().size() == 2; }, "both servers start");
+        // Every track the provider lists, in one file: audio 1, 2 and 4, subtitle 3.
+        require(QFile::copy(SpoolTests::fixturePath("tests/fixtures/film-tracks.mka"),
+                    directory.filePath(QStringLiteral("film-tracks.mka"))),
+            "the film with every track is copied");
         window = std::make_unique<NativeAppWindow>(QStringLiteral("source-switch-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
         QFile config(directory.filePath(QStringLiteral("mpv.conf")));
@@ -536,6 +548,17 @@ void providersThatIgnoreTheChoice(Fixture& f)
     c.resolvedWith(c.none, -1, "and is remembered");
 }
 
+constexpr int kPicture = 1;
+constexpr int kText = 2;
+
+void writeText(Fixture& f)
+{
+    QFile text(f.directory.filePath(QStringLiteral("elsewhere/text.srt")));
+    require(QDir().mkpath(QStringLiteral("elsewhere")) && text.open(QIODevice::WriteOnly)
+            && text.write("1\n00:00:00,000 --> 00:02:00,000\nHello\n\n") > 0,
+        "subtitle fixture writes");
+}
+
 // A subtitle in the picture leaves it only with the stream: whatever is
 // chosen next would show on top of it.
 void subtitlesAfterOneInThePicture(Fixture& f)
@@ -545,13 +568,7 @@ void subtitlesAfterOneInThePicture(Fixture& f)
     Q_UNUSED(f)
 #else
     // Not in the film's folder, where mpv would find it by itself.
-    QFile text(f.directory.filePath(QStringLiteral("elsewhere/text.srt")));
-    require(QDir().mkpath(QStringLiteral("elsewhere")) && text.open(QIODevice::WriteOnly)
-            && text.write("1\n00:00:00,000 --> 00:02:00,000\nHello\n\n") > 0,
-        "subtitle fixture writes");
-    text.close();
-    constexpr int kPicture = 1;
-    constexpr int kText = 2;
+    writeText(f);
     for (const bool silent : { true, false }) {
         Converted c(f);
         c.answer({ { QStringLiteral("text"), true }, { QStringLiteral("silent"), silent } });
@@ -589,6 +606,108 @@ void subtitlesAfterOneInThePicture(Fixture& f)
     c.resolvedWith(c.none, 5, "a text subtitle does not go over one the server may have drawn");
     require(f.player->selectedSubtitleIndex() == kText, "and shows");
 #endif
+}
+
+// The original holds every track, so a choice there plays at once and nobody
+// waits for it. A smaller stream on its way was asked for the tracks before.
+void localChoicesDuringAQualityChange(Fixture& f)
+{
+    int bitrate = 2'000'000;
+    const auto change = [&](bool silent, const char *what, const QVariant& audio, const QVariant& subtitle,
+                            const std::function<void()>& choose) {
+        Converted c(f);
+        const bool text = subtitle == QVariant(5);
+#ifdef Q_OS_WIN
+        // The host takes a drive letter for another origin and drops the file.
+        if (text)
+            return;
+#endif
+        QVariantMap mode { { QStringLiteral("text"), text }, { QStringLiteral("silent"), silent },
+            { QStringLiteral("original"), true }, { QStringLiteral("answer"), QStringLiteral("DirectPlay") } };
+        c.answer(mode);
+        c.play(c.episode);
+        c.resolvedWith(c.none, c.none, "the original plays");
+        waitUntil([&] { return f.player->audioTracks().size() == 3 && f.player->subtitleTracks().size() == 2 + text; },
+            "the original lists every track");
+        f.player->selectAudio(kEnglish);
+        f.player->selectSubtitle(kPicture);
+        c.nothingResolves("which play without asking");
+        mode.remove(QStringLiteral("original"));
+        mode.remove(QStringLiteral("answer"));
+        c.answer(mode);
+        c.hold(true);
+        f.app->selectStreamingQuality(bitrate += 100'000, 720);
+        c.asked(1, "a smaller stream is asked for");
+        choose();
+        require(!f.player->awaitedTracks().any(), "the choice plays at once");
+        c.hold(false);
+        c.resolvedWith(audio, subtitle, what);
+        if (!silent)
+            require(f.player->wantedStreams() == StreamChoice { audio.toInt(), subtitle.toInt() }, what);
+        c.nothingResolves("and the stream that brings it is the last one");
+    };
+    writeText(f);
+    for (const bool silent : { false, true }) {
+        change(silent, "text chosen meanwhile is not laid over the old subtitle", 1, 5,
+            [&] { f.player->selectSubtitle(kText); });
+        change(silent, "Off chosen meanwhile stays off", 1, -1, [&] { f.player->selectSubtitle(0); });
+        change(silent, "audio chosen meanwhile is kept", 2, 3, [&] { f.player->selectAudio(kFrench); });
+    }
+}
+
+// The server refuses the tracks, and draws a subtitle into what it sends
+// instead. Text goes over that no more than when the viewer presses it.
+void fallbackAfterARefusal(Fixture& f)
+{
+#ifdef Q_OS_WIN
+    Q_UNUSED(f)
+#else
+    writeText(f);
+    for (const bool reconnect : { false, true }) {
+        for (const bool textRefused : { false, true }) {
+            Converted c(f);
+            c.answer({ { QStringLiteral("text"), true } });
+            c.play(c.episode);
+            c.resolvedWith(c.none, c.none, "the film plays");
+            waitUntil([&] { return f.player->subtitleTracks().size() == 3; }, "the subtitle file is listed");
+            f.player->selectAudio(kFrench);
+            c.resolvedWith(2, -1, "French is chosen");
+            waitUntil([&] { return f.player->subtitleTracks().size() == 3; }, "the subtitle file is listed again");
+            f.player->selectSubtitle(kText);
+            c.nothingResolves("the text shows at once");
+            c.answer({ { QStringLiteral("text"), true }, { QStringLiteral("draws"), true },
+                { QStringLiteral("refuse"), textRefused ? QVariantList { 2, 5 } : QVariantList { 2 } } });
+            if (reconnect) {
+                emit f.player->playbackInterrupted(c.episode, 20'000'000, true, std::nullopt);
+            } else {
+                c.stop();
+                c.play(c.next);
+            }
+            c.resolvedWith(
+                1, 5, "after the refusal and a stream without a choice, the text asks for one of its own", 3);
+            require(f.player->selectedAudioIndex() == kEnglish
+                    && f.player->selectedSubtitleIndex() == (textRefused ? kPicture : kText)
+                    && f.player->subtitlesEnabled() != textRefused,
+                "one subtitle shows: the text, or the drawn one when the text is refused too");
+            c.nothingResolves("and that was the last request");
+        }
+    }
+#endif
+}
+
+// A server that lists no streams and draws a subtitle whatever it is asked.
+void discoveryEnds(Fixture& f)
+{
+    Converted c(f);
+    f.database.saveSeriesTrackPreference(
+        { f.first, f.hub->scoped(f.first, QStringLiteral("series")) }, TrackKind::Subtitle, SeriesTrackPreference {});
+    c.answer({ { QStringLiteral("bare"), true }, { QStringLiteral("unlisted"), true },
+        { QStringLiteral("unnamed"), true }, { QStringLiteral("draws"), QStringLiteral("always") } });
+    c.play(c.episode);
+    c.asked(2, "Off is asked for once more");
+    // Without streams it passes for a video, which this test cannot show.
+    waitUntil([&] { return !f.app->playbackRetryMessage().isEmpty(); }, "and then the answer goes to the player");
+    c.nothingResolves("without a third request");
 }
 
 // The film runs on while the server answers.
@@ -871,6 +990,9 @@ SPOOL_TEST_MAIN("playback-source-switch")
     quickChanges(f);
     providersThatIgnoreTheChoice(f);
     subtitlesAfterOneInThePicture(f);
+    localChoicesDuringAQualityChange(f);
+    fallbackAfterARefusal(f);
+    discoveryEnds(f);
     positionAtTheHandover(f);
     choicesWhileSomethingFails(f);
     remoteChoiceBeforeLoading(f);

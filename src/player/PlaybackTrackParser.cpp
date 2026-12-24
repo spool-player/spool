@@ -287,6 +287,12 @@ namespace {
         const auto rowOfFile = [&tracks](const MediaStreamInfo& stream) {
             return stream.deliveryUrl.isEmpty() ? -1 : int(tracks.subtitleFiles.indexOf(stream.deliveryUrl));
         };
+        // The server names one it does not list: no row can stand for it, but it
+        // is there all the same.
+        const bool listedStream = std::any_of(
+            streams.cbegin(), streams.cend(), [&](const MediaStreamInfo& stream) { return stream.index == delivered; });
+        if (delivered.value_or(-1) >= 0 && !listedStream && insideRows == 0)
+            tracks.picture.stream = delivered;
         const auto insideStreams = std::count_if(streams.cbegin(), streams.cend(),
             [&](const MediaStreamInfo& stream) { return !stream.isExternal && rowOfFile(stream) < 0; });
         if (insideStreams <= insideRows)

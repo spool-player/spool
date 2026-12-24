@@ -535,6 +535,8 @@ private:
     QVariantList m_localPlaylistEntries;
     static void logColorDiagnostics(mpv_handle *handle);
     bool usesUserMpvConfig() const;
+    void restoreSubtitleRow(int row, bool overrideSubtitleDefaults);
+    void notePlayingStreams();
     void updateReportedStreamSelection(bool sendProgress);
     bool hasSeriesTrackContext() const;
     void selectTrack(TrackKind kind, int index, bool remember = true);

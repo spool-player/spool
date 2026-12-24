@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 #include <limits>
+#include <utility>
 
 using Spool::MediaStreamInfo;
 using Spool::ParsedPlaybackTracks;
@@ -190,8 +191,8 @@ void testConvertedStream()
         require(!state.needsNewStream(TrackKind::Subtitle, 1) && state.subtitleCommand(1)->constLast() == "1"
                 && !state.needsNewStream(TrackKind::Subtitle, 3) && state.subtitleCommand(3)->constLast() == "2",
             "subtitle files beside the stream do not need another");
-        require(state.selectedSubtitleIndex() == 0 && state.needsNewStream(TrackKind::Subtitle, 0),
-            "Off shows, and can be asked for again");
+        require(state.selectedSubtitleIndex() == 0 && !state.needsNewStream(TrackKind::Subtitle, 0),
+            "Off shows, and asking again would tell no more");
         state.applySubtitleSelection(3);
         require(state.playingStreams().subtitle == 5 && !state.needsNewStream(TrackKind::Subtitle, 0),
             "a subtitle file is known to play, and Off only hides it");
@@ -216,6 +217,12 @@ void testConvertedStream()
     state = stateFor({ {}, -1 }, found);
     require(!state.needsNewStream(TrackKind::Subtitle, 0) && state.playingStreams().subtitle == -1,
         "the server says nothing is in the picture");
+
+    const QList<MediaStreamInfo> listed = std::exchange(session.mediaStreams, {});
+    state = stateFor({ {}, 4 }, ParsedPlaybackTracks {});
+    require(state.selectedSubtitleIndex() == -1 && state.needsNewStream(TrackKind::Subtitle, 0),
+        "a drawn subtitle nothing lists has no row, and Off is not claimed");
+    session.mediaStreams = listed;
 
     ParsedPlaybackTracks tagged = found;
     tagged.audioPreferences = { SeriesTrackPreference { QStringLiteral("lang:fr"), 1, false } };

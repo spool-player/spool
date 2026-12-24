@@ -3025,12 +3025,6 @@ void PlayerController::settleAwaitedTrack(TrackKind kind)
     }
     awaited.reset();
     const auto playing = m_tracks.playingStreams().of(kind);
-    if (stream < 0 && playing.value_or(-1) == stream) {
-        // Off was asked for, and nothing says a subtitle is drawn anyway.
-        if (applyTrackSelection(kind, 0, true))
-            rememberTrack(kind, 0);
-        return;
-    }
     qInfo() << "player: the chosen stream did not come" << stream << "playing" << playing.value_or(-1);
     const auto& streams = m_session.mediaStreams;
     const auto info = std::find_if(
@@ -3102,15 +3096,44 @@ void PlayerController::restoreInitialTrackSelection()
     if (restoreSubtitle) {
         const int subtitle = m_tracks.rowForStream(TrackKind::Subtitle, *restoreSubtitle);
         if (!m_tracks.explicitlySelected(TrackKind::Subtitle))
-            applyTrackSelection(TrackKind::Subtitle, subtitle, rememberedSubtitle == subtitle);
+            restoreSubtitleRow(subtitle, rememberedSubtitle == subtitle);
     } else if (rememberedSubtitle) {
-        applyTrackSelection(TrackKind::Subtitle, *rememberedSubtitle, true);
+        restoreSubtitleRow(*rememberedSubtitle, true);
     }
+    // A new stream asked for below keeps what this one really brought.
+    notePlayingStreams();
     settleAwaitedTrack(TrackKind::Audio);
     settleAwaitedTrack(TrackKind::Subtitle);
     const int secondary = m_tracks.takeSecondarySubtitleTarget();
     if (secondary > 0)
         selectSecondarySubtitle(secondary);
+}
+
+// The same rule as for a press: while a subtitle may be drawn into the picture,
+// text does not go over it and Off does not hide it. Either needs a stream of
+// its own, unless this one was already asked for it.
+void PlayerController::restoreSubtitleRow(int row, bool overrideSubtitleDefaults)
+{
+    if (!m_tracks.needsNewStream(TrackKind::Subtitle, row) || !m_tracks.subtitleCommand(row)) {
+        applyTrackSelection(TrackKind::Subtitle, row, overrideSubtitleDefaults);
+        return;
+    }
+    applyTrackSelection(TrackKind::Subtitle, 0, false);
+    const int stream = m_tracks.streamIndex(TrackKind::Subtitle, row);
+    auto& awaited = m_tracks.awaited().subtitle;
+    if (m_session.requestedStreams.subtitle != stream) {
+        if (!awaited)
+            awaited = stream;
+    } else if (const int drawn = m_tracks.playingStreams().subtitle.value_or(stream); drawn != stream) {
+        qInfo() << "player: asked for subtitle" << stream << "and the server drew" << drawn;
+    }
+}
+
+void PlayerController::notePlayingStreams()
+{
+    // Before a file loads and after it ends there are no tracks to go by.
+    if (!m_tracks.audioTracks().isEmpty() || m_tracks.subtitleTracks().size() > 1)
+        m_playingStreams = m_tracks.playingStreams();
 }
 
 void PlayerController::updateReportedStreamSelection(bool sendProgress)
@@ -3120,10 +3143,7 @@ void PlayerController::updateReportedStreamSelection(bool sendProgress)
     const StreamChoice playing = m_tracks.playingStreams();
     m_session.audioStreamIndex = playing.audio.value_or(-1);
     m_session.subtitleStreamIndex = playing.subtitle.value_or(-1);
-    // Before a file loads and after it ends there are no tracks to go by.
-    const bool known = !m_tracks.audioTracks().isEmpty() || m_tracks.subtitleTracks().size() > 1;
-    if (known)
-        m_playingStreams = playing;
+    notePlayingStreams();
     const bool reportChanged = m_reporter.setStreamIndexes(m_session.audioStreamIndex, m_session.subtitleStreamIndex);
     if (reportChanged && sendProgress && m_sessionActive)
         sendProgressReport(m_paused, QStringLiteral("track"));
