@@ -391,16 +391,17 @@ failing catalogue reads, so do not repeat those.
 When `resolve` has nothing to play and you know why, answer
 `{unavailable: AccountIssue}` instead of streams. Spool checks it exactly as it
 checks `status` issues and shows it where the viewer pressed Play: a dialog
-titled "Can't play from {source}", then the same line under the title's Play
+titled "Can’t play from {source}", then the same line under the title's Play
 button, with your action as its button. An answer that fails the checks reads
-as the bare code `nothing_to_play`.
+as the bare code `nothing_to_play`. Each detail is a line of its own under the
+summary, so word it to stand alone: "From Example Add-on", not the bare name.
 
 ```js
 resolve(args) {
     if (onlyTorrents && !streamingServer)
         return {unavailable: {code: 'streaming_server_required', severity: 'warning',
             summary: 'These streams are torrents, which need a streaming server.',
-            details: ['Example Add-on'], action: 'settings', actionLabel: 'Set a streaming server'}};
+            details: ['From Example Add-on'], action: 'settings', actionLabel: 'Set a streaming server'}};
     ...
 }
 ```

@@ -325,14 +325,14 @@ TestCase {
                                      "code": "streaming_server_required",
                                      "severity": "warning",
                                      "summary": "These streams are torrents, which need a streaming server.",
-                                     "details": ["Example Add-on"],
+                                     "details": ["From Example Add-on"],
                                      "action": "settings",
                                      "actionLabel": "Set a streaming server"
                                  },
                                  "retry": false,
                                  "otherSource": {
                                      "itemId": "loft:film",
-                                     "name": "media"
+                                     "name": "Den Jellyfin"
                                  }
                              }, extra || {})
     }
@@ -365,7 +365,7 @@ TestCase {
         return control(dialog(), name)
     }
     function visibleButtons() {
-        return ["playProblemAction", "playProblemOtherSource", "playProblemRetry", "playProblemClose"].filter(name
+        return ["playProblemOtherSource", "playProblemAction", "playProblemRetry", "playProblemClose"].filter(name
                                                                                                               => button(
                                                                                                                      name).visible)
     }
@@ -421,7 +421,7 @@ TestCase {
             if (data.remote)
                 keyClick(Qt.Key_Return)
             else
-                tap(dialog() ? button("playProblemAction") : play)
+                tap(dialog() ? button("playProblemOtherSource") : play)
         }
         if (data.remote) {
             page.focusDefaultAction()
@@ -440,8 +440,8 @@ TestCase {
         // outlasts any pause here, so only the guard decides.
         holdMs = 60000
         app.fail(torrents())
-        tryVerify(() => dialog() !== null && (data.remote ? focusedButton() === "playProblemAction" : button(
-                                                                "playProblemAction").width > 0), 2000,
+        tryVerify(() => dialog() !== null && (data.remote ? focusedButton() === "playProblemOtherSource" : button(
+                                                                "playProblemOtherSource").width > 0), 2000,
         "the dialog is ready for the presses on their way")
         verify(dialog().acceptHeld, "the dialog opens holding OK and taps")
         verify(!control(play, "detailActionSpinner").visible)
@@ -455,7 +455,7 @@ TestCase {
         compare(called("toast"), [], "no toast")
         verify(dialog() !== null, "the dialog is still up")
         verify(dialog().acceptHeld, "the presses landed while the dialog held them")
-        compare(control(dialog(), "playProblemTitle").text, "Can't play from Den Plex")
+        compare(control(dialog(), "playProblemTitle").text, "Can’t play from Den Plex")
         // Back closes at once.
         keyClick(Qt.Key_Back)
         tryVerify(() => dialog() === null)
@@ -467,9 +467,9 @@ TestCase {
         tryVerify(() => dialog() !== null)
         tryVerify(() => !dialog().acceptHeld, 2000, "the dialog takes presses a moment after it opens")
         if (data.remote)
-            tryVerify(() => focusedButton() === "playProblemAction")
+            tryVerify(() => focusedButton() === "playProblemOtherSource")
         press()
-        compare(called("issueAction"), [["settings", "den"]], "a later press runs the fix")
+        compare(called("other"), [""], "a later press plays the other copy")
         tryVerify(() => dialog() === null)
         waitForRendering(host)
         const line = control(page, "detailPlayProblem")
@@ -540,17 +540,19 @@ TestCase {
         openDialog(torrents({
                                 "retry": true
                             }))
-        compare(visibleButtons(), ["playProblemAction", "playProblemOtherSource", "playProblemRetry",
+        compare(visibleButtons(), ["playProblemOtherSource", "playProblemAction", "playProblemRetry",
                                    "playProblemClose"])
         const y = visibleButtons().map(name => button(name).mapToItem(dialog(), 0, 0).y)
         for (let i = 1; i < y.length; ++i)
             verify(y[i] > y[i - 1], "one column, in order")
         compare(button("playProblemAction").text, "Set a streaming server")
-        compare(button("playProblemOtherSource").text, "Play from media")
+        compare(button("playProblemOtherSource").text, "Play from Den Jellyfin")
         compare(button("playProblemRetry").text, "Try again")
-        compare(focusedButton(), "playProblemAction")
-        keyClick(Qt.Key_Down)
+        compare(button("playProblemOtherSource").kind, "primary")
+        compare(button("playProblemAction").kind, "secondary")
         compare(focusedButton(), "playProblemOtherSource")
+        keyClick(Qt.Key_Down)
+        compare(focusedButton(), "playProblemAction")
         keyClick(Qt.Key_Down)
         keyClick(Qt.Key_Down)
         keyClick(Qt.Key_Down)
@@ -558,7 +560,7 @@ TestCase {
         keyClick(Qt.Key_Up)
         compare(focusedButton(), "playProblemRetry")
         // The detail lines are listed under the sentence.
-        verify(findText(control(dialog(), "playProblemIssue"), "Example Add-on") !== null)
+        verify(findText(control(dialog(), "playProblemIssue"), "From Example Add-on") !== null)
         keyClick(Qt.Key_Back)
         tryVerify(() => dialog() === null)
         compare(called("dismiss").length, 1)
@@ -642,6 +644,8 @@ TestCase {
                                 "otherSource": {}
                             }))
         compare(visibleButtons(), ["playProblemAction", "playProblemClose"])
+        compare(focusedButton(), "playProblemAction", "without another copy the fix is first")
+        compare(button("playProblemAction").kind, "primary")
         app.playProblem = ({})
         tryVerify(() => dialog() === null)
         // Anything else: Spool's sentence, the code muted under it, Try again.
@@ -663,7 +667,7 @@ TestCase {
     }
 
     // A title its source only lists: no Play and no Restart; the reason is
-    // first, then its fix and another copy.
+    // first, then another copy and its fix.
     function test_aTitleItsSourceOnlyLists_data() {
         return [
                     {
@@ -709,7 +713,7 @@ TestCase {
         providers.accounts = [account(data.issues)]
         sources.other = {
             "itemId": "loft:film",
-            "name": "media"
+            "name": "Den Jellyfin"
         }
         openPage(film({
                           "playable": false,
@@ -735,7 +739,7 @@ TestCase {
         }
         const fix = control(page, "detailLookupAction")
         const other = control(page, "detailLookupOtherSource")
-        compare(other.text, "Play from media")
+        compare(other.text, "Play from Den Jellyfin")
         verify(other.visible)
         page.focusDefaultAction()
         if (data.accountIssue.length === 0) {
@@ -744,10 +748,13 @@ TestCase {
         } else {
             verify(fix.visible)
             compare(fix.text, "Review add-ons")
-            tryVerify(() => fix.activeFocus, 2000, "the fix is first in the focus order")
+            verify(other.primary && !fix.primary, "another copy is the primary button")
+            tryVerify(() => other.activeFocus, 2000, "another copy is first in the focus order")
+            keyClick(Qt.Key_Right)
+            tryVerify(() => fix.activeFocus)
             keyClick(Qt.Key_Return)
             compare(called("runPlayIssue"), [["settings", "den"]])
-            keyClick(Qt.Key_Right)
+            keyClick(Qt.Key_Left)
             tryVerify(() => other.activeFocus)
         }
         verify(control(page, "detailLookupReason").mapToItem(page, 0, 0).y < other.mapToItem(page, 0, 0).y + 1,
@@ -778,13 +785,14 @@ TestCase {
                           "lookupOnly": true
                       }))
         verify(!control(page, "detailLookupOtherSource").visible, "no other copy, no Play from")
+        verify(control(page, "detailLookupAction").primary, "the fix is the primary button")
         tap(control(page, "detailLookupAction"))
         compare(called("runPlayIssue"), [["signIn", "den"]])
         compare(called("play"), [])
         // With no progress shown, the other copy plays as a plain Play.
         sources.other = {
             "itemId": "loft:film",
-            "name": "media"
+            "name": "Den Jellyfin"
         }
         openPage(film({
                           "playable": false,
@@ -837,7 +845,7 @@ TestCase {
                                       ])]
         sources.other = {
             "itemId": "loft:film",
-            "name": "media"
+            "name": "Den Jellyfin"
         }
         openPage(film({
                           "playable": false,

@@ -1354,7 +1354,7 @@ FocusScope {
     }
 
     function orderedActions() {
-        return [lookupFixAction, lookupOtherAction, primaryAction, restartAction, sourceAction, playedAction,
+        return [lookupOtherAction, lookupFixAction, primaryAction, restartAction, sourceAction, playedAction,
                 favoriteAction, menuAction, problemFixAction].filter(function (action) {
                     return action.visible
                 })
@@ -2283,27 +2283,29 @@ FocusScope {
                             visible: lookupFixAction.visible || lookupOtherAction.visible
 
                             DetailAction {
-                                id: lookupFixAction
-                                objectName: "detailLookupAction"
-                                label: String(root.lookupAccountIssue && root.lookupAccountIssue.actionLabel || "")
-                                primary: true
-                                visible: root.lookupOnly && String(root.lookupAccountIssue
-                                                                   && root.lookupAccountIssue.action || "").length > 0
-                                focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
-                                       && Metrics.keyboardFocusActive && visible
-                                onActivated: root.runIssueAction(root.lookupAccountIssue, false)
-                            }
-
-                            DetailAction {
                                 id: lookupOtherAction
                                 objectName: "detailLookupOtherSource"
                                 iconName: starting ? "" : "play_arrow"
                                 label: "Play from " + String(root.otherSource.name || "")
-                                primary: !lookupFixAction.visible
+                                primary: true
                                 visible: root.lookupOnly && String(root.otherSource.itemId || "").length > 0
                                 enabledButton: visible && !App.busy
                                 starting: root.playStarting && root.pressedAction === lookupOtherAction
+                                focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
+                                       && Metrics.keyboardFocusActive && visible
                                 onActivated: root.playOtherCopy()
+                            }
+
+                            DetailAction {
+                                id: lookupFixAction
+                                objectName: "detailLookupAction"
+                                label: String(root.lookupAccountIssue && root.lookupAccountIssue.actionLabel || "")
+                                primary: !lookupOtherAction.visible
+                                visible: root.lookupOnly && String(root.lookupAccountIssue
+                                                                   && root.lookupAccountIssue.action || "").length > 0
+                                focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
+                                       && Metrics.keyboardFocusActive && visible && !lookupOtherAction.visible
+                                onActivated: root.runIssueAction(root.lookupAccountIssue, false)
                             }
                         }
                     }

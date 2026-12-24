@@ -18,7 +18,8 @@ FocusScope {
     readonly property var issue: problem.issue || ({})
     readonly property string action: String(issue.action || "")
     readonly property var otherSource: problem.otherSource || ({})
-    readonly property var buttons: [actionButton, otherButton, retryButton, closeButton].filter(button
+    // Someone who only wants to watch comes first: another copy, then the fix.
+    readonly property var buttons: [otherButton, actionButton, retryButton, closeButton].filter(button
                                                                                                 => button.visible)
     // A press of Play already on its way, or a tap that lands as the dialog
     // appears, must not answer it unread: for a moment after it opens OK and
@@ -124,7 +125,7 @@ FocusScope {
             AppText {
                 objectName: "playProblemTitle"
                 Layout.fillWidth: true
-                text: "Can't play from " + String(root.problem.sourceName || "this source")
+                text: "Can’t play from " + String(root.problem.sourceName || "this source")
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
@@ -145,22 +146,22 @@ FocusScope {
                 spacing: Metrics.scaled(10)
 
                 ActionButton {
-                    id: actionButton
-                    objectName: "playProblemAction"
-                    Layout.fillWidth: true
-                    visible: root.action.length > 0
-                    kind: "primary"
-                    text: String(root.issue.actionLabel || "")
-                    onClicked: root.press(root.runAction)
-                }
-                ActionButton {
                     id: otherButton
                     objectName: "playProblemOtherSource"
                     Layout.fillWidth: true
                     visible: String(root.otherSource.itemId || "").length > 0
-                    kind: root.action.length > 0 ? "secondary" : "primary"
+                    kind: "primary"
                     text: "Play from " + String(root.otherSource.name || "")
                     onClicked: root.press(() => App.playOtherSource())
+                }
+                ActionButton {
+                    id: actionButton
+                    objectName: "playProblemAction"
+                    Layout.fillWidth: true
+                    visible: root.action.length > 0
+                    kind: otherButton.visible ? "secondary" : "primary"
+                    text: String(root.issue.actionLabel || "")
+                    onClicked: root.press(root.runAction)
                 }
                 ActionButton {
                     id: retryButton
