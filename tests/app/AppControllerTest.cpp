@@ -1179,6 +1179,23 @@ void olderAnswersGetWhatWasAnnounced()
     require(inList(search->movieResults(), 0).played, "a result shows what changed while it was on its way");
 }
 
+// The next launch begins with what Home saved.
+void homeSavesWhatWasAnnounced()
+{
+    Fixture f;
+    auto *home = f.app->home();
+    waitUntil([&] { return !home->loading() && home->latestLibraryRows().size() == 1; }, "Home loads");
+    f.hold("latest");
+    emit f.hub->contentChanged({});
+    waitUntil([&] { return f.heldCalls("latest") > 0; }, "a library row is on its way");
+    f.announceState("m1", { { "played", true } });
+    f.release("latest");
+    waitUntil([&] { return !home->loading(); }, "it arrives");
+    const auto saved = QCoro::waitFor(f.database.loadHomePayloadAsync(f.hub->homeScopeKey({}), 16));
+    const auto row = saved.value("latestRows").toArray().at(0).toObject().value("items").toArray();
+    require(row.size() == 1 && row.at(0).toObject().value("played").toBool(), "Home is saved as it is shown");
+}
+
 // The rows of a long library come in parts, as they are scrolled to.
 void laterRowsGetWhatWasAnnounced()
 {
@@ -1996,6 +2013,7 @@ SPOOL_TEST_MAIN("app-controller")
     firstAnswerCountsEverywhere();
     answersCarryLaterChanges();
     olderAnswersGetWhatWasAnnounced();
+    homeSavesWhatWasAnnounced();
     laterRowsGetWhatWasAnnounced();
     continueWatchingWaitsWithWhatWasAnnounced();
     reportAnswersReachTheCards();
