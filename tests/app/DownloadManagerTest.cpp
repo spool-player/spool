@@ -264,7 +264,7 @@ SPOOL_TEST_MAIN("download-manager")
                     if (path.startsWith("/queue-")) {
                         queuedSockets[path] = socket;
                         queueRequests.push_back(QString::fromLatin1(path));
-                        socket->write(body.left(64));
+                        socket->write(body.mid(offset, 64));
                         return;
                     }
                     if (dropTransfers.remove(path)) {
@@ -482,7 +482,7 @@ export function createSource(config, sourceHost) {
         for (qsizetype index = 0; index < interruptedRows.size(); ++index) {
             auto row = interruptedRows[index].toObject();
             if (row.value("id").toString() == restartId) {
-                require(row.value("state") == "paused", "clean shutdown persists paused state");
+                require(row.value("state") == "queued", "a clean shutdown leaves the transfer to go on");
                 row.insert("received", "1");
                 row.insert("state", "downloading");
                 interruptedRows[index] = row;
@@ -495,14 +495,13 @@ export function createSource(config, sourceHost) {
             "interrupted ledger fixture writes");
         interruptedFile.close();
         downloads = std::make_unique<DownloadManager>(&hub, ledger);
-        require(downloads->statusFor(item).value("state") == "paused"
+        require(downloads->statusFor(item).value("state") == "queued"
                 && downloads->statusFor(item).value("received").toLongLong() == restartOffset,
-            "restart restores an interrupted transfer as paused using the actual file length");
-        downloads->resume(restartId);
+            "restart queues an interrupted transfer again using the actual file length");
         require(completedBytes(item) == media
                 && requests["/resume-restart.mp4"].back().value("range").toByteArray()
                     == "bytes=" + QByteArray::number(restartOffset) + '-',
-            "206 after restart resumes at the durable file length");
+            "a restarted transfer goes on by itself at the durable file length");
 
         item = start("resume-detached");
         const QString detachedId = idFor(item);
@@ -581,15 +580,12 @@ export function createSource(config, sourceHost) {
 
         dropTransfers.insert("/resume-disconnect.mp4");
         item = start("resume-disconnect");
-        waitUntil([&] { return downloads->statusFor(item).value("state") == "failed"; },
-            "midstream disconnect exposes a resumable failure");
+        waitUntil([&] { return downloads->statusFor(item).value("waiting") == "network"; },
+            "a transfer that breaks off waits for a connection");
         require(downloads->statusFor(item).value("received").toLongLong() == 512, "disconnect retains bytes on disk");
-        downloads.reset();
-        downloads = std::make_unique<DownloadManager>(&hub, ledger);
-        downloads->retry(idFor(item));
         require(completedBytes(item) == media
                 && requests["/resume-disconnect.mp4"].back().value("range").toByteArray() == "bytes=512-",
-            "retry after disconnect and restart reuses the existing partial");
+            "a transfer that broke off goes on by itself from its partial");
 
         QStringList queueItems;
         for (int index = 0; index < 4; ++index) {
@@ -667,6 +663,80 @@ export function createSource(config, sourceHost) {
             require(QDir(destination).entryList({ "*.mp4" }, QDir::Files).isEmpty(), "the kept file can be removed");
         }
     }
+    // A server that goes away holds the queue, and everything finishes once it
+    // is back. A full disk stops what has not started.
+    {
+        DownloadManager downloads(&hub, root.filePath("away-ledger"));
+        downloads.setDestination(QUrl::fromLocalFile(destination));
+        QStringList toasts;
+        QObject::connect(&downloads, &DownloadManager::toastRequested, &downloads,
+            [&](const QString& message, bool) { toasts.append(message); });
+        const auto begin = [&](const QString& name) {
+            const QString item = hub.scoped(account, name);
+            downloads.start(item, hub.downloadOptions(item).front().toMap());
+            return item;
+        };
+        const auto field = [&](const QString& item, const char *key) { return downloads.statusFor(item).value(key); };
+        QStringList items;
+        queueRequests.clear();
+        const quint16 port = server.serverPort();
+        for (int index = 0; index < 3; ++index)
+            items.append(begin(QStringLiteral("queue-away-%1").arg(index)));
+        waitUntil(
+            [&] {
+                return queueRequests.size() == 2 && field(items[0], "received").toLongLong() == 64
+                    && field(items[1], "received").toLongLong() == 64;
+            },
+            "two transfers run when the server goes away");
+        server.close();
+        queuedSockets.value("/queue-away-0.mp4")->abort();
+        queuedSockets.value("/queue-away-1.mp4")->abort();
+        waitUntil(
+            [&] {
+                return std::all_of(items.cbegin(), items.cend(),
+                    [&](const QString& item) { return field(item, "waiting") == "network"; });
+            },
+            "every download of the lost server says that it waits for a connection");
+        QEventLoop away;
+        QTimer::singleShot(2500, &away, &QEventLoop::quit);
+        away.exec();
+        require(toasts.isEmpty() && queueRequests.size() == 2 && field(items[2], "state") != "failed",
+            "a lost server fails nothing and reports nothing");
+        require(server.listen(QHostAddress::LocalHost, port), "the server comes back");
+        for (int index = 0; index < 3; ++index) {
+            const QByteArray path = "/queue-away-" + QByteArray::number(index) + ".mp4";
+            waitUntil([&] { return bool(queuedSockets.value(path)); }, "each download goes on by itself");
+            require(index == 2 || requests[path].back().value("range").toByteArray() == "bytes=64-",
+                "what had arrived is not fetched again");
+            queuedSockets.value(path)->write(media.mid(index == 2 ? 64 : 128));
+            queuedSockets.value(path)->disconnectFromHost();
+            waitUntil([&] { return field(items[index], "state") == "complete"; }, "each download finishes");
+        }
+        for (const QString& item : items)
+            downloads.remove(field(item, "id").toString());
+
+        toasts.clear();
+        const QString unreachable = begin("refused-network_error");
+        const QString reachable = begin("movie");
+        waitUntil([&] { return field(reachable, "state") == "complete"; },
+            "one title that cannot be reached does not hold the others for ever");
+        waitUntil([&] { return field(unreachable, "state") == "failed"; }, "and fails in the end");
+        require(field(unreachable, "error") == "Connection lost. Resume to carry on.", "with its reason");
+        downloads.remove(field(reachable, "id").toString());
+        downloads.remove(field(unreachable, "id").toString());
+
+        toasts.clear();
+        const QString running = begin("queue-away-3");
+        const QString oversized = begin("resume-no-space");
+        const QStringList behind { begin("queue-away-4"), begin("queue-away-5") };
+        waitUntil([&] { return field(oversized, "state") == "failed"; }, "a download that cannot fit fails");
+        require(field(running, "state") == "downloading" && field(behind[0], "state") == "paused"
+                && field(behind[1], "state") == "paused",
+            "a full disk pauses what waits and leaves what runs");
+        require(toasts == QStringList { "Not enough space. 2 downloads paused." }, "a full disk is said once");
+        downloads.cancelAll();
+        downloads.clearFinished();
+    }
     // The list a viewer reads: what each file is, why one failed, and a whole
     // list called off or tidied in one save.
     {
@@ -692,7 +762,6 @@ export function createSource(config, sourceHost) {
         const QList<std::pair<QString, QString>> refusals {
             { "refused-download_forbidden", "This server does not let this account download." },
             { "refused-http_401", "Sign in again to download this." },
-            { "refused-network_error", "Connection lost. Resume to carry on." },
         };
         for (const auto& [name, sentence] : refusals) {
             const QString item = begin(name);
@@ -922,7 +991,7 @@ export function createSource(config, sourceHost) {
                 "destruction in a transfer observer aborts the reply and releases the negotiation");
             DownloadManager restored(&hub, retiredLedger);
             const auto status = restored.statusFor(item);
-            require(retiredReleases == 1 && status.value("state") == "paused"
+            require(retiredReleases == 1 && status.value("state") == "queued"
                     && status.value("received").toLongLong() == 64 && restored.libraryFiles().isEmpty(),
                 "destruction releases exactly once and keeps the interrupted bytes resumable");
             restored.cancel(status.value("id").toString());

@@ -140,6 +140,26 @@ private:
     // Announces bytes received, a few times a second.
     void reportProgress();
     void updateMarks();
+    // Whether a title's account can hand over files: now, once its source has
+    // started, or not at all.
+    enum class Account { Ready, Starting, Gone };
+    Account accountFor(const Job& job) const;
+    // What a queued download waits for besides its turn: "network", or empty.
+    QString waitingFor(const Job& job) const;
+    // Back into the queue at its own place, keeping what it has.
+    void requeue(const std::shared_ptr<Job>& job);
+    // Its server could not be reached. Every download of that account waits
+    // while one at a time finds out whether it is back.
+    void waitForConnection(const std::shared_ptr<Job>& job);
+    // The server answered and then broke off. Goes on where it stopped, unless
+    // that keeps happening without a byte of progress.
+    void connectionBroke(const std::shared_ptr<Job>& job);
+    void holdAccount(const std::shared_ptr<Job>& job, int milliseconds);
+    void connected(const Job& job);
+    // Nothing more fits: the queue behind this download is paused with it.
+    void stopForSpace(const std::shared_ptr<Job>& job, qint64 needed, qint64 available);
+    void writeFailed(const std::shared_ptr<Job>& job);
+    std::shared_ptr<Job> nextQueued() const;
     void loadSelectionEpisodes();
     void countSelectionEpisodes();
     void announceBatch(const Job& ended);
@@ -158,7 +178,8 @@ private:
     void transfer(const std::shared_ptr<Job>& job, DownloadPlan plan);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
     void consume(const std::shared_ptr<Job>& job);
-    void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false);
+    void finish(
+        const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false, int pausedForSpace = 0);
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     bool persist();
     StateFile openList();
@@ -184,6 +205,8 @@ private:
     QStringList m_queue;
     static constexpr int maximumActiveDownloads = 2;
     static constexpr int progressIntervalMs = 200;
+    // Tries in a row that brought nothing although the server could be reached.
+    static constexpr int maximumDrops = 3;
     static constexpr int listVersion = 2;
     bool m_startingQueued = false;
     mutable QVariantList m_jobsSnapshot;
@@ -205,5 +228,16 @@ private:
     QHash<QString, bool> m_marks;
     int m_marksRevision = 0;
     QTimer *m_progressTimer;
+    struct Hold {
+        int misses = 0;
+        // Nothing of this account starts until its next try is due.
+        bool resting = false;
+        int round = 0;
+        // The last download that tried, so that one title's own trouble does
+        // not keep the others from trying.
+        QString tried;
+    };
+    QHash<QString, Hold> m_holds;
+    int m_holdRound = 0;
 };
 } // namespace Spool

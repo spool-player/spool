@@ -26,6 +26,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <algorithm>
+#include <array>
 #if defined(Q_OS_ANDROID)
 #include <QCoreApplication>
 #include <QJniObject>
@@ -72,6 +73,9 @@ struct DownloadManager::Job {
     QPointer<QNetworkReply> reply;
     QPointer<QTimer> retryTimer;
     int attempts = 0;
+    int drops = 0;
+    // How far any try got: getting further means the transfer is alive.
+    qint64 farthest = 0;
 };
 
 bool DownloadManager::supported()
@@ -164,12 +168,14 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
             if (!guard)
                 return;
             const auto job = m_jobs.value(id);
-            if (m_sources && job && !job->stopped
-                && (!m_sources->source(m_sources->accountOf(job->itemId))
-                    || m_sources->downloadOptions(job->itemId).isEmpty()))
+            if (m_sources && job && !job->stopped && accountFor(*job) == Account::Gone)
                 finish(job, tr("Account unavailable. Sign in and retry."), true);
         }
+        if (guard)
+            startQueued();
     });
+    // What the last session left unfinished goes on as soon as its account runs.
+    QTimer::singleShot(0, this, &DownloadManager::startQueued);
 }
 DownloadManager::~DownloadManager()
 {
@@ -179,7 +185,8 @@ DownloadManager::~DownloadManager()
         if (!job->stopped) {
             stop(job);
             job->file.close();
-            job->state = QStringLiteral("paused");
+            // Only what the viewer paused stays paused.
+            job->state = QStringLiteral("queued");
             job->error.clear();
         }
         release(m_sources, std::move(job->plan)).then([] { });
@@ -230,6 +237,12 @@ namespace {
             { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) } };
     }
 
+    // Names an item's account even while its source is stopped.
+    QString accountKey(const QString& itemId)
+    {
+        return itemId.section(QLatin1Char(':'), 0, 0);
+    }
+
     // Its folder is there and it is not. An unplugged drive takes the folder too.
     bool fileIsGone(const QString& path)
     {
@@ -257,7 +270,7 @@ QVariantList DownloadManager::jobs() const
         rows.push_back(QVariantMap { { QStringLiteral("id"), id }, { QStringLiteral("itemId"), job->itemId },
             { QStringLiteral("title"), labelOf(job->title, job->metadata) },
             { QStringLiteral("series"), job->metadata.value(QStringLiteral("seriesName")).toString() },
-            { QStringLiteral("state"), job->state },
+            { QStringLiteral("state"), job->state }, { QStringLiteral("waiting"), waitingFor(*job) },
             { QStringLiteral("missing"),
                 job->gone              ? QStringLiteral("file")
                     : job->unavailable ? QStringLiteral("drive")
@@ -604,20 +617,130 @@ void DownloadManager::announceBatch(const Job& ended)
         emit announced(done == 1 ? tr("%1: 1 episode downloaded").arg(series)
                                  : tr("%1: %2 episodes downloaded").arg(series).arg(done));
 }
+DownloadManager::Account DownloadManager::accountFor(const Job& job) const
+{
+    if (!m_sources)
+        return Account::Gone;
+    if (m_sources->source(m_sources->accountOf(job.itemId)))
+        return m_sources->downloadOptions(job.itemId).isEmpty() ? Account::Gone : Account::Ready;
+    return m_sources->accountExpected(job.itemId) ? Account::Starting : Account::Gone;
+}
+QString DownloadManager::waitingFor(const Job& job) const
+{
+    return job.state == QStringLiteral("queued") && m_holds.contains(accountKey(job.itemId)) ? QStringLiteral("network")
+                                                                                             : QString();
+}
+void DownloadManager::requeue(const std::shared_ptr<Job>& job)
+{
+    const QPointer<DownloadManager> guard(this);
+    stop(job);
+    if (!guard)
+        return;
+    job->file.close();
+    release(m_sources, std::move(job->plan)).then([] { });
+    if (!guard)
+        return;
+    job->stopped = false;
+    job->state = QStringLiteral("queued");
+    const auto place = m_order.indexOf(job->id);
+    m_queue.insert(
+        std::find_if(m_queue.begin(), m_queue.end(), [&](const QString& id) { return m_order.indexOf(id) > place; }),
+        job->id);
+}
+void DownloadManager::holdAccount(const std::shared_ptr<Job>& job, int milliseconds)
+{
+    const QPointer<DownloadManager> guard(this);
+    const QString account = accountKey(job->itemId);
+    Hold& hold = m_holds[account];
+    if (!hold.resting) {
+        ++hold.misses;
+        hold.resting = true;
+        hold.tried = job->id;
+        hold.round = ++m_holdRound;
+        QTimer::singleShot(milliseconds, this, [this, account, round = hold.round] {
+            const auto held = m_holds.find(account);
+            if (held == m_holds.end() || held->round != round)
+                return;
+            held->resting = false;
+            startQueued();
+        });
+    }
+    requeue(job);
+    if (guard)
+        emit changed();
+    if (guard)
+        startQueued();
+}
+void DownloadManager::waitForConnection(const std::shared_ptr<Job>& job)
+{
+    const auto held = m_holds.constFind(accountKey(job->itemId));
+    // A title that cannot be had while the rest can is not waiting for a network.
+    if (held == m_holds.cend() && ++job->drops >= maximumDrops) {
+        finish(job, tr("Connection lost. Resume to carry on."), true);
+        return;
+    }
+    constexpr std::array delays { 1000, 5000, 10000, 20000, 40000, 60000 };
+    const size_t misses = held == m_holds.cend() ? 0 : size_t(held->misses);
+    holdAccount(job, delays[std::min(misses, delays.size() - 1)]);
+}
+void DownloadManager::connectionBroke(const std::shared_ptr<Job>& job)
+{
+    if (job->received > job->farthest) {
+        job->farthest = job->received;
+        job->drops = 0;
+    }
+    if (++job->drops >= maximumDrops)
+        finish(job, tr("Connection lost. Resume to carry on."), job->received > 0);
+    else
+        holdAccount(job, 1000);
+}
+void DownloadManager::connected(const Job& job)
+{
+    if (!m_holds.remove(accountKey(job.itemId)))
+        return;
+    QTimer::singleShot(0, this, [this] {
+        const QPointer<DownloadManager> guard(this);
+        emit changed();
+        if (guard)
+            startQueued();
+    });
+}
+std::shared_ptr<DownloadManager::Job> DownloadManager::nextQueued() const
+{
+    std::shared_ptr<Job> again;
+    for (const QString& id : m_queue) {
+        const auto job = m_jobs.value(id);
+        if (!job || accountFor(*job) == Account::Starting)
+            continue;
+        const auto hold = m_holds.constFind(accountKey(job->itemId));
+        if (hold == m_holds.cend())
+            return job;
+        const auto tried = m_jobs.value(hold->tried);
+        if (hold->resting || (tried && !tried->stopped && tried->state != QStringLiteral("queued")))
+            continue;
+        if (hold->tried != id)
+            return job;
+        again = job;
+    }
+    return again;
+}
 void DownloadManager::startQueued()
 {
     if (m_startingQueued || !m_enabled)
         return;
     const QPointer<DownloadManager> guard(this);
     m_startingQueued = true;
-    while (m_enabled && !m_queue.isEmpty()) {
+    while (m_enabled) {
         const auto active = std::count_if(m_jobs.cbegin(), m_jobs.cend(),
             [](const auto& job) { return !job->stopped && job->state != QStringLiteral("queued"); });
         if (active >= maximumActiveDownloads)
             break;
-        const auto job = m_jobs.value(m_queue.takeFirst());
-        if (!job || job->stopped || job->state != QStringLiteral("queued"))
-            continue;
+        const auto job = nextQueued();
+        if (!job)
+            break;
+        m_queue.removeAll(job->id);
+        if (const auto hold = m_holds.find(accountKey(job->itemId)); hold != m_holds.end())
+            hold->tried = job->id;
         job->state = QStringLiteral("preparing");
         const int generation = ++job->generation;
         job->attempts = 0;
@@ -631,13 +754,22 @@ void DownloadManager::startQueued()
                 [guard, job, generation](const std::exception& error) {
                     if (!guard || job->stopped || job->generation != generation)
                         return;
-                    if (QByteArrayView(error.what()) == "download_cancelled")
+                    const QString detail = QString::fromUtf8(error.what());
+                    const auto category = UserErrorFormatter::category(detail);
+                    if (detail == QStringLiteral("download_cancelled")) {
                         guard->cancel(job->id);
-                    else
-                        guard->finish(job,
-                            UserErrorFormatter::format(
-                                QString::fromUtf8(error.what()), UserErrorFormatter::Context::Download),
-                            true);
+                    } else if (guard->accountFor(*job) == Account::Starting) {
+                        // Its source restarted under it, as for an update.
+                        guard->requeue(job);
+                        if (guard)
+                            emit guard->changed();
+                    } else if (category == UserErrorFormatter::Category::Unreachable
+                        || category == UserErrorFormatter::Category::Timeout) {
+                        guard->waitForConnection(job);
+                    } else {
+                        guard->finish(
+                            job, UserErrorFormatter::format(detail, UserErrorFormatter::Context::Download), true);
+                    }
                 });
         if (!guard)
             return;
@@ -913,10 +1045,18 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
                 UserErrorFormatter::format(
                     QStringLiteral("http_%1").arg(status), UserErrorFormatter::Context::Download),
                 job->received > 0);
+        else if (reply->error() == QNetworkReply::SslHandshakeFailedError)
+            finish(job,
+                UserErrorFormatter::format(
+                    QStringLiteral("TLS handshake failed"), UserErrorFormatter::Context::Download),
+                job->received > 0);
+        else if (status == 502 || status == 503 || status == 504
+            || (status == 0 && reply->error() != QNetworkReply::NoError))
+            waitForConnection(job);
         else if (status != 0 && status != 200 && status != 206)
             finish(job, tr("The server did not return a complete media file."), job->received > 0);
         else if (reply->error() != QNetworkReply::NoError)
-            finish(job, tr("Connection lost. Resume to carry on."), job->received > 0);
+            connectionBroke(job);
         else if (!job->headersChecked || job->received <= 0 || (job->total >= 0 && job->received != job->total)
             || (job->plan.size > 0 && job->received != job->plan.size)
             || (job->responseEnd >= 0 && job->received != job->responseEnd + 1))
@@ -980,6 +1120,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
         if (status == 200 || !modified.isEmpty())
             job->lastModified = modified;
         job->headersChecked = true;
+        connected(*job);
         if (!checkSpace(job))
             return;
         if (!persist()) {
@@ -1005,7 +1146,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
         }
         if (job->file.write(buffer, count) != count) {
             job->received = job->file.pos();
-            finish(job, tr("Could not save the file. Check free space and folder access."), true);
+            writeFailed(job);
             return;
         }
         job->received += count;
@@ -1020,7 +1161,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
     // not rewritten (and fsynced on the GUI thread) for progress.
     if (job->received - job->checkpoint >= 4 * 1024 * 1024) {
         if (!job->file.flush()) {
-            finish(job, tr("Could not save download progress. Check free space."), true);
+            writeFailed(job);
             return;
         }
         job->checkpoint = job->received;
@@ -1064,14 +1205,35 @@ bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
     const qint64 needed = std::max<qint64>(0, job->total - job->received);
     const qint64 available = StorageSpace::availableBytes(QFileInfo(job->temporary).absolutePath());
     if (available >= 0 && available < needed + StorageSpace::LowThresholdBytes) {
-        finish(job,
-            tr("Not enough space: needs %1, %2 free.")
-                .arg(byteSizeLabel(needed),
-                    byteSizeLabel(std::max<qint64>(0, available - StorageSpace::LowThresholdBytes))),
-            true);
+        stopForSpace(job, needed, available);
         return false;
     }
     return true;
+}
+void DownloadManager::stopForSpace(const std::shared_ptr<Job>& job, qint64 needed, qint64 available)
+{
+    const QPointer<DownloadManager> guard(this);
+    int paused = 0;
+    for (const QString& id : QStringList(m_queue)) {
+        paused += pauseJob(m_jobs.value(id));
+        if (!guard)
+            return;
+    }
+    finish(job,
+        tr("Not enough space: needs %1, %2 free.")
+            .arg(
+                byteSizeLabel(needed), byteSizeLabel(std::max<qint64>(0, available - StorageSpace::LowThresholdBytes))),
+        true, paused);
+}
+void DownloadManager::writeFailed(const std::shared_ptr<Job>& job)
+{
+    const qint64 available = job->temporary.startsWith(QStringLiteral("content://"))
+        ? -1
+        : StorageSpace::availableBytes(QFileInfo(job->temporary).absolutePath());
+    if (available >= 0 && available < StorageSpace::LowThresholdBytes)
+        stopForSpace(job, std::max<qint64>(0, job->total - job->received), available);
+    else
+        finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
 }
 void DownloadManager::stop(const std::shared_ptr<Job>& job)
 {
@@ -1109,11 +1271,14 @@ void DownloadManager::discardPartial(const std::shared_ptr<Job>& job)
     job->etag.clear();
     job->lastModified.clear();
 }
-void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& error, bool keepPartial)
+void DownloadManager::finish(
+    const std::shared_ptr<Job>& job, const QString& error, bool keepPartial, int pausedForSpace)
 {
     if (job->stopped)
         return;
     const QPointer<DownloadManager> guard(this);
+    // However it ended, its server was there to say so.
+    m_holds.remove(accountKey(job->itemId));
     job->error = error;
     stop(job);
     if (!guard)
@@ -1163,10 +1328,14 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
             emit toastRequested(listed ? tr("%1 downloaded. Available in Downloads offline.").arg(label)
                                        : tr("%1 downloaded, but the download list could not be saved.").arg(label),
                 !listed);
+    } else if (pausedForSpace > 0) {
+        emit toastRequested(pausedForSpace == 1 ? tr("Not enough space. 1 download paused.")
+                                                : tr("Not enough space. %1 downloads paused.").arg(pausedForSpace),
+            true);
     } else if (state == QStringLiteral("failed") && job->batch.isEmpty()) {
         emit toastRequested(tr("Download failed: %1").arg(label), true);
     }
-    if (guard && !job->batch.isEmpty())
+    if (guard && !job->batch.isEmpty() && pausedForSpace == 0)
         announceBatch(*job);
     if (guard)
         startQueued();
@@ -1207,6 +1376,9 @@ void DownloadManager::resume(const QString& id)
     job->stopped = false;
     job->state = QStringLiteral("queued");
     job->error.clear();
+    job->drops = 0;
+    // The viewer may know that the server is back.
+    m_holds.remove(accountKey(job->itemId));
     m_queue.push_back(id);
     if (!persist()) {
         finish(job, m_problem, true);
@@ -1510,8 +1682,10 @@ void DownloadManager::restore()
                 complete.push_back(job);
         } else if (job->state == QStringLiteral("preparing") || job->state == QStringLiteral("downloading")
             || job->state == QStringLiteral("queued")) {
-            job->state = QStringLiteral("paused");
+            job->state = QStringLiteral("queued");
             job->error.clear();
+            job->stopped = false;
+            m_queue.push_back(job->id);
         }
         m_jobs.insert(job->id, job);
         m_order.push_back(job->id);

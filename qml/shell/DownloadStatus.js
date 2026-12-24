@@ -36,6 +36,11 @@ function percent(job) {
     return total > 0 ? Math.min(100, Math.floor(Number(job.received) / total * 100)) : -1
 }
 
+// What a queued download waits for, when it is not only its turn.
+function waiting(job) {
+    return job.waiting === "network" ? "Waiting for a connection" : ""
+}
+
 // "Wait", "run" and "pause" all still have something to fetch.
 function unfinished(job) {
     return ["queued", "preparing", "downloading", "paused"].indexOf(String(job.state)) >= 0
@@ -93,7 +98,7 @@ function label(job) {
     case "":
         return "Download"
     case "queued":
-        return "Waiting to download"
+        return waiting(job) || "Waiting to download"
     case "preparing":
         return "Preparing download"
     case "downloading":

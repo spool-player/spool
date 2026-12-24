@@ -227,9 +227,9 @@ void jsonSamples(SourceHub& hub, const QString& directory)
         DownloadManager downloads(&hub, directory);
         const QVariantMap episode = downloads.statusFor(u"0123abcd:episode-1"_s);
         const QVariantMap gone = downloads.statusFor(u"0123abcd:gone"_s);
-        require(downloads.jobs().size() == 2 && episode.value(u"state"_s) == u"paused"_s
+        require(downloads.jobs().size() == 2 && episode.value(u"state"_s) == u"queued"_s
                 && episode.value(u"total"_s).toLongLong() == 2048,
-            "download list version 2 loads, and an interrupted download is paused");
+            "download list version 2 loads, and an interrupted download goes on by itself");
         require(downloads.statusFor(u"0123abcd:episode-2"_s).value(u"id"_s) == episode.value(u"id"_s),
             "a download still covers every episode in its file");
         require(gone.value(u"state"_s) == u"complete"_s

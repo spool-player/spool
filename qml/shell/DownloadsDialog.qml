@@ -179,7 +179,7 @@ OverlayDialog {
         const received = Format.bytes(job.received)
         switch (job.state) {
         case "queued":
-            return "Waiting"
+            return DownloadStatus.waiting(job) || "Waiting"
         case "paused":
             return "Paused · " + received + (Number(job.total) > 0 ? " of " + Format.bytes(job.total) : " received")
         case "preparing":

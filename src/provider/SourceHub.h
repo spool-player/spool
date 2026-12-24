@@ -125,6 +125,9 @@ public:
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
     bool accountEnabled(const QString& accountId) const;
+    // Whether this item's account is saved and switched on, though its source
+    // may not run yet. Before the saved accounts are read, any may turn up.
+    bool accountExpected(const QString& scopedId) const;
     QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;
