@@ -106,6 +106,13 @@ public:
     };
     DecodeTotals decodeTotals() const;
 
+    // What an address given to QML stands for, and its key in memory.
+    struct Target {
+        QUrl url;
+        QByteArray headers;
+        QString key;
+    };
+    Target targetFor(const QUrl& identity) const;
     int requestImage(QUrl url, QSize requestedSize, ArtworkImageResponse *response);
     void cancelRequest(int requestId);
     void handleRenderFetched(

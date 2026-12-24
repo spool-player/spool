@@ -133,7 +133,7 @@ TestCase {
     function test_sourceAndStreamMetadataRendering() {
         const source = sourceFixture()
         publish(source)
-        for (const value of ["Fixture film", "Original source", "Container", "MKV", "2.00 GB", "24 Mbps", "1h 30m",
+        for (const value of ["Fixture film", "Original source", "Container", "MKV", "2.0 GB", "24 Mbps", "1h 30m",
                              "4K HDR video", "Surround audio", "Forced subtitles"])
             verify(Utils.text(overlay, value), "Rendered metadata: " + value)
         const video = "HEVC / Main 10 · 3840x2160 · 23.976 fps · 10-bit · HDR10 · yuv420p10le · 20 Mbps"

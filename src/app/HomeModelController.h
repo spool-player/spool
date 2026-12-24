@@ -114,6 +114,7 @@ public:
     void publishLibraries(const std::vector<LibraryItem>& libraries, const QSet<QString>& unansweredAccounts);
     void recordLibraryUse(const LibraryItem& library);
     void upsertResumeItem(MovieItem item, qint64 positionTicks);
+    bool showsResumeItem(const QString& itemId) const;
     void updateResumeTicks(const QString& itemId, qint64 positionTicks);
     void updateFavorite(const QString& itemId, bool favorite);
     void updatePlayed(const QString& itemId, bool played);

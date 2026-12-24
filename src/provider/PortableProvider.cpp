@@ -210,7 +210,7 @@ public:
         return true;
     }
 
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode, bool autoAdvance) override
     {
         const QPointer<Playback> guard(this);
         const quint64 generation = ++m_resolveGeneration;
@@ -222,6 +222,8 @@ public:
             args.insert(QStringLiteral("variantId"), item.mediaSources.constFirst().id);
         args.insert(QStringLiteral("positionTicks"), QString::number(item.resumeTicks));
         args.insert(QStringLiteral("forceTranscode"), forceTranscode);
+        if (autoAdvance)
+            args.insert(QStringLiteral("autoAdvance"), true);
         QVariantMap result = co_await m_owner->call(QStringLiteral("resolve"), args);
         // A provider that offers a choice (releases, files, mirrors, origin
         // consent) hands the viewer its own picker and resolves again with
@@ -386,20 +388,21 @@ public:
         return m_owner->m_capabilities.testFlag(PlaybackReporting);
     }
 
-    QCoro::Task<void> reportPlaybackStart(PlaybackSession session, double rate, int volume, bool muted) override
+    QCoro::Task<PlaybackReply> reportPlaybackStart(
+        PlaybackSession session, double rate, int volume, bool muted) override
     {
         return report(QStringLiteral("start"), session, session.startTimeTicks,
             { { QStringLiteral("rate"), rate }, { QStringLiteral("volume"), volume },
                 { QStringLiteral("muted"), muted } });
     }
-    QCoro::Task<void> reportPlaybackProgress(
+    QCoro::Task<PlaybackReply> reportPlaybackProgress(
         PlaybackSession session, qint64 positionTicks, bool paused, double rate, int volume, bool muted) override
     {
         return report(QStringLiteral("progress"), session, positionTicks,
             { { QStringLiteral("paused"), paused }, { QStringLiteral("rate"), rate },
                 { QStringLiteral("volume"), volume }, { QStringLiteral("muted"), muted } });
     }
-    QCoro::Task<void> reportPlaybackStopped(
+    QCoro::Task<PlaybackReply> reportPlaybackStopped(
         PlaybackSession session, qint64 positionTicks, bool failed, double rate) override
     {
         return report(QStringLiteral("stop"), session, positionTicks,
@@ -429,10 +432,10 @@ private:
         }
     }
 
-    QCoro::Task<void> report(QString event, PlaybackSession session, qint64 positionTicks, QVariantMap args)
+    QCoro::Task<PlaybackReply> report(QString event, PlaybackSession session, qint64 positionTicks, QVariantMap args)
     {
         if (!reportsPlayback())
-            co_return;
+            co_return {};
         args.insert(QStringLiteral("event"), event);
         args.insert(QStringLiteral("itemId"), session.itemId);
         args.insert(QStringLiteral("variantId"), session.mediaSourceId);
@@ -446,6 +449,19 @@ private:
             args.insert(QStringLiteral("repeatMode"), session.repeatMode);
             args.insert(QStringLiteral("shuffled"), session.shuffled);
         }
+        const PlaybackReportDetails& details = session.report;
+        if (event == QStringLiteral("progress")) {
+            if (!details.reason.isEmpty())
+                args.insert(QStringLiteral("reason"), details.reason);
+            if (details.buffering)
+                args.insert(QStringLiteral("buffering"), *details.buffering);
+        }
+        if (details.runtimeTicks > 0 && !session.live)
+            args.insert(QStringLiteral("runtimeTicks"), QString::number(details.runtimeTicks));
+        if (details.deviceAtMs > 0)
+            args.insert(QStringLiteral("deviceAt"), static_cast<double>(details.deviceAtMs));
+        if (!details.transition.isEmpty() && event != QStringLiteral("progress"))
+            args.insert(QStringLiteral("transition"), details.transition);
         QString queueRevision;
         const quint64 supportGeneration = m_queueSupportGeneration;
         if (event != QStringLiteral("stop")
@@ -458,9 +474,10 @@ private:
                 args.insert(QStringLiteral("queueIndex"), m_owner->m_queueIndex);
         }
         const QPointer<Playback> guard(this);
-        co_await m_owner->call(QStringLiteral("report"), args);
+        const PlaybackReply reply = decodePlaybackReply(co_await m_owner->call(QStringLiteral("report"), args));
         if (guard && !queueRevision.isEmpty() && supportGeneration == m_queueSupportGeneration)
             m_reportedQueueRevision = queueRevision;
+        co_return reply;
     }
 
     PortableProvider *m_owner;
@@ -498,6 +515,7 @@ PortableProvider::PortableProvider(ProviderRegistry *registry, QString accountId
     , m_label(std::move(label))
     , m_capabilities(capabilities)
     , m_artworkTemplate(description.value(QStringLiteral("artwork")).toString())
+    , m_artworkHeaders(headerLines(description.value(QStringLiteral("artworkHeaders")).toMap()))
     , m_playback(new Playback(this))
 {
 }
@@ -883,6 +901,10 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSimilarItems(QString 
 
 QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchRelatedMedia(QString itemId, QString kind, QString scope)
 {
+    // The two kinds the contract names; a source may answer any other with
+    // rows that look right and are not.
+    if (kind != QLatin1String("trailers") && kind != QLatin1String("extras"))
+        co_return {};
     std::vector<MovieItem> rows = co_await list(QStringLiteral("relatedMedia"),
         { { QStringLiteral("itemId"), itemId }, { QStringLiteral("kind"), kind } }, 100, std::move(scope));
     // Related items play through the same authenticated negotiation as the
@@ -1022,6 +1044,42 @@ QCoro::Task<void> PortableProvider::setItemPlaybackPosition(QString itemId, qint
         { { QStringLiteral("itemId"), itemId }, { QStringLiteral("positionTicks"), QString::number(positionTicks) } });
 }
 
+QCoro::Task<std::vector<PastPlayResult>> PortableProvider::recordPastPlays(std::vector<PastPlay> plays)
+{
+    if (plays.empty())
+        co_return {};
+    if (static_cast<qsizetype>(plays.size()) > MaximumPastPlays)
+        throw std::runtime_error("argument_limit");
+    QVariantList entries;
+    for (const PastPlay& play : plays) {
+        QVariantMap entry { { QStringLiteral("itemId"), play.itemId },
+            { QStringLiteral("deviceAt"), static_cast<double>(play.deviceAtMs) },
+            { QStringLiteral("positionTicks"), QString::number(play.positionTicks) } };
+        if (play.runtimeTicks > 0)
+            entry.insert(QStringLiteral("runtimeTicks"), QString::number(play.runtimeTicks));
+        if (play.played)
+            entry.insert(QStringLiteral("played"), *play.played);
+        entries.append(entry);
+    }
+    const QVariantMap reply = co_await call(QStringLiteral("pastPlays"), { { QStringLiteral("plays"), entries } });
+    std::vector<PastPlayResult> results;
+    for (const QVariant& value : reply.value(QStringLiteral("results")).toList()) {
+        const QString word = value.toString();
+        if (word == QLatin1String("applied"))
+            results.push_back(PastPlayResult::Applied);
+        else if (word == QLatin1String("superseded"))
+            results.push_back(PastPlayResult::Superseded);
+        else if (word == QLatin1String("rejected"))
+            results.push_back(PastPlayResult::Rejected);
+        else
+            throw std::runtime_error("provider_error");
+    }
+    // Results matched to the wrong plays would drop ones never recorded.
+    if (results.size() != plays.size())
+        throw std::runtime_error("provider_error");
+    co_return results;
+}
+
 QString PortableProvider::imageUrl(const ImageRequest& request) const
 {
     if (request.tag.isEmpty())
@@ -1044,6 +1102,21 @@ QString PortableProvider::imageUrl(const ImageRequest& request) const
         return {};
     // ImageCard recognises the scheme in lower case only.
     return candidate.scheme() + resolved.mid(resolved.indexOf(QLatin1Char(':')));
+}
+
+ArtworkSource::ImageResource PortableProvider::resolveImage(const QUrl& url) const
+{
+    // Only the template's own pictures: a tag that is a whole address may name
+    // any host, and an ID or tag with ".." in it any path, since filling the
+    // template does not escape dots.
+    const auto climbs = [&url] {
+        const QString path = url.path(QUrl::FullyDecoded).replace(QLatin1Char('\\'), QLatin1Char('/'));
+        return path.split(QLatin1Char('/')).contains(QLatin1String(".."));
+    };
+    if (m_artworkHeaders.isEmpty() || m_artworkTemplate.isEmpty() || !m_registry->accountOriginAllowed(m_accountId, url)
+        || climbs())
+        return { url, {} };
+    return { url, m_artworkHeaders, true };
 }
 
 } // namespace Spool

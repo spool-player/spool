@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import Spool
 
-// A sign-in code to type on another device. Instructions sit below its box;
+// A sign-in code to type on another device. Instructions come first;
 // the address can be followed wherever there is a browser, and the code can
 // be copied wherever there is a clipboard.
 ColumnLayout {
@@ -13,12 +13,43 @@ ColumnLayout {
     property string linkUrl: ""
     property bool copied: false
     readonly property string linkText: linkUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
-    // A television has neither a browser worth sending someone to nor a
-    // clipboard; it only needs the address spelled out.
     readonly property bool interactive: !Platform.isTV
 
-    onCodeChanged: copied = false
+    property bool hadCode: false
+    function resetNotice() {
+        hadCode = false
+        renewalTimeout.stop()
+    }
+    onCodeChanged: {
+        copied = false
+        renewalTimeout.stop()
+        if (!code)
+            return
+        if (hadCode) {
+            renewalTimeout.restart()
+            Qt.callLater(() => {
+                if (renewed.visible)
+                    renewed.Accessible.announce(renewed.text, Accessible.Polite)
+            })
+        }
+        hadCode = true
+    }
     spacing: Metrics.scaled(14)
+
+    Timer {
+        id: renewalTimeout
+        objectName: "renewalTimeout"
+        interval: 10000
+    }
+    AppText {
+        Layout.fillWidth: true
+        visible: !!root.instructions
+        text: root.instructions
+        wrapMode: Text.WordWrap
+        color: Theme.textSecondary
+        font.pixelSize: Metrics.scaled(22)
+        lineHeight: 1.15
+    }
 
     AppText {
         Layout.fillWidth: true
@@ -45,17 +76,49 @@ ColumnLayout {
         Layout.topMargin: Metrics.scaled(6)
         spacing: Metrics.scaled(12)
 
+        Loader {
+            active: Platform.isTV && !!root.linkUrl && !!root.code
+            visible: active
+            Layout.preferredWidth: Math.round(Math.min(root.width * 0.47, Metrics.viewportHeight * 0.34))
+            Layout.preferredHeight: Layout.preferredWidth
+            sourceComponent: Image {
+                objectName: "signInQr"
+                source: SignIn.qrCode(root.linkUrl)
+                sourceSize: Qt.size(width, height)
+                smooth: false
+                Accessible.ignored: true
+            }
+        }
         Surface {
             Layout.fillWidth: true
-            implicitHeight: codeText.implicitHeight + Metrics.scaled(36)
+            implicitHeight: digits.implicitHeight + Metrics.scaled(36)
             baseColor: Theme.accentPanel
-            AppText {
-                id: codeText
+            Column {
+                id: digits
                 anchors.centerIn: parent
-                text: root.code
-                font.pixelSize: Metrics.scaled(56)
-                font.weight: Font.Bold
-                font.letterSpacing: Metrics.scaled(14)
+                width: parent.width - Metrics.scaled(12)
+                spacing: Metrics.scaled(4)
+                AppText {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Metrics.scaled(20)
+                    text: root.code
+                    font.pixelSize: Metrics.scaled(56)
+                    font.weight: Font.Bold
+                    font.letterSpacing: Math.min(Metrics.scaled(14), Math.max(0, width / (root.code.length || 1)
+                                                                              - Metrics.scaled(39)))
+                }
+                AppText {
+                    id: renewed
+                    width: parent.width
+                    visible: renewalTimeout.running
+                    text: qsTr("New code. The last one ran out.")
+                    font.weight: Font.DemiBold
+                    font.pixelSize: Metrics.bodySizePx
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                }
             }
         }
 
@@ -70,16 +133,6 @@ ColumnLayout {
             }
         }
     }
-    AppText {
-        Layout.fillWidth: true
-        visible: !!root.instructions
-        text: root.instructions
-        wrapMode: Text.WordWrap
-        color: Theme.textSecondary
-        font.pixelSize: Metrics.scaled(22)
-        lineHeight: 1.15
-    }
-
     // Qt Quick has no clipboard of its own; a text editor's does.
     TextEdit {
         id: clipboard

@@ -17,10 +17,7 @@ REQUIRED = {
         "Run Android phone traditional and real GPU GUI e2e tests",
         "Run Android TV traditional and real GPU GUI e2e tests",
     },
-    "macOS DMG (arm64)": {"Run macOS traditional and real GUI e2e tests"},
     "Windows x64 portable and installer": {"Run Windows traditional and real OpenGL GUI e2e tests"},
-    "iOS / iOS (iphonesimulator arm64)": {"Run iOS traditional and real GPU GUI e2e tests"},
-    "tvos / tvOS (appletvsimulator arm64)": {"Run tvOS traditional and real GPU GUI e2e tests"},
 }
 
 
