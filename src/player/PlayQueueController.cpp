@@ -1362,9 +1362,14 @@ void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode, con
     Async::runScoped(
         this, m_api->fetchSeriesEpisodes(episode.seriesId),
         [this, episode, generation, asking](const std::vector<MovieItem>& episodes) {
-            if (generation != m_successorGeneration || currentItem().id != episode.id)
+            if (generation != m_successorGeneration)
                 return;
             m_successorItemId.clear();
+            // Another row was chosen before this one ended.
+            if (currentItem().id != episode.id) {
+                emit successorLookupFinished(false);
+                return;
+            }
             auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
                 return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
             });

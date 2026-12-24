@@ -705,6 +705,28 @@ void testSuccessorsKeepWaitingRows()
             && rows.at(1).toObject().value("id") == waiting.id,
         "what waits is saved behind it");
 }
+
+// A row chosen but not playing yet is current when the episode ends. The start
+// that waits for the next episodes still has to hear that there are none.
+void testSuccessorsAnswerForARowThatIsNotCurrent()
+{
+    MovieItem ended = item(QStringLiteral("episode-1"), QStringLiteral("First"));
+    ended.seriesId = QStringLiteral("series");
+    ended.seasonNumber = ended.episodeNumber = 1;
+    MovieItem chosen = ended;
+    chosen.id = QStringLiteral("episode-3");
+    chosen.episodeNumber = 3;
+    EpisodeSource source;
+    PlayQueueController queue(&source);
+    require(queue.playNow({ ended, chosen }, 1), "another row is chosen");
+    QStringList answers;
+    QObject::connect(&queue, &PlayQueueController::successorLookupFinished, &queue,
+        [&](bool ready) { answers << (ready ? QStringLiteral("next") : QStringLiteral("none")); });
+    queue.enqueueEpisodeSuccessors(ended);
+    source.reply({ ended, chosen });
+    require(answers == QStringList { QStringLiteral("none") }, "the lookup answers once");
+    require(queue.count() == 2 && queue.currentItem().id == chosen.id, "the chosen row stays");
+}
 }
 
 SPOOL_TEST_MAIN("play-queue-controller")
@@ -712,6 +734,7 @@ SPOOL_TEST_MAIN("play-queue-controller")
     QCoreApplication app(argc, argv);
     testPersistence();
     testSuccessorsKeepWaitingRows();
+    testSuccessorsAnswerForARowThatIsNotCurrent();
 
     PlayQueueController queue;
     std::vector<MovieItem> entries = {
