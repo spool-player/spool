@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QNetworkDiskCache>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 
@@ -54,6 +55,32 @@ public:
 
 private:
     LowSpaceProbe m_space;
+};
+
+// The part of a disk cache that holds what was fetched with one set of request
+// headers. Qt knows an entry by its address alone and does not tell the cache
+// which headers a request had, so each set has its own network manager with
+// one of these; `partition` is the headers' fingerprint.
+class DiskCachePartition final : public QAbstractNetworkCache {
+public:
+    DiskCachePartition(GuardedDiskCache *cache, const QString& partition);
+    static QString fingerprint(const QByteArray& headers);
+    static bool isFingerprint(const QString& text);
+
+    QNetworkCacheMetaData metaData(const QUrl& url) override;
+    void updateMetaData(const QNetworkCacheMetaData& metaData) override;
+    QIODevice *data(const QUrl& url) override;
+    bool remove(const QUrl& url) override;
+    qint64 cacheSize() const override;
+    QIODevice *prepare(const QNetworkCacheMetaData& metaData) override;
+    void insert(QIODevice *device) override;
+    void clear() override;
+
+private:
+    QUrl partitioned(QUrl url) const;
+
+    QPointer<GuardedDiskCache> m_cache;
+    QString m_partition;
 };
 
 } // namespace Spool::StorageSpace

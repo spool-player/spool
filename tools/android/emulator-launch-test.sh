@@ -146,7 +146,6 @@ boot_ready=0
 for _ in $(seq 1 90); do
   if [[ "$("$ADB" -s "$ANDROID_SERIAL" get-state 2>/dev/null)" == device ]] &&
     [[ "$("$ADB" -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] &&
-    "$ADB" -s "$ANDROID_SERIAL" shell pm path android >/dev/null 2>&1 &&
     "$ADB" -s "$ANDROID_SERIAL" shell settings get global angle_gl_driver_selection_pkgs >/dev/null 2>&1; then
     boot_ready=1
     break
@@ -160,16 +159,38 @@ done
 }
 # Derive the journey's input mode from the actual OS feature, not an app flag.
 # A TV lane must really be a TV image; handset mode must not borrow TV proof.
-leanback_feature="$(adb_retry shell 'pm has-feature android.software.leanback || true' | tr -d '\r')"
-if [[ "$leanback_feature" == true ]]; then
-  SPOOL_E2E_ANDROID_TV=1
-else
-  SPOOL_E2E_ANDROID_TV=0
-fi
+# Package manager can still be starting after boot_completed. Share one
+# deadline across both probes, including time spent waiting for adb.
+deadline=$((SECONDS + 60))
+probe_pm() {
+  local remaining=$((deadline - SECONDS))
+  ((remaining > 0)) || return 124
+  timeout -k 1 "$remaining" "$ADB" -s "$ANDROID_SERIAL" shell pm "$@" 2>&1 | tr -d '\r'
+}
+SPOOL_E2E_ANDROID_TV=
+leanback_feature=
+android_path=
+while ((SECONDS < deadline)); do
+  if android_path="$(probe_pm path android)" && [[ "$android_path" == package:?* ]]; then
+    # pm has-feature returns status 1 for a genuine negative answer.
+    status=0
+    leanback_feature="$(probe_pm has-feature android.software.leanback)" || status=$?
+    case "$status:$leanback_feature" in
+      0:true) SPOOL_E2E_ANDROID_TV=1; break ;;
+      0:false|1:false) SPOOL_E2E_ANDROID_TV=0; break ;;
+    esac
+  fi
+  sleep 1
+done
+[[ -n "$SPOOL_E2E_ANDROID_TV" ]] || {
+  printf 'error: timed out checking %s lane: pm path android read %q, pm has-feature android.software.leanback read %q\n' \
+    "$SPOOL_ANDROID_FORM_FACTOR" "$android_path" "$leanback_feature" >&2
+  exit 1
+}
 expected_tv=0
 [[ "$SPOOL_ANDROID_FORM_FACTOR" == phone ]] || expected_tv=1
 [[ "$SPOOL_E2E_ANDROID_TV" == "$expected_tv" ]] || {
-  echo 'error: emulator OS form factor does not match its configured test lane' >&2
+  echo "error: android.software.leanback=$leanback_feature does not match the $SPOOL_ANDROID_FORM_FACTOR lane" >&2
   exit 1
 }
 export SPOOL_E2E_ANDROID_TV
