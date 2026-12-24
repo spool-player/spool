@@ -903,7 +903,7 @@ bash tools/package-ios.sh \
 The packager verifies the embedded version and actual iOS ARM64 Mach-O closure;
 it does not sign the app. CI keeps the simulator archive internal and publishes
 only `spool-ios-device-arm64`. The reusable iOS workflow also accepts manual
-dispatch on `big-refactor`.
+dispatch on a branch.
 
 ## Android development
 
@@ -1040,11 +1040,16 @@ repository selectors in a scoped subshell, so linked worktrees validate the
 submodule rather than accidentally querying the superproject's object store;
 this does not bypass the lineage check.
 
-Release CI requires the complete Linux traditional and real GUI suite and
-separate real ASan/UBSan consumer checks. Windows, Android phone/TV, macOS native,
-and iOS/tvOS simulator runtime suites gate pull requests. On release tags, the
-suites retain their test receipts and report failures as job warnings. All
-platform builds, package audits and signing checks remain required.
+Linux, Windows and Android phone/TV tests gate pull requests and merge queue
+candidates. GitHub sometimes cancels jobs waiting for a Mac runner, so Apple
+builds run on master at 05:17 UTC and on release tags. To check an Apple change
+before merging, run **build artifacts** on the branch with only macOS, iOS and
+tvOS selected.
+
+Release CI requires the complete Linux traditional and real GUI suite, separate
+ASan/UBSan consumer checks and the Intel Mac suite. Windows, Android, Apple
+Silicon and iOS/tvOS simulator runtime failures produce warnings on release
+tags. All platform builds, package audits and signing checks remain required.
 
 Native incremental builds validate referenced immutable Nix store items rather
 than treating CMake's generated object-path suffixes as missing dependencies.
