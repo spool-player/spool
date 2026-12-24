@@ -1,5 +1,6 @@
 #include "provider/SourceHub.h"
 #include "ProviderFixture.h"
+#include "SearchFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
@@ -10,6 +11,7 @@
 #include "cache/DatabaseManager.h"
 #include "common/AsyncTask.h"
 #include "common/MetaJson.h"
+#include "platform/CredentialStore.h"
 #include "player/PlayQueueController.h"
 #include "provider/PortableProvider.h"
 #include "provider/ProviderRegistry.h"
@@ -47,6 +49,66 @@ SPOOL_TEST_MAIN("source-hub")
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    {
+        SpoolTests::SearchFixture fixture;
+        auto& search = fixture.search;
+        const auto first = fixture.add("Alex", "Living Room");
+        fixture.fail(first, "http_403");
+        fixture.run("alien");
+        require(search.failed(), "empty Downloads cannot mask an offline server");
+        require(!search.needsSignIn(), "forbidden is not an expired sign-in");
+        fixture.fail(first, {});
+        const auto second = fixture.add("Jo", "Living Room", { { "failureCode", "offline" } });
+        fixture.run("film");
+        require(search.warning().contains("Living Room") && search.warning().contains("Jo")
+                && !search.warning().contains("Alex"),
+            "only the unavailable namesake is named");
+        const auto id = search.movieResults()->get(0).id;
+        search.updateFavorite(id, true);
+        search.updatePlayed(id, true);
+        fixture.fail(second, {});
+        fixture.run({});
+        require(search.warning().isEmpty() && search.movieResults()->get(0).favorite
+                && search.movieResults()->get(0).played,
+            "retry retains favourite and watched edits");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        const auto jo = fixture.add("Jo", "Study");
+        fixture.registry.updateConfiguration(jo, { { "describeFailure", "invalid_token" } });
+        SpoolTests::waitUntil([&] { return CredentialStore::load(jo).contains("describeFailure"); },
+            "updated fixture configuration is saved before restarting");
+        ProviderRegistry restored(&fixture.database);
+        restored.setInstallDirectory(fixture.directory.filePath("providers"));
+        restored.loadModules();
+        SourceHub restarted(&restored);
+        restarted.addSource(&fixture.downloads);
+        QCoro::waitFor(restored.restore());
+        require(!restarted.source(jo), "saved account failed to open");
+        SearchController search(&restarted, nullptr);
+        search.search("alien");
+        waitUntil([&] { return !search.busy(); }, "offline search settles");
+        require(search.failed() && search.needsSignIn() && search.warning().contains("Study"),
+            "an enabled account that could not open still needs sign-in");
+        search.retry();
+        waitUntil([&] { return !search.busy(); }, "offline retry settles");
+        require(search.failed() && search.needsSignIn(), "retry publishes even with no running server");
+        const auto alex = restored.finishSetup({},
+            { { "module", "fixture.test" }, { "account", "Alex" }, { "group", "Alex" }, { "label", "Alex" },
+                { "detail", "Kitchen" } });
+        waitUntil([&] { return restarted.source(alex); }, "second server running");
+        search.search("film");
+        waitUntil([&] { return !search.busy(); }, "partial search settles");
+        require(!search.failed() && search.resultCount() && search.warning().contains("Study"),
+            "a stopped account is also reported alongside successful results");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        fixture.add("Jo", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
+        fixture.run("Pilot");
+        require(fixture.search.episodeResults()->count() == 80 && fixture.search.limitNotice().contains("Study"),
+            "a single server returning a full page discloses its limit");
+    }
     DatabaseManager database;
     require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "database opens");
     const QString installs = directory.filePath(QStringLiteral("providers"));

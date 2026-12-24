@@ -25,11 +25,13 @@ FocusScope {
 
     function rowBadge(kind, model) {
         return Search.clipped.includes(kind) ? {
+                                                   "iconUrl": "",
                                                    "text": "Showing the first " + model.count
                                                } : null
     }
 
     function openAccounts() {
+        field.focusField()
         if (shell)
             shell.pushRoute("accounts")
     }
@@ -371,6 +373,18 @@ FocusScope {
                     Layout.fillHeight: true
                 }
             }
+        }
+
+        SecondaryText {
+            Layout.fillWidth: true
+            visible: root.queryReady && !Search.busy && Search.limitNotice.length > 0
+            text: Search.limitNotice
+            font.pixelSize: Metrics.bodySizePx
+            wrapMode: Text.Wrap
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+            onVisibleChanged: if (visible && text)
+                                  Accessible.announce(text, Accessible.Polite)
         }
 
         RetainedLoader {

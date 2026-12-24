@@ -171,6 +171,26 @@ TestCase {
         verify(page.accountsButton.activeFocus)
         page.activate()
         compare(shellFixture.route, "accounts")
+        page.visible = false
+        page.visible = true
+        page.forceActiveFocus()
+        tryVerify(() => field.editing)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        verify(page.retryButton.activeFocus)
+    }
+
+    function test_cutNotice() {
+        SurfaceFixture.useSearchHub("clipped")
+        Search.search("Pilot")
+        tryVerify(() => !Search.busy)
+        const badge = page.rowBadge("episodes", Search.episodeResults)
+        verify(badge)
+        compare(badge.iconUrl, "")
+        compare(badge.text, "Showing the first 80")
+        SurfaceFixture.useSearchHub("limit")
+        Search.search("Pilot")
+        tryVerify(() => !Search.busy)
+        tryVerify(() => Utils.text(page, "There may be more results from Study.") !== null)
     }
 
     function test_pictures() {
@@ -180,9 +200,9 @@ TestCase {
             Screenshots.applySize(ThemeModule.Metrics, size, testCase)
             page.width = size.width
             page.height = size.height
-            for (const state of ["broken", "partial", "9"]) {
-                Search.search(state)
-                verify(SurfaceFixture.finishSearch(state, state === "broken" ? "error" : "results"))
+            for (const state of ["broken", "partial", "limit"]) {
+                SurfaceFixture.useSearchHub(state)
+                Search.search(state === "limit" ? "Pilot" : "Film")
                 tryVerify(() => !Search.busy)
                 wait(100)
                 Screenshots.save(testCase, page, state + "-" + size.name)

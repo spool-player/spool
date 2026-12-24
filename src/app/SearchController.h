@@ -17,6 +17,7 @@ class SearchController final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString query READ query NOTIFY queryChanged)
     Q_PROPERTY(bool submitted READ submitted NOTIFY resultsChanged)
+    Q_PROPERTY(QString limitNotice READ limitNotice NOTIFY resultsChanged)
     Q_PROPERTY(QString warning READ warning NOTIFY resultsChanged)
     Q_PROPERTY(bool needsSignIn READ needsSignIn NOTIFY resultsChanged)
     Q_PROPERTY(QStringList clipped READ clipped NOTIFY resultsChanged)
@@ -44,6 +45,10 @@ public:
     bool submitted() const
     {
         return m_submitted;
+    }
+    QString limitNotice() const
+    {
+        return m_limitNotice;
     }
     QString warning() const
     {
@@ -144,6 +149,7 @@ private:
     QString m_query;
     bool m_submitted = false;
     bool m_needsSignIn = false;
+    QString m_limitNotice;
     QString m_warning;
     QStringList m_clipped;
     bool m_busy = false;

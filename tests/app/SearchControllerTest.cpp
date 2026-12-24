@@ -52,6 +52,8 @@ public:
     {
         Results result;
         result.value = co_await searchItems(query, limit);
+        if (query == "cancelled")
+            co_return;
         result.answered = true;
         if (query == "partial" && !retry)
             result.unanswered.insert("missing");
@@ -159,5 +161,10 @@ SPOOL_TEST_MAIN("search-controller")
     source.waitForCompletion(8);
     require(!controller.failed() && controller.warning().isEmpty() && controller.resultCount() == 1,
         "successful retry clears the partial failure");
+    controller.search("cancelled");
+    source.complete("cancelled");
+    source.waitForCompletion(9);
+    require(!controller.busy() && !controller.failed() && controller.resultCount() == 0,
+        "a run with no updates must not leave another query's rows");
     return 0;
 }

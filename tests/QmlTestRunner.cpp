@@ -13,6 +13,7 @@
 #include "ArtworkIntegration.h"
 #include "ExtensionIntegration.h"
 #include "HomeSearchFixture.h"
+#include "providers/SearchFixture.h"
 
 #include <QAccessible>
 #include <QByteArray>
@@ -275,8 +276,27 @@ public:
         }
         m_queue.playNow(items, 0, !grouped);
     }
+    Q_INVOKABLE void useSearchHub(const QString& state)
+    {
+        resetSearch();
+        qputenv("SPOOL_CREDENTIAL_STORE_DIR", m_credentials.path().toUtf8());
+        m_picture = std::make_unique<SpoolTests::SearchFixture>();
+        if (state == "broken" || state == "partial")
+            m_picture->add("Jo", "Living Room", { { "failureCode", "offline" } });
+        if (state == "partial")
+            m_picture->add("Alex", "Study");
+        if (state == "clipped")
+            m_picture->add("Jo", "Living Room", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
+        if (state == "limit" || state == "clipped")
+            m_picture->add("Alex", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
+        install("Search", &m_picture->search);
+    }
     Q_INVOKABLE void resetSearch()
     {
+        if (m_picture) {
+            install("Search", &m_search);
+            m_picture.reset();
+        }
         m_search.clear();
         m_search.reset();
         for (const auto& [query, pending] : m_source.requests) {
@@ -331,6 +351,8 @@ signals:
 
 private:
     QQmlEngine *m_engine;
+    QTemporaryDir m_credentials;
+    std::unique_ptr<SpoolTests::SearchFixture> m_picture;
     SurfaceSearchSource m_source;
     Spool::SearchController m_search;
     Spool::PlayQueueController m_queue;

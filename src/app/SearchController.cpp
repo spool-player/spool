@@ -7,6 +7,7 @@
 #include <QPointer>
 
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace Spool {
@@ -65,6 +66,7 @@ void SearchController::clearStatus()
 {
     m_submitted = false;
     m_warning.clear();
+    m_limitNotice.clear();
     m_needsSignIn = false;
     if (m_failed) {
         m_failed = false;
@@ -90,11 +92,22 @@ void SearchController::start(bool retry)
     emit resultsChanged();
 
     QPointer<SearchController> guard(this);
-    auto answered = std::make_shared<bool>(false);
+    auto answered = std::make_shared<std::optional<bool>>();
     auto update = [this, guard, generation, answered](SearchSource::Results results) {
         if (!guard || !m_searchGeneration.isCurrent(generation))
             return;
         *answered = results.answered;
+        QStringList limited;
+        for (const auto& account : std::as_const(results.atLimit)) {
+            const auto name = m_api->searchSourceName(account);
+            if (!name.isEmpty())
+                limited.append(name);
+        }
+        limited.sort();
+        m_limitNotice = results.atLimit.isEmpty() ? QString()
+            : limited.isEmpty()
+            ? QStringLiteral("There may be more results.")
+            : QStringLiteral("There may be more results from %1.").arg(limited.join(QStringLiteral(", ")));
         QStringList missing;
         QStringList expired;
         for (const auto& account : std::as_const(results.unanswered)) {
@@ -120,7 +133,10 @@ void SearchController::start(bool retry)
     Async::runLatest(
         this, m_api->searchProgressively(m_query, kRowLimit, std::move(update), retry), m_searchGeneration, generation,
         [this, answered] {
-            if (!*answered && !m_warning.isEmpty()) {
+            if (!answered->has_value()) {
+                clearResults();
+                emit resultsChanged();
+            } else if (!answered->value() && !m_warning.isEmpty()) {
                 m_failed = true;
                 emit failedChanged();
             }
@@ -191,6 +207,11 @@ void SearchController::loadSuggestions()
 
 void SearchController::updateResumeTicks(const QString& itemId, qint64 positionTicks)
 {
+    if (m_api)
+        m_api->editSearchItems([&](MovieItem& item) {
+            if (itemCoversId(item, itemId))
+                item.resumeTicks = normalizedResumeTicks(positionTicks, item.runtimeTicks);
+        });
     m_movieResults.updateResumeTicks(itemId, positionTicks);
     m_seriesResults.updateResumeTicks(itemId, positionTicks);
     m_episodeResults.updateResumeTicks(itemId, positionTicks);
@@ -202,6 +223,11 @@ void SearchController::updateResumeTicks(const QString& itemId, qint64 positionT
 
 void SearchController::updateFavorite(const QString& itemId, bool favorite)
 {
+    if (m_api)
+        m_api->editSearchItems([&](MovieItem& item) {
+            if (itemCoversId(item, itemId))
+                item.favorite = favorite;
+        });
     m_movieResults.updateFavorite(itemId, favorite);
     m_seriesResults.updateFavorite(itemId, favorite);
     m_episodeResults.updateFavorite(itemId, favorite);
@@ -213,6 +239,8 @@ void SearchController::updateFavorite(const QString& itemId, bool favorite)
 
 void SearchController::updatePlayed(const QString& itemId, bool played)
 {
+    if (m_api)
+        m_api->editSearchItems([&](MovieItem& item) { setItemPlayedState(item, itemId, played); });
     m_movieResults.updatePlayed(itemId, played);
     m_seriesResults.updatePlayed(itemId, played);
     m_episodeResults.updatePlayed(itemId, played);

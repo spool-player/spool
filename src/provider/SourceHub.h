@@ -275,6 +275,7 @@ public:
     QCoro::Task<std::vector<MovieItem>> searchForControl(QString searchTerm, int limit, QString kind, QString sourceId);
     QCoro::Task<void> searchProgressively(
         QString searchTerm, int limit, SearchUpdate update, bool retry = false) override;
+    void editSearchItems(const std::function<void(MovieItem&)>& edit) override;
     QString searchSourceName(const QString& accountId) const override;
     QCoro::Task<std::vector<MovieItem>> fetchSearchSuggestions(int limit = 20) override;
 
@@ -282,6 +283,7 @@ public:
         QString accountId;
         // Accounts on one server share item IDs; results dedupe within it.
         QString server;
+        bool saved = true;
         bool operator==(const SearchTarget&) const = default;
     };
     // Selected browsing accounts only; never union alternate viewers' access.
