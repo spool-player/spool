@@ -109,8 +109,8 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         height: root.artHeight
-        opacity: root.pressed ? 0.65 : 1
-        scale: root.pressed ? 0.97 : 1
+        opacity: root.pressed && Metrics.coarsePointer ? 0.65 : 1
+        scale: root.pressed && Metrics.coarsePointer ? 0.97 : 1
         Behavior on scale {
             enabled: !Theme.reducedMotion
             NumberAnimation {
