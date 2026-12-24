@@ -18,8 +18,10 @@ FocusScope {
     readonly property var results: resultsLoader.item
     readonly property var suggestionsRow: suggestionsLoader.item
     readonly property bool partial: queryReady && !Search.busy && !Search.failed && Search.warning.length > 0
-    readonly property Item retryButton: failureLoader.item ? failureLoader.item.action : null
-    readonly property Item accountsButton: failureLoader.item ? failureLoader.item.accounts : null
+    readonly property Item retryButton: failureLoader.item && Search.canRetry ? failureLoader.item.action : null
+    readonly property Item accountsButton: failureLoader.item && Search.needsAccounts ? failureLoader.item.accounts :
+                                                                                        null
+    readonly property Item firstAction: retryButton || accountsButton
     readonly property bool accountsFocused: Boolean(accountsButton && accountsButton.activeFocus)
     readonly property bool actionFocused: accountsFocused || Boolean(retryButton && retryButton.activeFocus)
 
@@ -31,7 +33,8 @@ FocusScope {
     }
 
     function openAccounts() {
-        field.focusField()
+        if (Metrics.keyboardFocusActive)
+            field.focusRow()
         if (shell)
             shell.pushRoute("accounts")
     }
@@ -117,9 +120,9 @@ FocusScope {
                     field.focusField()
                 else if (key === Qt.Key_Down && partial && results)
                     results.focusPreferred(preferredKind)
-                else if (key === Qt.Key_Right && Search.needsSignIn)
+                else if (key === Qt.Key_Right && accountsButton)
                     InputKeys.focus(accountsButton)
-                else if (key === Qt.Key_Left)
+                else if (key === Qt.Key_Left && retryButton)
                     InputKeys.focus(retryButton)
             }
             return InputKeys.isDirection(key)
@@ -151,8 +154,8 @@ FocusScope {
         }
         if (key !== Qt.Key_Down || !(field.activeFocus || field.editing))
             return false
-        if (retryButton) {
-            InputKeys.focus(retryButton)
+        if (firstAction) {
+            InputKeys.focus(firstAction)
             return true
         }
         if (queryReady)
@@ -349,12 +352,15 @@ FocusScope {
                     Reason {
                         visible: failure.inlineWarning
                         Layout.fillWidth: false
-                        Layout.maximumWidth: Math.max(0, failureLoader.width - retryAction.implicitWidth - Metrics.gapPx
-                                                      - (failureAccounts.visible ? failureAccounts.implicitWidth
-                                                                                   + Metrics.gapPx : 0))
+                        Layout.maximumWidth: Math.max(0, failureLoader.width - (retryAction.visible
+                                                                                ? retryAction.implicitWidth
+                                                                                  + Metrics.gapPx : 0) - (
+                                                          failureAccounts.visible ? failureAccounts.implicitWidth
+                                                                                    + Metrics.gapPx : 0))
                     }
                     ActionButton {
                         id: retryAction
+                        visible: Search.canRetry
                         text: "Try again"
                         iconName: "refresh"
                         Accessible.description: Search.warning
@@ -362,7 +368,8 @@ FocusScope {
                     }
                     ActionButton {
                         id: failureAccounts
-                        visible: Search.needsSignIn
+                        visible: Search.needsAccounts
+                        Accessible.description: Search.warning
                         text: "Accounts"
                         onClicked: root.openAccounts()
                     }
@@ -450,7 +457,7 @@ FocusScope {
                     if (section && activeFocus)
                         root.preferredKind = String(section.key || "")
                 }
-                onEdgeUp: root.partial ? InputKeys.focus(root.retryButton) : field.focusField()
+                onEdgeUp: root.partial ? InputKeys.focus(root.firstAction) : field.focusField()
                 onActivated: (section, index, item) => root.activateResult(section, index, item)
 
                 footer: Item {

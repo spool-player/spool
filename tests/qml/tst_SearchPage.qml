@@ -161,7 +161,18 @@ TestCase {
         verify(SurfaceFixture.finishSearch("partial"))
     }
 
+    function test_stoppedAccountAction() {
+        SurfaceFixture.useSearchHub("stopped")
+        Search.search("Film")
+        tryVerify(() => page.showSearchFailure)
+        verify(Utils.text(page, "Accounts"))
+        verify(!Utils.text(page, "Try again"))
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        verify(page.accountsButton.activeFocus)
+    }
+
     function test_signInAction() {
+        ThemeModule.Theme.textEntryFollowsFocus = false
         start("expired")
         verify(SurfaceFixture.finishSearch("expired"))
         tryVerify(() => Utils.text(page, "Sign in again to Living Room. Showing results from your other sources.")
@@ -174,9 +185,10 @@ TestCase {
         page.visible = false
         page.visible = true
         page.forceActiveFocus()
-        tryVerify(() => field.editing)
+        tryVerify(() => field.activeFocus && !field.editing)
         verify(page.routeKey(Qt.Key_Down, "press", false))
-        verify(page.retryButton.activeFocus)
+        verify(page.accountsButton.activeFocus)
+        verify(!Utils.text(page, "Try again"))
     }
 
     function test_cutNotice() {
@@ -190,7 +202,7 @@ TestCase {
         SurfaceFixture.useSearchHub("limit")
         Search.search("Pilot")
         tryVerify(() => !Search.busy)
-        tryVerify(() => Utils.text(page, "There may be more results from Study.") !== null)
+        tryVerify(() => Utils.text(page, "Some films, series or people from Study may be missing.") !== null)
     }
 
     function test_pictures() {

@@ -52,10 +52,10 @@ public:
     {
         Results result;
         result.value = co_await searchItems(query, limit);
-        if (query == "cancelled")
+        if (query == "cancelled" || (query == "retry-cancelled" && retry))
             co_return;
         result.answered = true;
-        if (query == "partial" && !retry)
+        if ((query == "partial" || query == "retry-cancelled") && !retry)
             result.unanswered.insert("missing");
         update(std::move(result));
     }
@@ -166,5 +166,15 @@ SPOOL_TEST_MAIN("search-controller")
     source.waitForCompletion(9);
     require(!controller.busy() && !controller.failed() && controller.resultCount() == 0,
         "a run with no updates must not leave another query's rows");
+    controller.search("retry-cancelled");
+    source.complete("retry-cancelled");
+    source.waitForCompletion(10);
+    const auto warning = controller.warning();
+    controller.retry();
+    source.complete("retry-cancelled");
+    source.waitForCompletion(11);
+    require(
+        !controller.busy() && controller.resultCount() == 1 && !warning.isEmpty() && controller.warning() == warning,
+        "a cancelled retry leaves the last results and their warning intact");
     return 0;
 }

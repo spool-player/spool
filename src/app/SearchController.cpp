@@ -68,6 +68,8 @@ void SearchController::clearStatus()
     m_warning.clear();
     m_limitNotice.clear();
     m_needsSignIn = false;
+    m_needsAccounts = false;
+    m_canRetry = false;
     if (m_failed) {
         m_failed = false;
         emit failedChanged();
@@ -77,8 +79,8 @@ void SearchController::clearStatus()
 void SearchController::start(bool retry)
 {
     m_debounceTimer.stop();
-    clearStatus();
     if (m_query.isEmpty() || !authenticated()) {
+        clearStatus();
         m_searchGeneration.invalidate();
         setBusy(false);
         clearResults();
@@ -86,6 +88,9 @@ void SearchController::start(bool retry)
         return;
     }
 
+    // Until a retry publishes, its previous rows and recovery actions still describe this query.
+    if (!retry)
+        clearStatus();
     const auto generation = m_searchGeneration.next();
     setBusy(true);
     m_submitted = true;
@@ -105,9 +110,9 @@ void SearchController::start(bool retry)
         }
         limited.sort();
         m_limitNotice = results.atLimit.isEmpty() ? QString()
-            : limited.isEmpty()
-            ? QStringLiteral("There may be more results.")
-            : QStringLiteral("There may be more results from %1.").arg(limited.join(QStringLiteral(", ")));
+            : limited.isEmpty()                   ? QStringLiteral("Some films, series or people may be missing.")
+                                : QStringLiteral("Some films, series or people from %1 may be missing.")
+                                      .arg(limited.join(QStringLiteral(", ")));
         QStringList missing;
         QStringList expired;
         for (const auto& account : std::as_const(results.unanswered)) {
@@ -127,23 +132,31 @@ void SearchController::start(bool retry)
             messages.append(QStringLiteral("Showing results from your other sources."));
         m_warning = messages.join(QStringLiteral(". "));
         m_needsSignIn = !expired.isEmpty();
+        m_needsAccounts = m_needsSignIn || !results.stopped.isEmpty();
+        m_canRetry = !(results.unanswered - results.signIn - results.stopped).isEmpty();
         setResults(std::move(results.value));
         emit resultsChanged();
     };
     Async::runLatest(
         this, m_api->searchProgressively(m_query, kRowLimit, std::move(update), retry), m_searchGeneration, generation,
-        [this, answered] {
+        [this, answered, retry] {
             if (!answered->has_value()) {
-                clearResults();
-                emit resultsChanged();
-            } else if (!answered->value() && !m_warning.isEmpty()) {
-                m_failed = true;
-                emit failedChanged();
+                if (!retry) {
+                    clearResults();
+                    emit resultsChanged();
+                }
+            } else {
+                const bool failed = !answered->value() && !m_warning.isEmpty();
+                if (m_failed != failed) {
+                    m_failed = failed;
+                    emit failedChanged();
+                }
             }
             setBusy(false);
         },
         [this](const std::exception_ptr& error) {
             clearResults();
+            m_canRetry = true;
             m_failed = true;
             emit failedChanged();
             setBusy(false);

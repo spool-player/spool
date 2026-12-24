@@ -37,6 +37,7 @@ public:
         QSet<QString> signIn;
         bool answered = false;
         QSet<QString> atLimit;
+        QSet<QString> stopped;
     };
     using SearchUpdate = std::function<void(Results)>;
     // Keep user edits in the source rows that a progressive update or retry will merge again.

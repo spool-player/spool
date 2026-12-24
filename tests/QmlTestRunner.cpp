@@ -281,6 +281,10 @@ public:
         resetSearch();
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", m_credentials.path().toUtf8());
         m_picture = std::make_unique<SpoolTests::SearchFixture>();
+        if (state == "stopped") {
+            const auto id = m_picture->add("Jo", "Study");
+            m_picture->hub.removeSource(id);
+        }
         if (state == "broken" || state == "partial")
             m_picture->add("Jo", "Living Room", { { "failureCode", "offline" } });
         if (state == "partial")

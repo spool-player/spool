@@ -109,6 +109,44 @@ SPOOL_TEST_MAIN("source-hub")
         require(fixture.search.episodeResults()->count() == 80 && fixture.search.limitNotice().contains("Study"),
             "a single server returning a full page discloses its limit");
     }
+    {
+        SpoolTests::SearchFixture fixture;
+        const auto jo = fixture.add("Jo", "Study");
+        fixture.database.flush();
+        ProviderRegistry missing(&fixture.database);
+        missing.setInstallDirectory(fixture.directory.filePath("no-modules"));
+        missing.loadModules();
+        SourceHub hub(&missing);
+        hub.addSource(&fixture.downloads);
+        QCoro::waitFor(missing.restore());
+        require(missing.expectedAccountIds().contains(jo) && !hub.source(jo), "enabled account awaits its module");
+        SearchController search(&hub, nullptr);
+        search.search("film");
+        waitUntil([&] { return !search.busy(); }, "missing provider search settles");
+        require(search.failed() && search.warning().contains("Jo on Study"),
+            "missing provider names the saved account in the warning");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        fixture.add("Jo", "Study");
+        const auto alex = fixture.add("Alex", "Kitchen", { { "delayedReads", true }, { "failureCode", "offline" } });
+        fixture.run("film");
+        const auto good = fixture.search.movieResults()->get(0).id;
+        fixture.fail(alex, "action_cancelled");
+        fixture.run({});
+        require(fixture.search.resultCount() == 1 && fixture.search.movieResults()->get(0).id == good
+                && fixture.search.warning().contains("Kitchen"),
+            "a cancelled retry keeps the earlier answer and warning");
+        fixture.fail(alex, {});
+        fixture.search.retry();
+        require(fixture.search.busy(), "retry waits for the delayed server");
+        fixture.hub.removeSource(alex);
+        waitUntil([&] { return !fixture.search.busy(); }, "lost source retry settles");
+        require(fixture.search.resultCount() == 1 && fixture.search.movieResults()->get(0).id == good
+                && fixture.search.warning().contains("Kitchen") && fixture.search.needsAccounts()
+                && !fixture.search.canRetry(),
+            "a disappearing source leaves the earlier answer and an Accounts action");
+    }
     DatabaseManager database;
     require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "database opens");
     const QString installs = directory.filePath(QStringLiteral("providers"));
