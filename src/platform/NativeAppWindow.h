@@ -21,6 +21,7 @@ class NativeAppWindow final : public QQuickView {
     Q_PROPERTY(int overlayHeight READ overlayHeight NOTIFY overlayRevisionChanged)
     Q_PROPERTY(qint64 systemMemoryBytes READ systemMemoryBytes CONSTANT)
     Q_PROPERTY(bool touchLevelsAvailable READ touchLevelsAvailable CONSTANT)
+    Q_PROPERTY(double ownScreenBrightness READ ownScreenBrightness)
     Q_PROPERTY(bool fullScreen READ fullScreen NOTIFY fullScreenChanged)
     Q_PROPERTY(bool hdrOutput READ hdrOutput NOTIFY hdrOutputChanged)
     Q_PROPERTY(qreal hdrSdrWhiteNits READ hdrSdrWhiteNits NOTIFY hdrOutputChanged)
@@ -108,13 +109,16 @@ public:
     // The buzz a handset gives when a long press takes. Silent where there is
     // no such thing, and where the user has turned it off.
     Q_INVOKABLE void hapticLongPress();
-    // The panel's brightness and the device's media volume, 0 to 1, for a
-    // finger on the picture. A brightness below 0 hands the panel back.
+    // Whether a finger on the picture may set levels, and the panel's
+    // brightness for it, 0 to 1. What this window asked for is below 0 while
+    // the panel is left to the device, and asking for that hands it back.
     bool touchLevelsAvailable() const;
+    double ownScreenBrightness() const
+    {
+        return m_ownScreenBrightness;
+    }
     Q_INVOKABLE double screenBrightness() const;
     Q_INVOKABLE void setScreenBrightness(double level);
-    Q_INVOKABLE double mediaVolume() const;
-    Q_INVOKABLE void setMediaVolume(double level);
 #ifdef Q_OS_MACOS
     Q_INVOKABLE void setTitlebarVisible(bool visible);
     void configureMacOSTitlebar();
@@ -256,6 +260,7 @@ private:
     Qt::MouseButton m_pointerNavigationButton = Qt::NoButton;
     std::unique_ptr<PlatformData> m_platform;
     bool m_immersive = false;
+    double m_ownScreenBrightness = -1;
 };
 
 } // namespace Spool

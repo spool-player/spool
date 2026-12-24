@@ -26,6 +26,8 @@ TestCase {
         property int skipped: 0
         property int exits: 0
         property var filled: null
+        property bool appVolumeAvailable: true
+        readonly property var player: speaker
 
         function hideControls() {
             controlsVisible = false
@@ -33,8 +35,8 @@ TestCase {
         function showControlsFromPointer() {
             controlsVisible = true
         }
-        function seekPreviewBy(delta) {
-            preview += delta
+        function dragSeekTo(offset) {
+            preview = offset
             previews++
         }
         function commitSeekPreview() {
@@ -43,8 +45,10 @@ TestCase {
         function cancelSeekPreview() {
             cancels++
         }
-        function touchSkip(delta) {
+        property int runTotal: 0
+        function touchSkip(delta, total) {
             skipped += delta
+            runTotal = total
         }
         function setPictureFilled(fill) {
             filled = fill
@@ -58,26 +62,36 @@ TestCase {
     QtObject {
         id: device
         property bool touchLevelsAvailable: true
-        property real brightness: 0.5
-        property real volume: 0.5
+        // What the phone's own slider says until the app asks for something else.
+        readonly property real systemBrightness: 0.5
+        property real ownScreenBrightness: -1
+        readonly property real brightness: screenBrightness()
         function screenBrightness() {
-            return brightness
+            return ownScreenBrightness < 0 ? systemBrightness : ownScreenBrightness
         }
         function setScreenBrightness(value) {
-            brightness = value
+            ownScreenBrightness = value
         }
-        function mediaVolume() {
-            return volume
-        }
-        function setMediaVolume(value) {
+    }
+
+    // The app's own volume: the phone's is not a film's to change.
+    QtObject {
+        id: speaker
+        property int volume: 50
+        property bool muted: false
+        function setVolume(value) {
             volume = value
+        }
+        function setMuted(value) {
+            muted = value
         }
     }
 
     // The glass stays where it is; the player under the finger moves with it.
     Item {
         id: glass
-        anchors.fill: parent
+        width: parent.width
+        height: parent.height
 
         Item {
             anchors.fill: parent
@@ -103,7 +117,11 @@ TestCase {
         overlay.preview = overlay.previews = overlay.commits = overlay.cancels = overlay.skipped = overlay.exits = 0
         overlay.filled = null
         device.touchLevelsAvailable = true
-        device.brightness = device.volume = 0.5
+        device.ownScreenBrightness = -1
+        speaker.volume = 50
+        speaker.muted = false
+        surface.visible = true
+        glass.width = testCase.width
     }
 
     function tap(x, y) {
@@ -139,8 +157,8 @@ TestCase {
         compare(overlay.previews, 0)
         compare(overlay.commits, 0)
         compare(overlay.skipped, 0)
-        compare(device.brightness, 0.5)
-        compare(device.volume, 0.5)
+        compare(device.ownScreenBrightness, -1)
+        compare(speaker.volume, 50)
         compare(overlay.exits, 0)
     }
 
@@ -165,12 +183,37 @@ TestCase {
         compare(overlay.skipped, 10)
         tap(710, 190)
         compare(overlay.skipped, 20)
+        compare(overlay.runTotal, 20)
         wait(300)
         compare(overlay.controlsVisible, false, "skipping leaves the picture clear")
         wait(500)
         tap(100, 200)
         tap(100, 200)
         compare(overlay.skipped, 10)
+    }
+
+    function test_secondTapCountsFromWhenItLands() {
+        tap(700, 200)
+        wait(120)
+        const touch = touchEvent(glass)
+        touch.press(0, glass, 700, 200).commit()
+        wait(200)
+        compare(overlay.controlsVisible, false, "the first tap waits for the second to lift")
+        touch.release(0, glass, 700, 200).commit()
+        compare(overlay.skipped, 10)
+        wait(300)
+        compare(overlay.controlsVisible, false)
+    }
+
+    function test_pinchForgetsTheTapBeforeIt() {
+        tap(700, 200)
+        const touch = touchEvent(glass)
+        touch.press(0, glass, 350, 200).press(1, glass, 450, 200).commit()
+        wait(20)
+        touch.release(0, glass, 350, 200).release(1, glass, 450, 200).commit()
+        wait(350)
+        compare(overlay.controlsVisible, false)
+        untouched()
     }
 
     function test_tapsOnDifferentSidesAreNotADoubleTap() {
@@ -181,23 +224,37 @@ TestCase {
 
     function test_dragAcrossSeeksOnceOnRelease() {
         const touch = drag(300, 200, 500, 205, false)
-        verify(overlay.preview > 20 && overlay.preview < 50, "previewed " + overlay.preview)
+        // 200 px, less the stretch that made it a drag, at 0.25 s each.
+        compare(overlay.preview, (200 - surface.slop * 2) * surface.secondsPerPixel)
         compare(overlay.commits, 0)
         touch.release(0, glass, 500, 205).commit()
         compare(overlay.commits, 1)
         compare(overlay.controlsVisible, false)
     }
 
-    function test_dragBackToTheStartSeeksNowhere() {
-        const touch = drag(300, 200, 500, 200, false)
-        for (let x = 480; x >= 320; x -= 20)
+    function test_dragBackToTheStartSeeksNowhere_data() {
+        return [
+                    {
+                        tag: "forward and back",
+                        out: 500
+                    },
+                    {
+                        tag: "backward and forth",
+                        out: 100
+                    }
+                ]
+    }
+
+    function test_dragBackToTheStartSeeksNowhere(data) {
+        const touch = drag(300, 200, data.out, 200, false)
+        verify(Math.abs(overlay.preview) > 20)
+        for (let i = 1; i <= 10; ++i) {
+            const x = data.out + (300 - data.out) * i / 10
             touch.move(0, glass, x, 200).commit()
-        touch.move(0, glass, 340, 200).commit()
-        while (Math.abs(surface.soughtSeconds) >= 1) {
-            const next = surface.lastX - surface.soughtSeconds / surface.secondsPerPixel
-            touch.move(0, glass, next, 200).commit()
+            arrive(x, 200)
         }
-        touch.release(0, glass, surface.lastX, 200).commit()
+        compare(overlay.preview, 0, "back under the place it went down")
+        touch.release(0, glass, 300, 200).commit()
         compare(overlay.commits, 0)
         compare(overlay.cancels, 1)
     }
@@ -238,16 +295,94 @@ TestCase {
     function test_sidesSetBrightnessAndVolume() {
         drag(100, 250, 104, 130)
         verify(device.brightness > 0.7)
-        compare(device.volume, 0.5)
+        compare(speaker.volume, 50)
         drag(700, 130, 700, 330)
-        verify(device.volume < 0.3)
+        verify(speaker.volume < 30)
         drag(400, 100, 400, 300)
         compare(overlay.previews, 0)
         compare(overlay.commits, 0)
         device.touchLevelsAvailable = false
-        device.brightness = 0.5
+        device.ownScreenBrightness = -1
         drag(100, 250, 100, 130)
-        compare(device.brightness, 0.5)
+        compare(device.ownScreenBrightness, -1)
+    }
+
+    function test_secondFingerPutsALevelBack_data() {
+        return [
+                    {
+                        tag: "brightness",
+                        x: 100
+                    },
+                    {
+                        tag: "volume",
+                        x: 700
+                    }
+                ]
+    }
+
+    function test_secondFingerPutsALevelBack(data) {
+        speaker.muted = true
+        const touch = drag(data.x, 250, data.x, 130, false)
+        verify(device.ownScreenBrightness > 0.7 || speaker.volume > 20)
+        compare(speaker.muted, data.tag === "brightness", "turning it up is asking to hear it")
+        touch.stationary(0).press(1, glass, 400, 200).commit()
+        wait(20)
+        compare(device.ownScreenBrightness, -1, "the phone's own brightness again")
+        compare(speaker.volume, 50)
+        compare(speaker.muted, true)
+        touch.release(0, glass, data.x, 130).release(1, glass, 400, 200).commit()
+        compare(device.ownScreenBrightness, -1)
+        compare(speaker.volume, 50)
+    }
+
+    // The controls come up with the scrub, beneath the finger, and are no
+    // longer picture.
+    function test_secondFingerEndsAScrubOverTheControls() {
+        const touch = drag(300, 300, 500, 345, false)
+        compare(surface.gesture, "seek")
+        touch.stationary(0).press(1, glass, 400, 150).commit()
+        wait(20)
+        compare(overlay.cancels, 1, "no scrub is left behind")
+        touch.release(1, glass, 400, 150).commit()
+        touch.release(0, glass, 500, 345).commit()
+        compare(overlay.commits, 0)
+        tap(400, 200)
+        compare(overlay.controlsVisible, true, "the next touch starts afresh")
+    }
+
+    function test_pinchFromTheSystemEdgeIsNotOurs() {
+        const touch = touchEvent(glass)
+        touch.press(0, glass, 300, 200).press(1, glass, 794, 200).commit()
+        for (let i = 1; i <= 8; ++i)
+            touch.move(0, glass, 300 - i * 12, 200).move(1, glass, 794, 200).commit()
+        wait(30)
+        touch.release(0, glass, 204, 200).release(1, glass, 794, 200).commit()
+        compare(overlay.filled, null)
+    }
+
+    function test_interruptedScrubIsDropped_data() {
+        return [
+                    {
+                        tag: "folded",
+                        interrupt: () => glass.width = 500
+                    },
+                    {
+                        tag: "hidden",
+                        interrupt: () => surface.visible = false
+                    }
+                ]
+    }
+
+    function test_interruptedScrubIsDropped(data) {
+        const touch = drag(300, 200, 480, 200, false)
+        compare(surface.gesture, "seek")
+        data.interrupt()
+        compare(overlay.cancels, 1)
+        touch.move(0, glass, 420, 200).commit()
+        wait(20)
+        touch.release(0, glass, 420, 200).commit()
+        compare(overlay.commits, 0)
+        compare(overlay.previews > 0 && overlay.cancels === 1, true)
     }
 
     function test_pinchFillsAndFitsWithoutSeeking() {
@@ -283,10 +418,12 @@ TestCase {
         overlay.canMinimize = true
         drag(100, 60, 100, 90)
         compare(overlay.exits, 0, "a short pull springs back")
+        tap(400, 200)
+        compare(surface.pullOffset, 0, "touching it on the way back does not strand it")
         tryCompare(surface, "pullOffset", 0)
         drag(400, 60, 400, 260)
         compare(overlay.exits, 1)
-        compare(device.brightness, 0.5)
+        compare(device.ownScreenBrightness, -1)
     }
 
     function test_controlsKeepTheirTouches() {

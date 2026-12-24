@@ -112,11 +112,6 @@ double NativeAppWindow::screenBrightness() const
     return 0;
 }
 void NativeAppWindow::setScreenBrightness(double) { }
-double NativeAppWindow::mediaVolume() const
-{
-    return 0;
-}
-void NativeAppWindow::setMediaVolume(double) { }
 
 QString NativeAppWindow::windowId() const
 {

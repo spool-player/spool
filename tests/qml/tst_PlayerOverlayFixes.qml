@@ -138,6 +138,10 @@ TestCase {
         property string groupId: ""
         property string groupName: ""
         property var groups: []
+        property var seeks: []
+        function requestSeek(seconds) {
+            seeks = seeks.concat([seconds])
+        }
         signal groupChanged
         function refreshGroups() {
         }
@@ -1012,6 +1016,45 @@ TestCase {
         testCase.height = Math.min(600, testCase.Window.window.height)
         ThemeModule.Metrics.viewportWidth = testCase.width
         ThemeModule.Metrics.viewportHeight = testCase.height
+    }
+
+    // In a group the server moves everyone, this player included. One that
+    // seeks by itself is pulled back.
+    function test_doubleTapInAGroupAsksTheGroup() {
+        capabilities.groupPlayback = true
+        group.enabled = true
+        group.seeks = []
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            overlay.touchSkip(10, 10)
+            overlay.touchSkip(10, 20)
+            compare(player.positionSeconds, 15, "nothing moves before the group does")
+            compare(group.seeks, [25, 35], "a further tap adds to one still on its way")
+            player.positionSeconds = 35
+            overlay.touchSkip(-10, -10)
+            compare(group.seeks, [25, 35, 25])
+        } finally {
+            capabilities.groupPlayback = false
+            group.enabled = false
+        }
+    }
+
+    // Dragged past either end of the film and back, the finger is over the
+    // place it started from again.
+    function test_scrubPastTheEndsComesBack() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.dragSeekTo(-40)
+        compare(overlay.scrubSeconds, 0)
+        overlay.dragSeekTo(0)
+        compare(overlay.scrubSeconds, 15)
+        overlay.dragSeekTo(200)
+        compare(overlay.scrubSeconds, 90)
+        overlay.dragSeekTo(5)
+        compare(overlay.scrubSeconds, 20)
+        overlay.cancelSeekPreview()
+        compare(overlay.scrubbing, false)
     }
 
     // The surface that reads swipes on the picture covers the whole player. A

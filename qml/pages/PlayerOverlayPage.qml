@@ -654,12 +654,21 @@ FocusScope {
     }
 
     // A double tap on the picture. The picture is what is being watched, so
-    // the controls stay as they are; the tap shows its own feedback.
-    function touchSkip(delta) {
+    // the controls stay as they are; the tap shows its own feedback. A group
+    // moves only once its server has answered, so there a run of taps counts
+    // from where the first one found the film.
+    property real touchSkipAnchor: 0
+    function touchSkip(delta, total) {
         if (!canSeek || !hasPlayer)
             return
         scrubbing = false
-        player.previewSeekBy(delta)
+        if (syncPlayActive) {
+            if (total === delta)
+                touchSkipAnchor = player.seekAnchorSeconds()
+            seekTo(touchSkipAnchor + total)
+        } else {
+            player.previewSeekBy(delta)
+        }
         maybeRestartAutohide()
     }
 
@@ -688,6 +697,21 @@ FocusScope {
             scrubbing = true
         }
         scrubSeconds = clampSeconds(scrubSeconds + delta)
+    }
+
+    // A finger scrubbing across the picture says how far it is from where it
+    // went down, not how far it has just moved: a drag stopped by either end
+    // of the film still comes back to where it began.
+    property real dragSeekAnchor: 0
+    function dragSeekTo(offset) {
+        if (!hasPlayer || !canSeek)
+            return
+        showControls("timeline")
+        if (!scrubbing) {
+            dragSeekAnchor = player.seekAnchorSeconds()
+            scrubbing = true
+        }
+        scrubSeconds = clampSeconds(dragSeekAnchor + offset)
     }
 
     function showRemoteSeekPreview(seconds, active) {

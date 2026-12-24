@@ -213,12 +213,9 @@ public class SpoolActivity extends QtActivity {
         runOnUiThread(() -> getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
     }
 
-    public float screenBrightness()
+    /** What the slider in the shade says, close enough to start a drag from. */
+    public float systemBrightness()
     {
-        float own = getWindow().getAttributes().screenBrightness;
-        if (own >= 0)
-            return own;
-        // What the slider in the shade says, close enough to start a drag from.
         return Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128) / 255f;
     }
 
@@ -231,28 +228,5 @@ public class SpoolActivity extends QtActivity {
                                                     : Math.max(0.01f, Math.min(1f, level));
             getWindow().setAttributes(attributes);
         });
-    }
-
-    public float mediaVolume()
-    {
-        AudioManager manager = getSystemService(AudioManager.class);
-        int loudest = manager == null ? 0 : manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-        return loudest > 0 ? manager.getStreamVolume(AudioManager.STREAM_MUSIC) / (float)loudest : 0;
-    }
-
-    public void setMediaVolume(float level)
-    {
-        AudioManager manager = getSystemService(AudioManager.class);
-        if (manager == null || manager.isVolumeFixed())
-            return;
-        int loudest = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-        int step = Math.round(Math.max(0f, Math.min(1f, level)) * loudest);
-        if (step == manager.getStreamVolume(AudioManager.STREAM_MUSIC))
-            return;
-        try {
-            manager.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0);
-        } catch (SecurityException doNotDisturb) {
-            // Do Not Disturb may forbid it; the picture's own feedback stays.
-        }
     }
 }

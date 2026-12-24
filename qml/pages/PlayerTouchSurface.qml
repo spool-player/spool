@@ -10,7 +10,8 @@ MultiPointTouchArea {
     objectName: "playerTouchSurface"
 
     required property var overlay
-    // Brightness and volume of the device; absent where there are none to set.
+    // The brightness of the device; absent where a finger cannot set it. The
+    // volume is the player's own, so that nothing outlives the film.
     property var levels: null
     property var blockedAt: function (x, y) {
         return false
@@ -24,7 +25,8 @@ MultiPointTouchArea {
 
     property string gesture: ""
     // Which part of the picture was touched. Everything after that is measured
-    // against the window, since a pull carries this surface along.
+    // against the window, since a pull carries this surface along. A gesture
+    // keeps this start: going back to it takes a drag back.
     property real pressX: 0
     property real startX: 0
     property real startY: 0
@@ -33,12 +35,17 @@ MultiPointTouchArea {
     property bool edgeTouch: false
     property real pinchStart: 0
     property real level: 0
+    // What to put back if the gesture turns out not to have been one.
+    property var levelBefore: null
     property real soughtSeconds: 0
     property real fallSpeed: 0
     // How far the player has been pulled down towards the mini-player.
     property real pullOffset: 0
     property int skipSide: 0
     property int skipped: 0
+    // This touch landed soon enough after a tap to be its second, however long
+    // it then takes to lift.
+    property bool secondTap: false
 
     readonly property bool canSkip: overlay.canSeek && overlay.hasPlayer
     readonly property bool levelsAvailable: Boolean(levels && levels.touchLevelsAvailable) && !overlay.audioOnly
@@ -63,14 +70,23 @@ MultiPointTouchArea {
             overlay.showControlsFromPointer()
     }
 
+    function nearEdge(x, y) {
+        return x < systemEdge || x > width - systemEdge || y < systemEdge || y > height - systemEdge
+    }
+
+    function endSkips() {
+        skipRun.stop()
+        skipSide = 0
+        skipped = 0
+    }
+
     function skip(side) {
-        singleTap.stop()
         if (skipSide !== side)
             skipped = 0
         skipSide = side
         skipped += skipSeconds
         skipRun.restart()
-        overlay.touchSkip(side * skipSeconds)
+        overlay.touchSkip(side * skipSeconds, side * skipped)
         feedback.show(side < 0 ? "replay_10" : "forward_10", qsTr("%1 seconds").arg(skipped), -1, side)
     }
 
@@ -78,15 +94,22 @@ MultiPointTouchArea {
     // makes it a skip; once skipping, every further tap adds to it.
     function tapped(x) {
         const side = sideOf(x)
-        if (side !== 0 && skipRun.running && skipSide === side)
+        if (secondTap)
             return skip(side)
-        if (side !== 0 && singleTap.running && singleTap.side === side)
-            return skip(side)
-        singleTap.stop()
         if (side === 0)
             return toggleControls()
         singleTap.side = side
         singleTap.restart()
+    }
+
+    function tapPending(side) {
+        return side !== 0 && ((singleTap.running && singleTap.side === side) || (skipRun.running && skipSide === side))
+    }
+
+    function forgetTaps() {
+        singleTap.stop()
+        secondTap = false
+        endSkips()
     }
 
     function decide(dx, dy) {
@@ -94,7 +117,7 @@ MultiPointTouchArea {
         const along = Math.abs(dy)
         if (Math.max(across, along) < slop)
             return
-        singleTap.stop()
+        forgetTaps()
         if (edgeTouch) {
             gesture = "none"
         } else if (across > along * 1.5) {
@@ -108,7 +131,7 @@ MultiPointTouchArea {
                 gesture = dy > 0 ? "pull" : "none"
             else if (levelsAvailable && pressX < width / 3)
                 begin("brightness")
-            else if (levelsAvailable && pressX > width * 2 / 3)
+            else if (levelsAvailable && overlay.appVolumeAvailable && pressX > width * 2 / 3)
                 begin("volume")
             else
                 gesture = "none"
@@ -119,34 +142,46 @@ MultiPointTouchArea {
 
     function begin(next) {
         gesture = next
-        startX = lastX
-        startY = lastY
         soughtSeconds = 0
-        if (next === "brightness")
+        if (next === "brightness") {
+            levelBefore = levels.ownScreenBrightness
             level = levels.screenBrightness()
-        else if (next === "volume")
-            level = levels.mediaVolume()
+        } else if (next === "volume") {
+            const player = overlay.player
+            levelBefore = {
+                volume: player.volume,
+                muted: player.muted
+            }
+            level = player.muted ? 0 : player.volume / 100
+        }
     }
 
     function setLevel(value) {
         level = Math.max(0, Math.min(1, value))
-        if (gesture === "brightness")
+        if (gesture === "brightness") {
             levels.setScreenBrightness(level)
-        else
-            levels.setMediaVolume(level)
+        } else {
+            overlay.player.setMuted(false)
+            overlay.player.setVolume(Math.round(level * 100))
+        }
         feedback.show(gesture === "brightness" ? "brightness_6" : level > 0 ? "volume_up" : "volume_off", "", level, 0)
     }
 
+    // The stretch that made it a drag counts for nothing, on either side of
+    // where the finger went down.
+    function seekOffset(dx) {
+        return Math.sign(dx) * Math.max(0, Math.abs(dx) - slop * 2) * secondsPerPixel
+    }
+
     function moved(x, y) {
-        const dx = x - lastX
         const dy = y - lastY
         lastX = x
         lastY = y
         if (gesture === "touch") {
             decide(x - startX, y - startY)
         } else if (gesture === "seek") {
-            soughtSeconds += dx * secondsPerPixel
-            overlay.seekPreviewBy(dx * secondsPerPixel)
+            soughtSeconds = seekOffset(x - startX)
+            overlay.dragSeekTo(soughtSeconds)
         } else if (gesture === "brightness" || gesture === "volume") {
             setLevel(level - dy / Math.max(1, height * 0.7))
         } else if (gesture === "pull") {
@@ -164,6 +199,11 @@ MultiPointTouchArea {
                 overlay.commitSeekPreview()
             else
                 overlay.cancelSeekPreview()
+        } else if (!keep && ended === "brightness") {
+            levels.setScreenBrightness(levelBefore)
+        } else if (!keep && ended === "volume") {
+            overlay.player.setVolume(levelBefore.volume)
+            overlay.player.setMuted(levelBefore.muted)
         } else if (ended === "pull") {
             const leave = keep && (pullOffset > height * 0.25 || (fallSpeed > 500 && pullOffset > slop))
             if (leave)
@@ -173,6 +213,22 @@ MultiPointTouchArea {
             tapped(pressX)
         }
     }
+
+    // Folded, hidden or left for another window in the middle of a touch: what
+    // it was measured against is gone, so the rest of it means nothing.
+    function interrupt() {
+        finish(false)
+        forgetTaps()
+        settle.complete()
+        gesture = first.pressed || second.pressed ? "none" : ""
+    }
+
+    onWidthChanged: interrupt()
+    onHeightChanged: interrupt()
+    onVisibleChanged: interrupt()
+    onEnabledChanged: interrupt()
+    Window.onActiveChanged: if (!Window.active)
+                                interrupt()
 
     touchPoints: [
         TouchPoint {
@@ -185,23 +241,33 @@ MultiPointTouchArea {
 
     onPressed: {
         if (first.pressed && second.pressed) {
-            // Both fingers can land in the same event.
-            if (gesture === "none" || blockedAt(first.x, first.y) || blockedAt(second.x, second.y))
-                return
+            // Both fingers can land in the same event. Whatever the first was
+            // doing ends here, over the controls it brought up included.
+            const pinch = gesture !== "none" && !blockedAt(first.x, first.y) && !blockedAt(second.x, second.y) &&
+                  !nearEdge(first.startX, first.startY) && !nearEdge(second.startX, second.startY)
             finish(false)
-            gesture = "pinch"
+            forgetTaps()
+            gesture = pinch ? "pinch" : "none"
             pinchStart = spread()
             return
         }
         const point = first.pressed ? first : second
-        settle.stop()
+        // A player still on its way back up arrives first.
+        settle.complete()
         pressX = point.x
         startX = lastX = point.sceneX
         startY = lastY = point.sceneY
         fallSpeed = 0
-        edgeTouch = point.x < systemEdge || point.x > width - systemEdge || point.y < systemEdge || point.y > height
-                - systemEdge
+        edgeTouch = nearEdge(point.x, point.y)
         gesture = blockedAt(point.x, point.y) ? "none" : "touch"
+        if (gesture === "touch") {
+            secondTap = tapPending(sideOf(pressX))
+            singleTap.stop()
+            // Held where it is until the finger lifts.
+            skipRun.stop()
+            if (!secondTap)
+                endSkips()
+        }
     }
 
     onUpdated: {
@@ -240,10 +306,7 @@ MultiPointTouchArea {
     Timer {
         id: skipRun
         interval: 650
-        onTriggered: {
-            root.skipSide = 0
-            root.skipped = 0
-        }
+        onTriggered: root.endSkips()
     }
 
     NumberAnimation {

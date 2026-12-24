@@ -10,6 +10,8 @@
 
 #include <video/out/android_overlay.h>
 
+#include <algorithm>
+
 namespace Spool {
 
 struct NativeAppWindow::PlatformData {
@@ -205,26 +207,17 @@ bool NativeAppWindow::touchLevelsAvailable() const
 
 double NativeAppWindow::screenBrightness() const
 {
+    if (m_ownScreenBrightness >= 0)
+        return m_ownScreenBrightness;
     const QJniObject activity = spoolActivity();
-    return activity.isValid() ? double(activity.callMethod<jfloat>("screenBrightness")) : 0;
+    return activity.isValid() ? double(activity.callMethod<jfloat>("systemBrightness")) : 0;
 }
 
 void NativeAppWindow::setScreenBrightness(double level)
 {
+    m_ownScreenBrightness = level < 0 ? -1 : std::min(level, 1.0);
     if (const QJniObject activity = spoolActivity(); activity.isValid())
         activity.callMethod<void>("setScreenBrightness", "(F)V", jfloat(level));
-}
-
-double NativeAppWindow::mediaVolume() const
-{
-    const QJniObject activity = spoolActivity();
-    return activity.isValid() ? double(activity.callMethod<jfloat>("mediaVolume")) : 0;
-}
-
-void NativeAppWindow::setMediaVolume(double level)
-{
-    if (const QJniObject activity = spoolActivity(); activity.isValid())
-        activity.callMethod<void>("setMediaVolume", "(F)V", jfloat(level));
 }
 
 QString NativeAppWindow::windowId() const
