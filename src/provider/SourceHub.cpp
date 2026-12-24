@@ -135,6 +135,9 @@ struct SourceHub::SearchRun {
     int limit = 0;
     quint64 serial = 0;
     SearchUpdate update;
+    QSet<QString> unanswered;
+    QSet<QString> signIn;
+    bool answered = false;
 
     // Rank before merging: the best answer wins deterministically and keeps
     // its account-scoped activation and artwork identities intact. The other
@@ -277,7 +280,7 @@ struct SourceHub::SearchRun {
         std::vector<MovieItem> items;
         items.reserve(std::min(identities.size(), size_t(limit)));
         for (const Identity& identity : identities) {
-            if (items.size() >= size_t(limit))
+            if (!update && items.size() >= size_t(limit))
                 break;
             items.push_back(*ranked[identity.shown].item);
             if (!alternates || identity.members.size() < 2)
@@ -2177,33 +2180,46 @@ QCoro::Task<std::vector<SourceHub::SearchTarget>> SourceHub::searchPlan()
     co_return plan;
 }
 
-QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, SearchUpdate update)
+QString SourceHub::searchSourceName(const QString& accountId) const
+{
+    const auto origin = originOf(scoped(accountId, QStringLiteral("search")));
+    const QString name = origin.value(QStringLiteral("serverName")).toString();
+    // The normal badge may fall back to a host or address. Keep that out of error messages.
+    static const QRegularExpression address(QStringLiteral(R"([:/@]|\S+\.\S+)"));
+    if (!name.isEmpty() && name != origin.value(QStringLiteral("address")).toString()
+        && !address.match(name).hasMatch())
+        return name;
+    return origin.value(QStringLiteral("providerName")).toString();
+}
+
+QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, SearchUpdate update, bool retry)
 {
     const QPointer<SourceHub> guard(this);
-    // Whatever the last query still has in flight is no longer wanted.
     const quint64 serial = ++m_searchSerial;
+    auto previous = std::exchange(m_retrySearch, {});
     for (const Entry& entry : std::as_const(m_entries))
         m_registry->cancelSourceScope(entry.accountId, QStringLiteral("search"));
-    auto run = std::make_shared<SearchRun>();
-    run->plan = co_await searchPlan();
+    auto plan = co_await searchPlan();
     if (!guard || serial != m_searchSerial)
         co_return;
+    // Retain each successful account's original rows so a retry still ranks
+    // and merges all copies together. Never reuse another viewer's rows.
+    const bool resume = retry && previous && previous->plan == plan && previous->query == folded(searchTerm);
+    auto run = resume ? std::move(previous) : std::make_shared<SearchRun>();
+    run->plan = std::move(plan);
     run->query = folded(searchTerm);
     run->limit = limit;
     run->providerLimit = limit;
     run->serial = serial;
-    run->update = [guard, update = std::move(update)](std::vector<MovieItem> items) {
-        if (!guard)
-            return;
-        for (MovieItem& item : items)
-            guard->applyLocalPlaybackState(item);
-        update(std::move(items));
-    };
+    run->update = std::move(update);
     if (run->plan.empty()) {
         run->update({});
         co_return;
     }
     co_await runSearch(run, std::move(searchTerm));
+    run->update = {};
+    if (guard && serial == m_searchSerial && !run->unanswered.isEmpty())
+        m_retrySearch = std::move(run);
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::searchForControl(
@@ -2238,8 +2254,11 @@ QCoro::Task<void> SourceHub::runSearch(std::shared_ptr<SearchRun> run, QString s
     // Every account is asked before any answer is awaited, and each answer
     // is shown as it lands rather than when the slowest server is done.
     std::vector<QCoro::Task<void>> pending;
-    for (size_t index = 0; guard && index < run->plan.size(); ++index)
-        pending.push_back(searchOne(run, index, searchTerm));
+    const auto retry = run->unanswered;
+    for (size_t index = 0; guard && index < run->plan.size(); ++index) {
+        if (retry.isEmpty() || retry.contains(run->plan[index].accountId))
+            pending.push_back(searchOne(run, index, searchTerm));
+    }
     for (auto& task : pending)
         co_await std::move(task);
 }
@@ -2257,17 +2276,31 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
         if (!guard || !provider || source(accountId) != provider || (run->serial && run->serial != m_searchSerial))
             co_return;
         run->found[index] = collapseMultiEpisodeItems(scopedItems(std::move(items), accountId));
-        if (run->update) {
-            QHash<QString, QStringList> alternates;
-            auto merged = run->merged(&alternates);
-            rememberAlternates(*run, alternates);
-            run->update(std::move(merged));
-        }
+        run->answered = true;
+        run->unanswered.remove(accountId);
+        run->signIn.remove(accountId);
     } catch (const std::exception& error) {
         if (!run->scope.isEmpty() && run->plan.size() == 1)
             throw;
-        if (guard && (!run->serial || run->serial == m_searchSerial))
-            qWarning().noquote() << "hub: search results unavailable from" << failureSource(guard, accountId, error);
+        if (!guard || !provider || source(accountId) != provider || (run->serial && run->serial != m_searchSerial))
+            co_return;
+        const auto code = QString::fromUtf8(error.what());
+        if (code == QStringLiteral("action_cancelled") || code == QStringLiteral("cancelled"))
+            co_return;
+        run->unanswered.insert(accountId);
+        if (classifyItemLookupFailure(code) == ItemLookupFailure::AccountLevel)
+            run->signIn.insert(accountId);
+        else
+            run->signIn.remove(accountId);
+        qWarning().noquote() << "hub: search results unavailable from" << failureSource(guard, accountId, error);
+    }
+    if (run->update) {
+        QHash<QString, QStringList> alternates;
+        auto merged = run->merged(&alternates);
+        rememberAlternates(*run, alternates);
+        for (MovieItem& item : merged)
+            applyLocalPlaybackState(item);
+        run->update({ std::move(merged), run->unanswered, run->signIn, run->answered });
     }
 }
 
@@ -2275,7 +2308,9 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::searchItems(QString searchTerm, i
 {
     std::vector<MovieItem> latest;
     co_await searchProgressively(
-        std::move(searchTerm), limit, [&latest](std::vector<MovieItem> items) { latest = std::move(items); });
+        std::move(searchTerm), limit, [&latest](Results results) { latest = std::move(results.value); });
+    if (latest.size() > size_t(limit))
+        latest.resize(size_t(limit));
     co_return latest;
 }
 

@@ -6,6 +6,7 @@
 #include "app/ArtworkService.h"
 #include "app/HomeModelController.h"
 #include "app/LibraryPrefetchController.h"
+#include "app/SearchController.h"
 #include "cache/DatabaseManager.h"
 #include "common/AsyncTask.h"
 #include "common/MetaJson.h"
@@ -149,10 +150,17 @@ SPOOL_TEST_MAIN("source-hub")
         auto retiredHub = std::make_unique<SourceHub>(&registry);
         const auto delayed = add("fixture.test", "delayed", { { QStringLiteral("delayedReads"), true } });
         waitUntil([&] { return retiredHub->source(delayed); }, "the delayed source is running");
+        int supersededUpdates = 0;
+        auto superseded
+            = retiredHub->searchProgressively("old", 8, [&](SearchSource::Results) { ++supersededUpdates; });
+        const int beforeReplacement = supersededUpdates;
+        QCoro::waitFor(retiredHub->searchProgressively("new", 8, [](SearchSource::Results) { }));
+        QCoro::waitFor(std::move(superseded));
+        require(supersededUpdates == beforeReplacement, "superseded search does not publish late updates");
         int updates = 0;
         auto details = retiredHub->fetchItemDetails(SourceHub::scoped(delayed, QStringLiteral("delayed")));
         auto search
-            = retiredHub->searchProgressively(QStringLiteral("delayed"), 8, [&](std::vector<MovieItem>) { ++updates; });
+            = retiredHub->searchProgressively(QStringLiteral("delayed"), 8, [&](SearchSource::Results) { ++updates; });
         retiredHub.reset();
         const int before = updates;
         bool retired = false;
@@ -459,9 +467,9 @@ SPOOL_TEST_MAIN("source-hub")
 
     int updates = 0;
     std::vector<MovieItem> found;
-    QCoro::waitFor(hub.searchProgressively(QStringLiteral("film"), 80, [&](std::vector<MovieItem> items) {
+    QCoro::waitFor(hub.searchProgressively(QStringLiteral("film"), 80, [&](SearchSource::Results results) {
         ++updates;
-        found = std::move(items);
+        found = std::move(results.value);
     }));
     require(updates >= 2, "results arrive as each account answers");
     QStringList s3;
@@ -577,7 +585,7 @@ SPOOL_TEST_MAIN("source-hub")
         }
         std::vector<MovieItem> results;
         QCoro::waitFor(identityHub.searchProgressively(
-            QStringLiteral("zz"), 80, [&](std::vector<MovieItem> items) { results = std::move(items); }));
+            QStringLiteral("zz"), 80, [&](SearchSource::Results batch) { results = std::move(batch.value); }));
         QSet<QString> actual;
         for (const MovieItem& item : results)
             actual.insert(SourceHub::rawId(item.id));
@@ -730,6 +738,56 @@ SPOOL_TEST_MAIN("source-hub")
         require(limited.size() == 2 && SourceHub::rawId(limited[0].id) == QStringLiteral("imdb")
                 && SourceHub::rawId(limited[1].id) == QStringLiteral("tvdb"),
             "duplicate rows do not consume the final ranked result limit");
+
+        const auto fail = [&](const QString& account, const QString& code) {
+            QCoro::waitFor(
+                identityHub.call(account, QStringLiteral("setFailure"), { { QStringLiteral("code"), code } }));
+        };
+        fail(second, "offline");
+        SearchSource::Results batch;
+        auto collect = [&](SearchSource::Results result) { batch = std::move(result); };
+        QCoro::waitFor(identityHub.searchProgressively("film", 80, collect));
+        require(batch.answered && !batch.value.empty() && batch.unanswered == QSet<QString> { second },
+            "the successful rows and unanswered account arrive together");
+        SearchController search(&identityHub, nullptr);
+        const auto settle = [&] { waitUntil([&] { return !search.busy(); }, "search settled"); };
+        search.search("film");
+        settle();
+        require(!search.failed() && search.resultCount() > 0 && !search.warning().isEmpty()
+                && !search.warning().contains("media.example"),
+            "partial search uses a safe name");
+        fail(first, "http_401");
+        fail(second, {});
+        search.retry();
+        settle();
+        require(!search.failed() && search.warning().isEmpty() && search.resultCount() == int(results.size()),
+            "retry asks only the missing account and merges recovered copies");
+        fail(second, "offline");
+        search.search("broken");
+        settle();
+        require(search.failed() && search.needsSignIn() && !search.resultCount(),
+            "all failed, including an expired sign-in");
+        fail(first, "action_cancelled");
+        fail(second, "cancelled");
+        int cancelledUpdates = 0;
+        QCoro::waitFor(
+            identityHub.searchProgressively("cancel", 80, [&](SearchSource::Results) { ++cancelledUpdates; }));
+        require(!cancelledUpdates, "cancellation does not publish failures");
+        fail(first, {});
+        fail(second, {});
+        for (int group = 0; group < 3; ++group) {
+            QVariantList episodes;
+            for (int i = group * 80; i < std::min(200, (group + 1) * 80); ++i) {
+                const QString id = QStringLiteral("episode-%1").arg(i);
+                episodes.append(QVariantMap { { "id", id }, { "title", "Pilot" }, { "type", "Episode" } });
+            }
+            identityAccount(QStringLiteral("episodes-%1").arg(group), "Shows", episodes);
+        }
+        search.search("Pilot");
+        settle();
+        require(search.episodeResults()->count() == 80 && search.movieResults()->count() >= 3
+                && search.clipped() == QStringList { "episodes" },
+            "200 higher-ranked episodes cannot displace films");
     }
 
     registry.useAccount(wide);

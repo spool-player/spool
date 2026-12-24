@@ -12,12 +12,27 @@ FocusScope {
 
     property var shell
     readonly property bool directionRelease: true
-    readonly property bool queryReady: Search.query.length >= 2
+    readonly property bool queryReady: Search.query.length >= 2 || Search.submitted
     readonly property bool showSuggestions: !queryReady && Search.suggestions.count > 0
     readonly property bool showSearchFailure: queryReady && Search.failed && !Search.busy
     readonly property var results: resultsLoader.item
     readonly property var suggestionsRow: suggestionsLoader.item
+    readonly property bool partial: queryReady && !Search.busy && !Search.failed && Search.warning.length > 0
     readonly property Item retryButton: failureLoader.item ? failureLoader.item.action : null
+    readonly property Item accountsButton: failureLoader.item ? failureLoader.item.accounts : null
+    readonly property bool accountsFocused: Boolean(accountsButton && accountsButton.activeFocus)
+    readonly property bool actionFocused: accountsFocused || Boolean(retryButton && retryButton.activeFocus)
+
+    function rowBadge(kind, model) {
+        return Search.clipped.includes(kind) ? {
+                                                   "text": "Showing the first " + model.count
+                                               } : null
+    }
+
+    function openAccounts() {
+        if (shell)
+            shell.pushRoute("accounts")
+    }
     // Keep the last result kind while the search page is resident.
     property string preferredKind: "movies"
 
@@ -94,9 +109,17 @@ FocusScope {
     }
 
     function routeKey(key, phase, repeat) {
-        if (retryButton && retryButton.activeFocus) {
-            if (key === Qt.Key_Up && phase !== "release")
-                field.focusField()
+        if (actionFocused) {
+            if (phase !== "release") {
+                if (key === Qt.Key_Up)
+                    field.focusField()
+                else if (key === Qt.Key_Down && partial && results)
+                    results.focusPreferred(preferredKind)
+                else if (key === Qt.Key_Right && Search.needsSignIn)
+                    InputKeys.focus(accountsButton)
+                else if (key === Qt.Key_Left)
+                    InputKeys.focus(retryButton)
+            }
             return InputKeys.isDirection(key)
         }
         if (phase === "release" && InputKeys.isDirection(key)) {
@@ -126,7 +149,7 @@ FocusScope {
         }
         if (key !== Qt.Key_Down || !(field.activeFocus || field.editing))
             return false
-        if (showSearchFailure) {
+        if (retryButton) {
             InputKeys.focus(retryButton)
             return true
         }
@@ -146,6 +169,10 @@ FocusScope {
     }
 
     function activate() {
+        if (accountsFocused) {
+            openAccounts()
+            return
+        }
         if (retryButton && retryButton.activeFocus) {
             retrySearch()
             return
@@ -173,8 +200,7 @@ FocusScope {
     }
 
     function back() {
-        if (!(suggestionsRow && suggestionsRow.activeFocus) && !(results && results.activeFocus) && !(retryButton
-                                                                                                      && retryButton.activeFocus))
+        if (!(suggestionsRow && suggestionsRow.activeFocus) && !(results && results.activeFocus) && !actionFocused)
             return false
         field.focusField()
         return true
@@ -182,7 +208,7 @@ FocusScope {
 
     function retrySearch() {
         field.focusField()
-        Search.submit()
+        Search.retry()
     }
 
     readonly property real keyboardInset: {
@@ -272,7 +298,77 @@ FocusScope {
             Layout.fillHeight: true
             visible: !root.queryReady && !root.showSuggestions && !Search.suggestionsBusy
             title: "Start typing"
-            detail: "Enter at least two characters."
+            detail: "Press Enter to search for one character."
+        }
+
+        Loader {
+            id: failureLoader
+            Layout.fillWidth: true
+            Layout.fillHeight: root.showSearchFailure
+            visible: root.showSearchFailure || root.partial
+            active: visible
+
+            sourceComponent: ColumnLayout {
+                property alias action: retryAction
+                property alias accounts: failureAccounts
+                spacing: Metrics.scaled(14)
+
+                Item {
+                    visible: root.showSearchFailure
+                    Layout.fillHeight: true
+                }
+
+                AppText {
+                    visible: root.showSearchFailure
+                    Layout.fillWidth: true
+                    text: "Couldn't search"
+                    font.pixelSize: Metrics.titleSizePx
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: root.showSearchFailure || width < Metrics.scaled(760) ? 1 : 2
+                    columnSpacing: Metrics.gapPx
+                    rowSpacing: Metrics.scaled(14)
+
+                    SecondaryText {
+                        Layout.fillWidth: true
+                        text: Search.warning || "Check your connection to the server, then try again."
+                        textFormat: Text.PlainText
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                        Component.onCompleted: Accessible.announce(text, Accessible.Polite)
+                        horizontalAlignment: root.showSearchFailure ? Text.AlignHCenter : Text.AlignLeft
+                        wrapMode: Text.Wrap
+                    }
+
+                    RowLayout {
+                        Layout.alignment: root.showSearchFailure ? Qt.AlignHCenter : Qt.AlignLeft
+                        Layout.maximumWidth: parent.width
+                        ActionButton {
+                            id: retryAction
+                            text: "Try again"
+                            iconName: "refresh"
+                            Accessible.description: Search.warning
+                            onClicked: root.retrySearch()
+                        }
+                        ActionButton {
+                            id: failureAccounts
+                            visible: Search.needsSignIn
+                            text: "Accounts"
+                            onClicked: root.openAccounts()
+                        }
+                    }
+                }
+
+                Item {
+                    visible: root.showSearchFailure
+                    Layout.fillHeight: true
+                }
+            }
         }
 
         RetainedLoader {
@@ -286,18 +382,21 @@ FocusScope {
                 sections: [
                     {
                         "key": "movies",
+                        "headerBadge": root.rowBadge("movies", Search.movieResults),
                         "title": "Movies",
                         "model": Search.movieResults,
                         "cardBadge": root.sourceBadge
                     },
                     {
                         "key": "series",
+                        "headerBadge": root.rowBadge("series", Search.seriesResults),
                         "title": "Series",
                         "model": Search.seriesResults,
                         "cardBadge": root.sourceBadge
                     },
                     {
                         "key": "episodes",
+                        "headerBadge": root.rowBadge("episodes", Search.episodeResults),
                         "title": "Episodes",
                         "model": Search.episodeResults,
                         "useSeriesPoster": true,
@@ -305,7 +404,22 @@ FocusScope {
                         "cardBadge": root.sourceBadge
                     },
                     {
+                        "key": "people",
+                        "headerBadge": root.rowBadge("people", Search.peopleResults),
+                        "title": "People",
+                        "model": Search.peopleResults,
+                        "cardBadge": root.sourceBadge
+                    },
+                    {
+                        "key": "music",
+                        "headerBadge": root.rowBadge("music", Search.musicResults),
+                        "title": "Music",
+                        "model": Search.musicResults,
+                        "cardBadge": root.sourceBadge
+                    },
+                    {
                         "key": "other",
+                        "headerBadge": root.rowBadge("other", Search.otherResults),
                         "title": "More",
                         "model": Search.otherResults,
                         "cardBadge": root.sourceBadge
@@ -320,13 +434,13 @@ FocusScope {
                     if (section && activeFocus)
                         root.preferredKind = String(section.key || "")
                 }
-                onEdgeUp: field.focusField()
+                onEdgeUp: root.partial ? InputKeys.focus(root.retryButton) : field.focusField()
                 onActivated: (section, index, item) => root.activateResult(section, index, item)
 
                 footer: Item {
                     width: stack.width
                     height: stack.height
-                    visible: Search.resultCount === 0 && !Search.busy
+                    visible: Search.resultCount === 0 && !Search.busy && !root.partial
 
                     AppText {
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -335,52 +449,6 @@ FocusScope {
                         font.pixelSize: Metrics.bodySizePx + Metrics.scaled(10)
                         font.weight: Font.DemiBold
                     }
-                }
-            }
-        }
-
-        Loader {
-            id: failureLoader
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: root.showSearchFailure
-            active: visible
-
-            sourceComponent: ColumnLayout {
-                property alias action: retryAction
-                spacing: Metrics.scaled(14)
-
-                Item {
-                    Layout.fillHeight: true
-                }
-
-                AppText {
-                    Layout.fillWidth: true
-                    text: "Couldn't search"
-                    font.pixelSize: Metrics.titleSizePx
-                    font.weight: Font.DemiBold
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                }
-
-                SecondaryText {
-                    Layout.fillWidth: true
-                    text: "Check your connection to the server, then try again."
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                }
-
-                ActionButton {
-                    id: retryAction
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.maximumWidth: parent.width
-                    text: "Try again"
-                    iconName: "refresh"
-                    onClicked: root.retrySearch()
-                }
-
-                Item {
-                    Layout.fillHeight: true
                 }
             }
         }

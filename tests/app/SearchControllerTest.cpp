@@ -44,6 +44,19 @@ public:
             throw;
         }
     }
+    QString searchSourceName(const QString&) const override
+    {
+        return QStringLiteral("Study");
+    }
+    QCoro::Task<void> searchProgressively(QString query, int limit, SearchUpdate update, bool retry) override
+    {
+        Results result;
+        result.value = co_await searchItems(query, limit);
+        result.answered = true;
+        if (query == "partial" && !retry)
+            result.unanswered.insert("missing");
+        update(std::move(result));
+    }
     QCoro::Task<std::vector<MovieItem>> fetchSearchSuggestions(int) override
     {
         co_return std::vector<MovieItem> {};
@@ -124,5 +137,25 @@ SPOOL_TEST_MAIN("search-controller")
     controller.setQuery("x");
     controller.clear();
     require(emptyResets == 0, "short queries and repeated clears leave empty result models intact");
+    controller.setQuery("9");
+    controller.submit();
+    require(source.requests.contains("9"), "explicit submit searches a one-character title");
+    source.complete("9", true);
+    source.waitForCompletion(5);
+    require(controller.failed() && !controller.busy(), "a failed search is not an empty answer");
+    controller.submit();
+    source.complete("9");
+    source.waitForCompletion(6);
+    require(!controller.failed() && controller.resultCount() == 1, "retry recovers the search");
+    controller.search("partial");
+    source.complete("partial");
+    source.waitForCompletion(7);
+    require(!controller.failed() && controller.warning() == "No answer from Study" && controller.resultCount() == 1,
+        "partial search retains results and identifies the missing source");
+    controller.retry();
+    source.complete("partial");
+    source.waitForCompletion(8);
+    require(!controller.failed() && controller.warning().isEmpty() && controller.resultCount() == 1,
+        "successful retry clears the partial failure");
     return 0;
 }

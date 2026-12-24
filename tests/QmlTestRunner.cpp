@@ -213,6 +213,22 @@ public:
         auto awaitable = qCoro(future);
         co_return co_await awaitable.takeResult();
     }
+    QString searchSourceName(const QString&) const override
+    {
+        return QStringLiteral("Living Room");
+    }
+    QCoro::Task<void> searchProgressively(QString query, int limit, SearchUpdate update, bool) override
+    {
+        Results result;
+        result.value = co_await searchItems(query, limit);
+        result.answered = true;
+        if (query == "partial" || query == "expired") {
+            result.unanswered.insert("source");
+            if (query == "expired")
+                result.signIn = result.unanswered;
+        }
+        update(std::move(result));
+    }
     QCoro::Task<std::vector<Spool::MovieItem>> fetchSearchSuggestions(int) override
     {
         co_return std::vector<Spool::MovieItem> {};
