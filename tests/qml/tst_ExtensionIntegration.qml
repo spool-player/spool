@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import QtTest
+import Spool as Spool
 import "../../qml/pages" as Pages
 import "../../qml/shell" as Shell
 import "../../qml/theme"
@@ -36,6 +37,23 @@ TestCase {
             anchors.fill: parent
             visible: false
         }
+        Shell.KeyRouter {
+            anchors.fill: parent
+            activeTarget: conflictPrompt.item
+            focus: conflictPrompt.active
+            Shell.SettingsConflictPrompt {
+                id: conflictPrompt
+                syncController: SettingsSync
+                available: !shellLoader.active
+            }
+        }
+        Loader {
+            id: shellLoader
+            anchors.fill: parent
+            active: false
+            focus: active
+            sourceComponent: Shell.AppShell {}
+        }
         Shell.ProviderSurface {
             id: surface
             anchors.fill: parent
@@ -56,6 +74,11 @@ TestCase {
         target: Metrics
         property: "zoomPercent"
         value: Settings.uiScalePercent
+    }
+    SignalSpy {
+        id: announcements
+        target: accessibilityProbe
+        signalName: "announcement"
     }
 
     function cycle() {
@@ -86,6 +109,142 @@ TestCase {
             image.save(path)
         }
     }
+    function test_conflictInShell() {
+        tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
+        const key = "theme/accent"
+        const before = Settings.values[key]
+        // Exercise the remote path without loading the desktop file picker.
+        const wasTV = Spool.Platform.isTV
+        Spool.Platform.isTV = true
+        shellLoader.active = true
+        const shell = shellLoader.item
+        verify(shell)
+        SettingsSync.setSettingEnabled(key, false)
+        Settings.setValue(key, "1")
+        Integration.changeAccountSetting("first", key, "2")
+        SettingsSync.resetSettingOverrides()
+        cycle()
+        verify(SettingsSync.settingConflicts[key])
+        const stack = findChild(shell, "shellRouteStack")
+        verify(shell.otherOverlayInputOwned && !shell.playerHoldsScreen)
+        compare(shell.activeTarget, stack, "wait for the startup screen to clear")
+        App.playbackTransition = true
+        stack.startupSettled = true
+        tryCompare(shell, "otherOverlayInputOwned", false)
+        verify(shell.playerHoldsScreen && !shell.playerExpanded)
+        compare(shell.activeTarget, stack, "the next episode still owns the screen")
+        compare(shell.overlayInputOwned, false)
+        App.playbackTransition = false
+        tryVerify(() => shell.activeTarget !== stack && shell.activeTarget.buttons[0].activeFocus)
+        keyClick(Qt.Key_Down)
+        verify(shell.activeTarget.buttons[1].activeFocus)
+        keyClick(Qt.Key_Back)
+        tryCompare(shell, "activeTarget", stack)
+        compare(SettingsSync.status, "conflict")
+        compare(record("first", key), "2")
+        SettingsSync.retry()
+        tryVerify(() => shell.activeTarget !== stack && shell.activeTarget.buttons[0].activeFocus)
+        verify(shell.back())
+        compare(shell.activeTarget, stack)
+        compare(SettingsSync.status, "conflict")
+        SettingsSync.retry()
+        tryVerify(() => shell.activeTarget !== stack && shell.activeTarget.buttons[0].activeFocus)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Select)
+        compare(shell.activeTarget, stack)
+        shellLoader.active = false
+        Spool.Platform.isTV = wasTV
+        tryVerify(() => record("first", key) === "1")
+        Settings.setValue(key, before)
+        cycle()
+    }
+
+    function test_conflictsTogether() {
+        tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
+        const keys = ["theme/accent", "theme/technicalMetadata", "subtitles/textColor"]
+        const before = keys.map(key => Settings.values[key])
+        const here = ["1", "Hidden", "#ffff00"]
+        const there = ["2", "On details only", "#00ffff"]
+        function disagree() {
+            SettingsSync.setSettingsEnabled(keys, false)
+            for (let i = 0; i < keys.length; ++i) {
+                Settings.setValue(keys[i], here[i])
+                Integration.changeAccountSetting("first", keys[i], there[i])
+            }
+            SettingsSync.resetSettingOverrides()
+            cycle()
+            tryVerify(() => conflictPrompt.item && conflictPrompt.item.buttons[0].activeFocus)
+            tryVerify(() => Object.keys(SettingsSync.settingConflicts).length === 3)
+        }
+        function restore() {
+            keys.forEach((key, i) => Settings.setValue(key, before[i]))
+            cycle()
+            tryVerify(() => !SettingsSync.busy && keys.every((key, i) => Settings.values[key] === before[i] && record(
+                                                                             "first", key) === before[i] && state(
+                                                                             key).status === "synced"))
+        }
+        announcements.clear()
+        disagree()
+        const dialog = conflictPrompt.item
+        verify(accessibilityProbe.inspect(dialog).description.includes("1 of 3"), dialog.Accessible.description)
+        tryVerify(() => announcements.signalArguments.some(args => args[0] === dialog && args[1].includes("1 of 3")
+                                                                   && args[2] === Accessible.Assertive))
+        compare(dialog.buttons.length, 5)
+        compare(accessibilityProbe.inspect(dialog.buttons[3]).name, "Keep this device’s for all")
+        compare(accessibilityProbe.inspect(dialog.buttons[4]).name, "Use the account’s for all")
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => dialog.Accessible.description.includes("2 of 3") && dialog.buttons[0].activeFocus)
+        tryVerify(() => announcements.signalArguments.some(args => args[0] === dialog && args[1].includes("2 of 3")))
+        // A zoomed dialog can be taller than the viewport. Remote focus
+        // needs to bring the final answer on screen before Select.
+        Settings.setValue("appearance/uiScalePercent", 180)
+        tryCompare(Metrics, "zoomPercent", 180)
+        verify(waitForRendering(dialog))
+        for (let i = 0; i < 4; ++i)
+            keyClick(Qt.Key_Down)
+        verify(dialog.buttons[4].activeFocus)
+        tryVerify(() => {
+            const button = dialog.buttons[4]
+            const top = button.mapToItem(scene, 0, 0).y
+            return top >= 0 && top + button.height <= scene.height
+        })
+        keyClick(Qt.Key_Select)
+        tryVerify(() => !conflictPrompt.active && Settings.values[keys[1]] === there[1] && Settings.values[keys[2]]
+                        === there[2] && record("first", keys[0]) === here[0])
+        Settings.setValue("appearance/uiScalePercent", 100)
+        tryCompare(Metrics, "zoomPercent", 100)
+        restore()
+        disagree()
+        const keepAll = conflictPrompt.item.buttons[3]
+        verify(waitForRendering(keepAll))
+        const touch = touchEvent(keepAll)
+        touch.press(0, keepAll).commit()
+        touch.release(0, keepAll).commit()
+        tryVerify(() => !conflictPrompt.active && keys.every((key, i) => record("first", key) === here[i]))
+        restore()
+    }
+
+    function test_deviceFontOptIn() {
+        if (!Settings.systemSubtitleFonts.length)
+            skip("System fonts unavailable on this platform")
+        tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
+        const key = "subtitles/font"
+        const before = Settings.values[key]
+        const font = "system:" + Settings.systemSubtitleFonts[0]
+        SettingsSync.setSettingEnabled(key, false)
+        Settings.setValue(key, font)
+        tryVerify(() => Settings.values[key] === font)
+        SettingsSync.setSettingEnabled(key, true)
+        cycle()
+        compare(Settings.values[key], font)
+        compare(record("first", key), font)
+        Settings.setValue(key, before)
+        cycle()
+        SettingsSync.resetSettingOverrides()
+        cycle()
+    }
+
     function test_endToEnd() {
         tryVerify(() => testCase.Window.window.active && Qt.application.state === Qt.ApplicationActive, 10000,
         "Provider integration requires a natively active application window")
@@ -197,12 +356,47 @@ TestCase {
         cycle()
         compare(Settings.values["theme/reducedMotion"], false)
         compare(record("first", "theme/reducedMotion"), true)
+        Settings.setValue("theme/technicalMetadata", "Hidden")
+        tryCompare(Settings.values, "theme/technicalMetadata", "Hidden")
+        Integration.changeAccountSetting("first", "theme/technicalMetadata", "On details only")
         SettingsSync.resetSettingOverrides()
         cycle()
         verify(!SettingsSync.customized)
         verify(state("theme/reducedMotion").enabled)
-        compare(Settings.values["theme/reducedMotion"], true)
+        // Only reduced motion changed here alone. Technical details changed on both devices.
+        compare(record("first", "theme/technicalMetadata"), "On details only")
+        compare(Settings.values["theme/technicalMetadata"], "Hidden")
+        tryVerify(() => conflictPrompt.item && conflictPrompt.item.buttons[0].activeFocus)
+        const description = conflictPrompt.item.Accessible.description
+        for (const text of ["Technical details", "This device · Never", "Account · Details page only"])
+            verify(description.includes(text), description)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !conflictPrompt.active)
+        compare(SettingsSync.status, "conflict")
+        compare(record("first", "theme/technicalMetadata"), "On details only")
+        cycle()
+        tryVerify(() => conflictPrompt.item && conflictPrompt.item.buttons[0].activeFocus)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => !conflictPrompt.active && Settings.values["theme/technicalMetadata"] === "On details only")
+        compare(Settings.values["theme/reducedMotion"], false)
+        tryVerify(() => !record("first", "theme/reducedMotion") && state("theme/reducedMotion").status === "synced",
+        10000)
         verify(!state("playback/maxStreamingHeight").enabled)
+
+        SettingsSync.setSettingEnabled("theme/technicalMetadata", false)
+        Settings.setValue("theme/technicalMetadata", "Hidden")
+        Integration.changeAccountSetting("first", "theme/technicalMetadata", "Always")
+        SettingsSync.setSettingEnabled("theme/technicalMetadata", true)
+        cycle()
+        tryVerify(() => conflictPrompt.item)
+        const keepHere = conflictPrompt.item.buttons[1]
+        verify(waitForRendering(keepHere))
+        const touch = touchEvent(keepHere)
+        touch.press(0, keepHere).commit()
+        touch.release(0, keepHere).commit()
+        tryVerify(() => !conflictPrompt.active && record("first", "theme/technicalMetadata") === "Hidden", 10000)
 
         // Account replacement during a delayed HTTP snapshot cannot apply A's
         // in-flight response to B or alter the explicitly selected sync source.

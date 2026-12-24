@@ -516,6 +516,8 @@ void removedGroupAccount()
     waitUntil([&] { return group->enabled(); }, "group joins before account removal");
     app.revokeAccountIdentity("another-account");
     require(group->enabled(), "removing another account leaves the group alone");
+    emit f.hub->accountRemovalStarted(f.account);
+    require(group->enabled(), "staging a removal leaves group membership intact until the save succeeds");
     app.revokeAccountIdentity(f.account);
     group->handleEvent(f.account, { { "type", "joined" }, { "groupId", "room" } });
     require(!group->enabled() && group->currentGroupName().isEmpty() && group->participants().isEmpty()

@@ -33,6 +33,7 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTimeZone>
+#include <QTimer>
 
 #include <algorithm>
 #include <optional>
@@ -231,7 +232,9 @@ void jsonSamples(SourceHub& hub, const QString& directory)
             "download list version 2 loads, and an interrupted download is paused");
         require(downloads.statusFor(u"0123abcd:episode-2"_s).value(u"id"_s) == episode.value(u"id"_s),
             "a download still covers every episode in its file");
-        require(gone.value(u"state"_s) == u"failed"_s, "a download whose file is gone says so");
+        require(gone.value(u"state"_s) == u"complete"_s
+                && gone.value(u"error"_s).toString().contains(u"Drive not connected"_s),
+            "a missing download stays complete with an availability notice");
     }
 
     const QString path = QDir(directory).filePath(u"watch-history.json"_s);
@@ -590,15 +593,22 @@ void missingDatabase(const QString& directory)
     require(read(file) != before, "history of an account the viewer removed still goes");
 }
 
-void damagedAccountList(const QString& directory)
+// The earlier sign-in in the partial copy either has a scope of its own or
+// shares the first eight characters of its ID with a viewer who stays.
+void damagedAccountList(const QString& directory, const QString& prior)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
     DatabaseManager database;
     require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "account database opens");
     const QString key(ProviderAccountsKey);
-    const QString damaged = uR"({"accounts":[{"id":"%1"},{"id":"truncated)"_s.arg(account);
+    const auto peer = u"4567cdef-0000-4000-8000-000000000002"_s;
+    const auto damaged
+        = uR"({"accounts":[{"id":"%1","key":"viewer","label":"Private name","module":"fixture.native"},)"
+          R"({"id":"%2","key":"viewer","label":"Peer","module":"fixture.other"},{"id":"truncated)"_s.arg(account, peer);
     const auto keys = QStringList { u"settingsSync/overrides"_s, u"settingsSync/audioFilterRecovery"_s };
-    const auto controls = uR"({"%1":{"key":"private","outputSecret":"secret"},"gone":{"key":"other"}})"_s.arg(account);
+    const auto controls
+        = uR"({"%1":{"key":"private","outputSecret":"secret"},"%2":{"key":"peer"},"gone":{"key":"other"}})"_s.arg(
+            account, peer);
     for (const auto& control : keys)
         database.saveSetting(control, controls);
     database.saveSetting(u"settingsSync/enabled"_s, u"false"_s);
@@ -632,19 +642,229 @@ void damagedAccountList(const QString& directory)
     };
     emit registry.accountsChanged();
     checkControls();
+    const auto returning = registry.finishSetup({},
+        { { "module", "fixture.native" }, { "account", "viewer" }, { "label", "Returning" },
+            { "configuration", QVariantMap {} } });
+    SpoolTests::waitUntil([&] { return registry.accountSaved(returning); }, "a returning viewer signs in again");
+    require(returning != account, "a new sign-in has a different local ID");
+    require(CredentialStore::save(account, uR"({"token":"old"})"_s), "store the earlier sign-in");
+    const SeriesTrackScope oldSeries { account, u"series"_s };
+    database.saveSeriesTrackPreference(oldSeries, TrackKind::Audio, SeriesTrackPreference { u"lang:en"_s, 1, false });
+    const auto ledger = u"settingsSync/state/"_s + account;
+    database.saveSetting(ledger, "private ledger");
+    const auto partial = key + u"/invalid/partial"_s;
+    database.saveSetting(partial,
+        uR"({"accounts":[{"id":"%1","key":"viewer","label":"Old account","module":"fixture.native","origins":[)"_s.arg(
+            prior));
+    const auto fragment = key + u"/invalid/fragment"_s;
+    database.saveSetting(fragment, uR"({"accounts":[{"activationIdentity":"Private fragment","detail":)"_s);
     ProviderRegistry reopened(&database);
     addNativeSource(reopened, directory);
     QCoro::waitFor(reopened.restore());
+    // Everything the earlier sign-in left outside the account list, beside
+    // the same data of a viewer who has not been removed.
+    SourceHub hub(&reopened);
+    QObject::connect(&hub, &SourceHub::homeOwnersChanged, &database, &DatabaseManager::retainHomePayloads);
+    QSettings views;
+    QStringList saved;
+    for (const auto& owner : { account, peer }) {
+        saved.append(SourceHub::scoped(owner, "library"));
+        views.setValue(libraryViewSettingsKey(owner, saved.last()), "saved");
+        require(QDir().mkpath(localStateDirectory(directory, owner)), "local progress exists");
+        database.saveHomePayload(owner, 1, QJsonObject { { "resumeItems", "Private title" } });
+    }
+    views.setValue("home/libraryOrder", saved);
+    views.setValue("home/hiddenLibraries", saved);
+    LibraryListModel libraries;
+    TlsTrustController trust;
+    ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+    connectAccountCleanup(reopened, libraries, trust, artwork, directory, directory);
+    const auto traces = [&](const QString& owner) {
+        const auto library = SourceHub::scoped(owner, "library");
+        return QList<bool> { views.contains(libraryViewSettingsKey(owner, library)),
+            views.value("home/libraryOrder").toStringList().contains(library),
+            libraries.hiddenLibraryIds().contains(library), QDir(localStateDirectory(directory, owner)).exists(),
+            !QCoro::waitFor(database.loadHomePayloadAsync(owner, 1)).isEmpty() };
+    };
+    require(!traces(account).contains(false), "the earlier sign-in left viewing data in every store");
+    // No sync controller on this registry. The removal transaction itself
+    // must clean the controls and ledger, even if sync never loads.
+    checkControls();
+    const auto state = QDir(directory).filePath(u"state.sqlite"_s);
+    alter(state,
+        u"CREATE TRIGGER reject_backup BEFORE UPDATE ON kv WHEN old.key GLOB 'providers/accounts/2/invalid/*' "
+        "BEGIN SELECT RAISE(ABORT, 'cannot redact copy'); END"_s);
+    reopened.removeAccount(returning);
+    SpoolTests::waitUntil([&] { return !reopened.removingAccount(returning); }, "failed removal settles");
+    require(reopened.accountSaved(returning) && QCoro::waitFor(database.loadSettingAsync(backup)) == damaged
+            && QCoro::waitFor(database.loadSettingAsync(ledger)) == "private ledger"
+            && !CredentialStore::load(account).isEmpty()
+            && QCoro::waitFor(database.loadSeriesTrackPreferences(oldSeries)).audio && !traces(account).contains(false),
+        "failure to scrub a damaged copy rolls back the entire removal");
+    checkControls();
+    alter(state, u"DROP TRIGGER reject_backup"_s);
+    // Another connection can briefly own the writer lock. Reading the
+    // backup first and then trying to upgrade skips SQLite's busy timeout.
+    {
+        auto writer = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"other-writer"_s);
+        writer.setDatabaseName(state);
+        require(writer.open(), "a competing writer opens the state database");
+        QSqlQuery transaction(writer);
+        require(transaction.exec(u"BEGIN IMMEDIATE"_s), "a competing writer holds the lock");
+        reopened.removeAccount(returning);
+        bool released = false;
+        QTimer::singleShot(100, [&] {
+            require(transaction.exec(u"COMMIT"_s), "the competing writer releases the lock");
+            released = true;
+        });
+        SpoolTests::waitUntil([&] { return released && !reopened.removingAccount(returning); }, "removal settles");
+        require(!reopened.keptAccountIds().contains(returning), "a removal waits out a competing writer");
+    }
+    QSqlDatabase::removeDatabase(u"other-writer"_s);
+    require(!QCoro::waitFor(database.loadSeriesTrackPreferences(oldSeries)).audio,
+        "removing the viewer clears series tracks under the earlier sign-in");
+    SpoolTests::waitUntil([&] { return CredentialStore::load(account).isEmpty(); },
+        "removing the viewer clears the earlier sign-in credential");
+    require(!traces(account).contains(true),
+        "removing the viewer clears Home, local progress and library choices under the earlier sign-in");
+    require(!traces(peer).contains(false), "another viewer in the damaged copy keeps theirs");
+    const auto copy = QCoro::waitFor(database.loadSettingAsync(backup));
+    require(!copy.contains(account) && !copy.contains("Private name") && copy.contains(peer) && copy.contains("Peer")
+            && !reopened.keepSyncState(account) && reopened.keepSyncState(peer),
+        "a new sign-in retires only that module and viewer from the damaged copy");
+    require(!QCoro::waitFor(database.loadSettingAsync(partial)).contains(prior) && !reopened.keepSyncState(prior),
+        "a truncated row with a complete module and key also identifies the viewer");
+    require(!QCoro::waitFor(database.loadSettingAsync(fragment)).contains("Private fragment"),
+        "removal drops private fragments that end before the viewer ID");
+    for (const auto& control : keys) {
+        const auto saved = QCoro::waitFor(database.loadSettingAsync(control));
+        require(!saved.contains(account) && !saved.contains("secret") && saved.contains(peer),
+            "the removed viewer's exclusions and output secret go before the last removal");
+    }
+    require(QCoro::waitFor(database.loadSettingAsync(ledger)).isEmpty(), "the removed viewer's sync ledger goes too");
+    {
+        ProviderRegistry restored(&database);
+        addNativeSource(restored, directory);
+        QCoro::waitFor(restored.restore());
+        require(!restored.keepSyncState(account) && restored.keepSyncState(peer),
+            "a restart cannot bring back the removed viewer from the damaged copy");
+    }
     SettingsSyncController next(&settings, &database, &reopened, nullptr, QByteArray("next-session"));
     QCoro::waitFor(next.loadLocalAsync());
-    checkControls();
     reopened.removeAccount(id);
     SpoolTests::waitUntil([&] { return reopened.keptAccountIds().isEmpty(); }, "last removal committed");
     require(QCoro::waitFor(database.loadSettingAsync(backup, "missing")) == "missing",
         "the last saved removal deletes the set-aside account list");
+    require(!traces(peer).contains(true), "and everything kept for the viewers it named");
     for (const auto& control : keys)
-        require(!QCoro::waitFor(database.loadSettingAsync(control)).contains(account),
-            "the last removal retires sync data protected by the copy");
+        require(!QCoro::waitFor(database.loadSettingAsync(control)).contains(peer),
+            "the last removal retires the remaining sync data protected by the copy");
+}
+
+// Library order and hidden libraries know a viewer only by the start of their
+// ID. Removing one of several who share it must not cost the others.
+void sharedScopeRemovals(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    const auto state = QDir(directory).filePath(u"state.sqlite"_s);
+    const auto live = u"4567cdef-0000-4000-8000-000000000001"_s;
+    const auto waiting = u"4567cdef-0000-4000-8000-000000000002"_s;
+    const auto backedUp = u"4567cdef-0000-4000-8000-000000000003"_s;
+    const auto row = [](const QString& id, const QString& module) {
+        return QJsonObject { { "id", id }, { "module", module }, { "key", id }, { "label", "Viewer" } };
+    };
+    const auto list = [](const QJsonArray& rows) {
+        return QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", rows } }).toJson());
+    };
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "shared scope database opens");
+    const QString key(ProviderAccountsKey);
+    require(database
+                .commitSetting(key,
+                    list({ row(live, u"fixture.native"_s), row(waiting, u"fixture.absent"_s),
+                        row(account, u"fixture.absent"_s) }))
+                .result(),
+        "accounts are saved");
+    require(database.commitSetting(key + u"/invalid/copy"_s, list({ row(backedUp, u"fixture.other"_s) })).result(),
+        "a damaged copy names one more viewer");
+
+    // This launch cannot read the copy, so it does not know that viewer yet.
+    alter(state, u"ALTER TABLE kv RENAME TO kv_away"_s);
+    alter(state,
+        u"CREATE VIEW kv AS SELECT key, CASE WHEN key GLOB 'providers/accounts/2/invalid/*' "
+        "THEN abs(-9223372036854775808) ELSE value END AS value FROM kv_away"_s);
+    ProviderRegistry registry(&database);
+    addNativeSource(registry, directory);
+    SourceHub hub(&registry);
+    QCoro::waitFor(registry.restore());
+    database.flush();
+    alter(state, u"DROP VIEW kv"_s);
+    alter(state, u"ALTER TABLE kv_away RENAME TO kv"_s);
+    require(registry.keptAccountIds() == QSet<QString> { live, waiting, account } && registry.keepSyncState(u"any"_s),
+        "the accounts load without the copy");
+
+    QObject::connect(&hub, &SourceHub::homeOwnersChanged, &database, &DatabaseManager::retainHomePayloads);
+    const auto library = SourceHub::scoped(live, u"library"_s);
+    for (const auto& id : { live, waiting, backedUp })
+        database.saveHomePayload(id, 1, QJsonObject { { "resumeItems", "Private title" } });
+    const auto homes = [&] {
+        QStringList ids;
+        for (const auto& id : { live, waiting, backedUp })
+            if (!QCoro::waitFor(database.loadHomePayloadAsync(id, 1)).isEmpty())
+                ids.append(id);
+        return ids;
+    };
+    QSettings settings;
+    settings.setValue("home/libraryOrder", QStringList { library });
+    settings.setValue("home/hiddenLibraries", QStringList { library });
+    LibraryListModel libraries;
+    TlsTrustController trust;
+    ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+    connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+    const auto remove = [&](const QString& id) {
+        const auto view = libraryViewSettingsKey(id, library);
+        settings.setValue(view, "saved");
+        registry.removeAccount(id);
+        SpoolTests::waitUntil([&] { return !registry.keptAccountIds().contains(id); }, "a removal commits");
+        require(!settings.contains(view), "removal clears what the full ID owns");
+    };
+    const auto kept = [&] {
+        return libraries.hiddenLibraryIds() == QStringList { library }
+        && settings.value("home/hiddenLibraries").toStringList() == QStringList { library }
+        && settings.value("home/libraryOrder").toStringList() == QStringList { library };
+    };
+    remove(live);
+    require(kept() && homes() == QStringList { waiting, backedUp },
+        "a waiting viewer with the same scope keeps their library choices and Home");
+    remove(waiting);
+    require(kept() && homes() == QStringList { backedUp } && registry.keepSyncState(backedUp)
+            && !registry.keepSyncState(waiting),
+        "so does one named only in a copy that this launch could not read");
+    remove(account);
+    require(libraries.hiddenLibraryIds().isEmpty() && settings.value("home/libraryOrder").toStringList().isEmpty()
+            && settings.value("home/hiddenLibraries").toStringList().isEmpty() && homes().isEmpty(),
+        "the last removal leaves nothing behind for any of them");
+}
+
+void damagedSyncControls(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "damaged controls database opens");
+    ProviderRegistry registry(&database);
+    addNativeSource(registry, directory);
+    QCoro::waitFor(registry.restore());
+    const auto id = registry.finishSetup({},
+        { { "module", "fixture.native" }, { "account", "viewer" }, { "label", "Viewer" },
+            { "configuration", QVariantMap {} } });
+    SpoolTests::waitUntil([&] { return registry.accountSaved(id); }, "save the viewer before damaging sync");
+    const auto control = u"settingsSync/audioFilterRecovery"_s;
+    database.saveSetting(control, uR"({"%1":{"outputSecret":"private")"_s.arg(id));
+    registry.removeAccount(id);
+    SpoolTests::waitUntil([&] { return !registry.removingAccount(id); }, "damaged controls removal settles");
+    require(!registry.accountSaved(id) && !QCoro::waitFor(database.loadSettingAsync(control)).contains("private")
+            && database.unsavedReason().isEmpty() && database.commitSetting("unrelated", "later").result(),
+        "damaged sync controls cannot block removal or stop later saves");
 }
 
 // A read that fails says nothing about what was saved.
@@ -721,7 +941,10 @@ SPOOL_TEST_MAIN("state-files")
     removalClearsStores(directory(u"local-folders"_s));
     sharedServerRemovals(directory(u"shared-server"_s));
     missingDatabase(directory(u"missing-database"_s));
-    damagedAccountList(directory(u"damaged-account-list"_s));
+    damagedSyncControls(directory(u"damaged-controls"_s));
+    damagedAccountList(directory(u"damaged-account-list"_s), u"89abcdef-0000-4000-8000-000000000003"_s);
+    damagedAccountList(directory(u"damaged-shared-scope"_s), u"4567cdef-0000-4000-8000-000000000003"_s);
+    sharedScopeRemovals(directory(u"shared-scope"_s));
     unreadableDatabase(directory(u"unreadable-database"_s));
 
     DatabaseManager database;

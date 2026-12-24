@@ -299,6 +299,18 @@ void testPersistence()
     database.saveSetting(key, saved);
     const QStringList all = savedIds();
     {
+        PlayQueueController clearing(nullptr);
+        bool recovered = false;
+        waitingQueue(clearing, recovered);
+        // B is hidden. A has two visible occurrences and a third still waiting for its server.
+        clearing.setPersistenceDatabase(&database, [&](const QString& id) { return id == entries[1].id; });
+        clearing.clear();
+        require(!clearing.count() && savedIds() == QStringList { "entry-b" },
+            "clear drops even the acting viewer's waiting rows and keeps only the hidden viewer's rows");
+        waitingOwner = nullptr;
+        database.saveSetting(key, saved);
+    }
+    {
         PlayQueueController mixed(nullptr);
         mixed.setPersistenceDatabase(&database);
         QCoro::waitFor(mixed.restorePersistedQueue(resolve));

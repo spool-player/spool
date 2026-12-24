@@ -61,6 +61,23 @@ TestCase {
         }
     }
 
+    function test_sizesReadAsOnEveryOtherScreen() {
+        downloads.jobs = [
+                    {
+                        id: "job",
+                        itemId: "movie",
+                        title: "Movie",
+                        state: "paused",
+                        received: 1536,
+                        total: 2147483648,
+                        quality: "Original"
+                    }
+                ]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        verify(dialog)
+        compare(dialog.statusText(downloads.jobs[0]), "Paused · 1.5 KB of 2.0 GB")
+    }
+
     function init() {
         downloads.calls = []
         downloads.enabled = true

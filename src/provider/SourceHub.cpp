@@ -555,8 +555,18 @@ SourceHub::SourceHub(ProviderRegistry *registry, ItemStateLedger *ledger, QObjec
         }
     });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
-    connect(registry, &ProviderRegistry::accountRemoved, this,
-        [this](const QString& id) { emit homeAccountRemoved(prefixOf(id)); });
+    // Checked at every start too, for a removal that could not finish.
+    const auto updateHomeOwners = [this] {
+        if (!m_registry->retainedAccountsKnown())
+            return;
+        auto owners = m_registry->retainedAccountIds();
+        // Sources without a saved account, such as Downloads.
+        for (const Entry& entry : std::as_const(m_entries))
+            owners.insert(entry.accountId);
+        emit homeOwnersChanged(owners);
+    };
+    connect(registry, &ProviderRegistry::accountRemoved, this, updateHomeOwners);
+    connect(registry, &ProviderRegistry::restoredChanged, this, updateHomeOwners);
     connect(registry, &ProviderRegistry::startupSourcesReady, this, &SourceHub::startupSourcesReady);
     // Every saved account has started or failed by now, so the launch burst
     // is over and Home need not wait out the rest of the settle window.
@@ -565,6 +575,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, ItemStateLedger *ledger, QObjec
             m_settled.start(0);
     });
     connect(registry, &ProviderRegistry::accountRemovalStarted, this, &SourceHub::accountRemovalStarted);
+    connect(registry, &ProviderRegistry::accountRemovalFailed, this, &SourceHub::accountRemovalFailed);
     connect(registry, &ProviderRegistry::sourceRestarting, this, &SourceHub::sourceRestarting);
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::removeSource);
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {
@@ -1059,7 +1070,7 @@ QString SourceHub::homeScopeKey(const HomeQuery& query) const
 {
     QStringList keys;
     for (Provider *provider : homeSources(query))
-        keys.push_back(prefixOf(provider->id()));
+        keys.push_back(provider->id());
     return keys.join(QLatin1Char('+'));
 }
 
@@ -1320,7 +1331,8 @@ bool SourceHub::collectionEditingAvailable(const QString& containerId) const
         && m_registry->hasCapability(account, QStringLiteral("collectionEditing"));
 }
 
-QCoro::Task<QVariantMap> SourceHub::collectionCall(QString containerId, QString operation, QVariantMap arguments)
+QCoro::Task<QVariantMap> SourceHub::collectionCall(
+    QString containerId, QString operation, QVariantMap arguments, QString scope)
 {
     if (!collectionEditingAvailable(containerId))
         throw std::runtime_error("unsupported_capability");
@@ -1329,10 +1341,11 @@ QCoro::Task<QVariantMap> SourceHub::collectionCall(QString containerId, QString 
         throw std::runtime_error("unsupported_capability");
     arguments.insert(QStringLiteral("containerId"), rawId(containerId));
     co_return co_await m_registry->callSource(
-        accountOf(containerId), std::move(operation), std::move(arguments), QStringLiteral("collection-editor"));
+        accountOf(containerId), std::move(operation), std::move(arguments), std::move(scope));
 }
 
-QCoro::Task<PagedMovieItems> SourceHub::collectionEntries(QString containerId, std::optional<QString> cursor)
+QCoro::Task<PagedMovieItems> SourceHub::collectionEntries(
+    QString containerId, std::optional<QString> cursor, QString scope)
 {
     if (!collectionEditingAvailable(containerId))
         throw std::runtime_error("unsupported_capability");
@@ -1342,7 +1355,7 @@ QCoro::Task<PagedMovieItems> SourceHub::collectionEntries(QString containerId, s
         args.insert(QStringLiteral("cursor"), *cursor);
     QPointer<SourceHub> guard(this);
     auto page = co_await m_registry->callSourceMediaPage(
-        account, QStringLiteral("collectionEntries"), std::move(args), 50, QStringLiteral("collection-editor"));
+        account, QStringLiteral("collectionEntries"), std::move(args), 50, std::move(scope));
     if (!guard)
         throw std::runtime_error("cancelled");
     PagedMovieItems result;

@@ -8,6 +8,7 @@
 #include "app/LibraryPrefetchController.h"
 #include "app/LocalizationManager.h"
 #include "app/RemoteTargetsController.h"
+#include "app/RouterController.h"
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
 #include "cache/DatabaseManager.h"
@@ -26,6 +27,33 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
+
+// Inert services for the real AppShell. Playback transitions are driven by
+// the test, and window and store requests never reach the desktop.
+class ShellServices final : public QQmlPropertyMap {
+    Q_OBJECT
+public:
+    explicit ShellServices(QObject *parent)
+        : QQmlPropertyMap(this, parent)
+    {
+    }
+    Q_INVOKABLE void setImmersive(bool) { }
+signals:
+    void pointerBackRequested();
+    void pointerForwardRequested();
+    void platformSurfaceExposed(bool);
+    void aggressiveMemoryPressure();
+    void toastMessage(QString, bool);
+    void remoteUiActionRequested(QString);
+    void remoteMessageRequested(QString);
+    void remoteContentRequested(QString, QString, QString);
+    void updated(QString, QString, QString, bool);
+    void reviewRequested(QString);
+    void updateWaiting(QString, QString);
+    void filesClassified(QString, QStringList, QStringList, QString);
+    void fileInspectionFinished(QString, QVariantMap, QString);
+    void fileInstallationFinished(QString, QString, QString);
+};
 
 // Instantiated only by the dedicated integration test. No user accounts,
 // settings, external network, playback devices or desktop windows are used.
@@ -139,20 +167,52 @@ public:
         context->setContextProperty("I18n", &localization);
         context->setContextProperty("Home", home.get());
         context->setContextProperty("Libraries", &libraries);
-        auto *placeholders = QQmlPropertyMap::create(this);
+        auto *placeholders = new ShellServices(this);
         placeholders->insert("enabled", false);
         placeholders->insert("hdrPlayback", false);
         placeholders->insert("sessionActive", false);
         placeholders->insert("speedTest", false);
         placeholders->insert("updates", QVariantList {});
+        placeholders->insert("transfers", QVariantList {});
+        placeholders->insert("currentEntry", QVariantMap {});
+        placeholders->insert("startupError", QString());
+        placeholders->insert("errorText", QString());
+        placeholders->insert("busyText", QString());
+        placeholders->insert("initialized", false);
+        placeholders->insert("playbackTransition", false);
+        placeholders->insert("visible", false);
+        placeholders->insert("busy", false);
+        placeholders->insert("pending", false);
+        placeholders->insert("pendingFingerprint", QString());
+        placeholders->insert("localPlaylist", false);
+        placeholders->insert("showing", false);
+        placeholders->insert("hdrOutput", false);
+        placeholders->insert("hdrSdrWhiteNits", 203);
+        placeholders->insert("systemMemoryBytes", 0);
+        placeholders->insert("embeddedVideoOutput", false);
+        for (const auto *key : { "overlayX", "overlayY", "overlayWidth", "overlayHeight" })
+            placeholders->insert(key, 0);
         placeholders->insert("connectionSpeedDescription", QString());
         context->setContextProperty("ProviderCapabilities", new Spool::ProviderCapabilities(this));
-        for (const auto *name : { "Player", "Store", "App", "Group" })
+        context->setContextProperty("Router", new Spool::RouterController(QStringLiteral("settingsSync"), this));
+        for (const auto *name :
+            { "Player", "Store", "App", "Group", "NativeWindow", "PlayQueue", "Browse", "TlsTrust" })
             context->setContextProperty(name, placeholders);
     }
     Q_INVOKABLE QVariantMap stats(QString identity) const
     {
         return states.value(identity);
+    }
+    Q_INVOKABLE void changeAccountSetting(QString identity, QString key, QVariant value)
+    {
+        auto& state = states[identity];
+        auto document = state.value("document").toMap();
+        auto entries = document.value("entries").toMap();
+        const auto clock = entries.value(key).toMap().value("clock").toULongLong() + 100000;
+        entries.insert(key,
+            QVariantMap { { "value", value }, { "clock", QString::number(clock) }, { "nonce", QString(32, 'a') } });
+        document.insert("entries", entries);
+        state.insert("document", document);
     }
     Q_INVOKABLE void setReadDelay(int delay)
     {
