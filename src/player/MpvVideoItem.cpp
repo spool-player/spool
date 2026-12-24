@@ -58,6 +58,16 @@ namespace Spool {
 
 namespace {
 
+    // iOS and tvOS end an app that uses the GPU in the background.
+    bool renderingAllowed()
+    {
+#if defined(SPOOL_APPLE_MOBILE)
+        return appleMobileRenderingAllowed();
+#else
+        return true;
+#endif
+    }
+
     void *getProcAddressGl(void *, const char *name)
     {
         QOpenGLContext *gl = QOpenGLContext::currentContext();
@@ -71,7 +81,7 @@ namespace {
     class RenderLifecycle final {
     public:
         explicit RenderLifecycle(MpvVideoItem *item)
-            : m_item(item)
+            : m_link(item->m_renderLink)
         {
         }
 
@@ -85,23 +95,18 @@ namespace {
         RenderLifecycle(const RenderLifecycle&) = delete;
         RenderLifecycle& operator=(const RenderLifecycle&) = delete;
 
-        MpvVideoItem *item() const
-        {
-            return m_item;
-        }
         QQuickWindow *window() const
         {
             return m_window;
         }
         mpv_render_context *context() const
         {
-            return m_item ? m_item->m_renderCtxAtomic.load() : nullptr;
+            return m_link->context.load();
         }
 
         void synchronize(MpvVideoItem *item)
         {
             setWindow(item->window());
-            m_item = item;
             auto pending = item->takePendingHandle();
             if (pending.dirty)
                 m_pending = std::move(pending);
@@ -126,33 +131,34 @@ namespace {
         {
             m_pending.handle = nullptr;
             m_pending.dirty = false;
-            if ((m_pending.releaseCompleted || m_pending.attachCompleted) && m_item) {
-                QMetaObject::invokeMethod(
-                    m_item,
-                    [item = m_item, released = std::move(m_pending.releaseCompleted),
-                        attached = std::move(m_pending.attachCompleted)] {
-                        if (released)
-                            released->store(true);
-                        if (attached)
-                            attached->store(true);
-                        emit item->renderContextHandoffCompleted();
-                    },
-                    Qt::QueuedConnection);
+            if (m_pending.releaseCompleted || m_pending.attachCompleted) {
+                m_link->post([released = std::move(m_pending.releaseCompleted),
+                                 attached = std::move(m_pending.attachCompleted)](MpvVideoItem *item) {
+                    if (released)
+                        released->store(true);
+                    if (attached)
+                        attached->store(true);
+                    emit item->renderContextHandoffCompleted();
+                });
             }
+        }
+
+        void reportError(const QString& message)
+        {
+            qCritical() << "MpvVideoItem:" << message;
+            m_link->post([message](MpvVideoItem *item) { emit item->renderError(message); });
         }
 
         void publishContext(mpv_render_context *context)
         {
-            mpv_render_context_set_update_callback(context, &RenderLifecycle::onMpvUpdate, m_item);
-            m_item->m_renderCtxAtomic.store(context);
+            mpv_render_context_set_update_callback(context, &RenderLifecycle::onMpvUpdate, m_link.get());
+            m_link->context.store(context);
         }
 
         void releaseContext()
         {
             resetFrames();
-            if (!m_item)
-                return;
-            if (auto *context = m_item->m_renderCtxAtomic.exchange(nullptr)) {
+            if (auto *context = m_link->context.exchange(nullptr)) {
                 mpv_render_context_set_update_callback(context, nullptr, nullptr);
                 mpv_render_context_free(context);
             }
@@ -208,7 +214,7 @@ namespace {
             m_frameSwappedConnection = QObject::connect(
                 m_window, &QQuickWindow::frameSwapped, m_window,
                 [this] {
-                    if (!m_item || !m_swapPending)
+                    if (!m_swapPending)
                         return;
 
                     m_swapPending = false;
@@ -225,11 +231,14 @@ namespace {
 
         static void onMpvUpdate(void *ctx)
         {
-            static_cast<MpvVideoItem *>(ctx)->scheduleMpvUpdate();
+            auto *link = static_cast<MpvVideoItem::RenderLink *>(ctx);
+            QMutexLocker locker(&link->mutex);
+            if (link->item)
+                link->item->scheduleMpvUpdate();
         }
 
         QMetaObject::Connection m_frameSwappedConnection;
-        MpvVideoItem *m_item = nullptr;
+        const std::shared_ptr<MpvVideoItem::RenderLink> m_link;
         QQuickWindow *m_window = nullptr;
         MpvVideoItem::HandleSnapshot m_pending {};
         bool m_hasRenderedFrame = false;
@@ -262,13 +271,8 @@ namespace {
 
         void render() override
         {
-#if defined(SPOOL_APPLE_MOBILE)
-            if (!appleMobileRenderingAllowed())
+            if (!renderingAllowed())
                 return;
-#endif
-            if (!m_lifecycle.item())
-                return;
-
             // Qt owns the external-command bracket and binds this item's FBO.
             // Nested begin/end calls enqueue RHI state inside that bracket.
             if (m_lifecycle.hasPendingHandle()) {
@@ -379,15 +383,7 @@ namespace {
             if (err < 0) {
                 const QString message = QStringLiteral("Failed to initialize video rendering: %1")
                                             .arg(QString::fromUtf8(mpv_error_string(err)));
-                qCritical() << "MpvVideoItem:" << message;
-                const QPointer<MpvVideoItem> guardedItem(m_lifecycle.item());
-                QMetaObject::invokeMethod(
-                    m_lifecycle.item(),
-                    [guardedItem, message]() {
-                        if (guardedItem)
-                            emit guardedItem->renderError(message);
-                    },
-                    Qt::QueuedConnection);
+                m_lifecycle.reportError(message);
                 return;
             }
             m_lifecycle.publishContext(newCtx);
@@ -439,9 +435,6 @@ namespace {
 
         void render(QRhiCommandBuffer *cb) override
         {
-            if (!m_lifecycle.item())
-                return;
-
             // Creating or destroying either an OpenGL or D3D11 renderer changes
             // shared native state, not just drawing a frame. Flush Qt's commands
             // before the handover and invalidate its cached bindings afterwards.
@@ -592,15 +585,7 @@ namespace {
             const QString message
                 = QStringLiteral("Video rendering failed on %1: %2")
                       .arg(QString::fromLatin1(graphicsApiName()), QString::fromUtf8(mpv_error_string(err)));
-            qCritical() << "MpvVideoItem:" << message;
-            const QPointer<MpvVideoItem> guardedItem(m_lifecycle.item());
-            QMetaObject::invokeMethod(
-                m_lifecycle.item(),
-                [guardedItem, message]() {
-                    if (guardedItem)
-                        emit guardedItem->renderError(message);
-                },
-                Qt::QueuedConnection);
+            m_lifecycle.reportError(message);
             return false;
         }
 
@@ -764,15 +749,7 @@ namespace {
             if (err < 0) {
                 const QString message = QStringLiteral("Failed to initialize video rendering: %1")
                                             .arg(QString::fromUtf8(mpv_error_string(err)));
-                qCritical() << "MpvVideoItem:" << message;
-                const QPointer<MpvVideoItem> guardedItem(m_lifecycle.item());
-                QMetaObject::invokeMethod(
-                    m_lifecycle.item(),
-                    [guardedItem, message]() {
-                        if (guardedItem)
-                            emit guardedItem->renderError(message);
-                    },
-                    Qt::QueuedConnection);
+                m_lifecycle.reportError(message);
                 return;
             }
             m_lifecycle.publishContext(newCtx);
@@ -894,6 +871,10 @@ MpvVideoItem::MpvVideoItem(QQuickItem *parent)
 
 MpvVideoItem::~MpvVideoItem()
 {
+    {
+        QMutexLocker locker(&m_renderLink->mutex);
+        m_renderLink->item = nullptr;
+    }
     if (s_instance == this)
         s_instance = nullptr;
 }
@@ -968,7 +949,7 @@ void MpvVideoItem::whenRenderContextReady(QObject *context, int timeoutMs, std::
         serial = m_attachSerial;
     }
     if (!completed || completed->load()) {
-        callback(m_renderCtxAtomic.load() != nullptr);
+        callback(m_renderLink->context.load() != nullptr);
         return;
     }
 
@@ -1015,7 +996,7 @@ void MpvVideoItem::whenRenderContextReady(QObject *context, int timeoutMs, std::
             currentSerial = m_attachSerial;
         }
         const bool handedOff = state->completed->load();
-        const bool ready = currentSerial == state->serial && handedOff && m_renderCtxAtomic.load() != nullptr;
+        const bool ready = currentSerial == state->serial && handedOff && m_renderLink->context.load() != nullptr;
         if (!ready && (timedOut || currentSerial == state->serial))
             logRenderContextTimeout(state->timeoutMs, handedOff);
         state->callback(ready);
@@ -1056,7 +1037,7 @@ bool MpvVideoItem::waitForRenderContext(int timeoutMs)
         completed = m_attachCompleted;
     }
     if (!completed)
-        return m_renderCtxAtomic.load() != nullptr;
+        return m_renderLink->context.load() != nullptr;
 
     QEventLoop waitLoop;
     QTimer timeout;
@@ -1069,7 +1050,7 @@ bool MpvVideoItem::waitForRenderContext(int timeoutMs)
     timeout.start(timeoutMs);
     if (!completed->load())
         waitLoop.exec(QEventLoop::ExcludeUserInputEvents);
-    const bool ready = completed->load() && m_renderCtxAtomic.load() != nullptr;
+    const bool ready = completed->load() && m_renderLink->context.load() != nullptr;
     if (!ready)
         logRenderContextTimeout(timeoutMs, completed->load());
     return ready;
@@ -1078,6 +1059,7 @@ bool MpvVideoItem::waitForRenderContext(int timeoutMs)
 bool MpvVideoItem::releaseMpvHandle(int timeoutMs)
 {
     std::shared_ptr<std::atomic_bool> completed;
+    std::shared_ptr<std::atomic_bool> attached;
     QEventLoop releaseLoop;
     {
         QMutexLocker locker(&m_handleMutex);
@@ -1085,13 +1067,31 @@ bool MpvVideoItem::releaseMpvHandle(int timeoutMs)
         // A nested teardown can arrive while the render thread is freeing
         // the context. The null context pointer alone cannot acknowledge it.
         if (!m_releaseCompleted) {
-            if (!m_renderCtxAtomic.load() && !m_pendingHandle)
+            if (!m_renderLink->context.load() && !m_pendingHandle)
                 return true;
             m_releaseCompleted = std::make_shared<std::atomic_bool>(false);
             m_pendingHandle = nullptr;
             m_handleDirty = true;
         }
         completed = m_releaseCompleted;
+        attached = m_attachCompleted;
+    }
+
+    // A window that shows nothing draws no frame to free the context in. Take
+    // its scene graph down instead; Qt builds a new one when it shows again.
+    if (auto *hidden = window(); hidden && !hidden->isExposed() && renderingAllowed()) {
+        const bool persistent = hidden->isPersistentSceneGraph();
+        hidden->setPersistentSceneGraph(false);
+        hidden->releaseResources();
+        hidden->setPersistentSceneGraph(persistent);
+    }
+    // Only a renderer shares the link. Without one there is no context left.
+    if (m_renderLink.use_count() == 1) {
+        completed->store(true);
+        if (attached)
+            attached->store(true);
+        emit renderContextHandoffCompleted();
+        return true;
     }
 
     QTimer timeout;
