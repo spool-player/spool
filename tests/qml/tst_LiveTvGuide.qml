@@ -666,6 +666,8 @@ TestCase {
     function test_emptyLoadingAndFailed() {
         openGuide()
         const title = findChild(page, "liveTvFocusedTitle")
+        const status = findChild(rows.currentItem, "guideRowStatus")
+        verify(!status.visible)
         source.guide.schedule = []
         source.guide.set(0, {
                              programmes: [],
@@ -673,6 +675,8 @@ TestCase {
                              failed: false
                          })
         tryCompare(title, "text", "Loading guide…", 1000)
+        tryVerify(() => status.visible)
+        compare(status.text, title.text)
         source.guide.setProperty(0, "failed", true)
         tryCompare(title, "text", "Couldn't load guide", 1000)
         source.guide.set(0, {

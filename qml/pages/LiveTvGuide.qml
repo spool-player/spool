@@ -528,7 +528,8 @@ FocusScope {
 
                         SecondaryText {
                             anchors.centerIn: parent
-                            visible: !guideRow.programmes.length
+                            objectName: "guideRowStatus"
+                            visible: cells.count === 0
                             text: root.guideStatus(guideRow)
                             font.pixelSize: root.timeSize
                         }
@@ -558,6 +559,7 @@ FocusScope {
                         }
 
                         Repeater {
+                            id: cells
                             model: guideRow.programmes
                             delegate: Rectangle {
                                 id: cell
