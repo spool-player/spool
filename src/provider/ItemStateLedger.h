@@ -12,6 +12,7 @@
 
 #include <functional>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace Spool {
@@ -52,6 +53,22 @@ private:
     bool m_fetchedAgain = false;
 };
 
+// A request for items, from before it is sent until its answer is shown. What a
+// source says of an item meanwhile is newer than that answer, and is kept until
+// then so that overlay() can lay it over it.
+class ItemStateRead {
+public:
+    explicit ItemStateRead(ItemStateLedger *ledger);
+    ~ItemStateRead();
+    Q_DISABLE_COPY_MOVE(ItemStateRead)
+
+private:
+    friend class ItemStateLedger;
+
+    QPointer<ItemStateLedger> m_ledger;
+    quint64 m_since = 0;
+};
+
 // Gives `item` the state published for `itemId`, one of the IDs it covers.
 // False when that changes nothing.
 //
@@ -78,17 +95,18 @@ public:
 
     // Tells every follower, then `changed`. `local`: this session did it, so
     // it is kept for overlay(). Otherwise it is the word of the item's source,
-    // and what was kept for the item ends.
+    // and what was kept for the item ends; only answers to requests that are
+    // older than either still get them.
     void publish(const QString& itemId, const UserState& state, bool local);
-    // Gives an item what is kept for it, as every loaded copy got it. SourceHub
-    // does so to everything a source delivers; anyone else only to a copy that
-    // predates the latest change. False when neither played nor a position is
-    // kept.
-    bool overlay(MovieItem& item) const;
-    // One row for each file, with what is kept for its episodes.
-    std::vector<MovieItem> joinEpisodes(std::vector<MovieItem> items) const;
-    // Watched to the end here, and not begun again since.
-    bool finished(const MovieItem& item) const;
+    // Gives an item what is kept for it, as every loaded copy got it, and what
+    // was said of it since `read` began. SourceHub does so to everything a
+    // source delivers; anyone else only to a copy that predates the latest
+    // change. False when that says neither played nor a position.
+    bool overlay(MovieItem& item, const ItemStateRead *read = nullptr) const;
+    // One row for each file, with the same for its episodes.
+    std::vector<MovieItem> joinEpisodes(std::vector<MovieItem> items, const ItemStateRead *read = nullptr) const;
+    // Watched to the end by the same account, and not begun again since.
+    bool finished(const MovieItem& item, const ItemStateRead *read = nullptr) const;
     // The items something is kept for.
     QStringList keptItems() const;
     // What to ask sources about once the `named` items have changed, and those
@@ -114,18 +132,36 @@ signals:
 
 private:
     friend class ItemStateFollower;
+    friend class ItemStateRead;
 
-    struct Kept {
+    template <typename T> struct Word {
+        T value;
+        quint64 order;
+        // Requests that began before this get it. What this session did has no
+        // end until the item's source answers for it.
+        quint64 until;
+    };
+    struct Words {
+        std::optional<Word<bool>> played;
+        std::optional<Word<bool>> favorite;
+        std::optional<Word<qint64>> resumeTicks;
+    };
+    // An item ID says too little about its account, so that comes in full.
+    using Key = std::pair<QString, QString>;
+    struct Said {
+        QString itemId;
         UserState state;
-        QString account;
         // Which of a file's episodes had the last word on its position.
         quint64 order = 0;
     };
-    const Kept *kept(const QString& itemId) const;
+    std::vector<Said> said(const MovieItem& item, const ItemStateRead *read) const;
+    // No request is open, so nothing can be older than what sources said.
+    void endReads();
 
     QSet<ItemStateFollower *> m_followers;
-    QHash<QString, Kept> m_kept;
+    QHash<Key, Words> m_words;
     quint64 m_order = 0;
+    int m_openReads = 0;
     std::function<QString(const QString&)> m_ownerOf;
 };
 

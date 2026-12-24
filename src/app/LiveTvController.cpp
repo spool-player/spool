@@ -3,6 +3,7 @@
 #include "../common/AsyncTask.h"
 #include "../common/UserErrorFormatter.h"
 #include "../provider/Catalog.h"
+#include "../provider/ItemStateLedger.h"
 #include "../provider/LiveTvSource.h"
 #include "../provider/SourceHub.h"
 
@@ -14,9 +15,11 @@ namespace {
     const QString ProgrammeScope = QStringLiteral("live-tv-programme");
     constexpr auto kLineupScope = "live-tv-lineup";
 
-    QCoro::Task<std::vector<MovieItem>> lineup(
-        QPointer<QObject> guard, LiveTvSource *source, QString accountId, LiveTvChannelQuery query)
+    QCoro::Task<std::vector<MovieItem>> lineup(QPointer<QObject> guard, LiveTvSource *source, ItemStateLedger *ledger,
+        QString accountId, LiveTvChannelQuery query)
     {
+        // A channel can change once its page has arrived.
+        const ItemStateRead read(ledger);
         std::vector<MovieItem> channels;
         // Paged until the source says it is done: a total is optional, and
         // one made up from the rows so far would end the lineup early.
@@ -35,6 +38,8 @@ namespace {
                 break;
             query.cursor = page.nextCursor;
         }
+        for (MovieItem& channel : channels)
+            ledger->overlay(channel, &read);
         co_return channels;
     }
 
@@ -169,15 +174,12 @@ void LiveTvController::loadLineup()
     LiveTvChannelQuery query;
     query.favoritesOnly = m_favoritesOnly;
     Async::runLatest(
-        this, lineup(QPointer<QObject>(this), m_source, m_accountId, query), m_lineupGeneration, generation,
+        this, lineup(QPointer<QObject>(this), m_source, m_ledger, m_accountId, query), m_lineupGeneration, generation,
         [this](std::vector<MovieItem> channels) {
             QStringList ids;
             ids.reserve(static_cast<qsizetype>(channels.size()));
-            for (MovieItem& channel : channels) {
-                // Its page can have landed before the latest change.
-                m_ledger->overlay(channel);
+            for (const MovieItem& channel : channels)
                 ids.append(channel.id);
-            }
             clearLoadError();
             m_channels.setMovies(std::move(channels));
             m_guide.setChannels(std::move(ids));

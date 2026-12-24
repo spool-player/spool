@@ -25,6 +25,7 @@ namespace Spool {
 
 class DatabaseManager;
 class ItemStateLedger;
+class ItemStateRead;
 class LibraryPrefetchController;
 
 class SettingsController;
@@ -108,7 +109,7 @@ public:
     // Refuses to turn off the last provider that can fill Home.
     Q_INVOKABLE bool setProviderShown(const QString& moduleId, bool shown);
     Q_INVOKABLE void showAllProviders();
-    bool applyCachedPayload(const QJsonObject& payload);
+    bool applyCachedPayload(const QJsonObject& payload, const ItemStateRead *read = nullptr);
     void loadCachedPayload();
     void refresh(const std::vector<LibraryItem>& libraries);
     void setLibrariesLoading(bool loading);
@@ -145,7 +146,8 @@ private:
     };
     QCoro::Task<void> refreshAsync(std::vector<LibraryItem> libraries, RequestGeneration::Token generation);
     QCoro::Task<std::vector<MovieItem>> fetchLatestLibraryItems(LibraryItem library);
-    bool updateLatestLibraryRows(std::vector<PendingLatestLibrarySection> sections);
+    bool updateLatestLibraryRows(
+        std::vector<PendingLatestLibrarySection> sections, const ItemStateRead *read = nullptr);
     QJsonObject payloadFromSections(const std::vector<MovieItem>& resumeItems,
         const std::vector<MovieItem>& nextUpItems, const std::vector<PendingLatestLibrarySection>& sections) const;
     friend struct HomeModelControllerTestAccess;
@@ -153,8 +155,9 @@ private:
     QString payloadCacheKey() const;
     // False when an empty Home was not saved because something did not answer.
     bool saveCachedPayload(const QJsonObject& payload, bool feedsComplete);
-    QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token request);
-    void reconcilePlaybackRows(std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp);
+    QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token generation);
+    void reconcilePlaybackRows(
+        std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp, const ItemStateRead *read);
 
     void updateProviderScope();
     void setHiddenProviderIds(QStringList moduleIds);
@@ -181,9 +184,7 @@ private:
     MovieGridModel m_nextUpItems;
     std::vector<LatestLibrarySection> m_latestLibrarySections;
     RequestGeneration m_generation;
-    // Advances with every change, which an answer asked for earlier lacks.
     RequestGeneration m_playbackRowsGeneration;
-    RequestGeneration m_playbackRowsRequest;
     RequestGeneration m_cacheGeneration;
     QHash<QString, MovieItem> m_optimisticNextUp;
     bool m_refreshInFlight = false;
