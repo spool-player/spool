@@ -367,15 +367,28 @@ Item {
             color: Theme.accent
         }
 
-        AppText {
+        // The text lies over the picture, so it brings its own ground.
+        OverlayPill {
+            objectName: "playbackBusyGround"
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.bottom
             anchors.topMargin: root.dp(14)
-            visible: text.length > 0
-            text: playbackBusyBadge.message
-            color: Theme.textSecondary
-            font.pixelSize: root.dp(20)
-            font.weight: Font.DemiBold
+            width: busyMessage.width + root.dp(36)
+            height: busyMessage.height + root.dp(16)
+            visible: playbackBusyBadge.message.length > 0
+            overlay: true
+
+            AppText {
+                id: busyMessage
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, root.width - root.dp(84))
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                text: playbackBusyBadge.message
+                color: Theme.textPrimary
+                font.pixelSize: root.dp(20)
+                font.weight: Font.DemiBold
+            }
         }
     }
 
