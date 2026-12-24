@@ -50,7 +50,8 @@ SPOOL_TEST_MAIN("play-problem-rules")
         // can still be answered differently.
         { "http_400", "Den Plex could not accept this request. Check your choices and try again.", "", true, {} },
         { "http_422", "Den Plex could not accept this request. Check your choices and try again.", "", true, {} },
-        { "unsupported codec", "Spool could not play the file Den Plex sent. Try another quality.", "", true, {} },
+        { "unsupported codec", "Spool could not play the file Den Plex sent.", "", true, {} },
+        { "media_failed", "Spool could not play the file Den Plex sent.", "", true, {} },
         { "provider_error", "Den Plex couldn't start this.", "", true,
             { QStringLiteral("Reason code: provider_error") } },
         // A readable sentence from the server is what the toast showed; it

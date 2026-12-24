@@ -522,6 +522,24 @@ TestCase {
         verify(!control(page, "detailPlayProblemAction").visible, "no fix, no button")
     }
 
+    // A sentence that names the source further on is not led by it again.
+    function test_theLineNamesTheSourceOnce() {
+        app.playProblems = {
+            "den:film": torrents({
+                                     "issue": {
+                                         "code": "media_failed",
+                                         "severity": "error",
+                                         "summary": "Spool could not play the file Den Plex sent.",
+                                         "details": [],
+                                         "action": "",
+                                         "actionLabel": ""
+                                     }
+                                 })
+        }
+        openPage(film())
+        compare(control(page, "issueText:media_failed").text, "Spool could not play the file Den Plex sent.")
+    }
+
     function test_theLineGoesWithTheRememberedProblem() {
         app.playProblems = {
             "den:film": torrents()

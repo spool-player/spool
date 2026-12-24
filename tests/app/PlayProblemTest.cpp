@@ -901,6 +901,9 @@ void everyFailureHasOneAnswer()
     turn(100);
     require(f.problem().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty(),
         "and no toast with Try again next to it");
+    require(f.issue().value(QStringLiteral("summary")).toString()
+            == QStringLiteral("Spool could not play the file Den Plex sent."),
+        "it says that the file is the trouble");
     require(!f.app->property("busy").toBool() && !f.app->playbackRetrying()
             && !f.app->property("playbackTransition").toBool(),
         "nothing keeps loading");

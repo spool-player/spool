@@ -74,8 +74,9 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
     const bool printable = printableCode(code);
     const auto named = [&](const char *fallback) { return printable ? code : QString::fromLatin1(fallback); };
     using Family = UserErrorFormatter::Family;
-    const Family family
-        = code == QLatin1String("sign_in_required") ? Family::SignIn : UserErrorFormatter::classify(code);
+    const Family family = code == QLatin1String("sign_in_required") ? Family::SignIn
+        : code == QLatin1String("media_failed")                     ? Family::Media
+                                                                    : UserErrorFormatter::classify(code);
     switch (family) {
     case Family::SignIn:
         return own(named("sign_in_required"), QStringLiteral("%1 needs you to sign in again.").arg(source), {},
@@ -109,8 +110,8 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
             QStringLiteral("%1 could not accept this request. Check your choices and try again.").arg(source), {}, {},
             true);
     case Family::Media:
-        return own(named("media_failed"),
-            QStringLiteral("Spool could not play the file %1 sent. Try another quality.").arg(source), {}, {}, true);
+        return own(
+            named("media_failed"), QStringLiteral("Spool could not play the file %1 sent.").arg(source), {}, {}, true);
     default:
         break;
     }

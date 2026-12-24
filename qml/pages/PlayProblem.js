@@ -4,12 +4,12 @@
 
 // One line under Play, led by the source's name: "Den Plex: These streams
 // are torrents, …". The sentence stays as its source wrote it; one that
-// already starts with the name is not led again.
+// already names it is not led again.
 function lineIssue(problem) {
     const issue = problem && problem.issue ? problem.issue : {}
     const source = String(problem && problem.sourceName || "")
     let summary = String(issue.summary || "")
-    if (source.length > 0 && summary.indexOf(source) !== 0)
+    if (source.length > 0 && summary.indexOf(source) < 0)
         summary = source + ": " + summary
     return Object.assign({}, issue, {
                              "summary": summary,
