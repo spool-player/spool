@@ -134,6 +134,7 @@ export function createSource(configuration, sourceHost) {
                 return answers[args.event] || {};
             });
         },
+        drop(args) { delete items[args.id]; return {}; },
         rename(args) { items[args.id].title = args.title; return {}; },
         hold(args) { held[args.call] = held[args.call] || []; return {}; },
         release(args) {
@@ -592,6 +593,74 @@ void itemChangesRefreshOnlyTheGridOnScreen()
     require(f.browses() == before + 1, "Back to the grid refreshes it once");
 }
 
+// Opens a playlist from the listing it is in, as its card does.
+void openPlaylist(Fixture& f)
+{
+    MovieItem item;
+    item.id = f.scoped(QStringLiteral("list"));
+    item.title = QStringLiteral("Road trip");
+    item.itemType = QStringLiteral("Playlist");
+    MovieGridModel listing;
+    listing.setMovies({ item });
+    f.app->playFromModel(&listing, 0);
+}
+
+// Taking an entry out of the playlist on screen, from its menu or the editor.
+void editedPlaylistRefreshesInPlace()
+{
+    Fixture f;
+    f.app->browse()->setShowing(true);
+    // An account that joined is announced once, which refreshes the open grid
+    // and loads the libraries. Only refreshes after that belong to the edit.
+    waitUntil([&] { return f.app->libraries()->rowCount() == 1; }, "the account's own announcement is over");
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows(QStringLiteral("m5")); }, "the playlist shows");
+    int fewest = f.app->browse()->rowCount();
+    QObject::connect(f.app->browse()->items(), &MovieGridModel::countChanged,
+        [&] { fewest = std::min(fewest, f.app->browse()->rowCount()); });
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("drop"), { { QStringLiteral("id"), QStringLiteral("m5") } }));
+    const auto before = f.browses();
+    f.hub->collectionChanged(f.scoped(QStringLiteral("list")));
+    waitUntil([&] { return !f.gridShows(QStringLiteral("m5")); }, "the playlist on screen drops the removed entry");
+    turn(800);
+    std::cout << "browse fetches for one playlist edit: " << f.browses() - before << ", fewest rows: " << fewest
+              << "\n";
+    require(f.browses() == before + 1, "one playlist edit fetches the grid once");
+    require(fewest == 19, "the rows are replaced without blanking the grid");
+}
+
+// One grid serves every listing. Back to a grid another visit replaced shows
+// what was there, not whatever was browsed last.
+void backShowsTheListingLeft()
+{
+    Fixture f;
+    f.openLibrary();
+    const QVariantMap library = f.app->browsePlace();
+    const auto browses = f.browses();
+    require(!f.app->returnToBrowse(library) && f.browses() == browses, "a listing still there is left alone");
+
+    const auto shows = [&](const QString& kind, const QString& title) {
+        return f.app->browse()->viewKind() == kind && f.app->browse()->title() == title;
+    };
+    f.app->openNamedCollection(QStringLiteral("genre"), QStringLiteral("Drama"), QStringLiteral("movies"));
+    const QVariantMap genre = f.app->browsePlace();
+    openPlaylist(f);
+    const QVariantMap list = f.app->browsePlace();
+
+    require(f.app->returnToBrowse(library) && shows(QStringLiteral("library"), QStringLiteral("Films")),
+        "Back shows the library again");
+    waitUntil([&] { return !f.app->browse()->loadingMore() && f.app->browse()->rowCount() == 20; },
+        "the library's rows return");
+    require(f.app->returnToBrowse(genre) && shows(QStringLiteral("genre"), QStringLiteral("Drama"))
+            && f.app->browse()->libraryCollectionType() == QStringLiteral("movies"),
+        "Forward shows the genre again");
+    require(f.app->returnToBrowse(list) && shows(QStringLiteral("playlist"), QStringLiteral("Road trip"))
+            && f.app->browse()->containerId() == f.scoped(QStringLiteral("list")),
+        "a playlist returns as an editable list");
+    require(!f.app->returnToBrowse({}) && shows(QStringLiteral("playlist"), QStringLiteral("Road trip")),
+        "a route with no recorded place changes nothing");
+}
+
 // An item changed on another device while its details are open.
 void itemChangesRefreshOpenDetails()
 {
@@ -610,6 +679,7 @@ void itemChangesRefreshOpenDetails()
 // ignored.
 void sourceStatesReplaceFetches()
 {
+    bool received = false;
     Fixture f;
     f.position(100'000'000);
     f.app->home()->refreshPlaybackRows();
@@ -626,8 +696,16 @@ void sourceStatesReplaceFetches()
     require(settled() == before && rows->count() == 1 && rows->get(0).resumeTicks == 100'000'000 && !f.errorToasts,
         "an unknown event changes nothing");
 
-    f.announce("changed",
-        { { "itemId", "m1" }, { "userState", QVariantMap { { "played", false }, { "resumeTicks", "300000000" } } } });
+    // The script reply can be ready before its queued event reaches the hub.
+    QObject::connect(f.hub.get(), &SourceHub::userStateChanged, [&] { received = true; });
+    const auto announcePosition = [&] {
+        received = false;
+        f.announce("changed",
+            { { "itemId", "m1" },
+                { "userState", QVariantMap { { "played", false }, { "resumeTicks", "300000000" } } } });
+        waitUntil([&] { return received; }, "the hub delivers the announced position");
+    };
+    announcePosition();
     require(rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000, "the announced position shows at once");
     require(settled() == before && rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000, "and needs no fetch");
     f.announce("changed", { { "itemId", "m1" }, { "userState", QVariantMap { { "played", "yes" } } } });
@@ -638,8 +716,7 @@ void sourceStatesReplaceFetches()
     f.hold("played:m1");
     f.app->itemState()->setPlayed(f.scoped("m1"), true);
     waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "the viewer's mark is on its way");
-    f.announce("changed",
-        { { "itemId", "m1" }, { "userState", QVariantMap { { "played", false }, { "resumeTicks", "300000000" } } } });
+    announcePosition();
     require(settled() && rows->count() == 1 && rows->get(0).resumeTicks == 100'000'000,
         "nothing the source announces is applied over an unsaved mark");
     f.position(0);
@@ -973,12 +1050,16 @@ void failedRemovalKeepsViewer()
     };
     execute("CREATE TRIGGER fail_removal BEFORE UPDATE ON kv WHEN new.key = 'providers/accounts/2' "
             "BEGIN SELECT RAISE(ABORT, 'refuse removal'); END");
+    f.play();
+    f.app->setSleepTimerMinutes(5);
     int removed = 0;
     QObject::connect(f.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
     f.registry->removeAccount(f.account);
     require(!queue->count() && !f.app->itemState()->writesPending(), "removal immediately hides the viewer's state");
     waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
         "a rejected removal restores the viewer and queue in the same session");
+    require(f.player->sessionActive() && f.app->sleepTimerMode() == "timed",
+        "a rejected removal leaves playback and its sleep timer running");
     require(!removed && queue->currentIndex() == 1 && f.registry->accountSaved(f.account)
             && QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle == off
             && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
@@ -986,11 +1067,27 @@ void failedRemovalKeepsViewer()
     f.release("played:m1");
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the original mark is acknowledged");
     require(f.stats().value("played").toStringList().contains("m1"), "a failed removal keeps the watched write");
+    // No source becomes available when a disabled viewer's removal fails.
+    // A later sign-in during playback is a normal deferred restore.
+    f.player->stop();
+    f.registry->setAccountEnabled(f.account, false);
+    f.registry->removeAccount(f.account);
+    waitUntil([&] { return !f.registry->removingAccount(f.account); }, "the disabled viewer's removal fails");
+    f.play();
+    f.registry->setAccountEnabled(f.account, true);
+    waitUntil([&] { return f.registry->sourceRunning(f.account); }, "the viewer signs back in");
+    turn(100);
+    require(!queue->count(), "a later sign-in cannot restore a failed removal's queue over ongoing playback");
+    f.player->stop();
+    waitUntil([&] { return queue->count() == 2; }, "stopping playback restores the queue after sign-in");
+    f.play();
+    f.app->setSleepTimerMinutes(5);
     execute("DROP TRIGGER fail_removal");
     db = {};
     QSqlDatabase::removeDatabase("fail-removal");
     f.registry->removeAccount(f.account);
     waitUntil([&] { return removed == 1; }, "the same removal can be retried");
+    require(!f.player->sessionActive() && f.app->sleepTimerMode() == "off", "the saved removal stops playback");
     require(!queue->count() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty()
             && !QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle,
         "a saved retry removes the queue and track choice");
@@ -1125,10 +1222,10 @@ void editAfterFailedStop()
     f.app->itemState()->clearProgress(item.id);
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "clear succeeds after failed stop");
     f.changeItems({ "m1", "m0" });
-    turn(3200);
     MovieItem probe;
     probe.id = item.id;
-    require(!f.hub->applyLocalPlaybackState(probe), "a successful edit supersedes a failed stop for that item");
+    waitUntil([&] { return !f.hub->applyLocalPlaybackState(probe); },
+        "a successful edit supersedes a failed stop for that item");
     probe.id = other;
     require(f.hub->applyLocalPlaybackState(probe), "the other covered item remains protected");
 }
@@ -1195,6 +1292,19 @@ SPOOL_TEST_MAIN("app-controller")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    {
+        Fixture f;
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "startup-read");
+        db.setDatabaseName(f.directory.filePath("state.sqlite"));
+        require(db.open() && QSqlQuery(db).exec("ALTER TABLE kv RENAME TO unavailable"), "fail startup snapshot");
+        f.app->initialize();
+        waitUntil([&] { return f.app->initialized() || !f.app->startupError().isEmpty(); }, "startup settles");
+        require(!f.app->initialized() && !f.app->startupError().isEmpty(),
+            "a failed settings read stops startup before creating a new identity");
+        require(QSqlQuery(db).exec("ALTER TABLE unavailable RENAME TO kv"), "restore settings");
+        db = {};
+        QSqlDatabase::removeDatabase("startup-read");
+    }
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();
@@ -1202,6 +1312,8 @@ SPOOL_TEST_MAIN("app-controller")
     failedResolveEndsLoading();
     remotePlayThenAppendInAnyReplyOrder();
     itemChangesRefreshOnlyTheGridOnScreen();
+    editedPlaylistRefreshesInPlace();
+    backShowsTheListingLeft();
     itemChangesRefreshOpenDetails();
     sourceStatesReplaceFetches();
     sourceStatesRefreshTheGridTheyDecide();

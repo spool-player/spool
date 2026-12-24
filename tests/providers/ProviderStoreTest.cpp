@@ -4,6 +4,11 @@
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "provider/ProviderRegistry.h"
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#elif defined(Q_OS_LINUX)
+#include "LentFiles.h"
+#endif
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -16,6 +21,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QSet>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -262,6 +269,33 @@ SPOOL_TEST_MAIN("provider-store")
     QCoro::waitFor(registry.restore());
 
     {
+        const QString key = QStringLiteral("providers/origins/1");
+        const QString saved = QStringLiteral(
+            R"({"kept":{"channel":"url","feed":"https://example.test/feed.json","dismissedVersion":"2"}})");
+        QCoro::waitFor(database.saveSettings({ { key, saved } }));
+        QCoro::waitFor(registry.install(ProviderFixture::package("fixture.retry")));
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "origins-fault");
+        db.setDatabaseName(directory.filePath("state.sqlite"));
+        require(db.open() && QSqlQuery(db).exec("ALTER TABLE kv RENAME TO unavailable"), "fail the origins read");
+        ProviderStore store(&registry, &database, &network, QUrl("https://store.test/"));
+        int notices = 0;
+        QObject::connect(&store, &ProviderStore::problem, [&] { ++notices; });
+        // A successful retry can supersede a failed read whose continuation is still queued.
+        waitUntil([&] { return notices > 0; }, "a failed origins read is reported");
+        require(QSqlQuery(db).exec("ALTER TABLE unavailable RENAME TO kv"), "restore the origins table");
+        store.uninstall("fixture.retry");
+        waitUntil([&] { return !registry.module("fixture.retry"); }, "uninstall retries the origins read");
+        require(QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8())
+                == QJsonDocument::fromJson(saved.toUtf8()),
+            "an origins read failure cannot erase another source's feed and dismissal");
+        QCoreApplication::processEvents();
+        require(notices == 1, "a failed origins read is reported once");
+        db = {};
+        QSqlDatabase::removeDatabase("origins-fault");
+        QCoro::waitFor(database.saveSettings({ { key, QString() } }));
+    }
+
+    {
         const QUrl pendingBase(QStringLiteral("https://pending.test/"));
         auto pendingNetwork = std::make_unique<LocalNetwork>();
         pendingNetwork->port = server.serverPort();
@@ -317,6 +351,27 @@ SPOOL_TEST_MAIN("provider-store")
                           QStringLiteral("1.0.0"), QStringLiteral("https://feed.test/linked.tar.zst"))))
             .toJson());
 
+    {
+        const auto key = QStringLiteral("providers/origins/1");
+        const auto damaged = QStringLiteral("{damaged");
+        QCoro::waitFor(database.saveSettings({ { key, damaged } }));
+        QCoro::waitFor(registry.install(ProviderFixture::package("fixture.removable")));
+        ProviderStore store(&registry, &database, &network, QUrl("https://store.test/"));
+        int notices = 0;
+        QObject::connect(&store, &ProviderStore::problem, [&] { ++notices; });
+        store.refresh(true);
+        waitUntil([&] { return !store.loading() && notices == 1; }, "the damaged update settings are reported");
+        for (int attempt = 1; attempt <= 2; ++attempt) {
+            store.install("fixture.test");
+            waitUntil([&] { return notices >= attempt + 1; }, "the refused install reports a problem");
+            require(notices == attempt + 1 && !registry.module("fixture.test"),
+                "every install refused for unreadable origins explains why");
+        }
+        store.uninstall("fixture.removable");
+        waitUntil([&] { return !registry.module("fixture.removable"); }, "damaged origins allow uninstall");
+        require(QCoro::waitFor(database.loadSettingAsync(key)) == damaged, "uninstall preserves unreadable origins");
+        QCoro::waitFor(database.saveSettings({ { key, QString() } }));
+    }
     QStringList installed;
     QStringList problems;
     {
@@ -505,6 +560,10 @@ SPOOL_TEST_MAIN("provider-store")
         require(refused, "and its registry has nowhere to install to");
     }
     {
+        const QString originsKey = QStringLiteral("providers/origins/1");
+        auto origins = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(originsKey)).toUtf8()).object();
+        origins.insert("fixture.file", QJsonObject { { "channel", "file" }, { "dismissedVersion", "2.0.0" } });
+        QCoro::waitFor(database.saveSettings({ { originsKey, QString::fromUtf8(QJsonDocument(origins).toJson()) } }));
         ProviderStore store(&registry, &database, &network, QUrl(QStringLiteral("https://store.test/")));
         problems.clear();
         QObject::connect(&store, &ProviderStore::problem, [&](const QString& message) { problems.append(message); });
@@ -606,6 +665,14 @@ SPOOL_TEST_MAIN("provider-store")
         store.installInspected(update.value("token").toString());
         waitUntil([&] { return installed.contains(id); }, "renewed consent installs a local update");
         require(registry.module(id)->manifest.version == "1.1.0", "the approved local update is active");
+        const auto saved = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(originsKey)).toUtf8())
+                               .object()
+                               .value(id)
+                               .toObject();
+        require(saved.value("channel") == "file" && saved.value("dismissedVersion") == "2.0.0"
+                && saved.value("previousVersion") == "1.0.0"
+                && update.value("warning").toString().contains("dismissed"),
+            "a file update explains and preserves the update channel and dismissed version");
         const QVariantMap asking = inspect(ProviderFixture::archive(
             ProviderFixture::withManifest(ProviderFixture::package(id, QStringLiteral("1.1.1")),
                 { { QStringLiteral("optionalCapabilities"),
@@ -727,6 +794,135 @@ SPOOL_TEST_MAIN("provider-store")
         require(!inspectionOutcomes.value(specialRequest).value("error").toString().isEmpty(),
             "the consent inspection path also refuses nonregular files before opening them");
 #endif
+#ifdef Q_OS_LINUX
+        const QString lentId = QStringLiteral("fixture.lent");
+        const QByteArray lentBytes = ProviderFixture::archive(ProviderFixture::package(lentId));
+#ifdef Q_OS_ANDROID
+        // Exercise SpoolActivity.openLent with a private FileProvider. Only the
+        // display name identifies the package, and the path disappears after open.
+        const QJniObject context = QNativeInterface::QAndroidApplication::context();
+        const QString cache = context.callObjectMethod("getCacheDir", "()Ljava/io/File;")
+                                  .callObjectMethod<jstring>("getAbsolutePath")
+                                  .toString();
+        require(!cache.isEmpty() && QDir(cache).mkpath("lent"), "create the lender's cache");
+        QTemporaryDir loan(cache + "/lent/XXXXXX");
+        require(loan.isValid(), "create the lender's directory");
+        QFile document(loan.filePath("1"));
+        require(document.open(QIODevice::WriteOnly) && document.write(lentBytes) == lentBytes.size(),
+            "write the lent package");
+        document.close();
+        const QUrl lentPackage(QStringLiteral("content://%1.lender/documents/%2/1?displayName=lent.szo")
+                .arg(context.callObjectMethod<jstring>("getPackageName").toString(), QDir(loan.path()).dirName()));
+#else
+        SpoolTests::Lender lender;
+        const QUrl lentPackage(QStringLiteral("content://lender.invalid/document/1"));
+        lender.documents[lentPackage.toString()] = { QStringLiteral("lent.szo"), lentBytes, {} };
+#endif
+        require(classify({ lentPackage }).value("packages").toList() == QVariantList { lentPackage },
+            "a lent provider package is known by its owner's name for it");
+#ifdef Q_OS_ANDROID
+        require(document.remove(), "the lender withdraws the package before inspection");
+#endif
+        const QString lentRequest = store.inspectFile(lentPackage);
+        waitUntil([&] { return inspectionOutcomes.contains(lentRequest); }, "a lent provider package is inspected");
+        const QVariantMap lentPreview = inspectionOutcomes.value(lentRequest).value("preview").toMap();
+        require(lentPreview.value("id") == lentId, "a lent provider package is read from the one time it was opened");
+        store.cancelInspection(lentPreview.value("token").toString());
+#ifndef Q_OS_ANDROID
+        require(lender.opened == 1 && lender.askedOnGuiThread == 0, "one background open for the lent package");
+        // A worker can still hold the last file reference after reporting its result.
+        SpoolTests::waitUntil([&] { return lender.closed == 1; }, "the inspected package is given back");
+        // What nobody takes goes back to its owner.
+        const QUrl lentFilm(QStringLiteral("content://lender.invalid/document/2"));
+        lender.documents[lentFilm.toString()] = { QStringLiteral("film.mkv"), "film", {} };
+        require(classify({ lentFilm }).value("media").toList() == QVariantList { lentFilm } && lender.closed == 1,
+            "a lent film waits open for whoever plays it");
+        store.releaseFiles();
+        require(!store.takeLentFile(lentFilm), "a released film is no longer available to play");
+        SpoolTests::waitUntil([&] { return lender.closed == 2; }, "a lent film nobody plays is given back");
+        // Its owner may take a while, and nobody who gave up waits for that.
+        const QUrl slowFilm(QStringLiteral("content://lender.invalid/document/3"));
+        QSemaphore answers;
+        lender.documents[slowFilm.toString()] = { QStringLiteral("slow.mkv"), "film", {}, &answers };
+        const QString abandoned = store.classifyFiles({ slowFilm, lentFilm });
+        SpoolTests::waitUntil([&] { return lender.opened == 3; }, "a slow lender is asked for its film");
+        store.releaseFiles();
+        const bool opensOthers = classify({ fileUrl }).value("error").toString().isEmpty();
+        answers.release();
+        SpoolTests::waitUntil([&] { return lender.closed == 3; }, "a film that arrives after Cancel is given back");
+        require(lender.opened == 3 && !classifications.contains(abandoned) && !store.takeLentFile(slowFilm),
+            "Cancel asks for no more films and gets no answer");
+        require(opensOthers, "other files open while a slow lender is still at it");
+#endif
+#endif
+        const QVariantMap missing
+            = classify({ QUrl::fromLocalFile(directory.filePath(QStringLiteral("missing.mkv"))) });
+        const QVariantMap folder = classify({ QUrl::fromLocalFile(directory.path()) });
+        require(missing.value("error").toString().contains(QStringLiteral("missing.mkv"))
+                && folder.value("error").toString().contains(QStringLiteral("folder"))
+                && missing.value("media").toList().isEmpty() && folder.value("media").toList().isEmpty(),
+            "a path that cannot play is refused with its own reason");
+
+        // A provider's link gets the same question as its file; any other link is media.
+        const QString sharedId = QStringLiteral("fixture.shared");
+        const QByteArray shared = ProviderFixture::archive(ProviderFixture::package(sharedId));
+        const QUrl packageLink(QStringLiteral("https://shared.test/fixture.szo"));
+        const QUrl feedLink(QStringLiteral("https://shared.test/spool-provider.json"));
+        const QUrl film(QStringLiteral("https://shared.test/film.mkv"));
+        const QVariantMap links = classify({ packageLink, film, feedLink });
+        require(links.value("packages").toList() == QVariantList { packageLink, feedLink }
+                && links.value("media").toList() == QVariantList { film },
+            "provider links are told apart from media links");
+        const auto inspectLink = [&](const QUrl& url) {
+            const QString request = store.inspectFile(url);
+            waitUntil([&] { return inspectionOutcomes.contains(request); }, "a provider link is inspected");
+            return inspectionOutcomes.value(request);
+        };
+        routes.insert("/shared.test/fixture.szo", shared);
+        const auto publish = [&](const QByteArray& archive) {
+            routes.insert("/shared.test/spool-provider.json",
+                QJsonDocument(QJsonObject::fromVariantMap(
+                                  entryFor(archive, sharedId, QStringLiteral("1.0.0"), packageLink.toString())))
+                    .toJson());
+        };
+        publish(shared);
+        for (const QUrl& url : { packageLink, feedLink }) {
+            const QVariantMap preview = inspectLink(url).value("preview").toMap();
+            require(preview.value("id") == sharedId && preview.value("host") == "shared.test"
+                    && preview.value("publisherVerified") == false && !registry.module(sharedId),
+                "a provider link asks for consent, naming where it came from, before anything installs");
+            store.cancelInspection(preview.value("token").toString());
+        }
+        // The question names the host the code came from, not only the link's.
+        const QByteArray sharedEntry = routes.value("/shared.test/spool-provider.json");
+        routes.insert("/packages.test/fixture.szo", shared);
+        routes.insert("/shared.test/spool-provider.json",
+            QByteArray(sharedEntry).replace("https://shared.test/", "https://packages.test/"));
+        const QVariantMap elsewhere = inspectLink(feedLink).value("preview").toMap();
+        require(elsewhere.value("host") == "packages.test" && elsewhere.value("linkHost") == "shared.test",
+            "a feed's package on another host is named as coming from there");
+        store.cancelInspection(elsewhere.value("token").toString());
+        redirects.insert("/shared.test/moved.szo", "https://packages.test/fixture.szo");
+        const QVariantMap moved
+            = inspectLink(QUrl(QStringLiteral("https://shared.test/moved.szo"))).value("preview").toMap();
+        require(moved.value("host") == "packages.test" && moved.value("linkHost") == "shared.test",
+            "a redirected package is named as coming from where it was served");
+        store.cancelInspection(moved.value("token").toString());
+        // Another port may be somebody else's server.
+        redirects.insert("/shared.test/moved.szo", "https://shared.test:8443/fixture.szo");
+        const QVariantMap ported
+            = inspectLink(QUrl(QStringLiteral("https://shared.test:443/moved.szo"))).value("preview").toMap();
+        require(ported.value("host") == "shared.test:8443" && ported.value("linkHost") == "shared.test",
+            "a package from another port names the port, and the usual port goes without saying");
+        store.cancelInspection(ported.value("token").toString());
+        publish(first);
+        const QVariantMap tampered = inspectLink(feedLink);
+        require(tampered.value("preview").toMap().isEmpty() && !tampered.value("error").toString().isEmpty(),
+            "a download that is not what its feed published is refused");
+        const qsizetype requestsBefore = requested.size();
+        const QVariantMap plain = inspectLink(QUrl(QStringLiteral("http://shared.test/fixture.szo")));
+        require(!plain.value("error").toString().isEmpty() && requested.size() == requestsBefore,
+            "provider code is never fetched over plain http");
     }
 
     {

@@ -28,7 +28,7 @@ Spool::LocalCommandServer server()
 {
     // Startup/admission does not consume application state. Authentication must
     // reject before command dispatch can reach any application dependency.
-    return Spool::LocalCommandServer(nullptr, nullptr, nullptr, nullptr, nullptr);
+    return Spool::LocalCommandServer(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 #ifdef Q_OS_UNIX
 void leaveSocket(const QString& endpoint)

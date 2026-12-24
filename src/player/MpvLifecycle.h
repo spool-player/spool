@@ -26,8 +26,9 @@ public:
     // only destruction of the self-contained mpv core may outlive it. The
     // future is ready once mpv_terminate_destroy has returned (invalid when
     // there was no core), so a successor can wait for the old core's media
-    // resources without blocking the caller.
-    std::shared_future<void> destroyAsync(BeforeDestroy beforeDestroy = {});
+    // resources without blocking the caller. `held` is let go only then: mpv
+    // reads what it holds until the end.
+    std::shared_future<void> destroyAsync(BeforeDestroy beforeDestroy = {}, std::shared_ptr<void> held = {});
 
     void beginFileLoad();
     void cancelFileLoad();

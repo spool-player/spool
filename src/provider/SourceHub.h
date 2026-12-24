@@ -144,6 +144,8 @@ public:
     // Whether every account behind homeScopeKey() answers. Accounts Home does
     // not ask (signed out, locked, source missing) have no part in that key.
     bool homeAccountsReady(const HomeQuery& query, const QSet<QString>& unanswered) const;
+    // Names those accounts in full: a saved Home must never open for another
+    // viewer whose scoped IDs start the same.
     QString homeScopeKey(const HomeQuery& query) const;
     QCoro::Task<std::vector<MovieItem>> fetchHomeResumeItems(HomeQuery query, int limit = 24);
     QCoro::Task<std::vector<MovieItem>> fetchHomeNextUpEpisodes(HomeQuery query, int limit = 24);
@@ -156,8 +158,11 @@ public:
     Q_INVOKABLE void runItemAction(const QString& actionId, const QString& itemId, const QString& itemType,
         const QString& containerId = {}, const QString& entryId = {});
     Q_INVOKABLE bool collectionEditingAvailable(const QString& containerId) const;
-    QCoro::Task<QVariantMap> collectionCall(QString containerId, QString operation, QVariantMap arguments = {});
-    QCoro::Task<PagedMovieItems> collectionEntries(QString containerId, std::optional<QString> cursor);
+    // `scope` groups requests that are cancelled together; cancelCollection ends the editor's.
+    QCoro::Task<QVariantMap> collectionCall(QString containerId, QString operation, QVariantMap arguments = {},
+        QString scope = QStringLiteral("collection-editor"));
+    QCoro::Task<PagedMovieItems> collectionEntries(
+        QString containerId, std::optional<QString> cursor, QString scope = QStringLiteral("collection-editor"));
     void cancelCollection(const QString& containerId);
     void collectionChanged(const QString& containerId);
     // Outbound remote IDs cross the provider boundary only through this facade.
@@ -314,9 +319,11 @@ signals:
     void sourceAvailable(const QString& accountId);
     void sourceRestarting(const QString& accountId);
     void accountRemovalStarted(const QString& accountId);
+    void accountRemovalFailed(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
-    void homeAccountRemoved(const QString& prefix);
+    // Every account a saved Home may still name.
+    void homeOwnersChanged(const QSet<QString>& owners);
     void accountEvent(const QString& accountId, const QString& type, const QVariantMap& payload);
     void streamingQualityChanged();
     void itemActionsReady(int requestId, const QVariantList& actions, const QString& problem);
