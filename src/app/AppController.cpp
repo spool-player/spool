@@ -1093,6 +1093,21 @@ void AppController::stopPlayback()
     m_player->stop();
 }
 
+bool AppController::hasOneShotFiles() const
+{
+    // Stopping the session gives Android's open descriptors back to the lending app.
+    return std::any_of(m_lastLocalFiles.cbegin(), m_lastLocalFiles.cend(),
+        [](const QUrl& url) { return url.scheme() == QLatin1String("content"); });
+}
+
+void AppController::setLastLocalFiles(QList<QUrl> files)
+{
+    if (m_lastLocalFiles == files)
+        return;
+    m_lastLocalFiles = std::move(files);
+    emit localFilesChanged();
+}
+
 void AppController::rememberLocalQueue()
 {
     // mpv owns entry order and can expand a playlist or move/remove its rows.
@@ -1109,7 +1124,7 @@ void AppController::rememberLocalQueue()
         remaining.append(QDir::isAbsolutePath(path) ? QUrl::fromLocalFile(path) : QUrl::fromEncoded(path.toUtf8()));
     }
     if (!remaining.isEmpty())
-        m_lastLocalFiles = std::move(remaining);
+        setLastLocalFiles(std::move(remaining));
 }
 
 void AppController::retryPlayback()
@@ -1122,6 +1137,8 @@ void AppController::retryPlayback()
     if (!m_lastLocalFiles.isEmpty()) {
         if (renderError)
             rememberLocalQueue();
+        if (hasOneShotFiles())
+            return;
         const auto files = m_lastLocalFiles;
         playExternalFiles(files, false, positionTicks, m_lastLocalMuted, true);
         return;
@@ -1164,7 +1181,7 @@ bool AppController::playExternalFiles(
     if (append) {
         const bool appended = m_player->appendLocalFiles(urls);
         if (appended)
-            m_lastLocalFiles.append(urls);
+            setLastLocalFiles(m_lastLocalFiles + urls);
         else
             showErrorToast(QStringLiteral("Add to queue is available during local file playback."));
         return appended;
@@ -1181,7 +1198,7 @@ bool AppController::playExternalFiles(
     m_activePlaybackLive = false;
     setPlaybackRetrying(retrying);
     m_retryPositionTicks = std::max<qint64>(0, startTicks);
-    m_lastLocalFiles = urls;
+    setLastLocalFiles(urls);
     m_lastLocalMuted = muted;
     m_playingAccountId.clear();
     m_playQueue->setPersistenceEnabled(false);
@@ -1962,7 +1979,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     if (!forceTranscode)
         m_codecFallbackAttempted = false;
     clearPlaybackRetry();
-    m_lastLocalFiles.clear();
+    setLastLocalFiles({});
     m_lastLocalMuted = false;
     PlaybackSession session;
     const bool liveChannel = playItem.itemType == QStringLiteral("TvChannel");
@@ -2813,9 +2830,7 @@ void AppController::setPlaybackTransition(bool transition)
 void AppController::offerPlaybackRetry(const QString& message)
 {
     setPlaybackRetrying(false);
-    if (inGroup() || (m_activePlaybackItem.id.isEmpty() && m_lastLocalFiles.isEmpty())
-        || std::any_of(m_lastLocalFiles.cbegin(), m_lastLocalFiles.cend(),
-            [](const QUrl& url) { return url.scheme() == QLatin1String("content"); })) {
+    if (inGroup() || (m_activePlaybackItem.id.isEmpty() && m_lastLocalFiles.isEmpty()) || hasOneShotFiles()) {
         showErrorToast(message);
         return;
     }

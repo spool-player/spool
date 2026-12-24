@@ -33,6 +33,7 @@ TestCase {
         property bool busy: false
         property bool playbackTransition: false
         property bool playbackRetrying: false
+        property bool hasOneShotFiles: false
         property string busyText: ""
         property int retryCalls: 0
         function retryPlayback() {
@@ -434,6 +435,7 @@ TestCase {
         app.playingItemId = "mov-01"
         app.playbackTransition = false
         app.playbackRetrying = false
+        app.hasOneShotFiles = false
         app.retryCalls = 0
         player.stopCalls = 0
         player.sessionActive = true
@@ -1386,6 +1388,23 @@ TestCase {
         verify(feedback && !feedback.visible)
         player.effectivePlaybackSpeed = 1
         verify(!feedback.visible)
+    }
+
+    function test_renderErrorKeepsLentFileOpenUntilBack() {
+        app.hasOneShotFiles = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.controlsVisible = false
+        player.errorText = "Video output failed."
+        verify(overlay.controlsVisible && overlay.isPinned())
+        verify(!findChild(overlay, "playerRetryButton").visible)
+        verify(overlay.focusZone !== "errorRetry")
+        const error = findChild(overlay, "playerErrorText")
+        verify(error.visible && error.text.includes("Open it again from the other app"))
+        overlay.retryPlayback()
+        compare(app.retryCalls, 0)
+        compare(player.stopCalls, 0)
+        verify(overlay.back())
+        compare(player.stopCalls, 1)
     }
 
     function test_renderErrorHasNoSoloRetryInGroup() {

@@ -121,6 +121,11 @@ namespace {
 } // namespace
 
 struct PlayerControllerTestAccess {
+    static void failVideoOutput(PlayerController& player)
+    {
+        player.handleVideoRenderError(QStringLiteral("Video output failed."));
+    }
+
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runPreparedWebOSAudioContract(NativeAppWindow& window);
@@ -1706,7 +1711,9 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
     ProviderRegistry registry(&database);
     QNetworkAccessManager network;
     ProviderStore store(&registry, &database, &network, QUrl(QStringLiteral("https://store.invalid/")));
-    PlayerController player(&window, nullptr, nullptr, {});
+    SourceHub hub(&registry);
+    PlayerController player(&window, hub.playback(), nullptr, {});
+    AppController app(&database, &hub, nullptr, &player);
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     player.setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
     const auto classify = [&](const QUrl& url) {
@@ -1724,7 +1731,7 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
     };
     const auto open = [&](const QUrl& url) {
         classify(url);
-        player.playLocalFiles({ url });
+        app.playLocalFiles({ url });
         waitUntil([&] { return player.fileLoaded() || !player.sessionActive(); }, "a lent file starts or fails");
     };
 
@@ -1734,6 +1741,12 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
     require(player.title() == QStringLiteral("Lent song.wav") && player.mediaKind() == QLatin1String("audio"),
         "a lent file goes by its owner's name for it");
     require(lender.opened == 1 && lender.closed == 0, "a lent file is opened once and stays open while it plays");
+    PlayerControllerTestAccess::failVideoOutput(player);
+    app.retryPlayback();
+    require(player.sessionActive() && player.fileLoaded() && lender.opened == 1 && lender.closed == 0,
+        "retry after a render error must not give back a file that cannot be reopened");
+    require(app.property("hasOneShotFiles").toBool() && !app.playbackRetrying(),
+        "the overlay can explain why it cannot offer retry");
     player.stop();
     waitUntil([&] { return lender.closed == 1; }, "a lent file is given back once its core is gone");
 

@@ -1782,6 +1782,7 @@ KeyRouter {
             id: toast
             app: App
             retryInPlayer: root.playerExpanded && root.player.errorText.length > 0
+            fallbackTarget: root.playerExpanded ? videoSurface : root.navigationTarget
             actionFocused: root.inputTarget === toast
             anchors.fill: parent
             // Toasts sit above the gesture bar, bottom navigation bar / mini

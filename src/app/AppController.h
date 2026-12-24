@@ -65,6 +65,7 @@ class AppController final : public QObject {
     Q_PROPERTY(bool playbackTransition MEMBER m_playbackTransition NOTIFY playbackTransitionChanged)
     Q_PROPERTY(QString playbackRetryMessage READ playbackRetryMessage NOTIFY playbackRetryMessageChanged)
     Q_PROPERTY(bool playbackRetrying READ playbackRetrying NOTIFY playbackRetryingChanged)
+    Q_PROPERTY(bool hasOneShotFiles READ hasOneShotFiles NOTIFY localFilesChanged)
     Q_PROPERTY(QString busyText MEMBER m_busyText NOTIFY busyChanged)
     Q_PROPERTY(QString errorText MEMBER m_errorText NOTIFY errorTextChanged)
     Q_PROPERTY(QString startupError READ startupError NOTIFY startupErrorChanged)
@@ -188,6 +189,7 @@ public:
     Q_INVOKABLE void transferPlaybackToRemote();
     void stopPlayback();
     Q_INVOKABLE void retryPlayback();
+    bool hasOneShotFiles() const;
     QString playbackRetryMessage() const
     {
         return m_playbackRetryMessage;
@@ -306,6 +308,7 @@ signals:
     void playbackTransitionChanged();
     void playbackRetryMessageChanged();
     void playbackRetryingChanged();
+    void localFilesChanged();
     void sleepTimerChanged();
     void upNextItemChanged();
     void upNextCountdownChanged();
@@ -333,6 +336,7 @@ private:
     void offerPlaybackRetry(const QString& message);
     void clearPlaybackRetry();
     void rememberLocalQueue();
+    void setLastLocalFiles(QList<QUrl> files);
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetVisibleModels();
