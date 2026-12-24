@@ -1638,7 +1638,8 @@ void unseenEndIsNotAFinishedFilm(const QString& directory, NativeAppWindow& wind
     }
 }
 
-// Seeks that follow each other quickly end in one restart.
+// Seeks that follow each other quickly end in one restart, and a clip can be
+// shorter than what a seek to the end leaves to play.
 void playedEndsAreFinished(const QString& directory, NativeAppWindow& window)
 {
     const auto finishes = [&](int seconds, const QList<double>& seeks, const char *message) {
@@ -1658,12 +1659,14 @@ void playedEndsAreFinished(const QString& directory, NativeAppWindow& window)
         waitUntil([&] { return player.positionSeconds() > 0.3; }, "the film plays");
         for (const double seconds : seeks)
             player.seek(seconds);
+        require(seconds > 5 || player.positionSeconds() == seeks.last(), "a short clip can be sought to its end");
         waitUntil([&] { return ended; }, "it ends");
         require(finished, message);
         player.teardownMpv();
     };
     finishes(40, { 38.3, 38.5 }, "two seeks and a second of film are a finished film");
     finishes(40, { 5, 10, 20, 30, 38.5 }, "so are five");
+    finishes(3, { 2.9 }, "a short clip sought to its end is finished");
 }
 
 void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)

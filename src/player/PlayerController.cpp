@@ -79,7 +79,10 @@ namespace {
     // the same pause.
     constexpr double kSamePauseSeconds = 0.5;
     constexpr qint64 kStallMemoryMs = 120'000;
-    constexpr double kEndMarginSeconds = 1.0;
+    // What a seek to the end leaves to play, and the shortest film it is taken
+    // off. mpv ends a file once the last of its sound is buffered, 0.4 s early.
+    constexpr double kEndMarginSeconds = 0.6;
+    constexpr double kEndMarginFilmSeconds = 5.0;
 
     int mpvLogLevelRank(const QByteArray& level)
     {
@@ -4121,12 +4124,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     if (!m_sessionActive)
         return false;
 
-    double clampedTarget = clampedPosition(targetSeconds);
-    // Going to the very end leaves a moment to play: an end counts only when
-    // something played before it, or a lost connection would look the same.
-    if (const double duration = m_positionTracker.duration(); duration > 0.0 && !m_session.live)
-        clampedTarget
-            = qMin(clampedTarget, qMax(m_positionTracker.position(), qMax(0.0, duration - kEndMarginSeconds)));
+    const double clampedTarget = reachablePosition(targetSeconds);
     // A keyframe seek can land before its requested target. Use the settled
     // position to decide which segments the viewer is replaying.
     const double seekFrom = m_segmentSeekFrom.value_or(m_positionTracker.position());
@@ -4996,8 +4994,10 @@ void PlayerController::notifyPlaybackStateChanged()
 
 bool PlayerController::playedSinceSeek() const
 {
-    // The last moment of a file may pass between two reports of the clock.
-    return m_positionTracker.played() || (positionAdvancing() && m_positionTracker.sampleAgeMs() >= 50);
+    // The last moment of a file may pass between two reports of the clock, and
+    // a clip too short to keep one is taken at its word.
+    return m_positionTracker.played() || m_positionTracker.duration() < kEndMarginFilmSeconds
+        || (positionAdvancing() && m_positionTracker.sampleAgeMs() >= 50);
 }
 
 bool PlayerController::positionAdvancing() const
@@ -5020,6 +5020,18 @@ void PlayerController::updateUiPositionTimer()
 double PlayerController::clampedPosition(double seconds) const
 {
     return m_positionTracker.clamp(seconds);
+}
+
+double PlayerController::reachablePosition(double seconds) const
+{
+    // Going to the very end leaves a moment to play: an end counts only when
+    // something played before it, or a lost connection would look the same.
+    const double target = clampedPosition(seconds);
+    const double duration = m_positionTracker.duration();
+    if (m_session.live || duration < kEndMarginFilmSeconds)
+        return target;
+    return qMin(
+        target, qMax(m_positionTracker.position(), duration - kEndMarginSeconds * qMax(1.0, effectivePlaybackSpeed())));
 }
 
 double PlayerController::seekAnchorPosition()

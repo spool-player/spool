@@ -286,6 +286,9 @@ public:
     Q_INVOKABLE void seekBack();
     Q_INVOKABLE void seekForward();
     Q_INVOKABLE void seek(double seconds);
+    // Where seek() goes when asked for this place: the last moment of a film is
+    // left to play.
+    double reachablePosition(double seconds) const;
     Q_INVOKABLE void previewSeekBy(double deltaSeconds);
     // Where a fresh seek gesture should start from: the target of a seek still
     // in flight, so chained gestures compound instead of cancelling out.
