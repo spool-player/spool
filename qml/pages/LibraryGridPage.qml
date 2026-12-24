@@ -55,6 +55,8 @@ FocusScope {
     readonly property bool largeZoom: Metrics.uiScalePercent >= 150
     readonly property bool smallZoom: Metrics.uiScalePercent <= 100
     readonly property int contentTopMargin: Math.max(Metrics.scaled(8), Math.round(Metrics.pageMarginPx * 0.4))
+    // Menus open just under the toolbar, whatever the interface scale.
+    readonly property real menuTop: contentTopMargin + Metrics.scaled(44) + 8
     property bool sortOpen: false
     property bool filtersOpen: false
     property Item filterMenuReturnFocus: filterButton
@@ -319,6 +321,7 @@ FocusScope {
                              "detail": origin ? [origin.serverName, origin.address || origin.providerName].filter(
                                                     Boolean).join(" · ") : "",
                              "libraryId": String(library && library.libraryId || ""),
+                             "collectionType": String(library && library.collectionType || ""),
                              "index": index
                          })
         }
@@ -865,6 +868,8 @@ FocusScope {
         const entry = libraryEntries[index]
         if (!entry)
             return
+        if (ItemActivation.openLiveTvLibrary(entry, LiveTv, Sources, shell))
+            return
         libraryOpen = false
         sortOpen = false
         filtersOpen = false
@@ -1297,6 +1302,7 @@ FocusScope {
 
                 Rectangle {
                     anchors.left: titleRow.left
+                    anchors.leftMargin: -Metrics.scaled(8)
                     anchors.right: titleRow.right
                     anchors.verticalCenter: titleRow.verticalCenter
                     height: Metrics.scaled(36)
@@ -1464,7 +1470,7 @@ FocusScope {
                     width: Math.round(height / root.artworkAspect)
                     imageUrl: root.paneItem && root.paneItem.movieId ? Art.url(root.paneItem, root.squareArtwork
                                                                                ? "square" : "poster") : ""
-                    fallbackText: String(root.paneItem && root.paneItem.title || "")
+                    fallbackIcon: ItemTypes.icon(root.paneItem ? root.paneItem.itemType : "")
                 }
 
                 Item {
@@ -1943,7 +1949,7 @@ FocusScope {
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.rightMargin: Metrics.pageMarginPx
-        anchors.topMargin: root.contentTopMargin + 54
+        anchors.topMargin: root.menuTop
         width: typeAheadRow.implicitWidth + 30
         height: 40
         radius: height / 2
@@ -2046,15 +2052,17 @@ FocusScope {
         onClicked: root.closeMenus()
     }
 
-    readonly property real menuAvailableHeight: Math.max(Metrics.scaled(180), root.height - (root.contentTopMargin + 52)
-                                                         - (mediaInfoBar.visible ? mediaInfoBar.height + Metrics.scaled(
-                                                                                       12) : Metrics.pageMarginPx))
+    readonly property real menuAvailableHeight: Math.max(Metrics.scaled(180), root.height - root.menuTop - (
+                                                             mediaInfoBar.visible ? mediaInfoBar.height + Metrics.scaled(
+                                                                                        12) : Metrics.pageMarginPx))
 
     LazyMenuPanel {
         id: libraryPanel
+        objectName: "libraryPickerMenu"
         open: root.libraryOpen && !root.isFixedBrowseView
+        anchors.top: parent.top
         anchors.left: parent.left
-        anchors.topMargin: root.contentTopMargin + 52
+        anchors.topMargin: root.menuTop
         anchors.leftMargin: Metrics.pageMarginPx
         width: Metrics.menuPanelWidth(root.width, 360)
         maximumHeight: Math.min(Metrics.scaled(420), root.menuAvailableHeight)
@@ -2072,9 +2080,10 @@ FocusScope {
 
     LazyMenuPanel {
         id: sortPanel
+        objectName: "librarySortMenu"
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.topMargin: root.contentTopMargin + 52
+        anchors.topMargin: root.menuTop
         anchors.rightMargin: Metrics.pageMarginPx
         width: Metrics.menuPanelWidth(root.width, 320)
         open: root.sortOpen
@@ -2098,7 +2107,7 @@ FocusScope {
         objectName: "libraryFilterMenu"
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.topMargin: root.contentTopMargin + 52
+        anchors.topMargin: root.menuTop
         anchors.rightMargin: Metrics.pageMarginPx
         width: Metrics.menuPanelWidth(root.width, 440)
         open: root.filtersOpen
