@@ -1,4 +1,6 @@
 .pragma library
+.import "RoutePolicy.js" as RoutePolicy
+.import "../primitives/ItemTypes.js" as ItemTypes
 
 // What activating an item means, in one place. Library grids, search
 // results, home rows and the player's browse sheet used to each branch on
@@ -102,4 +104,38 @@ function perform(decision, app, shell, model, index) {
 
 function open(item, context, app, shell, model, index) {
     return perform(plan(item, context), app, shell, model, index)
+}
+
+// What Play does for an item, on its page and in its menu: "item" plays it,
+// "episodes" plays a show or season from its next episode, and "" is nothing.
+function playKind(item) {
+    const type = itemType(item)
+    if (type === "Series")
+        return RoutePolicy.itemIdFor(item).length > 0 ? "episodes" : ""
+    if (type === "Season")
+        return RoutePolicy.itemIdFor(item).length > 0 && item.seriesId ? "episodes" : ""
+    return RoutePolicy.itemIdFor(item).length > 0 && ItemTypes.isPlayable(item) ? "item" : ""
+}
+
+// The list may have changed since the item was shown, so its row is found
+// again by ID; an item that has left the list is fetched and played alone.
+// `entryId` tells one copy in a playlist from another.
+function playItem(app, itemId, entryId, model, index, fromStart) {
+    const row = RoutePolicy.modelIndexForItemId(model, itemId, index, entryId)
+    if (row >= 0)
+        app.playFromModel(model, row, fromStart === true)
+    else
+        app.playItemId(itemId, fromStart === true)
+}
+
+function play(item, entryId, app, model, index, fromStart) {
+    const kind = playKind(item)
+    const itemId = RoutePolicy.itemIdFor(item)
+    if (kind === "episodes") {
+        const season = itemType(item) === "Season"
+        app.playEpisodicContainer(season ? String(item.seriesId) : itemId, season ? itemId : "")
+    } else if (kind === "item") {
+        playItem(app, itemId, entryId, model, index, fromStart)
+    }
+    return kind.length > 0
 }

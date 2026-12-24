@@ -3,6 +3,7 @@
 #include "ArtworkService.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/LentFile.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/PlatformPaths.h"
 #include "../player/PlayQueueController.h"
@@ -117,10 +118,11 @@ AppController::AppController(
             }),
             [] {}, [](const std::exception_ptr&) {}, "restore local queue");
     });
-    const auto retryQueue = [this](const QString& accountId) {
+    const auto retryQueue = [this](const QString& accountId, bool rolledBack = false) {
         if (m_shuttingDown || !m_playQueue->hasDeferredRestore())
             return;
-        if (m_player->sessionActive()) {
+        // Only a failed removal is restoring the queue of this very session.
+        if (m_player->sessionActive() && !rolledBack) {
             m_retryQueueWhenStopped = true;
             return;
         }
@@ -183,7 +185,8 @@ AppController::AppController(
             item.playlistItemId = row.value(QStringLiteral("id")).toString();
             item.id = QStringLiteral("local-playlist:") + item.playlistItemId;
             item.title = row.value(QStringLiteral("title")).toString();
-            item.itemType = QStringLiteral("Video");
+            item.itemType
+                = row.value(QStringLiteral("audio")).toBool() ? QStringLiteral("Audio") : QStringLiteral("Video");
             if (row.value(QStringLiteral("current")).toBool())
                 currentIndex = static_cast<int>(items.size());
             items.push_back(std::move(item));
@@ -223,8 +226,20 @@ AppController::AppController(
     m_search = new SearchController(provider->search(), m_prefetch, this);
     m_itemState = new UserItemStateController(
         provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
-    connect(provider, &SourceHub::accountRemovalStarted, this,
-        [this](const QString& id) { revokeAccountIdentity(id, true); });
+    // A rejected save can reveal the queue again. Leave playback, its
+    // timer and the group alone until the registry commits the removal.
+    connect(provider, &SourceHub::accountRemovalStarted, this, [this](const QString& id) {
+        if (m_shuttingDown)
+            return;
+        suspendAccountItems(id);
+        resetVisibleModels();
+    });
+    connect(provider, &SourceHub::accountRemovalFailed, this, [this, retryQueue](const QString& id) {
+        // Only this rollback can restore during playback. A disabled viewer
+        // may not become available again until a much later sign-in.
+        if (m_player->sessionActive() && m_provider->accountEnabled(id) && m_provider->source(id))
+            retryQueue(id, true);
+    });
     connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
     connect(provider, &SourceHub::sourceAvailable, this, [this, retryQueue](const QString& id) {
         // A request from the previous viewer can finish after the switch.
@@ -426,13 +441,10 @@ AppController::AppController(
         m_libraries.setLibraries(libraries);
     });
     connect(m_provider, &Provider::contentChanged, this, [this](const QString& changedItemId) {
-        if (!changedItemId.isEmpty() && m_browse->descriptor().id == changedItemId) {
-            goHome();
-            return;
-        }
         // One item changed: a watched mark or favourite, here or elsewhere,
-        // or an edit. Servers send one per item, so the grid refreshes once a
-        // burst while it is on screen and once on its return otherwise.
+        // or an edit, perhaps of the list on screen. Servers send one per
+        // item, so the grid refreshes once a burst while it is on screen and
+        // once on its return otherwise.
         if (!changedItemId.isEmpty()) {
             markQueueItemStale(changedItemId);
             m_itemState->noteSourceChange(changedItemId);
@@ -679,6 +691,10 @@ QCoro::Task<void> AppController::initializeAsync()
         co_return;
     }
 
+    if (startupState.values.isEmpty()) {
+        setStartupError(tr("Spool couldn't read your saved settings. Restart Spool to try again."));
+        co_return;
+    }
     QString deviceId = std::move(startupState.deviceId);
     if (deviceId.isEmpty()) {
         deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -733,6 +749,13 @@ void AppController::resetVisibleModels()
     setErrorText({});
 }
 
+void AppController::suspendAccountItems(const QString& accountId)
+{
+    m_itemState->suspendAccount(accountId);
+    m_playQueue->suspendItems([accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); },
+        [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
+}
+
 void AppController::revokeAccountIdentity(const QString& accountId, bool restarting)
 {
     if (m_shuttingDown)
@@ -750,15 +773,12 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
     }
     if (ownsPending)
         m_activePlaybackItem = {};
-    // Compared by the id itself: an account that did not start owns waiting rows.
-    const auto owned = [accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); };
     if (restarting) {
-        m_itemState->suspendAccount(accountId);
-        m_playQueue->suspendItems(
-            owned, [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
+        suspendAccountItems(accountId);
     } else {
         m_itemState->forgetAccount(accountId);
-        m_playQueue->forgetItems(owned);
+        // Compared by the id itself: an account that did not start owns waiting rows.
+        m_playQueue->forgetItems([accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); });
         m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     }
     m_group->forgetAccount(accountId);
@@ -1062,10 +1082,8 @@ bool AppController::playExternalFiles(const QList<QUrl>& urls, bool append, qint
         const bool local = scheme == QLatin1String("file") && !url.toLocalFile().isEmpty();
         const bool web = (scheme == QLatin1String("http") || scheme == QLatin1String("https")) && !url.host().isEmpty()
             && url.userInfo().isEmpty();
-#ifdef Q_OS_ANDROID
-        if (url.isValid() && scheme == QLatin1String("content"))
+        if (url.isValid() && LentFile::is(url))
             continue;
-#endif
         if (!url.isValid() || (!local && !web)) {
             showErrorToast(tr("That address cannot be opened here."));
             return false;
@@ -2388,8 +2406,54 @@ void AppController::beginBrowse(BrowseLoad mode)
 void AppController::refreshBrowse()
 {
     const QString libraryId = m_browse->libraryId();
-    const bool availableLibrary = !libraryId.isEmpty() && !m_libraries.libraryById(libraryId).id.isEmpty();
-    beginBrowse(availableLibrary ? BrowseLoad::Refresh : BrowseLoad::Reset);
+    const QString containerId = m_browse->containerId();
+    // Rows stay up while their replacements load, unless what they came from is gone.
+    const bool available = libraryId.isEmpty()
+        ? !containerId.isEmpty() && m_provider->source(m_provider->accountOf(containerId))
+        : !m_libraries.libraryById(libraryId).id.isEmpty();
+    beginBrowse(available ? BrowseLoad::Refresh : BrowseLoad::Reset);
+}
+
+QVariantMap AppController::browsePlace() const
+{
+    const BrowseDescriptor descriptor = m_browse->descriptor();
+    if (!descriptor.isValid())
+        return {};
+    return { { QStringLiteral("browseKind"), m_browse->viewKind() }, { QStringLiteral("browseId"), descriptor.id },
+        { QStringLiteral("browseName"), m_browse->title() },
+        { QStringLiteral("browseCollection"), m_browse->libraryCollectionType() } };
+}
+
+bool AppController::returnToBrowse(const QVariantMap& place)
+{
+    const QString kind = place.value(QStringLiteral("browseKind")).toString();
+    const QString id = place.value(QStringLiteral("browseId")).toString();
+    const QString name = place.value(QStringLiteral("browseName")).toString();
+    const QString collectionType = place.value(QStringLiteral("browseCollection")).toString();
+    if (kind.isEmpty())
+        return false;
+    const BrowseDescriptor current = m_browse->descriptor();
+    // A genre or studio has no ID of its own; its name and kind of title tell it apart.
+    if (current.isValid() && m_browse->viewKind() == kind && current.id == id
+        && (!id.isEmpty() || (m_browse->title() == name && m_browse->libraryCollectionType() == collectionType)))
+        return false;
+    if (kind == QStringLiteral("library"))
+        return openLibraryById(id);
+    if (kind == QStringLiteral("genre") || kind == QStringLiteral("studio")) {
+        openNamedCollection(kind, name, collectionType);
+        return true;
+    }
+    static const QHash<QString, QString> containers { { QStringLiteral("playlist"), QStringLiteral("Playlist") },
+        { QStringLiteral("boxset"), QStringLiteral("BoxSet") }, { QStringLiteral("folder"), QStringLiteral("Folder") },
+        { QStringLiteral("artist"), QStringLiteral("MusicArtist") } };
+    MovieItem container;
+    container.id = id;
+    container.title = name;
+    container.itemType = containers.value(kind);
+    if (id.isEmpty() || !m_browse->enterItem(container))
+        return false;
+    beginBrowse();
+    return true;
 }
 
 void AppController::openNamedCollection(const QString& kind, const QString& value, const QString& collectionType)

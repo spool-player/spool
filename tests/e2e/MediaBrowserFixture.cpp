@@ -85,7 +85,7 @@ QJsonObject MediaBrowserFixture::movie() const
         { "Type", "Movie" }, { "MediaType", "Video" }, { "IsFolder", false }, { "LocationType", "FileSystem" },
         { "RunTimeTicks", 900000000 }, { "ProductionYear", 2026 },
         { "Overview", "A finite red then green picture above a blue lower half." },
-        { "ImageTags", QJsonObject { { "Primary", "journey-poster" } } },
+        { "Genres", QJsonArray { "Journey Genre" } }, { "ImageTags", QJsonObject { { "Primary", "journey-poster" } } },
         { "UserData", QJsonObject { { "PlaybackPositionTicks", 0 }, { "Played", false } } },
         { "MediaSources", QJsonArray { source() } } };
 }
@@ -483,6 +483,7 @@ void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, c
         const bool libraryBrowse = query.queryItemValue("ParentId") == "journey-library";
         if (libraryBrowse)
             ++authenticatedBrowse;
+        const bool genreBrowse = query.queryItemValue("Genres", QUrl::FullyDecoded) == "Journey Genre";
         bool playedOnly = false;
         for (const auto& parameter : query.queryItems()) {
             if (parameter.first.compare("filters", Qt::CaseInsensitive) == 0)
@@ -496,7 +497,7 @@ void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, c
         // response contract; selection, empty-state and focus remain app logic.
         if (!playedOnly && (ids.isEmpty() || ids.contains(movieId)))
             items.append(movie());
-        if (!playedOnly && (ids.isEmpty() || ids.contains(episodeId)))
+        if (!playedOnly && !genreBrowse && (ids.isEmpty() || ids.contains(episodeId)))
             items.append(episode());
         const auto total = items.size();
         const int offset = std::max(0, query.queryItemValue("StartIndex").toInt());

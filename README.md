@@ -121,9 +121,26 @@ Emby account settings expose server-backed audio/subtitle preferences where
 the current user is allowed to change them; failed writes retain the draft.
 Watching-profile choosers show the provider's logo and installed version.
 
-### Desktop file drops
+### Opening files and links
 
-Drop local files onto Spool or use **Open files (Ctrl+O)**. Media-only drops
+**Open…** in the bar offers **Files…** (**Ctrl+O** on a desktop) and **Link…**,
+which plays an `http` or `https` address. A television has no entry for it:
+those addresses are too long to type with a remote.
+
+Other apps can open things in Spool too, and those play at once:
+
+- **Desktop:** `spool FILE-or-URL...` plays them in order, and `spool --help`
+  lists the options. If Spool is already open on the same data directory, it
+  plays them there. "Open with" lists Spool for common video and audio files.
+  Spool never makes itself the default player.
+- **Android and Android TV:** "Open with" for video and audio, and **Share** for
+  a link.
+- **iPhone and iPad:** "Open in Spool" from Files and the share sheet.
+
+On phones and tablets a playlist file opened this way does not play: Spool may
+read only the file it was given, not the ones the playlist names.
+
+You can also drop local files onto Spool. Media-only drops
 start immediately while idle; during playback, **Play now** is explicit.
 **Add to queue** appends to an existing local-file session. Files play in the
 supplied order; `.m3u`, `.m3u8` and `.pls` playlists use mpv's native handling.
@@ -133,7 +150,8 @@ paths are preserved; unavailable paths and unsupported network protocols are
 reported by the installed mpv backend, not handled by a separate SMB engine.
 Provider/group queues retain their existing ownership.
 
-Spool provider packages use **`.szo` (Spool Zstandard Object)**. A drop inspects
+Spool provider packages use **`.szo` (Spool Zstandard Object)**. Opening one, or
+an `https` link to one, inspects
 the package without running its JavaScript or QML, then asks for explicit trust
 and installation with **Cancel** selected initially. The readable confirmation
 shows identity, versions, declared capabilities, network origins and changes;

@@ -14,6 +14,8 @@
 #include <QPromise>
 #include <QSet>
 #include <QSettings>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -25,9 +27,9 @@
 namespace Spool {
 // Wait for the disk read itself rather than for an unrelated query after it.
 struct HomeModelControllerTestAccess {
-    static void loadCachedPayload(HomeModelController& home)
+    static QCoro::Task<void> loadCachedPayload(HomeModelController& home)
     {
-        QCoro::waitFor(home.loadCachedPayloadAsync());
+        return home.loadCachedPayloadAsync();
     }
 };
 }
@@ -340,7 +342,7 @@ void testMergeAndScope(const QString& path)
         HomeModelController reader(&database, &hub, &prefetch, libraryModel);
         // An absent payload would leave this sentinel in place.
         reader.applyCachedPayload(payload(libraries.front(), movie(hub.scoped(alpha, "sentinel"))));
-        HomeModelControllerTestAccess::loadCachedPayload(reader);
+        QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(reader));
         return reader.resumeItems()->count();
     };
     writer.refresh(libraries);
@@ -379,8 +381,8 @@ void testMergeAndScope(const QString& path)
     require(betaSource->resumeRequests == requests, "one failing account does not reload a Home that has cards");
 
     const auto merged = hub.homeScopeKey({});
-    const auto single = beta.left(8);
-    const auto kept = alpha.left(8);
+    const auto single = beta;
+    const auto kept = alpha;
     for (const auto& key : { single, merged, kept })
         database.saveHomePayload(key, 1, { { "title", "Cached title" } });
     registry.setAccountEnabled(beta, false);
@@ -391,6 +393,98 @@ void testMergeAndScope(const QString& path)
     require(QCoro::waitFor(database.loadHomePayloadAsync(merged, 1)).isEmpty()
             && !QCoro::waitFor(database.loadHomePayloadAsync(kept, 1)).isEmpty(),
         "mixed scopes lose the removed viewer's titles and unrelated scopes survive");
+}
+
+// Two viewers whose IDs start alike, each with a source of their own. One is
+// removed while something else holds the cache, so their Home stays on disk.
+void testLockedRemoval(const QString& path)
+{
+    DatabaseManager database;
+    require(database.initialize(path), "locked removal database opens");
+    const QString gone = QStringLiteral("4567cdef-0000-4000-8000-000000000001");
+    const QString stays = QStringLiteral("4567cdef-0000-4000-8000-000000000002");
+    database.saveSetting("providers/accounts/2",
+        QStringLiteral(R"({"format":2,"accounts":[{"id":"%1","module":"home.first","key":"a","enabled":true},)"
+                       R"({"id":"%2","module":"home.second","key":"b","enabled":true}]})")
+            .arg(gone, stays));
+    struct Session {
+        // Built in, so no saved account names it, but it is part of Home.
+        HomeCatalog downloads { QStringLiteral("spool-downloads") };
+        ProviderRegistry registry;
+        SourceHub hub;
+        LibraryPrefetchController prefetch;
+        LibraryListModel libraries;
+        HomeModelController home;
+
+        Session(DatabaseManager& database, const QString& module)
+            : registry(&database)
+            , hub(&registry)
+            , prefetch(&hub)
+            , home(&database, &hub, &prefetch, libraries)
+        {
+            ProviderManifest manifest;
+            manifest.id = manifest.name = module;
+            manifest.version = QStringLiteral("1.0.0");
+            registry.addNativeModule(manifest,
+                [](const QString& id, const QVariantMap&, QObject *parent) { return new HomeCatalog(id, parent); });
+            hub.setPlaybackActive(true); // Prevent unrelated background speed probes.
+            downloads.resume.clear();
+            downloads.next.clear();
+            hub.addSource(&downloads);
+            QCoro::waitFor(registry.restore());
+        }
+    };
+    {
+        Session session(database, QStringLiteral("home.first"));
+        session.home.refresh(QCoro::waitFor(session.hub.fetchLibraries()));
+        require(session.home.resumeItems()->count() == 2, "the first viewer's Home is shown and saved");
+        database.flush();
+    }
+    auto other = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("cache-holder"));
+    other.setDatabaseName(path);
+    require(other.open(), "the cache opens a second time");
+    const auto saved = [&other] {
+        QStringList keys;
+        QSqlQuery query(other);
+        require(query.exec("SELECT key FROM home_payload"), "saved Homes are listed");
+        while (query.next())
+            keys.append(query.value(0).toString());
+        return keys;
+    };
+    require(saved().size() == 1, "one Home is on disk");
+    {
+        Session session(database, QStringLiteral("home.second"));
+        require(session.registry.keptAccountIds().size() == 2 && session.hub.source(stays) && !session.hub.source(gone),
+            "the first viewer now waits for their source");
+        require(QSqlQuery(other).exec("BEGIN IMMEDIATE"), "something else holds the cache");
+        session.registry.removeAccount(gone);
+        SpoolTests::waitUntil(
+            [&] { return !session.registry.keptAccountIds().contains(gone); }, "the removal does not wait for a cache");
+        database.flush();
+        require(QSqlQuery(other).exec("COMMIT"), "the cache is free again");
+        require(saved().size() == 1, "the removed viewer's Home could not be deleted");
+        HomeModelController reader(&database, &session.hub, &session.prefetch, session.libraries);
+        QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(reader));
+        require(reader.resumeItems()->count() == 0 && reader.nextUpItems()->count() == 0,
+            "a viewer whose ID starts alike is not shown the removed viewer's titles");
+        session.home.refresh(QCoro::waitFor(session.hub.fetchLibraries()));
+        // Earlier builds saved Home under the short IDs, which cannot say whose it is.
+        database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), 16,
+            payload(library(SourceHub::scoped(stays, "lib")), movie(SourceHub::scoped(stays, "unknown"))));
+        database.flush();
+        require(saved().size() == 3, "all three wait for the next start");
+    }
+    {
+        Session session(database, QStringLiteral("home.second"));
+        database.flush();
+        require(saved() == QStringList { session.hub.homeScopeKey({}) },
+            "the next start deletes what the removal could not, and only that");
+        HomeModelController reader(&database, &session.hub, &session.prefetch, session.libraries);
+        QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(reader));
+        require(reader.resumeItems()->count() == 2, "the viewer who stays keeps their own Home");
+    }
+    other = {};
+    QSqlDatabase::removeDatabase(QStringLiteral("cache-holder"));
 }
 
 void testCacheAndFailures()
@@ -519,10 +613,10 @@ void testDiskCache(const QString& path)
             && catalog.resumeRequests == requests && !restored.loading(),
         "disk payload restores all home shelves without provider requests");
     HomeModelController racing(&database, &catalog, &prefetch, libraries);
-    racing.loadCachedPayload();
+    auto hydration = HomeModelControllerTestAccess::loadCachedPayload(racing);
     catalog.resume = { movie("fresh-network") };
     racing.refresh({ shelf });
-    QCoro::waitFor(database.loadSettingAsync("cache-read-barrier"));
+    QCoro::waitFor(std::move(hydration));
     require(racing.resumeItems()->count() == 1 && racing.resumeItems()->get(0).id == "fresh-network",
         "late disk hydration cannot overwrite published network results");
     catalog.resume = { movie("r0"), movie("r1") };
@@ -746,6 +840,7 @@ SPOOL_TEST_MAIN("home-model-controller")
     require(temporary.isValid(), "private home fixture directory");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", temporary.filePath("credentials").toUtf8());
     testMergeAndScope(temporary.filePath("home.sqlite"));
+    testLockedRemoval(temporary.filePath("locked/home.sqlite"));
     testCacheAndFailures();
     testSupersededRequests();
     testDiskCache(temporary.filePath("payload.sqlite"));

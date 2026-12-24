@@ -258,16 +258,21 @@ void asynchronousDestroyReportsRetirement()
     require(lifecycle.adopt(MpvCore::own(&handle), {}), "retirement adoption failed");
     waitFor(handle, [&] { return handle.waitCalls == 1; }, "retirement event loop did not start");
     // A stalled terminate_destroy stands in for a network core slow to exit.
+    auto file = std::make_shared<int>(0);
+    const std::weak_ptr<int> held = file;
+    lifecycle.core()->keep(std::move(file));
     const std::shared_future<void> retirement = lifecycle.retire();
     require(retirement.valid() && !lifecycle.handle(), "async teardown withdraws the core and reports retirement");
     require(retirement.wait_for(50ms) == std::future_status::timeout,
         "retirement stays pending while terminate_destroy runs");
+    require(!held.expired(), "what the core still reads is held while it is destroyed");
     {
         std::lock_guard lock(handle.mutex);
         handle.holdDestroy = false;
         handle.changed.notify_all();
     }
     require(retirement.wait_for(2s) == std::future_status::ready, "retirement resolves once the core is destroyed");
+    require(held.expired(), "what the core read is let go with it");
     std::lock_guard lock(handle.mutex);
     require(handle.destroyed == 1, "the retired core is destroyed exactly once");
 }

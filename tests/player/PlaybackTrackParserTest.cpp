@@ -233,5 +233,17 @@ SPOOL_TEST_MAIN("playback-track-parser")
         "empty chapter title did not receive a fallback");
     require(chapter.value(QStringLiteral("start")).toDouble() == 42.5, "chapter start was not parsed");
 
+    // A cover and a still image are artwork; only a moving picture is video.
+    const auto hasVideo = [](const char *flag) {
+        char *keys[] = { const_cast<char *>("type"), const_cast<char *>("id"), const_cast<char *>(flag) };
+        mpv_node values[] = { stringNode("video"), intNode(1), flagNode(true) };
+        mpv_node_list map { 3, values, keys };
+        mpv_node tracks[] = { listNode(MPV_FORMAT_NODE_MAP, &map) };
+        mpv_node_list list { 1, tracks, nullptr };
+        const mpv_node node = listNode(MPV_FORMAT_NODE_ARRAY, &list);
+        return PlaybackTrackParser::parseTracks(&node).hasVideo;
+    };
+    require(hasVideo("selected") && !hasVideo("albumart") && !hasVideo("image"), "artwork is not video");
+
     return EXIT_SUCCESS;
 }
