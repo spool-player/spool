@@ -58,6 +58,12 @@ public:
         return m_enabled;
     }
     void setEnabled(bool enabled);
+    // Mobile data costs money: downloads wait for Wi-Fi while it is all there
+    // is, unless the viewer allows it.
+    void setOnMobileData(bool onMobileData);
+    void setAllowMobileData(bool allowed);
+    // The network may be back: waiting downloads try at once.
+    void retryWaiting();
     static bool mobile();
     static bool canChooseFolder();
     static QVariantList destinationChoices();
@@ -106,6 +112,8 @@ public:
     // Every episode of the season or series being asked about that is not here
     // yet, in the order they are watched.
     Q_INVOKABLE void startEpisodes(const QVariantMap& option);
+    // Goes ahead on mobile data, for this download alone.
+    Q_INVOKABLE void downloadNow(const QString& id);
     Q_INVOKABLE void pause(const QString& id);
     Q_INVOKABLE void resume(const QString& id);
     Q_INVOKABLE void cancel(const QString& id);
@@ -144,7 +152,8 @@ private:
     // started, or not at all.
     enum class Account { Ready, Starting, Gone };
     Account accountFor(const Job& job) const;
-    // What a queued download waits for besides its turn: "network", or empty.
+    // What a queued download waits for besides its turn: "wifi", "network",
+    // or empty.
     QString waitingFor(const Job& job) const;
     // Back into the queue at its own place, keeping what it has.
     void requeue(const std::shared_ptr<Job>& job);
@@ -160,6 +169,8 @@ private:
     void stopForSpace(const std::shared_ptr<Job>& job, qint64 needed, qint64 available);
     void writeFailed(const std::shared_ptr<Job>& job);
     std::shared_ptr<Job> nextQueued() const;
+    bool waitsForWifi(const Job& job) const;
+    void mobileDataChanged();
     void loadSelectionEpisodes();
     void countSelectionEpisodes();
     void announceBatch(const Job& ended);
@@ -239,5 +250,7 @@ private:
     };
     QHash<QString, Hold> m_holds;
     int m_holdRound = 0;
+    bool m_onMobileData = false;
+    bool m_allowMobileData = false;
 };
 } // namespace Spool

@@ -673,7 +673,7 @@ export function createSource(config, sourceHost) {
             [&](const QString& message, bool) { toasts.append(message); });
         const auto begin = [&](const QString& name) {
             const QString item = hub.scoped(account, name);
-            downloads.start(item, hub.downloadOptions(item).front().toMap());
+            downloads.start(item, hub.downloadOptions(item).front().toMap(), { { "title", name } });
             return item;
         };
         const auto field = [&](const QString& item, const char *key) { return downloads.statusFor(item).value(key); };
@@ -724,6 +724,31 @@ export function createSource(config, sourceHost) {
         require(field(unreachable, "error") == "Connection lost. Resume to carry on.", "with its reason");
         downloads.remove(field(reachable, "id").toString());
         downloads.remove(field(unreachable, "id").toString());
+
+        // On mobile data only what the viewer asks for goes ahead.
+        QStringList news;
+        QObject::connect(
+            &downloads, &DownloadManager::announced, &downloads, [&](const QString& message) { news.append(message); });
+        const QString atHome = begin("queue-wifi-0");
+        waitUntil([&] { return field(atHome, "received").toLongLong() == 64; }, "a transfer runs on Wi-Fi");
+        downloads.setOnMobileData(true);
+        require(field(atHome, "waiting") == "wifi" && field(atHome, "received").toLongLong() == 64,
+            "a running transfer waits for Wi-Fi and keeps what it has");
+        const QString onTheWay = begin("queue-wifi-1");
+        require(field(onTheWay, "waiting") == "wifi" && news.back() == "queue-wifi-1 will download on Wi-Fi",
+            "a new download says that it waits for Wi-Fi");
+        downloads.downloadNow(field(onTheWay, "id").toString());
+        waitUntil([&] { return field(onTheWay, "state") == "downloading"; }, "Download now does not wait");
+        require(field(atHome, "waiting") == "wifi", "and starts only the one asked for");
+        downloads.setAllowMobileData(true);
+        waitUntil([&] { return field(atHome, "state") == "downloading"; }, "allowing mobile data starts the rest");
+        downloads.setAllowMobileData(false);
+        require(field(atHome, "waiting") == "wifi" && field(onTheWay, "state") == "downloading",
+            "forbidding it again holds the rest");
+        downloads.setOnMobileData(false);
+        waitUntil([&] { return field(atHome, "state") == "downloading"; }, "Wi-Fi starts what waited for it");
+        downloads.cancelAll();
+        downloads.clearFinished();
 
         toasts.clear();
         const QString running = begin("queue-away-3");

@@ -268,8 +268,8 @@ OverlayDialog {
             controls.push(destinationChoices.itemAt(index))
         if (list.count > 0)
             controls.push(list)
-        controls.push(pauseButton, resumeButton, cancelButton, retryButton, chooseVersionButton, playButton,
-                      removeButton, cancelAllButton, removeEndedButton, closeButton)
+        controls.push(downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton, chooseVersionButton,
+                      playButton, removeButton, cancelAllButton, removeEndedButton, closeButton)
         const available = controls.filter(control => control && control.visible && control.enabled)
         const index = available.indexOf(current)
         if (index >= 0)
@@ -624,6 +624,13 @@ OverlayDialog {
         objectName: "downloadsFooter"
         Layout.fillWidth: true
         spacing: Metrics.scaled(8)
+        ActionButton {
+            id: downloadNowButton
+            objectName: "downloadNowButton"
+            visible: root.listing && root.selectedJob.waiting === "wifi"
+            text: "Download now"
+            onClicked: root.downloads.downloadNow(root.selectedJob.id)
+        }
         ActionButton {
             id: pauseButton
             objectName: "pauseDownloadButton"

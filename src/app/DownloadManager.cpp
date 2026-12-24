@@ -72,6 +72,8 @@ struct DownloadManager::Job {
     QFile file;
     QPointer<QNetworkReply> reply;
     QPointer<QTimer> retryTimer;
+    // The viewer asked for this one whatever the network.
+    bool anyNetwork = false;
     int attempts = 0;
     int drops = 0;
     // How far any try got: getting further means the transfer is alive.
@@ -510,7 +512,8 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option, co
     m_queue.push_back(job->id);
     emit changed();
     if (guard && !m_opened)
-        emit announced(tr("Downloading %1").arg(labelOf(job->title, job->metadata)));
+        emit announced((waitsForWifi(*job) ? tr("%1 will download on Wi-Fi") : tr("Downloading %1"))
+                .arg(labelOf(job->title, job->metadata)));
     if (guard)
         startQueued();
 }
@@ -537,9 +540,11 @@ void DownloadManager::startEpisodes(const QVariantMap& option)
         return;
     persist();
     emit changed();
+    const QString episodes
+        = added == 1 ? tr("1 episode of %1").arg(series) : tr("%1 episodes of %2").arg(added).arg(series);
     if (guard)
-        emit announced(added == 1 ? tr("Downloading 1 episode of %1").arg(series)
-                                  : tr("Downloading %1 episodes of %2").arg(added).arg(series));
+        emit announced((m_onMobileData && !m_allowMobileData ? tr("%1 will download on Wi-Fi") : tr("Downloading %1"))
+                .arg(episodes));
     if (guard)
         startQueued();
 }
@@ -627,8 +632,53 @@ DownloadManager::Account DownloadManager::accountFor(const Job& job) const
 }
 QString DownloadManager::waitingFor(const Job& job) const
 {
-    return job.state == QStringLiteral("queued") && m_holds.contains(accountKey(job.itemId)) ? QStringLiteral("network")
-                                                                                             : QString();
+    if (job.state != QStringLiteral("queued"))
+        return {};
+    return waitsForWifi(job)                       ? QStringLiteral("wifi")
+        : m_holds.contains(accountKey(job.itemId)) ? QStringLiteral("network")
+                                                   : QString();
+}
+bool DownloadManager::waitsForWifi(const Job& job) const
+{
+    return m_onMobileData && !m_allowMobileData && !job.anyNetwork;
+}
+void DownloadManager::setOnMobileData(bool onMobileData)
+{
+    if (std::exchange(m_onMobileData, onMobileData) != onMobileData)
+        mobileDataChanged();
+}
+void DownloadManager::setAllowMobileData(bool allowed)
+{
+    if (std::exchange(m_allowMobileData, allowed) != allowed)
+        mobileDataChanged();
+}
+void DownloadManager::mobileDataChanged()
+{
+    const QPointer<DownloadManager> guard(this);
+    for (const QString& id : QStringList(m_order)) {
+        const auto job = m_jobs.value(id);
+        if (job && !job->stopped && job->state != QStringLiteral("queued") && waitsForWifi(*job))
+            requeue(job);
+        if (!guard)
+            return;
+    }
+    emit changed();
+    if (guard)
+        retryWaiting();
+}
+void DownloadManager::retryWaiting()
+{
+    for (auto& hold : m_holds)
+        hold.resting = false;
+    startQueued();
+}
+void DownloadManager::downloadNow(const QString& id)
+{
+    const auto job = m_jobs.value(id);
+    if (!job || job->stopped)
+        return;
+    job->anyNetwork = true;
+    settle();
 }
 void DownloadManager::requeue(const std::shared_ptr<Job>& job)
 {
@@ -710,7 +760,7 @@ std::shared_ptr<DownloadManager::Job> DownloadManager::nextQueued() const
     std::shared_ptr<Job> again;
     for (const QString& id : m_queue) {
         const auto job = m_jobs.value(id);
-        if (!job || accountFor(*job) == Account::Starting)
+        if (!job || waitsForWifi(*job) || accountFor(*job) == Account::Starting)
             continue;
         const auto hold = m_holds.constFind(accountKey(job->itemId));
         if (hold == m_holds.cend())
@@ -1620,8 +1670,8 @@ bool DownloadManager::persist()
             { QStringLiteral("lastModified"), QString::fromLatin1(job->lastModified) },
             { QStringLiteral("path"), job->path }, { QStringLiteral("temporary"), job->temporary },
             { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("batch"), job->batch },
-            { QStringLiteral("state"), job->state }, { QStringLiteral("error"), job->error },
-            { QStringLiteral("received"), QString::number(job->received) },
+            { QStringLiteral("anyNetwork"), job->anyNetwork }, { QStringLiteral("state"), job->state },
+            { QStringLiteral("error"), job->error }, { QStringLiteral("received"), QString::number(job->received) },
             { QStringLiteral("total"), QString::number(job->total) } }));
     }
     const QByteArray data = QJsonDocument(
@@ -1661,6 +1711,7 @@ void DownloadManager::restore()
         job->temporary = row.value(QStringLiteral("temporary")).toString();
         job->metadata = row.value(QStringLiteral("metadata")).toObject().toVariantMap();
         job->batch = row.value(QStringLiteral("batch")).toString();
+        job->anyNetwork = row.value(QStringLiteral("anyNetwork")).toBool();
         job->state = row.value(QStringLiteral("state")).toString();
         job->error = row.value(QStringLiteral("error")).toString();
         job->received = row.value(QStringLiteral("received")).toString().toLongLong();

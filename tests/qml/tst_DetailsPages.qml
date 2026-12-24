@@ -855,6 +855,20 @@ TestCase {
                         name: "Waiting to download"
                     },
                     {
+                        tag: "no connection",
+                        state: "queued",
+                        waiting: "network",
+                        icon: "downloading",
+                        name: "Waiting for a connection"
+                    },
+                    {
+                        tag: "mobile data",
+                        state: "queued",
+                        waiting: "wifi",
+                        icon: "downloading",
+                        name: "Waiting for Wi-Fi"
+                    },
+                    {
                         tag: "preparing",
                         icon: "downloading",
                         name: "Preparing download"
@@ -890,7 +904,8 @@ TestCase {
                     {
                         id: "job",
                         itemId: "01234567:detail-film",
-                        state: data.tag,
+                        state: data.state || data.tag,
+                        waiting: data.waiting || "",
                         received: 42,
                         total: 100
                     }

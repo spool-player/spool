@@ -38,7 +38,7 @@ function percent(job) {
 
 // What a queued download waits for, when it is not only its turn.
 function waiting(job) {
-    return job.waiting === "network" ? "Waiting for a connection" : ""
+    return job.waiting === "wifi" ? "Waiting for Wi-Fi" : job.waiting === "network" ? "Waiting for a connection" : ""
 }
 
 // "Wait", "run" and "pause" all still have something to fetch.

@@ -47,6 +47,9 @@ TestCase {
         function cancel(id) {
             calls = calls.concat(["cancel:" + id])
         }
+        function downloadNow(id) {
+            calls = calls.concat(["downloadNow:" + id])
+        }
         function retry(id) {
             calls = calls.concat(["retry:" + id])
         }
@@ -205,6 +208,23 @@ TestCase {
                         calls: []
                     },
                     {
+                        tag: "no connection",
+                        job: job("a", "queued", {
+                                     waiting: "network"
+                                 }),
+                        status: "Waiting for a connection",
+                        calls: []
+                    },
+                    {
+                        tag: "mobile data",
+                        job: job("a", "queued", {
+                                     waiting: "wifi"
+                                 }),
+                        status: "Waiting for Wi-Fi",
+                        calls: [],
+                        now: true
+                    },
+                    {
                         tag: "preparing",
                         job: job("a", "preparing"),
                         status: "Preparing…",
@@ -274,6 +294,12 @@ TestCase {
         waitForRendering(dialog)
         mouseClick(row)
         compare(downloads.calls, data.calls)
+        const now = findChild(dialog, "downloadNowButton")
+        compare(now.visible, data.now === true)
+        if (data.now) {
+            now.clicked()
+            compare(downloads.calls, ["downloadNow:a"])
+        }
     }
 
     // A tap plays a finished file, so deleting it needs another way to choose

@@ -89,6 +89,7 @@
 #include <QMessageLogContext>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
+#include <QNetworkInformation>
 #include <QPointer>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -1347,6 +1348,36 @@ int main(int argc, char **argv)
         controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateDownloadsEnabled);
     updateDownloadsEnabled();
 #endif
+    // A phone in a pocket sleeps through its retries.
+    QObject::connect(
+        &app, &QGuiApplication::applicationStateChanged, &downloads, [&downloads](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive)
+                downloads.retryWaiting();
+        });
+    if (Spool::DownloadManager::mobile()) {
+        const auto updateMobileData = [&downloads, settings = controller->settings()] {
+            downloads.setAllowMobileData(settings->value(QStringLiteral("downloads/onMobileData")).toBool());
+        };
+        QObject::connect(
+            controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateMobileData);
+        updateMobileData();
+        if (QNetworkInformation::loadDefaultBackend()) {
+            const auto *network = QNetworkInformation::instance();
+            const auto updateNetwork = [&downloads, network] {
+                using Medium = QNetworkInformation::TransportMedium;
+                const auto medium = network->transportMedium();
+                // Behind a VPN only the price of the connection is known.
+                downloads.setOnMobileData(
+                    medium == Medium::Cellular || (medium == Medium::Unknown && network->isMetered()));
+                if (network->reachability() != QNetworkInformation::Reachability::Disconnected)
+                    downloads.retryWaiting();
+            };
+            QObject::connect(network, &QNetworkInformation::transportMediumChanged, &downloads, updateNetwork);
+            QObject::connect(network, &QNetworkInformation::isMeteredChanged, &downloads, updateNetwork);
+            QObject::connect(network, &QNetworkInformation::reachabilityChanged, &downloads, updateNetwork);
+            updateNetwork();
+        }
+    }
     const auto updateTrickplayDecoding = [&hub, &trickplay, &remoteTrickplay, settings = controller->settings()] {
         const bool accurate = settings->value(QStringLiteral("playback/accurateTrickplay")).toBool();
         const bool enabled = settings->value(QStringLiteral("playback/seekPreviews")).toBool();

@@ -237,6 +237,18 @@ void jsonSamples(SourceHub& hub, const QString& directory)
             "a missing download stays complete with an availability notice");
     }
 
+    write(list, sample("downloads-2-season.json"));
+    {
+        DownloadManager downloads(&hub, directory);
+        downloads.setOnMobileData(true);
+        const QVariantMap asked = downloads.statusFor(u"0123abcd:episode-3"_s);
+        const QVariantMap paused = downloads.statusFor(u"0123abcd:episode-4"_s);
+        require(asked.value(u"title"_s) == u"Example Show \u00B7 S01E03 \u00B7 Harbour"_s
+                && asked.value(u"state"_s) == u"queued"_s && asked.value(u"waiting"_s).toString().isEmpty(),
+            "a season's download goes on, on mobile data if it was asked for there");
+        require(paused.value(u"state"_s) == u"paused"_s, "what the viewer paused stays paused");
+    }
+
     const QString path = QDir(directory).filePath(u"watch-history.json"_s);
     write(path, sample("watch-history-1.json"));
     WatchHistoryModel history(path);
