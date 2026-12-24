@@ -437,6 +437,28 @@ TestCase {
         verify(bar.back())
     }
 
+    // To a finger an outline is the keyboard's; the open page is a filled pill.
+    function test_openPageIsAPillUnderAFinger() {
+        const home = button("My Media")
+        const pill = findChild(home, "railPill")
+        bar.focusIndex(1)
+        compare(pill.visible, false)
+        verify(home.background.border.width > 0)
+        ThemeModule.Metrics.mobileLayout = true
+        try {
+            compare(home.selected, true)
+            compare(pill.visible, true)
+            compare(home.background.border.width, 0)
+            compare(findChild(button("Settings"), "railPill").visible, false)
+            bar.focusIndex(0)
+            tryVerify(() => home.activeFocus)
+            compare(pill.visible, false, "a keyboard on it gets its ring")
+            verify(home.background.border.width > 0)
+        } finally {
+            ThemeModule.Metrics.mobileLayout = false
+        }
+    }
+
     Rectangle {
         id: page
         anchors.fill: parent

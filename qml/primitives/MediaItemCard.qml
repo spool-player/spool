@@ -110,6 +110,13 @@ Item {
         anchors.right: parent.right
         height: root.artHeight
         opacity: root.pressed ? 0.65 : 1
+        scale: root.pressed ? 0.97 : 1
+        Behavior on scale {
+            enabled: !Theme.reducedMotion
+            NumberAnimation {
+                duration: 80
+            }
+        }
         bordered: false
         imageUrl: root.imageSource()
         artworkEnabled: root.artworkEnabled
@@ -118,49 +125,49 @@ Item {
         fallbackIcon: root.fallbackIcon.length > 0 ? root.fallbackIcon : root.posterKind ? "movie" : ""
         fallbackTint: root.fallbackTint
         artworkVisible: root.artworkVisible
-    }
 
-    Rectangle {
-        objectName: "mediaCardProgressBar"
-        anchors.left: art.left
-        anchors.bottom: art.bottom
-        width: art.width * root.effectiveProgress
-        height: Metrics.scaled(4)
-        visible: root.effectiveProgress > 0
-        color: Theme.accent
-    }
+        Rectangle {
+            objectName: "mediaCardProgressBar"
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            width: art.width * root.effectiveProgress
+            height: Metrics.scaled(4)
+            visible: root.effectiveProgress > 0
+            color: Theme.accent
+        }
 
-    SourceBadge {
-        id: sourceBadge
-        objectName: "mediaCardSourceBadge"
-        anchors.left: art.left
-        anchors.top: art.top
-        anchors.margins: Metrics.scaled(8)
-        overlay: true
-        maximumWidth: Math.max(0, art.width - Metrics.scaled(16) - (stateBadge.visible ? stateBadge.width + Metrics.scaled(
-                                                                                             6) : 0))
-        iconUrl: root.badgeIcon
-        text: root.badgeText
-    }
+        SourceBadge {
+            id: sourceBadge
+            objectName: "mediaCardSourceBadge"
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.margins: Metrics.scaled(8)
+            overlay: true
+            maximumWidth: Math.max(0, art.width - Metrics.scaled(16) - (stateBadge.visible ? stateBadge.width + Metrics.scaled(
+                                                                                                 6) : 0))
+            iconUrl: root.badgeIcon
+            text: root.badgeText
+        }
 
-    OverlayPill {
-        id: stateBadge
-        objectName: "mediaCardStateBadge"
-        anchors.right: art.right
-        anchors.top: art.top
-        anchors.margins: Metrics.scaled(8)
-        overlay: true
-        visible: root.watchedMarkShown
-        height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
-        width: height
+        OverlayPill {
+            id: stateBadge
+            objectName: "mediaCardStateBadge"
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Metrics.scaled(8)
+            overlay: true
+            visible: root.watchedMarkShown
+            height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
+            width: height
 
-        MaterialIcon {
-            id: stateMark
-            objectName: "mediaCardStateLabel"
-            anchors.centerIn: parent
-            name: "check"
-            iconSize: sourceBadge.iconSize
-            iconColor: Theme.textPrimary
+            MaterialIcon {
+                id: stateMark
+                objectName: "mediaCardStateLabel"
+                anchors.centerIn: parent
+                name: "check"
+                iconSize: sourceBadge.iconSize
+                iconColor: Theme.textPrimary
+            }
         }
     }
 
