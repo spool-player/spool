@@ -510,6 +510,8 @@ struct PlayerController::MpvPreparation {
     bool userConfig = false;
     PreparedMpvMetadata metadata;
     std::shared_future<void> retiringCore;
+    // Nobody wants its core any more.
+    std::atomic<bool> dropped = false;
     mpv_handle *handle = nullptr;
     qint64 elapsedMs = 0;
 
@@ -925,10 +927,18 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
             for (auto& option : applicationOptions)
                 preparation->options.push_back(std::move(option));
             // The last core may still hold the audio output or a hardware decoder.
-            // The next one starts once it has given them back.
-            if (preparation->retiringCore.valid()
-                && preparation->retiringCore.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
-                qWarning() << "player: previous mpv core still unloading after 10 s; starting the next core";
+            // The next one starts once it has given them back. An app that quits
+            // meanwhile must not wait for a core that nobody will use.
+            const auto& last = preparation->retiringCore;
+            while (last.valid() && !preparation->dropped
+                && last.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready) {
+                if (timer.hasExpired(10000)) {
+                    qWarning() << "player: previous mpv core still unloading after 10 s; starting the next core";
+                    break;
+                }
+            }
+            if (preparation->dropped)
+                return;
             preparation->handle = mpv_create();
             if (preparation->handle && !configureAndInitializeMpv(preparation->handle, *preparation)) {
                 mpv_terminate_destroy(std::exchange(preparation->handle, nullptr));
@@ -1017,7 +1027,8 @@ void PlayerController::refreshTransportCapabilities(mpv_handle *handle)
 
 void PlayerController::destroyIdleMpv(const char *reason)
 {
-    m_mpvPreparation.reset();
+    if (const auto preparation = std::exchange(m_mpvPreparation, nullptr))
+        preparation->dropped = true;
     m_wantedMediaOrigin.clear();
     m_unclaimedCoreTimer.stop();
     m_idleMpvMetadata.reset();
