@@ -1671,12 +1671,12 @@ int main(int argc, char **argv)
     qmlRegisterSingletonInstance("Spool", 1, 0, "SystemPerformance", &systemPerformanceMonitor);
     qmlRegisterSingletonInstance("Spool", 1, 0, "I18n", localization.get());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Platform", platformInfo);
-    qmlRegisterSingletonType<Spool::SignIn>(
-        "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
     qmlRegisterSingletonType<Spool::DisplayFormat>(
         "Spool", 1, 0, "Format", [](QQmlEngine *, QJSEngine *) { return new Spool::DisplayFormat; });
     qmlRegisterSingletonType<Spool::ShortcutRegistry>(
         "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
+    qmlRegisterSingletonType<Spool::SignIn>(
+        "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
     qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
     qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
     qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
