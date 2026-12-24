@@ -1222,10 +1222,10 @@ void editAfterFailedStop()
     f.app->itemState()->clearProgress(item.id);
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "clear succeeds after failed stop");
     f.changeItems({ "m1", "m0" });
-    turn(3200);
     MovieItem probe;
     probe.id = item.id;
-    require(!f.hub->applyLocalPlaybackState(probe), "a successful edit supersedes a failed stop for that item");
+    waitUntil([&] { return !f.hub->applyLocalPlaybackState(probe); },
+        "a successful edit supersedes a failed stop for that item");
     probe.id = other;
     require(f.hub->applyLocalPlaybackState(probe), "the other covered item remains protected");
 }
