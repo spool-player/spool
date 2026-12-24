@@ -1684,9 +1684,29 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
         return player.localPlaylistEntries().value(index).toMap().value(QStringLiteral("id")).toString();
     };
     require(player.localPlaylistEntries().size() == 3 && lender.closed == 1, "the queue holds every file it lists");
+    const QString first = player.playbackItemId();
+    QString ended;
+    const auto endConnection = QObject::connect(
+        &player, &PlayerController::localEntryEnded, &player, [&](const QString& id, qint64 ticks, bool completed) {
+            ended = QStringLiteral(", entry %1 ended at %2 s, completed %3").arg(id).arg(ticks / 1e7).arg(completed);
+        });
+    const auto describeQueue = [&] {
+        const auto *closed = lender.lastClosed.load();
+        return QStringLiteral("queue removal: last returned %1, playing %2, loaded %3, position %4 s, queue size %5%6")
+            .arg(closed ? closed->name : QStringLiteral("none"), player.playbackItemId())
+            .arg(player.fileLoaded())
+            .arg(player.positionSeconds())
+            .arg(player.localPlaylistEntries().size())
+            .arg(ended)
+            .toUtf8();
+    };
     player.removeLocalPlaylistEntry(entry(2));
-    waitUntil([&] { return lender.closed == 2; }, "a file taken off the queue is given back");
-    require(player.sessionActive() && player.fileLoaded(), "taking a file off the queue leaves what plays alone");
+    require(player.localPlaylistEntries().size() == 2, describeQueue().constData());
+    waitUntil([&] { return lender.closed == 2; }, "a file taken off the queue is given back", describeQueue);
+    require(lender.lastClosed.load()->name == QStringLiteral("next-9.wav") && player.sessionActive()
+            && player.fileLoaded() && player.playbackItemId() == first,
+        describeQueue().constData());
+    QObject::disconnect(endConnection);
     const QString second = entry(1);
     player.removeLocalPlaylistEntry(entry(0));
     waitUntil(

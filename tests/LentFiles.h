@@ -34,6 +34,7 @@ public:
     std::map<QString, Document> documents;
     mutable std::atomic<int> opened { 0 };
     mutable std::atomic<int> closed { 0 };
+    mutable std::atomic<const Document *> lastClosed { nullptr };
     // Opened or asked for its name on the GUI thread.
     mutable std::atomic<int> askedOnGuiThread { 0 };
 
@@ -95,6 +96,7 @@ private:
         {
             if (!std::exchange(m_open, false))
                 return false;
+            m_lender.lastClosed = m_document;
             ++m_lender.closed;
             return QFSFileEngine::close();
         }
