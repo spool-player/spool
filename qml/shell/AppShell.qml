@@ -80,12 +80,6 @@ KeyRouter {
     }
     Binding {
         target: Theme
-        property: "sideRailLabels"
-        value: String(Settings.values["theme/railLabels"])
-        restoreMode: Binding.RestoreNone
-    }
-    Binding {
-        target: Theme
         property: "antialiasedText"
         value: Boolean(Settings.values["theme/antialiasedText"])
         restoreMode: Binding.RestoreNone
@@ -197,13 +191,14 @@ KeyRouter {
     readonly property bool pageInputOwned: Boolean(activePage && (activePage.modalVisible || activePage.choiceVisible
                                                                   || activePage.resetVisible || activePage.editingKey))
     readonly property bool startupFailurePending: App.startupError.length > 0
-    readonly property bool overlayInputOwned: startupFailurePending || Providers.startupChoicePending
-                                              || startupSplash.visible || updateDialog.open || tlsTrustPending
-                                              || networkConsentPending || remoteGroupConfirmationPending
-                                              || providerOverlay !== null || Downloads.opened || itemMenuOpen
-                                              || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
-                                                  videoSurface.active && videoSurface.modalInputActive)
-                                              || openMenu.opened
+    readonly property bool overlayInputOwned: otherOverlayInputOwned || conflictPrompt.active
+    readonly property bool otherOverlayInputOwned: startupFailurePending || Providers.startupChoicePending
+                                                   || startupSplash.visible || updateDialog.open || tlsTrustPending
+                                                   || networkConsentPending || remoteGroupConfirmationPending
+                                                   || providerOverlay !== null || Downloads.opened || itemMenuOpen
+                                                   || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
+                                                       videoSurface.active && videoSurface.modalInputActive)
+                                                   || openMenu.opened
     // Something opened from another app plays over a form; a drop waits for it.
     readonly property bool unrelatedFileInputOwned: overlayInputOwned || shortcutsHelpOpen || (!(fileDropDialog
                                                                                                  && fileDropDialog.openingFromOutside)
@@ -266,7 +261,8 @@ KeyRouter {
                                                                                                               ? videoSurface :
                                                                                                                 providerReviewLoader.item
                                                                                                                 ? providerReviewLoader.item :
-                                                                                                                  navigationTarget
+                                                                                                                  conflictPrompt.item
+                                                                                                                  || navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -673,7 +669,31 @@ KeyRouter {
                                 })
     }
 
+    // Every listing shares one grid and one browse session, so a grid route
+    // records what it showed as it is left, and shows that again on return.
+    function rememberGrid() {
+        const page = routeStack.activeItem
+        if (route === "libraryGrid" && page && page.rememberPlace)
+            page.rememberPlace()
+    }
+
+    function returnToGrid() {
+        if (route !== "libraryGrid" || !App.returnToBrowse(routeArgs))
+            return
+        const page = routeStack.activeItem
+        if (page && page.returnToPlace)
+            page.returnToPlace(Number(routeArgs.focusIndex || 0))
+    }
+
+    function popRoute(fallback) {
+        rememberGrid()
+        Router.pop(fallback)
+        returnToGrid()
+        InputKeys.focus(routeStack)
+    }
+
     function pushRoute(nextRoute, args) {
+        rememberGrid()
         Router.push(nextRoute, args || ({}))
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
@@ -694,14 +714,14 @@ KeyRouter {
     }
 
     function openDetailsRoute(request) {
-        return commitDetailsRoute(RoutePolicy.normalizeDetailsRoute(request, Browse.items, route), request
-                                  ? request.source : "", request ? request.focusIndex : 0)
+        return commitDetailsRoute(RoutePolicy.normalizeDetailsRoute(request, Browse, route), request ? request.source : "",
+                                  request ? request.focusIndex : 0)
     }
 
     function openDetailsAt(model, index, source, returnRoute, parent) {
         const nextModel = model || (Browse.items)
-        return commitDetailsRoute(RoutePolicy.detailsRouteAt(nextModel, index, source, returnRoute, route, parent), source,
-                                  index)
+        return commitDetailsRoute(RoutePolicy.detailsRouteAt(nextModel, index, source, returnRoute, route, parent,
+                                                             Browse), source, index)
     }
 
     // Details pages remember, per account and item type, how much overview
@@ -894,7 +914,7 @@ KeyRouter {
     }
 
     function openPlaybackSetting(key) {
-        if (textInputActive || updateDialog.open || tlsTrustPending || networkConsentPending
+        if (conflictPrompt.active || textInputActive || updateDialog.open || tlsTrustPending || networkConsentPending
                 || providerInstallDialog.visible || remoteGroupConfirmationPending || providerOverlay
                 || Downloads.opened || itemMenuOpen || mediaInfoVisible || (fileDropDialog && fileDropDialog.opened)
                 || pageInputOwned)
@@ -914,6 +934,8 @@ KeyRouter {
     }
 
     function back() {
+        if (conflictPrompt.item)
+            return conflictPrompt.item.back()
         if (updateDialog.open)
             return updateDialog.back()
         if (tlsTrustPending)
@@ -983,19 +1005,22 @@ KeyRouter {
         if (routeStack.back())
             return true
         if (route === "itemDetails") {
-            Router.pop(String(routeArgs.returnRoute || "libraryGrid"))
-            InputKeys.focus(routeStack)
+            popRoute(String(routeArgs.returnRoute || "libraryGrid"))
             return true
         }
         if (route === "libraryGrid") {
-            goHome()
+            // A genre or studio opened from a title goes back to the title.
+            const below = Router.stack[Router.stack.length - 1]
+            if (below && below.route === "itemDetails")
+                popRoute("home")
+            else
+                goHome()
             return true
         }
         if (route === "home" || (!root.signedIn && !Router.canPop && (route === "addProvider" || route === "accounts")))
             return backAtRoot()
         if (Router.canPop) {
-            Router.pop(route === "personDetails" ? "itemDetails" : "home")
-            InputKeys.focus(routeStack)
+            popRoute(route === "personDetails" ? "itemDetails" : "home")
             return true
         }
         return false
@@ -1021,8 +1046,10 @@ KeyRouter {
             return true
         if (!Router.canForward)
             return false
+        rememberGrid()
         if (!Router.forward())
             return false
+        returnToGrid()
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
         return true
@@ -1167,7 +1194,7 @@ KeyRouter {
                 delete pressedShortcutKeys[key]
             return true
         }
-        if (repeat || networkConsentPending || shortcutsHelpOpen)
+        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active)
             return false
         const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)
         if (phase === "press") {
@@ -1831,6 +1858,15 @@ KeyRouter {
             trustController: TlsTrust
             inputKeys: InputKeys
             z: 250
+        }
+        SettingsConflictPrompt {
+            id: conflictPrompt
+            z: 230
+            syncController: SettingsSync
+            available: !root.otherOverlayInputOwned && !root.playerHoldsScreen && !root.textInputActive &&
+                       !root.setupRoute && !root.shortcutsHelpOpen && !providerInstallDialog.visible &&
+                       !providerReviewLoader.item && !(root.fileDropDialog && root.fileDropDialog.visible)
+            onFinished: root.focusContent()
         }
         Loader {
             id: networkConsentLoader

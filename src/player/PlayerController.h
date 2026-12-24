@@ -297,6 +297,9 @@ public:
     // Call after anything that pauses on the way out: the platform may cut the
     // network or kill the app soon, so the position goes out now.
     void reportForBackground();
+    // Asked as an item ends: whether the queue moves on to its next item, so
+    // the stop report can say so. Must not change anything.
+    void setAdvancesAfterEnd(std::function<bool(const QString& itemId, bool autoAdvanceAllowed)> advances);
     PlaybackReporter *reporter()
     {
         return &m_reporter;
@@ -428,6 +431,8 @@ signals:
     void watchedPersistenceRequested(const QString& itemId, quint64 reportId);
     void playbackStopSettled(quint64 reportId);
     void playbackStopAccepted(quint64 reportId);
+    // The source ended this play, which has stopped by now: a ProviderIssue.
+    void playbackEndedBySource(const QVariantMap& issue);
     // The stream ended before the item did. Emitted after playbackStopped,
     // which has already recorded the position as a resume point.
     void playbackInterrupted(
@@ -578,10 +583,12 @@ private:
         });
     }
     void startProgressReporting();
-    void sendProgressReport(bool paused);
-    void reportProgressNow(bool paused, bool checkpoint);
+    void sendProgressReport(bool paused, const QString& reason);
+    void reportProgressNow(bool paused, bool checkpoint, const QString& reason);
+    // Zero while unknown and for a live stream.
+    qint64 knownRuntimeTicks() const;
     // Reads mpv's position first: the last observation can trail it.
-    void refreshPositionThenReport(const char *reason);
+    void refreshPositionThenReport(const char *cause, const QString& reason);
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
     bool sampleSettledPlaybackPosition();
@@ -665,6 +672,8 @@ private:
     quint64 m_positionRefreshSerial = 0;
     std::optional<double> m_checkpointSeconds;
     bool m_reportAfterPositionRefresh = false;
+    QString m_refreshReportReason;
+    std::function<bool(const QString&, bool)> m_advancesAfterEnd;
     // Where the last report said playback is paused.
     std::optional<double> m_pausedReportSeconds;
     QTimer m_playerStatsTimer;

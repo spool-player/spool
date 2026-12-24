@@ -89,7 +89,7 @@ namespace {
         {
             return true;
         }
-        QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool) override
+        QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool) override
         {
             co_return {};
         }
@@ -101,17 +101,17 @@ namespace {
         {
             co_return {};
         }
-        QCoro::Task<void> reportPlaybackStart(PlaybackSession, double, int, bool) override
+        QCoro::Task<PlaybackReply> reportPlaybackStart(PlaybackSession, double, int, bool) override
         {
-            co_return;
+            co_return {};
         }
-        QCoro::Task<void> reportPlaybackProgress(PlaybackSession, qint64, bool, double, int, bool) override
+        QCoro::Task<PlaybackReply> reportPlaybackProgress(PlaybackSession, qint64, bool, double, int, bool) override
         {
-            co_return;
+            co_return {};
         }
-        QCoro::Task<void> reportPlaybackStopped(PlaybackSession, qint64, bool, double) override
+        QCoro::Task<PlaybackReply> reportPlaybackStopped(PlaybackSession, qint64, bool, double) override
         {
-            co_return;
+            co_return {};
         }
 
     private:
@@ -803,9 +803,9 @@ public:
     {
         return m_source->signedIn();
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool force) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool force, bool advance) override
     {
-        co_return co_await m_source->resolvePlayback(std::move(item), force);
+        co_return co_await m_source->resolvePlayback(std::move(item), force, advance);
     }
     QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString id) override
     {
@@ -815,27 +815,29 @@ public:
     {
         co_return co_await m_source->fetchSeriesEpisodes(std::move(id));
     }
-    QCoro::Task<void> reportPlaybackStart(PlaybackSession session, double rate, int volume, bool muted) override
+    QCoro::Task<PlaybackReply> reportPlaybackStart(
+        PlaybackSession session, double rate, int volume, bool muted) override
     {
         startEntered = true;
         if (m_holdStart)
             co_await startGate.future();
-        co_await m_source->reportPlaybackStart(std::move(session), rate, volume, muted);
+        co_return co_await m_source->reportPlaybackStart(std::move(session), rate, volume, muted);
     }
-    QCoro::Task<void> reportPlaybackProgress(
+    QCoro::Task<PlaybackReply> reportPlaybackProgress(
         PlaybackSession session, qint64 ticks, bool paused, double rate, int volume, bool muted) override
     {
         progressEntered = true;
         if (m_holdProgress)
             co_await progressGate.future();
-        co_await m_source->reportPlaybackProgress(std::move(session), ticks, paused, rate, volume, muted);
+        co_return co_await m_source->reportPlaybackProgress(std::move(session), ticks, paused, rate, volume, muted);
     }
-    QCoro::Task<void> reportPlaybackStopped(PlaybackSession session, qint64 ticks, bool failed, double rate) override
+    QCoro::Task<PlaybackReply> reportPlaybackStopped(
+        PlaybackSession session, qint64 ticks, bool failed, double rate) override
     {
         ++stopsEntered;
         if (!m_firstStopOnly || stopsEntered == 1)
             co_await stopGate.future();
-        co_await m_source->reportPlaybackStopped(std::move(session), ticks, failed, rate);
+        co_return co_await m_source->reportPlaybackStopped(std::move(session), ticks, failed, rate);
     }
 
     QPromise<void> startGate;
@@ -857,9 +859,14 @@ public:
     struct Report {
         double seconds;
         bool paused;
+        QString reason;
+        qint64 runtimeTicks;
     };
     std::vector<Report> progress;
     double stopped = -1;
+    // Each start and stop with its transition, and the answer to progress.
+    QStringList transitions;
+    PlaybackReply reply;
 
     QByteArray mediaRequestHeaders() const override
     {
@@ -873,7 +880,7 @@ public:
     {
         return true;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool) override
     {
         co_return {};
     }
@@ -885,21 +892,78 @@ public:
     {
         co_return {};
     }
-    QCoro::Task<void> reportPlaybackStart(PlaybackSession, double, int, bool) override
+    QCoro::Task<PlaybackReply> reportPlaybackStart(PlaybackSession session, double, int, bool) override
     {
-        co_return;
+        transitions.append(QStringLiteral("start ") + session.report.transition);
+        co_return {};
     }
-    QCoro::Task<void> reportPlaybackProgress(PlaybackSession, qint64 ticks, bool paused, double, int, bool) override
+    QCoro::Task<PlaybackReply> reportPlaybackProgress(
+        PlaybackSession session, qint64 ticks, bool paused, double, int, bool) override
     {
-        progress.push_back({ ticks / 10'000'000.0, paused });
-        co_return;
+        progress.push_back({ ticks / 10'000'000.0, paused, session.report.reason, session.report.runtimeTicks });
+        co_return reply;
     }
-    QCoro::Task<void> reportPlaybackStopped(PlaybackSession, qint64 ticks, bool, double) override
+    QCoro::Task<PlaybackReply> reportPlaybackStopped(PlaybackSession session, qint64 ticks, bool, double) override
     {
+        transitions.append(QStringLiteral("stop ") + session.report.transition);
         stopped = ticks / 10'000'000.0;
-        co_return;
+        co_return {};
     }
 };
+
+// The stop and start around a change of session say how the two belong together,
+// and a source can end a play from its answer to a report.
+void sessionsSayWhatFollows(const QString& directory, NativeAppWindow& window)
+{
+    RecordingSource source;
+    PlayerController player(&window, &source, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const PlaybackSession first = audioSession(directory, QStringLiteral("follows-1"), 60);
+    PlaybackSession second = audioSession(directory, QStringLiteral("follows-2"), 1);
+    const auto started = [&](qsizetype reports) {
+        waitUntil([&] { return source.transitions.size() == reports && player.fileLoaded(); }, "the session starts");
+        return source.transitions.last();
+    };
+    player.play(first);
+    require(started(1) == QStringLiteral("start "), "an ordinary start has no transition");
+    player.play(first, false, true);
+    require(started(3) == QStringLiteral("start restart") && source.transitions[1] == QStringLiteral("stop restart"),
+        "one play that resolved again is marked on both sides");
+    second.autoAdvance = true;
+    bool asked = false;
+    player.setAdvancesAfterEnd([&](const QString& itemId, bool) {
+        asked = itemId == second.itemId;
+        return true;
+    });
+    player.play(second);
+    require(started(5) == QStringLiteral("start ") && source.transitions[3] == QStringLiteral("stop advance"),
+        "\"next\" marks the stop of the item it leaves");
+    waitUntil([&] { return source.transitions.size() == 6; }, "the short item plays to its end");
+    require(asked && source.transitions.last() == QStringLiteral("stop advance"),
+        "an item that ends with another behind it says so");
+    player.teardownMpv();
+
+    player.play(first);
+    started(7);
+    QVariantMap shown;
+    int stops = 0;
+    QObject::connect(&player, &PlayerController::playbackEndedBySource, &player, [&](const QVariantMap& issue) {
+        shown = issue;
+        require(!player.sessionActive(), "the play has stopped by the time it is announced");
+    });
+    QObject::connect(&player, &PlayerController::playbackStopped, &player,
+        [&](const QString&, qint64, bool watched, bool reachedEnd) {
+            ++stops;
+            require(!watched && !reachedEnd, "a play the source ended was not finished");
+        });
+    source.reply.ended = QVariantMap { { QStringLiteral("code"), QStringLiteral("over") } };
+    player.setVolume(player.volume() == 50 ? 51 : 50);
+    waitUntil([&] { return !shown.isEmpty(); }, "the source's reason arrives");
+    require(source.progress.back().reason == QStringLiteral("volume") && stops == 1 && source.transitions.size() == 8
+            && source.transitions.last() == QStringLiteral("stop "),
+        "it stops once, and nothing follows");
+    player.teardownMpv();
+}
 
 // Pause, unpause, seek and leaving the app each report at once. The periodic
 // tick is put off for ten minutes before each step, so it cannot be the one
@@ -923,14 +987,16 @@ void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindo
 
     player.play(media, true);
     waitUntil([&] { return player.fileLoaded() && tick.isActive() && reported(); }, "a paused start is reported");
-    require(source.progress.front().paused && tick.interval() == 10'000,
+    require(source.progress.front().paused && source.progress.front().reason == QStringLiteral("pause")
+            && source.progress.front().runtimeTicks == media.runtimeTicks && tick.interval() == 10'000,
         "a paused start says it is paused and keeps the slower paused cadence");
     waitUntil([&] { return player.sampledPositionSeconds().has_value(); }, "the paused start settles");
 
     begin();
     player.setPaused(false);
     waitUntil(reported, "an unpause is reported at once");
-    require(!source.progress.front().paused && tick.interval() == 5'000 && checkpoints.isEmpty(),
+    require(!source.progress.front().paused && source.progress.front().reason == QStringLiteral("unpause")
+            && tick.interval() == 5'000 && checkpoints.isEmpty(),
         "an unpause says it is playing and returns to the playing cadence");
     waitUntil([&] { return player.positionSeconds() > 0.3; }, "playback advances");
 
@@ -946,6 +1012,7 @@ void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindo
     require(ticked, "the periodic tick intervened before the pause readback");
     processFor(400);
     require(source.progress.size() == 1 && source.progress.front().paused
+            && source.progress.front().reason == QStringLiteral("pause")
             && std::abs(source.progress.front().seconds - player.positionSeconds()) < 0.05,
         "one pause makes one report, at the place playback stopped");
     require(checkpoints == QList<double> { source.progress.front().seconds } && tick.interval() == 10'000,
@@ -960,6 +1027,7 @@ void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindo
     // mpv answers with the seek target until its audio clock runs again, then
     // with that minus the output delay. Either is where the seek landed.
     require(source.progress.size() == 1 && source.progress.front().paused
+            && source.progress.front().reason == QStringLiteral("seek")
             && std::abs(source.progress.front().seconds - 30.0) < 0.5
             && std::abs(player.positionSeconds() - 30.0) < 0.5,
         "a paused seek makes one report, where it landed");
@@ -969,8 +1037,8 @@ void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindo
     begin();
     player.setPaused(true);
     player.reportForBackground();
-    require(
-        !player.paused() && source.progress.size() == 1 && source.progress.front().paused && checkpoints.size() == 1,
+    require(!player.paused() && source.progress.size() == 1 && source.progress.front().paused
+            && source.progress.front().reason == QStringLiteral("background") && checkpoints.size() == 1,
         "leaving the app reports its pause before mpv has confirmed it");
     waitUntil([&] { return player.paused(); }, "the pause lands");
     processFor(400);
@@ -2802,6 +2870,7 @@ SPOOL_TEST_MAIN("player-controller")
     player.teardownMpv();
     mediaSegmentsFollowSettledPlayback(directory.path(), window);
     progressReportsDoNotWaitForTheTick(directory.path(), window);
+    sessionsSayWhatFollows(directory.path(), window);
     watchedStopPolicy(directory.path(), window);
     transportLoadLifecycle(directory.path(), window);
     durationIsAnnouncedOnChangeOnly(directory.path(), window);

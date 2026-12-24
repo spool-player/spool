@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Spool
 import "../theme"
 import "../primitives"
+import "../primitives/Artwork.js" as Artwork
 
 // Audio has no picture of its own, so the screen it would have filled carries
 // the record instead: the cover large and left of centre, with what is playing
@@ -70,7 +71,7 @@ Item {
     // to read as a tint rather than as a second copy of the artwork.
     Image {
         anchors.fill: parent
-        source: root.coverImageUrl.length > 0 ? coverMeasure.artworkSource(root.coverImageUrl) : ""
+        source: Artwork.source(root.coverImageUrl)
         visible: status === Image.Ready
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
@@ -80,14 +81,6 @@ Item {
     }
 
     readonly property string coverImageUrl: Art.url(root.item, "poster")
-
-    ImageCard {
-        id: coverMeasure
-        visible: false
-        width: 0
-        height: 0
-        imageUrl: root.coverImageUrl
-    }
 
     Rectangle {
         anchors.fill: parent

@@ -652,6 +652,13 @@ void segmentSettingsDefaultToPromptAndCanBeSynced()
     }
 }
 
+// It named the labels of a side rail that is gone, and nothing read it.
+void navigationLabelsAreNotOffered()
+{
+    require(!findSettingSpec(QStringLiteral("theme/railLabels")),
+        QStringLiteral("a setting that changes nothing is offered"));
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("settings-schema")
@@ -672,5 +679,6 @@ SPOOL_TEST_MAIN("settings-schema")
     systemLanguageLabelNamesResolvedLanguage();
     buttonChoicesAndLabelsExposePlayerActions();
     segmentSettingsDefaultToPromptAndCanBeSynced();
+    navigationLabelsAreNotOffered();
     return EXIT_SUCCESS;
 }

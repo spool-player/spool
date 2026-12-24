@@ -114,5 +114,4 @@ QtObject {
     property bool reducedMotion: false
     property bool antialiasedText: true
     property string technicalMetadataMode: "Always"
-    property string sideRailLabels: "On focus"
 }

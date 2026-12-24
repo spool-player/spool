@@ -292,17 +292,17 @@ void weakConvergenceAndCas()
     const auto acknowledged = records(server.stats(account)).value("theme/reducedMotion");
     auto raced = records(server.stats(account));
     raced.remove("theme/reducedMotion");
-    raced.insert("theme/railLabels", entry("Always", "10000", QLatin1Char('b')));
+    raced.insert("theme/technicalMetadata", entry("Hidden", "10000", QLatin1Char('b')));
     server.configure(account, { { "document", document(raced) } });
     second.cycle();
     first.cycle();
     second.cycle();
     const auto converged = records(server.stats(account));
     require(converged.value("theme/reducedMotion") == acknowledged
-            && converged.value("theme/railLabels") == raced.value("theme/railLabels"),
+            && converged.value("theme/technicalMetadata") == raced.value("theme/technicalMetadata"),
         "retained acknowledged maxima repair weak overwrites while preserving another device's different-key edit");
-    require(
-        first.settings->value("theme/railLabels") == "Always" && second.settings->value("theme/reducedMotion").toBool(),
+    require(first.settings->value("theme/technicalMetadata") == "Hidden"
+            && second.settings->value("theme/reducedMotion").toBool(),
         "two independent local replicas converge after reconnecting");
 
     server.configure(
@@ -337,6 +337,219 @@ void weakConvergenceAndCas()
     require(casWrites.last().toMap().contains("expectedRevision"), "CAS uses the actual backend revision");
 }
 
+void unsentEditSurvivesSyncPause()
+{
+    Server server;
+    const auto account = server.add("pause");
+    const auto key = QStringLiteral("theme/reducedMotion");
+    {
+        Replica replica(server, "paused");
+        replica.start();
+        replica.edit(key, true);
+        replica.sync->setEnabled(false);
+        replica.database.flush();
+        require(!remoteValue(server.stats(account), key).toBool(), "the edit was not sent before switching sync off");
+    }
+    Replica resumed(server, "paused");
+    resumed.load();
+    require(!resumed.sync->enabled(), "sync stays off across restart");
+    resumed.sync->setEnabled(true);
+    resumed.cycle();
+    require(resumed.settings->value(key).toBool() && remoteValue(server.stats(account), key).toBool(),
+        "an unsent change survives turning sync off, restarting and turning it back on");
+}
+
+void excludedLocalEditSurvivesReEnabling()
+{
+    Server server;
+    const auto account
+        = server.add("exclude-restore", { { "document", document({ { "theme/reducedMotion", entry(true) } }) } });
+    Replica replica(server, "exclude-restore-local");
+    replica.start();
+    require(replica.settings->value("theme/reducedMotion").toBool(), "the remote value bootstraps");
+    // The viewer stops syncing one setting, then changes it on this device.
+    replica.sync->setSettingEnabled("theme/reducedMotion", false);
+    replica.edit("theme/reducedMotion", false);
+    replica.cycle();
+    require(!replica.settings->value("theme/reducedMotion").toBool(), "the local change stays while excluded");
+    require(remoteValue(server.stats(account), "theme/reducedMotion").toBool(), "an excluded setting is never pushed");
+    require(replica.sync->status() == "synced", "an excluded edit does not leave sync permanently pending");
+    // Turning that setting's sync back on must not throw the change away.
+    replica.sync->setSettingEnabled("theme/reducedMotion", true);
+    replica.cycle();
+    require(!replica.settings->value("theme/reducedMotion").toBool()
+            && !remoteValue(server.stats(account), "theme/reducedMotion").toBool(),
+        "a change made while a setting was excluded survives re-enabling its sync");
+}
+
+void firstOptInAfterEdit()
+{
+    Server server;
+    const auto key = QStringLiteral("playback/maxStreamingHeight");
+    const auto account = server.add("opt-in", { { "document", document({ { key, entry("2160") } }) } });
+    {
+        Replica replica(server, "opt-in");
+        replica.start();
+        require(!replica.state(key).value("enabled").toBool(), "resolution is device-only by default");
+        replica.edit(key, "720");
+    }
+    Replica resumed(server, "opt-in");
+    resumed.start();
+    resumed.sync->setSettingEnabled(key, true);
+    resumed.cycle();
+    require(resumed.sync->settingConflicts().contains(key) && remoteValue(server.stats(account), key) == "2160"
+            && resumed.settings->value(key) == "720",
+        "first opt-in asks before replacing an unseen account value");
+    resumed.sync->deferSettingConflicts();
+    resumed.edit(key, "1080");
+    resumed.cycle();
+    require(resumed.sync->settingConflicts().contains(key) && remoteValue(server.stats(account), key) == "2160"
+            && resumed.settings->value(key) == "1080",
+        "editing again after Decide later still asks before replacing the account value");
+    resumed.sync->resolveSettingConflicts({ key }, false);
+    resumed.cycle();
+    require(resumed.settings->value(key) == "2160", "the unseen account value can be chosen");
+}
+
+void editBeforeOptInIsAnswered()
+{
+    Server server;
+    const auto key = QStringLiteral("playback/maxStreamingHeight");
+    const auto account = server.add("opt-in-wait", { { "document", document({ { key, entry("2160") } }) } });
+    Replica replica(server, "opt-in-wait");
+    replica.start();
+    server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList { "dataRead" } } } } });
+    replica.sync->setSettingEnabled(key, true);
+    waitUntil([&] { return server.stats(account).value("blockedResponses").toMap().value("dataRead").toInt() == 1; },
+        "the opt-in read awaits an explicit release");
+    replica.edit(key, "720");
+    server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList {} } } } });
+    replica.cycle();
+    require(replica.sync->settingConflicts().contains(key) && remoteValue(server.stats(account), key) == "2160"
+            && replica.settings->value(key) == "720",
+        "an edit made before the account first answers cannot replace its unseen value");
+    replica.sync->resolveSettingConflicts({ key }, true);
+    replica.cycle();
+    require(remoteValue(server.stats(account), key) == "720", "the device's value is sent once chosen");
+}
+
+void newerAccountChoiceDuringPause()
+{
+    Server server;
+    const auto key = QStringLiteral("theme/railLabels");
+    const auto account = server.add("newer");
+    Replica replica(server, "newer");
+    replica.start();
+    replica.sync->setSettingEnabled(key, false);
+    replica.edit(key, "Always");
+    auto entries = records(server.stats(account));
+    entries.insert(key, entry("Future choice", "10000"));
+    server.configure(account, { { "document", document(entries) } });
+    replica.sync->resetSettingOverrides();
+    replica.cycle();
+    require(replica.sync->settingConflicts().value(key).toMap().value("account") == "Future choice"
+            && records(server.stats(account)).value(key) == entries.value(key),
+        "a newer build's choice waits for an answer even when this build cannot apply it");
+    replica.sync->resolveSettingConflicts({ key }, false);
+    replica.cycle();
+    require(replica.sync->settingConflicts().isEmpty()
+            && records(server.stats(account)).value(key) == entries.value(key)
+            && replica.settings->value(key) == "Always",
+        "keeping an unsupported account choice neither replaces it nor applies it here");
+}
+
+void ownUploadBeforePause()
+{
+    Server server;
+    const auto key = QStringLiteral("theme/railLabels");
+    const auto account = server.add("own-upload");
+    {
+        Replica replica(server, "own-upload");
+        replica.start();
+        server.configure(
+            account, { { "options", QVariantMap { { "blockedOperations", QVariantList { "dataWrite" } } } } });
+        replica.edit(key, "Always");
+        replica.sync->retry();
+        waitUntil(
+            [&] { return remoteValue(server.stats(account), key) == "Always"; }, "the upload lands before its reply");
+        replica.sync->setEnabled(false);
+        server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList {} } } } });
+        replica.edit(key, "Never");
+        replica.database.flush();
+    }
+    Replica resumed(server, "own-upload");
+    resumed.load();
+    resumed.sync->setEnabled(true);
+    resumed.cycle();
+    require(resumed.sync->settingConflicts().isEmpty() && remoteValue(server.stats(account), key) == "Never",
+        "the last upload from this device is not a competing edit after a pause and restart");
+}
+
+void conflictsAfterSyncPause()
+{
+    Server server;
+    const auto account = server.add("both");
+    const auto labels = QStringLiteral("theme/railLabels");
+    const auto language = QStringLiteral("audio/language");
+    const auto french = QLocale::languageToCode(QLocale::French, QLocale::ISO639Part2);
+    const auto german = QLocale::languageToCode(QLocale::German, QLocale::ISO639Part2);
+    {
+        Replica first(server, "paused");
+        first.start();
+        first.edit(labels, "Always"); // Still unsent when sync stops.
+        first.sync->setEnabled(false);
+        first.edit(language, french);
+        first.database.flush();
+    }
+    Replica other(server, "other");
+    other.start();
+    other.edit(labels, "Never");
+    other.edit(language, german);
+    other.edit("theme/reducedMotion", true);
+    other.cycle();
+    {
+        Replica resumed(server, "paused");
+        resumed.load();
+        resumed.sync->setEnabled(true);
+        resumed.cycle();
+        resumed.cycle();
+        const auto conflicts = resumed.sync->settingConflicts();
+        require(conflicts.size() == 2 && conflicts.value(labels).toMap().value("device") == "Always"
+                && conflicts.value(labels).toMap().value("account") == "Never"
+                && conflicts.value(language).toMap().value("device") == "French"
+                && conflicts.value(language).toMap().value("account") == "German",
+            "sync resumption asks about both native and document edits after a restart");
+        require(resumed.settings->value("theme/reducedMotion").toBool() && resumed.settings->value(labels) == "Always"
+                && resumed.settings->value(language) == french && remoteValue(server.stats(account), labels) == "Never"
+                && server.stats(account).value("native").toMap().value("audioLanguage") == german,
+            "unopposed changes flow while conflicts leave both copies untouched");
+    }
+    Replica restarted(server, "paused");
+    restarted.start();
+    require(restarted.sync->settingConflicts().size() == 2, "unanswered choices survive a restart");
+    restarted.sync->resolveSettingConflicts({ labels }, false);
+    restarted.sync->resolveSettingConflicts({ language }, true);
+    restarted.cycle();
+    require(restarted.settings->value(labels) == "Never" && remoteValue(server.stats(account), labels) == "Never"
+            && server.stats(account).value("native").toMap().value("audioLanguage") == french
+            && restarted.sync->settingConflicts().isEmpty(),
+        "each answer selects only that setting's winner");
+    restarted.sync->setSettingEnabled(labels, false);
+    restarted.edit(labels, "Always");
+    other.edit(labels, "On focus");
+    other.cycle();
+    restarted.sync->resetSettingOverrides();
+    restarted.cycle();
+    require(restarted.sync->settingConflicts().contains(labels), "reset asks again on a later conflict");
+    other.edit(labels, "Never");
+    other.cycle();
+    restarted.sync->resolveSettingConflicts({ labels }, true);
+    restarted.cycle();
+    require(
+        restarted.sync->settingConflicts().contains(labels) && remoteValue(server.stats(account), labels) == "Never",
+        "a choice cannot overwrite another change made since the prompt");
+}
+
 void optOutSourceAndRestart()
 {
     Server server;
@@ -352,13 +565,22 @@ void optOutSourceAndRestart()
     auto remote = records(server.stats(a));
     remote.insert("theme/reducedMotion", entry(false, "10000"));
     server.configure(a, { { "document", document(remote) } });
-    replica->edit("theme/railLabels", "Always");
+    replica->edit("theme/technicalMetadata", "Hidden");
     replica->cycle();
     require(records(server.stats(a)).value("theme/reducedMotion") == remote.value("theme/reducedMotion"),
         "opted-out writes carry latest remote records, never a retained local winner");
     replica->sync->setSettingEnabled("theme/reducedMotion", true);
     replica->cycle();
-    require(!replica->settings->value("theme/reducedMotion").toBool(), "re-enable is remote-first");
+    require(replica->settings->value("theme/reducedMotion").toBool()
+            && !remoteValue(server.stats(a), "theme/reducedMotion").toBool()
+            && replica->sync->settingConflicts().contains("theme/reducedMotion"),
+        "a newer account stamp waits for a choice when the excluded setting was edited");
+    replica->sync->resolveSettingConflicts({ "theme/reducedMotion" }, true);
+    replica->cycle();
+    require(remoteValue(server.stats(a), "theme/reducedMotion").toBool() && replica->sync->settingConflicts().isEmpty(),
+        "choosing this device sends the excluded edit");
+    replica->edit("theme/reducedMotion", false);
+    replica->cycle();
 
     server.configure(a, { { "options", QVariantMap { { "offline", true } } } });
     replica->edit("theme/reducedMotion", true);
@@ -402,6 +624,8 @@ void optOutSourceAndRestart()
     require(server.stats(a).value("writes").toList().size() == writes, "disabled restart performs no network writes");
     replica->sync->setEnabled(true);
     replica->cycle();
+    require(!remoteValue(server.stats(a), "theme/reducedMotion").toBool(),
+        "an edit made while sync was off survives re-enabling after restart");
     server.registry->removeAccount(a);
     waitUntil([&] { return !replica->sync->busy(); }, "removed source pauses");
     require(replica->sync->accountId() == a && !replica->sync->summary().isEmpty(),
@@ -527,16 +751,16 @@ void editDeferralMalformedAndPolicy()
         "completed user edit wins over queued remote application");
 
     remote = records(server.stats(account));
-    remote.insert("theme/railLabels", entry("Future Unsupported Choice", "20000"));
+    remote.insert("theme/technicalMetadata", entry("Future Unsupported Choice", "20000"));
     remote.insert("subtitles/font", entry("system:RemoteDeviceOnlyFont", "20001"));
     server.configure(account, { { "document", document(remote) } });
     replica.cycle();
-    require(replica.settings->value("theme/railLabels") != "Future Unsupported Choice"
+    require(replica.settings->value("theme/technicalMetadata") != "Future Unsupported Choice"
             && !replica.settings->value("subtitles/font").toString().startsWith("system:"),
         "unsupported enum and unopted system font remain unapplied rather than clamped");
     replica.edit("theme/reducedMotion", true);
     replica.cycle();
-    require(records(server.stats(account)).value("theme/railLabels") == remote.value("theme/railLabels")
+    require(records(server.stats(account)).value("theme/technicalMetadata") == remote.value("theme/technicalMetadata")
             && records(server.stats(account)).value("subtitles/font") == remote.value("subtitles/font"),
         "unsupported values and remote device font survive unrelated writes intact");
     replica.edit("subtitles/font", "system:LocalDeviceFont");
@@ -751,6 +975,74 @@ AudioFilters::Profile profileOf(Replica& replica)
     return *profile;
 }
 
+void pausedChainDeletionNeedsConsent()
+{
+    Server server;
+    const auto account = server.add("paused chains");
+    const auto key = QString::fromLatin1(AudioFilters::ProfileKey);
+    const auto g2 = QString::fromLatin1(AudioFilters::G2Id);
+    Replica first(server, "desktop");
+    first.start();
+    auto profile = AudioFilters::defaults();
+    profile.filters.first().name = "My chain";
+    first.edit(key, AudioFilters::encodeProfile(profile));
+    first.cycle();
+    Replica second(server, "tv");
+    second.start();
+    for (bool all : { false, true }) {
+        const auto toggle = [&](bool on) {
+            if (all)
+                second.sync->setEnabled(on);
+            else
+                second.sync->setSettingEnabled(key, on);
+        };
+        toggle(false);
+        require(second.settings->removeAudioFilter(g2).isEmpty(), "delete an excluded chain locally");
+        toggle(true);
+        second.cycle();
+        first.cycle();
+        require(second.sync->audioLibraryChoicePending() && profileOf(first).find(g2)
+                && !libraryValue(server.stats(account), "chain/" + g2).isNull(),
+            "rejoining a library asks before uploading a deletion made while paused");
+        second.sync->resolveAudioLibraryChoice("account");
+        second.cycle();
+        require(profileOf(second).find(g2), "choosing the account restores the deleted chain");
+    }
+}
+
+void unreadableProfileBackup()
+{
+    Server server;
+    const auto account = server.add("unreadable", { { "cas", true } });
+    const auto key = QString::fromLatin1(AudioFilters::ProfileKey);
+    for (bool disableSync : { false, true }) {
+        Replica replica(server, disableSync ? "disable-sync" : "disable-recovery", "device");
+        replica.start();
+        auto profile = AudioFilters::defaults();
+        profile.outputs.insert(
+            AudioFilters::outputKey("speakers"), { "Speakers", { { profile.filters.first().id, true } } });
+        replica.edit(key, AudioFilters::encodeProfile(profile));
+        replica.sync->setAudioFilterRecoveryEnabled(true);
+        replica.cycle();
+        const auto stats = server.stats(account);
+        require(stats.value("snapshots").toMap().size() == 2, "an output stack is backed up alongside the library");
+        const auto before = stats.value("snapshotDeletes").toInt();
+        QCoro::waitFor(replica.database.saveSettings({ { key, R"({"version":999})" } }));
+        QCoro::waitFor(replica.settings->loadLocalAsync());
+        replica.cycle();
+        require(server.stats(account).value("snapshotDeletes").toInt() == before,
+            "an unreadable audio profile alone leaves its backup intact");
+        const int cycles = replica.cycles;
+        if (disableSync)
+            replica.sync->setEnabled(false);
+        else
+            replica.sync->setAudioFilterRecoveryEnabled(false);
+        waitUntil([&] { return replica.cycles > cycles && !replica.sync->busy(); }, "revocation triggers a sync cycle");
+        require(server.stats(account).value("snapshotDeletes").toInt() == before + 1,
+            "explicit revocation removes the backup even when the profile is unreadable");
+    }
+}
+
 void audioLibrarySyncsByChainAndOutputsByDevice()
 {
     const QString key = QString::fromLatin1(AudioFilters::ProfileKey);
@@ -782,6 +1074,18 @@ void audioLibrarySyncsByChainAndOutputsByDevice()
             && !records(stats).contains(key) && !libraryRecords(stats).contains(saltKey)
             && stats.value("snapshots").toMap().size() == 1 && first.state(key).value("status") == "synced",
         "chains and the default stack sync in the library document, with no device key before consent");
+
+    {
+        Replica older(server, "older");
+        const QString unreadable = QStringLiteral(R"({"version":999})");
+        QCoro::waitFor(older.database.saveSettings({ { key, unreadable } }));
+        QCoro::waitFor(older.settings->loadLocalAsync());
+        older.start();
+        require(QCoro::waitFor(older.database.loadSettingAsync(key)) == unreadable
+                && !chainNames(older).contains("Portable EQ")
+                && libraryRecords(server.stats(account)) == libraryRecords(stats),
+            "sync leaves an unreadable device profile and the account library alone");
+    }
 
     Replica second(server, "second");
     second.start();
@@ -1327,6 +1631,13 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     bootstrapAndChannels();
     provisionalAndReadbackRaces();
     weakConvergenceAndCas();
+    unsentEditSurvivesSyncPause();
+    excludedLocalEditSurvivesReEnabling();
+    firstOptInAfterEdit();
+    editBeforeOptInIsAnswered();
+    newerAccountChoiceDuringPause();
+    ownUploadBeforePause();
+    conflictsAfterSyncPause();
     optOutSourceAndRestart();
     invalidLocalState();
     removalDuringLoad();
@@ -1338,6 +1649,8 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     boundedFutureKeysSurviveRestart();
     unavailableNativePreferencesUseSpoolStorage();
     automaticSelectionPrefersStorage();
+    pausedChainDeletionNeedsConsent();
+    unreadableProfileBackup();
     audioLibrarySyncsByChainAndOutputsByDevice();
     audioLibraryDegradesInsteadOfStalling();
     audioLibraryMergeStaysComposable();

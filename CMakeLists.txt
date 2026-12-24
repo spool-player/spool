@@ -350,6 +350,7 @@ set(SPOOL_SHELL_SOURCES
     src/app/AudioFilterSharing.h
     src/app/FilterCatalog.cpp
     src/app/FilterCatalog.h
+    src/app/DisplayFormat.h
     src/app/ShortcutRegistry.cpp
     src/app/ShortcutRegistry.h
     src/app/LaunchParameters.cpp
@@ -371,6 +372,8 @@ set(SPOOL_SHELL_SOURCES
     src/cache/DatabaseManager.cpp
     src/cache/DatabaseManager.h
     src/common/AsyncTask.h
+    src/common/ByteSize.cpp
+    src/common/ByteSize.h
     src/common/LentFile.cpp
     src/common/LentFile.h
     src/common/LogRotation.h
@@ -417,6 +420,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/PlaybackReply.cpp
+    src/provider/PlaybackReply.h
     src/provider/ProviderIssue.cpp
     src/provider/ProviderIssue.h
     src/provider/ProviderMediaPage.cpp
@@ -708,6 +713,7 @@ qt_add_qml_module(spool
         qml/pages/LiveTvGuide.qml
         qml/pages/LiveTvPage.qml
         qml/shell/ItemActivation.js
+        qml/primitives/Artwork.js
         qml/primitives/ItemTypes.js
         qml/primitives/ModelAccess.js
         qml/pages/OpenSourceNoticesPage.qml
@@ -806,6 +812,7 @@ qt_add_qml_module(spool
         qml/shell/OverlayDialog.qml
         qml/shell/OpenLinkDialog.qml
         qml/shell/OpenMenu.qml
+        qml/shell/SettingsConflictPrompt.qml
         qml/shell/ShortcutsHelpDialog.qml
         qml/shell/ProviderSurface.qml
         qml/shell/ServerLogin.qml
@@ -1126,6 +1133,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         http-retry tests/common/HttpRetryTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
+        byte-size tests/common/ByteSizeTest.cpp
         bounded-zstd tests/common/BoundedZstdTest.cpp
         test-supervisor tests/common/TestSupervisorTest.cpp
     )
@@ -1666,7 +1674,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set_property(TARGET spool-e2e-tests PROPERTY QT_QML_IMPORT_SCANNER_EXTRA_ARGS ${SPOOL_TEST_SCAN_ARGS})
         endif()
         set(SPOOL_TEST_QML_RESOURCES ${SPOOL_APP_SOURCES})
-        list(FILTER SPOOL_TEST_QML_RESOURCES INCLUDE REGEX "/qrc_(qmake_Spool|application_icons|trickplay_preview_shaders|spool_raw_qml_[0-9]+(_extra_qmldirs)?)\\.cpp$")
+        list(FILTER SPOOL_TEST_QML_RESOURCES INCLUDE REGEX "/qrc_(qmake_Spool|application_icons|startup_splash_qml|trickplay_preview_shaders|spool_raw_qml_[0-9]+(_extra_qmldirs)?)\\.cpp$")
         # Reuse the application's generated resources rather than declaring a
         # second Spool module (which would also overwrite qrc_qmake_Spool.cpp).
         target_sources(spool-e2e-tests PRIVATE ${SPOOL_TEST_PLATFORM_SOURCES} ${SPOOL_TEST_QML_RESOURCES})
