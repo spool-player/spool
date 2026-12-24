@@ -13,17 +13,16 @@ Item {
     readonly property bool showVolumeSlider: Settings.values["playback/showVolumeSlider"] !== false
     readonly property int baseSpacing: overlay.dp(8)
     readonly property int fullTarget: overlay.actionTargetSize
-    readonly property int minTargetSize: Math.max(Metrics.touchTargetPx, 44)
+    readonly property int minTargetSize: Math.max(Metrics.touchTargetPx, 48)
+    readonly property int minSpacing: 4
     // Two rows have room for full-size targets, so both rows keep the floor.
     readonly property int stackedTarget: Math.max(fullTarget, minTargetSize)
     // The audio cluster may tighten a little to stay on one row, as it always has.
     readonly property int singleRowMinimum: overlay.audioOnly ? Math.max(Metrics.touchTargetPx, Math.round(fullTarget
                                                                                                            * 0.9)) : fullTarget
-    readonly property int fullVolumeWidth: overlay.desktopControlsAvailable ? overlay.dp(showVolumeSlider ? 254 : 28) :
-                                                                              0
-    readonly property int iconVolumeWidth: overlay.desktopControlsAvailable ? Math.max(overlay.dp(28), Math.min(stackedTarget,
-                                                                                                                minTargetSize)) :
-                                                                              0
+    readonly property int iconVolumeWidth: overlay.desktopControlsAvailable ? minTargetSize : 0
+    readonly property int fullVolumeWidth: overlay.desktopControlsAvailable && showVolumeSlider ? overlay.dp(254) :
+                                                                                                  iconVolumeWidth
     readonly property real singleRowRequiredWidth: {
         const tCount = (overlay.transportActions || []).length
         const uCount = (overlay.utilityActions || []).length
@@ -43,7 +42,7 @@ Item {
         const avail = Math.max(0, root.width)
         const allUtilities = overlay.utilityActions || []
         const hasVol = overlay.desktopControlsAvailable
-        const rowGap = Math.min(baseSpacing, avail < 320 ? 4 : baseSpacing)
+        const rowGap = avail < 320 ? minSpacing : Math.max(minSpacing, baseSpacing)
         if (singleRow || avail <= 0) {
             return {
                 "compactVolume": false,
@@ -63,14 +62,14 @@ Item {
             const items = count + (hasVol ? 1 : 0)
             const gaps = Math.max(0, items - 1) * rowGap
             const per = Math.floor((avail - (hasVol ? volW : 0) - gaps) / count)
-            return Math.max(1, Math.min(stackedTarget, per))
+            return Math.max(minTargetSize, Math.min(stackedTarget, per))
         }
 
         if (fits(allUtilities.length, minTargetSize, fullVolumeWidth)) {
             return {
                 "compactVolume": false,
                 "overflowActions": [],
-                "targetSize": Math.max(minTargetSize, targetFor(allUtilities.length, fullVolumeWidth)),
+                "targetSize": targetFor(allUtilities.length, fullVolumeWidth),
                 "spacing": rowGap
             }
         }
@@ -80,7 +79,7 @@ Item {
             return {
                 "compactVolume": true,
                 "overflowActions": [],
-                "targetSize": Math.max(minTargetSize, targetFor(allUtilities.length, volW)),
+                "targetSize": targetFor(allUtilities.length, volW),
                 "spacing": rowGap
             }
         }
@@ -98,18 +97,21 @@ Item {
                 return {
                     "compactVolume": true,
                     "overflowActions": overflow,
-                    "targetSize": Math.max(minTargetSize, targetFor(remaining, volW)),
+                    "targetSize": targetFor(remaining, volW),
                     "spacing": rowGap
                 }
             }
         }
 
-        const fallbackVolW = hasVol ? Math.min(volW, Math.max(1, Math.floor(avail / Math.max(1, remaining + 1)))) : 0
+        // On the narrowest desktop Live view, put volume and mute in
+        // settings just as on phones. Keep Guide and the track buttons.
+        if (hasVol)
+            overflow.push("volume")
         return {
             "compactVolume": true,
             "overflowActions": overflow,
-            "targetSize": targetFor(remaining, fallbackVolW),
-            "spacing": rowGap
+            "targetSize": minTargetSize,
+            "spacing": minSpacing
         }
     }
     readonly property var overflowActions: utilityPlan.overflowActions
@@ -117,7 +119,7 @@ Item {
     // chapter list still reaches every chapter.
     readonly property var overflowTransportActions: {
         const actions = overlay.transportActions || []
-        if (singleRow || width <= 0 || actions.length * minTargetSize <= width)
+        if (singleRow || width <= 0 || actions.length * minTargetSize + (actions.length - 1) * minSpacing <= width)
             return []
         return actions.filter(action => action === "prevChapter" || action === "nextChapter")
     }
@@ -126,10 +128,8 @@ Item {
         const count = transportCount
         if (singleRow || count <= 1 || root.width <= 0)
             return baseSpacing
-        if (count * minTargetSize + (count - 1) * baseSpacing <= root.width)
-            return baseSpacing
-        return count * minTargetSize <= root.width ? Math.max(0, Math.floor((root.width - count * minTargetSize) / (
-                                                                                count - 1))) : 0
+        return Math.max(minSpacing, Math.min(baseSpacing, Math.floor((root.width - count * minTargetSize) / (count
+                                                                                                             - 1))))
     }
     readonly property int transportTargetSize: {
         const count = transportCount
@@ -137,7 +137,7 @@ Item {
             return fullTarget
         const gaps = Math.max(0, count - 1) * transportSpacing
         const per = Math.floor((root.width - gaps) / count)
-        return Math.max(1, Math.min(stackedTarget, per))
+        return Math.max(minTargetSize, Math.min(stackedTarget, per))
     }
 
     Layout.fillWidth: true
@@ -165,12 +165,22 @@ Item {
         id: targetRoot
         required property string action
         property int targetSize: root.fullTarget
-        objectName: action === "debug" ? "playerSettingsButton" : ""
+        objectName: action === "debug" ? "playerSettingsButton" : action === "guide" ? "playerGuideButton" : ""
         readonly property int globalIndex: root.overlay.barActions.indexOf(action)
         readonly property bool focused: root.overlay.isControlsActive() && root.overlay.focusZone === "actions"
                                         && root.overlay.actionIndex === globalIndex
         readonly property bool selected: action === "syncplay" && root.overlay.syncPlayMenuOpen
         readonly property bool emphasized: focused || selected || (hover.hovered && Metrics.pointerActive)
+        Accessible.role: Accessible.Button
+        Accessible.name: root.overlay.actionTooltip(action)
+        Accessible.focusable: true
+        Accessible.focused: focused
+        Accessible.onPressAction: {
+            root.overlay.controlsVisible = true
+            root.overlay.focusZone = "actions"
+            root.overlay.actionIndex = targetRoot.globalIndex
+            root.overlay.activateAction()
+        }
         readonly property bool modalBlocked: Boolean(root.overlay.modalOpen || (root.overlay.isMenuOpen
                                                                                 && root.overlay.isMenuOpen())
                                                      || root.overlay.audioSyncVisible
@@ -183,7 +193,7 @@ Item {
         readonly property bool waitingForSyncPlay: action === "pause" && root.overlay.syncPlayWaiting
         readonly property string badge: !root.overlay.audioOnly && (action === "prevQueue" || action === "nextQueue")
                                         ? "EP" : action === "prevChapter" || action === "nextChapter" ? "CH" : ""
-        Layout.minimumWidth: 0
+        Layout.minimumWidth: root.singleRow ? 0 : root.minTargetSize
         Layout.preferredWidth: targetSize
         Layout.preferredHeight: targetSize
         radius: width / 2
@@ -227,7 +237,8 @@ Item {
 
         Rectangle {
             objectName: "actionTooltip"
-            visible: targetRoot.tooltip.length > 0 && !targetRoot.modalBlocked && (targetRoot.focused || hover.hovered)
+            visible: !root.overlay.touchscreenControls && targetRoot.tooltip.length > 0 && !targetRoot.modalBlocked && (
+                         targetRoot.focused || hover.hovered)
             x: {
                 if (!visible)
                     return 0
@@ -271,12 +282,10 @@ Item {
         id: volumeBlock
 
         property bool compact: false
-        property int compactSize: root.iconVolumeWidth
         readonly property bool showSlider: root.showVolumeSlider && !compact
-        readonly property real blockWidth: showSlider ? root.overlay.dp(254) : (compact ? compactSize : root.overlay.dp(
-                                                                                              28))
+        readonly property real blockWidth: showSlider ? root.fullVolumeWidth : root.iconVolumeWidth
 
-        visible: root.overlay.desktopControlsAvailable
+        visible: root.overlay.desktopControlsAvailable && root.overflowActions.indexOf("volume") < 0
         Layout.minimumWidth: visible && !compact ? blockWidth : 0
         Layout.preferredWidth: visible ? blockWidth : 0
         Layout.maximumWidth: visible ? blockWidth : 0
@@ -284,18 +293,18 @@ Item {
 
         Item {
             Layout.preferredWidth: volumeBlock.showSlider ? volumeIcon.implicitWidth : volumeBlock.blockWidth
-            Layout.preferredHeight: volumeBlock.compact ? volumeBlock.compactSize : volumeIcon.implicitHeight
+            Layout.preferredHeight: volumeBlock.showSlider ? volumeIcon.implicitHeight : volumeBlock.blockWidth
             Layout.alignment: Qt.AlignVCenter
 
             MaterialIcon {
                 id: volumeIcon
                 anchors.verticalCenter: parent.verticalCenter
-                x: volumeBlock.compact ? Math.round((parent.width - width) / 2) : 0
+                anchors.horizontalCenter: parent.horizontalCenter
                 name: root.overlay.hasPlayer && (root.overlay.player.muted || root.overlay.player.volume === 0)
                       ? "volume_off" : "volume_up"
                 iconColor: muteHover.hovered ? Theme.textPrimary : Theme.textSecondary
-                iconSize: volumeBlock.compact ? Math.min(Math.max(12, Math.round(volumeBlock.compactSize * 0.72)),
-                                                         root.overlay.dp(38)) : root.overlay.dp(38)
+                iconSize: !volumeBlock.showSlider ? Math.min(Math.max(12, Math.round(root.iconVolumeWidth * 0.72)),
+                                                             root.overlay.dp(38)) : root.overlay.dp(38)
             }
 
             HoverHandler {
@@ -310,6 +319,7 @@ Item {
 
         InlineSlider {
             visible: volumeBlock.showSlider
+            opacity: root.overlay.hasPlayer && root.overlay.player.muted ? 0.5 : 1
             Layout.minimumWidth: visible ? root.overlay.dp(144) : 0
             Layout.preferredWidth: visible ? root.overlay.dp(144) : 0
             Layout.maximumWidth: visible ? root.overlay.dp(144) : 0
@@ -328,6 +338,7 @@ Item {
 
         AppText {
             visible: volumeBlock.showSlider
+            opacity: root.overlay.hasPlayer && root.overlay.player.muted ? 0.5 : 1
             text: root.overlay.hasPlayer ? Math.round(root.overlay.player.volume) + "%" : "100%"
             color: Theme.textSecondary
             font.pixelSize: root.overlay.dp(18)
@@ -431,7 +442,6 @@ Item {
 
             VolumeBlock {
                 compact: root.utilityPlan.compactVolume
-                compactSize: root.utilityPlan.targetSize
             }
         }
     }

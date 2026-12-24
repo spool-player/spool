@@ -140,6 +140,67 @@
     </message>
 </context>
 <context>
+    <name>ToastLayer</name>
+    <message>
+        <source>Try again</source>
+        <translation>Try again</translation>
+    </message>
+    <message>
+        <source>Trying again...</source>
+        <translation>Trying again...</translation>
+    </message>
+</context>
+<context>
+    <name>PlayerOverlayChrome</name>
+    <message>
+        <source>Try again</source>
+        <translation>Try again</translation>
+    </message>
+    <message>
+        <source>Trying again...</source>
+        <translation>Trying again...</translation>
+    </message>
+</context>
+<context>
+    <name>PlayerOverlayPage</name>
+    <message>
+        <source>Volume</source>
+        <translation>Volume</translation>
+    </message>
+    <message>
+        <source>Mute</source>
+        <translation>Mute</translation>
+    </message>
+    <message>
+        <source>App volume</source>
+        <translation>App volume</translation>
+    </message>
+    <message>
+        <source>Shuffle</source>
+        <translation>Shuffle</translation>
+    </message>
+    <message>
+        <source>On</source>
+        <translation>On</translation>
+    </message>
+    <message>
+        <source>Off</source>
+        <translation>Off</translation>
+    </message>
+    <message>
+        <source>Guide</source>
+        <translation>Guide</translation>
+    </message>
+    <message>
+        <source>Playback speed %1</source>
+        <translation>Playback speed %1</translation>
+    </message>
+    <message>
+        <source>Playback speed is controlled by SyncPlay</source>
+        <translation>Playback speed is controlled by SyncPlay</translation>
+    </message>
+</context>
+<context>
     <name>PlayerQueuePanel</name>
     <message>
         <source>Queue</source>
@@ -156,6 +217,21 @@
     <message>
         <source>Queue move undone</source>
         <translation>Queue move undone</translation>
+    </message>
+    <message>
+        <source>Shuffle queue</source>
+        <translation>Shuffle queue</translation>
+    </message>
+    <message>
+        <source>Turn off shuffle</source>
+        <translation>Turn off shuffle</translation>
+    </message>
+</context>
+<context>
+    <name>PlayerQueueRow</name>
+    <message>
+        <source>Remove from queue</source>
+        <translation>Remove from queue</translation>
     </message>
 </context>
 <context>
@@ -267,6 +343,10 @@
 </context>
 <context>
     <name>Spool::AppController</name>
+    <message>
+        <source>Playback was interrupted.</source>
+        <translation>Playback was interrupted.</translation>
+    </message>
     <message>
         <source>The channel stopped broadcasting. Try again in a moment.</source>
         <translation>The channel stopped broadcasting. Try again in a moment.</translation>

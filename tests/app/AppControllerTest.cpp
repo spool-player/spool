@@ -8,6 +8,7 @@
 #include "TestWait.h"
 #include "app/BrowseSessionController.h"
 #include "app/ContentModelController.h"
+#include "app/GroupPlaybackController.h"
 #include "app/HomeModelController.h"
 #include "app/ItemStateLedger.h"
 #include "app/RemoteTargetsController.h"
@@ -35,6 +36,15 @@
 #include <iostream>
 
 using namespace Spool;
+
+namespace Spool {
+struct AppControllerTestAccess {
+    static const PlaybackSession& session(const PlayerController& player)
+    {
+        return player.m_session;
+    }
+};
+} // namespace Spool
 
 namespace {
 using SpoolTests::require;
@@ -64,6 +74,7 @@ public:
         auto capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
         capabilities.append(QStringLiteral("itemActions"));
         capabilities.append(QStringLiteral("remoteTargets"));
+        capabilities.append(QStringLiteral("liveTv"));
         if (!capabilities.contains(QStringLiteral("userState")))
             capabilities.append(QStringLiteral("userState"));
         if (!reporting)
@@ -72,13 +83,17 @@ public:
         package.files[QStringLiteral("manifest.json")] = QJsonDocument(manifest).toJson();
         package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
+// Titles the server was told had stopped, for a viewer still there to ask about.
+const stopped = [];
 export function createSource(configuration, sourceHost) {
     const items = {};
     for (let i = 0; i < 20; ++i)
         items['m' + i] = {id: 'm' + i, title: 'Movie ' + i, type: 'Movie', runtimeTicks: '600000000'};
+    items['ch1'] = {id: 'ch1', title: 'Channel 1', type: 'TvChannel', tunable: true};
     // Replies the test holds back, by call ('items:m1', 'resolve:m1'), so it
     // decides which of two requests finishes first.
     const held = {};
+    let media = '';
     function gated(call, reply) {
         if (!held[call])
             return reply();
@@ -86,7 +101,7 @@ export function createSource(configuration, sourceHost) {
     }
     const browses = [];
     const remoteCommands = [];
-    const played = [], reports = [], starts = [], advances = [];
+    const played = [], reports = [], starts = [], advances = [], resolved = [];
     let answers = {};
     let offline = false;
     let listing = 'full';
@@ -95,7 +110,11 @@ export function createSource(configuration, sourceHost) {
     let reads = 0;
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     return {
-        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true}}; },
+        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, groupPlayback: true}}; },
+        groupJoin() { return {}; },
+        groupSend() { return {}; },
+        clock() { return {received: Date.now(), sent: Date.now()}; },
+        channels() { return {items: [items['ch1']], exhausted: true}; },
         setListing(args) { listing = args.state; return {}; },
         libraries() {
             if (listing === 'failed') throw new Error('offline');
@@ -104,7 +123,7 @@ export function createSource(configuration, sourceHost) {
         setMissingPage(args) { missingPage = args.enabled; return {}; },
         browse(args) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
-            const all = Object.keys(items).map(id => items[id]);
+            const all = Object.values(items).filter(item => item.type !== 'TvChannel');
             if (missingPage) return {items: [], total: all.length, exhausted: true};
             const start = Number(args.startIndex || 0);
             const limit = Number(args.limit || 100);
@@ -135,6 +154,8 @@ export function createSource(configuration, sourceHost) {
         report(args) {
             return gated(args.event + ':' + args.itemId, () => {
                 reports.push(args.event);
+                if (args.event === 'stop')
+                    stopped.push(args.itemId);
                 return answers[args.event] || {};
             });
         },
@@ -153,7 +174,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {reports, starts, advances, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {reports, stopped, starts, advances, resolved, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return {item: items[args.itemId]}; },
         played(args) {
@@ -167,9 +188,17 @@ export function createSource(configuration, sourceHost) {
             return gated('items:' + args.ids.join(','),
                 () => ({items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true}));
         },
+        setMedia(args) {
+            media = args.url;
+            items.m1.type = 'Audio';
+            return {};
+        },
         resolve(args) {
             starts.push(args.positionTicks);
             advances.push(args.itemId + (args.autoAdvance ? ' advance' : ''));
+            resolved.push(args.itemId + '@' + String(args.positionTicks));
+            if (media && args.itemId === 'm1')
+                return {url: media, playMethod: 'DirectPlay'};
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
             return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
@@ -217,6 +246,10 @@ export function createSource(configuration, sourceHost) {
         window = std::make_unique<NativeAppWindow>(QStringLiteral("app-controller-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
         app = std::make_unique<AppController>(&database, hub.get(), &ledger, nullptr, player.get());
+        QObject::connect(app.get(), &AppController::playbackRetryMessageChanged, [this] {
+            if (!retryMessage().isEmpty())
+                ++errorToasts;
+        });
         QObject::connect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(),
             &AppController::revokeAccountIdentity);
         // Phones default to refusing other devices; these tests are about what they send.
@@ -225,6 +258,17 @@ export function createSource(configuration, sourceHost) {
             if (isError)
                 ++errorToasts;
         });
+    }
+
+    // Stops playback from the account transitions instead of the older signal.
+    void followTransitions()
+    {
+        QObject::disconnect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(), nullptr);
+        QObject::connect(
+            registry.get(), &ProviderRegistry::accountChanged, app.get(), [this](const AccountTransition& change) {
+                if (change.data >= AccountData::Suspend)
+                    app->revokeAccountIdentity(change.accountId, change.data == AccountData::Suspend);
+            });
     }
 
     QString scoped(const QString& id) const
@@ -283,12 +327,31 @@ export function createSource(configuration, sourceHost) {
         return stats().value(QStringLiteral("reports")).toStringList();
     }
 
-    void play()
+    void setMedia(const QString& url)
+    {
+        QCoro::waitFor(hub->call(account, "setMedia", { { "url", url } }));
+    }
+
+    QString enableAudio()
+    {
+        app->settings()->setValue("playback/threadedStreaming", false);
+        const auto audio = SpoolTests::audioSession(directory.path(), "silent", 60);
+        setMedia(audio.url);
+        configureSilentPlayback();
+        return audio.url;
+    }
+
+    void configureSilentPlayback()
     {
         QFile config(directory.filePath(QStringLiteral("mpv.conf")));
         require(config.open(QIODevice::WriteOnly) && config.write("ao=null\n") == 8, "silent playback config");
         config.close();
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
+    }
+
+    void play()
+    {
+        configureSilentPlayback();
         auto session = SpoolTests::audioSession(directory.path(), QStringLiteral("audio"), 60);
         session.itemId = scoped(QStringLiteral("m1"));
         session.startTimeTicks = 100'000'000;
@@ -302,6 +365,11 @@ export function createSource(configuration, sourceHost) {
             { { QStringLiteral("command"), QStringLiteral("play") },
                 { QStringLiteral("itemIds"), QVariantList(ids.cbegin(), ids.cend()) },
                 { QStringLiteral("mode"), mode } });
+    }
+
+    QString retryMessage() const
+    {
+        return app->playbackRetryMessage();
     }
 
     bool busy() const
@@ -683,6 +751,7 @@ void itemChangesRefreshOpenDetails()
 // ignored.
 void sourceStatesReplaceFetches()
 {
+    bool received = false;
     Fixture f;
     f.position(100'000'000);
     f.app->home()->refreshPlaybackRows();
@@ -699,8 +768,16 @@ void sourceStatesReplaceFetches()
     require(settled() == before && rows->count() == 1 && rows->get(0).resumeTicks == 100'000'000 && !f.errorToasts,
         "an unknown event changes nothing");
 
-    f.announce("changed",
-        { { "itemId", "m1" }, { "userState", QVariantMap { { "played", false }, { "resumeTicks", "300000000" } } } });
+    // The script reply can be ready before its queued event reaches the hub.
+    QObject::connect(f.hub.get(), &SourceHub::userStateChanged, [&] { received = true; });
+    const auto announcePosition = [&] {
+        received = false;
+        f.announce("changed",
+            { { "itemId", "m1" },
+                { "userState", QVariantMap { { "played", false }, { "resumeTicks", "300000000" } } } });
+        waitUntil([&] { return received; }, "the hub delivers the announced position");
+    };
+    announcePosition();
     require(rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000, "the announced position shows at once");
     require(settled() == before && rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000, "and needs no fetch");
     f.announce("changed", { { "itemId", "m1" }, { "userState", QVariantMap { { "played", "yes" } } } });
@@ -711,8 +788,7 @@ void sourceStatesReplaceFetches()
     f.hold("played:m1");
     f.app->itemState()->setPlayed(f.scoped("m1"), true);
     waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "the viewer's mark is on its way");
-    f.announce("changed",
-        { { "itemId", "m1" }, { "userState", QVariantMap { { "played", false }, { "resumeTicks", "300000000" } } } });
+    announcePosition();
     require(settled() && rows->count() == 1 && rows->get(0).resumeTicks == 100'000'000,
         "nothing the source announces is applied over an unsaved mark");
     f.position(0);
@@ -1192,9 +1268,15 @@ void switchProfiles()
         "clearing a queue does not clear another profile's queue");
 }
 
-void failedRemovalKeepsViewer()
+void failedRemovalKeepsViewer(bool followTransitions)
 {
     Fixture f;
+    if (followTransitions)
+        f.followTransitions();
+    const auto witness = f.registry->finishSetup({},
+        { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "b" }, { "label", "b" },
+            { "configuration", QVariantMap {} } });
+    waitUntil([&] { return f.hub->source(witness); }, "someone else watches from another server");
     auto *queue = f.app->playQueue();
     queue->playNow(f.movies(2), 1);
     queue->flushPersistence();
@@ -1259,9 +1341,13 @@ void failedRemovalKeepsViewer()
     execute("DROP TRIGGER fail_removal");
     db = {};
     QSqlDatabase::removeDatabase("fail-removal");
+    const auto stops
+        = [&] { return QCoro::waitFor(f.hub->call(witness, "stats")).value("stopped").toStringList().size(); };
+    const auto before = stops();
     f.registry->removeAccount(f.account);
     waitUntil([&] { return removed == 1; }, "the same removal can be retried");
     require(!f.player->sessionActive() && f.app->sleepTimerMode() == "off", "the saved removal stops playback");
+    waitUntil([&] { return stops() == before + 1; }, "the removed viewer's server hears where playback stopped");
     require(!queue->count() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty()
             && !QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle,
         "a saved retry removes the queue and track choice");
@@ -1456,6 +1542,159 @@ void lifecycle(QGuiApplication& application)
         "application exit stops playback and drains the held stop");
 }
 
+void failedQualityChangeKeepsPlaying()
+{
+    Fixture f;
+    f.enableAudio();
+    f.app->playItemId(f.scoped("m1"));
+    waitUntil([&] { return f.player->fileLoaded(); }, "provider audio starts");
+    f.player->setPaused(true);
+    waitUntil([&] { return f.player->paused(); }, "the player acknowledges pause before the quality change");
+    f.player->setFileAudioDelayMs(125);
+    f.setMedia({});
+    f.app->selectStreamingQuality(1'000'000, 0);
+    waitUntil([&] { return !f.busy() && f.errorToasts == 1; }, "quality negotiation reports its failure");
+    require(f.retryMessage().isEmpty() && f.player->sessionActive() && f.player->errorText().isEmpty(),
+        "a failed quality change reports a plain error over the still active session");
+    f.app->retryPlayback();
+    require(!f.busy() && f.player->paused() && f.player->fileAudioDelayMs() == 125
+            && f.stats().value("resolved").toList().size() == 2,
+        "retry cannot restart the paused stream or discard its delay");
+    require(f.app->streamingQualityOptions().front().toMap().value("selected").toBool(),
+        "a rejected quality restores the previous override");
+    f.app->stopPlayback();
+}
+
+void retryUsesTrackDefaults(bool failLoad)
+{
+    Fixture f;
+    const auto media = f.enableAudio();
+    f.setMedia(failLoad ? QUrl::fromLocalFile(f.directory.filePath("missing.wav")).toString() : QString());
+    emit f.player->streamSelectionChanged(3, 7);
+    f.app->playItemId(f.scoped("m1"));
+    waitUntil([&] { return !f.retryMessage().isEmpty(); }, "failed negotiation or load offers retry");
+    f.setMedia(media);
+    f.app->retryPlayback();
+    waitUntil([&] { return f.player->sessionActive(); }, "the retry negotiates successfully");
+    const auto& session = AppControllerTestAccess::session(*f.player);
+    require(!session.restoreStreamSelection && session.audioStreamIndex == -1 && session.subtitleStreamIndex == -1,
+        "retry before track selection leaves both indexes to defaults and remembered preferences");
+    f.app->stopPlayback();
+}
+
+void groupRestoresFailedQuality()
+{
+    Fixture f;
+    f.enableAudio();
+    f.app->group()->joinGroup(f.scoped("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "quality fixture joins the group");
+    f.app->playQueue()->playNow(f.movies(2), 1, false);
+    emit f.app->group()->queuePlaybackRequested(0);
+    waitUntil([&] { return f.player->fileLoaded(); }, "group audio starts");
+    const auto missing = QUrl::fromLocalFile(f.directory.filePath("missing.wav")).toString();
+    f.setMedia(missing);
+    f.app->selectStreamingQuality(1'000'000, 0);
+    waitUntil([&] { return !f.busy() && !f.player->sessionActive(); }, "replacement fails to load");
+    require(f.app->group()->enabled() && f.retryMessage().isEmpty() && !f.app->playbackRetrying()
+            && f.app->streamingQualityOptions().front().toMap().value("selected").toBool()
+            && f.stats().value("resolved").toList().size() == 2,
+        "a group restores the original quality without restarting independently");
+}
+
+void retryPlaybackPreservesPositionLiveEdgeAndQueue()
+{
+    Fixture f;
+    // 1. Item in the middle of a queue keeps queue, index, and saved position.
+    auto queueItems = f.movies(3);
+    queueItems[1].resumeTicks = 123'000'000;
+    f.app->playQueue()->playNow(queueItems, 1, false);
+    f.app->playQueueItem(1);
+    waitUntil([&] { return f.errorToasts == 1; }, "middle queue item fails initial resolve");
+    require(f.current() == QStringLiteral("m1") && f.app->playQueue()->currentIndex() == 1
+            && f.queue() == QStringList({ QStringLiteral("m0"), QStringLiteral("m1"), QStringLiteral("m2") }),
+        "queue and currentIndex stay on the middle item after failure");
+
+    require(!f.player->sessionActive() && f.retryMessage() == f.player->errorText() && !f.retryMessage().isEmpty(),
+        "the failed provider negotiation offers its error in the retry toast after the player closes");
+    f.hold(QStringLiteral("resolve:m1"));
+    f.app->retryPlayback();
+    f.app->retryPlayback();
+    waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) > 0; }, "retry reaches the provider");
+    require(f.app->playbackRetrying() && f.retryMessage().isEmpty() && f.heldCalls(QStringLiteral("resolve:m1")) == 1,
+        "an outstanding retry has no button and a second press cannot negotiate twice");
+    f.release(QStringLiteral("resolve:m1"));
+    waitUntil([&] { return !f.busy(); }, "manual retry settles");
+    require(!f.app->playbackRetrying() && !f.retryMessage().isEmpty()
+            && f.stats().value("resolved").toStringList().last() == "m1@123000000",
+        "the failed retry keeps the original resume point and offers another attempt");
+
+    // A break further into the same item supersedes its original resume point.
+    emit f.player->playbackLoadFailed(
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Stream lost"), false, -1, -1, std::nullopt);
+    require(!f.app->playbackRetrying() && !f.retryMessage().isEmpty(), "a broken stream offers a manual retry");
+    require(QMetaObject::invokeMethod(f.app.get(), "retryPlayback"), "AppController exposes retryPlayback()");
+    waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "manual retry re-resolves the failed item");
+    const QStringList resolvedAfterQueue = f.stats().value(QStringLiteral("resolved")).toStringList();
+    require(resolvedAfterQueue.last() == QStringLiteral("m1@250000000"),
+        "manual retry restarts the same middle queue item at the same position");
+    require(f.app->playQueue()->currentIndex() == 1
+            && f.queue() == QStringList({ QStringLiteral("m0"), QStringLiteral("m1"), QStringLiteral("m2") }),
+        "manual retry preserves queue order and current index");
+
+    // 2. Automatic codec fallback sets playbackRetrying until it gives up.
+    int extraToasts = 0;
+    const auto notice
+        = QObject::connect(f.app.get(), &AppController::toastMessage, [&](const QString&, bool) { ++extraToasts; });
+    f.hold(QStringLiteral("resolve:m1"));
+    emit f.player->playbackLoadFailed(
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Unsupported codec"), true, -1, -1, std::nullopt);
+    waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "codec fallback auto-retry started");
+    require(f.app->property("playbackRetrying").toBool(), "playbackRetrying is true while Spool retries on its own");
+    QObject::disconnect(notice);
+    require(extraToasts == 0 && !f.app->property("busyText").toString().isEmpty(),
+        "codec fallback explains itself in the busy notice without queuing a stale toast");
+    f.release(QStringLiteral("resolve:m1"));
+    waitUntil([&] { return !f.retryMessage().isEmpty(); }, "codec fallback attempt fails");
+    require(!f.app->property("playbackRetrying").toBool(), "playbackRetrying clears once auto-retry fails");
+
+    // 3. Live channel retries at position 0 (live edge).
+    f.app->playItemId(f.scoped(QStringLiteral("ch1")));
+    require(f.retryMessage().isEmpty(), "a different play immediately retires the previous retry action");
+    waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "live channel fails initial resolve");
+    require(QMetaObject::invokeMethod(f.app.get(), "retryPlayback"), "live retry invokes retryPlayback()");
+    waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "live channel retry re-resolves");
+    const QStringList resolvedAfterLive = f.stats().value(QStringLiteral("resolved")).toStringList();
+    require(resolvedAfterLive.last() == QStringLiteral("ch1@0"), "live channel retry starts at live edge (0)");
+
+    f.hold("resolve:ch1");
+    f.app->retryPlayback();
+    waitUntil([&] { return f.heldCalls("resolve:ch1") == 1; }, "manual tune is held");
+    f.app->stopPlayback();
+    require(!f.app->playbackRetrying() && !f.busy(), "Stop cancels a manual retry");
+    f.release("resolve:ch1");
+    f.app->playItemId(f.scoped("m2"));
+    waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "the new playback attempt fails");
+    f.app->revokeAccountIdentity(f.account);
+    require(f.retryMessage().isEmpty(), "signing out dismisses retry");
+    f.app->retryPlayback();
+    require(!f.busy(), "a dismissed retry cannot reopen a signed-out source");
+}
+
+void groupOwnsPlaybackRetry()
+{
+    Fixture f;
+    f.app->playItemId(f.scoped("m1"));
+    waitUntil([&] { return f.errorToasts == 1; }, "the provider refuses playback before joining");
+    f.app->group()->joinGroup(f.scoped("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the fixture joins the group");
+    require(f.retryMessage().isEmpty(), "joining the group dismisses a previous solo retry");
+    f.app->retryPlayback();
+    require(!f.busy() && !f.app->playbackRetrying(), "group playback cannot be retried independently");
+    emit f.player->playbackInterrupted(f.scoped("m1"), 150'000'000, true, std::nullopt);
+    require(!f.app->playbackRetrying() && f.retryMessage().isEmpty() && f.errorToasts == 2,
+        "group interruptions show a plain error without a local retry");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("app-controller")
@@ -1505,7 +1744,8 @@ SPOOL_TEST_MAIN("app-controller")
     watchedWriteSurvivesUpdate();
     switchProfiles();
     restartingAccountWaitsForAuthorization();
-    failedRemovalKeepsViewer();
+    failedRemovalKeepsViewer(false);
+    failedRemovalKeepsViewer(true);
     uninstallForgetsQueue();
     confirmEmptyLibraries();
     filteredFirstPage();
@@ -1515,6 +1755,12 @@ SPOOL_TEST_MAIN("app-controller")
     editAfterFailedStop();
     stopAcceptance(true);
     stopAcceptance(false);
+    retryUsesTrackDefaults(false);
+    retryUsesTrackDefaults(true);
+    failedQualityChangeKeepsPlaying();
+    groupRestoresFailedQuality();
+    retryPlaybackPreservesPositionLiveEdgeAndQueue();
+    groupOwnsPlaybackRetry();
     removalStopsOwnedPlayback();
     lifecycle(application);
     std::cout << "app-controller: shuffle, remote queueing, failed plays and browse refresh passed\n";

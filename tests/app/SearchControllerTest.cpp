@@ -44,6 +44,21 @@ public:
             throw;
         }
     }
+    QString searchSourceName(const QString&) const override
+    {
+        return QStringLiteral("Study");
+    }
+    QCoro::Task<void> searchProgressively(QString query, int limit, SearchUpdate update, bool retry) override
+    {
+        Results result;
+        result.value = co_await searchItems(query, limit);
+        if (query == "cancelled" || (query == "retry-cancelled" && retry))
+            co_return;
+        result.answered = true;
+        if ((query == "partial" || query == "retry-cancelled") && !retry)
+            result.unanswered.insert("missing");
+        update(std::move(result));
+    }
     QCoro::Task<std::vector<MovieItem>> fetchSearchSuggestions(int) override
     {
         co_return std::vector<MovieItem> {};
@@ -124,5 +139,42 @@ SPOOL_TEST_MAIN("search-controller")
     controller.setQuery("x");
     controller.clear();
     require(emptyResets == 0, "short queries and repeated clears leave empty result models intact");
+    controller.setQuery("9");
+    controller.submit();
+    require(source.requests.contains("9"), "explicit submit searches a one-character title");
+    source.complete("9", true);
+    source.waitForCompletion(5);
+    require(controller.failed() && !controller.busy(), "a failed search is not an empty answer");
+    controller.submit();
+    source.complete("9");
+    source.waitForCompletion(6);
+    require(!controller.failed() && controller.resultCount() == 1, "retry recovers the search");
+    controller.search("partial");
+    source.complete("partial");
+    source.waitForCompletion(7);
+    require(!controller.failed()
+            && controller.warning() == "No answer from Study. Showing results from your other sources."
+            && controller.resultCount() == 1,
+        "partial search retains results and identifies the missing source");
+    controller.retry();
+    source.complete("partial");
+    source.waitForCompletion(8);
+    require(!controller.failed() && controller.warning().isEmpty() && controller.resultCount() == 1,
+        "successful retry clears the partial failure");
+    controller.search("cancelled");
+    source.complete("cancelled");
+    source.waitForCompletion(9);
+    require(!controller.busy() && !controller.failed() && controller.resultCount() == 0,
+        "a run with no updates must not leave another query's rows");
+    controller.search("retry-cancelled");
+    source.complete("retry-cancelled");
+    source.waitForCompletion(10);
+    const auto warning = controller.warning();
+    controller.retry();
+    source.complete("retry-cancelled");
+    source.waitForCompletion(11);
+    require(
+        !controller.busy() && controller.resultCount() == 1 && !warning.isEmpty() && controller.warning() == warning,
+        "a cancelled retry leaves the last results and their warning intact");
     return 0;
 }

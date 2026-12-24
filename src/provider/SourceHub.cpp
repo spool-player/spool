@@ -150,7 +150,18 @@ namespace {
     }
 } // namespace
 
-struct SourceHub::SearchRun {
+// Follows the ledger, since a later answer or a retry merges these rows again.
+struct SourceHub::SearchRun final : ItemStateFollower {
+    using ItemStateFollower::ItemStateFollower;
+
+    void applyUserState(const QString& itemId, const UserState& state) override
+    {
+        for (auto& rows : found) {
+            for (MovieItem& item : rows)
+                setItemUserState(item, itemId, state);
+        }
+    }
+
     std::vector<SearchTarget> plan;
     std::vector<std::vector<MovieItem>> found;
     QString query;
@@ -160,6 +171,9 @@ struct SourceHub::SearchRun {
     int limit = 0;
     quint64 serial = 0;
     SearchUpdate update;
+    QSet<QString> unanswered;
+    QSet<QString> atLimit;
+    bool answered = false;
 
     // Rank before merging: the best answer wins deterministically and keeps
     // its account-scoped activation and artwork identities intact. The other
@@ -302,7 +316,7 @@ struct SourceHub::SearchRun {
         std::vector<MovieItem> items;
         items.reserve(std::min(identities.size(), size_t(limit)));
         for (const Identity& identity : identities) {
-            if (items.size() >= size_t(limit))
+            if (!update && items.size() >= size_t(limit))
                 break;
             items.push_back(*ranked[identity.shown].item);
             if (!alternates || identity.members.size() < 2)
@@ -2251,16 +2265,30 @@ QCoro::Task<std::vector<SourceHub::SearchTarget>> SourceHub::searchPlan()
     // Search the same viewers as Home. Saved alternate profiles are not a
     // permission union: a restricted viewer must not search an adult's libraries.
     std::vector<SearchTarget> plan;
-    const auto& accounts = m_registry->accountList();
-    for (const Entry& entry : std::as_const(m_entries)) {
-        if (!entry.browse || !entry.provider || !entry.provider->search())
+    QSet<QString> saved;
+    for (const auto& value : m_registry->accounts()) {
+        const auto account = value.toMap();
+        const auto id = account.value(QStringLiteral("id")).toString();
+        saved.insert(id);
+        if (!account.value(QStringLiteral("enabled")).toBool() || account.value(QStringLiteral("locked")).toBool()
+            || account.value(QStringLiteral("removing")).toBool())
             continue;
-        const auto account
-            = std::find_if(accounts.begin(), accounts.end(), [&](const auto& a) { return a.id == entry.accountId; });
-        const QString server = account == accounts.end() || account->group.isEmpty()
-            ? entry.accountId
-            : account->module + QLatin1Char('/') + account->group;
-        plan.push_back({ entry.accountId, server });
+        // A saved viewer whose source failed to open still owes an answer.
+        auto *provider = source(id);
+        if (provider && !provider->search())
+            continue;
+        const auto group = account.value(QStringLiteral("group")).toString();
+        plan.push_back({ id,
+            group.isEmpty() ? id : account.value(QStringLiteral("moduleId")).toString() + QLatin1Char('/') + group });
+    }
+    // An unloaded module has no entry in accounts(), but its enabled accounts are still saved.
+    for (const auto& id : m_registry->expectedAccountIds()) {
+        if (!saved.contains(id))
+            plan.push_back({ id, id });
+    }
+    for (const Entry& entry : std::as_const(m_entries)) {
+        if (entry.browse && entry.provider && entry.provider->search() && !saved.contains(entry.accountId))
+            plan.push_back({ entry.accountId, entry.accountId, false });
     }
     std::sort(plan.begin(), plan.end(), [](const SearchTarget& a, const SearchTarget& b) {
         return std::tie(a.server, a.accountId) < std::tie(b.server, b.accountId);
@@ -2268,42 +2296,82 @@ QCoro::Task<std::vector<SourceHub::SearchTarget>> SourceHub::searchPlan()
     co_return plan;
 }
 
-QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, SearchUpdate update)
+QString SourceHub::searchSourceName(const QString& accountId) const
+{
+    // The regular source badge can use a host or address. Error messages cannot.
+    static const QRegularExpression address(QStringLiteral(R"([:/@]|\S+\.\S+)"));
+    QHash<QString, QString> names;
+    QString viewer;
+    for (const auto& value : m_registry->accounts()) {
+        const auto account = value.toMap();
+        const auto id = account.value(QStringLiteral("id")).toString();
+        if (!account.value(QStringLiteral("enabled")).toBool() || account.value(QStringLiteral("locked")).toBool())
+            continue;
+        const auto provider = account.value(QStringLiteral("providerName")).toString();
+        const auto host = account.value(QStringLiteral("address")).toString();
+        const auto name = sourceDisplayName(account.value(QStringLiteral("detail")).toString(), host, provider);
+        names.insert(id, name == host || address.match(name).hasMatch() ? provider : name);
+        if (id == accountId)
+            viewer = account.value(QStringLiteral("label")).toString();
+    }
+    const auto name = names.value(accountId);
+    if (!viewer.isEmpty() && !address.match(viewer).hasMatch() && names.values().count(name) > 1)
+        return QStringLiteral("%1 (%2)").arg(name, viewer);
+    if (name.isEmpty()) {
+        for (const auto& value : m_registry->waitingAccounts()) {
+            const auto waiting = value.toMap();
+            if (waiting.value(QStringLiteral("id")).toString() != accountId)
+                continue;
+            const auto label = waiting.value(QStringLiteral("label")).toString();
+            if (!address.match(label).hasMatch())
+                return label;
+            const auto viewerName = waiting.value(QStringLiteral("viewer")).toString();
+            if (!address.match(viewerName).hasMatch())
+                return viewerName;
+        }
+        if (auto *provider = source(accountId))
+            return provider->displayName();
+    }
+    return name;
+}
+
+QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, SearchUpdate update, bool retry)
 {
     const QPointer<SourceHub> guard(this);
-    // Whatever the last query still has in flight is no longer wanted.
     const quint64 serial = ++m_searchSerial;
+    auto previous = std::exchange(m_retrySearch, {});
     for (const Entry& entry : std::as_const(m_entries))
         m_registry->cancelSourceScope(entry.accountId, QStringLiteral("search"));
-    auto run = std::make_shared<SearchRun>();
-    run->plan = co_await searchPlan();
+    auto plan = co_await searchPlan();
     if (!guard || serial != m_searchSerial)
         co_return;
+    // Retain each successful account's original rows so a retry still ranks
+    // and merges all copies together. Never reuse another viewer's rows.
+    const bool resume
+        = retry && previous && !previous->update && previous->plan == plan && previous->query == folded(searchTerm);
+    auto run = resume ? std::move(previous) : std::make_shared<SearchRun>(m_ledger);
+    run->plan = std::move(plan);
     run->query = folded(searchTerm);
     run->limit = limit;
     run->providerLimit = limit;
     run->serial = serial;
-    run->update = [guard, update = std::move(update)](std::vector<MovieItem> items) {
-        if (!guard)
-            return;
-        // An earlier account's answer has waited in `found`.
-        if (guard->m_ledger)
-            for (MovieItem& item : items)
-                guard->m_ledger->overlay(item);
-        update(std::move(items));
-    };
+    run->update = std::move(update);
     if (run->plan.empty()) {
         run->update({});
         co_return;
     }
+    m_retrySearch = run;
     co_await runSearch(run, std::move(searchTerm));
+    run->update = {};
+    if (guard && serial == m_searchSerial && run->unanswered.isEmpty())
+        m_retrySearch.reset();
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::searchForControl(
     QString searchTerm, int limit, QString kind, QString sourceId)
 {
     const QPointer<SourceHub> guard(this);
-    auto run = std::make_shared<SearchRun>();
+    auto run = std::make_shared<SearchRun>(m_ledger);
     if (sourceId.isEmpty()) {
         run->plan = co_await searchPlan();
         if (!guard)
@@ -2331,8 +2399,11 @@ QCoro::Task<void> SourceHub::runSearch(std::shared_ptr<SearchRun> run, QString s
     // Every account is asked before any answer is awaited, and each answer
     // is shown as it lands rather than when the slowest server is done.
     std::vector<QCoro::Task<void>> pending;
-    for (size_t index = 0; guard && index < run->plan.size(); ++index)
-        pending.push_back(searchOne(run, index, searchTerm));
+    const auto retry = run->unanswered;
+    for (size_t index = 0; guard && index < run->plan.size(); ++index) {
+        if (retry.isEmpty() || retry.contains(run->plan[index].accountId))
+            pending.push_back(searchOne(run, index, searchTerm));
+    }
     for (auto& task : pending)
         co_await std::move(task);
 }
@@ -2341,26 +2412,57 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
 {
     const QString accountId = run->plan[index].accountId;
     const QPointer<Provider> provider = source(accountId);
-    if (!provider || !provider->search())
-        co_return;
     const QPointer<SourceHub> guard(this);
-    try {
-        auto items = co_await provider->search()->searchItemsInScope(
-            searchTerm, run->providerLimit, run->scope.isEmpty() ? QStringLiteral("search") : run->scope);
-        if (!guard || !provider || source(accountId) != provider || (run->serial && run->serial != m_searchSerial))
-            co_return;
-        run->found[index] = scopedRows(std::move(items), accountId);
-        if (run->update) {
-            QHash<QString, QStringList> alternates;
-            auto merged = run->merged(&alternates);
-            rememberAlternates(*run, alternates);
-            run->update(std::move(merged));
-        }
-    } catch (const std::exception& error) {
-        if (!run->scope.isEmpty() && run->plan.size() == 1)
-            throw;
-        if (guard && (!run->serial || run->serial == m_searchSerial))
+    std::optional<std::vector<MovieItem>> items;
+    if (provider && provider->search()) {
+        try {
+            items = co_await provider->search()->searchItemsInScope(
+                searchTerm, run->providerLimit, run->scope.isEmpty() ? QStringLiteral("search") : run->scope);
+        } catch (const std::exception& error) {
+            if (!run->scope.isEmpty() && run->plan.size() == 1)
+                throw;
+            if (!guard || (run->serial && run->serial != m_searchSerial))
+                co_return;
+            const auto code = QString::fromUtf8(error.what());
+            if (provider && source(accountId) == provider
+                && (code == QStringLiteral("action_cancelled") || code == QStringLiteral("cancelled")))
+                co_return;
             qWarning().noquote() << "hub: search results unavailable from" << failureSource(guard, accountId, error);
+        }
+    }
+    if (!guard || (run->serial && run->serial != m_searchSerial))
+        co_return;
+    // A stopped source can finish with either a stale reply or a cancellation.
+    if (!items || !provider || source(accountId) != provider) {
+        run->unanswered.insert(accountId);
+    } else {
+        if (run->providerLimit > 0 && items->size() >= size_t(run->providerLimit))
+            run->atLimit.insert(accountId);
+        // The always-present downloads library only contributes when it has a match.
+        run->answered |= run->plan[index].saved || !items->empty();
+        run->found[index] = scopedRows(std::move(*items), accountId);
+        run->unanswered.remove(accountId);
+    }
+    if (run->update) {
+        QHash<QString, QStringList> alternates;
+        auto merged = run->merged(&alternates);
+        rememberAlternates(*run, alternates);
+        QSet<QString> signIn;
+        if (!run->unanswered.isEmpty()) {
+            for (const auto& value : m_registry->accounts()) {
+                const auto account = value.toMap();
+                const auto id = account.value(QStringLiteral("id")).toString();
+                if (run->unanswered.contains(id) && account.value(QStringLiteral("needsSignIn")).toBool())
+                    signIn.insert(id);
+            }
+        }
+        QSet<QString> stopped;
+        for (const auto& id : std::as_const(run->unanswered)) {
+            if (!source(id))
+                stopped.insert(id);
+        }
+        run->update(
+            { std::move(merged), run->unanswered, std::move(signIn), run->answered, run->atLimit, std::move(stopped) });
     }
 }
 
@@ -2368,7 +2470,9 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::searchItems(QString searchTerm, i
 {
     std::vector<MovieItem> latest;
     co_await searchProgressively(
-        std::move(searchTerm), limit, [&latest](std::vector<MovieItem> items) { latest = std::move(items); });
+        std::move(searchTerm), limit, [&latest](Results results) { latest = std::move(results.value); });
+    if (latest.size() > size_t(limit))
+        latest.resize(size_t(limit));
     co_return latest;
 }
 

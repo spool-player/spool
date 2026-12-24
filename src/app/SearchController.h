@@ -16,6 +16,13 @@ class LibraryPrefetchController;
 class SearchController final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString query READ query NOTIFY queryChanged)
+    Q_PROPERTY(bool submitted READ submitted NOTIFY resultsChanged)
+    Q_PROPERTY(QString limitNotice READ limitNotice NOTIFY resultsChanged)
+    Q_PROPERTY(QString warning READ warning NOTIFY resultsChanged)
+    Q_PROPERTY(bool needsAccounts READ needsAccounts NOTIFY resultsChanged)
+    Q_PROPERTY(bool canRetry READ canRetry NOTIFY resultsChanged)
+    Q_PROPERTY(bool needsSignIn READ needsSignIn NOTIFY resultsChanged)
+    Q_PROPERTY(QStringList clipped READ clipped NOTIFY resultsChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     // Query-owned failure state: it survives page eviction and debounce, and
     // clears when the next query starts.
@@ -23,6 +30,8 @@ class SearchController final : public QObject {
     Q_PROPERTY(Spool::MovieGridModel *movieResults READ movieResults CONSTANT)
     Q_PROPERTY(Spool::MovieGridModel *seriesResults READ seriesResults CONSTANT)
     Q_PROPERTY(Spool::MovieGridModel *episodeResults READ episodeResults CONSTANT)
+    Q_PROPERTY(Spool::MovieGridModel *peopleResults READ peopleResults CONSTANT)
+    Q_PROPERTY(Spool::MovieGridModel *musicResults READ musicResults CONSTANT)
     Q_PROPERTY(Spool::MovieGridModel *otherResults READ otherResults CONSTANT)
     Q_PROPERTY(int resultCount READ resultCount NOTIFY resultsChanged)
     Q_PROPERTY(Spool::MovieGridModel *suggestions READ suggestions CONSTANT)
@@ -35,6 +44,34 @@ public:
     QString query() const
     {
         return m_query;
+    }
+    bool submitted() const
+    {
+        return m_submitted;
+    }
+    QString limitNotice() const
+    {
+        return m_limitNotice;
+    }
+    QString warning() const
+    {
+        return m_warning;
+    }
+    bool needsAccounts() const
+    {
+        return m_needsAccounts;
+    }
+    bool canRetry() const
+    {
+        return m_canRetry;
+    }
+    bool needsSignIn() const
+    {
+        return m_needsSignIn;
+    }
+    QStringList clipped() const
+    {
+        return m_clipped;
     }
     bool busy() const
     {
@@ -60,13 +97,22 @@ public:
     {
         return &m_episodeResults;
     }
+    MovieGridModel *peopleResults()
+    {
+        return &m_peopleResults;
+    }
+    MovieGridModel *musicResults()
+    {
+        return &m_musicResults;
+    }
     MovieGridModel *otherResults()
     {
         return &m_otherResults;
     }
     int resultCount() const
     {
-        return m_movieResults.count() + m_seriesResults.count() + m_episodeResults.count() + m_otherResults.count();
+        return m_movieResults.count() + m_seriesResults.count() + m_episodeResults.count() + m_peopleResults.count()
+            + m_musicResults.count() + m_otherResults.count();
     }
     MovieGridModel *suggestions()
     {
@@ -75,6 +121,7 @@ public:
 
     Q_INVOKABLE void setQuery(const QString& query);
     Q_INVOKABLE void submit();
+    Q_INVOKABLE void retry();
     Q_INVOKABLE void search(const QString& query);
     Q_INVOKABLE void clear();
     Q_INVOKABLE void loadSuggestions();
@@ -94,6 +141,8 @@ private:
     void setBusy(bool busy);
     void setSuggestionsBusy(bool busy);
 
+    void start(bool retry);
+    void clearStatus();
     void clearResults();
     void setResults(std::vector<MovieItem> items);
     SearchSource *m_api = nullptr;
@@ -101,9 +150,18 @@ private:
     MovieGridModel m_movieResults;
     MovieGridModel m_seriesResults;
     MovieGridModel m_episodeResults;
+    MovieGridModel m_peopleResults;
+    MovieGridModel m_musicResults;
     MovieGridModel m_otherResults;
     MovieGridModel m_suggestions;
     QString m_query;
+    bool m_submitted = false;
+    bool m_needsSignIn = false;
+    bool m_needsAccounts = false;
+    bool m_canRetry = false;
+    QString m_limitNotice;
+    QString m_warning;
+    QStringList m_clipped;
     bool m_busy = false;
     bool m_failed = false;
     bool m_suggestionsBusy = false;

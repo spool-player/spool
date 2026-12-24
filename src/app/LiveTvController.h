@@ -13,6 +13,7 @@
 
 namespace Spool {
 
+class Catalog;
 class LiveTvSource;
 
 // Live TV for the shell: the lineup of one account, what is on now across
@@ -53,7 +54,8 @@ public:
         std::function<void(const MovieItem&)> play;
     };
 
-    LiveTvController(LiveTvSource *source, ItemStateLedger *ledger, Hooks hooks, QObject *parent = nullptr);
+    LiveTvController(LiveTvSource *source, ItemStateLedger *ledger, Hooks hooks, Catalog *catalog = nullptr,
+        QObject *parent = nullptr);
 
     QVariantList accounts() const
     {
@@ -121,9 +123,15 @@ public:
     Q_INVOKABLE bool channelDown();
     Q_INVOKABLE bool lastChannel();
     // Channel number entry: digits gather until a pause or a unique match.
-    Q_INVOKABLE void enterDigit(int digit);
+    Q_INVOKABLE void enterDigit(int digit, bool focusOnly = false);
+    Q_INVOKABLE void enterSeparator();
+    Q_INVOKABLE void cancelNumber();
     Q_INVOKABLE bool commitNumber();
     Q_INVOKABLE int rowOfChannel(const QString& channelId) const;
+
+    // A programme sheet has its own request scope, independent of item pages.
+    Q_INVOKABLE void requestProgramme(const QString& itemId);
+    Q_INVOKABLE void cancelProgramme();
 
     // What started playing; a channel becomes the one zapping moves from.
     void notePlaying(const MovieItem& item);
@@ -142,6 +150,8 @@ signals:
     void targetChannelChanged();
     void pendingNumberChanged();
     void lineupLoaded();
+    void programmeDetailsReady(const Spool::MovieItem& item, bool failed);
+    void channelSelected(int row);
     void numberNotFound(const QString& number);
     void guideRangeChanged();
 
@@ -157,6 +167,8 @@ private:
 
     LiveTvSource *m_source;
     Hooks m_hooks;
+    Catalog *m_catalog;
+    RequestGeneration m_programmeGeneration;
     QVariantList m_accounts;
     QString m_accountId;
     MovieGridModel m_channels;
@@ -171,6 +183,7 @@ private:
     bool m_favoritesOnly = false;
     MovieItem m_current;
     MovieItem m_previous;
+    bool m_focusOnly = false;
     QString m_pendingNumber;
     QTimer m_numberTimer;
     MovieItem m_target;

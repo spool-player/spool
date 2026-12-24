@@ -355,6 +355,7 @@ set(SPOOL_SHELL_SOURCES
     src/app/DisplayFormat.h
     src/app/ShortcutRegistry.cpp
     src/app/ShortcutRegistry.h
+    src/app/SignIn.h
     src/app/LaunchParameters.cpp
     src/app/LaunchParameters.h
     src/app/OpenRequests.cpp
@@ -434,6 +435,7 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderQmlCache.h
     src/provider/MediaDomain.cpp
     src/provider/ProviderRegistry.cpp
+    src/provider/AccountState.h
     src/provider/ProviderRegistry.h
     src/provider/ProviderStore.cpp
     src/provider/ProviderStore.h
@@ -713,6 +715,7 @@ qt_add_qml_module(spool
         qml/pages/LibraryNavigation.js
         qml/pages/SourceChoices.js
         qml/pages/LiveTvGuide.qml
+        qml/pages/LiveTvProgrammeSheet.qml
         qml/pages/LiveTvPage.qml
         qml/shell/ItemActivation.js
         qml/primitives/Artwork.js
@@ -1179,6 +1182,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         provider-issue tests/providers/ProviderIssueTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
+        account-transitions tests/providers/AccountTransitionsTest.cpp
         artwork-authentication tests/providers/ArtworkAuthenticationTest.cpp
         provider-extension-data tests/providers/ProviderExtensionDataTest.cpp
         source-hub tests/providers/SourceHubTest.cpp

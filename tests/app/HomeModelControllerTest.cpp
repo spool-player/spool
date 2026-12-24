@@ -28,9 +28,9 @@
 namespace Spool {
 // Wait for the disk read itself rather than for an unrelated query after it.
 struct HomeModelControllerTestAccess {
-    static void loadCachedPayload(HomeModelController& home)
+    static QCoro::Task<void> loadCachedPayload(HomeModelController& home)
     {
-        QCoro::waitFor(home.loadCachedPayloadAsync());
+        return home.loadCachedPayloadAsync();
     }
 };
 }
@@ -345,7 +345,7 @@ void testMergeAndScope(const QString& path)
         HomeModelController reader(&database, &hub, &ledger, &prefetch, libraryModel);
         // An absent payload would leave this sentinel in place.
         reader.applyCachedPayload(payload(libraries.front(), movie(hub.scoped(alpha, "sentinel"))));
-        HomeModelControllerTestAccess::loadCachedPayload(reader);
+        QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(reader));
         return reader.resumeItems()->count();
     };
     writer.refresh(libraries);
@@ -468,7 +468,7 @@ void testLockedRemoval(const QString& path)
         require(QSqlQuery(other).exec("COMMIT"), "the cache is free again");
         require(saved().size() == 1, "the removed viewer's Home could not be deleted");
         HomeModelController reader(&database, &session.hub, &session.ledger, &session.prefetch, session.libraries);
-        HomeModelControllerTestAccess::loadCachedPayload(reader);
+        QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(reader));
         require(reader.resumeItems()->count() == 0 && reader.nextUpItems()->count() == 0,
             "a viewer whose ID starts alike is not shown the removed viewer's titles");
         session.home.refresh(QCoro::waitFor(session.hub.fetchLibraries()));
@@ -484,7 +484,7 @@ void testLockedRemoval(const QString& path)
         require(saved() == QStringList { session.hub.homeScopeKey({}) },
             "the next start deletes what the removal could not, and only that");
         HomeModelController reader(&database, &session.hub, &session.ledger, &session.prefetch, session.libraries);
-        HomeModelControllerTestAccess::loadCachedPayload(reader);
+        QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(reader));
         require(reader.resumeItems()->count() == 2, "the viewer who stays keeps their own Home");
     }
     other = {};
@@ -624,10 +624,10 @@ void testDiskCache(const QString& path)
             && catalog.resumeRequests == requests && !restored.loading(),
         "disk payload restores all home shelves without provider requests");
     HomeModelController racing(&database, &catalog, &ledger, &prefetch, libraries);
-    racing.loadCachedPayload();
+    auto hydration = HomeModelControllerTestAccess::loadCachedPayload(racing);
     catalog.resume = { movie("fresh-network") };
     racing.refresh({ shelf });
-    QCoro::waitFor(database.loadSettingAsync("cache-read-barrier"));
+    QCoro::waitFor(std::move(hydration));
     require(racing.resumeItems()->count() == 1 && racing.resumeItems()->get(0).id == "fresh-network",
         "late disk hydration cannot overwrite published network results");
     catalog.resume = { movie("r0"), movie("r1") };
