@@ -323,9 +323,9 @@ void stopsWithoutTheirSource()
     begin();
     source.context = &successor;
     last({ reporter.stop(position, true), true, begun, {}, {} }, "a failed play says nothing about its item");
-    begin("TvChannel", true);
+    begin("Video", true);
     source.context = &successor;
-    last({ reporter.stop(position, false), true, begun, {}, {} }, "nor does a live channel");
+    last({ reporter.stop(position, false), true, begun, {}, {} }, "nor does a live stream");
     for (const char *type : { "Audio", "AudioBook", "Trailer" }) {
         begin(type);
         source.context = &successor;

@@ -48,6 +48,9 @@ namespace {
     // show it.
     constexpr int kSourceSettleMs = 2000;
 
+    // Sources round the positions they keep, some to whole seconds.
+    constexpr qint64 kSamePositionTicks = 20'000'000;
+
     // The rest of a larger change goes with the next one. The page that lists
     // that many fetches itself again.
     constexpr qsizetype kItemsPerNotice = 200;
@@ -326,7 +329,9 @@ void UserItemStateController::rescueStop(const QString& itemId)
         if (items.empty() || m_awayAccounts.contains(stop.account))
             return;
         const qint64 now = normalizedResumeTicks(items[0].resumeTicks, items[0].runtimeTicks);
-        if (now != stop.known.resumeTicks || now == stop.ended.resumeTicks
+        const auto holds
+            = [now](const std::optional<qint64>& ticks) { return ticks && qAbs(now - *ticks) <= kSamePositionTicks; };
+        if (!holds(stop.known.resumeTicks) || holds(stop.ended.resumeTicks)
             || stop.known.played.value_or(items[0].played) != items[0].played)
             return;
         enqueueWrite(itemId, stop.ended.played ? WriteKind::Played : WriteKind::Position,

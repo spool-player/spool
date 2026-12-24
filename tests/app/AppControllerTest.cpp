@@ -153,7 +153,7 @@ export function createSource(configuration, sourceHost) {
         },
         announce(args) { sourceHost.emit(args.type, args.payload); return {}; },
         // What each kind of report is answered with, by event. `keeps`: items
-        // remember their position. `refuses`: this event has no good answer.
+        // remember their position, in whole seconds. `refuses`: this event has no good answer.
         answerReports(args) { answers = args; return {}; },
         position(args) {
             items[args.id].resumeTicks = String(args.ticks);
@@ -174,7 +174,7 @@ export function createSource(configuration, sourceHost) {
                 if (args.event === 'stop')
                     stopped.push(args.itemId);
                 if (answers.keeps && args.event !== 'start')
-                    items[args.itemId].resumeTicks = args.positionTicks;
+                    items[args.itemId].resumeTicks = String(Math.floor(args.positionTicks / 1e7) * 1e7);
                 if (answers.refuses === args.event)
                     throw new Error('http_500');
                 return answers[args.event] || {};
@@ -281,6 +281,10 @@ export function createSource(configuration, sourceHost) {
             if (!retryMessage().isEmpty())
                 ++errorToasts;
         });
+        QObject::connect(app.get(), &AppController::errorTextChanged, [this] {
+            if (!app->property("errorText").toString().isEmpty())
+                ++errorToasts;
+        });
         // Phones default to refusing other devices; these tests are about what they send.
         app->settings()->setValue(QStringLiteral("remote/acceptCommands"), true);
         QObject::connect(app.get(), &AppController::toastMessage, [this](const QString&, bool isError) {
@@ -319,7 +323,6 @@ export function createSource(configuration, sourceHost) {
         return stats().value(QStringLiteral("browses")).toList().size();
     }
 
-    // Until release(call), the provider keeps its reply to `call` back.
     // Another version of the provider: its sources restart.
     void update()
     {
@@ -331,18 +334,21 @@ export function createSource(configuration, sourceHost) {
         waitUntil([this] { return registry->sourceRunning(account); }, "the source restarts");
     }
 
-    // Plays a film from where its server has it, until its source restarts. The
-    // server still has what it was told by then.
+    // Plays a film past a restart of its source. The server still has what it was
+    // told by then, in whole seconds.
     void playThroughUpdate(int from = 10)
     {
         answerReports({ { "keeps", true } });
         set("m1", { { "resumeTicks", QString::number(from * 10'000'000LL) } });
-        play(from, QStringLiteral("Movie"));
+        play(from + 0.6, QStringLiteral("Movie"));
         const auto now = QCoro::waitFor(hub->fetchSourceItems({ scoped("m1") })).front().resumeTicks;
         update();
         set("m1", { { "resumeTicks", QString::number(now) } });
+        player->seek(from + 10);
+        waitUntil([&] { return player->sampledPositionSeconds().value_or(0) >= from + 10; }, "playback moves on");
     }
 
+    // Until release(call), the provider keeps its reply to `call` back.
     void hold(const QString& call)
     {
         QCoro::waitFor(hub->call(account, QStringLiteral("hold"), { { QStringLiteral("call"), call } }));
@@ -403,7 +409,7 @@ export function createSource(configuration, sourceHost) {
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
     }
 
-    void play(int from = 10, const QString& type = QStringLiteral("Audio"))
+    void play(double from = 10, const QString& type = QStringLiteral("Audio"))
     {
         configureSilentPlayback();
         auto session = SpoolTests::audioSession(directory.path(), QStringLiteral("audio"), 60);
@@ -413,7 +419,7 @@ export function createSource(configuration, sourceHost) {
         MediaStreamInfo sound;
         sound.type = QStringLiteral("Audio");
         session.mediaStreams = { sound };
-        session.startTimeTicks = from * 10'000'000LL;
+        session.startTimeTicks = playbackPositionTicks(from);
         player->play(session);
         waitUntil([&] { return player->sampledPositionSeconds().value_or(0) >= from - 1; }, "playback starts");
     }
@@ -1949,7 +1955,7 @@ void lostStopGivesWay()
         turn(2100); // Longer than anything is given to settle.
         f.announceState("m1", { { "resumeTicks", "450000000" } });
     });
-    check("so has a position from another device", elsewhere({ { "resumeTicks", "450000000" } }));
+    check("so has a position from another device", elsewhere({ { "resumeTicks", "50000000" } }));
     check("so has a mark from another device", elsewhere({ { "played", true } }));
     check("a source that takes no position is no news",
         [](Fixture& f) { f.answerReports({ { "refuses", "position" } }); });
