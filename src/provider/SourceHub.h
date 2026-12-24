@@ -25,6 +25,7 @@
 namespace Spool {
 
 class ItemStateLedger;
+class ItemStateRead;
 class ProviderRegistry;
 
 // The one Provider the app sees: every enabled account behind it at once.
@@ -390,9 +391,12 @@ private:
     QCoro::Task<QVariantList> fetchItemActions(
         QString itemId, QString itemType, QString containerId, QString entryId, QString scope);
     MovieItem scopedItem(MovieItem item, const QString& accountId) const;
-    // With what is kept for them; scopedRows() also joins the episodes of a file.
-    std::vector<MovieItem> scopedItems(std::vector<MovieItem> items, const QString& accountId) const;
-    std::vector<MovieItem> scopedRows(std::vector<MovieItem> items, const QString& accountId) const;
+    // The answer to `read`, with what is kept for its items and what has been
+    // said of them since; scopedRows() also joins the episodes of a file.
+    std::vector<MovieItem> scopedItems(
+        std::vector<MovieItem> items, const QString& accountId, const ItemStateRead& read) const;
+    std::vector<MovieItem> scopedRows(
+        std::vector<MovieItem> items, const QString& accountId, const ItemStateRead& read) const;
     // "<module id>: <error code>" for a log line about one account's failure.
     static QString failureSource(const QPointer<SourceHub>& hub, const QString& accountId, const std::exception& error);
     template <typename Fetch>

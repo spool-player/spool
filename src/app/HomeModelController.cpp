@@ -412,7 +412,7 @@ QVariantList HomeModelController::latestLibraryRows() const
     return rows;
 }
 
-bool HomeModelController::applyCachedPayload(const QJsonObject& payload)
+bool HomeModelController::applyCachedPayload(const QJsonObject& payload, const ItemStateRead *read)
 {
     if (payload.isEmpty())
         return false;
@@ -437,10 +437,10 @@ bool HomeModelController::applyCachedPayload(const QJsonObject& payload)
     auto nextUp = movieArrayFromJson(payload.value(QStringLiteral("nextUpItems")).toArray());
     std::erase_if(resume, [this](const MovieItem& item) { return !includesItem(item.id); });
     std::erase_if(nextUp, [this](const MovieItem& item) { return !includesItem(item.id); });
-    reconcilePlaybackRows(resume, nextUp);
+    reconcilePlaybackRows(resume, nextUp, read);
     m_resumeItems.setMovies(std::move(resume));
     m_nextUpItems.setMovies(std::move(nextUp));
-    if (updateLatestLibraryRows(std::move(sections)))
+    if (updateLatestLibraryRows(std::move(sections), read))
         emit latestLibraryRowsChanged();
     return m_resumeItems.rowCount() > 0 || m_nextUpItems.rowCount() > 0 || !m_latestLibrarySections.empty();
 }
@@ -460,6 +460,7 @@ QCoro::Task<void> HomeModelController::loadCachedPayloadAsync()
     const QString key = payloadCacheKey();
     if (key.isEmpty())
         co_return;
+    const ItemStateRead read(m_ledger);
     const RequestGeneration::Token generation = m_generation.current();
     const auto playbackGeneration = m_playbackRowsGeneration.current();
     const auto cacheGeneration = m_cacheGeneration.current();
@@ -470,7 +471,7 @@ QCoro::Task<void> HomeModelController::loadCachedPayloadAsync()
         || !m_cacheGeneration.isCurrent(cacheGeneration) || m_networkResultsPublished || key != payloadCacheKey()
         || m_loaded)
         co_return;
-    if (applyCachedPayload(payload))
+    if (applyCachedPayload(payload, &read))
         qInfo("home: warm payload cache applied");
 }
 
@@ -575,6 +576,9 @@ QCoro::Task<void> HomeModelController::refreshAsync(
     std::vector<LibraryItem> libraries, RequestGeneration::Token generation)
 {
     const QPointer<HomeModelController> guard(this);
+    // The shelves wait for one another, so an item can change once its own has
+    // arrived.
+    const ItemStateRead read(m_ledger);
     const auto playbackGeneration = m_playbackRowsGeneration.current();
     std::vector<LibraryItem> latestLibraries;
     latestLibraries.reserve(libraries.size());
@@ -628,7 +632,7 @@ QCoro::Task<void> HomeModelController::refreshAsync(
     if (!nextUpLoaded)
         nextUpItems = m_nextUpItems.movies();
     if (m_playbackRowsGeneration.isCurrent(playbackGeneration)) {
-        reconcilePlaybackRows(resumeItems, nextUpItems);
+        reconcilePlaybackRows(resumeItems, nextUpItems, &read);
         if (resumeLoaded)
             m_resumeItems.setMovies(resumeItems);
         if (nextUpLoaded)
@@ -681,7 +685,7 @@ QCoro::Task<void> HomeModelController::refreshAsync(
     m_loaded = complete
         && saveCachedPayload(payloadFromSections(m_resumeItems.movies(), m_nextUpItems.movies(), latestSections),
             failed->isEmpty() && m_playbackRowsGeneration.isCurrent(playbackGeneration));
-    const bool latestRowsChanged = updateLatestLibraryRows(std::move(latestSections));
+    const bool latestRowsChanged = updateLatestLibraryRows(std::move(latestSections), &read);
     emit loadingChanged();
 
     m_prefetch->prefetchPosters(m_resumeItems.movies(), 0, 12, LibraryPrefetchController::ImageKind::Landscape);
@@ -742,7 +746,6 @@ void HomeModelController::upsertResumeItem(MovieItem item, qint64 positionTicks)
     if (item.id.isEmpty() || !includesItem(item.id))
         return;
 
-    m_playbackRowsGeneration.invalidate();
     item.resumeTicks = normalizedResumeTicks(positionTicks, item.runtimeTicks);
     // A row it already has takes that position, or goes, once it is published.
     const auto& current = m_resumeItems.movies();
@@ -772,8 +775,6 @@ void HomeModelController::applyChange(const QString& itemId, const UserState& st
         m_optimisticNextUp.removeIf([&itemId](const auto& entry) { return entry.value().id == itemId; });
     if (!state.played && !state.resumeTicks)
         return;
-    // An answer on its way predates this.
-    m_playbackRowsGeneration.invalidate();
     // A watched item that was begun again belongs there too.
     m_resumeItems.removeUnresumable();
     if (state.played.value_or(false))
@@ -817,13 +818,14 @@ void HomeModelController::advanceNextUp(const MovieItem& completed, const MovieI
     m_nextUpItems.setMovies(std::move(items));
 }
 
-void HomeModelController::reconcilePlaybackRows(std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp)
+void HomeModelController::reconcilePlaybackRows(
+    std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp, const ItemStateRead *read)
 {
     // Not everything here comes straight from a source: saved rows, a kept
     // successor, and answers that waited for the other shelves.
     auto kept = resume.begin();
     for (auto it = resume.begin(); it != resume.end(); ++it) {
-        if (m_ledger->overlay(*it) && !isMeaningfulResumePosition(it->resumeTicks, it->runtimeTicks))
+        if (m_ledger->overlay(*it, read) && !isMeaningfulResumePosition(it->resumeTicks, it->runtimeTicks))
             continue;
         if (kept != it)
             *kept = std::move(*it);
@@ -839,7 +841,8 @@ void HomeModelController::reconcilePlaybackRows(std::vector<MovieItem>& resume, 
                 resume.cbegin(), resume.cend(), [&current](const MovieItem& item) { return item.id == current.id; }))
             continue;
         MovieItem retained = current;
-        if (!m_ledger->overlay(retained) || !isMeaningfulResumePosition(retained.resumeTicks, retained.runtimeTicks))
+        if (!m_ledger->overlay(retained, read)
+            || !isMeaningfulResumePosition(retained.resumeTicks, retained.runtimeTicks))
             continue;
         missingLocal.push_back(std::move(retained));
         if (missingLocal.size() == 24)
@@ -853,7 +856,7 @@ void HomeModelController::reconcilePlaybackRows(std::vector<MovieItem>& resume, 
         }
         resume = std::move(missingLocal);
     }
-    const auto finished = [this](const MovieItem& item) { return m_ledger->finished(item); };
+    const auto finished = [&](const MovieItem& item) { return m_ledger->finished(item, read); };
     std::erase_if(resume, finished);
     // A home request started before completion, or an eventually consistent
     // provider response, must never put the completed episode back on screen.
@@ -871,7 +874,7 @@ void HomeModelController::reconcilePlaybackRows(std::vector<MovieItem>& resume, 
         }
     }
     for (MovieItem& item : nextUp)
-        m_ledger->overlay(item);
+        m_ledger->overlay(item, read);
     std::erase_if(nextUp, finished);
 }
 
@@ -880,28 +883,24 @@ void HomeModelController::refreshPlaybackRows()
     if (!m_api || !m_api->signedIn())
         return;
     Async::runScoped(
-        this, refreshPlaybackRowsAsync(m_playbackRowsRequest.next()), []() {},
+        this, refreshPlaybackRowsAsync(m_playbackRowsGeneration.next()), []() {},
         [](const std::exception_ptr&) { qWarning("home: playback rows refresh failed"); }, "home playback rows");
 }
 
-QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneration::Token request)
+QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneration::Token generation)
 {
     const QPointer<HomeModelController> guard(this);
-    const auto generation = m_playbackRowsGeneration.next();
+    const ItemStateRead read(m_ledger);
     auto failed = std::make_shared<QSet<QString>>();
     auto resumeTask = fetchResumeItems(failed);
     auto nextUpTask = fetchNextUpEpisodes(failed);
     auto resume = co_await resumeTask;
     auto nextUp = co_await nextUpTask;
-    if (!guard || !m_playbackRowsRequest.isCurrent(request))
+    if (!guard || !m_playbackRowsGeneration.isCurrent(generation))
         co_return;
-    if (!m_playbackRowsGeneration.isCurrent(generation)) {
-        refreshPlaybackRows();
-        co_return;
-    }
     m_networkResultsPublished = true;
     m_cacheGeneration.invalidate();
-    reconcilePlaybackRows(resume, nextUp);
+    reconcilePlaybackRows(resume, nextUp, &read);
     m_resumeItems.setMovies(std::move(resume));
     m_nextUpItems.setMovies(std::move(nextUp));
     std::vector<PendingLatestLibrarySection> sections;
@@ -915,7 +914,6 @@ QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneratio
 void HomeModelController::invalidate(const std::function<bool(const QString&)>& isAvailable)
 {
     m_generation.invalidate();
-    m_playbackRowsRequest.invalidate();
     m_playbackRowsGeneration.invalidate();
     m_refreshInFlight = false;
     m_latestComplete = false;
@@ -960,7 +958,6 @@ void HomeModelController::invalidate(const std::function<bool(const QString&)>& 
 void HomeModelController::reset()
 {
     m_generation.invalidate();
-    m_playbackRowsRequest.invalidate();
     m_playbackRowsGeneration.invalidate();
     m_optimisticNextUp.clear();
     m_refreshInFlight = false;
@@ -981,11 +978,12 @@ void HomeModelController::reset()
     emit loadingChanged();
 }
 
-bool HomeModelController::updateLatestLibraryRows(std::vector<PendingLatestLibrarySection> sections)
+bool HomeModelController::updateLatestLibraryRows(
+    std::vector<PendingLatestLibrarySection> sections, const ItemStateRead *read)
 {
     for (PendingLatestLibrarySection& section : sections)
         for (MovieItem& item : section.items)
-            m_ledger->overlay(item);
+            m_ledger->overlay(item, read);
     std::sort(sections.begin(), sections.end(),
         [](const PendingLatestLibrarySection& left, const PendingLatestLibrarySection& right) {
             return left.order < right.order;

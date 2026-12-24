@@ -513,8 +513,10 @@ void changesWhileALineupLoads()
     source.lineups.insert("a", lineup);
     ItemStateLedger ledger;
     source.pageAsked = [&](int offset) {
-        if (offset > 0)
-            ledger.publish("a:ch3", { .favorite = true }, true);
+        if (offset == 0)
+            return;
+        ledger.publish("a:ch3", { .favorite = true }, true);
+        ledger.publish("a:ch4", { .favorite = true }, false);
     };
     LiveTvController live(&source, &ledger,
         { [] { return QVariantList { QVariantMap { { "id", "a" } } }; },
@@ -523,6 +525,7 @@ void changesWhileALineupLoads()
     settle([&] { return !live.loading(); });
     require(live.channels()->count() == 150 && live.channels()->get(3).favorite,
         "a heart set while the later pages load is on its channel");
+    require(live.channels()->get(4).favorite, "and so is one its source announces");
 }
 
 void guideJoinsBlockEdges()

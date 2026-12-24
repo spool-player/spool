@@ -375,6 +375,15 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         server.awaitRequest();
         server.deliverAll();
         require(session.items()->movieAt(1222).title == server.titles[1222], "which follow once they are on screen");
+        session.prefetchVisibleRange(2210, 2245);
+        server.awaitRequest();
+        session.noteContentChanged(true);
+        server.deliverAll();
+        server.titles[2222] += QStringLiteral(" renamed");
+        refresh();
+        server.deliverAll();
+        require(session.items()->movieAt(2222).title == server.titles[2222],
+            "rows that were on their way are fetched again as well");
     }
 
     // The server's counts place every letter, ascending or descending.
