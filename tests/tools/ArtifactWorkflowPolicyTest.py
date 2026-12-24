@@ -190,7 +190,7 @@ class QueueCoverage(unittest.TestCase):
     def test_platform_selection(self):
         apple = {"ios", "tvos", "macos-dmg"}
         packages = {"linux-packages", "windows-x64", "webos-ipk", "android-apks", "android-universal-apk"}
-        other = packages | {"linux-sanitizers"}
+        other = packages | {"linux-sanitizers", "android-device-tests"}
         all_jobs = apple | other
         names = {"github.event_name": "event", "inputs.cache_only": "warm", "inputs.release": "release",
                  "needs.toolchain.outputs.queue_passed": "passed",
@@ -206,7 +206,8 @@ class QueueCoverage(unittest.TestCase):
                     ("push", dict(release=True), all_jobs),
                     ("schedule", {}, apple | {"linux-sanitizers"}),
                     ("schedule", dict(nightly="true"), {"linux-sanitizers"}),
-                    ("schedule", dict(warm=True), all_jobs - {"linux-sanitizers", "android-universal-apk"}),
+                    ("schedule", dict(warm=True), all_jobs - {"linux-sanitizers", "android-device-tests",
+                                                            "android-universal-apk"}),
                     ("workflow_dispatch", {}, apple)):
                 with self.subTest(job=job, event=event, options=options):
                     values = dict(event=event, warm=False, release=False, passed="", nightly="")
@@ -291,17 +292,18 @@ class AppleRunnerShare(unittest.TestCase):
 class CompilerCache(unittest.TestCase):
     def test_weekly_archives_only_saved_by_master_and_never_restored_for_release(self):
         text = (WORKFLOWS / "build-artifacts.yml").read_text()
-        for label, step in (("Windows compiler cache", "sccache"), ("sanitizer build inputs", "sanitizer-cache")):
+        for label, step in (("Windows compiler cache", "sccache"), ("sanitizer build inputs", "sanitizer-cache"),
+                            ("Android compiler cache", "android-ccache")):
             restore, save = [text.split(f"- name: {action} {label}\n")[1].split("\n      - ", 1)[0]
                              for action in ("Restore", "Save")]
-            self.assertIn("if: ${{ !inputs.release }}", restore)
+            self.assertRegex(restore, r"if: \$\{\{ !inputs\.release (&& .* )?\}\}")
             self.assertIn("needs.toolchain.outputs.compiler_week", restore)
             self.assertNotIn("github.sha", restore)
             self.assertIn(f"steps.{step}.outputs.cache-primary-key", save)
             condition = re.search(r"if: \$\{\{ (.*?) \}\}", save).group(1)
             names = {"github.ref": "ref", "github.event_name": "event", "inputs.release": "release",
-                     "inputs.cache_only": "warm", f"steps.{step}.outputs.cache-hit": "hit"}
-            base = dict(event="push", ref="refs/heads/master", warm=False, release=False, hit="false")
+                     "inputs.cache_only": "warm", f"steps.{step}.outputs.cache-hit": "hit", "matrix.abi": "abi"}
+            base = dict(event="push", ref="refs/heads/master", warm=False, release=False, hit="false", abi="x86_64")
             for change, expected in (({}, True), (dict(event="schedule"), step == "sanitizer-cache"),
                                      (dict(event="pull_request"), False), (dict(event="merge_group"), False),
                                      (dict(event="workflow_dispatch"), step == "sanitizer-cache"),
@@ -309,6 +311,45 @@ class CompilerCache(unittest.TestCase):
                                      (dict(ref="refs/heads/topic"), False), (dict(hit="true"), False)):
                 with self.subTest(step=step, change=change):
                     self.assertEqual(evaluate(condition, names, **dict(base, **change)), expected)
+
+    def test_the_android_cache_names_its_compiler_and_a_build_around_it_fails(self):
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        restore = text.split("- name: Restore Android compiler cache\n", 1)[1].split("\n      - ", 1)[0]
+        prefix = re.search(r"^          restore-keys: (.*)$", restore, re.MULTILINE).group(1)
+        self.assertIn(f"          key: {prefix}${{{{ needs.toolchain.outputs.compiler_week }}}}\n", restore + "\n")
+        # ccache cannot tell two compilers from the Nix store apart by itself.
+        for part in ("matrix.abi", "steps.cache-inputs.outputs.toolchain", "needs.toolchain.outputs.key_android_qt"):
+            self.assertIn(part, prefix)
+        check = text.split("- name: Check the compiler cache was used\n", 1)[1].split("\n\n", 1)[0]
+        program = re.search(r"awk '(.*)'", check).group(1)
+        for stats, used in (("cache_miss\t476\ndirect_cache_hit\t0\n", True), ("direct_cache_hit\t3\n", True),
+                            ("cache_miss\t0\ndirect_cache_hit\t0\nfiles_in_cache\t9\n", False), ("", False)):
+            if os.name != "nt":
+                with self.subTest(stats=stats):
+                    result = subprocess.run(["awk", program], input=stats, text=True)
+                    self.assertEqual(result.returncode == 0, used)
+
+
+class AndroidLanes(unittest.TestCase):
+    def test_both_lanes_test_the_one_build(self):
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        build = text.split("\n  android-apks:\n", 1)[1].split("\n  android-device-tests:\n", 1)[0]
+        lanes = text.split("\n  android-device-tests:\n", 1)[1].split("\n  android-universal-apk:\n", 1)[0]
+        self.assertNotIn("build-apks.sh", lanes)
+        self.assertNotIn("emulator-launch-test.sh", build)
+        self.assertIn("device: [phone, TV]\n", lanes)
+        self.assertIn("fail-fast: false\n", lanes)
+        form = re.search(r"SPOOL_ANDROID_FORM_FACTOR: \$\{\{ (.*) \}\}", lanes).group(1)
+        self.assertEqual([evaluate(form, {"matrix.device": "device"}, device=device) for device in ("phone", "TV")],
+                         ["phone", "tv"])
+        # Every file the emulator script reads from the build is handed over.
+        script = (ROOT / "tools/android/emulator-launch-test.sh").read_text()
+        handed = build.split("- name: Hand the test build to the device lanes\n", 1)[1].split("\n      - ", 1)[0]
+        for apk in re.findall(r"\$ROOT/(dist/android/\S+\.apk)", script):
+            self.assertIn(f"{apk}\n", handed if apk != "dist/android/spool-x86_64.apk" else apk + "\n")
+        self.assertIn("name: spool-android-apks-x86_64\n", lanes)
+        name = re.search(r"name: (internal-\S+)", handed).group(1)
+        self.assertIn(f"name: {name}\n", lanes)
 
 
 class GradleDependencyCache(unittest.TestCase):
@@ -400,6 +441,7 @@ class InfrastructureRetry(unittest.TestCase):
             "tvos": ["tvos / tvOS (appletvos arm64)", "tvos / tvOS (appletvsimulator arm64)"],
             "webos-ipk": ["webOS IPK"],
             "android-apks": ["Android armeabi-v7a APK", "Android arm64-v8a APK", "Android x86_64 APK"],
+            "android-device-tests": ["Android phone tests", "Android TV tests"],
             "android-universal-apk": ["Android universal APK"],
             "windows-x64": ["Windows x64 portable and installer"],
         }

@@ -1377,6 +1377,10 @@ jobs:
       fail-fast: false
       matrix:
         abi: [arm64-v8a, armeabi-v7a, x86_64]
+    env:
+      # CMake uses ccache wherever it finds it, and the Android shell has it.
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
     needs: [lint, toolchain]
     if: ${{ inputs.cache_only || (github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.build_android)) }}
     steps:
@@ -1467,6 +1471,19 @@ jobs:
           key: gradle-android-${{ hashFiles('tools/manifests/toolchain.json', 'tools/manifests/qt-android.json', 'tools/android/gradle-mirror.sh', 'tools/android/universal_project.py') }}
           restore-keys: gradle-android-
 
+      # Only the x86_64 leg, which compiles everything twice and holds up the
+      # device tests. ccache compares flags and every header's contents, but
+      # knows a compiler only by size and time stamp, and Nix gives every file
+      # the same time: the key names the NDK and Qt host tools by store path.
+      - name: Restore Android compiler cache
+        id: android-ccache
+        if: ${{ !inputs.release && !inputs.cache_only && matrix.abi == 'x86_64' }}
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: .ccache
+          key: android-ccache-${{ matrix.abi }}-${{ steps.cache-inputs.outputs.toolchain }}-${{ needs.toolchain.outputs.key_android_qt }}-${{ needs.toolchain.outputs.compiler_week }}
+          restore-keys: android-ccache-${{ matrix.abi }}-${{ steps.cache-inputs.outputs.toolchain }}-${{ needs.toolchain.outputs.key_android_qt }}-
+
       - name: Build Android media dependencies
         if: ${{ steps.android-cache.outputs.cache-hit != 'true' }}
         env:
@@ -1518,7 +1535,26 @@ jobs:
           # OpenSSL provider pin takes the same libcrypto.
           ANDROID_DEPS_PREFIX: ${{ github.workspace }}/build/android/deps/${{ matrix.abi }}
           SPOOL_ANDROID_BUILD_TESTS: ${{ matrix.abi == 'x86_64' && 'ON' || 'OFF' }}
-        run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/build-apks.sh
+        run: |
+          nix develop "$RUNNER_TEMP/android-shell" -c ccache --zero-stats
+          nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/build-apks.sh
+
+      # Saving an empty or missing directory only warns, so a build that went
+      # around the cache would stay green and slow. No compile seen: fail.
+      - name: Check the compiler cache was used
+        if: ${{ !inputs.cache_only }}
+        run: |
+          nix develop "$RUNNER_TEMP/android-shell" -c ccache --show-stats
+          nix develop "$RUNNER_TEMP/android-shell" -c ccache --print-stats |
+            awk '$1 ~ /^(direct_cache_hit|preprocessed_cache_hit|cache_miss)$/ {seen += $2} END {exit !seen}'
+
+      # Master writes one entry a week; everything else only reads it.
+      - name: Save Android compiler cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && !inputs.release && !inputs.cache_only && matrix.abi == 'x86_64' && steps.android-ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: .ccache
+          key: ${{ steps.android-ccache.outputs.cache-primary-key }}
 
       # Master pushes write the dependency cache; everything else reads it. The
       # x86_64 leg also packages the test APKs, so it resolves the most.
@@ -1571,56 +1607,21 @@ jobs:
             done
           "
 
-      - name: Build native host controller for Android application journeys
-        id: android-test-host
+      # What the device test lanes need besides the release APK: the developer
+      # app, both test APKs and the CTest suite configured beside them.
+      - name: Hand the test build to the device lanes
         if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && matrix.abi == 'x86_64' }}
-        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
-        run: |
-          nix develop .#android-journey -c bash -euc '
-            cmake -S tests/e2e/host -B build/android/device-journey-host -G Ninja -DCMAKE_BUILD_TYPE=Release
-            cmake --build build/android/device-journey-host
-          '
-          echo "SPOOL_DEVICE_HOST_BUILD_DIR=$GITHUB_WORKSPACE/build/android/device-journey-host" >>"$GITHUB_ENV"
-
-      - name: Run Android phone traditional and real GPU GUI e2e tests
-        id: android-phone-tests
-        if: ${{ !inputs.cache_only && steps.android-test-host.outcome == 'success' }}
-        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
-        env:
-          SPOOL_ANDROID_FORM_FACTOR: phone
-        run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/emulator-launch-test.sh
-
-      - name: Run Android TV traditional and real GPU GUI e2e tests
-        id: android-tv-tests
-        if: ${{ !inputs.cache_only && !cancelled() && matrix.abi == 'x86_64' && (steps.android-phone-tests.outcome == 'success' || steps.android-phone-tests.outcome == 'failure') }}
-        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
-        env:
-          SPOOL_ANDROID_FORM_FACTOR: tv
-        run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/emulator-launch-test.sh
-
-      - name: Retain Android phone and TV test receipts
-        if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && !cancelled() && matrix.abi == 'x86_64' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
-          name: internal-android-x86_64-unified-tests
+          name: internal-android-x86_64-test-build
           path: |
-            build/android/app-x86_64/test-phases.json
-            build/android/launch-test/*/safe-export/**
-            build/android/launch-test/*/*.png
-            build/android/launch-test/*/*-logcat.txt
-            build/android/launch-test/*/*-thread-stacks.txt
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Report Android release runtime test failures
-        if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && (steps.android-test-host.outcome == 'failure' || steps.android-phone-tests.outcome == 'failure' || steps.android-tv-tests.outcome == 'failure') }}
-        env:
-          HOST_OUTCOME: ${{ steps.android-test-host.outcome }}
-          PHONE_OUTCOME: ${{ steps.android-phone-tests.outcome }}
-          TV_OUTCOME: ${{ steps.android-tv-tests.outcome }}
-        run: |
-          echo "::warning::Android runtime checks had failures (host: $HOST_OUTCOME, phone: $PHONE_OUTCOME, TV: $TV_OUTCOME)."
-          echo "- ⚠️ Android runtime checks had failures (host: $HOST_OUTCOME, phone: $PHONE_OUTCOME, TV: $TV_OUTCOME)." >> "$GITHUB_STEP_SUMMARY"
+            dist/android/spool-e2e-app-x86_64.apk
+            dist/android/spool-tests-x86_64.apk
+            dist/android/spool-e2e-tests-x86_64.apk
+            build/android/app-x86_64/CTestTestfile.cmake
+            build/android/app-x86_64/spool-device-tests.json
+          if-no-files-found: error
+          retention-days: 1
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         if: ${{ !inputs.cache_only }}
@@ -1644,6 +1645,90 @@ jobs:
           name: internal-android-universal-inputs-${{ matrix.abi }}
           path: dist/android/universal-inputs/${{ matrix.abi }}
           retention-days: 1
+
+  # One build, two emulators: each lane tests the APKs the x86_64 leg made.
+  android-device-tests:
+    name: Android ${{ matrix.device }} tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [phone, TV]
+    needs: [android-apks, toolchain]
+    if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.build_android) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - uses: ./.github/actions/install-nix
+        with:
+          nix_conf: |
+            experimental-features = nix-command flakes
+
+      - uses: cachix/cachix-action@3ba601ff5bbb07c7220846facfa2cd81eeee15a1 # v16
+        with:
+          name: spool
+          skipPush: true
+
+      # Its Python and SDK are the ones the build configured the suite with.
+      - name: Materialise the Android dev shell
+        run: |
+          nix develop --accept-flake-config .#android \
+            --profile "$RUNNER_TEMP/android-shell" -c true
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: internal-android-x86_64-test-build
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: spool-android-apks-x86_64
+          path: dist/android
+
+      - name: Build native host controller for Android application journeys
+        id: android-test-host
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
+        run: |
+          nix develop .#android-journey -c bash -euc '
+            cmake -S tests/e2e/host -B build/android/device-journey-host -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake --build build/android/device-journey-host
+          '
+          echo "SPOOL_DEVICE_HOST_BUILD_DIR=$GITHUB_WORKSPACE/build/android/device-journey-host" >>"$GITHUB_ENV"
+
+      - name: Run Android traditional and real GPU GUI e2e tests
+        id: android-tests
+        if: ${{ steps.android-test-host.outcome == 'success' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
+        env:
+          SPOOL_ANDROID_FORM_FACTOR: ${{ matrix.device == 'TV' && 'tv' || 'phone' }}
+        run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/emulator-launch-test.sh
+
+      - name: Retain Android test receipts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        with:
+          name: internal-android-${{ matrix.device }}-unified-tests
+          path: |
+            build/android/app-x86_64/test-phases.json
+            build/android/launch-test/*/safe-export/**
+            build/android/launch-test/*/*.png
+            build/android/launch-test/*/*-logcat.txt
+            build/android/launch-test/*/*-thread-stacks.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Report Android release runtime test failures
+        if: ${{ !cancelled() && inputs.release && github.ref_type == 'tag' && (steps.android-test-host.outcome == 'failure' || steps.android-tests.outcome == 'failure') }}
+        env:
+          DEVICE: ${{ matrix.device }}
+          HOST_OUTCOME: ${{ steps.android-test-host.outcome }}
+          TEST_OUTCOME: ${{ steps.android-tests.outcome }}
+        run: |
+          echo "::warning::Android $DEVICE runtime checks had failures (host: $HOST_OUTCOME, tests: $TEST_OUTCOME)."
+          echo "- ⚠️ Android $DEVICE runtime checks had failures (host: $HOST_OUTCOME, tests: $TEST_OUTCOME)." >> "$GITHUB_STEP_SUMMARY"
 
   android-universal-apk:
     name: Android universal APK
@@ -1980,7 +2065,7 @@ jobs:
     name: ${{ contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && 'ci-gate' || format('ci-gate ({0})', github.event_name) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [toolchain, lint, linux-sanitizers, linux-packages, macos-dmg, ios, tvos, webos-ipk, android-apks, android-universal-apk, windows-x64]
+    needs: [toolchain, lint, linux-sanitizers, linux-packages, macos-dmg, ios, tvos, webos-ipk, android-apks, android-device-tests, android-universal-apk, windows-x64]
     # Even after a failure or cancellation: a skipped required check passes.
     if: always()
     steps:
