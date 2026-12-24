@@ -344,6 +344,39 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
             "cancelled block and index retries do not fire after leaving the grid or starting playback");
     }
 
+    // Once any row may have changed, a refresh reaches those further down too:
+    // at once what is on screen, the rest when it is shown again.
+    {
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
+        const auto titles = libraryTitles(false);
+        FakeServer server(session, titles);
+        openLibrary(session, titles, false);
+        server.loadViewport(1210, 1245);
+        server.loadViewport(610, 645);
+        server.titles[1222] += QStringLiteral(" renamed");
+        server.titles[622] += QStringLiteral(" renamed");
+        const auto refresh = [&] {
+            session.beginRefresh();
+            session.setPage(serverPage(server.titles, 0), session.cacheKey(), false);
+        };
+        session.noteContentChanged();
+        refresh();
+        require(server.requests.empty(), "a change to one item fetches the first page only");
+        session.noteContentChanged(true);
+        refresh();
+        require(!server.requests.empty() && server.requests.front() == 600 && session.items()->isLoaded(622),
+            "the rows on screen stay until they are fetched again");
+        server.deliverAll();
+        require(session.items()->movieAt(622).title == server.titles[622]
+                && session.items()->movieAt(1222).title == titles[1222],
+            "and then show what changed, before rows nobody looks at");
+        session.prefetchVisibleRange(1210, 1245);
+        server.awaitRequest();
+        server.deliverAll();
+        require(session.items()->movieAt(1222).title == server.titles[1222], "which follow once they are on screen");
+    }
+
     // The server's counts place every letter, ascending or descending.
     for (const bool descending : { false, true }) {
         Spool::ItemStateLedger sessionLedger;

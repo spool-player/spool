@@ -351,9 +351,8 @@ void UserItemStateController::refreshChanged()
     // holds is up to date whenever a list next delivers it.
     QHash<QString, QStringList> questions;
     QStringList asked;
-    for (const QString& id : m_ledger->copies([&](const QString& id) {
-             return all || changed.contains(id) || accounts.contains(m_ledger->ownerOf(id));
-         })) {
+    const auto stale = [&](const QString& id) { return all || accounts.contains(m_ledger->ownerOf(id)); };
+    for (const QString& id : m_ledger->copies(changed, stale)) {
         if (asked.size() == kItemsPerNotice || mustWait(id)) {
             m_waitingChanges.insert(id);
             continue;

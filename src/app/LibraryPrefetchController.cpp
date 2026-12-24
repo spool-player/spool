@@ -28,6 +28,7 @@ LibraryPrefetchController::LibraryPrefetchController(
     , m_api(catalog)
     , m_artwork(artwork)
 {
+    setFetchedAgain();
     m_timer.setSingleShot(true);
     connect(&m_timer, &QTimer::timeout, this, &LibraryPrefetchController::startNext);
 }

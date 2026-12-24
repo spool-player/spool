@@ -929,17 +929,20 @@ void stateReachesEveryCopy()
 }
 
 // After a while away anything may have changed. What is asked for then has a
-// limit, and begins with the lists that nobody else fetches again.
+// limit, begins with the short lists and leaves out those that are fetched
+// again anyway.
 void largeChangesAreBounded()
 {
     Fixture f;
+    f.openLibrary();
     MovieGridModel wall(f.ledger);
     std::vector<MovieItem> many(500);
     for (size_t i = 0; i < many.size(); ++i)
         many[i].id = f.scoped(QStringLiteral("x%1").arg(i));
     wall.setMovies(many);
     MovieGridModel shelf(f.ledger);
-    shelf.setMovies(f.movies(3));
+    shelf.setMovies(f.movies(2));
+    f.set("m2", { { "played", true } });
     const auto before = f.asked().size();
     const auto ids = [&] { return f.asked().mid(before).join(',').split(',', Qt::SkipEmptyParts); };
     f.announce("userStateStale");
@@ -947,7 +950,8 @@ void largeChangesAreBounded()
     turn(1500);
     const QStringList first = ids();
     require(first.size() == 200 && QSet(first.cbegin(), first.cend()).size() == 200, "a limited number of them, once");
-    require(first.contains("m0") && first.contains("m1") && first.contains("m2"), "with the short lists among them");
+    require(first.contains("m0") && first.contains("m1"), "with the short list among them");
+    require(!first.contains("m2") && f.app->browse()->items()->movieAt(2).played, "the grid was fetched again instead");
 }
 
 // What was done here stays with the account it was done in, until that

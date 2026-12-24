@@ -125,18 +125,21 @@ QStringList ItemStateLedger::keptItems() const
     return ids;
 }
 
-QStringList ItemStateLedger::copies(const ItemFilter& wanted) const
+QStringList ItemStateLedger::copies(const QSet<QString>& named, const ItemFilter& stale) const
 {
+    const ItemFilter isNamed = [&](const QString& id) { return named.contains(id); };
+    const ItemFilter wanted = [&](const QString& id) { return named.contains(id) || stale(id); };
     QStringList ids = keptItems();
     ids.removeIf([&](const QString& id) { return !wanted(id); });
     std::vector<QStringList> lists;
     for (const ItemStateFollower *follower : m_followers) {
         QStringList& list = lists.emplace_back();
+        const ItemFilter& asked = follower->m_fetchedAgain ? isNamed : wanted;
         follower->visitItems([&](const MovieItem& item) {
             if (item.id.isEmpty())
                 return;
             const QStringList covered = itemCoveredIds(item);
-            if (std::any_of(covered.cbegin(), covered.cend(), wanted))
+            if (std::any_of(covered.cbegin(), covered.cend(), asked))
                 list.append(covered);
         });
     }

@@ -311,7 +311,7 @@ AppController::AppController(
             if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs) {
                 m_itemState->refreshFromSource();
                 m_prefetch->expirePages();
-                m_browse->noteContentChanged();
+                m_browse->noteContentChanged(true);
             }
         });
     }
@@ -341,7 +341,7 @@ AppController::AppController(
             } else if (type == QStringLiteral("userStateStale")) {
                 m_itemState->refreshAccount(accountId);
                 m_prefetch->expirePages();
-                m_browse->noteContentChanged();
+                m_browse->noteContentChanged(true);
             } else if (type == QStringLiteral("playbackQueueStatus")
                 && payload.value(QStringLiteral("state")).toString() == QStringLiteral("unavailable"))
                 showToast(

@@ -80,6 +80,7 @@ BrowseSessionController::BrowseSessionController(
         if (m_indexRetryKey == m_cacheKey && alphabetical() && !m_index.exact())
             emit indexRequested();
     });
+    m_items.setFetchedAgain();
     m_refreshTimer.setSingleShot(true);
     connect(&m_refreshTimer, &QTimer::timeout, this, [this] {
         if (!m_descriptor.isValid())
@@ -103,10 +104,14 @@ void BrowseSessionController::setShowing(bool showing)
         m_refreshTimer.start(0);
 }
 
-void BrowseSessionController::noteContentChanged()
+void BrowseSessionController::noteContentChanged(bool all)
 {
     if (!m_descriptor.isValid())
         return;
+    if (all) {
+        for (const auto& block : m_loadedBlocks)
+            m_staleBlocks.insert(block.first);
+    }
     if (!m_showing) {
         markStale();
         return;
@@ -273,6 +278,7 @@ void BrowseSessionController::resetSparseState()
     m_blockTimer.stop();
     cancelPendingRetries();
     m_loadedBlocks.clear();
+    m_staleBlocks.clear();
     m_pendingBlocks.clear();
     m_abandonedBlocks.clear();
     m_blockFailures.clear();
@@ -334,9 +340,11 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
     const bool sparseListing = !append && page.seekable && page.startIndex == 0 && supportsSparse(m_descriptor.kind)
         && page.totalRecordCount > static_cast<int>(page.items.size());
     if (sparseListing) {
-        // A refresh of the same listing keeps the rows already loaded.
+        // A refresh of the same listing keeps the rows already loaded, until
+        // stale ones on screen have their replacements.
         if (m_items.isSparse() && m_items.rowCount() == page.totalRecordCount && m_cacheKey == cacheKey) {
             m_items.setRows(0, page.items);
+            m_staleBlocks.erase(0);
             observeRows(0, page.items);
         } else {
             beginSparseListing(page);
@@ -351,6 +359,7 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
         if (m_prefetch)
             m_prefetch->prefetchPosters(page.items);
         emit pagingChanged();
+        scheduleBlocks();
         return;
     }
 
@@ -423,6 +432,7 @@ void BrowseSessionController::applyBlock(int start, const PagedMovieItems& page,
     }
     m_items.setRows(start, page.items);
     m_loadedBlocks[start] = ++m_useClock;
+    m_staleBlocks.erase(start);
     if (!m_index.exact()) {
         observeRows(start, page.items);
         noteAlphabetChanged();
@@ -507,7 +517,7 @@ void BrowseSessionController::scheduleBlocks()
     std::deque<int> wanted;
     auto want = [&](int block) {
         const int start = block * m_blockSize;
-        if (block < 0 || start >= count || m_loadedBlocks.contains(start))
+        if (block < 0 || start >= count || (m_loadedBlocks.contains(start) && !m_staleBlocks.contains(start)))
             return;
         if (std::find(wanted.begin(), wanted.end(), start) == wanted.end())
             wanted.push_back(start);
@@ -560,7 +570,7 @@ void BrowseSessionController::pumpBlocks()
     while (static_cast<int>(m_pendingBlocks.size()) < kMaxPendingBlocks && !m_wantedBlocks.empty()) {
         const int start = m_wantedBlocks.front();
         m_wantedBlocks.pop_front();
-        if (m_loadedBlocks.contains(start)
+        if ((m_loadedBlocks.contains(start) && !m_staleBlocks.contains(start))
             || std::find(m_pendingBlocks.begin(), m_pendingBlocks.end(), start) != m_pendingBlocks.end())
             continue;
         m_pendingBlocks.push_back(start);

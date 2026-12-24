@@ -32,6 +32,13 @@ public:
     virtual void applyUserState(const QString& itemId, const UserState& state) = 0;
     virtual void visitItems(const ItemVisitor& visit) const = 0;
 
+    // Its owner fetches this list again when anything may have changed, so
+    // that only a change to a named item is asked for on its behalf.
+    void setFetchedAgain()
+    {
+        m_fetchedAgain = true;
+    }
+
 protected:
     ItemStateLedger *ledger() const
     {
@@ -39,7 +46,10 @@ protected:
     }
 
 private:
+    friend class ItemStateLedger;
+
     QPointer<ItemStateLedger> m_ledger;
+    bool m_fetchedAgain = false;
 };
 
 // Gives `item` the state published for `itemId`, one of the IDs it covers.
@@ -81,10 +91,11 @@ public:
     bool finished(const MovieItem& item) const;
     // The items something is kept for.
     QStringList keptItems() const;
-    // Those of them that `wanted` names, and then every such item a follower
-    // holds a copy of, with the rest of its file. Short lists come before long
-    // ones, which their own page reads again.
-    QStringList copies(const ItemFilter& wanted) const;
+    // What to ask sources about once the `named` items have changed, and those
+    // that are `stale` may have: what something is kept for, and then what a
+    // follower holds a copy of, with the rest of its file. Short lists come
+    // before long ones.
+    QStringList copies(const QSet<QString>& named, const ItemFilter& stale) const;
 
     // The account is gone, and with it what was kept for it.
     void forgetAccount(const QString& accountId);

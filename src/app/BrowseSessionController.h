@@ -153,8 +153,9 @@ public:
     }
     void setShowing(bool showing);
     // An item changed somewhere: refresh once a burst while on screen,
-    // otherwise once when the grid next shows (see refreshRequested).
-    void noteContentChanged();
+    // otherwise once when the grid next shows (see refreshRequested). `all`:
+    // any of its rows may have changed.
+    void noteContentChanged(bool all = false);
     bool seeking() const
     {
         return !m_seekKey.isEmpty();
@@ -291,6 +292,8 @@ private:
     int m_viewFirst = 0;
     int m_viewLast = 0;
     std::map<int, quint64> m_loadedBlocks; // start row -> last use
+    // Loaded, but fetched again before they next count as such.
+    std::set<int> m_staleBlocks;
     std::vector<int> m_pendingBlocks;
     // Given up on, until their cancelled fetch reports back.
     std::set<int> m_abandonedBlocks;
