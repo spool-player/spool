@@ -1221,7 +1221,8 @@ public:
             }
         }
     }
-    void launch(const QString& executable, const QString& origin, const QString& deviceKind)
+    void launch(
+        const QString& executable, const QString& origin, const QString& deviceKind, const QStringList& media = {})
     {
         if (deviceKind.isEmpty()) {
             app.setProcessEnvironment(environment);
@@ -1235,9 +1236,11 @@ public:
             };
             app.setStandardOutputFile(privateLog("app.stdout.log"));
             app.setStandardErrorFile(privateLog("app.stderr.log"));
+            app.setWorkingDirectory(QFileInfo(screenshotPath).absolutePath());
             app.start(executable,
-                { "--instance", instance, "--data-dir", environment.value("SPOOL_DATA_HOME"), "--provider-store",
-                    origin + '/' });
+                QStringList { "--instance", instance, "--data-dir", environment.value("SPOOL_DATA_HOME"),
+                    "--provider-store", origin + '/' }
+                    + media);
             require(app.waitForStarted(10000), "built Spool could not start");
         } else {
             device = std::make_unique<DeviceSession>(deviceKind, QFileInfo(screenshotPath).absolutePath(), environment);
@@ -2510,6 +2513,45 @@ QProcessEnvironment isolatedEnvironment(const QString& directory)
 }
 
 namespace AppJourney {
+// A fresh install started with files plays them, and a second start with
+// another file plays that one in the app that is already open. After "--" a
+// name is a file even when it reads like an option of Spool or of Qt.
+void playsFilesFromTheCommandLine(const QString& app, const QString& control, const QString& origin,
+    const QString& film, const QString& artifactDirectory)
+{
+    const QString directory = artifactDirectory + "/command-line";
+    require(QDir().mkpath(directory), "command-line journey directory could not be created");
+    const auto environment = isolatedEnvironment(directory);
+    const QString second = directory + "/second film.mkv";
+    for (const QString& name : { second, directory + "/--platform", directory + "/--version" })
+        require(QFile::copy(film, name), "media fixture could not be copied");
+    Journey journey(control, environment, directory);
+    journey.launch(app, origin, {}, { "--", "--platform", film });
+    const auto plays = [&](const QString& name) {
+        journey.await(
+            [&] {
+                const auto playback = journey.state(true)["playback"].toObject();
+                return playback["loaded"].toBool() && playback["ready"].toBool()
+                    && playback["title"].toString().contains(name);
+            },
+            "a file named on the command line did not play");
+    };
+    plays("--platform");
+    const auto launchAgain = [&](const QStringList& arguments) {
+        QProcess later;
+        later.setProcessEnvironment(environment);
+        later.setWorkingDirectory(directory);
+        later.setStandardErrorFile(QProcess::nullDevice());
+        later.start(app, QStringList { "--data-dir", environment.value("SPOOL_DATA_HOME") } + arguments);
+        require(later.waitForStarted(5000) && finish(later, 15000) && later.exitCode() == 0,
+            "a second launch did not hand over its file");
+    };
+    launchAgain({ second });
+    plays("second film");
+    launchAgain({ "--", "--version" });
+    plays("--version");
+}
+
 int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
 {
     QCoreApplication application(argc, argv);
@@ -2639,6 +2681,11 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                     && !redactedLog.contains(QLatin1String("journey-loopback-token")),
                 "offline app log redaction leaked server URL or token");
         }
+        if (deviceKind.isEmpty() && !emby) {
+            fixturePhase = QStringLiteral("command-line");
+            playsFilesFromTheCommandLine(app, control, fixture.origin(), root.filePath("journey.mkv"), root.path());
+            fixturePhase = QStringLiteral("login");
+        }
         Journey journey(control, environment, root.path());
         journey.trackPhase(fixturePhase);
         journey.launch(app, fixture.origin(), deviceKind);
@@ -2661,7 +2708,9 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.expect(byLabel("Username"));
         journey.text("journey", television);
         journey.command({ "key", "ok" });
-        journey.text("incorrect-password", television);
+        // Desktops select the failed attempt. A remote or touchscreen
+        // leaves the caret at the end so the viewer can finish typing.
+        journey.text("journey-", television);
         journey.command({ "key", "ok" });
         try {
             journey.await(
@@ -2678,12 +2727,12 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                     .arg(fixture.unexpected.size())
                     .toStdString());
         }
-        journey.expect(byLabel("Wrong username or password"));
+        journey.expect(byLabel("Wrong username or password."));
         // Go on iOS's keyboard dismisses it, and Qt's plugin drops the field's
         // focus with it. A person taps the field to type again.
         if (deviceKind == "ios")
             journey.activate(byObject("signInPassword"));
-        journey.text("journey-password", television);
+        journey.text(deviceKind.isEmpty() ? "journey-password" : "password", television);
         // The first library listings fail, as they do when a stalled simulator
         // runs out the provider's request deadline. Home must keep asking and
         // show the library once the server answers, without another visit.

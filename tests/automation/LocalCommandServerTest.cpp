@@ -4,6 +4,7 @@
 #include "app/AppController.h"
 #include "app/ArtworkService.h"
 #include "app/HomeModelController.h"
+#include "app/OpenRequests.h"
 #include "app/RouterController.h"
 #include "app/SearchController.h"
 #include "app/SettingsSchema.h"
@@ -899,7 +900,8 @@ SPOOL_TEST_MAIN("local-command-server")
     PlayerController player(&window, sources.playback(), nullptr, QString());
     AppController application(&database, &sources, &artwork, &player);
     RouterController router(QStringLiteral("home"));
-    LocalCommandServer server(&application, &router, &window, nullptr, &sources);
+    OpenRequests openRequests;
+    LocalCommandServer server(&application, &router, &window, nullptr, &sources, &openRequests);
     QString error;
     const QString directory = LocalControl::directory(&error);
     const QString descriptorPath = QDir(directory).filePath("command-unit.json");
@@ -924,7 +926,7 @@ SPOOL_TEST_MAIN("local-command-server")
     testFraming(client);
     const auto oldToken = client.descriptor["token"];
     const QString oldEndpoint = client.descriptor["endpoint"].toString();
-    LocalCommandServer neighbor(&application, &router, &window, nullptr, &sources);
+    LocalCommandServer neighbor(&application, &router, &window, nullptr, &sources, &openRequests);
     require(neighbor.start("neighbor-unit", &error), "independent neighboring instance starts");
     const QString neighborPath = QDir(directory).filePath("neighbor-unit.json");
     Client neighborClient(LocalControl::readDescriptor(neighborPath));
@@ -947,7 +949,7 @@ SPOOL_TEST_MAIN("local-command-server")
     testSceneQueries(tcp, window, application, temporary);
     stopWithPartialClient(server, tcp, descriptorPath);
     {
-        LocalCommandServer temporaryServer(&application, &router, &window, nullptr, &sources);
+        LocalCommandServer temporaryServer(&application, &router, &window, nullptr, &sources, &openRequests);
         require(temporaryServer.start("command-unit", &error), "clean shutdown permits local instance reuse");
     }
     require(!QFileInfo::exists(descriptorPath), "destructor removes descriptor");

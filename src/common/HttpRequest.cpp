@@ -159,9 +159,14 @@ bool httpErrorResponse(const QNetworkReply *reply)
     return status(reply) >= 400 && ((error >= 200 && error < 300) || (error >= 400 && error < 500));
 }
 
+bool timedOut(const QNetworkReply *reply)
+{
+    return reply->property(kTimedOut).toBool() || reply->error() == QNetworkReply::TimeoutError;
+}
+
 QString failure(const QNetworkReply *reply)
 {
-    if (reply->property(kTimedOut).toBool() || reply->error() == QNetworkReply::TimeoutError)
+    if (timedOut(reply))
         return QStringLiteral("The network request timed out.");
     const int code = status(reply);
     if (code >= 300)

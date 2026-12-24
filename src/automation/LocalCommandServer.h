@@ -19,12 +19,13 @@ class AppController;
 class DownloadManager;
 class SourceHub;
 class NativeAppWindow;
+class OpenRequests;
 class RouterController;
 
 class LocalCommandServer final : public QObject {
 public:
     LocalCommandServer(AppController *app, RouterController *router, NativeAppWindow *window,
-        DownloadManager *downloads, SourceHub *sources);
+        DownloadManager *downloads, SourceHub *sources, OpenRequests *openRequests);
     ~LocalCommandServer() override;
     bool start(const QString& instance, QString *error);
     // Explicit opt-in only. Publishes the same private capability descriptor;
@@ -67,6 +68,7 @@ private:
     NativeAppWindow *m_window;
     DownloadManager *m_downloads;
     SourceHub *m_sources;
+    OpenRequests *m_openRequests;
     QLocalServer m_server;
     QTcpServer m_tcpServer;
     QSet<QIODevice *> m_connections;

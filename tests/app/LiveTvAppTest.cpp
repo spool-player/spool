@@ -332,6 +332,24 @@ void pressedChannelsExplainThemselves(Fixture& f)
     QObject::disconnect(listening);
 }
 
+void programmeDetails(Fixture& f)
+{
+    auto *live = f.app->liveTv();
+    const QString film = f.hub->scoped(f.live, QStringLiteral("film"));
+    QStringList received;
+    const auto connection = QObject::connect(live, &LiveTvController::programmeDetailsReady,
+        [&](const MovieItem& item, bool failed) { received.append(failed ? QStringLiteral("error") : item.id); });
+    live->requestProgramme(f.hub->scoped(f.live, QStringLiteral("news")));
+    live->cancelProgramme();
+    live->requestProgramme(film);
+    waitUntil([&] { return !received.isEmpty(); }, "a programme sheet gets details");
+    require(received == QStringList { film }, "a closed sheet cannot supply the next sheet's details");
+    live->requestProgramme(f.hub->scoped(f.live, QStringLiteral("missing")));
+    waitUntil([&] { return received.size() == 2; }, "missing programme reports a failure");
+    require(received.last() == QStringLiteral("error"), "details failure is explicit");
+    QObject::disconnect(connection);
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("live-tv-app")
@@ -341,6 +359,7 @@ SPOOL_TEST_MAIN("live-tv-app")
 #endif
     QGuiApplication application(argc, argv);
     Fixture fixture;
+    programmeDetails(fixture);
     tuningFollowsTheItemsOwnAccount(fixture);
     movieMidOpenClosesTheChannel(fixture);
     slowOpensAreNotCutOff(fixture);

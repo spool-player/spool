@@ -3,6 +3,7 @@
 #include "ArtworkService.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/LentFile.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/PlatformPaths.h"
 #include "../player/PlayQueueController.h"
@@ -184,7 +185,8 @@ AppController::AppController(
             item.playlistItemId = row.value(QStringLiteral("id")).toString();
             item.id = QStringLiteral("local-playlist:") + item.playlistItemId;
             item.title = row.value(QStringLiteral("title")).toString();
-            item.itemType = QStringLiteral("Video");
+            item.itemType
+                = row.value(QStringLiteral("audio")).toBool() ? QStringLiteral("Audio") : QStringLiteral("Video");
             if (row.value(QStringLiteral("current")).toBool())
                 currentIndex = static_cast<int>(items.size());
             items.push_back(std::move(item));
@@ -216,7 +218,7 @@ AppController::AppController(
         { [provider] { return provider->liveTvAccounts(); },
             [provider](const QString& id) { return provider->accountOf(id); },
             [this](const MovieItem& channel, bool pressed) { playChannel(channel, pressed); } },
-        this);
+        m_catalog, this);
     connect(m_liveTv, &LiveTvController::loadErrorToast, this, &AppController::showPageErrorToast);
     m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
@@ -1114,10 +1116,8 @@ bool AppController::playExternalFiles(const QList<QUrl>& urls, bool append, qint
         const bool local = scheme == QLatin1String("file") && !url.toLocalFile().isEmpty();
         const bool web = (scheme == QLatin1String("http") || scheme == QLatin1String("https")) && !url.host().isEmpty()
             && url.userInfo().isEmpty();
-#ifdef Q_OS_ANDROID
-        if (url.isValid() && scheme == QLatin1String("content"))
+        if (url.isValid() && LentFile::is(url))
             continue;
-#endif
         if (!url.isValid() || (!local && !web)) {
             showErrorToast(tr("That address cannot be opened here."));
             return false;

@@ -20,6 +20,8 @@ struct ParsedPlaybackTracks {
     QList<int> audioIds;
     QList<SeriesTrackPreference> audioPreferences;
     int selectedAudioIndex = -1;
+    // A moving picture: neither a cover nor a still image.
+    bool hasVideo = false;
 };
 
 class PlaybackTrackParser final {

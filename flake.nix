@@ -531,6 +531,8 @@
           pkgs.elfutils pkgs.vulkan-loader pkgs.zstd
           # Isolated test displays exercise the real Qt/libmpv GPU paths.
           pkgs.weston pkgs.xorg-server pkgs.xdotool pkgs.dbus
+          # Checks the desktop entry.
+          pkgs.desktop-file-utils
         ];
 
 

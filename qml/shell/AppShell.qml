@@ -183,6 +183,9 @@ KeyRouter {
     property bool itemMenuLoaded: false
     property var pressedShortcutKeys: ({})
     readonly property bool desktopFilesAvailable: Platform.hasDesktopPointer && !Platform.isTV
+    // Where another app, or the entry in the bar, can ask Spool to open
+    // something. webOS and tvOS have no way to send it a file or link.
+    readonly property bool fileIntakeAvailable: desktopFilesAvailable || Platform.isMobile || Platform.isAndroid
     readonly property var fileDropDialog: fileDropDialogLoader.item
     readonly property var activePage: routeStack.activeItem
     readonly property bool pageInputOwned: Boolean(activePage && (activePage.modalVisible || activePage.choiceVisible
@@ -196,8 +199,12 @@ KeyRouter {
                                                    || Downloads.opened || itemMenuOpen || mediaInfoVisible
                                                    || navBar.menuOpen || pageInputOwned || (videoSurface.active
                                                                                             && videoSurface.modalInputActive)
-    readonly property bool unrelatedFileInputOwned: textInputActive || setupRoute || overlayInputOwned
-                                                    || shortcutsHelpOpen
+                                                   || openMenu.opened
+    // Something opened from another app plays over a form; a drop waits for it.
+    readonly property bool unrelatedFileInputOwned: overlayInputOwned || shortcutsHelpOpen || (!(fileDropDialog
+                                                                                                 && fileDropDialog.openingFromOutside)
+                                                                                               && (textInputActive
+                                                                                                   || setupRoute))
     readonly property bool fileInputBlocked: unrelatedFileInputOwned || (providerInstallDialog.visible && (
                                                                              !fileDropDialog || fileDropDialog.phase
                                                                              !== "installing"))
@@ -241,24 +248,26 @@ KeyRouter {
                                                                                                 fileDropDialog
                                                                                                 && fileDropDialog.visible
                                                                                                 ? fileDropDialog :
-                                                                                                  remoteGroupConfirmationPending
-                                                                                                  ? remoteGroupConfirmationLoader.item :
-                                                                                                    providerOverlay
-                                                                                                    ? providerOverlayLoader.item :
-                                                                                                      playProblemPending
-                                                                                                      ? playProblemLoader.item :
-                                                                                                        Downloads.opened
-                                                                                                        ? downloadsDialogLoader.item :
-                                                                                                          itemMenuOpen
-                                                                                                          ? itemContextMenuLoader.item :
-                                                                                                            mediaInfoVisible
-                                                                                                            ? mediaInfoOverlayLoader.item :
-                                                                                                              playerExpanded
-                                                                                                              ? videoSurface :
-                                                                                                                providerReviewLoader.item
-                                                                                                                ? providerReviewLoader.item :
-                                                                                                                  conflictPrompt.item
-                                                                                                                  || navigationTarget
+                                                                                                  openMenu.opened
+                                                                                                  ? openMenu :
+                                                                                                    remoteGroupConfirmationPending
+                                                                                                    ? remoteGroupConfirmationLoader.item :
+                                                                                                      providerOverlay
+                                                                                                      ? providerOverlayLoader.item :
+                                                                                                        playProblemPending
+                                                                                                        ? playProblemLoader.item :
+                                                                                                          Downloads.opened
+                                                                                                          ? downloadsDialogLoader.item :
+                                                                                                            itemMenuOpen
+                                                                                                            ? itemContextMenuLoader.item :
+                                                                                                              mediaInfoVisible
+                                                                                                              ? mediaInfoOverlayLoader.item :
+                                                                                                                playerExpanded
+                                                                                                                ? videoSurface :
+                                                                                                                  providerReviewLoader.item
+                                                                                                                  ? providerReviewLoader.item :
+                                                                                                                    conflictPrompt.item
+                                                                                                                    || navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -891,10 +900,38 @@ KeyRouter {
     }
 
     function openFiles() {
-        if (!desktopFilesAvailable || !fileDropDialog || fileInputBlocked || fileDropDialog.opened)
+        if (!fileIntakeAvailable || !fileDropDialog || fileInputBlocked || fileDropDialog.opened)
             return false
         fileDropDialog.openFiles()
         return true
+    }
+
+    // What the system asked Spool to open. A menu left open would keep it
+    // waiting; a question that needs an answer still does.
+    function takeOpenRequests() {
+        const urls = fileDropDialog ? OpenRequests.take() : []
+        if (urls.length === 0)
+            return
+        if (shortcutsHelpOpen)
+            shortcutsHelpDialog.close()
+        if (itemMenuOpen)
+            itemContextMenuLoader.item.closeMenu()
+        if (mediaInfoVisible)
+            closeMediaInfo()
+        if (navBar.menuOpen)
+            navBar.back()
+        if (openMenu.opened)
+            openMenu.close()
+        if (textInputActive)
+            releaseTextInput()
+        fileDropDialog.submitUrls(urls, true)
+    }
+
+    Connections {
+        target: OpenRequests
+        function onArrived() {
+            root.takeOpenRequests()
+        }
     }
 
     function openPlaybackSetting(key) {
@@ -934,6 +971,8 @@ KeyRouter {
             return true
         if (fileDropDialog && fileDropDialog.visible)
             return fileDropDialog.back()
+        if (openMenu.opened)
+            return openMenu.back()
         if (remoteGroupConfirmationPending) {
             RemoteTargets.confirmLeaveGroup(false)
             return true
@@ -1304,7 +1343,7 @@ KeyRouter {
 
             TopBar {
                 id: navBar
-                openFilesAvailable: root.desktopFilesAvailable && !root.playerHoldsScreen
+                openFilesAvailable: openMenu.available && !root.playerHoldsScreen
                 openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left
@@ -1333,7 +1372,8 @@ KeyRouter {
                     else
                         root.pushRoute(r)
                 }
-                onOpenFilesRequested: root.openFiles()
+                onOpenFilesRequested: if (navBar.openFilesEnabled)
+                                          openMenu.open()
                 onContentRequested: root.focusContent()
             }
 
@@ -1812,7 +1852,9 @@ KeyRouter {
             id: fileDropDialogLoader
             anchors.fill: parent
             z: 90
-            active: root.desktopFilesAvailable
+            active: root.fileIntakeAvailable
+            // Start-up may have been handed something before there was a shell.
+            onLoaded: root.takeOpenRequests()
             function loadDialog() {
                 if (active && status === Loader.Null)
                     setSource(Qt.resolvedUrl("FileDropDialog.qml"), {
@@ -1827,6 +1869,14 @@ KeyRouter {
                     source = ""
             }
             Component.onCompleted: loadDialog()
+        }
+        OpenMenu {
+            id: openMenu
+            z: 90
+            anchorItem: navBar.openFilesAnchor
+            onFilesRequested: root.openFiles()
+            onLinkRequested: link => root.fileDropDialog.submitUrls([link])
+            onClosed: InputKeys.focus(root.navigationTarget)
         }
         ProviderInstallDialog {
             id: providerInstallDialog
