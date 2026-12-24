@@ -693,12 +693,15 @@ void PlayerController::teardownMpv(bool async)
     m_idleMpvPreparationScheduled = false;
     m_mpvPreparationContinuation = {};
     destroyIdleMpv("teardown");
+    // This core goes, now or with its renderer. Drop what it still says from
+    // here on: releasing the surface can run GUI events, and one of them may
+    // be the end of a film that just lost its video output.
+    ++m_mpvEventGeneration;
     // A renderer that lets go here leaves the core to the player, which can
     // then tell when it is gone. One that cannot destroys the core itself.
     releasePlatformMpvSurface(m_embeddedVideoOutput);
     if (generation != m_mpvTeardownGeneration)
         return;
-    ++m_mpvEventGeneration;
     ++m_demuxerCacheSerial;
     m_demuxerCacheReplies = 0;
     m_appliedDemuxerTarget.reset();

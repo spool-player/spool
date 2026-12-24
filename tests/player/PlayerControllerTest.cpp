@@ -111,6 +111,27 @@ namespace {
 } // namespace
 
 struct PlayerControllerTestAccess {
+    static void queueVideoEnd(PlayerController& player, bool& delivered)
+    {
+        const auto generation = player.m_mpvEventGeneration;
+        QMetaObject::invokeMethod(
+            &player,
+            [&player, generation, &delivered] {
+                mpv_event_end_file end {};
+                end.reason = MPV_END_FILE_REASON_ERROR;
+                end.error = MPV_ERROR_VO_INIT_FAILED;
+                mpv_event event { MPV_EVENT_END_FILE, 0, 0, &end };
+                player.handleMpvEvent(&event, generation, player.m_mpvLifecycle.handle());
+                delivered = true;
+            },
+            Qt::QueuedConnection);
+    }
+
+    static std::weak_ptr<MpvCore> core(const PlayerController& player)
+    {
+        return player.m_mpvLifecycle.core();
+    }
+
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runPreparedWebOSAudioContract(NativeAppWindow& window);
@@ -2277,6 +2298,34 @@ void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
         "offline playback loads once the video surface completes its asynchronous handoff");
     require(maxTickGapMs < 2500, "offline playback startup completes without multi-second GUI thread stalls");
     heartbeat.stop();
+
+    // Release runs a nested event loop. The old output can fail before the
+    // renderer acknowledges the handoff, especially with no audio to continue.
+    bool delivered = false;
+    int failures = 0;
+    QObject::connect(&player, &PlayerController::playbackLoadFailed, &player, [&] { ++failures; });
+    PlayerControllerTestAccess::queueVideoEnd(player, delivered);
+    player.play(offlineMovie, false, true);
+    require(delivered && failures == 0, "losing the retiring video output cannot fail the new play");
+    waitUntil([&] { return player.playbackReady(); }, "the replacement reaches playback");
+
+    // The renderer of a hidden window keeps the core, and that core's end must
+    // not reach the player either, not even once the window draws again.
+    const auto kept = PlayerControllerTestAccess::core(player);
+    delivered = false;
+    PlayerControllerTestAccess::queueVideoEnd(player, delivered);
+    delayedWindow.hide();
+    player.teardownMpv(true);
+    require(!kept.expired(), "the renderer of a hidden window keeps the core");
+    processFor(100);
+    require(delivered && player.sessionActive() && failures == 0, "a core its renderer keeps cannot end the session");
+    delayedWindow.show();
+    waitUntil([&] { return kept.expired(); }, "the renderer lets go of the core once the window draws");
+    processFor(100);
+    require(player.sessionActive() && failures == 0, "the end of that core stays unheard");
+    player.play(offlineMovie, false, true);
+    waitUntil([&] { return player.playbackReady(); }, "the next film plays in the window shown again");
+    require(failures == 0, "the next film starts without a failure");
     player.stop();
     player.teardownMpv();
 }
