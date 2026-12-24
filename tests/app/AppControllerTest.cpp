@@ -1203,10 +1203,10 @@ void homeSavesWhatWasAnnounced()
 void laterRowsGetWhatWasAnnounced()
 {
     Fixture f;
-    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 1200 } }));
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 1500 } }));
     f.openLibrary();
     auto *browse = f.app->browse();
-    waitUntil([&] { return browse->items()->isLoaded(1199); }, "the far end is fetched for the letters");
+    waitUntil([&] { return browse->items()->isLoaded(1499); }, "the far end is fetched for the letters");
     int refreshes = 0;
     QObject::connect(browse, &BrowseSessionController::refreshRequested, browse, [&] { ++refreshes; });
     const auto before = f.browses();
@@ -1229,6 +1229,26 @@ void laterRowsGetWhatWasAnnounced()
         shown.id == f.scoped("m622") && shown.played && shown.favorite, "with the mark that was announced meanwhile");
     waitUntil([&] { return refreshes == 4 && !browse->loadingMore(); }, "one refresh follows for all the others");
     require(f.browses() == before + 5, "and nothing was asked for twice");
+
+    // Too many to ask about one by one, and nothing said of what they are now.
+    QStringList changed;
+    for (int i = 900; i < 1200; ++i)
+        changed.append(QStringLiteral("m%1").arg(i));
+    f.hold("browse");
+    browse->prefetchVisibleRange(1010, 1040);
+    waitUntil([&] { return f.heldCalls("browse") == 3; }, "more rows are on their way");
+    for (const QString& id : std::as_const(changed))
+        f.set(id, { { "played", true } });
+    f.changeItems(changed);
+    f.release("browse");
+    waitUntil(
+        [&] {
+            for (int row = 900; row < 1200; ++row)
+                if (!browse->items()->movieAt(row).played)
+                    return false;
+            return true;
+        },
+        "rows that were on their way show a change nobody described");
 }
 
 // The shelves of Home land together, so one waits for another.

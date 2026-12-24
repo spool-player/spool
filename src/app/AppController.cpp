@@ -312,7 +312,7 @@ AppController::AppController(
             if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs) {
                 m_itemState->refreshFromSource();
                 m_prefetch->expirePages();
-                m_browse->noteContentChanged(true);
+                m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
             }
         });
     }
@@ -342,7 +342,7 @@ AppController::AppController(
             } else if (type == QStringLiteral("userStateStale")) {
                 m_itemState->refreshAccount(accountId);
                 m_prefetch->expirePages();
-                m_browse->noteContentChanged(true);
+                m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
             } else if (type == QStringLiteral("playbackQueueStatus")
                 && payload.value(QStringLiteral("state")).toString() == QStringLiteral("unavailable"))
                 showToast(
@@ -464,7 +464,7 @@ AppController::AppController(
         // once on its return otherwise.
         if (!changedItemId.isEmpty()) {
             m_itemState->noteSourceChange(changedItemId);
-            m_browse->noteContentChanged();
+            m_browse->noteContentChanged(BrowseSessionController::Outdated::OnTheirWay);
             return;
         }
         // No item: an account came or went, or a whole library changed, so

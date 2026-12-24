@@ -18,7 +18,6 @@
 #include <limits>
 #include <random>
 #include <set>
-#include <utility>
 
 using Spool::BrowseIndexEntry;
 using Spool::BrowseSessionController;
@@ -364,7 +363,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         session.noteContentChanged();
         refresh();
         require(server.requests.empty(), "a change to one item fetches the first page only");
-        session.noteContentChanged(true);
+        session.noteContentChanged(BrowseSessionController::Outdated::All);
         refresh();
         require(!server.requests.empty() && server.requests.front() == 600 && session.items()->isLoaded(622),
             "the rows on screen stay until they are fetched again");
@@ -378,13 +377,16 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         require(session.items()->movieAt(1222).title == server.titles[1222], "which follow once they are on screen");
         session.prefetchVisibleRange(2210, 2245);
         server.awaitRequest();
-        const auto older = std::exchange(server.requests, {});
+        const int older = server.requests.front();
+        server.requests.pop_front();
+        require(older == 2200, "the rows on screen are asked for first");
+        server.deliverAll();
         const auto titlesThen = server.titles;
         server.titles[2222] += QStringLiteral(" renamed");
-        session.noteContentChanged(true);
+        session.noteContentChanged(BrowseSessionController::Outdated::All);
         refresh();
-        for (const int start : older)
-            session.applyBlock(start, serverPage(titlesThen, start), session.cacheKey());
+        server.deliverAll();
+        session.applyBlock(older, serverPage(titlesThen, older), session.cacheKey());
         server.deliverAll();
         require(session.items()->movieAt(2222).title == server.titles[2222],
             "rows that were on their way are fetched again as well");
@@ -407,7 +409,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         server.deliverAll();
         require(server.rangeLoaded(610, 645), "rows on screen that were on their way arrive after a refresh");
         server.titles[622] += QStringLiteral(" renamed");
-        session.noteContentChanged(true);
+        session.noteContentChanged(BrowseSessionController::Outdated::All);
         session.beginRefresh();
         session.failLoad(QStringLiteral("Offline"));
         server.deliverAll();

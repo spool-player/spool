@@ -153,10 +153,12 @@ public:
         return m_showing;
     }
     void setShowing(bool showing);
+    // Rows below the first page that are older than a change. When the source
+    // said what an item is like now, none are: the ledger tells them.
+    enum class Outdated { None, OnTheirWay, All };
     // An item changed somewhere: refresh once a burst while on screen,
-    // otherwise once when the grid next shows (see refreshRequested). `all`:
-    // any of its rows may have changed.
-    void noteContentChanged(bool all = false);
+    // otherwise once when the grid next shows (see refreshRequested).
+    void noteContentChanged(Outdated rows = Outdated::None);
     bool seeking() const
     {
         return !m_seekKey.isEmpty();

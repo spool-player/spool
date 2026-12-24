@@ -104,14 +104,15 @@ void BrowseSessionController::setShowing(bool showing)
         m_refreshTimer.start(0);
 }
 
-void BrowseSessionController::noteContentChanged(bool all)
+void BrowseSessionController::noteContentChanged(Outdated rows)
 {
     if (!m_descriptor.isValid())
         return;
-    if (all) {
+    if (rows >= Outdated::OnTheirWay)
+        m_staleBlocks.insert(m_pendingBlocks.cbegin(), m_pendingBlocks.cend());
+    if (rows == Outdated::All) {
         for (const auto& block : m_loadedBlocks)
             m_staleBlocks.insert(block.first);
-        m_staleBlocks.insert(m_pendingBlocks.cbegin(), m_pendingBlocks.cend());
     }
     if (!m_showing) {
         markStale();
