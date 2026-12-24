@@ -410,6 +410,23 @@ TestCase {
     }
 
     Component {
+        id: pageBackground
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.bg
+            z: -1
+        }
+    }
+
+    function captureForm(view, name) {
+        if (!TestScreenshots.directory)
+            return
+        createTemporaryObject(pageBackground, view)
+        verify(waitForRendering(view))
+        screenshots.save(testCase, view, name)
+    }
+
+    Component {
         id: linkComponent
         ProviderLinkScreen {
             provider: testCase.providerContext
@@ -422,7 +439,7 @@ TestCase {
                     {
                         tag: "credentials",
                         reason: "http_401",
-                        message: "Wrong user name or password."
+                        message: "Wrong username or password."
                     },
                     {
                         tag: "timeout",
@@ -513,8 +530,8 @@ TestCase {
         view.pollCode()
         tryCompare(view, "code", "000002", 1000)
         tryCompare(announcements, "count", 1)
-        compare(announcements.signalArguments[0][1], "New code")
-        verify(findItem(view, item => item.visible && item.text === "New code"))
+        compare(announcements.signalArguments[0][1], "New code. The last one ran out.")
+        verify(findItem(view, item => item.visible && item.text === "New code. The last one ran out."))
         view.back()
         compare(view.secret, "")
     }
@@ -613,10 +630,17 @@ TestCase {
         signIn.forceActiveFocus()
         signIn.clicked()
         provider.pending.reject("http_401")
-        tryCompare(view, "error", "Wrong user name or password.")
+        tryCompare(view, "error", "Wrong username or password.")
         tryVerify(() => password.activeFocus || password.parent.activeFocus)
         verify(waitForRendering(view))
-        screenshots.save(testCase, view, "sign-in-" + data.tag)
+        for (const text of ["Test server", "https://fixture.invalid"]) {
+            const label = findItem(view, item => item.text === text && item.visible)
+            compare(label.font.pixelSize, Metrics.bodySizePx)
+        }
+        const alert = accessibleItem(view, view.error)
+        const caption = findItem(alert, item => item.text === view.error)
+        verify(Math.abs(caption.y + caption.height / 2 - alert.height / 2) <= 1)
+        captureForm(view, "sign-in-" + data.tag)
     }
 
     function test_linkLayout(data) {
@@ -641,6 +665,11 @@ TestCase {
             verify(retry && retry.visible && retry.enabled && fullyVisible(retry, view))
             const qr = findChild(view, "signInQr")
             if (data.tv) {
+                tryCompare(retry, "activeFocus", true)
+                const instruction = findItem(view, item => item.visible && item.text
+                                                           === "Scan the code, or open the link on your phone or computer and enter this code.")
+                const address = findItem(view, item => item.visible && item.text === "fixture.invalid/pin")
+                verify(instruction && address && instruction.y + instruction.height <= address.y)
                 verify(qr && qr.visible)
                 tryCompare(qr, "status", Image.Ready)
                 compare(String(qr.source), SignIn.qrCode(view.linkUrl))
@@ -648,14 +677,22 @@ TestCase {
             } else {
                 verify(!qr)
             }
-            screenshots.save(testCase, view, "link-" + data.tag)
+            compare(accessibleItem(view, "Back").kind, "secondary")
+            captureForm(view, "link-" + data.tag)
             view.code = ""
             view.error = "This code has expired."
             verify(retry.visible && retry.enabled)
             view.error = ""
             view.code = "345678"
             tryCompare(announcements, "count", 1)
-            compare(announcements.signalArguments[0][1], "New code")
+            compare(announcements.signalArguments[0][1], "New code. The last one ran out.")
+            const notice = announcements.signalArguments[0][0]
+            const digits = findItem(view, item => item.text === "345678")
+            tryVerify(() => notice.visible && notice.parent === digits.parent && notice.y >= digits.y + digits.height)
+            const timeout = findChild(view, "renewalTimeout")
+            compare(timeout.interval, 10000)
+            timeout.interval = 10
+            tryCompare(notice, "visible", false)
         } finally {
             Platform.isTV = wasTv
             Platform.isAndroid = wasAndroid

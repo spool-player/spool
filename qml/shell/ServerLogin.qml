@@ -298,7 +298,9 @@ FocusScope {
                              }
                          })
     }
-    function cancelCode() {
+    function cancelCode(renewing = false) {
+        if (!renewing)
+            codePanel.resetNotice();
         ++codeGeneration
         polling = false
         pollDelay = 2000
@@ -308,7 +310,7 @@ FocusScope {
     function startCode() {
         if (busy || closed)
             return
-        cancelCode()
+        cancelCode(!!code)
         const stamp = codeGeneration
         busy = true
         error = ""
@@ -638,7 +640,7 @@ FocusScope {
                     id: errorCaption
                     anchors.left: errorIcon.right
                     anchors.right: parent.right
-                    anchors.top: parent.top
+                    anchors.verticalCenter: parent.verticalCenter
                     anchors.margins: Metrics.scaled(8)
                     font.pixelSize: Metrics.bodySizePx
                     text: root.error
@@ -694,6 +696,7 @@ FocusScope {
                 onClicked: root.code ? root.cancelCode() : root.startCode()
             }
             ProviderCodePanel {
+                id: codePanel
                 Layout.fillWidth: true
                 visible: !!root.code
                 code: root.code

@@ -21,12 +21,14 @@ Surface {
         }
         AppText {
             Layout.maximumWidth: root.width * 0.38
+            font.pixelSize: Metrics.bodySizePx
             text: root.serverName
             font.weight: Font.DemiBold
             elide: Text.ElideRight
         }
         SecondaryText {
             Layout.fillWidth: true
+            font.pixelSize: Metrics.bodySizePx
             text: root.serverAddress
             elide: Text.ElideMiddle
         }

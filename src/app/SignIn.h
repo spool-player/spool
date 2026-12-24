@@ -20,7 +20,7 @@ public:
     Q_INVOKABLE QString errorMessage(const QString& code) const
     {
         if (code == QStringLiteral("http_401") || code == QStringLiteral("invalid_credentials"))
-            return tr("Wrong user name or password.");
+            return tr("Wrong username or password.");
         if (code == QStringLiteral("invalid_server"))
             return tr("Enter a valid server address.");
         if (code == QStringLiteral("host_not_found") || code == QStringLiteral("http_404"))

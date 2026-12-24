@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import Spool
 
-// A sign-in code to type on another device. Instructions sit below its box;
+// A sign-in code to type on another device. Instructions come first;
 // the address can be followed wherever there is a browser, and the code can
 // be copied wherever there is a clipboard.
 ColumnLayout {
@@ -16,12 +16,17 @@ ColumnLayout {
     readonly property bool interactive: !Platform.isTV
 
     property bool hadCode: false
+    function resetNotice() {
+        hadCode = false
+        renewalTimeout.stop()
+    }
     onCodeChanged: {
         copied = false
+        renewalTimeout.stop()
         if (!code)
             return
         if (hadCode) {
-            renewed.visible = true
+            renewalTimeout.restart()
             Qt.callLater(() => {
                 if (renewed.visible)
                     renewed.Accessible.announce(renewed.text, Accessible.Polite)
@@ -31,14 +36,21 @@ ColumnLayout {
     }
     spacing: Metrics.scaled(14)
 
-    AppText {
-        id: renewed
-        Layout.fillWidth: true
-        visible: false
-        text: qsTr("New code")
-        font.weight: Font.DemiBold
-        font.pixelSize: Metrics.bodySizePx
+    Timer {
+        id: renewalTimeout
+        objectName: "renewalTimeout"
+        interval: 10000
     }
+    AppText {
+        Layout.fillWidth: true
+        visible: !!root.instructions
+        text: root.instructions
+        wrapMode: Text.WordWrap
+        color: Theme.textSecondary
+        font.pixelSize: Metrics.scaled(22)
+        lineHeight: 1.15
+    }
+
     AppText {
         Layout.fillWidth: true
         visible: !!root.linkUrl
@@ -79,20 +91,34 @@ ColumnLayout {
         }
         Surface {
             Layout.fillWidth: true
-            implicitHeight: codeText.implicitHeight + Metrics.scaled(36)
+            implicitHeight: digits.implicitHeight + Metrics.scaled(36)
             baseColor: Theme.accentPanel
-            AppText {
-                id: codeText
+            Column {
+                id: digits
                 anchors.centerIn: parent
                 width: parent.width - Metrics.scaled(12)
-                horizontalAlignment: Text.AlignHCenter
-                fontSizeMode: Text.HorizontalFit
-                minimumPixelSize: Metrics.scaled(20)
-                text: root.code
-                font.pixelSize: Metrics.scaled(56)
-                font.weight: Font.Bold
-                font.letterSpacing: Math.min(Metrics.scaled(14), Math.max(0, width / (root.code.length || 1) - Metrics.scaled(
-                                                                              39)))
+                spacing: Metrics.scaled(4)
+                AppText {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Metrics.scaled(20)
+                    text: root.code
+                    font.pixelSize: Metrics.scaled(56)
+                    font.weight: Font.Bold
+                    font.letterSpacing: Math.min(Metrics.scaled(14), Math.max(0, width / (root.code.length || 1)
+                                                                              - Metrics.scaled(39)))
+                }
+                AppText {
+                    id: renewed
+                    width: parent.width
+                    visible: renewalTimeout.running
+                    text: qsTr("New code. The last one ran out.")
+                    font.weight: Font.DemiBold
+                    font.pixelSize: Metrics.bodySizePx
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                }
             }
         }
 
@@ -107,16 +133,6 @@ ColumnLayout {
             }
         }
     }
-    AppText {
-        Layout.fillWidth: true
-        visible: !!root.instructions
-        text: root.instructions
-        wrapMode: Text.WordWrap
-        color: Theme.textSecondary
-        font.pixelSize: Metrics.scaled(22)
-        lineHeight: 1.15
-    }
-
     // Qt Quick has no clipboard of its own; a text editor's does.
     TextEdit {
         id: clipboard
