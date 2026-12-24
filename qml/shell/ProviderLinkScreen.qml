@@ -30,6 +30,8 @@ FocusScope {
     property string footnote: ""
     property bool linkOpened: false
     readonly property bool desktop: !Platform.isTV && !Platform.isAndroid
+    onChoicesChanged: if (choices.length)
+                          panel.resetNotice()
     onCodeChanged: {
         if (code && linkUrl && desktop && !linkOpened) {
             linkOpened = true

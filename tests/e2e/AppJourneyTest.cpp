@@ -2661,7 +2661,9 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.expect(byLabel("Username"));
         journey.text("journey", television);
         journey.command({ "key", "ok" });
-        journey.text("incorrect-password", television);
+        // Desktops select the failed attempt. A remote or touchscreen
+        // leaves the caret at the end so the viewer can finish typing.
+        journey.text("journey-", television);
         journey.command({ "key", "ok" });
         try {
             journey.await(
@@ -2683,7 +2685,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         // focus with it. A person taps the field to type again.
         if (deviceKind == "ios")
             journey.activate(byObject("signInPassword"));
-        journey.text("journey-password", television);
+        journey.text(deviceKind.isEmpty() ? "journey-password" : "password", television);
         // The first library listings fail, as they do when a stalled simulator
         // runs out the provider's request deadline. Home must keep asking and
         // show the library once the server answers, without another visit.

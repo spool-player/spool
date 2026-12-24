@@ -24,6 +24,8 @@ TestCase {
         property var completions: []
         property int attempts: 0
         property int starts: 0
+        property bool failNextStart: false
+        property string networkCause: ""
         property int polls: 0
         property string pollError: ""
         property var pollResult: ({
@@ -41,6 +43,10 @@ TestCase {
                                            server: "https://fixture.invalid",
                                            users: []
                                        })
+            if (operation === "start" && failNextStart) {
+                failNextStart = false
+                return Promise.reject("network_error")
+            }
             if (operation === "start")
                 return Promise.resolve({
                                            code: String(++starts).padStart(6, "0"),
@@ -52,10 +58,12 @@ TestCase {
             }
             if (operation === "authenticate") {
                 ++attempts
-                return new Promise((resolve, reject) => pending = {
+                const request = new Promise((resolve, reject) => pending = {
                     resolve: resolve,
                     reject: reject
                 })
+                request.networkCause = networkCause
+                return request
             }
             return Promise.reject("unexpected_operation")
         }
@@ -98,6 +106,8 @@ TestCase {
         provider.pending = null
         provider.attempts = 0
         provider.starts = 0
+        provider.failNextStart = false
+        provider.networkCause = ""
         provider.polls = 0
         provider.pollError = ""
         provider.pollResult = ({
@@ -166,9 +176,12 @@ TestCase {
         keyClick(Qt.Key_Return)
         tryVerify(() => provider.pending !== null)
         provider.pending.reject("invalid_credentials")
+        // Wait for the rejection frame before tryCompare can process it.
+        // Once the form settles there need not be another frame.
+        verify(waitForRendering(view))
         tryCompare(view, "error", rejection)
         tryCompare(view, "busy", false)
-        verify(waitForRendering(view))
+        verify(waitForPolish(view.Window.window))
         return {
             username: username,
             password: password,
@@ -356,7 +369,7 @@ TestCase {
         const items = rejectPassword(view)
         const passwordRow = items.password.parent
         compare(items.password.text, "incorrect-password")
-        compare(items.password.selectionStart, 0)
+        compare(items.password.selectionStart, items.password.length)
         compare(items.password.selectionEnd, items.password.length)
         passwordRow.focusRow()
         verify(passwordRow.activeFocus)
@@ -372,6 +385,8 @@ TestCase {
         verify(passwordRow.activeFocus)
         view.activate()
         verify(items.password.activeFocus)
+        keyClick(Qt.Key_Backspace)
+        compare(items.password.text, "incorrect-passwor")
         items.password.text = "corrected-password"
         keyClick(Qt.Key_Return)
         compare(provider.attempts, 2)
@@ -463,14 +478,15 @@ TestCase {
         const view = form()
         const submit = accessibleItem(view, "Sign in")
         const password = field(view, "Password")
-        field(view, "Username").text = "viewer"
         verify(!submit.enabled)
-        password.text = "sample"
+        field(view, "Username").text = "viewer"
         verify(submit.enabled)
+        password.text = "sample"
+        provider.networkCause = data.tag === "credentials" ? "" : data.reason
         submit.forceActiveFocus()
         submit.clicked()
         compare(password.text, "sample")
-        provider.pending.reject(data.reason)
+        provider.pending.reject(provider.networkCause ? "network_error" : data.reason)
         tryCompare(view, "error", data.message)
         tryCompare(password, "activeFocus", true)
         compare(password.text, "sample")
@@ -480,6 +496,171 @@ TestCase {
         compare(change.kind, "secondary")
         change.clicked()
         compare(password.text, "")
+    }
+
+    function test_emptyPassword() {
+        const view = form()
+        field(view, "Username").text = "viewer"
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Return)
+        compare(provider.attempts, 1)
+        provider.pending.reject("http_401")
+        tryCompare(view, "busy", false)
+        const submit = accessibleItem(view, "Sign in")
+        verify(submit.enabled)
+        submit.clicked()
+        compare(provider.attempts, 2)
+    }
+
+    function test_phoneCorrections() {
+        Metrics.mobileLayout = true
+        const items = rejectPassword(form(390, 780))
+        keyClick(Qt.Key_Backspace)
+        compare(items.password.text, "incorrect-passwor")
+    }
+
+    function test_profileAndServerChange() {
+        const view = form()
+        view.server = {
+            server: "https://fixture.invalid",
+            users: [
+                {
+                    name: "Bob",
+                    hasPassword: true
+                }
+            ]
+        }
+        const items = rejectPassword(view)
+        findItem(view, item => item.username === "Bob").accepted()
+        compare(items.username.text, "Bob")
+        compare(items.password.text, "")
+        items.password.text = "test"
+        view.server = {
+            server: "https://other.invalid"
+        }
+        compare(items.password.text, "")
+    }
+
+    function test_awayTimeout() {
+        const view = form()
+        const items = rejectPassword(view)
+        view.applicationState = Qt.ApplicationInactive
+        const timer = findChild(view, "passwordExpiry")
+        verify(timer.running)
+        compare(timer.interval, 300000)
+        view.applicationState = Qt.ApplicationActive
+        compare(items.password.text, "incorrect-password")
+        view.applicationState = Qt.ApplicationInactive
+        view.awaySince -= 300001
+        view.applicationState = Qt.ApplicationSuspended
+        view.applicationState = Qt.ApplicationActive
+        compare(items.password.text, "")
+        items.password.text = "test"
+        timer.interval = 1
+        view.visible = false
+        tryCompare(items.password, "text", "")
+    }
+
+    function test_visibleInactiveDesktop() {
+        const view = form()
+        view.startCode()
+        tryCompare(view, "code", "000001")
+        const timer = findChild(view, "signInCodePoll")
+        view.applicationState = Qt.ApplicationInactive
+        verify(timer.running)
+        const tv = Platform.isTV
+        const mobile = Platform.isMobile
+        try {
+            Platform.isTV = true
+            verify(!timer.running)
+            Platform.isTV = false
+            Platform.isMobile = true
+            verify(!timer.running)
+        } finally {
+            Platform.isTV = tv
+            Platform.isMobile = mobile
+        }
+        view.applicationState = Qt.ApplicationHidden
+        verify(!timer.running)
+    }
+
+    function test_passwordFailureKeepsCode() {
+        const view = form()
+        view.startCode()
+        tryCompare(view, "code", "000001")
+        rejectPassword(view)
+        compare(view.code, "000001")
+        verify(findChild(view, "signInCodePoll").running)
+    }
+
+    function test_codeDiesTwice_data() {
+        return test_linkLayout_data()
+    }
+
+    function test_codeDiesTwice(data) {
+        const view = layoutForm(data)
+        view.codeLabel = "Quick Connect"
+        view.codeEnabledField = "enabled"
+        view.server = {
+            server: "https://fixture.invalid",
+            enabled: true
+        }
+        view.startCode()
+        tryCompare(view, "code", "000001")
+        provider.pollError = "http_404"
+        view.pollCode()
+        tryCompare(view, "code", "000002")
+        view.pollCode()
+        tryCompare(view, "busy", false)
+        tryCompare(view, "error", "The server rejected two new codes. Try again later.")
+        compare(provider.starts, 2)
+        compare(view.code, "")
+        verify(!findChild(view, "signInCodePoll").running)
+        const retry = accessibleItem(view, "Use Quick Connect")
+        verify(retry.enabled && retry.visible)
+        tryVerify(() => fullyVisible(retry, view))
+        captureForm(view, "expired-twice-" + data.tag)
+        retry.clicked()
+        tryCompare(view, "code", "000003")
+        view.pollCode()
+        tryCompare(view, "code", "000004")
+    }
+
+    function test_retryFailedReplacement() {
+        const view = form()
+        view.startCode()
+        tryCompare(view, "code", "000001")
+        provider.pollError = "http_410"
+        provider.failNextStart = true
+        view.pollCode()
+        tryVerify(() => !provider.failNextStart && !view.busy)
+        view.visible = false
+        const timer = findChild(view, "signInCodePoll")
+        verify(!timer.running)
+        view.visible = true
+        verify(timer.running)
+        timer.interval = 1
+        provider.pollError = ""
+        tryCompare(view, "code", "000002")
+        tryCompare(announcements, "count", 1)
+    }
+
+    function test_returnFromChoicesIsNotExpiry() {
+        const view = createTemporaryObject(linkComponent, testCase, {
+                                               width: 1000,
+                                               height: 800
+                                           })
+        view.code = "FIRST"
+        view.code = ""
+        view.choices = [
+                    {
+                        name: "Profile"
+                    }
+                ]
+        view.choices = []
+        view.code = "SECOND"
+        wait(30)
+        compare(announcements.count, 0)
     }
 
     function test_profileAndPasswordLayout() {
@@ -615,14 +796,18 @@ TestCase {
         return test_linkLayout_data()
     }
 
-    function test_signInLayout(data) {
+    function layoutForm(data) {
         Metrics.mobileLayout = !data.tv
         Metrics.viewportWidth = data.tv ? 1920 : 412
         Metrics.viewportHeight = data.tv ? 1080 : 915
         Metrics.baselinePx = data.tv ? 1440 : 720
         Metrics.zoomPercent = data.zoom
         Theme.textEntryFollowsFocus = !data.tv
-        const view = form(Metrics.viewportWidth, Metrics.viewportHeight)
+        return form(Metrics.viewportWidth, Metrics.viewportHeight)
+    }
+
+    function test_signInLayout(data) {
+        const view = layoutForm(data)
         field(view, "Username").text = "Viewer"
         const password = field(view, "Password")
         password.text = "example"
@@ -630,9 +815,10 @@ TestCase {
         signIn.forceActiveFocus()
         signIn.clicked()
         provider.pending.reject("http_401")
+        verify(waitForRendering(view))
         tryCompare(view, "error", "Wrong username or password.")
         tryVerify(() => password.activeFocus || password.parent.activeFocus)
-        verify(waitForRendering(view))
+        verify(waitForPolish(view.Window.window))
         for (const text of ["Test server", "https://fixture.invalid"]) {
             const label = findItem(view, item => item.text === text && item.visible)
             compare(label.font.pixelSize, Metrics.bodySizePx)
