@@ -375,11 +375,11 @@ set(SPOOL_SHELL_SOURCES
     src/common/AsyncTask.h
     src/common/ByteSize.cpp
     src/common/ByteSize.h
-    src/common/LentFile.cpp
-    src/common/LentFile.h
     src/common/LogRotation.h
     src/common/MetaJson.h
     src/common/HttpRequest.cpp
+    src/common/LentFile.cpp
+    src/common/LentFile.h
     src/common/QrCode.cpp
     src/common/QrCode.h
     src/common/qrcodegen/qrcodegen.cpp
@@ -1549,6 +1549,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         tests/ExtensionIntegration.h tests/ArtworkIntegration.h tests/HomeSearchFixture.h
         tests/player/MpvVideoItemTest.cpp tests/player/MpvFullscreenTest.cpp tests/player/PlayerControllerTest.cpp
         tests/player/PlayerSetupBenchmark.cpp tests/e2e/AppJourneyTest.cpp tests/e2e/AppJourneyEmbyTest.cpp
+        tests/e2e/AppJourneyQuitCrashTest.cpp
         tests/e2e/MediaBrowserFixture.cpp)
     if(APPLE AND NOT SPOOL_APPLE_MOBILE)
         set_source_files_properties(tests/player/MpvFullscreenTest.cpp PROPERTIES LANGUAGE OBJCXX)

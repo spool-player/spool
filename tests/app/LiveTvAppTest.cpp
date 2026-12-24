@@ -83,6 +83,8 @@ export function createSource(configuration, host) {
     const log = [];
     const streams = new Map();
     const opening = {three: 1500, slow: 6000};
+    let nextAsked;
+    const nextSheet = new Promise(function(resolve) { nextAsked = resolve; });
     const items = {
         one: {id: 'one', title: 'One', type: 'TvChannel', channelNumber: '1'},
         two: {id: 'two', title: 'Two', type: 'TvChannel', channelNumber: '12'},
@@ -96,7 +98,14 @@ export function createSource(configuration, host) {
     };
     return {
         describe() { return {capabilities: {liveTv: configuration.live === true, reporting: true}}; },
-        details(args) { return {item: items[args.itemId]}; },
+        details(args) {
+            const answer = {item: items[args.itemId]};
+            // The closed sheet's answer comes only once the next sheet is asked for.
+            if (args.itemId === 'news')
+                return nextSheet.then(function() { return answer; });
+            nextAsked();
+            return answer;
+        },
         channels() { return {items: [items.one, items.two], exhausted: true, total: 2}; },
         guideRange() { return {startMs: now - 3600000, endMs: now + 86400000}; },
         resolve(args, host) {

@@ -64,7 +64,6 @@ class ProviderStore final : public QObject {
     Q_PROPERTY(QVariantList transfers READ transfers NOTIFY busyChanged)
     Q_PROPERTY(bool storeAvailable READ storeAvailable CONSTANT)
     Q_PROPERTY(bool linksAllowed READ linksAllowed CONSTANT)
-    Q_PROPERTY(QVariantMap inspectedPackage READ inspectedPackage NOTIFY inspectedPackageChanged)
     Q_PROPERTY(QVariantList installedProviders READ installedProviders NOTIFY catalogChanged)
     // Installed provider id to { state, installedVersion, version, notes,
     // changes, installedAt, previousVersion, checkedAt, checkError }. state is
@@ -108,7 +107,6 @@ public:
     }
 
     QVariantList transfers() const;
-    QVariantMap inspectedPackage() const;
     QVariantList installedProviders() const;
     QVariantMap updateInfo() const;
     bool checking() const
@@ -176,7 +174,6 @@ signals:
     void catalogChanged();
     void updatesChanged();
     void busyChanged();
-    void inspectedPackageChanged();
     void installed(const QString& id, const QString& name);
     // An installed provider was replaced by a newer release, by the viewer
     // or (background) on its own.

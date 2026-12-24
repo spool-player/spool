@@ -294,6 +294,8 @@ ColumnLayout {
                                                                                                   modelData.state
                                                                                                   === "failed"
                                                                                                   ? "error_outline" : ""
+                // Unless the card above already says it.
+                errorText: root.issues.some(issue => issue.summary === modelData.error) ? "" : modelData.error
                 badgeAlert: modelData.state === "failed" || modelData.state === "signIn"
                 busy: modelData.state === "opening" || modelData.state === "connecting" || modelData.state
                       === "removing"
