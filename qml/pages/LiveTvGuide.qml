@@ -584,6 +584,8 @@ FocusScope {
                                     objectName: "programmeElapsed"
                                     visible: cell.onNow
                                     anchors.bottom: parent.bottom
+                                    // Dark at the very edge, it would look like a bite out of the focused cell.
+                                    anchors.bottomMargin: cell.focused ? Metrics.scaled(5) : 0
                                     height: Metrics.scaled(4)
                                     width: Math.max(0, Math.min(cell.width, (root.nowMs - cell.startMs) * root.pxPerMs))
                                     color: cell.focused ? Theme.accentText : Theme.accent
