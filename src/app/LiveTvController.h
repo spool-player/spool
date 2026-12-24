@@ -142,10 +142,10 @@ signals:
     void queryChanged();
     void targetChannelChanged();
     void pendingNumberChanged();
-    void programmeDetailsReady(const Spool::MovieItem& item, bool failed);
-    void channelSelected(int row);
     void numberNotFound(const QString& number);
     void guideRangeChanged();
+    void programmeDetailsReady(const Spool::MovieItem& item, bool failed);
+    void channelSelected(int row);
 
 private:
     void loadLineup();
