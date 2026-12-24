@@ -602,7 +602,7 @@ public:
     {
         return true;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool) override
     {
         co_return PlaybackSession {};
     }
@@ -610,17 +610,17 @@ public:
     {
         co_return std::vector<MediaSegment> {};
     }
-    QCoro::Task<void> reportPlaybackStart(PlaybackSession, double, int, bool) override
+    QCoro::Task<PlaybackReply> reportPlaybackStart(PlaybackSession, double, int, bool) override
     {
-        co_return;
+        co_return {};
     }
-    QCoro::Task<void> reportPlaybackProgress(PlaybackSession, qint64, bool, double, int, bool) override
+    QCoro::Task<PlaybackReply> reportPlaybackProgress(PlaybackSession, qint64, bool, double, int, bool) override
     {
-        co_return;
+        co_return {};
     }
-    QCoro::Task<void> reportPlaybackStopped(PlaybackSession, qint64, bool, double) override
+    QCoro::Task<PlaybackReply> reportPlaybackStopped(PlaybackSession, qint64, bool, double) override
     {
-        co_return;
+        co_return {};
     }
 
     QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString seriesId) override

@@ -138,7 +138,7 @@ public:
     {
         return true;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool, bool) override
     {
         PlaybackSession session;
         session.itemId = item.id;
@@ -162,15 +162,15 @@ public:
     {
         co_return {};
     }
-    QCoro::Task<void> reportPlaybackStart(PlaybackSession, double, int, bool) override
+    QCoro::Task<PlaybackReply> reportPlaybackStart(PlaybackSession, double, int, bool) override
     {
-        co_return;
+        co_return {};
     }
-    QCoro::Task<void> reportPlaybackProgress(PlaybackSession, qint64, bool, double, int, bool) override
+    QCoro::Task<PlaybackReply> reportPlaybackProgress(PlaybackSession, qint64, bool, double, int, bool) override
     {
-        co_return;
+        co_return {};
     }
-    QCoro::Task<void> reportPlaybackStopped(PlaybackSession session, qint64, bool, double) override
+    QCoro::Task<PlaybackReply> reportPlaybackStopped(PlaybackSession session, qint64, bool, double) override
     {
         events.append(QStringLiteral("close ") + session.itemId);
         auto done = std::make_shared<QPromise<void>>();
@@ -181,6 +181,7 @@ public:
             QTimer::singleShot(0, [done] { done->finish(); });
         auto future = done->future();
         co_await qCoro(future).waitForFinished();
+        co_return {};
     }
 };
 
