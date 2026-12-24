@@ -11,6 +11,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QVariantMap>
 
@@ -110,6 +112,19 @@ void viewerChanges()
     waitUntil([&] { return restarts == 1; }, "bob's source restarts");
     QCoreApplication::processEvents();
     require(router.route() == QStringLiteral("itemDetails"), "a source that restarts moves nobody");
+    {
+        auto other = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("other"));
+        other.setDatabaseName(directory.filePath(QStringLiteral("cache.sqlite")));
+        require(
+            other.open() && QSqlQuery(other).exec(QStringLiteral("BEGIN IMMEDIATE")), "bob's removal cannot be saved");
+        registry.removeAccount(bob);
+        QCoreApplication::processEvents();
+        require(registry.removingAccount(bob) && router.route() == QStringLiteral("itemDetails"),
+            "a removal that can still fail moves nobody");
+        require(QSqlQuery(other).exec(QStringLiteral("COMMIT")), "now it can");
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("other"));
+    lands("accounts", "one that is saved asks who is watching");
 }
 
 } // namespace
