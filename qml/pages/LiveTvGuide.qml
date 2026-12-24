@@ -31,7 +31,7 @@ FocusScope {
     readonly property real minimumStartMs: alignToHalfHour(nowMs)
     // As far as the server holds guide data, else two weeks.
     readonly property real maximumStartMs: {
-        const fallback = minimumStartMs + 14 * 24 * 3600 * 1000
+        const fallback = shiftDay(minimumStartMs, guideDays)
         const end = LiveTv.guideEndMs > 0 ? alignToHalfHour(LiveTv.guideEndMs - spanMs) : fallback
         return Math.max(minimumStartMs, Math.min(fallback, end))
     }
@@ -47,20 +47,24 @@ FocusScope {
                                                                                                                             windowStartMs)) :
                                                                                             ({})
     property int guideRevision: 0
-    readonly property int channelColumnWidth: compact ? Math.min(Math.round(width * 0.41), Metrics.scaled(200)) :
+    readonly property int channelColumnWidth: compact ? Math.min(Math.round(width * 0.32), Metrics.scaled(136)) :
                                                         Math.min(Math.round(width * 0.36), Math.max(Metrics.scaled(280),
                                                                                                     Math.ceil(
                                                                                                         channelNameSample.advanceWidth)
                                                                                                     + Metrics.scaled(
                                                                                                         128)))
     readonly property int rowHeight: Metrics.scaled(wide ? 78 : 66)
+    readonly property int guideDays: 14
     readonly property int windowDay: days.indexOf(dayLabel(windowStartMs))
     readonly property var days: {
         const result = [qsTr("Now")]
-        const end = LiveTv.guideEndMs > 0 ? Math.min(LiveTv.guideEndMs, maximumStartMs + spanMs) : maximumStartMs
-                                            + spanMs
-        for (let day = localDay(nowMs, 0); day < end; day = localDay(day, 1))
-            result.push(dayLabel(day))
+        const last = localDay(maximumStartMs, 0)
+        // Count calendar dates independently of any clock change at midnight.
+        for (let offset = 0; offset <= guideDays; ++offset) {
+            const day = localDay(nowMs, offset)
+            if (day <= last)
+                result.push(dayLabel(day))
+        }
         return result
     }
 
@@ -78,7 +82,19 @@ FocusScope {
     // Move by calendar day, including on a clock change.
     function localDay(ms, offset) {
         const date = new Date(ms)
-        return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset).getTime()
+        return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset, 12).getTime()
+    }
+
+    function shiftDay(ms, offset) {
+        const date = new Date(ms)
+        const noon = localDay(ms, offset)
+        const day = new Date(noon)
+        day.setHours(date.getHours(), date.getMinutes(), 0, 0)
+        // Qt can resolve a skipped midnight into the previous evening.
+        // Carry the requested time across the gap using the actual clock change.
+        if (localDay(day.getTime(), 0) !== noon)
+            return day.getTime() + (day.getTimezoneOffset() - new Date(noon).getTimezoneOffset()) * 60000
+        return day.getTime()
     }
 
     function dayLabel(ms) {
@@ -94,9 +110,7 @@ FocusScope {
     }
 
     function jumpDay(offset) {
-        const date = new Date(windowStartMs)
-        date.setDate(date.getDate() + offset)
-        browseTo(date.getTime())
+        browseTo(shiftDay(windowStartMs, offset))
     }
 
     function browseTo(start) {
@@ -124,6 +138,12 @@ FocusScope {
         return Boolean(programme && programme.id) && programme.startMs <= nowMs && nowMs < programme.endMs
     }
 
+    function guideStatus(row) {
+        if (row && row.failed)
+            return qsTr("Couldn't load guide")
+        return row && row.loaded ? qsTr("No guide data") : qsTr("Loading guide…")
+    }
+
     function focusGrid() {
         InputKeys.focus(rows)
     }
@@ -141,14 +161,15 @@ FocusScope {
     }
 
     function step(direction) {
-        const from = focusedProgramme && focusedProgramme.id ? (direction > 0 ? focusedProgramme.startMs : Math.max(
-                                                                                    focusedProgramme.startMs,
-                                                                                    windowStartMs)) : focusTimeMs
+        const programme = focusedProgramme
+        const from = programme.id ? programme.startMs : focusTimeMs
         const next = guideModel.adjacentProgramme(focusRow, from, direction)
         if (next && next.id)
             focusTimeMs = direction > 0 ? next.startMs : Math.max(next.startMs, minimumStartMs)
+        else if (direction > 0 && programme.id)
+            focusTimeMs = programme.endMs
         else
-            focusTimeMs = Math.max(minimumStartMs, from + direction * halfHourMs)
+            focusTimeMs = Math.max(minimumStartMs, Math.max(windowStartMs, from) + direction * halfHourMs)
         if (direction < 0 && focusTimeMs <= windowStartMs && windowStartMs > minimumStartMs)
             moveWindowTo(windowStartMs - halfHourMs)
         showFocusedTime()
@@ -253,9 +274,10 @@ FocusScope {
         Qt.callLater(requestVisible)
     }
     onVisibleChanged: {
-        if (visible)
+        if (visible) {
+            refreshClock()
             Qt.callLater(requestVisible)
-        else
+        } else
             picker.visible = false
     }
 
@@ -271,15 +293,19 @@ FocusScope {
         }
     }
 
+    function refreshClock() {
+        nowMs = Date.now()
+        if (windowStartMs < minimumStartMs)
+            windowStartMs = minimumStartMs
+        if (focusTimeMs < nowMs)
+            focusTimeMs = nowMs
+    }
+
     Timer {
         interval: 30000
         running: root.visible
         repeat: true
-        onTriggered: {
-            root.nowMs = Date.now()
-            if (root.windowStartMs < root.minimumStartMs)
-                root.windowStartMs = root.minimumStartMs
-        }
+        onTriggered: root.refreshClock()
     }
 
     ColumnLayout {
@@ -290,14 +316,17 @@ FocusScope {
         // What is focused, in words, for the screen and for a screen reader.
         ColumnLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.max(Metrics.controlHeightPx, Metrics.scaled(root.wide ? 66 : 56))
+            visible: Metrics.keyboardFocusActive || root.separateArrows
+            Layout.preferredHeight: visible ? Math.max(Metrics.controlHeightPx, Metrics.scaled(root.wide ? 66 : 56)) : 0
             Layout.rightMargin: root.separateArrows ? Metrics.controlHeightPx * 2 : 0
             spacing: Metrics.scaled(2)
 
             AppText {
                 objectName: "liveTvFocusedTitle"
                 Layout.fillWidth: true
-                text: root.focusedProgramme.id ? String(root.focusedProgramme.title || "") : qsTr("No guide data")
+                text: root.focusedProgramme.id ? String(root.focusedProgramme.title || "") : root.guideStatus(
+                                                     rows.currentItem)
+
                 font.pixelSize: Metrics.scaled(root.wide ? 28 : 22)
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
@@ -336,6 +365,7 @@ FocusScope {
                 minimumWidth: 0
                 text: root.dayLabel(root.windowStartMs)
                 iconName: "expand_more"
+                trailingIcon: true
                 onClicked: picker.visible = true
             }
 
@@ -360,6 +390,15 @@ FocusScope {
                     opacity: root.windowStartMs < root.maximumStartMs ? 1 : 0.45
                     onClicked: root.browseTo(root.windowStartMs + root.halfHourMs)
                 }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                visible: nowLine.visible
+                x: nowLine.x
+                width: nowLine.width
+                height: Metrics.scaled(8)
+                color: Theme.accent
             }
 
             Repeater {
@@ -428,6 +467,8 @@ FocusScope {
                     id: guideRow
                     required property int index
                     required property var programmes
+                    required property bool loaded
+                    required property bool failed
                     readonly property var channel: root.channels ? root.channels.get(index) : ({})
                     readonly property bool focusedRow: rows.activeFocus && root.focusRow === index
 
@@ -485,6 +526,13 @@ FocusScope {
                         height: parent.height
                         clip: true
 
+                        SecondaryText {
+                            anchors.centerIn: parent
+                            visible: !guideRow.programmes.length
+                            text: root.guideStatus(guideRow)
+                            font.pixelSize: root.timeSize
+                        }
+
                         // A horizontal DragHandler inside the flickable lets Qt decide
                         // the dominant axis. Above the list it would swallow vertical drags.
                         DragHandler {
@@ -530,7 +578,18 @@ FocusScope {
                                 border.width: focused ? Metrics.focusRingPx : 0
                                 border.color: Theme.accent
 
+                                Rectangle {
+                                    objectName: "programmeElapsed"
+                                    visible: cell.onNow
+                                    anchors.bottom: parent.bottom
+                                    height: Metrics.scaled(4)
+                                    width: Math.max(0, Math.min(cell.width, (root.nowMs - cell.startMs) * root.pxPerMs))
+                                    color: cell.focused ? Theme.accentText : Theme.accent
+                                }
+
                                 ColumnLayout {
+                                    objectName: "guideCellCopy"
+                                    visible: cell.width >= Metrics.scaled(40)
                                     anchors.fill: parent
                                     anchors.leftMargin: Metrics.scaled(8)
                                     anchors.rightMargin: Metrics.scaled(6)
@@ -559,11 +618,16 @@ FocusScope {
                                 }
                                 TapHandler {
                                     id: cellTap
-                                    onTapped: {
+                                    margin: cell.width < Metrics.scaled(40) ? Metrics.scaled(6) : 0
+                                    onTapped: point => {
+                                        // Passive handlers can share a tap. Only the top listing owns an overlap.
+                                        const top = cell.parent.childAt(cell.x + point.position.x, point.position.y)
+                                        if (top && top !== cell && top.modelData)
+                                            return
                                         root.focusRow = guideRow.index
                                         root.focusTimeMs = cell.startMs
+                                        root.showProgramme(cell.modelData)
                                         root.showFocusedTime()
-                                        root.showProgramme(root.focusedProgramme)
                                     }
                                 }
                             }
@@ -573,8 +637,9 @@ FocusScope {
 
                 // Now.
                 Rectangle {
+                    id: nowLine
                     objectName: "liveTvNowLine"
-                    z: 2
+                    z: -1
                     visible: rows.count > 0 && root.nowMs >= root.windowStartMs && root.nowMs < root.windowEndMs
                     x: root.channelColumnWidth + (root.nowMs - root.windowStartMs) * root.pxPerMs
                     y: Math.max(0, rows.originY - rows.contentY)
@@ -596,10 +661,10 @@ FocusScope {
         title: qsTr("Go to day")
         anchorItem: dayButton
         options: visible ? root.days : []
-        currentIndex: root.windowStartMs === root.minimumStartMs ? 0 : root.windowDay
+        currentIndex: root.windowDay
         onSelected: index => {
             visible = false
-            if (index === 0)
+            if (index === 0 || (index === 1 && root.windowDay === 1))
                 root.browseTo(root.nowMs)
             else
                 root.jumpDay(index - root.windowDay)

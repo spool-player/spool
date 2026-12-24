@@ -123,6 +123,17 @@ FocusScope {
         radius: Theme.radiusPanel
         border.color: Theme.borderStrong
 
+        Rectangle {
+            objectName: "programmeSheetHandle"
+            visible: root.compact
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: Metrics.scaled(10)
+            width: Metrics.scaled(36)
+            height: Metrics.scaled(4)
+            radius: height / 2
+            color: Theme.borderStrong
+        }
+
         MouseArea {
             anchors.fill: parent
         }
@@ -192,6 +203,7 @@ FocusScope {
                     }
                     AppText {
                         objectName: "programmeOverview"
+                        lineHeight: 1.25
                         Layout.fillWidth: true
                         Layout.topMargin: Metrics.scaled(8)
                         font.pixelSize: Metrics.scaled(21)

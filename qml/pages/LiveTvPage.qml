@@ -44,6 +44,12 @@ FocusScope {
             InputKeys.focus(channelList)
     }
 
+    readonly property bool hasChannels: LiveTv.channels.count > 0
+    onHasChannelsChanged: {
+        if (hasChannels && (guideTab.activeFocus || channelsTab.activeFocus))
+            Qt.callLater(focusEntry)
+    }
+
     onShowingLoadErrorChanged: {
         if (showingLoadError && activeFocus)
             InputKeys.focus(liveTvErrorPlaceholder.actionButton)
@@ -103,10 +109,19 @@ FocusScope {
     }
 
     function routeKey(key, phase, repeat, modifiers = Qt.NoModifier) {
+        if (LiveTv.pendingNumber && phase === "press" && (InputKeys.isDirection(key) || key === Qt.Key_PageUp || key
+                                                          === Qt.Key_PageDown || key === Qt.Key_AudioForward || key
+                                                          === Qt.Key_AudioRewind))
+            LiveTv.cancelNumber()
         if (sheet.visible)
             return sheet.routeKey(key, phase)
         if (guide.choosingDay)
             return guide.routeKey(key, phase, repeat)
+        if (modifiers === Qt.NoModifier && key === Qt.Key_Period && LiveTv.pendingNumber) {
+            if (phase === "press" && !repeat)
+                LiveTv.enterSeparator()
+            return true
+        }
         if (modifiers === Qt.NoModifier && key >= Qt.Key_0 && key <= Qt.Key_9 && LiveTv.channels.count) {
             if (phase === "press" && !repeat) {
                 missing.stop()
@@ -231,7 +246,8 @@ FocusScope {
                 Layout.fillWidth: root.compactHeader
                 Layout.minimumWidth: 0
                 Layout.preferredWidth: root.compactHeader ? implicitWidth : Math.max(Metrics.scaled(132), implicitWidth)
-                kind: root.tab === "guide" ? "primary" : "secondary"
+                kind: activeFocus && Metrics.keyboardFocusActive ? "primary" : root.tab === "guide" ? "current" :
+                                                                                                      "secondary"
                 text: qsTr("Guide")
                 Accessible.checkable: true
                 Accessible.checked: root.tab === "guide"
@@ -246,7 +262,8 @@ FocusScope {
                 Layout.fillWidth: root.compactHeader
                 Layout.minimumWidth: 0
                 Layout.preferredWidth: root.compactHeader ? implicitWidth : Math.max(Metrics.scaled(132), implicitWidth)
-                kind: root.tab === "channels" ? "primary" : "secondary"
+                kind: activeFocus && Metrics.keyboardFocusActive ? "primary" : root.tab === "channels" ? "current" :
+                                                                                                         "secondary"
                 text: qsTr("Channels")
                 Accessible.checkable: true
                 Accessible.checked: root.tab === "channels"
@@ -262,7 +279,8 @@ FocusScope {
                 Layout.fillWidth: root.compactHeader
                 Layout.minimumWidth: 0
                 Layout.preferredWidth: root.compactHeader ? implicitWidth : Math.max(Metrics.scaled(132), implicitWidth)
-                kind: LiveTv.favoritesOnly ? "primary" : "secondary"
+                kind: activeFocus && Metrics.keyboardFocusActive ? "primary" : LiveTv.favoritesOnly ? "current" :
+                                                                                                      "secondary"
                 iconName: "favorite"
                 text: qsTr("Favourites")
                 Accessible.checkable: true
