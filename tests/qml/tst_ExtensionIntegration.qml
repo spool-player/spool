@@ -161,10 +161,10 @@ TestCase {
 
     function test_conflictsTogether() {
         tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
-        const keys = ["theme/accent", "theme/technicalMetadata", "subtitles/textColor"]
+        const keys = ["subtitles/textColor", "theme/accent", "theme/technicalMetadata"]
         const before = keys.map(key => Settings.values[key])
-        const here = ["1", "Hidden", "#ffff00"]
-        const there = ["2", "On details only", "#00ffff"]
+        const here = ["#ffff00", "1", "Hidden"]
+        const there = ["#00ffff", "2", "On details only"]
         function disagree() {
             SettingsSync.setSettingsEnabled(keys, false)
             for (let i = 0; i < keys.length; ++i) {
