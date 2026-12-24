@@ -529,6 +529,9 @@ private:
     QString m_startupError;
     ToastCooldown m_problemCooldown;
     RequestGeneration m_libraryLoadGeneration;
+    // The first page of the grid, while it is on its way.
+    std::optional<RequestGeneration::Token> m_firstPageLoad;
+    bool m_refreshBrowseAgain = false;
     RequestGeneration m_libraryFilterOptionsGeneration;
     LibraryQueryPlan m_libraryQueryPlan;
     int m_librarySourceOffset = 0;

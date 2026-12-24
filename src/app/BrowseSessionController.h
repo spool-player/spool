@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../common/RequestGeneration.h"
 #include "../media/MediaTypes.h"
 #include "../models/MovieGridModel.h"
 #include "BrowseIndex.h"
@@ -164,6 +165,11 @@ public:
     {
         return m_blockSize;
     }
+    // Blocks belong to one listing. A refresh keeps it.
+    const RequestGeneration& listing() const
+    {
+        return m_listing;
+    }
     // The letter a row is under, known or estimated: what a placeholder and
     // the scrub callout show before the row has loaded.
     Q_INVOKABLE QString labelAt(int row) const;
@@ -245,7 +251,11 @@ private:
     void resetSparseState();
     void observeFilterFacets(const std::vector<MovieItem>& items);
     void observeRows(int first, const std::vector<MovieItem>& items);
+    bool viewportPending() const;
     void scheduleBlocks();
+    // Rows on screen that are not there, or not up to date.
+    void scheduleMissing();
+    void giveUpBlock(int start);
     void pumpBlocks();
     void evictBlocks();
     void stepSeek();
@@ -287,12 +297,13 @@ private:
     QSet<int> m_observedYears;
 
     // Sparse listings: blocks are aligned runs of m_blockSize rows.
+    RequestGeneration m_listing;
     int m_blockSize = 100;
     int m_loadedRowBudget = 3000;
     int m_viewFirst = 0;
     int m_viewLast = 0;
     std::map<int, quint64> m_loadedBlocks; // start row -> last use
-    // Loaded, but fetched again before they next count as such.
+    // Loaded or on their way, but older than a change.
     std::set<int> m_staleBlocks;
     std::vector<int> m_pendingBlocks;
     // Given up on, until their cancelled fetch reports back.

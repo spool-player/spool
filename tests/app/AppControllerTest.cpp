@@ -1200,18 +1200,32 @@ void homeSavesWhatWasAnnounced()
 void laterRowsGetWhatWasAnnounced()
 {
     Fixture f;
-    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 700 } }));
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 1200 } }));
     f.openLibrary();
     auto *browse = f.app->browse();
+    waitUntil([&] { return browse->items()->isLoaded(1199); }, "the far end is fetched for the letters");
+    int refreshes = 0;
+    QObject::connect(browse, &BrowseSessionController::refreshRequested, browse, [&] { ++refreshes; });
+    const auto before = f.browses();
     f.hold("browse");
     browse->prefetchVisibleRange(610, 640);
-    waitUntil([&] { return f.heldCalls("browse") > 0; }, "rows further down are on their way");
-    f.set("m622", { { "played", true } });
-    f.announceState("m622", { { "played", true } });
+    waitUntil([&] { return f.heldCalls("browse") == 3; }, "rows further down are on their way, and their neighbours");
+    const QVariantMap mark { { "played", true }, { "favorite", true } };
+    f.set("m622", mark);
+    f.announceState("m622", mark);
+    waitUntil([&] { return f.heldCalls("browse") == 4; }, "a mark has the first page fetched again");
+    for (const int wanted : { 2, 3 }) {
+        f.announceState("m1", { { "favorite", wanted == 2 } });
+        waitUntil([&] { return refreshes == wanted; }, "and so do the next ones");
+    }
+    require(f.heldCalls("browse") == 4, "which wait for that page instead of beginning anew");
     f.release("browse");
-    waitUntil([&] { return browse->items()->isLoaded(622); }, "they arrive");
+    waitUntil([&] { return browse->items()->isLoaded(622); }, "the rows arrive");
     const MovieItem shown = browse->items()->movieAt(622);
-    require(shown.id == f.scoped("m622") && shown.played, "with the mark that was announced meanwhile");
+    require(
+        shown.id == f.scoped("m622") && shown.played && shown.favorite, "with the mark that was announced meanwhile");
+    waitUntil([&] { return refreshes == 4 && !browse->loadingMore(); }, "one refresh follows for all the others");
+    require(f.browses() == before + 5, "and nothing was asked for twice");
 }
 
 // The shelves of Home land together, so one waits for another.
