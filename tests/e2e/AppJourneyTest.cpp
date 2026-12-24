@@ -708,6 +708,18 @@ public:
             "Android TV remote input requires the isolated TV emulator");
         runTool({ "shell", "input", "keyevent", key });
     }
+    // What the display shows. The app's own frames leave out a video plane.
+    QImage display()
+    {
+        return QImage::fromData(runTool({ "exec-out", "screencap", "-p" }));
+    }
+    void leaveAndReturn()
+    {
+        runTool({ "shell", "input", "keyevent", "KEYCODE_HOME" });
+        // The surfaces go once the launcher covers the app.
+        turn(3000);
+        runTool({ "shell", "am", "start", "-W", "-n", bundle + "/com.sachk.spool.SpoolActivity" });
+    }
     // Both return what went wrong moving the frame through adb, or nothing.
     // adb exits non-zero on transport faults that pass (a restarted server, a
     // closed or faulted stream), so the capture takes a new frame instead.
@@ -1243,6 +1255,14 @@ public:
         require(finish(app, AwaitTimeoutMs), "built Spool did not quit during playback");
         if (app.exitStatus() == QProcess::CrashExit)
             propagateAppCrash();
+    }
+    QImage display()
+    {
+        return device->display();
+    }
+    void leaveAndReturn()
+    {
+        device->leaveAndReturn();
     }
     void launch(const QString& executable, const QString& origin, const QString& deviceKind)
     {
@@ -2395,16 +2415,21 @@ bool posterVisible(const QImage& image)
         }
     return orange > 100 && magenta > 100;
 }
-QByteArray media(const QString& directory, const QProcessEnvironment& environment)
+// FFV1 is exact, but no hardware decodes it, which direct output needs.
+QByteArray media(const QString& directory, const QProcessEnvironment& environment, bool hardware = false)
 {
-    const QString path = directory + "/journey.mkv";
+    const QString path = directory + (hardware ? "/journey-h264.mkv" : "/journey.mkv");
+    const QStringList encoder = hardware
+        ? QStringList { "-c:v", "libx264", "-profile:v", "main", "-pix_fmt", "yuv420p", "-g", "50" }
+        : QStringList { "-c:v", "ffv1", "-level", "3", "-g", "1" };
     const QString ffmpeg = executable("SPOOL_E2E_FFMPEG", QStandardPaths::findExecutable("ffmpeg"));
     run(ffmpeg,
-        { "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+        QStringList { "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
             "color=c=blue:s=640x360:r=10:d=90", "-vf",
             "drawbox=x=0:y=0:w=640:h=180:color=red:t=fill:enable='lt(t,12)',"
             "drawbox=x=0:y=0:w=640:h=180:color=lime:t=fill:enable='gte(t,12)'",
-            "-an", "-c:v", "ffv1", "-level", "3", "-g", "1", "-threads", "1", path },
+            "-an" }
+            + encoder + QStringList { "-threads", "1", path },
         environment, {}, 60000);
     QFile file(path);
     require(file.open(QIODevice::ReadOnly), "finite media fixture was not generated");
@@ -2780,6 +2805,42 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                 turn();
             require(stopReported(), "quitting during playback did not report the stop");
             require(fixture.unexpected.isEmpty(), "quitting sent unexpected or unauthorized traffic");
+        };
+        // Android takes the video surface away when the app leaves the screen,
+        // and gives it another when it is back. Only the display shows that.
+        const auto leaveDuringDirectOutput = [&] {
+            if (deviceKind != "android")
+                return;
+            fixturePhase = QStringLiteral("direct-output");
+            fixture.setMedia(media(root.path(), environment, true),
+                { { "Codec", "h264" }, { "Profile", "Main" }, { "BitDepth", 8 } });
+            require(journey.command({ "settings", "set", "playback/videoOutput", "\"direct\"" })["value"] == "direct",
+                "direct video output was not applied");
+            journey.command({ "play", itemId, "--from-start" });
+            journey.await(
+                [&] {
+                    const auto playback = journey.state(true)["playback"].toObject();
+                    return playback["loaded"].toBool() && playback["ready"].toBool();
+                },
+                "the film did not play in direct output");
+            journey.pauseForObservation("the film did not pause in direct output");
+            journey.await([&] { return frameHasBands(journey.display(), 0); }, "direct output did not show the film");
+            require(!frameHasBands(journey.capture(), 0), "the film did not go to a video plane of its own");
+            fixturePhase = QStringLiteral("direct-output-return");
+            const int negotiations = fixture.playbackNegotiations;
+            const int requests = fixture.mediaRequests;
+            journey.leaveAndReturn();
+            journey.await([&] { return frameHasBands(journey.display(), 0); },
+                "the paused picture was gone after the app had left the screen");
+            require(fixture.mediaRequests == requests, "coming back fetched the film again");
+            journey.command({ "seek", "20" });
+            journey.command({ "resume" });
+            journey.await([&] { return frameHasBands(journey.display(), 1); },
+                "the film played on without a picture after the app had left the screen");
+            require(fixture.playbackNegotiations == negotiations, "coming back started the film anew");
+            journey.command({ "stop" });
+            journey.await([&] { return !journey.state()["playback"].toObject()["active"].toBool(); },
+                "direct output did not stop");
         };
         if (smoke) {
             fixturePhase = QStringLiteral("smoke-details");
@@ -3578,6 +3639,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         require(fixture.unboundSockets == 0, "the provider opened an event socket Emby could not pair with a session");
         require(fixture.connectionsAhead <= fixture.playbackNegotiations,
             "the player connected to the server ahead of a play that was never resolved");
+        leaveDuringDirectOutput();
         quitDuringPlayback();
         fixturePhase = QStringLiteral("complete");
         std::cout << (emby ? "app-journey-emby" : "app-journey")

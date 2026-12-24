@@ -14,7 +14,7 @@ namespace Spool {
 // An mpv core, destroyed after the last of its owners lets go. The player is
 // one. A renderer that has a render context on the core is another, because mpv
 // aborts when a core goes before its render context.
-class MpvCore final {
+class MpvCore final : public std::enable_shared_from_this<MpvCore> {
 public:
     // No owner waits for the end of a core: mpv takes its time there, and the
     // last one may be a thread that draws. Only the application object waits,

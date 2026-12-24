@@ -50,6 +50,8 @@ public:
     int playbackNegotiations = 0;
     // What the next negotiated play is called.
     QString playSessionId { "journey-session" };
+    // Serves this file for every title from the next play on.
+    void setMedia(QByteArray bytes, const QJsonObject& codec);
     int mediaRequests = 0;
     qint64 mediaBytes = 0;
     QList<QJsonObject> reports;
@@ -110,6 +112,8 @@ private:
     QTcpServer server;
     QWebSocketServer webSockets;
     QByteArray media;
+    QJsonObject video { { "Index", 0 }, { "Type", "Video" }, { "Codec", "ffv1" }, { "Width", 640 }, { "Height", 360 },
+        { "RealFrameRate", 10 }, { "BitRate", 128000 } };
     QByteArray artwork;
     QMap<QString, QJsonObject> documents;
     bool newRequestsAvailable = true;

@@ -7,6 +7,7 @@
 #include "player/MpvVideoItem.h"
 
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QDebug>
 #include <QHash>
 #include <QJniObject>
@@ -14,6 +15,7 @@
 #include <QMutex>
 #include <QObject>
 #include <QPointer>
+#include <QThreadPool>
 #include <QUrl>
 #include <QWaitCondition>
 
@@ -32,15 +34,25 @@ namespace {
     // playback ends. Nothing else has both the window and the moment.
     QPointer<NativeAppWindow> g_underlaidWindow;
 
+    // The Android UI thread waits this long for mpv to let go of a surface that
+    // is being taken away. Android calls it a hang after five seconds.
+    constexpr int kSurfaceReleaseMs = 2000;
+
+    class DirectView;
+
     struct DirectSurface {
         QMutex mutex;
-        QWaitCondition arrived;
+        QWaitCondition changed;
         // A global reference: the local one the callback is handed dies with
         // the JNI frame.
         QJniObject surface;
-        bool present = false;
-        // Counts the views shown, so that a late core hides only its own.
-        quint64 view = 0;
+        // The latest view, so that a late core hides only its own.
+        DirectView *view = nullptr;
+        // Whether that view's core plays on. One that is torn down takes no
+        // new surface.
+        bool playing = false;
+        // Whether that core may be drawing in the surface.
+        bool drawnIn = false;
     };
 
     DirectSurface& directSurface()
@@ -63,14 +75,29 @@ namespace {
 
     // The view one core draws in directly, and that core's own reference to
     // its Surface. MediaCodec may use both until the core is gone.
+    //
+    // Android takes the Surface away whenever the app leaves the screen, and
+    // makes another when it is back. The core closes its video output for the
+    // one and opens it again for the other. That keeps the video track
+    // selected. Switching the track off would throw away what is buffered of
+    // it: new requests, and on a live stream no picture until the buffered
+    // sound has been played.
     class DirectView final {
     public:
-        DirectView()
+        explicit DirectView(MpvCore& core)
+            : m_core(core.weak_from_this())
         {
+            char *output = mpv_get_property_string(core.handle(), "vo");
+            m_output = output;
+            mpv_free(output);
+            // One at a time, in the order in which Android takes and gives.
+            m_switches.setMaxThreadCount(1);
+
             DirectSurface& state = directSurface();
             const QMutexLocker locker(&state.mutex);
-            m_view = ++state.view;
-            state.present = false;
+            state.view = this;
+            state.playing = true;
+            state.drawnIn = false;
             state.surface = QJniObject();
             // Gone already, unless its core is stuck.
             callBridge("hide");
@@ -80,24 +107,83 @@ namespace {
         {
             DirectSurface& state = directSurface();
             const QMutexLocker locker(&state.mutex);
-            if (state.view == m_view)
-                callBridge("hide");
+            if (state.view != this)
+                return;
+            letGo(state);
+            state.view = nullptr;
+            callBridge("hide");
         }
         Q_DISABLE_COPY_MOVE(DirectView)
 
-        jobject waitForSurface()
+        bool waitForSurface()
         {
             DirectSurface& state = directSurface();
-            const QMutexLocker locker(&state.mutex);
-            if (!state.present)
-                state.arrived.wait(&state.mutex, kSurfaceWaitMs);
-            m_surface = state.surface;
-            return m_surface.object<jobject>();
+            QMutexLocker locker(&state.mutex);
+            const QDeadlineTimer deadline(kSurfaceWaitMs);
+            while (!state.drawnIn && state.changed.wait(&state.mutex, deadline)) {
+            }
+            if (!state.drawnIn)
+                return false;
+            locker.unlock();
+            m_switches.waitForDone();
+            return m_accepted;
+        }
+
+        // With the state locked, on the Android UI thread.
+        void surfaceReady()
+        {
+            switchOutput([this](mpv_handle *handle) {
+                {
+                    DirectSurface& state = directSurface();
+                    const QMutexLocker locker(&state.mutex);
+                    if (state.view != this || !state.playing || !state.surface.isValid())
+                        return;
+                    m_surface = state.surface;
+                    state.drawnIn = true;
+                    state.changed.wakeAll();
+                }
+                // wid is UPDATE_VO rather than fixed, so setting it after
+                // mpv_initialize, like webOS sets its Starfish window, still
+                // reaches the VO.
+                auto wid = static_cast<int64_t>(reinterpret_cast<intptr_t>(m_surface.object<jobject>()));
+                m_accepted = mpv_set_property(handle, "wid", MPV_FORMAT_INT64, &wid) >= 0
+                    && mpv_set_property_string(handle, "vo", m_output.constData()) >= 0;
+                if (!m_accepted)
+                    qCritical() << "playback surface: mpv refused the android video surface";
+            });
+        }
+        void surfaceLost()
+        {
+            switchOutput([this](mpv_handle *handle) {
+                mpv_set_property_string(handle, "vo", "null");
+                DirectSurface& state = directSurface();
+                const QMutexLocker locker(&state.mutex);
+                if (state.view == this)
+                    letGo(state);
+            });
         }
 
     private:
-        quint64 m_view = 0;
+        static void letGo(DirectSurface& state)
+        {
+            state.drawnIn = false;
+            state.changed.wakeAll();
+        }
+
+        // mpv answers when it gets to it, so the Android UI thread cannot ask.
+        void switchOutput(std::function<void(mpv_handle *)> change)
+        {
+            m_switches.start([core = m_core, change = std::move(change)] {
+                if (const auto alive = core.lock())
+                    change(alive->handle());
+            });
+        }
+
+        const std::weak_ptr<MpvCore> m_core;
+        QByteArray m_output;
         QJniObject m_surface;
+        bool m_accepted = false;
+        QThreadPool m_switches;
     };
 }
 
@@ -107,9 +193,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_VideoSurfaceBridge_native
     DirectSurface& state = directSurface();
     const QMutexLocker locker(&state.mutex);
     state.surface = QJniObject(surface);
-    state.present = state.surface.isValid();
-    qInfo() << "playback surface: android video surface ready" << state.present;
-    state.arrived.wakeAll();
+    qInfo() << "playback surface: android video surface ready" << state.surface.isValid();
+    if (state.view)
+        state.view->surfaceReady();
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_VideoSurfaceBridge_nativeSurfaceResized(
@@ -122,8 +208,15 @@ extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_VideoSurfaceBridge_native
 {
     DirectSurface& state = directSurface();
     const QMutexLocker locker(&state.mutex);
-    state.present = false;
     state.surface = QJniObject();
+    if (state.view)
+        state.view->surfaceLost();
+    // Android takes it back when this returns.
+    const QDeadlineTimer deadline(kSurfaceReleaseMs);
+    while (state.drawnIn && state.changed.wait(&state.mutex, deadline)) {
+    }
+    if (state.drawnIn)
+        qCritical() << "playback surface: mpv still draws in the android video surface that goes";
     qInfo() << "playback surface: android video surface lost";
 }
 
@@ -196,24 +289,15 @@ bool configurePlatformMpvSurface(
         errorMessage = QStringLiteral("The video surface is unavailable. Return to the library and try again.");
         return false;
     }
-    const auto view = std::make_shared<DirectView>();
+    const auto view = std::make_shared<DirectView>(core);
     core.keep(view);
-    const jobject surface = view->waitForSurface();
-    if (!surface) {
+    if (!view->waitForSurface()) {
         qCritical() << "playback surface: android video surface did not arrive";
         errorMessage = QStringLiteral("The video surface did not become ready. Return to the library and try again.");
         return false;
     }
     mpv_handle *handle = core.handle();
 
-    // wid is UPDATE_VO rather than fixed, so setting it here -- after
-    // mpv_initialize, like webOS sets its Starfish window -- still reaches the
-    // VO when it is created.
-    auto wid = static_cast<int64_t>(reinterpret_cast<intptr_t>(surface));
-    if (mpv_set_property(handle, "wid", MPV_FORMAT_INT64, &wid) < 0) {
-        errorMessage = QStringLiteral("Failed to configure the native video surface.");
-        return false;
-    }
     // The video output places nothing itself -- the Java view is sized to the
     // frame and centred -- but it still has to know the window to work out
     // where subtitles belong, black bars included. In panel pixels, which is
@@ -272,6 +356,11 @@ void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QOb
 void releasePlatformMpvSurface(bool embeddedVideo)
 {
     if (!embeddedVideo) {
+        {
+            DirectSurface& state = directSurface();
+            const QMutexLocker locker(&state.mutex);
+            state.playing = false;
+        }
         // mpv is still running and may draw into the view until its core is
         // gone, which takes the view away. Cover it with the interface now.
         if (g_underlaidWindow) {

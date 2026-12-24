@@ -66,14 +66,18 @@ QString MediaBrowserFixture::origin() const
 {
     return QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
 }
+void MediaBrowserFixture::setMedia(QByteArray bytes, const QJsonObject& codec)
+{
+    media = std::move(bytes);
+    for (auto field = codec.begin(); field != codec.end(); ++field)
+        video.insert(field.key(), field.value());
+}
 QJsonObject MediaBrowserFixture::source() const
 {
     return { { "Id", "journey-source" }, { "Name", "Original" }, { "Container", "mkv" }, { "Protocol", "File" },
         { "VideoType", "VideoFile" }, { "RunTimeTicks", 900000000 }, { "Size", media.size() }, { "Bitrate", 128000 },
         { "SupportsDirectPlay", true }, { "SupportsDirectStream", true }, { "SupportsTranscoding", false },
-        { "MediaStreams",
-            QJsonArray { QJsonObject { { "Index", 0 }, { "Type", "Video" }, { "Codec", "ffv1" }, { "Width", 640 },
-                { "Height", 360 }, { "RealFrameRate", 10 }, { "BitRate", 128000 } } } } };
+        { "MediaStreams", QJsonArray { video } } };
 }
 QJsonObject MediaBrowserFixture::movie() const
 {
