@@ -59,19 +59,19 @@ public:
     }
     QStringList selectionCoveredItemIds() const
     {
-        return m_selectionCoveredIds;
+        return m_selectionAbout.value(QStringLiteral("coveredItemIds")).toStringList();
     }
     QString problem() const
     {
         return m_problem.isEmpty() ? lockedNotice() : m_problem;
     }
-    // A multi-episode row names the other items of its file and the file, so
-    // a download of any of them counts as this item's download.
-    Q_INVOKABLE void open(
-        const QString& itemId = {}, const QStringList& coveredItemIds = {}, const QString& mediaFileId = {});
+    // `about` is what the screen already knows of the item, by the names
+    // DownloadStatus.js gives it. A multi-episode row names the other items of
+    // its file and the file, so a download of any of them counts as this one's.
+    Q_INVOKABLE void open(const QString& itemId = {}, const QVariantMap& about = {});
     Q_INVOKABLE QVariantList folderEntries(const QString& path) const;
     Q_INVOKABLE void close();
-    Q_INVOKABLE void start(const QString& itemId, const QVariantMap& option);
+    Q_INVOKABLE void start(const QString& itemId, const QVariantMap& option, const QVariantMap& about = {});
     Q_INVOKABLE void pause(const QString& id);
     Q_INVOKABLE void resume(const QString& id);
     Q_INVOKABLE void cancel(const QString& id);
@@ -142,7 +142,6 @@ private:
 #endif
     bool m_opened = false;
     QString m_selectionItemId;
-    QStringList m_selectionCoveredIds;
-    QString m_selectionMediaFileId;
+    QVariantMap m_selectionAbout;
 };
 } // namespace Spool

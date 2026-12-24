@@ -236,9 +236,10 @@ void DownloadManager::setEnabled(bool enabled)
         emit changed();
 }
 
-void DownloadManager::open(const QString& itemId, const QStringList& coveredItemIds, const QString& mediaFileId)
+void DownloadManager::open(const QString& itemId, const QVariantMap& about)
 {
-    if (!m_enabled && !itemId.isEmpty() && statusFor(itemId, coveredItemIds).isEmpty()) {
+    if (!m_enabled && !itemId.isEmpty()
+        && statusFor(itemId, about.value(QStringLiteral("coveredItemIds")).toStringList()).isEmpty()) {
         m_problem = tr("Enable Allow downloads in Settings → Downloads first.");
         const QPointer<DownloadManager> guard(this);
         emit changed();
@@ -266,8 +267,7 @@ void DownloadManager::open(const QString& itemId, const QStringList& coveredItem
             return;
     }
     m_selectionItemId = itemId;
-    m_selectionCoveredIds = itemId.isEmpty() ? QStringList {} : coveredItemIds;
-    m_selectionMediaFileId = itemId.isEmpty() ? QString {} : mediaFileId;
+    m_selectionAbout = itemId.isEmpty() ? QVariantMap {} : about;
     m_opened = true;
     emit openedChanged();
 }
@@ -275,8 +275,7 @@ void DownloadManager::close()
 {
     m_opened = false;
     m_selectionItemId.clear();
-    m_selectionCoveredIds.clear();
-    m_selectionMediaFileId.clear();
+    m_selectionAbout.clear();
     emit openedChanged();
 }
 namespace {
@@ -349,7 +348,7 @@ void DownloadManager::mergeFile(Job& job, const QStringList& itemIds, const QStr
     if (job.metadata.value(QStringLiteral("mediaFileId")).toString().isEmpty() && !mediaFileId.isEmpty())
         job.metadata.insert(QStringLiteral("mediaFileId"), mediaFileId);
 }
-void DownloadManager::start(const QString& itemId, const QVariantMap& option)
+void DownloadManager::start(const QString& itemId, const QVariantMap& option, const QVariantMap& about)
 {
     if (!supported() || itemId.isEmpty())
         return;
@@ -368,9 +367,9 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
             emit toastRequested(notice, true);
         return;
     }
-    const bool selected = itemId == m_selectionItemId;
-    const QStringList itemIds = withItem(itemId, selected ? m_selectionCoveredIds : QStringList {});
-    const QString mediaFileId = selected ? m_selectionMediaFileId : QString();
+    const QVariantMap known = itemId == m_selectionItemId ? m_selectionAbout : about;
+    const QStringList itemIds = withItem(itemId, known.value(QStringLiteral("coveredItemIds")).toStringList());
+    const QString mediaFileId = known.value(QStringLiteral("mediaFileId")).toString();
     if (const auto existing = liveJobFor(itemIds, mediaFileId, {})) {
         mergeFile(*existing, itemIds, mediaFileId);
         persist();
@@ -388,13 +387,10 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
     auto job = std::make_shared<Job>();
     job->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     job->itemId = itemId;
-    job->title = tr("Preparing download…");
+    job->title = known.value(QStringLiteral("title"), tr("Preparing download…")).toString();
     job->destination = m_destination;
     job->option = option;
-    if (itemIds.size() > 1)
-        job->metadata.insert(QStringLiteral("coveredItemIds"), itemIds);
-    if (!mediaFileId.isEmpty())
-        job->metadata.insert(QStringLiteral("mediaFileId"), mediaFileId);
+    job->metadata = known;
     m_jobs.insert(job->id, job);
     m_order.push_back(job->id);
     m_selectionItemId.clear();

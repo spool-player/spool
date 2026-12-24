@@ -39,6 +39,10 @@ TestCase {
         function requestSourceChoices() {
             return 0
         }
+        property var versions: []
+        function downloadOptions() {
+            return versions
+        }
         function collectionEditingAvailable() {
             return false
         }
@@ -46,6 +50,19 @@ TestCase {
             return -1
         }
         function cancelItemActions() {
+        }
+    }
+
+    QtObject {
+        id: downloads
+        property bool supported: true
+        property bool enabled: true
+        property var jobs: []
+        function statusFor(itemId, covered) {
+            return jobs.find(job => job.itemId === itemId || covered.includes(job.itemId)) || ({})
+        }
+        function start(itemId, option) {
+            testCase.plays.push(["download", itemId, option.label])
         }
     }
 
@@ -203,6 +220,9 @@ TestCase {
                 "personImageTag": String(person && person.imageTag || "")
             }
         }
+        function openDownloads(itemId) {
+            testCase.plays.push(["openDownloads", itemId])
+        }
         function openItemMenu(item, anchor, context) {
             testCase.menus.push(context)
             return true
@@ -258,6 +278,7 @@ TestCase {
 
     function initTestCase() {
         SurfaceFixture.install("Sources", sources)
+        SurfaceFixture.install("Downloads", downloads)
         SurfaceFixture.install("App", app)
         SurfaceFixture.install("Content", content)
         SurfaceFixture.install("Browse", browse)
@@ -280,6 +301,9 @@ TestCase {
         testCase.width = 1440
         testCase.height = 900
         plays = []
+        sources.versions = []
+        downloads.jobs = []
+        downloads.enabled = true
         seriesOpens = []
         personOpens = []
         detailOpens = []
@@ -696,6 +720,109 @@ TestCase {
         compare(page.metadataLine(), "2024 / Collection")
         const boxPlayed = findChild(page, "detailPlayedAction")
         verify(boxPlayed !== null && boxPlayed.visible)
+    }
+
+    function downloadFilm() {
+        return {
+            "movieId": "01234567:detail-film",
+            "itemType": "Movie",
+            "title": "Fallen Garden",
+            "playable": true
+        }
+    }
+
+    function test_downloadButton() {
+        openDetails(downloadFilm())
+        const button = findChild(page, "detailDownloadAction")
+        verify(!button.visible, "a source without downloads offers none")
+
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        tryVerify(() => button.visible)
+        compare(button.accessibleName, "Download")
+        const actions = page.orderedActions()
+        compare(actions.indexOf(button), actions.length - 2, "the next stop after favourite, before More")
+        page.focusActionIndex(actions.indexOf(button))
+        page.activate()
+        compare(plays, [["download", "01234567:detail-film", "Original"]], "one version starts at once")
+
+        plays = []
+        sources.versions = [
+                    {
+                        label: "Original"
+                    },
+                    {
+                        label: "Converted"
+                    }
+                ]
+        waitForRendering(page)
+        mouseClick(button)
+        compare(plays, [["openDownloads", "01234567:detail-film"]], "several versions are asked about")
+
+        downloads.enabled = false
+        verify(!button.visible, "downloads turned off")
+    }
+
+    function test_downloadButtonStates_data() {
+        return [
+                    {
+                        tag: "queued",
+                        icon: "downloading",
+                        name: "Waiting to download"
+                    },
+                    {
+                        tag: "preparing",
+                        icon: "downloading",
+                        name: "Preparing download"
+                    },
+                    {
+                        tag: "downloading",
+                        icon: "downloading",
+                        name: "Downloading, 42%"
+                    },
+                    {
+                        tag: "paused",
+                        icon: "pause_circle",
+                        name: "Download paused"
+                    },
+                    {
+                        tag: "failed",
+                        icon: "error",
+                        name: "Download failed",
+                        color: ThemeModule.Theme.errorText
+                    },
+                    {
+                        tag: "complete",
+                        icon: "download_done",
+                        name: "Downloaded",
+                        color: ThemeModule.Theme.accent
+                    }
+                ]
+    }
+    function test_downloadButtonStates(data) {
+        // A finished file stays reachable with downloads turned off.
+        downloads.enabled = false
+        downloads.jobs = [
+                    {
+                        id: "job",
+                        itemId: "01234567:detail-film",
+                        state: data.tag,
+                        received: 42,
+                        total: 100
+                    }
+                ]
+        openDetails(downloadFilm())
+        const button = findChild(page, "detailDownloadAction")
+        verify(button.visible)
+        compare(button.iconName, data.icon)
+        compare(button.accessibleName, data.name)
+        if (data.color)
+            compare(button.iconColor, data.color)
+        page.activateDownload()
+        compare(plays, [["openDownloads", "01234567:detail-film"]])
     }
 
     // The backdrop of a source that sends its token as a header has no

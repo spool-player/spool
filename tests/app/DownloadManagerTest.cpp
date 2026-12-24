@@ -768,9 +768,9 @@ export function createSource(config, sourceHost) {
             int jobsSeen = jobsBefore;
             const auto counter = QObject::connect(&downloads, &DownloadManager::changed, &app,
                 [&] { jobsSeen = std::max(jobsSeen, static_cast<int>(downloads.jobs().size())); });
-            downloads.open(multiEp1, {}, sharedFile);
+            downloads.open(multiEp1, { { "mediaFileId", sharedFile } });
             downloads.start(multiEp1, multiOption);
-            downloads.open(multiEp2, {}, sharedFile);
+            downloads.open(multiEp2, { { "mediaFileId", sharedFile } });
             downloads.start(multiEp2, multiOption);
             const QString joinedJobId = downloads.statusFor(multiEp1).value("id").toString();
             waitUntil([&] { return downloads.statusFor(multiEp1).value("state").toString() == "complete"; },
@@ -808,7 +808,8 @@ export function createSource(config, sourceHost) {
             legacy.setEnabled(true);
             require(legacy.statusFor(multiEp1, { multiEp1, multiEp2 }).value("id").toString() == legacyJobId,
                 "a multi-episode row finds its file's download made before file IDs existed");
-            legacy.open(multiEp1, { multiEp1, multiEp2 }, sharedFile);
+            legacy.open(
+                multiEp1, { { "coveredItemIds", QStringList { multiEp1, multiEp2 } }, { "mediaFileId", sharedFile } });
             legacy.start(multiEp1, multiOption);
             legacy.close();
             require(legacy.jobs().size() == 1 && legacy.statusFor(multiEp1).value("id").toString() == legacyJobId,

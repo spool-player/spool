@@ -7,6 +7,7 @@ import "../primitives"
 import "../primitives/Artwork.js" as Artwork
 import "../primitives/ItemTypes.js" as ItemTypes
 import "../primitives/ModelAccess.js" as ModelAccess
+import "../shell/DownloadStatus.js" as DownloadStatus
 import "../shell/ItemActivation.js" as ItemActivation
 import "../shell/RoutePolicy.js" as RoutePolicy
 import "SourceChoices.js" as SourceChoices
@@ -108,6 +109,21 @@ FocusScope {
             "detail": SourceChoices.detail(row)
         }
     })
+
+    // The title's file on this device, or on its way here.
+    readonly property var downloadJob: {
+        void Downloads.jobs
+        return Downloads.supported && item.movieId ? Downloads.statusFor(String(item.movieId), item.coveredItemIds
+                                                                         || []) : ({})
+    }
+    property int downloadSupportRevision: 0
+    readonly property var downloadOptions: {
+        void downloadSupportRevision
+        return Downloads.supported && Downloads.enabled && item.movieId && ItemTypes.isPlayable(item) ? Sources.downloadOptions(
+                                                                                                            String(item.movieId)) :
+                                                                                                        []
+    }
+    readonly property bool showDownload: DownloadStatus.phase(downloadJob) !== "" || downloadOptions.length > 0
 
     readonly property bool hasProgress: Number(item.resumeTicks || 0) > 0 && Number(item.runtimeTicks || 0) > 0
     readonly property string lane: Metrics.lane(width)
@@ -285,6 +301,7 @@ FocusScope {
             })
         }
         function onCapabilitySupportChanged(accountId) {
+            root.downloadSupportRevision += 1
             if (root.overflowOpen)
                 root.loadProviderActions()
         }
@@ -1281,10 +1298,10 @@ FocusScope {
     }
 
     function orderedActions() {
-        return [primaryAction, restartAction, sourceAction, playedAction, favoriteAction, menuAction].filter(function (
-            action) {
-            return action.visible
-        })
+        return [primaryAction, restartAction, sourceAction, playedAction, favoriteAction, downloadAction,
+                menuAction].filter(function (action) {
+                    return action.visible
+                })
     }
 
     function focusActionIndex(index) {
@@ -1365,6 +1382,15 @@ FocusScope {
         if (!item.movieId)
             return
         ItemState.setFavorite(item.movieId, !favoriteState)
+    }
+
+    // One version needs no question; anything already under way opens where it
+    // can be paused, played or deleted.
+    function activateDownload() {
+        if (DownloadStatus.phase(downloadJob) === "" && downloadOptions.length === 1)
+            Downloads.start(String(item.movieId), downloadOptions[0], DownloadStatus.about(item))
+        else if (shell)
+            shell.openDownloads(String(item.movieId), downloadAction, false, item)
     }
 
     function togglePlayed() {
@@ -1632,6 +1658,8 @@ FocusScope {
                 togglePlayed()
             else if (action === favoriteAction)
                 toggleFavorite()
+            else if (action === downloadAction)
+                activateDownload()
             else if (action === menuAction)
                 toggleOverflow()
             else if (action === restartAction)
@@ -2230,6 +2258,20 @@ FocusScope {
                             checked: root.favoriteState
                             enabledButton: Boolean(root.item.movieId)
                             onActivated: root.toggleFavorite()
+                        }
+
+                        IconAction {
+                            id: downloadAction
+                            objectName: "detailDownloadAction"
+                            iconName: DownloadStatus.icon(root.downloadJob)
+                            label: DownloadStatus.label(root.downloadJob)
+                            checked: DownloadStatus.phase(root.downloadJob) === "done"
+                            Binding on iconColor {
+                                when: DownloadStatus.phase(root.downloadJob) === "failed"
+                                value: Theme.errorText
+                            }
+                            visible: root.showDownload
+                            onActivated: root.activateDownload()
                         }
 
                         IconAction {

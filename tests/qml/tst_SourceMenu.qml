@@ -57,6 +57,13 @@ TestCase {
     }
 
     QtObject {
+        id: downloads
+        property bool supported: false
+        property bool enabled: false
+        property var jobs: []
+    }
+
+    QtObject {
         id: app
         property bool busy: false
         property string busyText: ""
@@ -233,6 +240,7 @@ TestCase {
 
     function initTestCase() {
         SurfaceFixture.install("Sources", sources)
+        SurfaceFixture.install("Downloads", downloads)
         SurfaceFixture.install("App", app)
         SurfaceFixture.install("Content", content)
         SurfaceFixture.install("Browse", browse)

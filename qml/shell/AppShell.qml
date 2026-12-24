@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Spool
 import "../theme"
 import "../primitives"
+import "DownloadStatus.js" as DownloadStatus
 import "RoutePolicy.js" as RoutePolicy
 
 KeyRouter {
@@ -1070,9 +1071,7 @@ KeyRouter {
     function openDownloads(itemId, returnFocus, destination, item) {
         downloadsReturnFocus = returnFocus || navigationTarget
         downloadsDestinationRequested = Boolean(destination)
-        const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
-        const fileId = item && item.mediaFileId ? String(item.mediaFileId) : ""
-        Downloads.open(itemId || "", fileItems, fileId)
+        Downloads.open(itemId || "", DownloadStatus.about(item))
     }
 
     Connections {
