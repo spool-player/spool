@@ -13,6 +13,7 @@ Item {
     property var actionCallback: null
     property bool playbackNotice: false
     property bool retryInPlayer: false
+    property var fallbackTarget: null
     property bool actionFocused: retryActionVisible
     readonly property bool retryActionVisible: playbackNotice && actionText.length > 0
     property var app: typeof App !== "undefined" ? App : null
@@ -122,9 +123,15 @@ Item {
             triggerAction()
     }
 
-    function routeKey(key, phase, repeat) {
-        if (!retryActionVisible || (key !== Qt.Key_Back && !InputKeys.isDirection(key)))
+    function routeKey(key, phase, repeat, modifiers = Qt.NoModifier) {
+        if (!retryActionVisible)
             return false
+        // Once the page starts handling a key (for example a channel number),
+        // OK belongs to that page again.
+        if (key !== Qt.Key_Back && !InputKeys.isDirection(key)) {
+            if (!fallbackTarget || !fallbackTarget.routeKey || !fallbackTarget.routeKey(key, phase, repeat, modifiers))
+                return false
+        }
         if (!repeat && (phase === "press" || key === Qt.Key_Back)) {
             timer.stop()
             showNext()
