@@ -780,6 +780,13 @@ void HomeModelController::updateResumeTicks(const QString& itemId, qint64 positi
     }
 }
 
+bool HomeModelController::showsResumeItem(const QString& itemId) const
+{
+    const auto& items = m_resumeItems.movies();
+    return std::any_of(
+        items.cbegin(), items.cend(), [&itemId](const MovieItem& item) { return itemCoversId(item, itemId); });
+}
+
 void HomeModelController::updateFavorite(const QString& itemId, bool favorite)
 {
     m_resumeItems.updateFavorite(itemId, favorite);

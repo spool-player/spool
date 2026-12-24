@@ -22,13 +22,6 @@ Item {
 
     Component.onCompleted: SystemPerformance.observe(root)
 
-    function formatBytes(bytes) {
-        const value = Math.max(0, Number(bytes || 0))
-        if (value >= 1024 * 1024 * 1024)
-            return (value / (1024 * 1024 * 1024)).toFixed(1) + " GiB"
-        return Math.round(value / (1024 * 1024)) + " MiB"
-    }
-
     // A platform with no sampler reports zero for everything, and "0.0%" next
     // to stuttering playback reads as a measurement rather than an absence.
     function cpu(value) {
@@ -130,12 +123,12 @@ Item {
                       + "  " + SystemPerformance.loadFifteen.toFixed(2)
             }
             DiagnosticLine {
-                text: "App memory  " + root.formatBytes(SystemPerformance.processRssBytes) + " RSS  " + root.formatBytes(
+                text: "App memory  " + Format.bytes(SystemPerformance.processRssBytes) + " RSS  " + Format.bytes(
                           SystemPerformance.processAnonymousBytes) + " anon"
             }
             DiagnosticLine {
-                text: "System memory  " + root.formatBytes(SystemPerformance.systemUsedBytes) + " / " + root.formatBytes(
-                          SystemPerformance.systemTotalBytes) + "  free " + root.formatBytes(
+                text: "System memory  " + Format.bytes(SystemPerformance.systemUsedBytes) + " / " + Format.bytes(
+                          SystemPerformance.systemTotalBytes) + "  free " + Format.bytes(
                           SystemPerformance.systemAvailableBytes)
             }
             DiagnosticLine {

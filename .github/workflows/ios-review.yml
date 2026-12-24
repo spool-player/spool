@@ -8,9 +8,6 @@ on:
         default: false
   workflow_call:
     inputs:
-      queue_passed:
-        type: boolean
-        default: false
       cache_only:
         type: boolean
         default: false
@@ -18,8 +15,6 @@ on:
         description: "Use release artifact retention; the device IPA remains unsigned"
         type: boolean
         default: false
-  push:
-    branches: [feature/ios]
 permissions:
   contents: read
 jobs:
@@ -31,15 +26,14 @@ jobs:
       fail-fast: false
       matrix:
         arch: [arm64]
-        # The queue covers the simulator. Master builds the missing device IPA.
-        sdk: ${{ fromJSON((contains(fromJSON('["pull_request","merge_group"]'), github.event_name) || (github.event_name == 'schedule' && !inputs.cache_only)) && '["iphonesimulator"]' || inputs.queue_passed && '["iphoneos"]' || '["iphoneos","iphonesimulator"]') }}
+        sdk: [iphoneos, iphonesimulator]
     env:
       APPLE_SYSTEM: iOS
       APPLE_SDK: ${{ matrix.sdk }}
       APPLE_ARCH: ${{ matrix.arch }}
       APPLE_BUILD: build/apple/${{ matrix.sdk }}-${{ matrix.arch }}
       APPLE_MPV_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-${{ matrix.arch }}/mpv-prefix
-      SPOOL_CACHE_WRITE: ${{ (inputs.cache_only || github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
+      SPOOL_CACHE_WRITE: ${{ !inputs.release && (inputs.cache_only || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -123,7 +117,6 @@ jobs:
           SPOOL_APPLE_APP_STORE: 'OFF'
         run: /usr/bin/time -l bash tools/build-ios.sh
       - name: Save pinned source downloads
-        # Master writes the archive cache; pull requests only read it.
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' && !inputs.release && steps.pinned-sources.outputs.cache-hit != 'true' && hashFiles('build/downloads/fetchcontent/*') != '' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:

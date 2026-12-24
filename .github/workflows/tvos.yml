@@ -4,26 +4,15 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
-      queue_passed:
-        type: boolean
-        default: false
       cache_only:
         type: boolean
         default: false
       release:
         type: boolean
         default: false
-  push:
-    branches: [feature/tvos]
 
 permissions:
   contents: read
-
-concurrency:
-  # Only a newer pull request head cancels; master and tag runs each keep
-  # their own group, so a later push never cancels an earlier one.
-  group: tvos-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ github.event_name != 'pull_request' && format('-{0}', github.sha) || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   tvos:
@@ -33,8 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The queue covers the simulator. Master builds the missing device IPA.
-        sdk: ${{ fromJSON((contains(fromJSON('["pull_request","merge_group"]'), github.event_name) || (github.event_name == 'schedule' && !inputs.cache_only)) && '["appletvsimulator"]' || inputs.queue_passed && '["appletvos"]' || '["appletvos","appletvsimulator"]') }}
+        sdk: [appletvos, appletvsimulator]
     env:
       APPLE_SDK: ${{ matrix.sdk }}
       APPLE_ARCH: arm64
@@ -42,7 +30,7 @@ jobs:
       APPLE_BUILD: build/apple/${{ matrix.sdk }}-arm64
       APPLE_MPV_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-arm64/mpv-prefix
       QT_TARGET_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-arm64/qt
-      SPOOL_CACHE_WRITE: ${{ (inputs.cache_only || github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
+      SPOOL_CACHE_WRITE: ${{ !inputs.release && (inputs.cache_only || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
       CODE_SIGNING_ALLOWED: "NO"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
@@ -127,7 +115,6 @@ jobs:
           BUILD_DEPENDENCIES: ${{ steps.app.outputs.cache-hit == 'true' && '0' || 'mpv' }}
         run: /usr/bin/time -l bash tools/build-tvos.sh
       - name: Save pinned source downloads
-        # Master writes the archive cache; pull requests only read it.
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' && !inputs.release && steps.pinned-sources.outputs.cache-hit != 'true' && hashFiles('build/downloads/fetchcontent/*') != '' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:

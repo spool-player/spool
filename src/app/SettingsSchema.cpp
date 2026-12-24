@@ -78,8 +78,6 @@ namespace {
         { "opengl", "OpenGL" },
     };
     constexpr SettingChoice kAccentChoices[] = { { "0", "Blue" }, { "1", "Purple" }, { "2", "Indigo" } };
-    constexpr SettingChoice kRailLabelChoices[]
-        = { { "Never", "Never" }, { "On focus", "On focus" }, { "Always", "Always" } };
     constexpr SettingChoice kTextRenderModeChoices[] = { { "0", "Standard" }, { "1", "Curve" } };
     constexpr SettingChoice kProviderUpdateChoices[]
         = { { "auto", "Automatic" }, { "ask", "Ask first" }, { "manual", "Only when I check" } };
@@ -143,7 +141,7 @@ namespace {
         { "skipBack30", "Skip back 30 s" }, { "skipForward30", "Skip forward 30 s" },
         { "skipBack90", "Skip back 90 s" }, { "skipForward90", "Skip forward 90 s" },
         { "skipBackAndEnableSubs", "Skip back 10 s + enable subs" }, { "skipSegment", "Skip intro / outro" },
-        { "showInfo", "Show info" }, { "stop", "Stop playback" } };
+        { "guide", "Open guide" }, { "showInfo", "Show info" }, { "stop", "Stop playback" } };
 
     SettingSpec toggleSpec(const char *key, const char *group, const char *title, const char *description,
         bool defaultOn, SettingTarget target)
@@ -355,7 +353,7 @@ namespace {
     {
         static const QStringList keys { QStringLiteral("i18n/locale"), QStringLiteral("theme/accent"),
             QStringLiteral("theme/reducedMotion"), QStringLiteral("theme/technicalMetadata"),
-            QStringLiteral("theme/railLabels"), QStringLiteral("audio/language"), QStringLiteral("audio/trackMode"),
+            QStringLiteral("audio/language"), QStringLiteral("audio/trackMode"),
             QStringLiteral("playback/rememberSeriesAudioTrack"), QString::fromLatin1(kAutoAdvanceEpisodesKey),
             QString::fromLatin1(AudioFilters::ProfileKey), QStringLiteral("playback/autoSkipIntro"),
             QStringLiteral("playback/autoSkipCredits"), QStringLiteral("playback/preferRemux"),
@@ -466,9 +464,6 @@ const QVector<SettingSpec>& settingSpecs()
                 .onApple(),
             selectSpec("theme/technicalMetadata", "Appearance", "Technical details",
                 "Codec, resolution, and audio format", "Always", kTechnicalMetadataChoices, SettingTarget::External)
-                .advanced(),
-            selectSpec("theme/railLabels", "Appearance", "Navigation labels", "", "On focus", kRailLabelChoices,
-                SettingTarget::External)
                 .advanced(),
             toggleSpec("theme/antialiasedText", "Appearance", "Smooth text", "", true, SettingTarget::External)
                 .advanced(),

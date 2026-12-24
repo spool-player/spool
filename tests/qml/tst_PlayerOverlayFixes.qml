@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import Spool
 import "../../qml/pages" as Pages
 import "../../qml/shell" as Shell
 import "../../qml/theme" as ThemeModule
@@ -31,7 +32,13 @@ TestCase {
         id: app
         property bool busy: false
         property bool playbackTransition: false
+        property bool playbackRetrying: false
+        property bool hasOneShotFiles: false
         property string busyText: ""
+        property int retryCalls: 0
+        function retryPlayback() {
+            ++retryCalls
+        }
         property var playbackAlternates: []
         property var upNextItem: ({
                                       "title": ""
@@ -115,9 +122,26 @@ TestCase {
 
     QtObject {
         id: capabilities
+        property bool liveTv: true
         property bool streamQuality: true
         property bool segments: true
         property bool groupPlayback: false
+    }
+
+    QtObject {
+        id: group
+        property bool enabled: false
+        property bool waitingForPlayback: false
+        property string repeatMode: "RepeatNone"
+        property bool shuffled: false
+        property bool ignoreWait: false
+        property bool busy: false
+        property string groupId: ""
+        property string groupName: ""
+        property var groups: []
+        signal groupChanged
+        function refreshGroups() {
+        }
     }
 
     QtObject {
@@ -238,10 +262,15 @@ TestCase {
         function toggleMuted() {
             muted = !muted
         }
+        function adjustVolume(delta) {
+            volume = Math.max(0, Math.min(100, volume + delta))
+        }
         function setVolume(v) {
             volume = v
         }
+        property int stopCalls: 0
         function stopWithReason() {
+            ++stopCalls
         }
         function toggleDebugOsd() {
             debugOsdVisible = !debugOsdVisible
@@ -257,7 +286,16 @@ TestCase {
         id: liveTv
         property var targetChannel: ({})
         property string pendingNumber: ""
+        function offers(itemId) {
+            return itemId === "mov-01"
+        }
         signal numberNotFound(string number)
+        function enterDigit(digit) {
+            pendingNumber += digit
+        }
+        function enterSeparator() {
+            pendingNumber += "."
+        }
     }
 
     ListModel {
@@ -281,11 +319,13 @@ TestCase {
 
     QtObject {
         id: playQueue
+        signal queueChanged
         property int count: 2
         property int currentIndex: 0
         property bool hasPlaylistItems: true
         property bool canGoPrevious: true
         property bool canGoNext: true
+        property bool shuffled: false
         property string repeatMode: "RepeatNone"
         property var outline: playQueueOutline
         property var currentEntry: ({
@@ -334,11 +374,27 @@ TestCase {
         }
     }
 
+    TestScreenshot {
+        id: screenshot
+    }
+
     Component {
         id: overlayComponent
         Pages.PlayerOverlayPage {
             width: testCase.width
             height: testCase.height
+        }
+    }
+
+    Component {
+        id: framedOverlayComponent
+        Rectangle {
+            property alias overlay: innerOverlay
+            color: "#141820"
+            Pages.PlayerOverlayPage {
+                id: innerOverlay
+                anchors.fill: parent
+            }
         }
     }
 
@@ -358,6 +414,7 @@ TestCase {
         SurfaceFixture.install("Home", home)
         SurfaceFixture.install("Settings", settings)
         SurfaceFixture.install("ProviderCapabilities", capabilities)
+        SurfaceFixture.install("Group", group)
         SurfaceFixture.install("NativeWindow", nativeWindow)
         SurfaceFixture.install("Player", player)
         SurfaceFixture.install("LiveTv", liveTv)
@@ -377,7 +434,12 @@ TestCase {
 
         app.playingItemId = "mov-01"
         app.playbackTransition = false
+        app.playbackRetrying = false
+        app.hasOneShotFiles = false
+        app.retryCalls = 0
+        player.stopCalls = 0
         player.sessionActive = true
+        capabilities.liveTv = true
         player.live = false
         player.seekable = true
         player.fileLoaded = true
@@ -404,10 +466,19 @@ TestCase {
         player.currentChapter = 0
         player.selectedAudioIndex = 0
         player.selectedSubtitleIndex = 0
+        player.volume = 100
+        player.muted = false
+        player.audioPassthroughEnabled = false
+        player.errorText = ""
+        player.playbackSpeed = 1
+        player.effectivePlaybackSpeed = 1
         player.debugOsdVisible = false
         liveTv.targetChannel = ({})
         liveTv.pendingNumber = ""
         playQueue.count = 2
+        playQueue.shuffled = false
+        capabilities.groupPlayback = false
+        group.enabled = false
         playQueue.currentEntry = {
             "movieId": "mov-01",
             "title": "Horizon Drift",
@@ -742,6 +813,8 @@ TestCase {
         compare(Utils.find(seekBar, it => it.objectName === "seekPositionLabel").text, "0:01")
         compare(durationLabel.text, "")
         compare(overlay.overlayTitle, "", "Live title line is empty when no programme title")
+        liveTv.targetChannel = {}
+        verify(!findChild(banner, "liveChannelName").visible, "a blank channel name takes no space")
     }
 
     function liveOverlay(seekable) {
@@ -760,6 +833,13 @@ TestCase {
         verify(overlay)
         overlay.hideControls()
         return overlay
+    }
+
+    function test_liveSubchannelNumber() {
+        const overlay = liveOverlay(false)
+        for (const key of [Qt.Key_1, Qt.Key_1, Qt.Key_Period, Qt.Key_1])
+            verify(overlay.routeKey(key, "press", false, Qt.NoModifier))
+        compare(liveTv.pendingNumber, "11.1")
     }
 
     function test_liveSeekableKeysButtonsAndRemoteReadout() {
@@ -939,5 +1019,585 @@ TestCase {
         diag.anchorBottom = true
         diag.bottomInset = 200
         verify(panel.y + panel.height <= diag.height - 200, "Diagnostics moves to bottom-right above controls")
+    }
+
+    function fitPointerViewport(preferredWidth = 960) {
+        // Desktop runners can clamp the Quick Test window below 1440 x 900.
+        testCase.width = Math.min(preferredWidth, testCase.Window.window.width)
+        testCase.height = Math.min(600, testCase.Window.window.height)
+        ThemeModule.Metrics.viewportWidth = testCase.width
+        ThemeModule.Metrics.viewportHeight = testCase.height
+    }
+
+    function test_settingsMenuScroll_data() {
+        return [
+                    {
+                        tag: "phone"
+                    },
+                    {
+                        tag: "tv"
+                    },
+                    {
+                        tag: "desktop"
+                    }
+                ]
+    }
+
+    function test_settingsMenuScroll(data) {
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        try {
+            Platform.isTV = data.tag === "tv"
+            Platform.touchscreen = data.tag === "phone"
+            ThemeModule.Metrics.coarsePointer = Platform.touchscreen
+            fitPointerViewport(Platform.touchscreen ? 412 : 960)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            overlay.openMenu("debug")
+            const view = Utils.list(findChild(overlay, "playerOptionMenu"))
+            verify(view)
+            waitForRendering(overlay)
+            verify(view.contentHeight > view.height)
+
+            // A stationary pointer must not take focus as rows scroll beneath it.
+            const x = view.width / 3
+            mouseMove(view, x, 10)
+            for (let i = 0; i < view.count; ++i) {
+                if (i > 0)
+                    verify(overlay.routeKey(Qt.Key_Down, "press", false))
+                waitForRendering(overlay)
+                compare(view.currentIndex, i)
+                const row = rectIn(view.currentItem, view)
+                verify(row.y >= -1 && row.y + row.height <= view.height + 1, "row " + i + " is fully visible")
+            }
+            // ListView refines its origin as it loads the taller stepper rows.
+            for (let notch = 0; notch < view.count && !view.atYBeginning; ++notch) {
+                mouseWheel(view, x, view.height / 2, 0, 120)
+                wait(120)
+            }
+            tryVerify(() => view.atYBeginning, 2000, "wheel returns to the first row")
+
+            const touch = touchEvent(view)
+            for (let drag = 0; drag < 6 && !view.atYEnd; ++drag) {
+                touch.press(0, view, x, view.height - 10).commit()
+                for (let step = 1; step <= 6; ++step) {
+                    wait(16)
+                    touch.move(0, view, x, view.height - 10 - (view.height - 20) * step / 6).commit()
+                }
+                touch.release(0, view, x, 10).commit()
+                tryVerify(() => !view.moving)
+            }
+            verify(view.atYEnd, "touch reaches the last row")
+            compare(overlay.menuKind, "debug")
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+        }
+    }
+
+    function test_volumeAndMuteRowsOnTouchAndTvOnly() {
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        try {
+            // Desktop: volume stays in transport bar, not duplicated in settings menu.
+            Platform.isTV = false
+            Platform.touchscreen = false
+            const desktopOverlay = createTemporaryObject(overlayComponent, testCase)
+            verify(desktopOverlay)
+            verify(!desktopOverlay.debugOptions.some(o => o.action === "volume" || o.action === "mute"),
+                   "desktop menu must not show Volume or Mute rows")
+
+            // Touch: Volume stepper (0..100 step 5) + Mute toggle with "App volume".
+            testCase.width = 412
+            testCase.height = 915
+            ThemeModule.Metrics.viewportWidth = 412
+            ThemeModule.Metrics.viewportHeight = 915
+            ThemeModule.Metrics.zoomPercent = 150
+            ThemeModule.Metrics.coarsePointer = true
+            Platform.isTV = false
+            Platform.touchscreen = true
+            const touchOverlay = createTemporaryObject(overlayComponent, testCase)
+            verify(touchOverlay)
+            touchOverlay.openMenu("debug")
+            tryVerify(() => touchOverlay.menuKind === "debug")
+            const volumeIdx = touchOverlay.debugOptions.findIndex(o => o.action === "volume")
+            const muteIdx = touchOverlay.debugOptions.findIndex(o => o.action === "mute")
+            verify(volumeIdx >= 0 && muteIdx >= 0, "touch menu must expose Volume and Mute rows")
+            compare(touchOverlay.menuDetail(volumeIdx), "App volume")
+            compare(touchOverlay.menuDetail(muteIdx), "Off")
+
+            waitForRendering(touchOverlay)
+            const menuPanel = Utils.find(touchOverlay, it => it.objectName === "playerOptionMenu")
+            verify(menuPanel)
+            const menuList = Utils.list(menuPanel)
+            verify(menuList)
+            menuList.currentIndex = volumeIdx
+            menuList.positionViewAtIndex(volumeIdx, ListView.Contain)
+            waitForRendering(touchOverlay)
+            const volRow = menuList.itemAtIndex(volumeIdx)
+            verify(volRow && volRow.stepperVisible)
+            for (const action of ["speed", "volume"]) {
+                const row = menuList.itemAtIndex(touchOverlay.debugOptions.findIndex(o => o.action === action))
+                for (const name of ["menuRowStepperDecrease", "menuRowStepperIncrease"]) {
+                    const button = findChild(row, name)
+                    const target = Math.max(48, touchOverlay.dp(48))
+                    verify(button.width >= target && button.height >= target, action
+                           + " touch target must be at least 48 dp")
+                    verify(row.stepperPillHeight >= target, action + " pill must be at least 48 dp")
+                }
+            }
+            const speedLabel = Utils.find(menuPanel, it => it.visible && it.text === "Playback speed")
+            verify(speedLabel && !speedLabel.truncated, "stack the stepper before truncating Playback speed")
+            compare(volRow.stepperText, "100%")
+            volRow.decreaseRequested()
+            compare(player.volume, 95)
+            compare(volRow.stepperText, "95%")
+            volRow.increaseRequested()
+            compare(player.volume, 100)
+            // Clamps at 100 and 0.
+            volRow.increaseRequested()
+            compare(player.volume, 100)
+            player.volume = 0
+            volRow.decreaseRequested()
+            compare(player.volume, 0)
+
+            touchOverlay.activateMenuItem(muteIdx)
+            verify(player.muted, "activating Mute toggles player.muted on")
+            verify(touchOverlay.menuItemSelected(muteIdx))
+            compare(touchOverlay.menuDetail(muteIdx), "On")
+            touchOverlay.activateMenuItem(muteIdx)
+            verify(!player.muted, "activating Mute toggles player.muted off")
+
+            // TV remote: Left/Right on Volume steps by 5; OK on Mute toggles mute.
+            testCase.width = 1440
+            testCase.height = 900
+            ThemeModule.Metrics.viewportWidth = 1440
+            ThemeModule.Metrics.viewportHeight = 900
+            ThemeModule.Metrics.zoomPercent = 100
+            ThemeModule.Metrics.coarsePointer = false
+            Platform.isTV = true
+            Platform.touchscreen = false
+            player.volume = 50
+            player.muted = false
+            const tvOverlay = createTemporaryObject(overlayComponent, testCase)
+            verify(tvOverlay)
+            tvOverlay.openMenu("debug")
+            tryVerify(() => tvOverlay.menuKind === "debug")
+            const tvMenuPanel = Utils.find(tvOverlay, it => it.objectName === "playerOptionMenu")
+            const tvList = Utils.list(tvMenuPanel)
+            const tvVolIdx = tvOverlay.debugOptions.findIndex(o => o.action === "volume")
+            const tvMuteIdx = tvOverlay.debugOptions.findIndex(o => o.action === "mute")
+            verify(tvVolIdx >= 0 && tvMuteIdx >= 0, "TV menu must expose Volume and Mute rows")
+            tvList.currentIndex = tvVolIdx
+            verify(tvOverlay.routeKey(Qt.Key_Left, "press", false))
+            compare(player.volume, 45)
+            verify(tvOverlay.routeKey(Qt.Key_Right, "press", false))
+            compare(player.volume, 50)
+            tvList.currentIndex = tvMuteIdx
+            tvOverlay.activate()
+            verify(player.muted)
+
+            // Hidden when audio passthrough bypasses mpv software gain.
+            player.audioPassthroughEnabled = true
+            verify(!tvOverlay.debugOptions.some(o => o.action === "volume" || o.action === "mute"),
+                   "passthrough must hide Volume and Mute rows")
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+        }
+    }
+
+    function test_shuffleRowInMenuAndHiddenWhenSingleOrGroup() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.openMenu("debug")
+        tryVerify(() => overlay.menuKind === "debug")
+
+        const repeatIdx = overlay.debugOptions.findIndex(o => o.action === "repeat")
+        const shuffleIdx = overlay.debugOptions.findIndex(o => o.action === "shuffle")
+        verify(repeatIdx >= 0 && shuffleIdx === repeatIdx + 1, "Shuffle row sits beside Repeat")
+        compare(overlay.menuDetail(shuffleIdx), "Off")
+        verify(!overlay.menuItemSelected(shuffleIdx))
+
+        overlay.activateMenuItem(shuffleIdx)
+        verify(playQueue.shuffled, "activating Shuffle turns PlayQueue.shuffled on")
+        compare(overlay.menuDetail(shuffleIdx), "On")
+        verify(overlay.menuItemSelected(shuffleIdx))
+
+        overlay.activateMenuItem(shuffleIdx)
+        verify(!playQueue.shuffled, "activating Shuffle again turns PlayQueue.shuffled off")
+
+        // Single-item queue hides Shuffle.
+        playQueue.count = 1
+        verify(!overlay.debugOptions.some(o => o.action === "shuffle"), "single-item queue hides Shuffle")
+
+        // Group session hides Shuffle even with multiple items.
+        playQueue.count = 3
+        capabilities.groupPlayback = true
+        group.enabled = true
+        verify(!overlay.debugOptions.some(o => o.action === "shuffle"), "group session hides Shuffle")
+    }
+
+    function test_noGuideWithoutLiveTv() {
+        capabilities.liveTv = false
+        player.live = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        let requests = 0
+        overlay.guideRequested.connect(() => ++requests)
+        settings.redButtonAction = "guide"
+        overlay.routeKey(Qt.Key_Red, "press", false)
+        overlay.routeKey(Qt.Key_Red, "release", false)
+        settings.redButtonAction = ""
+        compare(requests, 0)
+        verify(!overlay.utilityActions.includes("guide"))
+    }
+
+    function test_guideFollowsThePlayingAccount() {
+        player.live = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay.utilityActions.includes("guide"))
+        // Another account has Live TV, but this live stream has no guide.
+        app.playingItemId = "other:stream"
+        verify(!overlay.utilityActions.includes("guide"))
+        let requests = 0
+        overlay.guideRequested.connect(() => ++requests)
+        settings.redButtonAction = "guide"
+        overlay.routeKey(Qt.Key_Red, "press", false)
+        overlay.routeKey(Qt.Key_Red, "release", false)
+        settings.redButtonAction = ""
+        compare(requests, 0)
+    }
+
+    function test_liveGuideTargetAndColorKeyAction() {
+        fitPointerViewport()
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.controlsVisible = true
+        waitForRendering(overlay)
+
+        const bar = Utils.find(overlay, it => it.objectName === "playerTransportBar")
+        verify(bar)
+        // Regular film: no Guide button in utility actions.
+        verify(overlay.utilityActions.indexOf("guide") < 0, "film must not show Guide utility action")
+        verify(!bar.actionTarget("guide"))
+
+        // Live channel: Guide target present with live_tv glyph and activates guideRequested.
+        let guideRequests = 0
+        overlay.guideRequested.connect(() => ++guideRequests)
+        player.live = true
+        waitForRendering(overlay)
+        verify(overlay.utilityActions.indexOf("guide") >= 0, "live session exposes Guide utility action")
+        compare(overlay.actionIcon("guide"), "live_tv")
+        compare(overlay.actionTooltip("guide"), "Guide")
+        // Switching to live rebuilds the row. A delegate can exist before
+        // the layout has assigned its hit area.
+        tryVerify(() => {
+            const button = bar.actionTarget("guide")
+            return button && button.visible && button.width > 0 && button.height > 0
+        }, 5000, "transport bar lays out Guide on a live stream")
+        const guideBtn = bar.actionTarget("guide")
+
+        // Remote focus + OK triggers guideRequested.
+        overlay.focusZone = "actions"
+        overlay.actionIndex = overlay.barActions.indexOf("guide")
+        overlay.activate()
+        compare(guideRequests, 1)
+
+        // Touch/mouse tap triggers guideRequested.
+        mouseClick(guideBtn, guideBtn.width / 2, guideBtn.height / 2)
+        compare(guideRequests, 2)
+
+        // Colour key mapped to "guide" triggers guideRequested.
+        settings.redButtonAction = "guide"
+        overlay.controlsVisible = false
+        verify(overlay.routeKey(Qt.Key_Red, "press", false))
+        verify(overlay.routeKey(Qt.Key_Red, "release", false))
+        compare(guideRequests, 3)
+        settings.redButtonAction = ""
+    }
+
+    function test_renderErrorPinsControlsAndFocusesRetry() {
+        fitPointerViewport()
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        Platform.isTV = true
+        Platform.touchscreen = false
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            overlay.controlsVisible = false
+            waitForRendering(overlay)
+
+            // Setting an error pins controls, focuses "Try again", and prevents fade-out.
+            player.errorText = "Video output failed."
+            waitForRendering(overlay)
+            verify(overlay.isPinned(), "error state must pin controls")
+            verify(overlay.controlsVisible, "error state must reveal controls")
+            verify(!overlay.hideControls(), "autohide must not dismiss controls while error is shown")
+            compare(overlay.focusZone, "errorRetry")
+
+            const errText = Utils.find(overlay, it => it.objectName === "playerErrorText")
+            const retryBtn = Utils.find(overlay, it => it.objectName === "playerRetryButton")
+            const retryingLbl = Utils.find(overlay, it => it.objectName === "playerRetryingLabel")
+            verify(errText && errText.visible && errText.text === "Video output failed.")
+            verify(retryBtn && retryBtn.visible, "Try again button must be visible on error")
+            compare(retryBtn.text, "Try again")
+            verify(retryBtn.mapToItem(errText, 0, 0).x <= errText.implicitWidth + overlay.dp(32),
+                   "keep the retry action next to the error on a wide screen")
+            verify(retryBtn.focused, "Try again button must be focused when error appears")
+            verify(!retryingLbl || !retryingLbl.visible)
+
+            // Activating via remote OK calls App.retryPlayback().
+            overlay.activate()
+            compare(app.retryCalls, 1)
+
+            // Tapping / clicking Try again also calls App.retryPlayback().
+            mouseClick(retryBtn, retryBtn.width / 2, retryBtn.height / 2)
+            compare(app.retryCalls, 2)
+
+            // A render error can keep the player open during a manual retry.
+            app.playbackRetrying = true
+            waitForRendering(overlay)
+            verify(!retryBtn.visible, "Try again button must hide during automatic retry")
+            verify(retryingLbl && retryingLbl.visible, "Trying again... label must show during automatic retry")
+            compare(retryingLbl.text, "Trying again...")
+            overlay.activate()
+            compare(app.retryCalls, 2, "activating while auto-retrying must not double-retry")
+
+            // A retry that fails before replacing the surface restores focus.
+            app.playbackRetrying = false
+            waitForRendering(overlay)
+            verify(retryBtn.visible && retryBtn.focused)
+            compare(overlay.focusZone, "errorRetry")
+
+            // Back still leaves playback even though controls are pinned by the error.
+            verify(overlay.back())
+            compare(player.stopCalls, 1)
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+        }
+    }
+
+    function test_groupDriftDoesNotAnnounceSpeed() {
+        capabilities.groupPlayback = true
+        group.enabled = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        player.effectivePlaybackSpeed = 1.03
+        const feedback = findChild(overlay, "playerSpeedFeedback")
+        verify(feedback && !feedback.visible)
+        player.effectivePlaybackSpeed = 1
+        verify(!feedback.visible)
+    }
+
+    function test_renderErrorKeepsLentFileOpenUntilBack() {
+        app.hasOneShotFiles = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.controlsVisible = false
+        player.errorText = "Video output failed."
+        verify(overlay.controlsVisible && overlay.isPinned())
+        verify(!findChild(overlay, "playerRetryButton").visible)
+        verify(overlay.focusZone !== "errorRetry")
+        const error = findChild(overlay, "playerErrorText")
+        verify(error.visible && error.text.includes("Open it again from the other app"))
+        overlay.retryPlayback()
+        compare(app.retryCalls, 0)
+        compare(player.stopCalls, 0)
+        verify(overlay.back())
+        compare(player.stopCalls, 1)
+    }
+
+    function test_renderErrorHasNoSoloRetryInGroup() {
+        capabilities.groupPlayback = true
+        group.enabled = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        player.errorText = "Video output failed."
+        verify(overlay.hasError && overlay.isPinned())
+        verify(!overlay.retryButtonVisible)
+        verify(overlay.focusZone !== "errorRetry")
+        overlay.retryPlayback()
+        compare(app.retryCalls, 0)
+    }
+
+    function test_speedToastFromMenuAndSeekBarSpeedIndicator() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.controlsVisible = true
+        waitForRendering(overlay)
+
+        const seekBar = Utils.find(overlay, it => it.objectName === "playerSeekBar")
+        const durationLabel = Utils.find(seekBar, it => it.objectName === "seekDurationLabel")
+        verify(seekBar && durationLabel)
+        // At 1x speed, duration label carries no speed indicator.
+        verify(durationLabel.text.indexOf("×") < 0, "1x playback must not show a speed badge in seek label")
+
+        // Open settings menu (which disables keyboard speed shortcuts) and step speed to 1.25x.
+        overlay.openMenu("debug")
+        tryVerify(() => overlay.menuKind === "debug")
+        verify(!overlay.playbackSpeedShortcutsEnabled, "shortcuts are disabled while menu is open")
+
+        overlay.adjustPlaybackSpeed(1)
+        compare(player.effectivePlaybackSpeed, 1.25)
+        waitForRendering(overlay)
+
+        const speedToast = Utils.find(overlay, it => it.objectName === "playerSpeedFeedback")
+        verify(speedToast && speedToast.visible, "speed toast must appear even when shortcuts are disabled")
+        verify(Utils.text(speedToast, "Playback speed 1.25×"), "speed toast reports 1.25×")
+        verify(durationLabel.text.indexOf("1.25×") >= 0, "seek bar time label must carry 1.25× while speed is not 1x: "
+               + durationLabel.text)
+
+        // Direct text entry in menu also updates toast and seek bar label.
+        verify(overlay.applyPlaybackSpeedText("1.5"))
+        compare(player.effectivePlaybackSpeed, 1.5)
+        verify(speedToast.visible)
+        verify(Utils.text(speedToast, "Playback speed 1.50×"))
+        verify(durationLabel.text.indexOf("1.5×") >= 0, "seek bar time label carries 1.5×: " + durationLabel.text)
+
+        // Returning to 1x removes speed from seek bar label, while still showing toast.
+        overlay.applyPlaybackSpeedText("1")
+        compare(player.effectivePlaybackSpeed, 1)
+        verify(speedToast.visible)
+        verify(Utils.text(speedToast, "Playback speed 1.00×"))
+        verify(durationLabel.text.indexOf("×") < 0, "returning to 1x removes speed indicator from seek label")
+    }
+
+    function test_captureTouchRemoteScreenshots() {
+        if (!TestScreenshots.directory)
+            return
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        const previousZoom = ThemeModule.Metrics.zoomPercent
+        const previousW = testCase.width
+        const previousH = testCase.height
+
+        function capture(name, w, h, zoom, isTv, isTouch, setupFn) {
+            Platform.isTV = isTv
+            Platform.touchscreen = isTouch
+            ThemeModule.Metrics.viewportWidth = w
+            ThemeModule.Metrics.viewportHeight = h
+            ThemeModule.Metrics.zoomPercent = zoom
+            ThemeModule.Metrics.coarsePointer = isTouch
+            const frame = createTemporaryObject(framedOverlayComponent, testCase, {
+                                                    "width": w,
+                                                    "height": h
+                                                })
+            verify(frame)
+            setupFn(frame.overlay)
+            waitForRendering(frame)
+            screenshot.save(testCase, frame, name)
+            frame.destroy()
+        }
+
+        try {
+            // Item 2 & 3: Touch & TV settings menus with Volume, Mute, Shuffle
+            capture("menu-touch-412x915", 412, 915, 100, false, true, function (ov) {
+                player.volume = 80
+                player.muted = false
+                playQueue.count = 4
+                playQueue.shuffled = true
+                ov.openMenu("debug")
+            })
+            capture("menu-touch-412x915-150", 412, 915, 150, false, true, function (ov) {
+                player.volume = 80
+                player.muted = true
+                playQueue.count = 4
+                playQueue.shuffled = true
+                ov.openMenu("debug")
+            })
+            capture("menu-tv-1920x1080", 1920, 1080, 100, true, false, function (ov) {
+                player.volume = 65
+                player.muted = false
+                playQueue.count = 4
+                playQueue.shuffled = false
+                ov.openMenu("debug")
+            })
+            capture("menu-tv-1920x1080-150", 1920, 1080, 150, true, false, function (ov) {
+                player.volume = 65
+                player.muted = true
+                playQueue.count = 4
+                playQueue.shuffled = true
+                ov.openMenu("debug")
+            })
+
+            // Item 4: Live TV Guide button in transport bar
+            capture("live-guide-412x915", 412, 915, 100, false, true, function (ov) {
+                player.live = true
+                player.seekable = false
+                ov.controlsVisible = true
+                ov.focusZone = "actions"
+                ov.actionIndex = ov.barActions.indexOf("guide")
+            })
+            capture("live-guide-1440x900", 1440, 900, 100, false, false, function (ov) {
+                player.live = true
+                player.seekable = false
+                ov.controlsVisible = true
+                ov.focusZone = "actions"
+                ov.actionIndex = ov.barActions.indexOf("guide")
+            })
+            capture("live-guide-1920x1080", 1920, 1080, 100, true, false, function (ov) {
+                player.live = true
+                player.seekable = false
+                ov.controlsVisible = true
+                ov.focusZone = "actions"
+                ov.actionIndex = ov.barActions.indexOf("guide")
+            })
+
+            // Item 5: Error pinned with focused Try again + auto-retrying state
+            player.live = false
+            player.seekable = true
+            capture("error-retry-412x915", 412, 915, 100, false, true, function (ov) {
+                app.playbackRetrying = false
+                player.errorText = "Video output failed."
+            })
+            capture("error-retry-1440x900", 1440, 900, 100, false, false, function (ov) {
+                app.playbackRetrying = false
+                player.errorText = "Video output failed."
+            })
+            capture("error-retry-1440x900-150", 1440, 900, 150, false, false, function (ov) {
+                app.playbackRetrying = false
+                player.errorText = "Video output failed."
+            })
+            capture("error-retry-1920x1080", 1920, 1080, 100, true, false, function (ov) {
+                app.playbackRetrying = false
+                player.errorText = "Video output failed."
+            })
+            capture("error-retrying-1440x900", 1440, 900, 100, false, false, function (ov) {
+                app.playbackRetrying = true
+                player.errorText = "Video output failed."
+            })
+
+            // Item 6: Speed toast + seek bar speed badge
+            app.playbackRetrying = false
+            player.errorText = ""
+            capture("speed-412x915", 412, 915, 100, false, true, function (ov) {
+                ov.controlsVisible = true
+                ov.adjustPlaybackSpeed(1)
+            })
+            capture("speed-1440x900", 1440, 900, 100, false, false, function (ov) {
+                player.playbackSpeed = 1
+                player.effectivePlaybackSpeed = 1
+                ov.controlsVisible = true
+                ov.adjustPlaybackSpeed(1)
+            })
+            capture("speed-1440x900-150", 1440, 900, 150, false, false, function (ov) {
+                player.playbackSpeed = 1
+                player.effectivePlaybackSpeed = 1
+                ov.controlsVisible = true
+                ov.adjustPlaybackSpeed(1)
+            })
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+            ThemeModule.Metrics.zoomPercent = previousZoom
+            ThemeModule.Metrics.viewportWidth = previousW
+            ThemeModule.Metrics.viewportHeight = previousH
+            ThemeModule.Metrics.coarsePointer = false
+            player.errorText = ""
+            app.playbackRetrying = false
+            player.live = false
+            player.seekable = true
+            player.playbackSpeed = 1
+            player.effectivePlaybackSpeed = 1
+        }
     }
 }

@@ -158,8 +158,11 @@ public:
     Q_INVOKABLE void runItemAction(const QString& actionId, const QString& itemId, const QString& itemType,
         const QString& containerId = {}, const QString& entryId = {});
     Q_INVOKABLE bool collectionEditingAvailable(const QString& containerId) const;
-    QCoro::Task<QVariantMap> collectionCall(QString containerId, QString operation, QVariantMap arguments = {});
-    QCoro::Task<PagedMovieItems> collectionEntries(QString containerId, std::optional<QString> cursor);
+    // `scope` groups requests that are cancelled together; cancelCollection ends the editor's.
+    QCoro::Task<QVariantMap> collectionCall(QString containerId, QString operation, QVariantMap arguments = {},
+        QString scope = QStringLiteral("collection-editor"));
+    QCoro::Task<PagedMovieItems> collectionEntries(
+        QString containerId, std::optional<QString> cursor, QString scope = QStringLiteral("collection-editor"));
     void cancelCollection(const QString& containerId);
     void collectionChanged(const QString& containerId);
     // Outbound remote IDs cross the provider boundary only through this facade.
@@ -275,13 +278,18 @@ public:
     // together as the answers arrive.
     QCoro::Task<std::vector<MovieItem>> searchItems(QString searchTerm, int limit = 80) override;
     QCoro::Task<std::vector<MovieItem>> searchForControl(QString searchTerm, int limit, QString kind, QString sourceId);
-    QCoro::Task<void> searchProgressively(QString searchTerm, int limit, SearchUpdate update) override;
+    QCoro::Task<void> searchProgressively(
+        QString searchTerm, int limit, SearchUpdate update, bool retry = false) override;
+    void editSearchItems(const std::function<void(MovieItem&)>& edit) override;
+    QString searchSourceName(const QString& accountId) const override;
     QCoro::Task<std::vector<MovieItem>> fetchSearchSuggestions(int limit = 20) override;
 
     struct SearchTarget {
         QString accountId;
         // Accounts on one server share item IDs; results dedupe within it.
         QString server;
+        bool saved = true;
+        bool operator==(const SearchTarget&) const = default;
     };
     // Selected browsing accounts only; never union alternate viewers' access.
     QCoro::Task<std::vector<SearchTarget>> searchPlan();
@@ -418,6 +426,7 @@ private:
     QSet<QString> m_bufferingItems;
     int m_sourceChoicesRequest = 0;
     quint64 m_searchSerial = 0;
+    std::shared_ptr<SearchRun> m_retrySearch;
     quint64 m_controlSearchSerial = 0;
     int m_itemActionsRequest = 0;
     QString m_itemActionsAccount;

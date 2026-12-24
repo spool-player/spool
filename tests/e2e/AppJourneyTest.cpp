@@ -1221,7 +1221,8 @@ public:
             }
         }
     }
-    void launch(const QString& executable, const QString& origin, const QString& deviceKind)
+    void launch(
+        const QString& executable, const QString& origin, const QString& deviceKind, const QStringList& media = {})
     {
         if (deviceKind.isEmpty()) {
             app.setProcessEnvironment(environment);
@@ -1235,9 +1236,11 @@ public:
             };
             app.setStandardOutputFile(privateLog("app.stdout.log"));
             app.setStandardErrorFile(privateLog("app.stderr.log"));
+            app.setWorkingDirectory(QFileInfo(screenshotPath).absolutePath());
             app.start(executable,
-                { "--instance", instance, "--data-dir", environment.value("SPOOL_DATA_HOME"), "--provider-store",
-                    origin + '/' });
+                QStringList { "--instance", instance, "--data-dir", environment.value("SPOOL_DATA_HOME"),
+                    "--provider-store", origin + '/' }
+                    + media);
             require(app.waitForStarted(10000), "built Spool could not start");
         } else {
             device = std::make_unique<DeviceSession>(deviceKind, QFileInfo(screenshotPath).absolutePath(), environment);
@@ -2077,26 +2080,45 @@ public:
     }
     void selectAndroidTvRepeatCurrent()
     {
-        require(device != nullptr, "Android TV remote input requires an owned device");
+        command({ "pointer", "move", "8", "8" });
+        // Exercise the same focus sequence on native builds. Device runs must
+        // still deliver real Android key events through the emulator.
+        const auto remoteKey = [this](const QString& androidKey, const QString& nativeKey) {
+            if (device)
+                device->androidTvRemoteKey(androidKey);
+            else
+                command({ "key", nativeKey });
+        };
         const auto waitForFocus = [this](int expected, const char *message) {
-            await(
-                [&] {
-                    const auto menu = state()["visual"].toObject()["playerOptions"].toObject();
-                    return menu["repeatFocusIndex"].toInt(-1) == expected;
-                },
-                message);
+            int focused = -1;
+            try {
+                await(
+                    [&] {
+                        const auto menu = state()["visual"].toObject()["playerOptions"].toObject();
+                        focused = menu["repeatFocusIndex"].toInt(-1);
+                        return focused == expected;
+                    },
+                    message);
+            } catch (const std::exception& error) {
+                throw std::runtime_error(QStringLiteral("%1 (focused index=%2, expected=%3)")
+                        .arg(QString::fromUtf8(error.what()))
+                        .arg(focused)
+                        .arg(expected)
+                        .toStdString());
+            }
         };
         waitForFocus(0, "Android TV Repeat menu did not focus Off");
-        device->androidTvRemoteKey("KEYCODE_DPAD_DOWN");
+        remoteKey("KEYCODE_DPAD_DOWN", "down");
         waitForFocus(1, "Android TV remote did not focus Repeat queue");
-        device->androidTvRemoteKey("KEYCODE_DPAD_DOWN");
+        remoteKey("KEYCODE_DPAD_DOWN", "down");
         waitForFocus(2, "Android TV remote did not focus Repeat current item");
-        device->androidTvRemoteKey("KEYCODE_DPAD_CENTER");
+        expect(byLabel("Repeat current item", "playerOptionMenu"));
+        remoteKey("KEYCODE_DPAD_CENTER", "ok");
         await([&] { return !state()["visual"].toObject().contains("playerOptions"); },
             "Android TV remote did not accept the focused repeat option");
         openPlaybackSettings();
-        expect(byObject("playerRepeatDetail", "Current item"));
-        device->androidTvRemoteKey("KEYCODE_BACK");
+        expect(byObject("playerRepeatDetail", "Current item"), true);
+        remoteKey("KEYCODE_BACK", "back");
         await([&] { return !state()["visual"].toObject().contains("playerOptions"); },
             "Android TV remote did not dismiss playback settings");
     }
@@ -2510,6 +2532,45 @@ QProcessEnvironment isolatedEnvironment(const QString& directory)
 }
 
 namespace AppJourney {
+// A fresh install started with files plays them, and a second start with
+// another file plays that one in the app that is already open. After "--" a
+// name is a file even when it reads like an option of Spool or of Qt.
+void playsFilesFromTheCommandLine(const QString& app, const QString& control, const QString& origin,
+    const QString& film, const QString& artifactDirectory)
+{
+    const QString directory = artifactDirectory + "/command-line";
+    require(QDir().mkpath(directory), "command-line journey directory could not be created");
+    const auto environment = isolatedEnvironment(directory);
+    const QString second = directory + "/second film.mkv";
+    for (const QString& name : { second, directory + "/--platform", directory + "/--version" })
+        require(QFile::copy(film, name), "media fixture could not be copied");
+    Journey journey(control, environment, directory);
+    journey.launch(app, origin, {}, { "--", "--platform", film });
+    const auto plays = [&](const QString& name) {
+        journey.await(
+            [&] {
+                const auto playback = journey.state(true)["playback"].toObject();
+                return playback["loaded"].toBool() && playback["ready"].toBool()
+                    && playback["title"].toString().contains(name);
+            },
+            "a file named on the command line did not play");
+    };
+    plays("--platform");
+    const auto launchAgain = [&](const QStringList& arguments) {
+        QProcess later;
+        later.setProcessEnvironment(environment);
+        later.setWorkingDirectory(directory);
+        later.setStandardErrorFile(QProcess::nullDevice());
+        later.start(app, QStringList { "--data-dir", environment.value("SPOOL_DATA_HOME") } + arguments);
+        require(later.waitForStarted(5000) && finish(later, 15000) && later.exitCode() == 0,
+            "a second launch did not hand over its file");
+    };
+    launchAgain({ second });
+    plays("second film");
+    launchAgain({ "--", "--version" });
+    plays("--version");
+}
+
 int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
 {
     QCoreApplication application(argc, argv);
@@ -2639,6 +2700,11 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                     && !redactedLog.contains(QLatin1String("journey-loopback-token")),
                 "offline app log redaction leaked server URL or token");
         }
+        if (deviceKind.isEmpty() && !emby) {
+            fixturePhase = QStringLiteral("command-line");
+            playsFilesFromTheCommandLine(app, control, fixture.origin(), root.filePath("journey.mkv"), root.path());
+            fixturePhase = QStringLiteral("login");
+        }
         Journey journey(control, environment, root.path());
         journey.trackPhase(fixturePhase);
         journey.launch(app, fixture.origin(), deviceKind);
@@ -2661,7 +2727,9 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.expect(byLabel("Username"));
         journey.text("journey", television);
         journey.command({ "key", "ok" });
-        journey.text("incorrect-password", television);
+        // Desktops select the failed attempt. A remote or touchscreen
+        // leaves the caret at the end so the viewer can finish typing.
+        journey.text("journey-", television);
         journey.command({ "key", "ok" });
         try {
             journey.await(
@@ -2678,12 +2746,12 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                     .arg(fixture.unexpected.size())
                     .toStdString());
         }
-        journey.expect(byLabel("Wrong username or password"));
+        journey.expect(byLabel("Wrong username or password."));
         // Go on iOS's keyboard dismisses it, and Qt's plugin drops the field's
         // focus with it. A person taps the field to type again.
         if (deviceKind == "ios")
             journey.activate(byObject("signInPassword"));
-        journey.text("journey-password", television);
+        journey.text(deviceKind.isEmpty() ? "journey-password" : "password", television);
         // The first library listings fail, as they do when a stalled simulator
         // runs out the provider's request deadline. Home must keep asking and
         // show the library once the server answers, without another visit.
@@ -2837,6 +2905,28 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.awaitRoute("itemDetails", "returning from nested details lost the library's remote selection", itemId);
         journey.command({ "key", "back" });
         journey.awaitRoute("libraryGrid", "reopened movie did not return to the library before downloading");
+
+        // A genre chip opens its titles over the details; Back retraces the
+        // way there, chip and library included.
+        fixturePhase = QStringLiteral("genre-chip-return");
+        const auto browseShows = [&](int count) {
+            return !journey.state()["browseLoading"].toBool()
+                && journey.command({ "items", "browse" })["count"].toInt(-1) == count;
+        };
+        journey.activate(byItem(itemId, "libraryResultsGrid"));
+        journey.awaitRoute("itemDetails", "the movie did not reopen for its genre", itemId);
+        journey.activate(byLabel("Journey Genre", "shellRouteStack"), true);
+        journey.awaitRoute("libraryGrid", "the genre chip did not open its titles");
+        journey.await([&] { return browseShows(1); }, "the genre grid did not list its one movie");
+        journey.command({ "key", "back" });
+        journey.awaitRoute("itemDetails", "Back from a genre did not return to the movie it was opened from", itemId);
+        journey.command({ "key", "ok" });
+        journey.awaitRoute("libraryGrid", "Back from a genre did not leave the focus on its chip");
+        journey.command({ "key", "back" });
+        journey.awaitRoute("itemDetails", "a second Back from the genre did not return to the movie", itemId);
+        journey.command({ "key", "back" });
+        journey.awaitRoute("libraryGrid", "Back from the movie did not return to its library");
+        journey.await([&] { return browseShows(2); }, "Back to the library still showed the genre's titles");
 
         // Open and operate the real item-menu/download dialog; list is only an observer.
         fixturePhase = QStringLiteral("movie-download");
@@ -3423,13 +3513,11 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         // QML -> application queue -> mpv -> production provider reporting.
         fixturePhase = QStringLiteral("repeat-current-eof");
         journey.openPlaybackSettings();
-        journey.activate(byLabel("Repeat", "playerOptionMenu"));
-        if (qEnvironmentVariable("SPOOL_E2E_ANDROID_TV") == "1") {
-            journey.expect(byLabel("Repeat current item", "playerOptionMenu"));
+        journey.activate(byLabel("Repeat", "playerOptionMenu"), true);
+        if (qEnvironmentVariable("SPOOL_E2E_ANDROID_TV") == "1")
             journey.selectAndroidTvRepeatCurrent();
-        } else {
-            journey.activate(byLabel("Repeat current item", "playerOptionMenu"));
-        }
+        else
+            journey.activate(byLabel("Repeat current item", "playerOptionMenu"), true);
         const qsizetype reportsBeforeRepeat = fixture.reports.size();
         const int negotiationsBeforeRepeat = fixture.playbackNegotiations;
         journey.command({ "seek", "88" });
@@ -3477,16 +3565,16 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         // merely clearing the repeat setting would make this a false positive.
         fixturePhase = QStringLiteral("sleep-after-current-eof");
         journey.openPlaybackSettings();
-        journey.expect(byObject("playerRepeatDetail", "Current item"));
-        journey.activate(byLabel("Sleep timer", "playerOptionMenu"));
-        journey.activate(byLabel("15 minutes", "playerOptionMenu"));
+        journey.expect(byObject("playerRepeatDetail", "Current item"), true);
+        journey.activate(byLabel("Sleep timer", "playerOptionMenu"), true);
+        journey.activate(byLabel("15 minutes", "playerOptionMenu"), true);
         journey.openPlaybackSettings();
-        journey.expect({ "playerSleepDetail", {}, "remaining", {}, true });
-        journey.activate(byLabel("Sleep timer", "playerOptionMenu"));
-        journey.activate(byLabel("After current item", "playerOptionMenu"));
+        journey.expect({ "playerSleepDetail", {}, "remaining", {}, true }, true);
+        journey.activate(byLabel("Sleep timer", "playerOptionMenu"), true);
+        journey.activate(byLabel("After current item", "playerOptionMenu"), true);
         journey.openPlaybackSettings();
-        journey.expect(byObject("playerSleepDetail", "After current item"));
-        journey.expect(byObject("playerRepeatDetail", "Current item"));
+        journey.expect(byObject("playerRepeatDetail", "Current item"), true);
+        journey.expect(byObject("playerSleepDetail", "After current item"), true);
         journey.command({ "key", "back" });
         journey.command({ "seek", "88" });
         journey.await([&] { return journey.state()["playback"].toObject()["position"].toDouble() > 87.5; },

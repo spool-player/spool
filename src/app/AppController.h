@@ -63,6 +63,9 @@ class AppController final : public QObject {
     // shell can hold the player surface up instead of dropping to the page
     // behind it for the length of a negotiate.
     Q_PROPERTY(bool playbackTransition MEMBER m_playbackTransition NOTIFY playbackTransitionChanged)
+    Q_PROPERTY(QString playbackRetryMessage READ playbackRetryMessage NOTIFY playbackRetryMessageChanged)
+    Q_PROPERTY(bool playbackRetrying READ playbackRetrying NOTIFY playbackRetryingChanged)
+    Q_PROPERTY(bool hasOneShotFiles READ hasOneShotFiles NOTIFY localFilesChanged)
     Q_PROPERTY(QString busyText MEMBER m_busyText NOTIFY busyChanged)
     Q_PROPERTY(QString errorText MEMBER m_errorText NOTIFY errorTextChanged)
     Q_PROPERTY(QString startupError READ startupError NOTIFY startupErrorChanged)
@@ -180,11 +183,21 @@ public:
     // `positionTicks` into a cut `runtimeTicks` long.
     Q_INVOKABLE void playItemIdFrom(const QString& itemId, qint64 positionTicks, qint64 runtimeTicks);
     Q_INVOKABLE void playLocalFiles(const QList<QUrl>& urls, bool append = false);
-    bool playExternalFiles(const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted);
+    bool playExternalFiles(const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted, bool retrying = false);
     // Validated same-user automation; shares group/local semantics with inbound controls.
     bool handleLocalControl(const QVariantMap& command);
     Q_INVOKABLE void transferPlaybackToRemote();
     void stopPlayback();
+    Q_INVOKABLE void retryPlayback();
+    bool hasOneShotFiles() const;
+    QString playbackRetryMessage() const
+    {
+        return m_playbackRetryMessage;
+    }
+    bool playbackRetrying() const
+    {
+        return m_playbackRetrying;
+    }
     void stepLocalPlaybackQueue(int direction);
     Q_INVOKABLE void playQueueNext();
     Q_INVOKABLE void playQueuePrevious();
@@ -233,6 +246,11 @@ public:
     Q_INVOKABLE void playModel(MovieGridModel *model, bool shuffled = false);
     Q_INVOKABLE void playEpisodicContainer(const QString& seriesId, const QString& seasonId = {});
     Q_INVOKABLE void cancelEpisodicPlaybackSelection();
+    // What the browse grid is showing, for the route it is left on, and that
+    // listing back again. There is one grid, so another visit may have
+    // replaced it; false when nothing had to change.
+    Q_INVOKABLE QVariantMap browsePlace() const;
+    Q_INVOKABLE bool returnToBrowse(const QVariantMap& place);
     Q_INVOKABLE void openNamedCollection(const QString& kind, const QString& name, const QString& collectionType = {});
     Q_INVOKABLE void onMemoryPressure(const QString& level);
     Q_INVOKABLE void clearError();
@@ -288,6 +306,9 @@ public:
 signals:
     void busyChanged();
     void playbackTransitionChanged();
+    void playbackRetryMessageChanged();
+    void playbackRetryingChanged();
+    void localFilesChanged();
     void sleepTimerChanged();
     void upNextItemChanged();
     void upNextCountdownChanged();
@@ -311,6 +332,11 @@ signals:
 private:
     int claimInstanceSlot();
     void setBusy(bool busy, const QString& busyText = {});
+    void setPlaybackRetrying(bool retrying);
+    void offerPlaybackRetry(const QString& message);
+    void clearPlaybackRetry();
+    void rememberLocalQueue();
+    void setLastLocalFiles(QList<QUrl> files);
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetVisibleModels();
@@ -337,7 +363,7 @@ private:
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
         std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {},
-        bool resumeQueueItem = false);
+        bool resumeQueueItem = false, bool autoAdvance = false);
     // nullopt is an explicitly local internal operation. A user operation captures
     // even the local selection, so a later target change invalidates its lookup.
     using PlayDestination = std::optional<RemoteTargetsController::Selection>;
@@ -370,7 +396,15 @@ private:
     bool inGroup() const;
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
+    bool restorePreviousQuality();
+    // Its saved position is asked for again before the queue resumes it.
+    void markQueueItemStale(const QString& itemId);
     void playbackStartFailed(const std::exception_ptr& error);
+    void showPlaybackFailure(const QString& message);
+    // Whether the end of the playing item may move the queue on, and whether
+    // it will, to an item already in the queue.
+    bool mayAdvanceAtEnd(bool autoAdvanceAllowed) const;
+    bool advancesAfterEnd(const QString& itemId, bool autoAdvanceAllowed) const;
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
     // Into the group's queue while in a group, otherwise the local one.
@@ -383,9 +417,12 @@ private:
         std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
     void playLocalQueueNext(PlayDestination destination);
     void playLocalQueuePrevious(PlayDestination destination);
-    void playQueueCurrent(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
-    void startQueuedPlayback(
-        bool fromStart = false, std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
+    // `autoAdvance`: Spool moved on by itself or by "next"; the viewer did not
+    // open this item.
+    void playQueueCurrent(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {}, bool muted = false,
+        bool autoAdvance = false);
+    void startQueuedPlayback(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {},
+        bool muted = false, bool autoAdvance = false);
     // AppControllerRemote.cpp: commands another client sent through a source.
     void handleRemoteCommand(const QString& accountId, const QVariantMap& command);
     void playRemoteItems(const QString& accountId, const QVariantMap& command);
@@ -456,8 +493,9 @@ private:
     QString m_activePlayMethod;
     QString m_playingAccountId;
     bool m_retryQueueWhenStopped = false;
-    int m_activeAudioStreamIndex = -1;
-    int m_activeSubtitleStreamIndex = -1;
+    // -2 leaves track selection to preferences. -1 explicitly disables subtitles.
+    int m_activeAudioStreamIndex = -2;
+    int m_activeSubtitleStreamIndex = -2;
     RebufferMonitor m_rebuffer;
     QElapsedTimer m_rebufferClock;
     QTimer m_rebufferTick;
@@ -467,6 +505,11 @@ private:
     QSet<QString> m_dismissedSourcePrompts; // by the title's first copy
     bool m_busy = false;
     bool m_playbackTransition = false;
+    QString m_playbackRetryMessage;
+    bool m_playbackRetrying = false;
+    qint64 m_retryPositionTicks = 0;
+    QList<QUrl> m_lastLocalFiles;
+    bool m_lastLocalMuted = false;
     quint64 m_playbackTransitionGeneration = 0;
     // A lookup accepted on the user's behalf is still the current intent;
     // completion notifications must not treat its target as stale.

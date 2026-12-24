@@ -80,12 +80,6 @@ KeyRouter {
     }
     Binding {
         target: Theme
-        property: "sideRailLabels"
-        value: String(Settings.values["theme/railLabels"])
-        restoreMode: Binding.RestoreNone
-    }
-    Binding {
-        target: Theme
         property: "antialiasedText"
         value: Boolean(Settings.values["theme/antialiasedText"])
         restoreMode: Binding.RestoreNone
@@ -189,6 +183,9 @@ KeyRouter {
     property bool itemMenuLoaded: false
     property var pressedShortcutKeys: ({})
     readonly property bool desktopFilesAvailable: Platform.hasDesktopPointer && !Platform.isTV
+    // Where another app, or the entry in the bar, can ask Spool to open
+    // something. webOS and tvOS have no way to send it a file or link.
+    readonly property bool fileIntakeAvailable: desktopFilesAvailable || Platform.isMobile || Platform.isAndroid
     readonly property var fileDropDialog: fileDropDialogLoader.item
     readonly property var activePage: routeStack.activeItem
     readonly property bool pageInputOwned: Boolean(activePage && (activePage.modalVisible || activePage.choiceVisible
@@ -201,8 +198,12 @@ KeyRouter {
                                                    || providerOverlay !== null || Downloads.opened || itemMenuOpen
                                                    || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
                                                        videoSurface.active && videoSurface.modalInputActive)
-    readonly property bool unrelatedFileInputOwned: textInputActive || setupRoute || overlayInputOwned
-                                                    || shortcutsHelpOpen
+                                                   || openMenu.opened
+    // Something opened from another app plays over a form; a drop waits for it.
+    readonly property bool unrelatedFileInputOwned: overlayInputOwned || shortcutsHelpOpen || (!(fileDropDialog
+                                                                                                 && fileDropDialog.openingFromOutside)
+                                                                                               && (textInputActive
+                                                                                                   || setupRoute))
     readonly property bool fileInputBlocked: unrelatedFileInputOwned || (providerInstallDialog.visible && (
                                                                              !fileDropDialog || fileDropDialog.phase
                                                                              !== "installing"))
@@ -234,6 +235,8 @@ KeyRouter {
     textInputActive: Qt.inputMethod.visible || InputKeys.isTextInputItem(root.Window.window
                                                                          ? root.Window.window.activeFocusItem : null)
     property var navigationTarget: routeStack
+    readonly property var playbackTarget: toast.retryActionVisible && !conflictPrompt.active && !textInputActive &&
+                                          !providerReviewLoader.item ? toast : playerExpanded ? videoSurface : null
     activeTarget: startupFailurePending ? startupFailureLoader.item : updateDialog.open ? updateDialog :
                                                                                           tlsTrustPending
                                                                                           ? tlsTrustDialog :
@@ -244,22 +247,22 @@ KeyRouter {
                                                                                                 fileDropDialog
                                                                                                 && fileDropDialog.visible
                                                                                                 ? fileDropDialog :
-                                                                                                  remoteGroupConfirmationPending
-                                                                                                  ? remoteGroupConfirmationLoader.item :
-                                                                                                    providerOverlay
-                                                                                                    ? providerOverlayLoader.item :
-                                                                                                      Downloads.opened
-                                                                                                      ? downloadsDialogLoader.item :
-                                                                                                        itemMenuOpen
-                                                                                                        ? itemContextMenuLoader.item :
-                                                                                                          mediaInfoVisible
-                                                                                                          ? mediaInfoOverlayLoader.item :
-                                                                                                            playerExpanded
-                                                                                                            ? videoSurface :
-                                                                                                              providerReviewLoader.item
-                                                                                                              ? providerReviewLoader.item :
-                                                                                                                conflictPrompt.item
-                                                                                                                || navigationTarget
+                                                                                                  openMenu.opened
+                                                                                                  ? openMenu :
+                                                                                                    remoteGroupConfirmationPending
+                                                                                                    ? remoteGroupConfirmationLoader.item :
+                                                                                                      providerOverlay
+                                                                                                      ? providerOverlayLoader.item :
+                                                                                                        Downloads.opened
+                                                                                                        ? downloadsDialogLoader.item :
+                                                                                                          itemMenuOpen
+                                                                                                          ? itemContextMenuLoader.item :
+                                                                                                            mediaInfoVisible
+                                                                                                            ? mediaInfoOverlayLoader.item :
+                                                                                                              playbackTarget
+                                                                                                              || providerReviewLoader.item
+                                                                                                              || conflictPrompt.item
+                                                                                                              || navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -666,7 +669,31 @@ KeyRouter {
                                 })
     }
 
+    // Every listing shares one grid and one browse session, so a grid route
+    // records what it showed as it is left, and shows that again on return.
+    function rememberGrid() {
+        const page = routeStack.activeItem
+        if (route === "libraryGrid" && page && page.rememberPlace)
+            page.rememberPlace()
+    }
+
+    function returnToGrid() {
+        if (route !== "libraryGrid" || !App.returnToBrowse(routeArgs))
+            return
+        const page = routeStack.activeItem
+        if (page && page.returnToPlace)
+            page.returnToPlace(Number(routeArgs.focusIndex || 0))
+    }
+
+    function popRoute(fallback) {
+        rememberGrid()
+        Router.pop(fallback)
+        returnToGrid()
+        InputKeys.focus(routeStack)
+    }
+
     function pushRoute(nextRoute, args) {
+        rememberGrid()
         Router.push(nextRoute, args || ({}))
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
@@ -687,14 +714,14 @@ KeyRouter {
     }
 
     function openDetailsRoute(request) {
-        return commitDetailsRoute(RoutePolicy.normalizeDetailsRoute(request, Browse.items, route), request
-                                  ? request.source : "", request ? request.focusIndex : 0)
+        return commitDetailsRoute(RoutePolicy.normalizeDetailsRoute(request, Browse, route), request ? request.source : "",
+                                  request ? request.focusIndex : 0)
     }
 
     function openDetailsAt(model, index, source, returnRoute, parent) {
         const nextModel = model || (Browse.items)
-        return commitDetailsRoute(RoutePolicy.detailsRouteAt(nextModel, index, source, returnRoute, route, parent), source,
-                                  index)
+        return commitDetailsRoute(RoutePolicy.detailsRouteAt(nextModel, index, source, returnRoute, route, parent,
+                                                             Browse), source, index)
     }
 
     // Details pages remember, per account and item type, how much overview
@@ -852,10 +879,38 @@ KeyRouter {
     }
 
     function openFiles() {
-        if (!desktopFilesAvailable || !fileDropDialog || fileInputBlocked || fileDropDialog.opened)
+        if (!fileIntakeAvailable || !fileDropDialog || fileInputBlocked || fileDropDialog.opened)
             return false
         fileDropDialog.openFiles()
         return true
+    }
+
+    // What the system asked Spool to open. A menu left open would keep it
+    // waiting; a question that needs an answer still does.
+    function takeOpenRequests() {
+        const urls = fileDropDialog ? OpenRequests.take() : []
+        if (urls.length === 0)
+            return
+        if (shortcutsHelpOpen)
+            shortcutsHelpDialog.close()
+        if (itemMenuOpen)
+            itemContextMenuLoader.item.closeMenu()
+        if (mediaInfoVisible)
+            closeMediaInfo()
+        if (navBar.menuOpen)
+            navBar.back()
+        if (openMenu.opened)
+            openMenu.close()
+        if (textInputActive)
+            releaseTextInput()
+        fileDropDialog.submitUrls(urls, true)
+    }
+
+    Connections {
+        target: OpenRequests
+        function onArrived() {
+            root.takeOpenRequests()
+        }
     }
 
     function openPlaybackSetting(key) {
@@ -895,6 +950,8 @@ KeyRouter {
             return true
         if (fileDropDialog && fileDropDialog.visible)
             return fileDropDialog.back()
+        if (openMenu.opened)
+            return openMenu.back()
         if (remoteGroupConfirmationPending) {
             RemoteTargets.confirmLeaveGroup(false)
             return true
@@ -948,19 +1005,22 @@ KeyRouter {
         if (routeStack.back())
             return true
         if (route === "itemDetails") {
-            Router.pop(String(routeArgs.returnRoute || "libraryGrid"))
-            InputKeys.focus(routeStack)
+            popRoute(String(routeArgs.returnRoute || "libraryGrid"))
             return true
         }
         if (route === "libraryGrid") {
-            goHome()
+            // A genre or studio opened from a title goes back to the title.
+            const below = Router.stack[Router.stack.length - 1]
+            if (below && below.route === "itemDetails")
+                popRoute("home")
+            else
+                goHome()
             return true
         }
         if (route === "home" || (!root.signedIn && !Router.canPop && (route === "addProvider" || route === "accounts")))
             return backAtRoot()
         if (Router.canPop) {
-            Router.pop(route === "personDetails" ? "itemDetails" : "home")
-            InputKeys.focus(routeStack)
+            popRoute(route === "personDetails" ? "itemDetails" : "home")
             return true
         }
         return false
@@ -986,8 +1046,10 @@ KeyRouter {
             return true
         if (!Router.canForward)
             return false
+        rememberGrid()
         if (!Router.forward())
             return false
+        returnToGrid()
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
         return true
@@ -1256,7 +1318,7 @@ KeyRouter {
 
             TopBar {
                 id: navBar
-                openFilesAvailable: root.desktopFilesAvailable && !root.playerHoldsScreen
+                openFilesAvailable: openMenu.available && !root.playerHoldsScreen
                 openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left
@@ -1285,7 +1347,8 @@ KeyRouter {
                     else
                         root.pushRoute(r)
                 }
-                onOpenFilesRequested: root.openFiles()
+                onOpenFilesRequested: if (navBar.openFilesEnabled)
+                                          openMenu.open()
                 onContentRequested: root.focusContent()
             }
 
@@ -1326,6 +1389,14 @@ KeyRouter {
                 }
                 onExpandRemoteRequested: root.pushRoute("remoteControl")
                 onToggleLocalRequested: videoSurface.togglePlayback()
+                onSkipLocalRequested: seconds => {
+                    if (ProviderCapabilities.groupPlayback && Group.enabled)
+                        Group.requestRelativeSeek(seconds)
+                    else if (seconds < 0)
+                        root.player.seekBack()
+                    else
+                        root.player.seekForward()
+                }
                 onStopLocalRequested: root.player.stopWithReason("mini-player-stop", true)
                 onMoveFocusRequested: key => {
                     if (key === Qt.Key_Down && root.navBarAtBottom)
@@ -1709,6 +1780,10 @@ KeyRouter {
 
         ToastLayer {
             id: toast
+            app: App
+            retryInPlayer: root.playerExpanded && root.player.errorText.length > 0
+            fallbackTarget: root.playerExpanded ? videoSurface : root.navigationTarget
+            actionFocused: root.inputTarget === toast
             anchors.fill: parent
             // Toasts sit above the gesture bar, bottom navigation bar / mini
             // player, and Home's update prompt so they never overlap them.
@@ -1751,7 +1826,9 @@ KeyRouter {
             id: fileDropDialogLoader
             anchors.fill: parent
             z: 90
-            active: root.desktopFilesAvailable
+            active: root.fileIntakeAvailable
+            // Start-up may have been handed something before there was a shell.
+            onLoaded: root.takeOpenRequests()
             function loadDialog() {
                 if (active && status === Loader.Null)
                     setSource(Qt.resolvedUrl("FileDropDialog.qml"), {
@@ -1766,6 +1843,14 @@ KeyRouter {
                     source = ""
             }
             Component.onCompleted: loadDialog()
+        }
+        OpenMenu {
+            id: openMenu
+            z: 90
+            anchorItem: navBar.openFilesAnchor
+            onFilesRequested: root.openFiles()
+            onLinkRequested: link => root.fileDropDialog.submitUrls([link])
+            onClosed: InputKeys.focus(root.navigationTarget)
         }
         ProviderInstallDialog {
             id: providerInstallDialog

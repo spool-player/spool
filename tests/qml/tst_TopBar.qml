@@ -26,6 +26,8 @@ TestCase {
         property string selectedTargetId: ""
         property var targets: []
         property string problem: ""
+        function setQueueVisible() {
+        }
         function setChooserVisible() {
         }
         function refresh() {
@@ -53,6 +55,7 @@ TestCase {
     QtObject {
         id: settings
         property string policy: "auto"
+        property var values: ({})
         function value(key) {
             return key === "providers/updates" ? policy : undefined
         }
@@ -77,6 +80,8 @@ TestCase {
     function initTestCase() {
         SurfaceFixture.install("ProviderCapabilities", capabilities)
         SurfaceFixture.install("RemoteTargets", remote)
+        SurfaceFixture.install("Player", testCase)
+        SurfaceFixture.install("App", testCase)
         SurfaceFixture.install("Group", group)
         SurfaceFixture.install("Providers", providers)
         SurfaceFixture.install("Store", store)
@@ -411,10 +416,9 @@ TestCase {
         remote.available = true
         bar.openFilesAvailable = true
         const openFilesBtn = findChild(bar, "shellOpenFiles")
-        verify(openFilesBtn, "Open files should be laid out inside TopBar")
+        verify(openFilesBtn, "Open should be laid out inside TopBar")
         tryVerify(() => openFilesBtn.visible && openFilesBtn.width > 0)
-        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together",
-                       "Open files (Ctrl+O)"]
+        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together", "Open…"]
         const controls = names.map(name => button(name))
         for (let i = 0; i < controls.length; ++i) {
             verify(controls[i], "missing control " + names[i])

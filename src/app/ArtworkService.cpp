@@ -178,11 +178,13 @@ public:
         drainPrefetch();
     }
 
-    void prefetch(QStringList urls, bool retarget)
+    // `headers`: those of each kept address that needs some, by its fragment.
+    void prefetch(QStringList urls, QHash<QString, QByteArray> headers, bool retarget)
     {
         ensureNetwork();
         if (retarget)
             m_prefetchQueue.retarget();
+        m_prefetchHeaders.insert(headers);
         for (const QString& urlString : urls) {
             const QUrl url(urlString);
             if (validArtworkUrl(url))
@@ -348,11 +350,36 @@ private:
             m_tlsTrust->attachNetworkAccessManager(m_network, QStringLiteral("Artwork"));
         if (!m_cacheDirectory.isEmpty() && m_networkCacheBytes > 0) {
             QDir().mkpath(m_cacheDirectory);
-            auto *diskCache = new StorageSpace::GuardedDiskCache(m_network);
-            diskCache->setCacheDirectory(m_cacheDirectory);
-            diskCache->setMaximumCacheSize(m_networkCacheBytes);
-            m_network->setCache(diskCache);
+            m_diskCache = new StorageSpace::GuardedDiskCache(m_network);
+            m_diskCache->setCacheDirectory(m_cacheDirectory);
+            m_diskCache->setMaximumCacheSize(m_networkCacheBytes);
+            m_network->setCache(m_diskCache);
         }
+    }
+
+    // The manager of the pictures fetched with one account's headers.
+    QNetworkAccessManager *networkFor(const QString& partition)
+    {
+        if (QNetworkAccessManager *known = m_partitions.value(partition))
+            return known;
+        // A source whose token changes leaves its old partitions behind.
+        if (m_partitions.size() >= kMaxPartitions) {
+            const auto idle
+                = std::find_if(m_partitions.begin(), m_partitions.end(), [](QNetworkAccessManager *network) {
+                      return !network->findChild<QNetworkReply *>(Qt::FindDirectChildrenOnly);
+                  });
+            if (idle != m_partitions.end()) {
+                (*idle)->deleteLater();
+                m_partitions.erase(idle);
+            }
+        }
+        auto *network = new QNetworkAccessManager(this);
+        if (m_tlsTrust)
+            m_tlsTrust->attachNetworkAccessManager(network, QStringLiteral("Artwork"));
+        if (m_diskCache)
+            network->setCache(new StorageSpace::DiskCachePartition(m_diskCache, partition));
+        m_partitions.insert(partition, network);
+        return network;
     }
 
     void trackNetworkReply(QNetworkReply *reply)
@@ -382,7 +409,8 @@ private:
 
     QNetworkReply *get(const QUrl& url, const QByteArray& headers = {})
     {
-        QNetworkReply *reply = m_network->get(artworkNetworkRequest(url, headers));
+        QNetworkAccessManager *network = artworkKept(url) ? networkFor(url.fragment()) : m_network;
+        QNetworkReply *reply = network->get(artworkNetworkRequest(url, headers));
         trackNetworkReply(reply);
         Http::verifyRedirects(
             reply, headers.isEmpty() && !url.hasQuery() ? Http::Redirects::Public : Http::Redirects::SameOrigin);
@@ -529,7 +557,7 @@ private:
                 m_prefetchQueue.complete(url);
                 continue;
             }
-            start(m_fetches.insert(key, Fetch {}), url, {}, true);
+            start(m_fetches.insert(key, Fetch {}), url, m_prefetchHeaders.value(url.fragment()), true);
             ++open;
         }
     }
@@ -573,8 +601,13 @@ private:
     QPointer<ArtworkService> m_service;
     TlsTrustController *m_tlsTrust = nullptr;
     QNetworkAccessManager *m_network = nullptr;
+    StorageSpace::GuardedDiskCache *m_diskCache = nullptr;
+    static constexpr qsizetype kMaxPartitions = 16;
+    QHash<QString, QNetworkAccessManager *> m_partitions;
     ArtworkRenderQueue m_renderQueue;
     ArtworkPrefetchQueue m_prefetchQueue;
+    // The headers of each kept partition, one per account.
+    QHash<QString, QByteArray> m_prefetchHeaders;
     // By cache key: everything queued to render or on its way.
     QHash<QString, Fetch> m_fetches;
     // By request: the fetch it waits for.
@@ -967,22 +1000,29 @@ void ArtworkService::prefetch(const QStringList& urls, bool retarget)
 {
     QStringList uncached;
     uncached.reserve(urls.size());
+    QHash<QString, QByteArray> headers;
     for (const QString& url : urls) {
         // Generated thumbnails and authenticated playback previews load on
         // demand, without speculative decoding or unscoped HTTP requests.
-        const QString scheme = QUrl(url).scheme();
-        if (scheme == QLatin1String("spool-thumbnail") || scheme == QLatin1String("spool-artwork")
-            || scheme == QLatin1String("file"))
+        const QUrl identity(url);
+        const QString scheme = identity.scheme();
+        if (scheme == QLatin1String("spool-thumbnail") || scheme == QLatin1String("file"))
             continue;
-        const QString key = cacheKeyForUrl(QUrl(url));
-        if (key.isEmpty() || !m_byteCache || !m_byteCache->get(key).isEmpty())
+        const Target target = targetFor(identity);
+        if (scheme == QLatin1String("spool-artwork")) {
+            if (!artworkKept(target.url))
+                continue;
+            headers.insert(target.url.fragment(), target.headers);
+        }
+        if (target.key.isEmpty() || !m_byteCache || !m_byteCache->get(target.key).isEmpty())
             continue;
-        uncached.push_back(url);
+        uncached.push_back(target.key);
     }
     if (uncached.isEmpty() && !retarget)
         return;
-    invokeWorker([urls = std::move(uncached), retarget](
-                     ArtworkFetchWorker *worker) mutable { worker->prefetch(std::move(urls), retarget); });
+    invokeWorker(
+        [urls = std::move(uncached), headers = std::move(headers), retarget](
+            ArtworkFetchWorker *worker) mutable { worker->prefetch(std::move(urls), std::move(headers), retarget); });
 }
 
 ArtworkService::DecodeTotals ArtworkService::decodeTotals() const
@@ -1042,17 +1082,29 @@ void ArtworkService::releaseMemory(bool aggressive)
         m_decodePool.clear();
 }
 
+ArtworkService::Target ArtworkService::targetFor(const QUrl& identity) const
+{
+    const bool scoped = identity.scheme() == QLatin1String("spool-artwork");
+    const auto resource = !scoped ? ArtworkSource::ImageResource { identity, {} }
+        : m_source                ? m_source->resolveImage(identity)
+                                  : ArtworkSource::ImageResource {};
+    if (resource.keep) {
+        const QUrl kept = artworkKeptUrl(resource.url, resource.headers);
+        return { kept, resource.headers, cacheKeyForUrl(kept) };
+    }
+    // Only the lines above mark a picture as kept. An address that came with
+    // such a mark would be answered with another account's pictures.
+    const QUrl url = artworkKept(resource.url) ? resource.url.adjusted(QUrl::RemoveFragment) : resource.url;
+    return { url, resource.headers, artworkCacheKey(scoped ? identity : url, url, resource.headers) };
+}
+
 int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResponse *response)
 {
     Q_ASSERT(thread() == QThread::currentThread());
-    const QUrl identity = url;
-    QByteArray headers;
-    if (url.scheme() == QLatin1String("spool-artwork")) {
-        const auto resource = m_source ? m_source->resolveImage(url) : ArtworkSource::ImageResource {};
-        url = resource.url;
-        headers = resource.headers;
-    }
-    const QString key = artworkCacheKey(identity, url, headers);
+    Target target = targetFor(url);
+    url = std::move(target.url);
+    QByteArray headers = std::move(target.headers);
+    const QString key = std::move(target.key);
     const bool approvedLocal
         = !validArtworkUrl(url) && validApprovedLocalArtworkUrl(url) && m_source && m_source->allowsLocalArtwork(url);
     if (!validArtworkUrl(url) && !approvedLocal) {

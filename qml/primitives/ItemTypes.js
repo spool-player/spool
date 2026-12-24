@@ -27,6 +27,10 @@ const TYPE_LABELS = {
 
 const WATCHABLE_TYPES = ["Movie", "Episode", "Video", "MusicVideo", "Series", "Season", "BoxSet"]
 
+// What the play queue takes: the same list as isPlayableItem in
+// src/media/MediaTypes.cpp. Live TV also needs its account to offer tuning.
+const QUEUEABLE_TYPES = ["Movie", "Episode", "MusicVideo", "Video", "Audio", "AudioBook", "Trailer"]
+
 function label(type) {
     const raw = String(type || "")
     if (raw.length === 0)
@@ -38,6 +42,23 @@ function supportsWatchedState(type) {
     return WATCHABLE_TYPES.indexOf(String(type || "")) >= 0
 }
 
+// Whether the play queue takes this item. One from a model says so itself;
+// a stand-in for an item still loading is judged by its type.
+function isPlayable(item) {
+    if (!item)
+        return false
+    if (item.playable !== undefined)
+        return Boolean(item.playable)
+    return QUEUEABLE_TYPES.indexOf(String(item.itemType || "")) >= 0
+}
+
+// The same rule as isMeaningfulResumePosition in src/media/MediaTypes.cpp.
+function canResume(item) {
+    const resumeTicks = Number(item && item.resumeTicks || 0)
+    const runtimeTicks = Number(item && item.runtimeTicks || 0)
+    return resumeTicks >= 50000000 && (runtimeTicks <= 0 || resumeTicks < runtimeTicks)
+}
+
 // Audiobooks and trailers resume like films but carry no watched mark.
 function showsProgress(item) {
     return Boolean(item) && !item.tunable && (supportsWatchedState(item.itemType) || item.itemType === "AudioBook"
@@ -45,14 +66,12 @@ function showsProgress(item) {
 }
 
 // How much of the item has been played, 0 to 1; 0 when there is nothing to
-// show. The same rule as isMeaningfulResumePosition in src/media/MediaTypes.cpp,
-// except that a bar also needs a known length.
+// show. A bar also needs a known length.
 function progress(item) {
-    if (!showsProgress(item))
+    if (!showsProgress(item) || !canResume(item))
         return 0
-    const resumeTicks = Number(item.resumeTicks || 0)
     const runtimeTicks = Number(item.runtimeTicks || 0)
-    return resumeTicks >= 50000000 && resumeTicks < runtimeTicks ? resumeTicks / runtimeTicks : 0
+    return runtimeTicks > 0 ? Number(item.resumeTicks) / runtimeTicks : 0
 }
 
 function isWatched(item) {

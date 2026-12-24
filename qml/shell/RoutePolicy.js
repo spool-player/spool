@@ -1,7 +1,13 @@
 .pragma library
+.import "../primitives/ItemTypes.js" as ItemTypes
 
 function itemIdFor(item) {
     return item ? String(item.movieId || item.itemId || item.id || "") : ""
+}
+
+// Which copy of its item this is, in a list that can hold several.
+function entryIdFor(item) {
+    return item ? String(item.playlistItemId || item.entryId || "") : ""
 }
 
 function itemTypeFor(item) {
@@ -29,12 +35,19 @@ function modelItem(model, index) {
     return model && model.get && index >= 0 && index < modelCount(model) ? model.get(index) : ({})
 }
 
-function modelIndexForItemId(model, itemId, fallbackIndex) {
+// The row showing an item: with `entryId`, that copy of it and no other.
+function modelIndexForItemId(model, itemId, fallbackIndex, entryId) {
     const count = modelCount(model)
     const id = String(itemId || "")
     if (id.length > 0) {
+        const entry = String(entryId || "")
+        const matches = item => itemIdFor(item) === id && (entry.length <= 0 || entryIdFor(item) === entry)
+        // Its own row first, for a list that repeats titles without saying which is which.
+        const own = Number(fallbackIndex || 0)
+        if (matches(modelItem(model, own)))
+            return own
         for (let i = 0; i < count; ++i) {
-            if (itemIdFor(model.get(i)) === id)
+            if (matches(model.get(i)))
                 return i
         }
         // A route's identity survives its source model being refreshed or
@@ -44,11 +57,24 @@ function modelIndexForItemId(model, itemId, fallbackIndex) {
     return count > 0 ? Math.max(0, Math.min(Number(fallbackIndex || 0), count - 1)) : -1
 }
 
-function detailsContext(args, fallbackModel) {
+// The playlist or collection whose rows `model` holds, empty for any other
+// model or listing. Every listing shares the one browse session.
+function containerShown(model, browse) {
+    return browse && model === browse.items ? String(browse.containerId || "") : ""
+}
+
+function detailsContext(args, browse) {
     const routeArgs = args || ({})
-    const model = routeArgs.model || fallbackModel
-    const index = modelIndexForItemId(model, routeArgs.itemId, routeArgs.focusIndex)
+    const requested = routeArgs.model || (browse ? browse.items : null)
+    const containerId = String(routeArgs.containerId || "")
+    const entryId = String(routeArgs.entryId || "")
+    // Once the session has moved on to another list, a row found there is not
+    // the one this page was opened from. A route recovered after a restart no
+    // longer says which list that was.
+    const moved = routeArgs.containerId !== undefined && containerShown(requested, browse) !== containerId
+    const model = moved ? null : requested
     const id = String(routeArgs.itemId || "")
+    const index = modelIndexForItemId(model, id, routeArgs.focusIndex, entryId)
     let item = modelItem(model, index)
     if (itemIdFor(item).length <= 0 && id.length > 0) {
         // The row this was opened from can be refilled by the page itself --
@@ -56,13 +82,16 @@ function detailsContext(args, fallbackModel) {
         // copy taken at navigation, not a bare title, so nothing on the page
         // disappears while the full details load.
         const snapshot = routeArgs.snapshot
+        const itemType = String(routeArgs.itemType || "Video")
         item = snapshot && itemIdFor(snapshot) === id ? snapshot : {
                                                             movieId: id,
-                                                            itemType: String(routeArgs.itemType || "Video"),
+                                                            itemType: itemType,
                                                             title: String(routeArgs.title || "Selected item"),
                                                             seriesId: String(routeArgs.seriesId || ""),
                                                             seasonId: String(routeArgs.seasonId || ""),
-                                                            playable: true
+                                                            playable: ItemTypes.isPlayable({
+                                                                                               itemType: itemType
+                                                                                           })
                                                         }
     }
     if (!item.seriesName && String(routeArgs.seriesName || "").length > 0)
@@ -73,13 +102,15 @@ function detailsContext(args, fallbackModel) {
         model: model,
         index: index,
         item: item,
+        containerId: containerId,
+        entryId: entryId,
         source: String(routeArgs.source || "movies"),
         returnRoute: String(routeArgs.returnRoute || "libraryGrid")
     }
 }
 
-function normalizeDetailsRoute(request, fallbackModel, currentRoute) {
-    const nextModel = request && request.model ? request.model : fallbackModel
+function normalizeDetailsRoute(request, browse, currentRoute) {
+    const nextModel = request && request.model ? request.model : browse ? browse.items : null
     const focusIndex = Math.max(0, Number(request && request.focusIndex !== undefined ? request.focusIndex : 0))
     const fallbackItem = modelItem(nextModel, focusIndex)
     const requestedItemId = request ? String(request.itemId || "") : ""
@@ -87,9 +118,12 @@ function normalizeDetailsRoute(request, fallbackModel, currentRoute) {
     if (itemId.length <= 0)
         return null
 
+    const own = itemIdFor(fallbackItem) === itemId
     return {
         model: nextModel,
         itemId: itemId,
+        entryId: own ? entryIdFor(fallbackItem) : "",
+        containerId: containerShown(nextModel, browse),
         itemType: request && request.itemType ? String(request.itemType) : itemTypeFor(fallbackItem),
         source: request && request.source ? String(request.source) : "movies",
         returnRoute: request && request.returnRoute ? String(request.returnRoute) : (currentRoute || "libraryGrid"),
@@ -99,7 +133,7 @@ function normalizeDetailsRoute(request, fallbackModel, currentRoute) {
         seriesId: request && request.seriesId ? String(request.seriesId) : String(fallbackItem.seriesId || ""),
         seriesName: request && request.seriesName ? String(request.seriesName) : String(fallbackItem.seriesName || ""),
         seasonId: request && request.seasonId ? String(request.seasonId) : String(fallbackItem.seasonId || ""),
-        snapshot: itemIdFor(fallbackItem) === itemId ? fallbackItem : null
+        snapshot: own ? fallbackItem : null
     }
 }
 
@@ -124,7 +158,7 @@ function detailsNavigationMode(currentRoute, currentArgs, nextArgs, source) {
 
 // `parent` names what the item belongs to when its own row may not say, as a
 // series page does for its seasons.
-function detailsRouteAt(model, index, source, returnRoute, currentRoute, parent) {
+function detailsRouteAt(model, index, source, returnRoute, currentRoute, parent, browse) {
     const focusIndex = Math.max(0, Number(index || 0))
     const item = modelItem(model, focusIndex)
     return normalizeDetailsRoute({
@@ -138,5 +172,5 @@ function detailsRouteAt(model, index, source, returnRoute, currentRoute, parent)
                                      source: source || "movies",
                                      returnRoute: returnRoute || currentRoute || "libraryGrid",
                                      focusIndex: focusIndex
-                                 }, model, currentRoute)
+                                 }, browse, currentRoute)
 }

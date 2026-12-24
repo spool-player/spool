@@ -110,7 +110,7 @@ void LiveSessionOpener::close(const PlaybackSession& session, std::shared_ptr<QP
         return;
     }
     Async::runScoped(
-        this, m_source->reportPlaybackStopped(session, 0, false, 1.0), [done] { finish(done); },
+        this, m_source->reportPlaybackStopped(session, 0, false, 1.0), [done](const PlaybackReply&) { finish(done); },
         [done](const std::exception_ptr&) { finish(done); }, "live session close");
 }
 

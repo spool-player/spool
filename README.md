@@ -121,9 +121,26 @@ Emby account settings expose server-backed audio/subtitle preferences where
 the current user is allowed to change them; failed writes retain the draft.
 Watching-profile choosers show the provider's logo and installed version.
 
-### Desktop file drops
+### Opening files and links
 
-Drop local files onto Spool or use **Open files (Ctrl+O)**. Media-only drops
+**Open…** in the bar offers **Files…** (**Ctrl+O** on a desktop) and **Link…**,
+which plays an `http` or `https` address. A television has no entry for it:
+those addresses are too long to type with a remote.
+
+Other apps can open things in Spool too, and those play at once:
+
+- **Desktop:** `spool FILE-or-URL...` plays them in order, and `spool --help`
+  lists the options. If Spool is already open on the same data directory, it
+  plays them there. "Open with" lists Spool for common video and audio files.
+  Spool never makes itself the default player.
+- **Android and Android TV:** "Open with" for video and audio, and **Share** for
+  a link.
+- **iPhone and iPad:** "Open in Spool" from Files and the share sheet.
+
+On phones and tablets a playlist file opened this way does not play: Spool may
+read only the file it was given, not the ones the playlist names.
+
+You can also drop local files onto Spool. Media-only drops
 start immediately while idle; during playback, **Play now** is explicit.
 **Add to queue** appends to an existing local-file session. Files play in the
 supplied order; `.m3u`, `.m3u8` and `.pls` playlists use mpv's native handling.
@@ -133,7 +150,8 @@ paths are preserved; unavailable paths and unsupported network protocols are
 reported by the installed mpv backend, not handled by a separate SMB engine.
 Provider/group queues retain their existing ownership.
 
-Spool provider packages use **`.szo` (Spool Zstandard Object)**. A drop inspects
+Spool provider packages use **`.szo` (Spool Zstandard Object)**. Opening one, or
+an `https` link to one, inspects
 the package without running its JavaScript or QML, then asks for explicit trust
 and installation with **Cancel** selected initially. The readable confirmation
 shows identity, versions, declared capabilities, network origins and changes;
@@ -798,17 +816,17 @@ After the native GUI selectors, the same host `spool-e2e-tests` binary controls
 the **actual simulator app** through its authenticated loopback automation
 transport, exercising the provider/account/download/playback journey and OCR/
 semantic screenshot checks. Host rendering is not a mobile substitute, and
-simulator success is not physical-device playback proof. The multi-platform
-workflow builds both device and simulator on normal branches and PRs under the
-existing duplicate-build policy; manual dispatch can select `build_tvos`. Reusable
-release builds always include both. Dependency caches are exact-keyed to source
-pins, patches, build policy, SDK, architecture, and compiler/build-tool identity;
-PRs restore without publishing caches. Only `spool-tvos-device-arm64` is a public
-release artifact. CI retains simulator builds as `internal-tvos-simulator-arm64`,
-not native test proof, and never offers them as installable downloads. Native
-simulator checks remain manual: hosted simulator teardown crashes prevent treating
-this lane as release-CI runtime coverage. The strict selectors and helper remain
-available unchanged.
+simulator success is not physical-device playback proof.
+
+The **build artifacts** workflow builds tvOS for device and simulator daily on
+master, on release tags and on demand with `build_tvos`. The daily run skips
+Apple jobs if the same commit already passed a daily run. Simulator tests are
+required on daily and manual runs and produce warnings on release tags. The
+weekly cache warmup builds both targets without running tests. Dependency cache
+keys include source pins, patches, build policy, SDK, architecture and compiler
+identity. Only `spool-tvos-device-arm64` is a public release artifact. CI keeps
+`internal-tvos-simulator-arm64` for internal use.
+
 Qt owns the GLES framebuffer renderer's external-command bracket; the renderer
 does not nest another RHI scope. Context changes restore the provided FBO after
 resetting shared OpenGL state, and drawing resets state before Qt resumes.
@@ -903,7 +921,7 @@ bash tools/package-ios.sh \
 The packager verifies the embedded version and actual iOS ARM64 Mach-O closure;
 it does not sign the app. CI keeps the simulator archive internal and publishes
 only `spool-ios-device-arm64`. The reusable iOS workflow also accepts manual
-dispatch on `big-refactor`.
+dispatch on a branch.
 
 ## Android development
 
@@ -1040,11 +1058,16 @@ repository selectors in a scoped subshell, so linked worktrees validate the
 submodule rather than accidentally querying the superproject's object store;
 this does not bypass the lineage check.
 
-Release CI requires the complete Linux traditional and real GUI suite and
-separate real ASan/UBSan consumer checks. Windows, Android phone/TV, macOS native,
-and iOS/tvOS simulator runtime suites gate pull requests. On release tags, the
-suites retain their test receipts and report failures as job warnings. All
-platform builds, package audits and signing checks remain required.
+Linux, Windows and Android phone/TV tests gate pull requests and merge queue
+candidates. GitHub sometimes cancels jobs waiting for a Mac runner, so Apple
+builds run daily on master and on release tags. To check an Apple change
+before merging, run **build artifacts** on the branch with only macOS, iOS and
+tvOS selected.
+
+Release CI requires the complete Linux traditional and real GUI suite, separate
+ASan/UBSan consumer checks and the Intel Mac suite. Windows, Android, Apple
+Silicon and iOS/tvOS simulator runtime failures produce warnings on release
+tags. All platform builds, package audits and signing checks remain required.
 
 Native incremental builds validate referenced immutable Nix store items rather
 than treating CMake's generated object-path suffixes as missing dependencies.

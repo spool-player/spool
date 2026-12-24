@@ -203,6 +203,139 @@ SPOOL_TEST_MAIN("collection-editing")
     require(editor.entries().isEmpty() && editor.containerId().isEmpty() && !editor.busy(),
         "closing an editor cancels its scope and prevents a late result from repopulating it");
 
+    // The item menu removes an entry with no editor open.
+    QString toast;
+    bool toastIsError = false;
+    QObject::connect(&editor, &CollectionEditingController::toastRequested, [&](const QString& message, bool isError) {
+        toast = message;
+        toastIsError = isError;
+    });
+    QStringList refreshed;
+    const auto watch = QObject::connect(
+        &hub, &SourceHub::contentChanged, [&](const QString& changed) { refreshed.append(changed); });
+    const auto remove = [&](const QString& id, const QString& entry = {}) {
+        toast.clear();
+        refreshed.clear();
+        editor.removeItem(container, hub.scoped(account, id), entry);
+        waitUntil([&] { return !toast.isEmpty(); }, "a removal always says how it went");
+    };
+    const auto left = [&] {
+        QStringList ids;
+        for (const auto& row : stats().value("entries").toList())
+            ids.append(row.toMap().value("entryId").toString());
+        return ids;
+    };
+    setup();
+    remove("same", "second");
+    require(!toastIsError && left() == QStringList({ "first", "third", "fourth", "fifth" })
+            && refreshed == QStringList({ container }),
+        "the chosen occurrence goes, its twin stays, and the listing on screen is told");
+    remove("fourth-media");
+    require(!toastIsError && left() == QStringList({ "first", "third", "fifth" }),
+        "a listing without occurrence IDs has its entry looked up, past the first page");
+    setup();
+    remove("same");
+    require(
+        toastIsError && stats().value("mutations").toList().isEmpty(), "which of two copies to take is never guessed");
+    remove("missing-media");
+    require(toastIsError && stats().value("mutations").toList().isEmpty(), "an item already gone removes nothing");
+    setup(QStringLiteral("smart"));
+    remove("same", "second");
+    require(toastIsError && stats().value("mutations").toList().isEmpty(), "a read-only list is not asked to change");
+    setup(QStringLiteral("denied"));
+    remove("same", "second");
+    require(toastIsError && left().contains("second"), "a refused removal says so");
+    setup(QStringLiteral("uncertain"));
+    remove("same", "second");
+    require(toastIsError && refreshed == QStringList({ container }) && stats().value("mutations").toList().size() == 1,
+        "a removal with a lost reply is not repeated, and the listing fetches the truth");
+    setup(QStringLiteral("slow"));
+    toast.clear();
+    editor.removeItem(container, hub.scoped(account, "same"), "second");
+    editor.open(container, QStringLiteral("Playlist"));
+    editor.close();
+    waitUntil([&] { return !toast.isEmpty(); }, "the removal ends");
+    require(!toastIsError && !left().contains("second"), "opening and closing the editor does not cancel a removal");
+
+    // Neither the menu nor the editor acts on a list the provider describes
+    // badly: what cannot be told apart is not removed.
+    for (const auto& [mode, item] : { std::pair { "vague-info", "third-media" }, std::pair { "blank-entry", "same" },
+             std::pair { "shared-entry", "fourth-media" } }) {
+        setup(QString::fromLatin1(mode));
+        remove(item);
+        require(toastIsError && refreshed.isEmpty() && stats().value("mutations").toList().isEmpty(),
+            "a list described badly is sent no removal");
+    }
+    setup(QStringLiteral("vague-info"));
+    remove("same", "second");
+    require(toastIsError && stats().value("mutations").toList().isEmpty(),
+        "an unclear permission is not taken for one, whatever the entry");
+
+    // One edit at a time reaches a list, wherever it was asked for, and the
+    // editor never offers rows an edit under way has made wrong.
+    bool staleRowsEditable = false;
+    const auto watchingRows = QObject::connect(&editor, &CollectionEditingController::changed,
+        [&] { staleRowsEditable |= !editor.busy() && entryIds(editor).contains(QStringLiteral("second")); });
+    setup(QStringLiteral("slow-edits"));
+    toast.clear();
+    staleRowsEditable = false;
+    editor.removeItem(container, hub.scoped(account, "same"), "second");
+    editor.open(container, QStringLiteral("Playlist"));
+    waitUntil([&] { return !toast.isEmpty() && !editor.busy(); }, "the editor opens after the removal");
+    require(!staleRowsEditable && editor.problem().isEmpty() && entryIds(editor) == QStringList({ "first", "third" }),
+        "an editor opened during a removal shows the list without the entry");
+
+    setup(QStringLiteral("slow-edits"));
+    open();
+    toast.clear();
+    staleRowsEditable = false;
+    editor.removeItem(container, hub.scoped(account, "same"), "second");
+    require(editor.busy(), "an open editor waits for a removal from elsewhere");
+    editor.moveEntry(QStringLiteral("first"), 1);
+    waitUntil([&] { return !toast.isEmpty() && !editor.busy(); }, "the open editor reloads");
+    require(!staleRowsEditable && entryIds(editor) == QStringList({ "first", "third" })
+            && stats().value("mutations").toList().size() == 1,
+        "nothing is moved against rows the removal has shifted");
+
+    setup(QStringLiteral("uncertain"));
+    open();
+    remove("same", "second");
+    settled();
+    require(toastIsError && entryIds(editor) == QStringList({ "first", "third" }),
+        "an open editor fetches the truth after a removal with a lost reply");
+    QObject::disconnect(watchingRows);
+
+    setup(QStringLiteral("slow-edits"));
+    int answers = 0;
+    const auto counting = QObject::connect(&editor, &CollectionEditingController::toastRequested, [&] { ++answers; });
+    editor.removeItem(container, hub.scoped(account, "same"), "second");
+    editor.removeItem(container, hub.scoped(account, "third-media"), "third");
+    waitUntil([&] { return answers == 2; }, "both removals end");
+    require(left() == QStringList({ "first", "fourth", "fifth" }) && !stats().value("overlapped").toBool(),
+        "two removals from one list follow each other");
+    setup(QStringLiteral("slow-edits"));
+    open();
+    answers = 0;
+    editor.moveEntry(QStringLiteral("first"), 1);
+    editor.removeItem(container, hub.scoped(account, "third-media"), "third");
+    waitUntil([&] { return answers == 1 && !editor.busy(); }, "the move and the removal end");
+    require(left() == QStringList({ "second", "first", "fourth", "fifth" }) && !stats().value("overlapped").toBool()
+            && entryIds(editor) == QStringList({ "second", "first" }),
+        "a removal waits for the editor's own change");
+    setup(QStringLiteral("slow-edits"));
+    open();
+    answers = 0;
+    refreshed.clear();
+    editor.moveEntry(QStringLiteral("first"), 1);
+    editor.close();
+    editor.removeItem(container, hub.scoped(account, "third-media"), "third");
+    waitUntil([&] { return answers == 1; }, "the removal ends");
+    require(left() == QStringList({ "second", "first", "fourth", "fifth" }) && !stats().value("overlapped").toBool()
+            && refreshed == QStringList({ container, container }),
+        "closing the editor neither abandons its change nor lets the next one overtake it");
+    QObject::disconnect(counting);
+    QObject::disconnect(watch);
+
     setup();
     const QString item = hub.scoped(account, QStringLiteral("same"));
     require(stats().value("actionReads").toInt() == 0, "catalogue use does not fetch item menus eagerly");

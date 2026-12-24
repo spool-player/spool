@@ -836,7 +836,7 @@ QVariantList ProviderRegistry::waitingAccounts() const
         const auto entry = fromJson(row);
         const auto name = entry.label.isEmpty() ? entry.module : entry.label;
         const auto source = entry.detail.isEmpty() ? entry.module : entry.detail;
-        rows.append(QVariantMap { { QStringLiteral("id"), entry.id },
+        rows.append(QVariantMap { { QStringLiteral("id"), entry.id }, { QStringLiteral("viewer"), plainLine(name) },
             { QStringLiteral("label"), plainLine(name == source ? name : tr("%1 on %2").arg(name, source)) } });
     }
     return rows;
@@ -2558,9 +2558,14 @@ void ProviderRegistry::handleEvent(const QString& runtimeId, const QString& type
     const QPointer<Provider> provider = state->provider;
     if (!provider)
         return;
-    if (type == QStringLiteral("changed"))
-        emit provider->contentChanged(payload.value(QStringLiteral("itemId")).toString());
-    else
+    if (type == QStringLiteral("changed")) {
+        const QString itemId = payload.value(QStringLiteral("itemId")).toString();
+        const auto userState = decodeUserState(payload.value(QStringLiteral("userState")));
+        if (userState && !itemId.isEmpty())
+            emit provider->userStateChanged(itemId, *userState);
+        else
+            emit provider->contentChanged(itemId);
+    } else
         emit provider->sourceEvent(type, payload);
 }
 

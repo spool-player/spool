@@ -145,6 +145,8 @@ SPOOL_TEST_MAIN("portable-provider")
     const auto related = QCoro::waitFor(provider->fetchRelatedMedia("main", "trailers"));
     require(related.size() == 1 && related.front().id == "trailer",
         "related media removes self, duplicates and placeholders");
+    require(QCoro::waitFor(provider->fetchRelatedMedia("main", "featurettes")).empty(),
+        "a kind outside the contract is never asked for");
     configure("seasons",
         { { "result",
             page({ QVariantMap { { "id", "season" } },
@@ -249,6 +251,87 @@ SPOOL_TEST_MAIN("portable-provider")
             && provider->playback()->mediaRequestHeaders() == "Authorization: fixture-only\n",
         "partial resolve defaults safely, filters injected headers and excludes cross-origin credential-bearing "
         "subtitles");
+
+    // The arguments the source was last given, as it saw them.
+    const auto lastArgs = [&] {
+        return QCoro::waitFor(provider->call("state")).value("calls").toList().last().toMap().value("args").toMap();
+    };
+    require(lastArgs() == QVariantMap { { "itemId", "film" }, { "positionTicks", "100" }, { "forceTranscode", false } },
+        "a play the viewer opened resolves with exactly the arguments it had before autoAdvance");
+    QCoro::waitFor(provider->playback()->resolvePlayback(film, false, true));
+    require(lastArgs().value("autoAdvance") == true, "a play Spool moved on to says so");
+
+    // Reports: what a source without the new fields is sent, and what `{}` does.
+    configure("report", { { "result", QVariantMap {} } });
+    PlaybackSession reported;
+    reported.itemId = "film";
+    reported.mediaSourceId = "edition";
+    reported.playSessionId = "play";
+    const QVariantMap before { { "event", "progress" }, { "itemId", "film" }, { "variantId", "edition" },
+        { "playSessionId", "play" }, { "playMethod", "DirectPlay" }, { "positionTicks", "500" }, { "paused", false },
+        { "rate", 1 }, { "volume", 100 }, { "muted", false }, { "audioStreamIndex", -1 }, { "subtitleStreamIndex", -1 },
+        { "repeatMode", "RepeatNone" }, { "shuffled", false } };
+    auto *playback = provider->playback();
+    auto reply = QCoro::waitFor(playback->reportPlaybackProgress(reported, 500, false, 1, 100, false));
+    require(lastArgs() == before && !reply.ended && !reply.userState,
+        "without the new facts a report is what it was, and {} asks for nothing");
+    reported.report = { "seek", true, 9'007'199'254'740'993, 1'700'000'000'123, "restart" };
+    QCoro::waitFor(playback->reportPlaybackProgress(reported, 500, false, 1, 100, false));
+    QVariantMap detailed = before;
+    detailed.insert({ { "reason", "seek" }, { "buffering", true }, { "runtimeTicks", "9007199254740993" },
+        { "deviceAt", 1'700'000'000'123.0 } });
+    require(lastArgs() == detailed, "progress adds why, when and how long, with exact ticks and no transition");
+    reported.live = true;
+    QCoro::waitFor(playback->reportPlaybackStopped(reported, 500, false, 1));
+    const QVariantMap stop = lastArgs();
+    require(stop.value("transition") == "restart" && stop.contains("deviceAt") && !stop.contains("reason")
+            && !stop.contains("buffering") && !stop.contains("runtimeTicks"),
+        "a stop says what follows; a live stream has no length");
+    reported.live = false;
+
+    const auto answer = [&](const QVariantMap& result) {
+        configure("report", { { "result", result } });
+        return QCoro::waitFor(playback->reportPlaybackProgress(reported, 500, false, 1, 100, false));
+    };
+    reply = answer({ { "ended",
+                         QVariantMap { { "code", "stream_limit" }, { "severity", "error" },
+                             { "summary", "Too many streams are playing." } } },
+        { "userState", QVariantMap { { "played", false }, { "resumeTicks", "9007199254740993" }, { "later", 1 } } } });
+    require(reply.ended && reply.ended->value("code") == "stream_limit" && reply.userState
+            && reply.userState->resumeTicks == 9'007'199'254'740'993 && reply.userState->played == false
+            && !reply.userState->favorite,
+        "an answer ends the play and says what the server holds, unknown fields aside");
+    reply = answer({ { "ended", QVariantMap { { "summary", "https://private.invalid/reason" } } } });
+    require(reply.ended && reply.ended->value("code") == "playback_ended"
+            && !reply.ended->value("summary").toString().contains("private"),
+        "a play whose reason cannot be shown has still ended");
+    require(answer({ { "ended", true } }).ended.has_value(), "so has one that gives none");
+    for (const QVariant& no : QVariantList { false, 0, "", QVariant::fromValue(nullptr) })
+        require(!answer({ { "ended", no } }).ended, "`ended: over && {...}` says nothing while the play goes on");
+    for (const QVariant& bad : QVariantList { "played", QVariantMap { { "played", "yes" } },
+             QVariantMap { { "resumeTicks", -1 } }, QVariantMap { { "favorite", true }, { "resumeTicks", 1.5 } },
+             QVariantMap { { "datePlayed", "2026-01-01T00:00:00Z" } } })
+        require(!answer({ { "userState", bad } }).userState, "a malformed or empty state is dropped whole");
+
+    const std::vector<PastPlay> plays { { "film", 1'700'000'000'000, 42, 600, true },
+        { "episode", 1'700'000'100'000, 7, 0, std::nullopt } };
+    configure("pastPlays", { { "result", QVariantMap { { "results", QVariantList { "applied", "superseded" } } } } });
+    require(QCoro::waitFor(provider->recordPastPlays(plays))
+            == std::vector { PastPlayResult::Applied, PastPlayResult::Superseded },
+        "each past play gets its own result");
+    require(lastArgs().value("plays").toList()
+            == QVariantList { QVariantMap { { "itemId", "film" }, { "deviceAt", 1'700'000'000'000.0 },
+                                  { "positionTicks", "42" }, { "runtimeTicks", "600" }, { "played", true } },
+                QVariantMap {
+                    { "itemId", "episode" }, { "deviceAt", 1'700'000'100'000.0 }, { "positionTicks", "7" } } },
+        "past plays keep their order and leave out what is unknown");
+    for (const QVariantList& bad : { QVariantList { "applied" }, QVariantList { "applied", "maybe" } }) {
+        configure("pastPlays", { { "result", QVariantMap { { "results", bad } } } });
+        rejects(provider->recordPastPlays(plays), "provider_error");
+    }
+    QCoro::waitFor(provider->call("remove", { { "operations", QVariantList { "pastPlays" } } }));
+    rejects(provider->recordPastPlays(plays), "unsupported_operation");
+    rejects(disabled->recordPastPlays(plays), "unsupported_capability");
 
     // Pickers chain: a stream, then consent for the origin it redirects to.
     QStringList shown;
