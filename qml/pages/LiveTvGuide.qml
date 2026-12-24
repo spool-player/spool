@@ -522,7 +522,7 @@ FocusScope {
 
                                 x: (startMs - root.windowStartMs) * root.pxPerMs
                                 width: Math.max(0, (endMs - startMs) * root.pxPerMs - Metrics.scaled(3))
-                                height: parent.height
+                                height: root.rowHeight
                                 radius: Metrics.scaled(6)
                                 color: focused ? Theme.accent : cellTap.pressed ? Theme.focusedFill : onNow
                                                                                   ? Theme.bgHover : Theme.bgPanel
