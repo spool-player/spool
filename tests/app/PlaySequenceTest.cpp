@@ -434,6 +434,9 @@ public:
             f.command({ { QStringLiteral("command"), QStringLiteral("channelUp") } });
             // The channel playing may still answer about its own quality.
             const bool changing = quality;
+            // It steps from a channel still on its way, which goes on until
+            // the presses are counted.
+            earlier = last.kind == Kind::Press && last.items.value(0).startsWith(u'c') ? last.items : QStringList();
             press({ SourceHub::rawId(app.liveTv()->targetChannel().id) }, toTv);
             quality = changing;
             zapped = true;
@@ -583,7 +586,7 @@ private:
     QStringList asked; // by the last press, for Try again in a later round
     bool quality = false; // tried in this round, so one more message may say it failed
     bool zapped = false; // a channel was stepped to in this round; it tunes once the presses stop
-    QStringList earlier; // what was pressed just before that
+    QStringList earlier; // what was pressed just before that or a channel step
     QStringList others; // what somebody else gave the group in this round
     int sent = 0; // to another device in this round, each of which still answers for itself
 
@@ -768,13 +771,14 @@ constexpr const char *kKnown[] {
     "join;film 1 items=latenone;wait 60;leave;settle",
     "channel 2;settle;zap;wait 20;back;settle",
     "film 1;settle;tv;film 2 remote=late;wait 25;film 3;settle",
-    "file gone;wait 5;film 2 details=late;settle",
+    "file gone;wait 4;film 2 details=late;settle",
+    "file gone;wait 8;film 2 details=late;settle",
     "channel 2;settle;film 3 resolve=500;wait 60;zap;quality 2;settle",
     "join;track 1;settle;someone e2 items=late500;settle;row 3 send=401;settle",
     "channel 4 file=gone;zap;row 3;settle",
     "channel 2;settle;channel 4 file=gone;zap;row 3;settle",
-    "film 1;settle;quality 3 file=slow;wait 60;film 2 resolve=late403;settle",
-    "device f4 details=latenone;wait 60;device t2;settle",
+    "join;episode 1;settle;quality 3 file=slow;wait 20;film 1 details=late403 resolve=late403;wait 30;settle",
+    "device f4 details=latenone browse=latenone;wait 60;track 2;wait 55;settle last",
     "film 1;settle;film 1 resolve=late500;wait 55;finish;settle",
     "join;film 2 group=late;wait 55;film 4;wait 35;film 2;wait 30;settle last",
     "join;film 1;settle;channel 3;someone f1 items=late401;wait 5;settle last",
