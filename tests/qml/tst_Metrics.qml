@@ -113,6 +113,25 @@ TestCase {
 
     // A phone-width container gets one column; the old floor of two produced
     // a pair of unreadably narrow cards.
+    // The rail beside the page must not cost a poster: 1047 dp less the rail.
+    function test_railLeavesTheColumns() {
+        metrics.baselinePx = 720
+        metrics.pixelsPerMm = 160 / 25.4
+        metrics.coarsePointer = true
+        metrics.mobileLayout = true
+        viewport(1047, 790)
+        compare(metrics.columns(1047 - 67), 5)
+        const card = metrics.cardWidth(1047 - 67)
+        verify(card >= metrics.cardScaled(190) * 0.92, "a poster " + card + " wide")
+        // Upright there is no rail to make room for.
+        viewport(384, 900)
+        compare(metrics.columns(384), 2)
+        metrics.mobileLayout = false
+        metrics.baselinePx = 1440
+        viewport(1920, 1080)
+        compare(metrics.columns(1920), 8)
+    }
+
     function test_columnsReachOneAndCapAtTwelve() {
         viewport(1920, 1080)
         compare(metrics.columns(430), 1)

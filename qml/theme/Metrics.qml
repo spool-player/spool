@@ -191,7 +191,10 @@ QtObject {
         return contentColumns(width - pageMargin(width) * 2)
     }
     function contentColumns(contentWidth) {
-        const targetWidth = cardScaled(190)
+        // The rail beside the page on a tablet or an unfolded phone takes about
+        // as much as a card; the others give up a little rather than lose one.
+        const railed = mobileLayout && lane(viewportWidth) !== "compact"
+        const targetWidth = cardScaled(190) * (railed ? 0.92 : 1)
         const available = Math.max(targetWidth, contentWidth)
         return Math.max(1, Math.min(12, Math.floor((available + gapPx) / (targetWidth + gapPx))))
     }
