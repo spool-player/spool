@@ -768,23 +768,26 @@ SPOOL_TEST_MAIN("provider-store")
         store.cancelInspection(lentPreview.value("token").toString());
 #ifndef Q_OS_ANDROID
         require(lender.opened == 1 && lender.askedOnGuiThread == 0, "one background open for the lent package");
+        // A worker can still hold the last file reference after reporting its result.
+        SpoolTests::waitUntil([&] { return lender.closed == 1; }, "the inspected package is given back");
         // What nobody takes goes back to its owner.
         const QUrl lentFilm(QStringLiteral("content://lender.invalid/document/2"));
         lender.documents[lentFilm.toString()] = { QStringLiteral("film.mkv"), "film", {} };
         require(classify({ lentFilm }).value("media").toList() == QVariantList { lentFilm } && lender.closed == 1,
             "a lent film waits open for whoever plays it");
         store.releaseFiles();
-        require(lender.closed == 2 && !store.takeLentFile(lentFilm), "a lent film nobody plays is given back");
+        require(!store.takeLentFile(lentFilm), "a released film is no longer available to play");
+        SpoolTests::waitUntil([&] { return lender.closed == 2; }, "a lent film nobody plays is given back");
         // Its owner may take a while, and nobody who gave up waits for that.
         const QUrl slowFilm(QStringLiteral("content://lender.invalid/document/3"));
         QSemaphore answers;
         lender.documents[slowFilm.toString()] = { QStringLiteral("slow.mkv"), "film", {}, &answers };
         const QString abandoned = store.classifyFiles({ slowFilm, lentFilm });
-        waitUntil([&] { return lender.opened == 3; }, "a slow lender is asked for its film");
+        SpoolTests::waitUntil([&] { return lender.opened == 3; }, "a slow lender is asked for its film");
         store.releaseFiles();
         const bool opensOthers = classify({ fileUrl }).value("error").toString().isEmpty();
         answers.release();
-        waitUntil([&] { return lender.closed == 3; }, "a film that arrives after Cancel is given back");
+        SpoolTests::waitUntil([&] { return lender.closed == 3; }, "a film that arrives after Cancel is given back");
         require(lender.opened == 3 && !classifications.contains(abandoned) && !store.takeLentFile(slowFilm),
             "Cancel asks for no more films and gets no answer");
         require(opensOthers, "other files open while a slow lender is still at it");
