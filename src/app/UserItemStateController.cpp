@@ -28,30 +28,6 @@ UserItemStateController::UserItemStateController(
         connect(m_reporter, &PlaybackReporter::userStateReceived, this, &UserItemStateController::applySourceState);
 }
 
-void UserItemStateController::applyResumeTicks(const QString& itemId, qint64 positionTicks)
-{
-    if (itemId.isEmpty() || positionTicks < 0)
-        return;
-
-    keep(itemId, { .resumeTicks = positionTicks });
-}
-
-void UserItemStateController::applyFavorite(const QString& itemId, bool favorite)
-{
-    if (itemId.isEmpty())
-        return;
-
-    keep(itemId, { .favorite = favorite });
-}
-
-void UserItemStateController::applyPlayed(const QString& itemId, bool played)
-{
-    if (itemId.isEmpty())
-        return;
-
-    keep(itemId, { .played = played });
-}
-
 void UserItemStateController::keep(const QString& itemId, const UserState& state)
 {
     askAgain(itemId);
@@ -110,7 +86,7 @@ void UserItemStateController::recordPlaybackStopped(const MovieItem& item, const
         emit playbackStopped(item, positionTicks, watched, successor);
     if (!watched) {
         for (const QString& id : coveredIds)
-            applyResumeTicks(id, positionTicks);
+            keep(id, { .resumeTicks = positionTicks });
         return;
     }
     if (itemId.isEmpty())
@@ -571,18 +547,15 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
         // Roll back an optimistic completion write that the server rejected so a
         // collapsed multi-episode row never claims every covered item is watched.
         if (!write.publish && write.kind == WriteKind::Played && write.value && revisionCurrent)
-            applyPlayed(itemId, false);
+            keep(itemId, { .played = false });
         emit errorOccurred(exceptionMessage(error));
     } else if (publish) {
-        if (write.kind != WriteKind::Favorite)
-            m_unacceptedStops.remove(itemId);
         if (write.kind == WriteKind::Favorite) {
-            applyFavorite(itemId, write.value);
-        } else if (write.kind == WriteKind::ClearProgress) {
-            applyResumeTicks(itemId, 0);
-            applyPlayed(itemId, false);
+            keep(itemId, { .favorite = write.value });
         } else {
-            applyPlayed(itemId, write.value);
+            m_unacceptedStops.remove(itemId);
+            // Marking either way clears the position.
+            keep(itemId, { .played = write.value });
         }
     }
     if (!error && write.kind != WriteKind::Favorite)

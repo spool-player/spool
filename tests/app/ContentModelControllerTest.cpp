@@ -1229,12 +1229,12 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(playbackBrowse.applyCachedPage(progressCacheKey) == 1
             && playbackBrowse.items()->get(0).resumeTicks == 140'000'000,
         "hydrating cached browse rows must use the newer stopped position");
-    playbackState.applyPlayed(successor.id, true);
-    playbackState.applyPlayed(successor.id, false);
+    playbackState.keep(successor.id, { .played = true });
+    playbackState.keep(successor.id, { .played = false });
     require(playbackBrowse.applyCachedPage(progressCacheKey) == 1 && !playbackBrowse.items()->get(0).played
             && playbackBrowse.items()->get(0).resumeTicks == 0,
         "marking an episode unwatched must clear cached progress without marking it played");
-    playbackState.applyFavorite(successor.id, true);
+    playbackState.keep(successor.id, { .favorite = true });
     require(playbackBrowse.applyCachedPage(progressCacheKey) == 1 && playbackBrowse.items()->get(0).favorite,
         "a favourite set since a page was fetched shows when that page opens");
     cachedProgress.items.front().resumeTicks = 160'000'000;

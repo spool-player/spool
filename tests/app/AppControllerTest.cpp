@@ -883,17 +883,17 @@ void stateReachesEveryCopy()
     };
     const auto all = std::ssize(lists);
     auto *state = f.app->itemState();
-    state->applyFavorite(id, true);
+    state->keep(id, { .favorite = true });
     require(everywhere({ .played = false, .favorite = true, .resumeTicks = 0 }, all), "a favourite shows everywhere");
     home->resumeItems()->setMovies({ content->detailItem() });
-    state->applyResumeTicks(id, position);
+    state->keep(id, { .resumeTicks = position });
     require(
         everywhere({ .played = false, .favorite = true, .resumeTicks = position }, all), "a position shows everywhere");
-    state->applyPlayed(id, true);
+    state->keep(id, { .played = true });
     require(everywhere({ .played = true, .favorite = true, .resumeTicks = 0 }, all - 2) && !home->resumeItems()->count()
             && !home->nextUpItems()->count(),
         "a watched item shows it everywhere, and leaves Continue Watching and Next Up");
-    state->applyResumeTicks(id, position);
+    state->keep(id, { .resumeTicks = position });
     require(everywhere({ .played = true, .favorite = true, .resumeTicks = position }, all - 2),
         "beginning a watched item again leaves it watched everywhere");
 
@@ -990,7 +990,7 @@ void keptStateStaysWithItsAccount()
     // Home keeps a row like this even when no source lists it.
     auto *resume = f.app->home()->resumeItems();
     f.app->home()->upsertResumeItem(movie, 200'000'000);
-    f.app->itemState()->applyResumeTicks(id, 200'000'000);
+    f.app->itemState()->keep(id, { .resumeTicks = 200'000'000 });
     require(resume->count() == 1, "the first viewer has begun the film");
     const auto second = f.registry->finishSetup({},
         { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "a" }, { "label", "b" },
@@ -1048,8 +1048,8 @@ void answersCarryLaterChanges()
     waitUntil([&] { return f.heldCalls("items:m1") == 1; }, "one account keeps the other waiting");
     turn(100);
     for (const QString& id : ids) {
-        f.app->itemState()->applyFavorite(id, true);
-        f.app->itemState()->applyPlayed(id, true);
+        f.app->itemState()->keep(id, { .favorite = true });
+        f.app->itemState()->keep(id, { .played = true });
     }
     f.release("items:m1");
     const auto items = QCoro::waitFor(std::move(answer));
@@ -1366,7 +1366,7 @@ void failedRemovalKeepsViewer(bool followTransitions)
     QObject::connect(f.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
     MovieItem favourite;
     favourite.id = f.scoped("m2");
-    f.app->itemState()->applyFavorite(favourite.id, true);
+    f.app->itemState()->keep(favourite.id, { .favorite = true });
     const auto kept = [&] {
         MovieItem copy = favourite;
         f.ledger->overlay(copy);
@@ -1490,7 +1490,7 @@ void failedFeedPreservesState()
     auto *rows = f.app->home()->resumeItems();
     waitUntil([&] { return rows->count() == 1; }, "resume shelf loaded");
     auto item = rows->get(0);
-    f.app->itemState()->applyResumeTicks(item.id, 200'000'000);
+    f.app->itemState()->keep(item.id, { .resumeTicks = 200'000'000 });
     f.position(0, true);
     const int before = f.stats().value("reads").toInt();
     f.app->itemState()->refreshFromSource();
@@ -1512,7 +1512,7 @@ void sourceHiddenFromHomeStillReconciles()
     auto item = f.movies(2).at(1);
     require(f.app->home()->setProviderShown(QStringLiteral("fixture.app-controller"), false), "the source is hidden");
     require(!f.app->home()->includesItem(item.id), "the account is hidden from Home");
-    f.app->itemState()->applyResumeTicks(item.id, 200'000'000);
+    f.app->itemState()->keep(item.id, { .resumeTicks = 200'000'000 });
     f.changeItems({ "m1" });
     waitUntil(
         [&] { return !f.ledger->overlay(item); }, "a change elsewhere reaches an account that Home does not show");

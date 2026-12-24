@@ -36,9 +36,8 @@ public:
     UserItemStateController(UserItemStateSink *sink, ItemStateLedger *ledger, Catalog *catalog = nullptr,
         QObject *parent = nullptr, PlaybackReporter *reporter = nullptr);
 
-    void applyResumeTicks(const QString& itemId, qint64 positionTicks);
-    void applyFavorite(const QString& itemId, bool favorite);
-    void applyPlayed(const QString& itemId, bool played);
+    // It happened here, which outranks an answer asked for before it.
+    void keep(const QString& itemId, const UserState& state);
     void recordPlaybackStopped(const MovieItem& item, const QString& itemId, qint64 positionTicks, bool watched,
         const MovieItem& successor, quint64 reportId);
     // The reporter invokes this after draining the ending session's reports.
@@ -118,8 +117,6 @@ private:
     };
 
     bool owns(const QString& accountId, const QString& itemId) const;
-    // What happens here outranks an answer asked for before it.
-    void keep(const QString& itemId, const UserState& state);
     void askAgain(const QString& itemId);
     // False when the source has none of them.
     QCoro::Task<bool> readItems(QStringList itemIds);
