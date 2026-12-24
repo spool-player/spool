@@ -408,9 +408,9 @@ resolve(args) {
 A thrown code that equals the code of one of the account's `status` issues
 shows that issue. Spool has its own words for `nothing_to_play`,
 `setup_required`, and for expired sign-ins, refused permission, titles that are
-gone, timeouts, unreachable servers and certificate failures however your code
-or error words them; any other code reads "{source} couldn't start this." with
-the code underneath.
+gone, servers the account may not use, timeouts, unreachable servers and
+certificate failures however your code or error words them; any other code reads
+"{source} couldn't start this." with the code underneath.
 
 ## Testing
 

@@ -545,6 +545,7 @@ TestCase {
                  source: "resumeItems"
              })
         settle()
+        verify(!option("play"))
         verify(!option("playNext"))
         verify(!option("addQueue"))
         verify(!option("download"))

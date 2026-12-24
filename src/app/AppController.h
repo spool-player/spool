@@ -270,6 +270,9 @@ public:
     Q_INVOKABLE void showErrorToast(const QString& message);
     void showPageErrorToast(const QString& message);
     void showProblem(const QString& message, bool background = false);
+    // The same, except while a Play the viewer asked for is starting from that
+    // account: how that Play ends says it.
+    void showAccountProblem(const QString& message, bool background, const QString& accountId);
     void showFailure(const QString& detail, UserErrorFormatter::Context context = UserErrorFormatter::Context::General);
     void showPageFailure(
         const QString& detail, UserErrorFormatter::Context context = UserErrorFormatter::Context::General);
@@ -433,7 +436,8 @@ private:
     void handleRemoteCommand(const QString& accountId, const QVariantMap& command);
     void playRemoteItems(const QString& accountId, const QVariantMap& command);
     void queueRemoteItems(const QStringList& itemIds, bool next);
-    // Folder-like containers open their child listing; everything else plays directly.
+    // A channel the viewer pressed, or the next one while zapping.
+    void playChannel(const MovieItem& channel, bool pressed);
     void handlePlaybackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd,
         quint64 reportId, bool autoAdvanceAllowed);
 
@@ -456,11 +460,14 @@ private:
     // carried from another copy goes on to the copy "Play from" picks.
     void beginViewerPlay(const QString& itemId, bool fromStart, std::function<void()> replay,
         std::optional<CarriedPosition> carried = {});
+    // The title asked for plays as another item: a programme as its channel,
+    // an episode as the file that holds it.
+    void viewerPlayRuns(const QString& itemId, const QString& playedId);
     void endViewerPlay();
-    // True when the failure was the viewer's Play and is now a problem; it is
-    // logged as showFailure logs it, without the toast.
-    bool viewerPlayFailed(const QString& itemId, const std::exception_ptr& error);
-    void playStarted(const QString& itemId);
+    // True when the failure was the viewer's Play, so it needs no toast: it is
+    // now a problem, or the viewer called the Play off.
+    bool viewerPlayFailed(const QString& playedId, const std::exception_ptr& error);
+    void playStarted(const QString& playedId);
     void connectPlayProblems();
     void forgetPlayProblems(const std::function<bool(const QString& accountId, const QVariantList& issues)>& stale);
 
@@ -524,6 +531,7 @@ private:
     QSet<QString> m_dismissedSourcePrompts; // by the title's first copy
     struct ViewerPlay {
         QString itemId;
+        QString playedId; // the item that plays for it, usually the same
         bool fromStart = false;
         std::optional<CarriedPosition> carried;
         std::function<void()> replay;

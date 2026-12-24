@@ -86,6 +86,12 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
             QStringLiteral("%1 doesn't allow this account to play this title.").arg(source));
     case Family::NotFound:
         return own(named("item_not_found"), QStringLiteral("%1 no longer has this title.").arg(source));
+    case Family::OriginDenied:
+        // The viewer refused the server the stream is on, or its account may
+        // not use it; asking again can be answered differently.
+        return own(named("origin_denied"),
+            QStringLiteral("Spool was not allowed to connect to the server %1 plays this from.").arg(source), {}, {},
+            true);
     case Family::Certificate:
         return own(QStringLiteral("certificate_failed"),
             QStringLiteral("Spool could not verify %1's certificate. Check the server's security settings.")

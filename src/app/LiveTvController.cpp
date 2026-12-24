@@ -197,7 +197,7 @@ void LiveTvController::playChannel(int row)
 {
     if (row < 0 || row >= m_channels.count())
         return;
-    tune(m_channels.movieAt(row));
+    tune(m_channels.movieAt(row), true);
 }
 
 void LiveTvController::playChannelId(const QString& channelId)
@@ -207,13 +207,13 @@ void LiveTvController::playChannelId(const QString& channelId)
         playChannel(row);
 }
 
-void LiveTvController::tune(const MovieItem& channel)
+void LiveTvController::tune(const MovieItem& channel, bool pressed)
 {
     m_zapTimer.stop();
     if (channel.id.isEmpty() || !m_hooks.play)
         return;
     setTarget(channel);
-    m_hooks.play(channel);
+    m_hooks.play(channel, pressed);
 }
 
 void LiveTvController::setTarget(const MovieItem& channel)

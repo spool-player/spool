@@ -194,20 +194,24 @@ otherSource}`) instead of a toast. The issue is, first match wins: `resolve`'s
 own `{unavailable: AccountIssue}` answer (decoded like a `status` issue; an
 invalid one is the code `nothing_to_play`), the account's standing issue with
 the thrown code, or Spool's words for the shared codes (`nothing_to_play`,
-`setup_required`, then the families `UserErrorFormatter::classify` recognises in
-any wording: sign-in, permission, not found, certificate, timeout, unreachable;
-else the code itself, or the server's own sentence when it is safe to show).
-`otherSource` is the first other copy `SourceHub` ranks as playable. The shell's
-`PlayProblemDialog` shows it; the title page keeps it under Play
-(`playProblems`) until a Play of the title starts, the account's issues change
-while the dialog is closed, or it restarts. Try again repeats the request that
-failed (its list row, position or history account). Queue steps, remote
+`setup_required`, then the families `UserErrorFormatter::classify` recognises
+in any wording: sign-in, permission, refused origin, not found, certificate,
+timeout, unreachable; else the code itself, or the server's own sentence when
+it is safe to show). `otherSource` is the first other copy `SourceHub` ranks as
+playable. The shell's `PlayProblemDialog` shows it; the title page keeps it
+under Play (`playProblems`) until a Play of the title starts, the account's
+issues change while the dialog is closed, or it restarts. Try again repeats the
+request that failed (its list row, position or history account). The problem
+belongs to the title that was pressed, also when another item plays for it: a
+programme's channel, or the file that holds a double episode. A Play the viewer
+calls off says nothing. Queue steps, channel zapping, group plays, remote
 commands, launches from outside, whole-show or list plays and a stream that
 resolves but fails to load in the player still toast.
 A playable kind of item whose source sends `playable: false`
 (`MovieItem.lookupOnly`) shows "{source} lists this title but has nothing to
 play for it." in place of Play and Restart, then the account's first warning or
-error, if any, with its fix; the item menu offers no queue entries for it.
+error, if any, with its fix; the item menu offers no Play and no queue entries
+for it.
 
 A card's status names one short state (Watching as …, Opening…, PIN needed,
 Can't connect, Sign in needed, Removing…), and so does each person's tile. Activation

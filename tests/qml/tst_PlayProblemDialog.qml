@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtTest
+import Spool
 import "../../qml/pages" as Pages
 import "../../qml/shell" as Shell
 import "../../qml/theme" as ThemeModule
@@ -809,7 +810,7 @@ TestCase {
                 ]
     }
     function test_screenshots(data) {
-        if (screenshot.directory.length === 0)
+        if (!TestScreenshots.directory)
             skip("SPOOL_TEST_SCREENSHOT_DIR is not set")
         useProfile(data.tag)
         openPage(film({

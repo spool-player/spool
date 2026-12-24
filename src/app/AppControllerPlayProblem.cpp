@@ -47,9 +47,15 @@ void AppController::beginViewerPlay(
     const QString& itemId, bool fromStart, std::function<void()> replay, std::optional<CarriedPosition> carried)
 {
     const bool changed = m_viewerPlay.itemId != itemId;
-    m_viewerPlay = { itemId, fromStart, carried, std::move(replay) };
+    m_viewerPlay = { itemId, itemId, fromStart, carried, std::move(replay) };
     if (changed)
         emit startingPlayItemIdChanged();
+}
+
+void AppController::viewerPlayRuns(const QString& itemId, const QString& playedId)
+{
+    if (!itemId.isEmpty() && m_viewerPlay.itemId == itemId)
+        m_viewerPlay.playedId = playedId;
 }
 
 void AppController::endViewerPlay()
@@ -60,15 +66,18 @@ void AppController::endViewerPlay()
     emit startingPlayItemIdChanged();
 }
 
-bool AppController::viewerPlayFailed(const QString& itemId, const std::exception_ptr& error)
+bool AppController::viewerPlayFailed(const QString& playedId, const std::exception_ptr& error)
 {
-    if (itemId.isEmpty() || m_viewerPlay.itemId != itemId)
+    if (playedId.isEmpty() || m_viewerPlay.playedId != playedId)
         return false;
     const QString code = exceptionMessage(error);
-    if (PlayProblem::cancelled(code))
-        return false;
     const ViewerPlay play = m_viewerPlay;
+    const QString itemId = play.itemId;
     endViewerPlay();
+    // A Play the viewer called off, such as by closing the source's own picker,
+    // needs no words. One whose account changed under it still toasts.
+    if (PlayProblem::cancelled(code))
+        return code != QLatin1String("source_changed");
     std::optional<QVariantMap> answer;
     try {
         std::rethrow_exception(error);
@@ -91,10 +100,21 @@ bool AppController::viewerPlayFailed(const QString& itemId, const std::exception
     return true;
 }
 
-void AppController::playStarted(const QString& itemId)
+void AppController::showAccountProblem(const QString& message, bool background, const QString& accountId)
 {
-    if (m_viewerPlay.itemId == itemId)
+    if (background && m_busy && !accountId.isEmpty() && !m_viewerPlay.itemId.isEmpty()
+        && m_provider->accountOf(m_viewerPlay.itemId) == accountId)
+        return;
+    showProblem(message, background);
+}
+
+void AppController::playStarted(const QString& playedId)
+{
+    QString itemId = playedId;
+    if (m_viewerPlay.playedId == playedId) {
+        itemId = m_viewerPlay.itemId;
         endViewerPlay();
+    }
     if (!m_playProblems.remove(itemId))
         return;
     if (m_playProblemItem == itemId)

@@ -215,7 +215,7 @@ AppController::AppController(
     m_liveTv = new LiveTvController(provider,
         { [provider] { return provider->liveTvAccounts(); },
             [provider](const QString& id) { return provider->accountOf(id); },
-            [this](const MovieItem& channel) { playQueuedItem(channel, true, userPlayDestination()); } },
+            [this](const MovieItem& channel, bool pressed) { playChannel(channel, pressed); } },
         this);
     connect(m_liveTv, &LiveTvController::loadErrorToast, this, &AppController::showPageErrorToast);
     m_liveSessions = new LiveSessionOpener(m_playback, this);
@@ -822,6 +822,15 @@ bool AppController::openLibraryById(const QString& libraryId)
     }
     loadLibraryFilterOptions(library, deferBrowse);
     return true;
+}
+
+void AppController::playChannel(const MovieItem& channel, bool pressed)
+{
+    if (pressed)
+        beginViewerPlay(channel.id, true, [this, channel] { playChannel(channel, true); });
+    else
+        endViewerPlay();
+    playQueuedItem(channel, true, userPlayDestination());
 }
 
 void AppController::playItemId(const QString& itemId, bool fromStart)
@@ -1697,10 +1706,12 @@ void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDe
 {
     // A programme on now plays its channel, at the live edge.
     if (item.itemType == QStringLiteral("TvProgram")) {
-        if (isAiringProgramme(item, QDateTime::currentMSecsSinceEpoch()))
+        if (isAiringProgramme(item, QDateTime::currentMSecsSinceEpoch())) {
+            viewerPlayRuns(item.id, item.channelId);
             playQueuedItem(liveChannelItem(item), true, destination);
-        else
+        } else {
             showErrorToast(tr("This programme isn't on now."));
+        }
         return;
     }
     if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty()) {
@@ -1761,6 +1772,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 return;
             }
             if (direction == 0) {
+                viewerPlayRuns(episode.id, current->id);
                 // The selected item's state is newer than a series listing;
                 // a stop during this request is newer still.
                 if (current->id == episode.id || episode.resumeTicks > current->resumeTicks)

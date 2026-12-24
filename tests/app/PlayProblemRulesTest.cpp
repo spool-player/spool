@@ -29,6 +29,7 @@ SPOOL_TEST_MAIN("play-problem-rules")
         { "server_unreachable", "Spool could not reach Den Plex. Check your connection and try again.", "", true, {} },
         { "tls_error", "Spool could not verify Den Plex's certificate. Check the server's security settings.", "", true,
             {} },
+        { "origin_denied", "Spool was not allowed to connect to the server Den Plex plays this from.", "", true, {} },
         { "item_not_found", "Den Plex no longer has this title.", "", false, {} },
         { "http_404", "Den Plex no longer has this title.", "", false, {} },
         // Each family through a word that is not the exact code, as the

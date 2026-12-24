@@ -89,7 +89,12 @@ export function createSource(configuration, host) {
     const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
         runtimeTicks: '1000000000', resumeTicks: configuration.resume, playable: !lookup,
         variants: [{id: 'file', streams: [{index: 0, type: 'Video', codec: 'h264', height: 1080}]}]});
+    // One file holds both episodes; a listing shows it once, as the first.
+    const episode = (number) => ({id: 'e' + number, title: 'Part ' + number, type: 'Episode', seriesId: 'show',
+        season: 1, episode: number, mediaFileId: 'double', runtimeTicks: '1000000000'});
     return {
+        episodes() { return {items: [episode(1), episode(2)], exhausted: true}; },
+        resume() { return {items: [episode(2)], exhausted: true}; },
         describe() { return {capabilities: {search: true, reporting: true}}; },
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
         search() { return {items: [film()], exhausted: true}; },
@@ -151,6 +156,8 @@ export function createSource(configuration, host) {
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
         QObject::connect(
             app.get(), &AppController::toastMessage, [this](const QString& message, bool) { toasts.append(message); });
+        // As main.cpp connects them.
+        QObject::connect(registry.get(), &ProviderRegistry::problem, app.get(), &AppController::showAccountProblem);
         QObject::connect(hub.get(), &SourceHub::homeProvidersChanged, [this] { ++accountChanges; });
     }
     int accountChanges = 0;
@@ -400,6 +407,71 @@ SPOOL_TEST_MAIN("play-problem")
         require(f.app->playQueue()->count() == (rowHolds ? 2 : 1),
             rowHolds ? "trying again starts the list at the same row" : "a row that changed plays the title alone");
     }
+
+    f.app->stopPlayback();
+
+    // Continue Watching holds the second half of a double episode, whose file
+    // plays as the first: the failure is still the pressed title's.
+    f.configure(f.den, "setMode", { { QStringLiteral("mode"), QStringLiteral("nothing_to_play") } });
+    f.app->dismissPlayProblem();
+    f.toasts.clear();
+    MovieGridModel watching;
+    watching.setMovies(QCoro::waitFor(f.hub->fetchResumeItems(10)));
+    int half = -1;
+    for (int row = 0; row < watching.count(); ++row) {
+        if (watching.movieAt(row).id == f.hub->scoped(f.den, QStringLiteral("e2")))
+            half = row;
+    }
+    require(half >= 0, "Continue Watching lists the second half");
+    const QString pressed = watching.movieAt(half).id;
+    f.press([&] { f.app->playFromModel(&watching, half); }, f.den, "a play from Continue Watching fails");
+    require(f.problem().value(QStringLiteral("itemId")).toString() == pressed && f.toasts.isEmpty(),
+        "a failed play from Continue Watching explains itself, under the title that was pressed");
+    f.configure(f.den, "setMode", { { QStringLiteral("mode"), QStringLiteral("play") } });
+    f.app->retryPlay();
+    waitUntil([&] { return f.player->fileLoaded() && f.remembered(pressed).isEmpty(); },
+        "once its file starts, the title's problem goes");
+    f.app->stopPlayback();
+
+    // The item menu's Play finds the title's row, or plays it alone once it
+    // has left the list; the source menu plays the copy that was picked.
+    f.configure(f.den, "setMode", { { QStringLiteral("mode"), QStringLiteral("nothing_to_play") } });
+    f.configure(f.loft, "setMode", { { QStringLiteral("mode"), QStringLiteral("nothing_to_play") } });
+    const struct {
+        const char *what;
+        std::function<void()> play;
+        const QString& account;
+        const QString& title;
+    } presses[] = {
+        { "Play in the menu of a row", [&] { f.app->playFromModel(list, list->rowCount() - 1); }, f.loft, b },
+        { "Play in the menu of a title that left its list", [&] { f.app->playItemId(a); }, f.den, a },
+        { "a copy picked in the source menu", [&] { f.app->playItemIdFrom(b, 300000000, 1000000000); }, f.loft, b },
+    };
+    list->setMovies({ aItem, bItem });
+    for (const auto& press : presses) {
+        f.app->dismissPlayProblem();
+        f.press(press.play, press.account, press.what);
+        require(
+            f.problem().value(QStringLiteral("itemId")).toString() == press.title && f.toasts.isEmpty(), press.what);
+    }
+
+    // A request that finds the server down also marks the account. The dialog
+    // says so for the Play; the account's own notice would say it twice.
+    f.app->dismissPlayProblem();
+    f.configure(f.den, "setMode", { { QStringLiteral("mode"), QStringLiteral("http_500") } });
+    f.press([&] { f.app->playItemId(a); }, f.den, "a Play meets a server that is down");
+    require(f.problem().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty(),
+        "a server that is down is explained once");
+    f.app->showAccountProblem(QStringLiteral("Can't connect."), true, f.den);
+    require(f.toasts.size() == 1, "the account's notice still shows while no Play is starting");
+    f.toasts.clear();
+
+    // Closing the source's own picker calls the Play off: nothing went wrong.
+    f.app->dismissPlayProblem();
+    f.configure(f.den, "setMode", { { QStringLiteral("mode"), QStringLiteral("playback_cancelled") } });
+    f.press([&] { f.app->playItemId(a); }, f.den, "a Play is called off");
+    require(f.problem().isEmpty() && f.toasts.isEmpty() && f.app->property("startingPlayItemId").toString().isEmpty(),
+        "a Play the viewer called off says nothing");
 
     // A row that only opens a folder starts no Play, so nothing spins.
     MovieItem folder = aItem;
