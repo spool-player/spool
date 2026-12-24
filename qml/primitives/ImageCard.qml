@@ -1,5 +1,6 @@
 import QtQuick
 import "../theme"
+import "Artwork.js" as Artwork
 
 Item {
     id: root
@@ -18,7 +19,7 @@ Item {
     property bool bordered: true
     // Logos fit; posters and stills fill.
     property int fillMode: Image.PreserveAspectCrop
-    readonly property string wantedSource: artworkEnabled && imageUrl.length > 0 ? artworkSource(imageUrl) : ""
+    readonly property string wantedSource: artworkEnabled && imageUrl.length > 0 ? Artwork.source(imageUrl) : ""
     property string appliedSource: ""
 
     function syncSource() {
@@ -32,12 +33,6 @@ Item {
     Component.onCompleted: syncSource()
     readonly property bool artworkReady: !artworkEnabled || imageUrl.length === 0 || artwork.status === Image.Ready || artwork.status
                                          === Image.Error
-
-    function artworkSource(url) {
-        if (url.indexOf("http://") === 0 || url.indexOf("https://") === 0 || url.indexOf("spool-thumbnail:") === 0)
-            return "image://artwork/" + encodeURIComponent(url)
-        return url
-    }
 
     readonly property bool showingFallback: !artworkEnabled || imageUrl.length === 0 || artwork.status === Image.Error
 

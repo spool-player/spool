@@ -21,9 +21,10 @@ namespace {
     // fingerprint, so two accounts on one server still keep separate entries.
     // Qt hands back addresses that went through here already, so a
     // fingerprint stays as it is.
+    const QString marker = QStringLiteral("spool-sha256-");
+
     QUrl storedUrl(const QUrl& url)
     {
-        static const QString marker = QStringLiteral("spool-sha256-");
         if (!url.hasQuery())
             return url;
         QUrlQuery query;
@@ -183,6 +184,81 @@ QIODevice *GuardedDiskCache::prepare(const QNetworkCacheMetaData& metaData)
     if (m_space.low() || redirectsToCredential(metaData))
         return nullptr;
     return QNetworkDiskCache::prepare(storedMetaData(metaData));
+}
+
+DiskCachePartition::DiskCachePartition(GuardedDiskCache *cache, const QString& partition)
+    : m_cache(cache)
+    , m_partition(partition)
+{
+}
+
+QString DiskCachePartition::fingerprint(const QByteArray& headers)
+{
+    return marker + QString::fromLatin1(QCryptographicHash::hash(headers, QCryptographicHash::Sha256).toHex());
+}
+
+bool DiskCachePartition::isFingerprint(const QString& text)
+{
+    return text.startsWith(marker);
+}
+
+// Stored addresses come back from the cache with their partition.
+QUrl DiskCachePartition::partitioned(QUrl url) const
+{
+    static const QString name = QStringLiteral("spool-headers");
+    QUrlQuery query(url);
+    if (query.queryItemValue(name) == m_partition)
+        return url;
+    query.addQueryItem(name, m_partition);
+    url.setQuery(query);
+    return url;
+}
+
+QNetworkCacheMetaData DiskCachePartition::metaData(const QUrl& url)
+{
+    return m_cache ? m_cache->metaData(partitioned(url)) : QNetworkCacheMetaData();
+}
+
+void DiskCachePartition::updateMetaData(const QNetworkCacheMetaData& metaData)
+{
+    QNetworkCacheMetaData kept = metaData;
+    kept.setUrl(partitioned(metaData.url()));
+    if (m_cache)
+        m_cache->updateMetaData(kept);
+}
+
+QIODevice *DiskCachePartition::data(const QUrl& url)
+{
+    return m_cache ? m_cache->data(partitioned(url)) : nullptr;
+}
+
+bool DiskCachePartition::remove(const QUrl& url)
+{
+    return m_cache && m_cache->remove(partitioned(url));
+}
+
+qint64 DiskCachePartition::cacheSize() const
+{
+    return m_cache ? m_cache->cacheSize() : 0;
+}
+
+QIODevice *DiskCachePartition::prepare(const QNetworkCacheMetaData& metaData)
+{
+    QNetworkCacheMetaData kept = metaData;
+    kept.setUrl(partitioned(metaData.url()));
+    return m_cache ? m_cache->prepare(kept) : nullptr;
+}
+
+void DiskCachePartition::insert(QIODevice *device)
+{
+    if (m_cache)
+        m_cache->insert(device);
+}
+
+void DiskCachePartition::clear()
+{
+    if (m_cache)
+        m_cache->clear();
 }
 
 } // namespace Spool::StorageSpace

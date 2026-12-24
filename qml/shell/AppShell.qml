@@ -188,12 +188,13 @@ KeyRouter {
     readonly property bool pageInputOwned: Boolean(activePage && (activePage.modalVisible || activePage.choiceVisible
                                                                   || activePage.resetVisible || activePage.editingKey))
     readonly property bool startupFailurePending: App.startupError.length > 0
-    readonly property bool overlayInputOwned: startupFailurePending || Providers.startupChoicePending
-                                              || startupSplash.visible || updateDialog.open || tlsTrustPending
-                                              || networkConsentPending || remoteGroupConfirmationPending
-                                              || providerOverlay !== null || Downloads.opened || itemMenuOpen
-                                              || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
-                                                  videoSurface.active && videoSurface.modalInputActive)
+    readonly property bool overlayInputOwned: otherOverlayInputOwned || conflictPrompt.active
+    readonly property bool otherOverlayInputOwned: startupFailurePending || Providers.startupChoicePending
+                                                   || startupSplash.visible || updateDialog.open || tlsTrustPending
+                                                   || networkConsentPending || remoteGroupConfirmationPending
+                                                   || providerOverlay !== null || Downloads.opened || itemMenuOpen
+                                                   || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
+                                                       videoSurface.active && videoSurface.modalInputActive)
     readonly property bool unrelatedFileInputOwned: textInputActive || setupRoute || overlayInputOwned
                                                     || shortcutsHelpOpen
     readonly property bool fileInputBlocked: unrelatedFileInputOwned || (providerInstallDialog.visible && (
@@ -251,7 +252,8 @@ KeyRouter {
                                                                                                             ? videoSurface :
                                                                                                               providerReviewLoader.item
                                                                                                               ? providerReviewLoader.item :
-                                                                                                                navigationTarget
+                                                                                                                conflictPrompt.item
+                                                                                                                || navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -875,7 +877,7 @@ KeyRouter {
     }
 
     function openPlaybackSetting(key) {
-        if (textInputActive || updateDialog.open || tlsTrustPending || networkConsentPending
+        if (conflictPrompt.active || textInputActive || updateDialog.open || tlsTrustPending || networkConsentPending
                 || providerInstallDialog.visible || remoteGroupConfirmationPending || providerOverlay
                 || Downloads.opened || itemMenuOpen || mediaInfoVisible || (fileDropDialog && fileDropDialog.opened)
                 || pageInputOwned)
@@ -895,6 +897,8 @@ KeyRouter {
     }
 
     function back() {
+        if (conflictPrompt.item)
+            return conflictPrompt.item.back()
         if (updateDialog.open)
             return updateDialog.back()
         if (tlsTrustPending)
@@ -1151,7 +1155,7 @@ KeyRouter {
                 delete pressedShortcutKeys[key]
             return true
         }
-        if (repeat || networkConsentPending || shortcutsHelpOpen)
+        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active)
             return false
         const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)
         if (phase === "press") {
@@ -1804,6 +1808,15 @@ KeyRouter {
             trustController: TlsTrust
             inputKeys: InputKeys
             z: 250
+        }
+        SettingsConflictPrompt {
+            id: conflictPrompt
+            z: 230
+            syncController: SettingsSync
+            available: !root.otherOverlayInputOwned && !root.playerHoldsScreen && !root.textInputActive &&
+                       !root.setupRoute && !root.shortcutsHelpOpen && !providerInstallDialog.visible &&
+                       !providerReviewLoader.item && !(root.fileDropDialog && root.fileDropDialog.visible)
+            onFinished: root.focusContent()
         }
         Loader {
             id: networkConsentLoader

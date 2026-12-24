@@ -9,6 +9,7 @@
 #include "media/MediaTypes.h"
 #include "models/WatchHistoryModel.h"
 #include "platform/PlatformCapabilities.h"
+#include "player/MpvVideoItem.h"
 #include "player/PlayQueueController.h"
 
 #include "ArtworkIntegration.h"
@@ -377,7 +378,17 @@ public slots:
 
     void applicationAvailable()
     {
-        if (qEnvironmentVariableIsSet("SPOOL_ACCESSIBILITY_TEST")) {
+        if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
+            QCoreApplication::setOrganizationName(QStringLiteral("Spool Tests"));
+            qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
+            m_platform->insert("splashPixelsPerDp", 0);
+            m_platform->insert("splashCoreWidthDp", 0);
+            m_platform->insert("splashCoreWidthFraction", 0.5);
+            m_platform->insert("splashCoreAspect", 1);
+            m_platform->insert("splashImageUrl", QUrl());
+        }
+        if (qEnvironmentVariableIsSet("SPOOL_ACCESSIBILITY_TEST")
+            || qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
             // Exercise the full tab order independently of the host keyboard setting.
             QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
             m_accessibility = std::make_unique<QmlAccessibilityProbe>();

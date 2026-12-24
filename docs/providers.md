@@ -686,10 +686,17 @@ or a durability guarantee for a permanently disconnected client. Real CAS stores
 use their revisions; unsupported conditions are never simulated.
 
 Local values and intent commit transactionally. Edits during bootstrap remain
-provisional until a remote read establishes the counter baseline. Opt-outs keep
-local values and discard unsent intent without deleting remote data. Offline
-intent remains durable; malformed/future documents stop writes rather than reset
-cloud data. Locale/latency retain their canonical stores and recover only unfinished
+provisional until a remote read establishes the counter baseline. Excluding a
+setting or pausing sync preserves local edits and the last observed account
+stamp (the last value for native preferences). When you turn sync back on or
+stop excluding a setting, a change on one side applies automatically. Spool
+asks which value to keep if both sides changed and now differ, or if a local
+edit conflicts with an account value this device has never seen. You can
+answer for one setting or all remaining settings. Deferring the choice leaves
+both copies untouched and other settings continue syncing. Rejoining the
+audio library uses the account, device or merge choice when the libraries differ. Offline intent
+remains durable. Malformed or future documents stop writes and preserve cloud
+data. Locale/latency retain their canonical stores and recover only unfinished
 application journals, never old replicas merely because local values differ.
 
 Changes debounce for 500 ms; one cycle runs at a time. Foreground refresh is
@@ -710,7 +717,7 @@ The **Recommended** preset includes portable preferences. Streaming limits, like
 other device-specific settings, require opt-in. **What syncs** discloses category
 toggles only on request; category updates invalidate and persist once, retaining
 per-account consent. **Use recommended settings** clears that account's overrides
-and performs a fresh remote-first bootstrap for affected keys. Hidden/playback
+and follows the same rules when settings resume syncing. Hidden/playback
 preferences are included by category without duplicate value editors.
 
 Normal settings and subtitle appearance retain one vertical navigation stop per
@@ -745,6 +752,15 @@ account/Home/PMS credentials. Missing play support leaves available transport
 controls intact. Ambiguous duplicate selection is not advertised on key-only peers.
 Advanced navigation/text commands remain provider-owned operations; their thin
 picker adapters configure the shared, precompiled `ProviderRemoteControls` surface.
+
+Library pictures of a source with `artworkHeaders` use account-scoped
+`spool-artwork://account-<prefix>/image/<request>` resources. The request says which
+picture (item, slot, tag and size), never an address, so QML cannot send the headers
+anywhere the source's template does not lead. `SourceHub` adds them natively, and QML
+never holds them. Only the artwork service loads such a resource: give an `Image` its
+address through `Artwork.source()`. A `DiskCachePartition` per fingerprint of
+those headers keeps such pictures in the shared artwork cache, apart from everyone
+else's at the same address.
 
 Protected playback previews use account-scoped `spool-artwork://` resources,
 resolved privately by `SourceHub`. `TrickplayService` loads local and remote

@@ -8,6 +8,7 @@
 #include <QCoroTask>
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
@@ -135,6 +136,10 @@ public:
     void attachSync(SettingsSyncController *sync);
     QCoro::Task<void> applyValues(
         QVariantMap values, ChangeOrigin origin, QVariantMap additionalSerializedSettings = {});
+    bool settingReadable(const QString& key) const
+    {
+        return !m_localReadFailed && !m_unreadableSettings.contains(key);
+    }
     bool supportsSyncValue(const QString& key, const QVariant& value) const;
     QCoro::Task<void> recoverUnfinishedApplications();
     QCoro::Task<void> retryPendingPersistence();
@@ -291,6 +296,7 @@ private:
     int m_artworkWebpQuality = 75;
     int m_artworkJpegQuality = 82;
     QVariantMap m_values;
+    QSet<QString> m_unreadableSettings;
     QVariantMap m_serverOverrides;
     AudioFilters::Profile m_audioFilters = AudioFilters::defaults();
     bool m_hasSavedAudioFilterProfile = false;
@@ -314,6 +320,7 @@ private:
     int m_displayLatencyMs = 0;
     QString m_currentAudioOutput;
     bool m_localSettingsLoaded = false;
+    bool m_localReadFailed = false;
     RequestGeneration m_audioOutputLoadGeneration;
     QString m_audioOutputMode = QStringLiteral("auto");
     QString m_renderQuality = QStringLiteral("balanced");

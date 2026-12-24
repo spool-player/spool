@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 import "../theme"
@@ -12,14 +14,16 @@ FocusScope {
     property string cancelText: "Cancel"
     // An optional second answer between Cancel and the confirmation.
     property string alternativeText: ""
+    property list<string> extraChoices: []
     // Questions without a risky answer start on the confirmation instead.
     property bool focusConfirm: false
 
     signal accepted
     signal alternativeChosen
+    signal extraChosen(int index)
     signal dismissed
 
-    readonly property var buttons: [cancelButton, alternativeButton, confirmButton].filter(button => button.visible)
+    readonly property var buttons: buttonLayout.children.filter(child => child instanceof ActionButton && child.visible)
 
     anchors.fill: parent
     focus: true
@@ -42,10 +46,9 @@ FocusScope {
     }
 
     function activate() {
-        if (confirmButton.activeFocus)
-            accepted()
-        else if (alternativeButton.activeFocus)
-            alternativeChosen()
+        const focused = buttons.find(button => button.activeFocus)
+        if (focused)
+            focused.clicked()
         else
             dismissed()
     }
@@ -71,78 +74,96 @@ FocusScope {
 
     Surface {
         anchors.centerIn: parent
-        width: Math.min(parent.width - Metrics.scaled(96), Metrics.scaled(560))
-        height: content.implicitHeight + Metrics.scaled(48)
+        width: Math.min(parent.width - Metrics.pageMarginPx * 2, Metrics.scaled(560))
+        height: Math.min(parent.height - Metrics.scaled(24), content.implicitHeight + Metrics.scaled(48))
         elevated: true
         baseColor: Theme.bgPanel
 
         PopupShield {}
 
-        ColumnLayout {
-            id: content
+        Flickable {
+            id: viewport
             anchors.fill: parent
             anchors.margins: Metrics.scaled(24)
-            spacing: Metrics.scaled(16)
+            contentHeight: content.implicitHeight
+            interactive: contentHeight > height
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
 
-            AppText {
-                Layout.fillWidth: true
-                text: root.title
-                font.pixelSize: Metrics.titleSizePx
-                font.weight: Font.DemiBold
-                wrapMode: Text.Wrap
-            }
+            ColumnLayout {
+                id: content
+                width: viewport.width
+                spacing: Metrics.scaled(16)
 
-            AppText {
-                Layout.fillWidth: true
-                text: root.message
-                color: Theme.textSecondary
-                font.pixelSize: Metrics.bodySizePx
-                wrapMode: Text.Wrap
-            }
-
-            GridLayout {
-                id: buttonLayout
-                columns: root.alternativeText.length > 0 || content.width < Metrics.scaled(360) ? 1 : 3
-                Layout.fillWidth: true
-                Layout.topMargin: Metrics.scaled(8)
-                rowSpacing: Metrics.scaled(12)
-                columnSpacing: Metrics.scaled(12)
-
-                Item {
+                AppText {
                     Layout.fillWidth: true
-                    visible: buttonLayout.columns > 1
+                    text: root.title
+                    font.pixelSize: Metrics.titleSizePx
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
                 }
 
-                ActionButton {
-                    id: cancelButton
-                    Layout.fillWidth: buttonLayout.columns === 1
-                    Layout.minimumWidth: 0
-                    Layout.maximumWidth: content.width
-                    visible: root.cancelText.length > 0
-                    text: root.cancelText
-                    onClicked: root.dismissed()
+                AppText {
+                    Layout.fillWidth: true
+                    text: root.message
+                    color: Theme.textSecondary
+                    font.pixelSize: Metrics.bodySizePx
+                    wrapMode: Text.Wrap
                 }
 
-                ActionButton {
-                    id: alternativeButton
-                    Layout.fillWidth: buttonLayout.columns === 1
-                    Layout.minimumWidth: 0
-                    Layout.maximumWidth: content.width
-                    visible: root.alternativeText.length > 0
-                    text: root.alternativeText
-                    onClicked: root.alternativeChosen()
-                }
+                GridLayout {
+                    id: buttonLayout
+                    columns: root.alternativeText.length > 0 || root.extraChoices.length || content.width
+                             < Metrics.scaled(360) ? 1 : 3
+                    Layout.fillWidth: true
+                    Layout.topMargin: Metrics.scaled(8)
+                    rowSpacing: Metrics.scaled(12)
+                    columnSpacing: Metrics.scaled(12)
 
-                ActionButton {
-                    id: confirmButton
-                    Layout.fillWidth: buttonLayout.columns === 1
-                    Layout.minimumWidth: 0
-                    Layout.maximumWidth: content.width
-                    text: root.confirmText
-                    kind: root.destructive ? "danger" : "primary"
-                    onClicked: root.accepted()
+                    Item {
+                        Layout.fillWidth: true
+                        visible: buttonLayout.columns > 1
+                    }
+
+                    DialogButton {
+                        id: cancelButton
+                        visible: root.cancelText.length > 0
+                        text: root.cancelText
+                        onClicked: root.dismissed()
+                    }
+
+                    DialogButton {
+                        visible: root.alternativeText.length > 0
+                        text: root.alternativeText
+                        onClicked: root.alternativeChosen()
+                    }
+
+                    DialogButton {
+                        id: confirmButton
+                        text: root.confirmText
+                        kind: root.destructive ? "danger" : "primary"
+                        onClicked: root.accepted()
+                    }
+
+                    Repeater {
+                        model: root.extraChoices
+                        delegate: DialogButton {
+                            required property string modelData
+                            required property int index
+                            text: modelData
+                            onClicked: root.extraChosen(index)
+                        }
+                    }
                 }
             }
         }
+    }
+
+    component DialogButton: ActionButton {
+        Layout.fillWidth: buttonLayout.columns === 1
+        Layout.minimumWidth: 0
+        Layout.maximumWidth: content.width
+        onActiveFocusChanged: if (activeFocus)
+                                  InputKeys.positionChild(viewport, this)
     }
 }
