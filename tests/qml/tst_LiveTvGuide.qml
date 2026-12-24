@@ -525,6 +525,7 @@ TestCase {
                 press(Qt.Key_Up)
                 page.activate()
                 tryVerify(() => findChild(page, "optionPickerList").activeFocus)
+                tryCompare(findChild(page, "optionPickerPanel"), "opacity", 1)
                 Screens.save(testCase, page, "guide-days")
                 verify(page.back())
             }
