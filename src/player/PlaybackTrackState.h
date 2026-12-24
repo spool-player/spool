@@ -78,14 +78,13 @@ private:
     QStringList m_subtitleTracks { QStringLiteral("Off") };
     QList<int> m_subtitleIds { -1 };
     QList<int> m_subtitleStreams { -1 };
-    bool m_subtitleRequested = true;
+    bool m_pictureUnknown = false;
     int m_selectedSubtitleIndex = 0;
     int m_secondarySubtitleIndex = 0;
     bool m_subtitlesEnabled = true;
     QStringList m_audioTracks;
     QList<int> m_audioIds;
     QList<int> m_audioStreams;
-    bool m_audioAssumed = false;
     int m_selectedAudioIndex = -1;
     QVariantList m_chapters;
     int m_currentChapter = -1;

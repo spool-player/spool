@@ -61,14 +61,13 @@ void PlaybackTrackState::resetForPlayback(
     m_subtitleTracks = { QStringLiteral("Off") };
     m_subtitleIds = { -1 };
     m_subtitleStreams = { -1 };
-    m_subtitleRequested = true;
+    m_pictureUnknown = false;
     m_selectedSubtitleIndex = 0;
     m_secondarySubtitleIndex = 0;
     m_subtitlesEnabled = true;
     m_audioTracks.clear();
     m_audioIds.clear();
     m_audioStreams.clear();
-    m_audioAssumed = false;
     m_selectedAudioIndex = -1;
     // Chapters belong to the item, even when a retry or quality change
     // replaces the underlying streams and their track IDs.
@@ -140,7 +139,7 @@ void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
     m_subtitleTracks = tracks.subtitleLabels;
     m_subtitleIds = tracks.subtitleIds;
     m_subtitleStreams = tracks.subtitleStreams;
-    m_subtitleRequested = tracks.subtitleRequested;
+    m_pictureUnknown = tracks.pictureUnknown;
     m_subtitlePreferences = tracks.subtitlePreferences;
     m_selectedSubtitleIndex = tracks.selectedSubtitleIndex;
     m_secondarySubtitleIndex = tracks.secondarySubtitleIndex;
@@ -148,7 +147,6 @@ void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
     m_audioTracks = tracks.audioLabels;
     m_audioIds = tracks.audioIds;
     m_audioStreams = tracks.audioStreams;
-    m_audioAssumed = tracks.audioAssumed;
     m_audioPreferences = tracks.audioPreferences;
     m_selectedAudioIndex = tracks.selectedAudioIndex;
 }
@@ -208,7 +206,7 @@ int PlaybackTrackState::rowForStream(TrackKind kind, int streamIndex) const
 
 bool PlaybackTrackState::serverMayDrawSubtitle() const
 {
-    return !m_subtitleRequested && m_subtitleIds.contains(ParsedPlaybackTracks::kNotInStream);
+    return m_pictureUnknown && m_subtitleIds.contains(ParsedPlaybackTracks::kNotInStream);
 }
 
 bool PlaybackTrackState::needsNewStream(TrackKind kind, int index) const
@@ -219,7 +217,7 @@ bool PlaybackTrackState::needsNewStream(TrackKind kind, int index) const
     if (ids[index] == ParsedPlaybackTracks::kNotInStream)
         return true;
     if (kind == TrackKind::Audio)
-        return m_audioAssumed;
+        return false;
     // A drawn subtitle only leaves the picture with the stream. The server may
     // also have drawn one by itself: Off, chosen while Off already shows, asks
     // it not to.
@@ -230,7 +228,7 @@ bool PlaybackTrackState::needsNewStream(TrackKind kind, int index) const
 StreamChoice PlaybackTrackState::playingStreams() const
 {
     StreamChoice playing;
-    const int audio = m_audioAssumed ? -1 : streamIndex(TrackKind::Audio, m_selectedAudioIndex);
+    const int audio = streamIndex(TrackKind::Audio, m_selectedAudioIndex);
     if (audio >= 0)
         playing.audio = audio;
     const int subtitle = m_subtitlesEnabled ? streamIndex(TrackKind::Subtitle, m_selectedSubtitleIndex) : -1;

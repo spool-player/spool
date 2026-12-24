@@ -510,6 +510,14 @@ struct StreamChoice {
     {
         return audio || subtitle;
     }
+    std::optional<int>& of(TrackKind kind)
+    {
+        return kind == TrackKind::Audio ? audio : subtitle;
+    }
+    StreamChoice orElse(const StreamChoice& other) const
+    {
+        return { audio ? audio : other.audio, subtitle ? subtitle : other.subtitle };
+    }
     friend bool operator==(const StreamChoice&, const StreamChoice&) = default;
 };
 
@@ -544,9 +552,10 @@ struct PlaybackSession {
     std::vector<PlaybackQueueItem> nowPlayingQueue;
     int audioStreamIndex = -1;
     int subtitleStreamIndex = -1;
-    // What the source was asked to put in the stream, and what the player
-    // selects in it once it loads.
+    // What the source was asked to put in a converted stream, what it says it
+    // put there (subtitle -1: none), and what the player selects once it loads.
     StreamChoice requestedStreams;
+    StreamChoice deliveredStreams;
     StreamChoice restoreStreams;
     bool codecFallback = false;
     bool switchingSource = false;

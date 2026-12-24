@@ -2124,14 +2124,30 @@ void Spool::PlayerControllerTestAccess::runConvertedTrackContract(NativeAppWindo
         audio.language = QLatin1String(language);
         session.mediaStreams.append(audio);
     }
-    session.requestedStreams = { 1, -1 };
+    // Beside the stream come two subtitle files, of which the first is gone.
+    // They are not in the film's folder, where mpv would find them by itself.
+    require(QDir(directory).mkpath(QStringLiteral("elsewhere")), "subtitle folder");
+    const QString italian = QDir(directory).filePath(QStringLiteral("elsewhere/italian.srt"));
+    QFile file(italian);
+    require(file.open(QIODevice::WriteOnly) && file.write("1\n00:00:00,000 --> 00:00:05,000\nCiao\n\n") > 0,
+        "subtitle fixture writes");
+    file.close();
+    for (const QString& path : { QDir(directory).filePath(QStringLiteral("gone.srt")), italian }) {
+        MediaStreamInfo subtitle;
+        subtitle.index = int(session.mediaStreams.size()) + 1;
+        subtitle.type = QStringLiteral("Subtitle");
+        subtitle.title = path == italian ? QStringLiteral("Italian") : QStringLiteral("English");
+        subtitle.isExternal = true;
+        subtitle.deliveryUrl = path;
+        session.mediaStreams.append(subtitle);
+    }
+    session.requestedStreams = session.deliveredStreams = { 1, -1 };
     session.restore(session.requestedStreams);
     std::vector<StreamChoice> wanted;
-    QObject::connect(
-        &player, &PlayerController::otherStreamsWanted, &player, [&](TrackKind kind, const StreamChoice& streams) {
-            require(kind == TrackKind::Audio, "the choice is one of audio");
-            wanted.push_back(streams);
-        });
+    QObject::connect(&player, &PlayerController::awaitedTracksChanged, &player, [&](TrackKind kind) {
+        require(kind == TrackKind::Audio, "the choice is one of audio");
+        wanted.push_back(player.awaitedTracks());
+    });
     player.play(session);
     waitUntil(
         [&] {
@@ -2141,14 +2157,20 @@ void Spool::PlayerControllerTestAccess::runConvertedTrackContract(NativeAppWindo
         "both source tracks are listed, with the one asked for selected");
     player.selectAudio(0);
     require(wanted.empty(), "the playing track needs no new stream");
+    waitUntil([&] { return player.subtitleTracks().size() == 2; }, "the subtitle file that is there loads");
+    player.selectSubtitle(1);
+    require(player.m_session.subtitleStreamIndex == 4 && wanted.empty(),
+        "it is reported as itself, not as the one that is gone");
+    player.selectSubtitle(0);
     player.selectAudio(1);
-    require(wanted == std::vector { StreamChoice { 2, -1 } } && player.selectedAudioIndex() == 0
-            && mpvProperty(player, "aid") == "1",
+    player.selectAudio(1);
+    require(wanted == std::vector { StreamChoice { 2, {} } } && player.selectedAudioIndex() == 0
+            && player.wantedStreams() == StreamChoice { 2, -1 } && mpvProperty(player, "aid") == "1",
         "the other track is asked for once, and the old one plays on");
 
     player.setPaused(true);
     waitUntil([&] { return mpvProperty(player, "pause") == "yes"; }, "the viewer pauses while the server answers");
-    session.requestedStreams = wanted.front();
+    session.requestedStreams = session.deliveredStreams = player.wantedStreams();
     session.restore(session.requestedStreams);
     player.play(session, false, true);
     waitUntil(
@@ -2158,6 +2180,7 @@ void Spool::PlayerControllerTestAccess::runConvertedTrackContract(NativeAppWindo
         },
         "the new stream's only track shows as the chosen one");
     require(player.paused() && mpvProperty(player, "pause") == "yes", "it stays paused");
+    require(!player.awaitedTracks().any(), "nothing is waited for any more");
     player.selectAudio(1);
     require(wanted.size() == 1, "the same track is not asked for again");
     player.stop();

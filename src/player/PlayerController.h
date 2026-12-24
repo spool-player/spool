@@ -322,6 +322,29 @@ public:
     bool pictureModeAvailable() const;
     Q_INVOKABLE void setPictureMode(const QString& mode);
     QString playbackMethod() const;
+    // Tracks the viewer chose and does not have yet, by stream number: the one
+    // place that says so. A choice replaces the one of its kind; it ends when
+    // it plays, when the viewer returns to what plays, or when it fails.
+    const StreamChoice& awaitedTracks() const
+    {
+        return m_awaitedTracks;
+    }
+    // Keeps a choice made before its film has tracks to choose from.
+    void awaitTrack(TrackKind kind, int streamIndex);
+    const QList<MediaStreamInfo>& sourceStreams() const
+    {
+        return m_session.mediaStreams;
+    }
+    void forgetAwaitedTracks()
+    {
+        m_awaitedTracks = {};
+    }
+    // What a new stream of this film should have: what is awaited, else what
+    // plays, else what the server was last asked for.
+    StreamChoice wantedStreams() const
+    {
+        return m_awaitedTracks.orElse(m_playingStreams).orElse(m_session.requestedStreams);
+    }
     Q_INVOKABLE void selectSubtitleStreamIndex(int streamIndex);
     Q_INVOKABLE void cycleAudio();
     Q_INVOKABLE void selectAudio(int index);
@@ -441,10 +464,10 @@ signals:
     void playbackSeekOutsideStream(const QString& itemId, qint64 positionTicks);
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
         bool retryableCodecFailure, std::optional<bool> retryMute);
-    void streamSelectionChanged(const StreamChoice& streams);
-    // The viewer chose a track the server left out of the stream; `streams`
-    // is what a new one should have.
-    void otherStreamsWanted(TrackKind kind, const StreamChoice& streams);
+    // What the viewer waits for changed: see awaitedTracks().
+    void awaitedTracksChanged(TrackKind kind);
+    // The server was asked for a track and sent another.
+    void trackUnavailable(TrackKind kind, const MediaStreamInfo& stream);
     void seriesTrackPreferenceChanged(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
     void transportCapabilitiesChanged();
@@ -500,6 +523,9 @@ private:
     void requestInitialTrackList();
     void applyParsedTracks(ParsedPlaybackTracks tracks);
     void restoreInitialTrackSelection();
+    void selectStream(TrackKind kind, int streamIndex);
+    void settleAwaitedTrack(TrackKind kind);
+    void rememberTrack(TrackKind kind, int index);
     enum class MpvOptionApplyMode {
         Initial,
         Runtime,
@@ -787,6 +813,7 @@ private:
     QPointer<PlaybackSource> m_seriesTrackSource;
     bool m_initialTrackSelectionPending = false;
     StreamChoice m_playingStreams;
+    StreamChoice m_awaitedTracks;
     int m_initialSubtitleAdds = 0;
     bool m_backAllowed = true;
     QString m_title;

@@ -250,7 +250,14 @@ server's own default applies.
 
 - A provider whose server builds the stream must ask it for these tracks. One
   that always plays the file itself can ignore them.
-- Naming a track must not turn a direct play into a conversion.
+- Say in the answer which tracks the server put in the stream, from what the
+  server says and never from the request: `audioStreamIndex`, and
+  `subtitleStreamIndex` for a subtitle in the stream or the picture (`-1`:
+  none). Without them Spool ticks only what the stream itself shows, and does
+  not remember the choice for the series.
+- Naming a track must not turn a direct play into a conversion, and a direct
+  play must not change anything on the server.
+- Refuse a track by failing `resolve`. Spool then plays the title without it.
 - Return the source's tracks in `streams`, not only those of the converted
   stream. Spool lists them all. When the viewer picks one the stream lacks, it
   resolves once more at the same position, with the new number.

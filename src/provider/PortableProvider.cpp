@@ -258,6 +258,13 @@ public:
         session.title = item.title;
         session.itemType = item.itemType;
         session.requestedStreams = streams;
+        const auto delivered = [&result](const QString& name) {
+            bool known = false;
+            const int index = result.value(name).toInt(&known);
+            return known ? std::optional(index) : std::nullopt;
+        };
+        session.deliveredStreams
+            = { delivered(QStringLiteral("audioStreamIndex")), delivered(QStringLiteral("subtitleStreamIndex")) };
         session.url = result.value(QStringLiteral("url")).toString();
         if (session.url.isEmpty()) {
             logUnplayable(m_owner->m_registry, m_owner->m_accountId, "resolve",

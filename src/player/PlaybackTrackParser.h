@@ -21,7 +21,8 @@ struct ParsedPlaybackTracks {
     QStringList subtitleLabels { QStringLiteral("Off") };
     QList<int> subtitleIds { -1 };
     QList<int> subtitleStreams { -1 };
-    QList<bool> subtitleExternal { false };
+    // The address a subtitle file was added by; empty for one in the stream.
+    QStringList subtitleFiles { QString() };
     QList<SeriesTrackPreference> subtitlePreferences { SeriesTrackPreference {} };
     int selectedSubtitleIndex = 0;
     int secondarySubtitleIndex = 0;
@@ -30,11 +31,8 @@ struct ParsedPlaybackTracks {
     QList<int> audioStreams;
     QList<SeriesTrackPreference> audioPreferences;
     int selectedAudioIndex = -1;
-    // The server chose the audio of a converted stream, and which it took is
-    // a guess.
-    bool audioAssumed = false;
-    // The server was told which subtitle to use, or that it is Off.
-    bool subtitleRequested = true;
+    // Whether the server may have drawn a subtitle into the picture unsaid.
+    bool pictureUnknown = false;
 };
 
 class PlaybackTrackParser final {
@@ -44,6 +42,8 @@ public:
     // Ties each row to its source stream. For a converted stream, also adds
     // the source's tracks the server left out, which it can be asked for.
     static void addSourceStreams(ParsedPlaybackTracks& tracks, const PlaybackSession& session);
+    // "Japanese", or the title of a track without a language; empty for neither.
+    static QString trackName(const MediaStreamInfo& stream);
     // The stream a remembered choice means in these, if it is there.
     static std::optional<int> streamFor(
         const QList<MediaStreamInfo>& streams, TrackKind kind, const SeriesTrackPreference& preference);

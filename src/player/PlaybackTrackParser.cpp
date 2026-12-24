@@ -227,95 +227,101 @@ namespace {
             : subtitleLabel(language, {}, stream.codec, stream.isForced, stream.isExternal, number);
     }
 
-    void addSourceAudio(ParsedPlaybackTracks& tracks, const QList<MediaStreamInfo>& streams, std::optional<int> asked)
+    // Which source stream the one track mpv found is. Its own language settles
+    // it when a single stream has that, before anything the server says.
+    int carriedStream(const SeriesTrackPreference& playing, const QList<MediaStreamInfo>& streams,
+        const QList<SeriesTrackPreference>& languages, std::optional<int> delivered)
+    {
+        const auto tagged
+            = [](const SeriesTrackPreference& track) { return track.key.startsWith(QLatin1String("lang:")); };
+        const auto same = [&](const SeriesTrackPreference& other) { return other.key == playing.key; };
+        const qsizetype matches = tagged(playing) ? std::count_if(languages.cbegin(), languages.cend(), same) : 0;
+        if (matches == 1)
+            return streams.at(std::find_if(languages.cbegin(), languages.cend(), same) - languages.cbegin()).index;
+        for (qsizetype row = 0; delivered && row < streams.size(); ++row) {
+            if (streams.at(row).index == *delivered
+                && (!tagged(playing) || !tagged(languages.at(row)) || same(languages.at(row))))
+                return *delivered;
+        }
+        return -1;
+    }
+
+    void addSourceAudio(
+        ParsedPlaybackTracks& tracks, const QList<MediaStreamInfo>& streams, std::optional<int> delivered)
     {
         // A converted stream has one audio track, untagged more often than not.
         if (tracks.audioIds.size() != 1 || streams.size() < 2)
             return;
         ParsedPlaybackTracks listed;
-        qsizetype fallback = 0;
         for (const MediaStreamInfo& stream : streams) {
-            const qsizetype row = listed.audioIds.size();
-            if (stream.isDefault && !streams.at(fallback).isDefault)
-                fallback = row;
-            listed.audioLabels.append(sourceLabel(stream, TrackKind::Audio, row + 1));
+            listed.audioLabels.append(sourceLabel(stream, TrackKind::Audio, listed.audioIds.size() + 1));
             listed.audioIds.append(ParsedPlaybackTracks::kNotInStream);
             listed.audioStreams.append(stream.index);
             appendTrackPreference(listed.audioPreferences, stream.language, {}, false);
         }
-        qsizetype carried = asked ? listed.audioStreams.indexOf(*asked) : -1;
-        if (carried < 0) {
-            // Its language settles it when only one source track has that.
-            const SeriesTrackPreference playing = tracks.audioPreferences.value(0);
-            const auto sameLanguage = [&](const SeriesTrackPreference& other) { return other.key == playing.key; };
-            if (playing.occurrence > 0
-                && std::count_if(listed.audioPreferences.cbegin(), listed.audioPreferences.cend(), sameLanguage) == 1)
-                carried = listed.audioPreferences.indexOf(playing);
-        }
-        tracks.audioAssumed = carried < 0;
-        if (carried < 0)
-            carried = fallback;
-        listed.audioIds[carried] = tracks.audioIds.constFirst();
+        const int carried
+            = carriedStream(tracks.audioPreferences.value(0), streams, listed.audioPreferences, delivered);
+        // Nobody says which it is: every row stays selectable and none is ticked.
+        const int row = carried < 0 ? -1 : int(listed.audioStreams.indexOf(carried));
+        if (row >= 0)
+            listed.audioIds[row] = tracks.audioIds.constFirst();
+        if (tracks.selectedAudioIndex >= 0)
+            tracks.selectedAudioIndex = row;
         tracks.audioLabels = listed.audioLabels;
         tracks.audioIds = listed.audioIds;
         tracks.audioStreams = listed.audioStreams;
         tracks.audioPreferences = listed.audioPreferences;
-        if (tracks.selectedAudioIndex >= 0)
-            tracks.selectedAudioIndex = int(carried);
     }
 
     void addSourceSubtitles(
-        ParsedPlaybackTracks& tracks, const QList<MediaStreamInfo>& streams, std::optional<int> asked)
+        ParsedPlaybackTracks& tracks, const QList<MediaStreamInfo>& streams, std::optional<int> delivered)
     {
-        // Subtitle files are added beside the stream in the order they are
-        // listed. The others are in it only when the server put them there.
-        QList<int> insideRows;
-        QList<int> besideRows;
-        for (int row = 1; row < tracks.subtitleIds.size(); ++row)
-            (tracks.subtitleExternal.value(row) ? besideRows : insideRows).append(row);
-        const auto insideStreams = std::count_if(
-            streams.cbegin(), streams.cend(), [](const MediaStreamInfo& stream) { return !stream.isExternal; });
-        if (insideStreams <= insideRows.size() || tracks.subtitleIds.size() > streams.size())
+        // Rows that are files know their stream. The rest are in the stream
+        // only when the server put them there.
+        QList<int> spareRows;
+        qsizetype insideRows = 0;
+        for (int row = 1; row < tracks.subtitleIds.size(); ++row) {
+            spareRows.append(row);
+            insideRows += tracks.subtitleFiles.at(row).isEmpty();
+        }
+        const auto rowOfFile = [&tracks](const MediaStreamInfo& stream) {
+            return stream.deliveryUrl.isEmpty() ? -1 : int(tracks.subtitleFiles.indexOf(stream.deliveryUrl));
+        };
+        const auto insideStreams = std::count_if(streams.cbegin(), streams.cend(),
+            [&](const MediaStreamInfo& stream) { return !stream.isExternal && rowOfFile(stream) < 0; });
+        if (insideStreams <= insideRows)
             return;
 
         ParsedPlaybackTracks listed;
         QList<int> oldRows { 0 };
         const auto keep = [&](int row, int stream) {
+            spareRows.removeOne(row);
             oldRows.append(row);
             listed.subtitleIds.append(tracks.subtitleIds.at(row));
             listed.subtitleStreams.append(stream);
-            listed.subtitleExternal.append(tracks.subtitleExternal.at(row));
+            listed.subtitleFiles.append(tracks.subtitleFiles.at(row));
         };
         for (const MediaStreamInfo& stream : inFileOrder(streams)) {
             const qsizetype number = listed.subtitleIds.size();
-            if (stream.isExternal) {
-                qsizetype place = 0;
-                for (const MediaStreamInfo& other : streams) {
-                    if (other.index == stream.index)
-                        break;
-                    place += other.isExternal;
-                }
-                // One mpv has not loaded cannot be shown, by the server either.
-                if (place >= besideRows.size())
-                    continue;
-                keep(besideRows.at(place), stream.index);
-                besideRows[place] = 0;
-            } else if (asked == stream.index && insideRows.size() == 1) {
-                keep(insideRows.takeFirst(), stream.index);
+            if (const int file = rowOfFile(stream); file > 0) {
+                keep(file, stream.index);
+            } else if (stream.isExternal) {
+                // A file mpv could not load cannot be shown, by the server either.
+                continue;
+            } else if (delivered == stream.index && insideRows == 1) {
+                keep(int(tracks.subtitleFiles.indexOf(QString(), 1)), stream.index);
             } else {
                 oldRows.append(-1);
                 listed.subtitleIds.append(
-                    asked == stream.index ? ParsedPlaybackTracks::kInPicture : ParsedPlaybackTracks::kNotInStream);
+                    delivered == stream.index ? ParsedPlaybackTracks::kInPicture : ParsedPlaybackTracks::kNotInStream);
                 listed.subtitleStreams.append(stream.index);
-                listed.subtitleExternal.append(false);
+                listed.subtitleFiles.append(QString());
             }
             listed.subtitleLabels.append(sourceLabel(stream, TrackKind::Subtitle, number));
             appendTrackPreference(listed.subtitlePreferences, stream.language, {}, stream.isForced);
         }
         // Whatever else mpv found stays selectable.
-        for (const int row : insideRows + besideRows) {
-            if (row <= 0)
-                continue;
+        for (const int row : QList<int>(spareRows)) {
             keep(row, -1);
             listed.subtitleLabels.append(tracks.subtitleLabels.at(row));
             listed.subtitlePreferences.append(tracks.subtitlePreferences.at(row));
@@ -328,9 +334,9 @@ namespace {
         tracks.subtitleLabels = listed.subtitleLabels;
         tracks.subtitleIds = listed.subtitleIds;
         tracks.subtitleStreams = listed.subtitleStreams;
-        tracks.subtitleExternal = listed.subtitleExternal;
+        tracks.subtitleFiles = listed.subtitleFiles;
         tracks.subtitlePreferences = listed.subtitlePreferences;
-        tracks.subtitleRequested = asked.has_value();
+        tracks.pictureUnknown = !delivered;
     }
 
 } // namespace
@@ -358,7 +364,7 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
 
             result.subtitleLabels.push_back(
                 subtitleLabel(language, title, nodeString(mapValue(track, "codec")), forced, external, id));
-            result.subtitleExternal.push_back(external);
+            result.subtitleFiles.push_back(external ? nodeString(mapValue(track, "external-filename")) : QString());
             result.subtitleIds.push_back(id);
             appendTrackPreference(result.subtitlePreferences, nodeString(mapValue(track, "lang")), title, forced);
             if (nodeFlag(mapValue(track, "selected"))) {
@@ -389,20 +395,33 @@ void PlaybackTrackParser::addSourceStreams(ParsedPlaybackTracks& tracks, const P
 {
     const QList<MediaStreamInfo> audio = streamsOf(session.mediaStreams, TrackKind::Audio);
     const QList<MediaStreamInfo> subtitles = streamsOf(session.mediaStreams, TrackKind::Subtitle);
-    const auto streamAt = [](const QList<MediaStreamInfo>& streams, qsizetype place) {
-        return place < streams.size() ? streams.at(place).index : -1;
-    };
-    // mpv lists what a stream holds in the source's order.
+    // mpv lists what the stream holds in the source's order. Subtitle files
+    // are told apart by their address: one that failed to load leaves no gap.
     tracks.audioStreams.clear();
     for (qsizetype row = 0; row < tracks.audioIds.size(); ++row)
-        tracks.audioStreams.append(streamAt(audio, row));
+        tracks.audioStreams.append(row < audio.size() ? audio.at(row).index : -1);
     tracks.subtitleStreams = { -1 };
-    for (qsizetype row = 1; row < tracks.subtitleIds.size(); ++row)
-        tracks.subtitleStreams.append(streamAt(subtitles, row - 1));
+    auto inside = subtitles.cbegin();
+    for (qsizetype row = 1; row < tracks.subtitleIds.size(); ++row) {
+        const QString file = tracks.subtitleFiles.at(row);
+        const auto stream = file.isEmpty()
+            ? std::find_if(inside, subtitles.cend(), [](const MediaStreamInfo& other) { return !other.isExternal; })
+            : std::find_if(subtitles.cbegin(), subtitles.cend(),
+                  [&file](const MediaStreamInfo& other) { return other.deliveryUrl == file; });
+        tracks.subtitleStreams.append(stream == subtitles.cend() ? -1 : stream->index);
+        if (file.isEmpty())
+            inside = stream == subtitles.cend() ? stream : std::next(stream);
+    }
     if (!session.converted())
         return;
-    addSourceAudio(tracks, inFileOrder(audio), session.requestedStreams.audio);
-    addSourceSubtitles(tracks, subtitles, session.requestedStreams.subtitle);
+    addSourceAudio(tracks, inFileOrder(audio), session.deliveredStreams.audio);
+    addSourceSubtitles(tracks, subtitles, session.deliveredStreams.subtitle);
+}
+
+QString PlaybackTrackParser::trackName(const MediaStreamInfo& stream)
+{
+    const QString language = prettyLanguage(stream.language);
+    return language.isEmpty() ? cleanTrackTitle(stream.title) : language;
 }
 
 std::optional<int> PlaybackTrackParser::streamFor(

@@ -184,9 +184,9 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
     } else if (name == QStringLiteral("toggleMute")) {
         m_player->toggleMuted();
     } else if (name == QStringLiteral("audioTrack")) {
-        m_player->selectAudioStreamIndex(command.value(QStringLiteral("index"), -1).toInt());
+        awaitOrSelectTrack(TrackKind::Audio, command.value(QStringLiteral("index"), -1).toInt());
     } else if (name == QStringLiteral("subtitleTrack")) {
-        m_player->selectSubtitleStreamIndex(command.value(QStringLiteral("index"), -1).toInt());
+        awaitOrSelectTrack(TrackKind::Subtitle, command.value(QStringLiteral("index"), -1).toInt());
     } else if (name == QStringLiteral("repeat")) {
         const QString mode = command.value(QStringLiteral("mode")).toString();
         if (mode == QStringLiteral("RepeatNone") || mode == QStringLiteral("RepeatAll")

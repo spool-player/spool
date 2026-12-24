@@ -321,6 +321,9 @@ export interface Resolved {
     /** The source's tracks, also when a converted stream carries only some of them: Spool offers the others and
      *  resolves again when one is chosen. A subtitle the server would draw into the picture is not `external`. */
     streams?: Stream[]; segments?: Segment[];
+    /** What the server says it put in a converted stream: its audio track, and the subtitle it carries or draws into
+     *  the picture (-1: none). Absent: the server does not say, so Spool claims nothing. */
+    audioStreamIndex?: number; subtitleStreamIndex?: number;
     /** An unending live stream: Spool shows no duration, keeps no resume point or watched state,
      *  and seeks only within what the stream itself allows. Close server sessions on `report` stop. */
     live?: boolean;

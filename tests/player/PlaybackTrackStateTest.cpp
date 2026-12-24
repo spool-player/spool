@@ -124,6 +124,8 @@ MediaStreamInfo stream(int index, const char *type, const char *language, bool e
     info.type = QLatin1String(type);
     info.language = QLatin1String(language);
     info.isExternal = external;
+    if (external)
+        info.deliveryUrl = QStringLiteral("http://media.example/%1.srt").arg(index);
     return info;
 }
 
@@ -142,10 +144,10 @@ void testConvertedStream()
     found.selectedAudioIndex = 0;
     found.subtitleLabels += { QStringLiteral("first file"), QStringLiteral("second file") };
     found.subtitleIds += { 1, 2 };
-    found.subtitleExternal += { true, true };
+    found.subtitleFiles += { session.mediaStreams.at(4).deliveryUrl, session.mediaStreams.at(5).deliveryUrl };
     found.subtitlePreferences += { SeriesTrackPreference {}, SeriesTrackPreference {} };
-    const auto stateFor = [&](const StreamChoice& requested, ParsedPlaybackTracks tracks) {
-        session.requestedStreams = requested;
+    const auto stateFor = [&](const StreamChoice& delivered, ParsedPlaybackTracks tracks) {
+        session.deliveredStreams = delivered;
         PlaybackTrackParser::addSourceStreams(tracks, session);
         PlaybackTrackState state;
         state.applyParsedTracks(tracks);
@@ -165,9 +167,9 @@ void testConvertedStream()
     require(!state.needsNewStream(TrackKind::Subtitle, 1) && state.subtitleCommand(1)->constLast() == "1"
             && !state.needsNewStream(TrackKind::Subtitle, 3) && state.subtitleCommand(3)->constLast() == "2",
         "subtitle files beside the stream do not");
-    require(state.selectedAudioIndex() == 0 && state.needsNewStream(TrackKind::Audio, 0)
+    require(state.selectedAudioIndex() == -1 && state.needsNewStream(TrackKind::Audio, 0)
             && state.playingStreams() == StreamChoice {} && state.needsNewStream(TrackKind::Subtitle, 0),
-        "what the server chose by itself is a guess: it is not reported, and can be asked for by name");
+        "a stream nobody describes ticks no audio, and can be asked for any track");
     state.applySubtitleSelection(3);
     require(state.playingStreams().subtitle == 5 && !state.needsNewStream(TrackKind::Subtitle, 0),
         "a subtitle file is known to play, and Off only hides it");
@@ -175,7 +177,7 @@ void testConvertedStream()
     state = stateFor({ 2, 4 }, found);
     require(state.selectedAudioIndex() == 1 && state.audioCommand(1)->constLast() == "1"
             && !state.needsNewStream(TrackKind::Audio, 1) && state.needsNewStream(TrackKind::Audio, 0),
-        "the audio asked for is the one in the stream");
+        "the audio the server says it sent is the one in the stream");
     require(state.selectedSubtitleIndex() == 2 && state.subtitlesEnabled()
             && state.subtitleCommand(2)->constLast() == "no" && state.playingStreams() == StreamChoice { 2, 4 },
         "a subtitle in the picture is selected while mpv shows none");
@@ -189,13 +191,37 @@ void testConvertedStream()
 
     state = stateFor({ {}, -1 }, found);
     require(!state.needsNewStream(TrackKind::Subtitle, 0) && state.playingStreams().subtitle == -1,
-        "Off was asked for, so nothing is in the picture");
+        "the server says nothing is in the picture");
 
     ParsedPlaybackTracks tagged = found;
     tagged.audioPreferences = { SeriesTrackPreference { QStringLiteral("lang:fr"), 1, false } };
     state = stateFor({}, tagged);
     require(state.selectedAudioIndex() == 1 && state.playingStreams().audio == 2,
         "the language of the audio says which source track it is");
+
+    state = stateFor({ 1, -1 }, tagged);
+    require(state.selectedAudioIndex() == 1 && state.playingStreams().audio == 2,
+        "and is believed over a server that says otherwise");
+    session.mediaStreams[2].language = QStringLiteral("eng");
+    tagged.audioPreferences = { SeriesTrackPreference { QStringLiteral("lang:en"), 1, false } };
+    require(stateFor({}, tagged).selectedAudioIndex() == -1 && stateFor({ 2, -1 }, tagged).selectedAudioIndex() == 1,
+        "two tracks of one language are told apart by the server alone");
+    session.mediaStreams[2].language = QStringLiteral("fre");
+
+    // The first subtitle file did not load.
+    ParsedPlaybackTracks broken = found;
+    broken.subtitleLabels.removeAt(1);
+    broken.subtitleIds = { -1, 1 };
+    broken.subtitleFiles.removeAt(1);
+    broken.subtitlePreferences.removeAt(1);
+    for (const char *method : { "Transcode", "DirectPlay" }) {
+        session.playMethod = QLatin1String(method);
+        state = stateFor({}, broken);
+        const int row = state.rowForStream(TrackKind::Subtitle, 5);
+        require(row > 0 && state.subtitleCommand(row)->constLast() == "1"
+                && state.rowForStream(TrackKind::Subtitle, 3) == -1,
+            "a subtitle file is known by its address, not by its place");
+    }
 
     session.playMethod = QStringLiteral("DirectPlay");
     state = stateFor({}, found);

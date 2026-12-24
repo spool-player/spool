@@ -33,6 +33,7 @@
 #include <QPixmapCache>
 #include <QPointer>
 #include <QRandomGenerator>
+#include <QScopeGuard>
 #include <QSet>
 #include <QStringList>
 #include <QTimer>
@@ -64,6 +65,8 @@ namespace {
     // Reopening a library within this window shows the cached page as-is;
     // a server refresh so soon after the last one only causes delegate churn.
     constexpr qint64 kFreshLibraryCacheMs = 30000;
+    // A position read twice may differ a little; a viewer who seeks back goes further.
+    constexpr qint64 kHandoverSlackTicks = 10'000'000;
     constexpr auto kRememberSeriesAudioTrackKey = "playback/rememberSeriesAudioTrack";
 
     bool isBrowseContainer(const MovieItem& item)
@@ -73,15 +76,25 @@ namespace {
             || item.itemType == QStringLiteral("MusicAlbum") || item.itemType == QStringLiteral("MusicArtist");
     }
 
+    // Whether an answer without a stream says something about the tracks asked
+    // for, rather than about the connection or the account.
+    bool refusesTracks(const std::exception_ptr& error)
+    {
+        using Category = UserErrorFormatter::Category;
+        const Category category
+            = UserErrorFormatter::category(exceptionMessage(error), UserErrorFormatter::Context::Playback);
+        return category != Category::Timeout && category != Category::Unreachable && category != Category::Tls
+            && category != Category::SignInExpired && category != Category::OriginDenied;
+    }
+
     // Fills in what the viewer has not chosen from what the series remembers,
     // where a title's streams show it.
     void addRememberedStreams(
         StreamChoice& choice, const QList<MediaStreamInfo>& streams, const SeriesTrackPreferences& remembered)
     {
-        if (streams.isEmpty())
-            return;
         if (!choice.audio && remembered.audio)
             choice.audio = PlaybackTrackParser::streamFor(streams, TrackKind::Audio, *remembered.audio);
+        // Off is the same in every title, whether its streams are known or not.
         if (!choice.subtitle && remembered.subtitle)
             choice.subtitle = PlaybackTrackParser::streamFor(streams, TrackKind::Subtitle, *remembered.subtitle);
     }
@@ -509,7 +522,7 @@ AppController::AppController(
             const MovieItem seekItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
             setBusy(true, QStringLiteral("Seeking…"));
             Async::runScoped(
-                this, startPlayback(seekItem, false, false, m_activeStreams, true), []() {},
+                this, startPlayback(seekItem, false, false, PlayStart::Seek), []() {},
                 [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "seek outside stream");
         });
     // A dropped connection used to look like the end of the episode: it was
@@ -542,7 +555,7 @@ AppController::AppController(
             setBusy(true, QStringLiteral("Reconnecting…"));
             auto reconnect = [this, resumeItem, retryMute] {
                 Async::runScoped(
-                    this, startPlayback(resumeItem, false, false, m_activeStreams, false, retryMute), []() {},
+                    this, startPlayback(resumeItem, false, false, PlayStart::Rejoin, retryMute), []() {},
                     [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                     "interrupted playback resume");
             };
@@ -575,7 +588,7 @@ AppController::AppController(
         const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
         setBusy(true, QStringLiteral("Switching to faster playback…"));
         Async::runScoped(
-            this, startPlayback(resumeItem, m_player->paused(), false, m_activeStreams, true), []() {},
+            this, startPlayback(resumeItem, m_player->paused(), false, PlayStart::Replace), []() {},
             [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "render quality fallback");
     });
     connect(m_player, &PlayerController::playbackStateChanged, this, [this]() {
@@ -587,10 +600,12 @@ AppController::AppController(
         if (m_player->visible())
             setPlaybackTransition(false);
     });
-    connect(m_player, &PlayerController::streamSelectionChanged, this,
-        // Kept so a quality change can renegotiate onto the same tracks.
-        [this](const StreamChoice& streams) { m_activeStreams = streams; });
-    connect(m_player, &PlayerController::otherStreamsWanted, this, &AppController::restartForStreams);
+    connect(m_player, &PlayerController::awaitedTracksChanged, this, &AppController::restartForTracks);
+    connect(m_player, &PlayerController::trackUnavailable, this, [this](TrackKind kind, const MediaStreamInfo& stream) {
+        const StreamChoice missing
+            = kind == TrackKind::Audio ? StreamChoice { stream.index, {} } : StreamChoice { {}, stream.index };
+        sayUnavailable(missing, { stream });
+    });
     connect(m_player, &PlayerController::seriesTrackPreferenceChanged, this,
         [this](const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference) {
             if (kind == TrackKind::Audio
@@ -622,7 +637,7 @@ AppController::AppController(
                 setBusy(true, QStringLiteral("Restoring the previous quality…"));
                 showErrorToast(QStringLiteral("That quality could not be played; keeping the previous one."));
                 Async::runScoped(
-                    this, startPlayback(resumeItem, false, false, m_activeStreams, false, retryMute), []() {},
+                    this, startPlayback(resumeItem, false, false, PlayStart::Rejoin, retryMute), []() {},
                     [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                     "playback quality restore");
                 return;
@@ -644,7 +659,7 @@ AppController::AppController(
             setBusy(true, QStringLiteral("Trying a compatible server stream…"));
             showToast(QStringLiteral("Direct playback was not supported; retrying once with server transcoding."));
             Async::runScoped(
-                this, startPlayback(retryItem, false, true, m_activeStreams, false, retryMute), []() {},
+                this, startPlayback(retryItem, false, true, PlayStart::Rejoin, retryMute), []() {},
                 [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "playback codec fallback");
         });
 }
@@ -1040,6 +1055,7 @@ RequestGeneration::Token AppController::cancelPendingPlaybackRequests(bool cance
     m_episodeQueuePending = false;
     m_playbackLookupPending = false;
     m_playQueue->cancelEpisodeSuccessors();
+    m_player->forgetAwaitedTracks();
     m_remotePlaybackRequestGeneration.invalidate();
     m_syncPlayQueueRequestGeneration.invalidate();
     if (cancelGroup)
@@ -1846,7 +1862,7 @@ void AppController::playQueueCurrent(
     setBusy(true, QStringLiteral("Negotiating playback…"));
     Async::runScoped(
         this,
-        startPlayback(item, false, false, {}, false, muted ? std::optional(true) : std::nullopt, {},
+        startPlayback(item, false, false, PlayStart::Fresh, muted ? std::optional(true) : std::nullopt, {},
             !fromStart && !explicitPositionTicks, autoAdvance),
         []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "playback startup");
 }
@@ -1868,9 +1884,108 @@ QCoro::Task<SeriesTrackPreferences> AppController::rememberedTracks(SeriesTrackS
     co_return tracks;
 }
 
+void AppController::sayUnavailable(const StreamChoice& tracks, const QList<MediaStreamInfo>& streams)
+{
+    const auto name = [&streams](std::optional<int> index) {
+        const auto stream = std::find_if(streams.cbegin(), streams.cend(),
+            [&index](const MediaStreamInfo& other) { return index && *index >= 0 && other.index == *index; });
+        return stream == streams.cend() ? QString() : PlaybackTrackParser::trackName(*stream);
+    };
+    const QString audio = name(tracks.audio);
+    const QString subtitle = name(tracks.subtitle);
+    if (!audio.isEmpty() && !subtitle.isEmpty())
+        showToast(tr("%1 audio and %2 subtitles are not available here").arg(audio, subtitle));
+    else if (!audio.isEmpty())
+        showToast(tr("%1 audio is not available here").arg(audio));
+    else if (!subtitle.isEmpty())
+        showToast(tr("%1 subtitles are not available here").arg(subtitle));
+    else if (tracks.audio || tracks.subtitle.value_or(-1) >= 0)
+        showToast(tr("The chosen tracks are not available here"));
+}
+
+// Asks for a stream with the tracks that are chosen or remembered, again when
+// the viewer changes them before it answers, and without them when the server
+// refuses and nothing else plays. Empty when there is nothing left to change.
+QCoro::Task<std::optional<PlaybackSession>> AppController::resolveWithTracks(MovieItem item, bool forceTranscode,
+    PlayStart start, SeriesTrackPreferences remembered, bool autoAdvance, RequestGeneration::Token generation)
+{
+    const QPointer<AppController> guard(this);
+    QList<MediaStreamInfo> streams;
+    if (!item.mediaSources.isEmpty())
+        streams = item.mediaSources.constFirst().streams;
+    // The answer that plays if one with the remembered tracks is refused.
+    std::optional<PlaybackSession> playable;
+    StreamChoice refused;
+    for (;;) {
+        if (start == PlayStart::Replace || start == PlayStart::Tracks)
+            item.resumeTicks = playbackPositionTicks(m_player->positionSeconds());
+        const StreamChoice awaited = m_player->awaitedTracks();
+        StreamChoice asked = awaited;
+        if (start == PlayStart::Fresh)
+            addRememberedStreams(asked, streams, remembered);
+        else if (!refused.any())
+            asked = m_player->wantedStreams();
+        // Stream numbers mean something only within the file they are from.
+        if (start != PlayStart::Fresh && asked.any() && item.mediaSources.isEmpty())
+            nameMediaSource(item, m_activeMediaSourceId);
+        std::optional<PlaybackSession> session;
+        std::exception_ptr failure;
+        try {
+            session = co_await m_playback->resolvePlayback(item, forceTranscode, autoAdvance, asked);
+        } catch (const std::exception&) {
+            failure = std::current_exception();
+        }
+        if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+            co_return std::nullopt;
+        if (m_player->awaitedTracks() != awaited) {
+            if (start == PlayStart::Tracks && !m_player->awaitedTracks().any())
+                co_return std::nullopt;
+            // Direct play needs no other stream for another track.
+            if (failure || session->converted()) {
+                refused = {};
+                continue;
+            }
+        }
+        if (failure) {
+            if (playable) {
+                if (refusesTracks(failure))
+                    sayUnavailable(asked, streams);
+                co_return playable;
+            }
+            const bool stillPlays = start != PlayStart::Fresh && start != PlayStart::Rejoin;
+            if (stillPlays || !asked.any() || !refusesTracks(failure))
+                std::rethrow_exception(failure);
+            refused = asked;
+            remembered = {};
+            m_player->forgetAwaitedTracks();
+            continue;
+        }
+        if (refused.any())
+            sayUnavailable(refused, streams);
+        // The viewer went back past the start of this stream meanwhile.
+        if ((start == PlayStart::Replace || start == PlayStart::Tracks)
+            && playbackPositionTicks(m_player->positionSeconds()) + kHandoverSlackTicks < session->timelineOriginTicks)
+            continue;
+        if (start == PlayStart::Fresh && streams.isEmpty() && session->converted() && !session->live) {
+            // Nothing listed this title's streams before the answer did.
+            streams = session->mediaStreams;
+            StreamChoice complete = awaited;
+            addRememberedStreams(complete, streams, remembered);
+            const bool drawnAnyway = asked.subtitle == -1 && session->deliveredStreams.subtitle.value_or(-1) >= 0;
+            if (complete != asked || drawnAnyway) {
+                if (item.mediaSources.isEmpty())
+                    nameMediaSource(item, session->mediaSourceId);
+                playable = std::move(session);
+                continue;
+            }
+        }
+        co_return session;
+    }
+}
+
 QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPaused, bool forceTranscode,
-    StreamChoice streams, bool restartActive, std::optional<bool> initialMute,
-    std::optional<SeriesTrackPreferences> carriedTracks, bool resumeQueueItem, bool autoAdvance)
+    PlayStart start, std::optional<bool> initialMute, std::optional<SeriesTrackPreferences> carriedTracks,
+    bool resumeQueueItem, bool autoAdvance)
 {
     if (m_shuttingDown || stopIfSleepTimerExpired())
         co_return;
@@ -1880,11 +1995,15 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
             { QStringLiteral("type"), playItem.itemType } });
     const QPointer<AppController> guard(this);
     const RequestGeneration::Token generation = m_playbackLoadGeneration.next();
+    m_negotiation = generation;
+    const auto negotiated = qScopeGuard([guard, generation] {
+        if (guard && guard->m_negotiation == generation)
+            guard->m_negotiation.reset();
+    });
+    const bool restartActive = start != PlayStart::Fresh && start != PlayStart::Rejoin;
 
     if (!forceTranscode)
         m_codecFallbackAttempted = false;
-    const StreamChoice activeStreams = m_activeStreams;
-    StreamChoice wanted = streams;
     PlaybackSession session;
     const bool liveChannel = playItem.itemType == QStringLiteral("TvChannel");
     try {
@@ -1895,8 +2014,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
             std::function<QCoro::Task<void>()> release;
             if (!restartActive && m_activePlaybackLive)
                 release = [this] { return releaseLiveStream(); };
+            const StreamChoice liveStreams
+                = start == PlayStart::Fresh ? m_player->awaitedTracks() : m_player->wantedStreams();
             std::optional<PlaybackSession> opened
-                = co_await m_liveSessions->open(playItem, forceTranscode, wanted, std::move(release),
+                = co_await m_liveSessions->open(playItem, forceTranscode, liveStreams, std::move(release),
                     [guard, this, generation] { return guard && m_playbackLoadGeneration.isCurrent(generation); });
             if (!opened)
                 co_return;
@@ -1916,31 +2037,20 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
             }
             SeriesTrackPreferences remembered = carriedTracks.value_or(SeriesTrackPreferences {});
             const SeriesTrackScope scope = m_provider->seriesTrackScope(playItem);
-            if (!carriedTracks && scope.isValid()) {
+            if (start == PlayStart::Fresh && !carriedTracks && scope.isValid()) {
                 remembered = co_await rememberedTracks(scope);
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     co_return;
             }
-            MovieItem asked = playItem;
-            if (!asked.mediaSources.isEmpty()) {
-                addRememberedStreams(wanted, asked.mediaSources.constFirst().streams, remembered);
-            } else if (streams.any()) {
-                // Stream numbers mean something only within the file they are from.
-                nameMediaSource(asked, m_activeMediaSourceId);
+            std::optional<PlaybackSession> resolved = co_await resolveWithTracks(
+                playItem, forceTranscode, start, std::move(remembered), autoAdvance, generation);
+            if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+                co_return;
+            if (!resolved) {
+                setBusy(false);
+                co_return;
             }
-            session = co_await m_playback->resolvePlayback(asked, forceTranscode, autoAdvance, wanted);
-            if (guard && m_playbackLoadGeneration.isCurrent(generation) && session.converted() && !session.live) {
-                // Home rows do not list a title's streams, the answer does. A
-                // conversion without the remembered ones is asked for once more.
-                StreamChoice complete = wanted;
-                addRememberedStreams(complete, session.mediaStreams, remembered);
-                if (complete != wanted) {
-                    wanted = complete;
-                    if (asked.mediaSources.isEmpty())
-                        nameMediaSource(asked, session.mediaSourceId);
-                    session = co_await m_playback->resolvePlayback(asked, forceTranscode, autoAdvance, wanted);
-                }
-            }
+            session = std::move(*resolved);
         }
     } catch (const std::exception&) {
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
@@ -1970,15 +2080,19 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     }
     if (restartActive) {
         // Stop/navigation during negotiation must not resurrect this stream.
-        if (!m_player->sessionActive() || m_activePlaybackItem.id != playItem.id) {
+        // So must a track nobody waits for any more.
+        if (!m_player->sessionActive() || m_activePlaybackItem.id != playItem.id
+            || (start == PlayStart::Tracks && !m_player->awaitedTracks().any())) {
             setBusy(false);
             co_return;
         }
         startPaused = m_player->paused();
-        // A track the viewer changed meanwhile wins.
-        if (m_activeStreams != activeStreams)
-            streams = wanted = m_activeStreams;
+        // The film ran on while the server answered.
+        if (start != PlayStart::Seek && !session.live)
+            session.startTimeTicks
+                = std::max(session.timelineOriginTicks, playbackPositionTicks(m_player->positionSeconds()));
     }
+    const StreamChoice streams = start == PlayStart::Fresh ? StreamChoice {} : m_player->wantedStreams();
     const std::vector<PlaybackQueueItem> queue = m_playQueue->nowPlayingQueue();
     if (forceTranscode) {
         PlaybackFailurePolicy::prepareFallbackSession(session, queue, streams);
@@ -1993,7 +2107,6 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return;
     }
-    m_activeStreams = wanted;
     session.repeatMode = inGroup() ? QString() : m_playQueue->repeatMode();
     session.shuffled = m_playQueue->shuffled();
     m_activeMediaSourceId = session.mediaSourceId;
@@ -2204,6 +2317,7 @@ void AppController::showPageFailure(const QString& detail, UserErrorFormatter::C
 // a queue step's included, and leaves the player showing the error.
 void AppController::playbackStartFailed(const std::exception_ptr& error)
 {
+    m_player->forgetAwaitedTracks();
     showPlaybackFailure(Diagnostics::userError(exceptionMessage(error)));
 }
 
@@ -2570,27 +2684,50 @@ void AppController::selectStreamingQuality(qint64 bitrate, int height)
     // play() still tears it down synchronously before the new one begins.
     setBusy(true, QStringLiteral("Changing quality…"));
     Async::runScoped(
-        this, startPlayback(resumeItem, false, false, m_activeStreams, true), []() {},
+        this, startPlayback(resumeItem, false, false, PlayStart::Replace), []() {},
         [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "playback quality change");
 }
 
-void AppController::restartForStreams(TrackKind kind, const StreamChoice& streams)
+void AppController::awaitOrSelectTrack(TrackKind kind, int streamIndex)
 {
-    // Asked for already: a choice restarts playback once, whatever comes back.
-    if (m_playbackLookupPending || !m_player->sessionActive() || m_activePlaybackItem.id.isEmpty()
-        || m_activeStreams == streams)
+    // Meant for the film that is about to play, not the one it replaces.
+    const bool opening = m_negotiation && m_playbackLoadGeneration.isCurrent(*m_negotiation)
+        && (!m_player->sessionActive() || m_player->playbackItemId() != m_activePlaybackItem.id);
+    if (m_playbackLookupPending || opening)
+        m_player->awaitTrack(kind, streamIndex);
+    else if (kind == TrackKind::Audio)
+        m_player->selectAudioStreamIndex(streamIndex);
+    else
+        m_player->selectSubtitleStreamIndex(streamIndex);
+}
+
+void AppController::restartForTracks(TrackKind kind)
+{
+    if (!m_player->awaitedTracks().any())
         return;
-    const StreamChoice previous = std::exchange(m_activeStreams, streams);
-    const qint64 positionTicks = playbackPositionTicks(m_player->positionSeconds());
-    const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
+    if (m_playbackLookupPending || m_player->playbackItemId() != m_activePlaybackItem.id) {
+        // Another film is on its way; these are not its tracks.
+        m_player->forgetAwaitedTracks();
+        return;
+    }
+    // The answer under way is checked against what is awaited before it plays.
+    if (m_negotiation && m_playbackLoadGeneration.isCurrent(*m_negotiation))
+        return;
+    const MovieItem resumeItem
+        = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, playbackPositionTicks(m_player->positionSeconds()));
     setBusy(true, kind == TrackKind::Audio ? tr("Changing audio…") : tr("Changing subtitles…"));
     Async::runScoped(
-        this, startPlayback(resumeItem, false, false, streams, true), []() {},
-        [this, previous, streams](const std::exception_ptr& error) {
+        this, startPlayback(resumeItem, false, false, PlayStart::Tracks), []() {},
+        [this](const std::exception_ptr& error) {
             // The stream without it still plays, and the track can be tried again.
-            if (m_activeStreams == streams)
-                m_activeStreams = previous;
-            playbackStartFailed(error);
+            const StreamChoice awaited = m_player->awaitedTracks();
+            if (!refusesTracks(error)) {
+                playbackStartFailed(error);
+                return;
+            }
+            m_player->forgetAwaitedTracks();
+            setBusy(false);
+            sayUnavailable(awaited, m_player->sourceStreams());
         },
         "playback track change");
 }
@@ -2620,6 +2757,8 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
         setPlaybackTransition(false);
         return;
     }
+    // A track of the film that ended says nothing about the next one.
+    m_player->forgetAwaitedTracks();
     const bool continueQueue = m_playQueue->advanceAfterCompletion();
     if (continueQueue) {
         // Hold the surface across the gap while the next (or repeated) item is

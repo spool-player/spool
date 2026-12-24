@@ -333,12 +333,23 @@ private:
     void refreshBrowse();
     // Lets the playing live channel go and waits for its stream to close.
     QCoro::Task<void> releaseLiveStream();
+    enum class PlayStart {
+        Fresh, // a title, with the tracks its series remembers
+        Rejoin, // the same film, which stopped, from the given position
+        Seek, // the playing film, from the given position
+        Replace, // the playing film in another stream, wherever it is by then
+        Tracks, // the same, for as long as the viewer waits for a track
+    };
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
-        StreamChoice streams = {}, bool restartActive = false, std::optional<bool> initialMute = {},
+        PlayStart start = PlayStart::Fresh, std::optional<bool> initialMute = {},
         std::optional<SeriesTrackPreferences> carriedTracks = {}, bool resumeQueueItem = false,
         bool autoAdvance = false);
     QCoro::Task<SeriesTrackPreferences> rememberedTracks(SeriesTrackScope scope);
-    void restartForStreams(TrackKind kind, const StreamChoice& streams);
+    void restartForTracks(TrackKind kind);
+    void awaitOrSelectTrack(TrackKind kind, int streamIndex);
+    void sayUnavailable(const StreamChoice& tracks, const QList<MediaStreamInfo>& streams);
+    QCoro::Task<std::optional<PlaybackSession>> resolveWithTracks(MovieItem item, bool forceTranscode, PlayStart start,
+        SeriesTrackPreferences remembered, bool autoAdvance, RequestGeneration::Token generation);
     // nullopt is an explicitly local internal operation. A user operation captures
     // even the local selection, so a later target change invalidates its lookup.
     using PlayDestination = std::optional<RemoteTargetsController::Selection>;
@@ -467,8 +478,8 @@ private:
     QString m_activePlayMethod;
     QString m_playingAccountId;
     bool m_retryQueueWhenStopped = false;
-    // The tracks playing, or those a restart under way is to bring.
-    StreamChoice m_activeStreams;
+    // The play request a server is being asked about, while it is the current one.
+    std::optional<RequestGeneration::Token> m_negotiation;
     RebufferMonitor m_rebuffer;
     QElapsedTimer m_rebufferClock;
     QTimer m_rebufferTick;
