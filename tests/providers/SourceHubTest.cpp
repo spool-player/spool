@@ -1,5 +1,6 @@
 #include "provider/SourceHub.h"
 #include "ProviderFixture.h"
+#include "SearchFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
@@ -7,9 +8,11 @@
 #include "app/HomeModelController.h"
 #include "app/ItemStateLedger.h"
 #include "app/LibraryPrefetchController.h"
+#include "app/SearchController.h"
 #include "cache/DatabaseManager.h"
 #include "common/AsyncTask.h"
 #include "common/MetaJson.h"
+#include "platform/CredentialStore.h"
 #include "player/PlayQueueController.h"
 #include "provider/PortableProvider.h"
 #include "provider/ProviderRegistry.h"
@@ -47,6 +50,109 @@ SPOOL_TEST_MAIN("source-hub")
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    {
+        SpoolTests::SearchFixture fixture;
+        auto& search = fixture.search;
+        const auto first = fixture.add("Alex", "Living Room");
+        fixture.fail(first, "http_403");
+        fixture.run("alien");
+        require(search.failed(), "empty Downloads cannot mask an offline server");
+        require(!search.needsSignIn(), "forbidden is not an expired sign-in");
+        fixture.fail(first, {});
+        const auto second = fixture.add("Jo", "Living Room", { { "failureCode", "offline" } });
+        fixture.run("film");
+        require(search.warning().contains("Living Room") && search.warning().contains("Jo")
+                && !search.warning().contains("Alex"),
+            "only the unavailable namesake is named");
+        const auto id = search.movieResults()->get(0).id;
+        fixture.ledger.publish(id, { .played = true, .favorite = true }, true);
+        fixture.run({});
+        require(search.movieResults()->get(0).favorite && search.movieResults()->get(0).played,
+            "retry retains favourite and watched edits");
+        // The account that answered is not asked again, so its rows must have
+        // heard what its server said since.
+        fixture.ledger.publish(id, { .played = true, .favorite = false }, false);
+        fixture.fail(second, {});
+        fixture.run({});
+        require(search.warning().isEmpty() && !search.movieResults()->get(0).favorite
+                && search.movieResults()->get(0).played,
+            "retry shows what the item's own source said last");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        const auto jo = fixture.add("Jo", "Study");
+        fixture.registry.updateConfiguration(jo, { { "describeFailure", "invalid_token" } });
+        SpoolTests::waitUntil([&] { return CredentialStore::load(jo).contains("describeFailure"); },
+            "updated fixture configuration is saved before restarting");
+        ProviderRegistry restored(&fixture.database);
+        restored.setInstallDirectory(fixture.directory.filePath("providers"));
+        restored.loadModules();
+        SourceHub restarted(&restored, &fixture.ledger);
+        restarted.addSource(&fixture.downloads);
+        QCoro::waitFor(restored.restore());
+        require(!restarted.source(jo), "saved account failed to open");
+        SearchController search(&restarted, &fixture.ledger, nullptr);
+        search.search("alien");
+        waitUntil([&] { return !search.busy(); }, "offline search settles");
+        require(search.failed() && search.needsSignIn() && search.warning().contains("Study"),
+            "an enabled account that could not open still needs sign-in");
+        search.retry();
+        waitUntil([&] { return !search.busy(); }, "offline retry settles");
+        require(search.failed() && search.needsSignIn(), "retry publishes even with no running server");
+        const auto alex = restored.finishSetup({},
+            { { "module", "fixture.test" }, { "account", "Alex" }, { "group", "Alex" }, { "label", "Alex" },
+                { "detail", "Kitchen" } });
+        waitUntil([&] { return restarted.source(alex); }, "second server running");
+        search.search("film");
+        waitUntil([&] { return !search.busy(); }, "partial search settles");
+        require(!search.failed() && search.resultCount() && search.warning().contains("Study"),
+            "a stopped account is also reported alongside successful results");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        fixture.add("Jo", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
+        fixture.run("Pilot");
+        require(fixture.search.episodeResults()->count() == 80 && fixture.search.limitNotice().contains("Study"),
+            "a single server returning a full page discloses its limit");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        const auto jo = fixture.add("Jo", "Study");
+        fixture.database.flush();
+        ProviderRegistry missing(&fixture.database);
+        missing.setInstallDirectory(fixture.directory.filePath("no-modules"));
+        missing.loadModules();
+        SourceHub hub(&missing, &fixture.ledger);
+        hub.addSource(&fixture.downloads);
+        QCoro::waitFor(missing.restore());
+        require(missing.expectedAccountIds().contains(jo) && !hub.source(jo), "enabled account awaits its module");
+        SearchController search(&hub, &fixture.ledger, nullptr);
+        search.search("film");
+        waitUntil([&] { return !search.busy(); }, "missing provider search settles");
+        require(search.failed() && search.warning().contains("Jo on Study"),
+            "missing provider names the saved account in the warning");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
+        fixture.add("Jo", "Study");
+        const auto alex = fixture.add("Alex", "Kitchen", { { "delayedReads", true }, { "failureCode", "offline" } });
+        fixture.run("film");
+        const auto good = fixture.search.movieResults()->get(0).id;
+        fixture.fail(alex, "action_cancelled");
+        fixture.run({});
+        require(fixture.search.resultCount() == 1 && fixture.search.movieResults()->get(0).id == good
+                && fixture.search.warning().contains("Kitchen"),
+            "a cancelled retry keeps the earlier answer and warning");
+        fixture.fail(alex, {});
+        fixture.search.retry();
+        require(fixture.search.busy(), "retry waits for the delayed server");
+        fixture.hub.removeSource(alex);
+        waitUntil([&] { return !fixture.search.busy(); }, "lost source retry settles");
+        require(fixture.search.resultCount() == 1 && fixture.search.movieResults()->get(0).id == good
+                && fixture.search.warning().contains("Kitchen") && fixture.search.needsAccounts()
+                && !fixture.search.canRetry(),
+            "a disappearing source leaves the earlier answer and an Accounts action");
+    }
     DatabaseManager database;
     require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "database opens");
     const QString installs = directory.filePath(QStringLiteral("providers"));
@@ -150,10 +256,17 @@ SPOOL_TEST_MAIN("source-hub")
         auto retiredHub = std::make_unique<SourceHub>(&registry);
         const auto delayed = add("fixture.test", "delayed", { { QStringLiteral("delayedReads"), true } });
         waitUntil([&] { return retiredHub->source(delayed); }, "the delayed source is running");
+        int supersededUpdates = 0;
+        auto superseded
+            = retiredHub->searchProgressively("old", 8, [&](SearchSource::Results) { ++supersededUpdates; });
+        const int beforeReplacement = supersededUpdates;
+        QCoro::waitFor(retiredHub->searchProgressively("new", 8, [](SearchSource::Results) { }));
+        QCoro::waitFor(std::move(superseded));
+        require(supersededUpdates == beforeReplacement, "superseded search does not publish late updates");
         int updates = 0;
         auto details = retiredHub->fetchItemDetails(SourceHub::scoped(delayed, QStringLiteral("delayed")));
         auto search
-            = retiredHub->searchProgressively(QStringLiteral("delayed"), 8, [&](std::vector<MovieItem>) { ++updates; });
+            = retiredHub->searchProgressively(QStringLiteral("delayed"), 8, [&](SearchSource::Results) { ++updates; });
         retiredHub.reset();
         const int before = updates;
         bool retired = false;
@@ -465,9 +578,9 @@ SPOOL_TEST_MAIN("source-hub")
 
     int updates = 0;
     std::vector<MovieItem> found;
-    QCoro::waitFor(hub.searchProgressively(QStringLiteral("film"), 80, [&](std::vector<MovieItem> items) {
+    QCoro::waitFor(hub.searchProgressively(QStringLiteral("film"), 80, [&](SearchSource::Results results) {
         ++updates;
-        found = std::move(items);
+        found = std::move(results.value);
     }));
     require(updates >= 2, "results arrive as each account answers");
     QStringList s3;
@@ -583,7 +696,7 @@ SPOOL_TEST_MAIN("source-hub")
         }
         std::vector<MovieItem> results;
         QCoro::waitFor(identityHub.searchProgressively(
-            QStringLiteral("zz"), 80, [&](std::vector<MovieItem> items) { results = std::move(items); }));
+            QStringLiteral("zz"), 80, [&](SearchSource::Results batch) { results = std::move(batch.value); }));
         QSet<QString> actual;
         for (const MovieItem& item : results)
             actual.insert(SourceHub::rawId(item.id));
@@ -736,6 +849,56 @@ SPOOL_TEST_MAIN("source-hub")
         require(limited.size() == 2 && SourceHub::rawId(limited[0].id) == QStringLiteral("imdb")
                 && SourceHub::rawId(limited[1].id) == QStringLiteral("tvdb"),
             "duplicate rows do not consume the final ranked result limit");
+
+        const auto fail = [&](const QString& account, const QString& code) {
+            QCoro::waitFor(
+                identityHub.call(account, QStringLiteral("setFailure"), { { QStringLiteral("code"), code } }));
+        };
+        fail(second, "offline");
+        SearchSource::Results batch;
+        auto collect = [&](SearchSource::Results result) { batch = std::move(result); };
+        QCoro::waitFor(identityHub.searchProgressively("film", 80, collect));
+        require(batch.answered && !batch.value.empty() && batch.unanswered == QSet<QString> { second },
+            "the successful rows and unanswered account arrive together");
+        SearchController search(&identityHub, nullptr, nullptr);
+        const auto settle = [&] { waitUntil([&] { return !search.busy(); }, "search settled"); };
+        search.search("film");
+        settle();
+        require(!search.failed() && search.resultCount() > 0 && !search.warning().isEmpty()
+                && !search.warning().contains("media.example"),
+            "partial search uses a safe name");
+        fail(first, "http_401");
+        fail(second, {});
+        search.retry();
+        settle();
+        require(!search.failed() && search.warning().isEmpty() && search.resultCount() == int(results.size()),
+            "retry asks only the missing account and merges recovered copies");
+        fail(second, "offline");
+        search.search("broken");
+        settle();
+        require(search.failed() && search.needsSignIn() && !search.resultCount(),
+            "all failed, including an expired sign-in");
+        fail(first, "action_cancelled");
+        fail(second, "cancelled");
+        int cancelledUpdates = 0;
+        QCoro::waitFor(
+            identityHub.searchProgressively("cancel", 80, [&](SearchSource::Results) { ++cancelledUpdates; }));
+        require(!cancelledUpdates, "cancellation does not publish failures");
+        fail(first, {});
+        fail(second, {});
+        for (int group = 0; group < 3; ++group) {
+            QVariantList episodes;
+            for (int i = group * 80; i < std::min(200, (group + 1) * 80); ++i) {
+                const QString id = QStringLiteral("episode-%1").arg(i);
+                episodes.append(QVariantMap { { "id", id }, { "title", "Pilot" }, { "type", "Episode" } });
+            }
+            identityAccount(QStringLiteral("episodes-%1").arg(group), "Shows", episodes);
+        }
+        search.search("Pilot");
+        settle();
+        require(search.episodeResults()->count() == 80 && search.movieResults()->count() >= 3
+                && search.clipped() == QStringList { "episodes" },
+            "200 higher-ranked episodes cannot displace films");
     }
 
     registry.useAccount(wide);

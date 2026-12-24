@@ -18,6 +18,7 @@
 #include "app/RouterController.h"
 #include "app/SettingsSyncController.h"
 #include "app/ShortcutRegistry.h"
+#include "app/SignIn.h"
 #include "app/TrickplayPreviewItem.h"
 #include "app/TrickplayService.h"
 #include "app/UserItemStateController.h"
@@ -1661,6 +1662,8 @@ int main(int argc, char **argv)
     qmlRegisterSingletonInstance("Spool", 1, 0, "SystemPerformance", &systemPerformanceMonitor);
     qmlRegisterSingletonInstance("Spool", 1, 0, "I18n", localization.get());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Platform", platformInfo);
+    qmlRegisterSingletonType<Spool::SignIn>(
+        "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
     qmlRegisterSingletonType<Spool::DisplayFormat>(
         "Spool", 1, 0, "Format", [](QQmlEngine *, QJSEngine *) { return new Spool::DisplayFormat; });
     qmlRegisterSingletonType<Spool::ShortcutRegistry>(

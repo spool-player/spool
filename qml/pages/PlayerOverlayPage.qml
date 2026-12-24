@@ -11,7 +11,11 @@ FocusScope {
     readonly property var player: Player
     readonly property var playQueue: PlayQueue
     readonly property bool hasPlayer: player.sessionActive
+    readonly property bool hasError: hasPlayer && player.errorText.length > 0
+    readonly property bool retryingPlayback: Boolean(App.playbackRetrying)
+    readonly property bool retryButtonVisible: hasError && !retryingPlayback && !syncPlayActive && !App.hasOneShotFiles
     readonly property bool liveStream: hasPlayer && player.live
+    readonly property bool guideAvailable: liveStream && ProviderCapabilities.liveTv && LiveTv.offers(App.playingItemId)
     readonly property bool canSeek: !liveStream || player.seekable
     readonly property bool chaptersAvailable: hasPlayer && canSeek && player.hasChapters
     readonly property string defaultZone: canSeek ? "timeline" : "actions"
@@ -27,6 +31,11 @@ FocusScope {
     readonly property bool smartTvPlatform: Platform.isTV
     readonly property bool touchscreenControls: Boolean(Platform.touchscreen)
     readonly property bool desktopControlsAvailable: !smartTvPlatform && !touchscreenControls
+    // mpv's software volume/mute scales PCM buffers on webOS (Starfish/Pulse/ALSA),
+    // iOS/tvOS (AudioUnit) and Android (AudioTrack/OpenSL ES), except when SPDIF
+    // passthrough sends undecoded bitstreams straight to the receiver.
+    readonly property bool appVolumeAvailable: (!desktopControlsAvailable || overflowUtilityActions.indexOf("volume")
+                                                >= 0) && hasPlayer && !player.audioPassthroughEnabled
     readonly property int currentSyncDelayMs: syncTarget === "audioOutput" ? Settings.audioDelayMs : syncTarget
                                                                              === "subtitle" ? player.subtitleDelayMs :
                                                                                               player.fileAudioDelayMs
@@ -43,6 +52,7 @@ FocusScope {
     property bool canMinimize: false
 
     property bool tooltipSessionHadFile: false
+    property real lastObservedSpeed: 1
     property bool controlsVisible: false
     property double timelineSeconds: 0
     property string focusZone: "timeline"
@@ -164,6 +174,7 @@ FocusScope {
     readonly property bool syncPlayWaiting: syncPlayActive && syncPlay.waitingForPlayback
     // In a group, repeat is the group's policy.
     readonly property string repeatMode: syncPlayActive ? syncPlay.repeatMode : playQueue.repeatMode
+    readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive)
     readonly property bool syncPlayMenuOpen: chrome.syncPlayMenuOpen
     readonly property string episodeContextText: {
         if (!episodeQueue)
@@ -235,6 +246,8 @@ FocusScope {
     readonly property int pauseActionIndex: Math.max(0, barActions.indexOf("pause"))
     readonly property var utilityActions: {
         const values = []
+        if (guideAvailable)
+            values.push("guide")
         if (!audioOnly)
             values.push("subtitles")
         if (audioSelectable)
@@ -310,6 +323,15 @@ FocusScope {
                         "action": "speed",
                         "label": "Playback speed"
                     })
+        if (appVolumeAvailable) {
+            values.push({
+                            "action": "volume",
+                            "label": qsTr("Volume")
+                        }, {
+                            "action": "mute",
+                            "label": qsTr("Mute")
+                        })
+        }
         if (ProviderCapabilities.streamQuality)
             values.push({
                             "action": "quality",
@@ -323,7 +345,14 @@ FocusScope {
         values.push({
                         "action": "repeat",
                         "label": "Repeat"
-                    }, {
+                    })
+        if (shuffleAvailable) {
+            values.push({
+                            "action": "shuffle",
+                            "label": qsTr("Shuffle")
+                        })
+        }
+        values.push({
                         "action": "sleep",
                         "label": "Sleep timer",
                         "enabled": !syncPlayActive
@@ -474,6 +503,8 @@ FocusScope {
             return "skip_previous"
         if (action === "nextQueue" || action === "nextChapter")
             return "skip_next"
+        if (action === "guide")
+            return "live_tv"
         if (action === "subtitles")
             return "closed_caption"
         if (action === "audio")
@@ -506,6 +537,8 @@ FocusScope {
             return "Previous chapter"
         if (action === "nextChapter")
             return "Next chapter"
+        if (action === "guide")
+            return qsTr("Guide")
         if (action === "subtitles")
             return "Subtitles"
         if (action === "audio")
@@ -549,8 +582,14 @@ FocusScope {
     }
 
     function isPinned() {
-        return audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible || browsePanelVisible
-                || chaptersPanelVisible || (upNextVisible && focusZone === "upNext")
+        return audioOnly || scrubbing || hasError || isMenuOpen() || audioSyncVisible || queuePanelVisible
+                || browsePanelVisible || chaptersPanelVisible || (upNextVisible && focusZone === "upNext")
+    }
+
+    function retryPlayback() {
+        if (!retryButtonVisible)
+            return
+        App.retryPlayback()
     }
 
     function isControlsActive() {
@@ -732,8 +771,14 @@ FocusScope {
         // there sets the group's own repeat mode.
         if (action === "speed" && syncPlayActive)
             return "Disabled by SyncPlay"
+        if (action === "volume")
+            return qsTr("App volume")
+        if (action === "mute")
+            return hasPlayer && player.muted ? qsTr("On") : qsTr("Off")
         if (action === "repeat")
             return repeatMode === "RepeatAll" ? "Queue" : repeatMode === "RepeatOne" ? "Current item" : "Off"
+        if (action === "shuffle")
+            return playQueue && playQueue.shuffled ? qsTr("On") : qsTr("Off")
         if (action === "sleep") {
             if (syncPlayActive)
                 return "Unavailable in SyncPlay"
@@ -767,6 +812,10 @@ FocusScope {
             return player.selectedSubtitleIndex === index
         if (menuKind === "audio")
             return player.selectedAudioIndex === index
+        if (menuKind === "debug" && debugAction(index) === "mute")
+            return player.muted
+        if (menuKind === "debug" && debugAction(index) === "shuffle")
+            return Boolean(playQueue && playQueue.shuffled)
         return false
     }
 
@@ -876,9 +925,20 @@ FocusScope {
             App.switchPlaybackSource(option.itemId)
         } else if (kind === "debug") {
             const action = debugAction(index)
-            // The speed row is a stepper, not a destination.
-            if (action === "" || action === "speed" || (action === "nightMode" && !nightModeAvailable))
+            // Stepper rows adjust horizontally rather than opening a submenu.
+            if (action === "" || action === "speed" || action === "volume" || (action === "nightMode" &&
+                                                                               !nightModeAvailable))
                 return
+            if (action === "mute") {
+                if (appVolumeAvailable)
+                    player.toggleMuted()
+                return
+            }
+            if (action === "shuffle") {
+                if (shuffleAvailable)
+                    playQueue.shuffled = !playQueue.shuffled
+                return
+            }
             menuKind = ""
             if (action === "queue") {
                 openQueuePanel()
@@ -1105,6 +1165,10 @@ FocusScope {
         return Number(value || 1).toFixed(2) + "×"
     }
 
+    function showSpeedFeedback(message) {
+        input.showSpeedFeedback(message)
+    }
+
     function applyPlaybackSpeedText(text) {
         const trimmed = String(text).trim()
         if (!/^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(trimmed))
@@ -1112,13 +1176,28 @@ FocusScope {
         const value = Number(trimmed)
         if (!Number.isFinite(value) || value < 0.25 || value > 4)
             return false
+        lastObservedSpeed = value
         player.setPlaybackSpeed(value)
+        showSpeedFeedback(qsTr("Playback speed %1").arg(formatPlaybackSpeed(value)))
         return true
     }
 
     function adjustPlaybackSpeed(direction) {
-        if (hasPlayer && !playbackSpeedLocked)
-            player.stepPlaybackSpeed(direction)
+        if (!hasPlayer)
+            return
+        if (playbackSpeedLocked) {
+            showSpeedFeedback(qsTr("Playback speed is controlled by SyncPlay"))
+            return
+        }
+        const speed = player.stepPlaybackSpeed(direction)
+        const reported = Number.isFinite(Number(speed)) ? Number(speed) : Number(player.effectivePlaybackSpeed || 1)
+        lastObservedSpeed = reported
+        showSpeedFeedback(qsTr("Playback speed %1").arg(formatPlaybackSpeed(reported)))
+    }
+
+    function adjustAppVolume(direction) {
+        if (appVolumeAvailable)
+            player.adjustVolume(direction * 5)
     }
 
     function toggleNightMode() {
@@ -1304,6 +1383,8 @@ FocusScope {
             player.previousChapter()
         else if (action === "nextChapter")
             player.nextChapter()
+        else if (action === "guide")
+            openGuide()
         else if (action === "queue")
             openQueuePanel()
         else if (action === "chapters")
@@ -1385,6 +1466,8 @@ FocusScope {
             App.dismissUpNext()
             return true
         }
+        if (hasError)
+            return leavePlayback()
 
         if (touchscreenControls)
             return leavePlayback()
@@ -1489,6 +1572,11 @@ FocusScope {
             leavePlayback()
             return
         }
+        if (focusZone === "errorRetry") {
+            if (retryButtonVisible)
+                retryPlayback()
+            return
+        }
         if (input.activateSegment())
             return
         if (focusZone === "timeline") {
@@ -1518,15 +1606,35 @@ FocusScope {
         browsePanelVisible = false
         queuePanelVisible = false
         browsePanelLoaded = false
-        focusZone = defaultZone
+        focusZone = visible && retryButtonVisible ? "errorRetry" : defaultZone
         chapterMenuRow = -1
         chaptersPanelVisible = false
         actionIndex = pauseActionIndex
         controlsVisible = visible
-        if (visible)
+        if (visible && !isPinned())
             restartAutohide()
         if (visible && hasPlayer && player.fileLoaded)
             tooltipSessionHadFile = true
+    }
+
+    onHasErrorChanged: {
+        if (hasError) {
+            controlsVisible = true
+            autohide.stop()
+        } else {
+            if (focusZone === "errorRetry")
+                focusZone = defaultZone
+            maybeRestartAutohide()
+        }
+    }
+    onRetryButtonVisibleChanged: {
+        if (retryButtonVisible) {
+            controlsVisible = true
+            autohide.stop()
+            focusZone = "errorRetry"
+        } else if (focusZone === "errorRetry") {
+            focusZone = defaultZone
+        }
     }
 
     onVisibleChanged: resetForVisibility()
@@ -1598,15 +1706,29 @@ FocusScope {
 
         function onSessionActiveChanged() {
             if (player.sessionActive) {
+                overlay.lastObservedSpeed = Number(player.effectivePlaybackSpeed || 1)
                 // A now playing stage is only the chrome and the cover, so it
                 // opens with the controls already up rather than on a keypress.
                 if (overlay.audioOnly)
                     overlay.showControls("actions")
                 return
             }
+            overlay.lastObservedSpeed = 1
             if (overlay.tooltipSessionHadFile)
                 Settings.completePlayerControlTooltipSession()
             overlay.tooltipSessionHadFile = false
+        }
+
+        function onEffectivePlaybackSpeedChanged() {
+            const speed = Number(player.effectivePlaybackSpeed || 1)
+            if (!overlay.hasPlayer || !overlay.visible || overlay.syncPlayActive || !Number.isFinite(speed)) {
+                overlay.lastObservedSpeed = Number.isFinite(speed) ? speed : 1
+                return
+            }
+            if (Math.abs(speed - overlay.lastObservedSpeed) < 0.005)
+                return
+            overlay.lastObservedSpeed = speed
+            overlay.showSpeedFeedback(qsTr("Playback speed %1").arg(overlay.formatPlaybackSpeed(speed)))
         }
     }
 
@@ -1622,15 +1744,18 @@ FocusScope {
     }
 
     Rectangle {
+        objectName: "playerSpeedFeedback"
         anchors.top: parent.top
-        anchors.topMargin: overlay.dp(52)
+        anchors.topMargin: overlay.controlsVisible && x < chrome.backButtonRight + overlay.dp(8) ? chrome.backButtonBottom
+                                                                                                   + overlay.dp(8) :
+                                                                                                   overlay.dp(52)
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(Math.max(1, parent.width - overlay.dp(24)), speedLabel.implicitWidth + overlay.dp(32))
         height: Math.ceil(speedLabel.implicitHeight) + overlay.dp(20)
         radius: Theme.radiusMedium
         color: "#E0161616"
-        visible: overlay.playbackSpeedShortcutsEnabled && input.speedFeedback.length > 0
-        z: 30
+        visible: overlay.hasPlayer && input.speedFeedback.length > 0
+        z: 55
 
         AppText {
             id: speedLabel

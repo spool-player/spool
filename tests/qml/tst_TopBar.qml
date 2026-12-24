@@ -26,6 +26,8 @@ TestCase {
         property string selectedTargetId: ""
         property var targets: []
         property string problem: ""
+        function setQueueVisible() {
+        }
         function setChooserVisible() {
         }
         function refresh() {
@@ -53,6 +55,7 @@ TestCase {
     QtObject {
         id: settings
         property string policy: "auto"
+        property var values: ({})
         function value(key) {
             return key === "providers/updates" ? policy : undefined
         }
@@ -77,6 +80,8 @@ TestCase {
     function initTestCase() {
         SurfaceFixture.install("ProviderCapabilities", capabilities)
         SurfaceFixture.install("RemoteTargets", remote)
+        SurfaceFixture.install("Player", testCase)
+        SurfaceFixture.install("App", testCase)
         SurfaceFixture.install("Group", group)
         SurfaceFixture.install("Providers", providers)
         SurfaceFixture.install("Store", store)

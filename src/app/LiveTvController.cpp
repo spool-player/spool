@@ -2,6 +2,7 @@
 
 #include "../common/AsyncTask.h"
 #include "../common/UserErrorFormatter.h"
+#include "../provider/Catalog.h"
 #include "../provider/LiveTvSource.h"
 #include "../provider/SourceHub.h"
 
@@ -10,6 +11,7 @@
 namespace Spool {
 namespace {
 
+    const QString ProgrammeScope = QStringLiteral("live-tv-programme");
     constexpr auto kLineupScope = "live-tv-lineup";
 
     QCoro::Task<std::vector<MovieItem>> lineup(
@@ -38,11 +40,13 @@ namespace {
 
 } // namespace
 
-LiveTvController::LiveTvController(LiveTvSource *source, ItemStateLedger *ledger, Hooks hooks, QObject *parent)
+LiveTvController::LiveTvController(
+    LiveTvSource *source, ItemStateLedger *ledger, Hooks hooks, Catalog *catalog, QObject *parent)
     : QObject(parent)
     , m_source(source)
     , m_ledger(ledger)
     , m_hooks(std::move(hooks))
+    , m_catalog(catalog)
     , m_channels(ledger)
     , m_onNow(ledger)
     , m_guide(source)
@@ -205,6 +209,31 @@ void LiveTvController::loadLineup()
         "live tv lineup");
 }
 
+void LiveTvController::requestProgramme(const QString& itemId)
+{
+    if (!m_catalog || itemId.isEmpty()) {
+        emit programmeDetailsReady({}, true);
+        return;
+    }
+    const auto token = m_programmeGeneration.next();
+    Async::runLatest(
+        this, m_catalog->fetchItemDetails(itemId, ProgrammeScope), m_programmeGeneration, token,
+        [this, itemId](const MovieItem& item) {
+            if (item.id == itemId)
+                emit programmeDetailsReady(item, false);
+            else
+                emit programmeDetailsReady({}, true);
+        },
+        [this](const std::exception_ptr&) { emit programmeDetailsReady({}, true); }, "live tv programme");
+}
+
+void LiveTvController::cancelProgramme()
+{
+    m_programmeGeneration.invalidate();
+    if (m_catalog)
+        m_catalog->cancelRequests(ProgrammeScope);
+}
+
 void LiveTvController::refreshOnNow(int limit)
 {
     const RequestGeneration::Token generation = m_onNowGeneration.next();
@@ -282,12 +311,8 @@ void LiveTvController::notePlaying(const MovieItem& item)
 void LiveTvController::cancelPending()
 {
     m_zapTimer.stop();
-    m_numberTimer.stop();
+    cancelNumber();
     m_pendingZap = 0;
-    if (!m_pendingNumber.isEmpty()) {
-        m_pendingNumber.clear();
-        emit pendingNumberChanged();
-    }
     if (!m_target.id.isEmpty()) {
         m_target = {};
         emit targetChannelChanged();
@@ -332,9 +357,21 @@ bool LiveTvController::lastChannel()
     return true;
 }
 
-void LiveTvController::enterDigit(int digit)
+void LiveTvController::cancelNumber()
 {
-    if (digit < 0 || digit > 9 || m_pendingNumber.size() >= 5)
+    m_numberTimer.stop();
+    if (!m_pendingNumber.isEmpty()) {
+        m_pendingNumber.clear();
+        emit pendingNumberChanged();
+    }
+}
+
+void LiveTvController::enterDigit(int digit, bool focusOnly)
+{
+    if (focusOnly != m_focusOnly)
+        cancelNumber();
+    m_focusOnly = focusOnly;
+    if (digit < 0 || digit > 9 || m_pendingNumber.size() - m_pendingNumber.count(u'.') >= 5)
         return;
     m_pendingNumber.append(QChar(u'0' + digit));
     emit pendingNumberChanged();
@@ -353,6 +390,15 @@ void LiveTvController::enterDigit(int digit)
         m_numberTimer.start();
 }
 
+void LiveTvController::enterSeparator()
+{
+    if (m_pendingNumber.isEmpty() || m_pendingNumber.contains(u'.') || m_pendingNumber.size() >= 5)
+        return;
+    m_pendingNumber.append(u'.');
+    emit pendingNumberChanged();
+    m_numberTimer.start();
+}
+
 bool LiveTvController::commitNumber()
 {
     m_numberTimer.stop();
@@ -360,9 +406,13 @@ bool LiveTvController::commitNumber()
     if (number.isEmpty())
         return false;
     emit pendingNumberChanged();
-    for (const MovieItem& channel : m_channels.movies()) {
+    for (int row = 0; row < m_channels.count(); ++row) {
+        const MovieItem& channel = m_channels.movies()[row];
         if (channel.channelNumber == number) {
-            tune(channel);
+            if (m_focusOnly)
+                emit channelSelected(row);
+            else
+                tune(channel);
             return true;
         }
     }

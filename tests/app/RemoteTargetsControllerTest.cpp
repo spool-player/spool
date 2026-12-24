@@ -26,6 +26,12 @@ struct RemoteTargetsControllerTestAccess {
     {
         controller.m_clockNow = std::move(clock);
     }
+    static void revokeSeek(RemoteTargetsController& controller)
+    {
+        auto commands = controller.m_state.value("commands").toStringList();
+        commands.removeAll("seek");
+        controller.m_state.insert("commands", commands);
+    }
     static void tickQueueRefresh(RemoteTargetsController& controller)
     {
         controller.handleQueueRefreshTick();
@@ -124,7 +130,7 @@ SPOOL_TEST_MAIN("remote-targets")
         });
     remote.setChooserVisible(true);
     waitUntil([&] { return remote.targets().size() > 1; }, "fast accounts publish progressively");
-    require(remote.busy() && stats().value("lists").toInt() == 1,
+    require(remote.busy() && !remote.commandBusy() && stats().value("lists").toInt() == 1,
         "one slow discovery does not hold fast account results behind it");
     waitUntil([&] { return !remote.busy(); }, "all discovery completes");
     require(remote.targets().size() == 11, "self target is excluded separately for each account");
@@ -159,15 +165,21 @@ SPOOL_TEST_MAIN("remote-targets")
     require(remote.state().value("item").toMap().value("id") == hub.scoped(account, "a-movie")
             && !remote.state().contains("volume"),
         "media IDs are account scoped and unknown volume is not fabricated");
+    QString observedOwner;
     QString observedTarget;
     const auto remoteEvents = QObject::connect(
         &hub, &SourceHub::accountEvent, [&](const QString& owner, const QString& type, const QVariantMap& payload) {
-            if (owner == account && type == "remoteChanged")
+            if (type == "remoteChanged") {
+                observedOwner = owner;
                 observedTarget = payload.value("targetId").toString();
+            }
         });
     publish({ { "targetId", "b" } });
-    waitUntil([&] { return observedTarget == targetB; }, "outbound events cross the hub with scoped target identity");
+    waitUntil([&] { return observedOwner == account && observedTarget == targetB; },
+        "outbound events cross the hub with scoped target identity");
     QCoro::waitFor(hub.call(accounts[1], "publish", { { "targetId", "a" } }));
+    waitUntil([&] { return observedOwner == accounts[1] && observedTarget == hub.scoped(accounts[1], "a"); },
+        "the other account's event reaches the hub");
     require(stats().value("stateReads").toList().isEmpty(),
         "another target or another account cannot invalidate the selected target");
     QObject::disconnect(remoteEvents);
@@ -214,6 +226,66 @@ SPOOL_TEST_MAIN("remote-targets")
     require(!QCoro::waitFor(remote.play(selected, { hub.scoped(account, "movie") }, 0, "0", "now")),
         "captured stale selection cannot start media");
 
+    setup({ { "commandDelay", 120 } });
+    select();
+    bool released = false;
+    const auto busyObserver
+        = QObject::connect(&remote, &RemoteTargetsController::busyChanged, [&] { released = !remote.busy(); });
+    remote.send({ { "action", "pause" } });
+    remote.seekRelativeMs(10000);
+    Access::revokeSeek(remote);
+    settledCommand();
+    QObject::disconnect(busyObserver);
+    require(released, "a refused queued seek releases controls");
+    waitUntil([&] { return !stats().value("stateReads").toList().isEmpty() && remote.positionTicks() == "10000000"; },
+        "a refused queued seek refreshes the actual position immediately", 1000);
+
+    setup({ { "commandDelay", 120 } });
+    select();
+    remote.seekRelativeMs(10000);
+    remote.send({ { "action", "volume" }, { "value", 20 } });
+    remote.send({ { "action", "seek" }, { "positionTicks", "210000000" } });
+    remote.send({ { "action", "volume" }, { "value", 75 } });
+    const bool optimisticVolume = remote.state().value("volume").toInt() == 75;
+    settledCommand();
+    const auto changes = stats().value("commands").toList();
+    require(optimisticVolume && changes.size() == 3 && changes[1].toMap().value("action") == "volume"
+            && changes[1].toMap().value("value").toInt() == 75
+            && changes[2].toMap().value("positionTicks") == "210000000",
+        "a volume burst behind a seek publishes and sends only the last value without losing a pending seek");
+
+    qint64 skipClock = 1000;
+    Access::setClock(remote, [&] { return skipClock; });
+    setup({ { "commandDelay", 120 } });
+    select();
+    skipClock += 2500;
+    remote.seekRelativeMs(10000);
+    require(remote.positionTicks() == "135000000", "skips start at the playing clock between polls");
+    skipClock += 500;
+    remote.seekRelativeMs(-10000);
+    require(remote.positionTicks() == "40000000", "a queued skip advances from the optimistic clock");
+    settledCommand();
+
+    setup({ { "commandDelay", 120 } });
+    select();
+    remote.seekRelativeMs(10000);
+    remote.seekRelativeMs(10000);
+    remote.seekRelativeMs(10000);
+    require(remote.busy() && remote.commandBusy() && remote.positionTicks() == "310000000",
+        "rapid seeks publish the latest target immediately");
+    settledCommand();
+    const auto seeks = stats().value("commands").toList();
+    require(seeks.size() == 2 && seeks.last().toMap().value("positionTicks") == "310000000",
+        "a burst sends only the first and final destinations, in order");
+
+    remote.seekRelativeMs(-10000);
+    remote.seekRelativeMs(-10000);
+    select(targetB);
+    elapse(250);
+    require(remote.positionTicks() == "10000000" && stats().value("commands").toList().size() <= 3,
+        "changing targets discards queued seeks");
+
+    Access::setClock(remote, {});
     setup({ { "stateDelay", 150 }, { "ignoreCommands", true } });
     select();
     publish();

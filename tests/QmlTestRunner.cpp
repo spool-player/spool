@@ -4,6 +4,7 @@
 #include "app/PendingRowGuard.h"
 #include "app/SearchController.h"
 #include "app/ShortcutRegistry.h"
+#include "app/SignIn.h"
 #include "app/TrickplayPreviewItem.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "media/MediaTypes.h"
@@ -15,6 +16,7 @@
 #include "ArtworkIntegration.h"
 #include "ExtensionIntegration.h"
 #include "HomeSearchFixture.h"
+#include "providers/SearchFixture.h"
 
 #include <QAccessible>
 #include <QByteArray>
@@ -216,6 +218,22 @@ public:
         auto awaitable = qCoro(future);
         co_return co_await awaitable.takeResult();
     }
+    QString searchSourceName(const QString&) const override
+    {
+        return QStringLiteral("Living Room");
+    }
+    QCoro::Task<void> searchProgressively(QString query, int limit, SearchUpdate update, bool) override
+    {
+        Results result;
+        result.value = co_await searchItems(query, limit);
+        result.answered = true;
+        if (query == "partial" || query == "expired") {
+            result.unanswered.insert("source");
+            if (query == "expired")
+                result.signIn = result.unanswered;
+        }
+        update(std::move(result));
+    }
     QCoro::Task<std::vector<Spool::MovieItem>> fetchSearchSuggestions(int) override
     {
         co_return std::vector<Spool::MovieItem> {};
@@ -262,8 +280,31 @@ public:
         }
         m_queue.playNow(items, 0, !grouped);
     }
+    Q_INVOKABLE void useSearchHub(const QString& state)
+    {
+        resetSearch();
+        qputenv("SPOOL_CREDENTIAL_STORE_DIR", m_credentials.path().toUtf8());
+        m_picture = std::make_unique<SpoolTests::SearchFixture>();
+        if (state == "stopped") {
+            const auto id = m_picture->add("Jo", "Study");
+            m_picture->hub.removeSource(id);
+        }
+        if (state == "broken" || state == "partial")
+            m_picture->add("Jo", "Living Room", { { "failureCode", "offline" } });
+        if (state == "partial")
+            m_picture->add("Alex", "Study");
+        if (state == "clipped")
+            m_picture->add("Jo", "Living Room", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
+        if (state == "limit" || state == "clipped")
+            m_picture->add("Alex", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
+        install("Search", &m_picture->search);
+    }
     Q_INVOKABLE void resetSearch()
     {
+        if (m_picture) {
+            install("Search", &m_search);
+            m_picture.reset();
+        }
         m_search.clear();
         m_search.reset();
         for (const auto& [query, pending] : m_source.requests) {
@@ -331,6 +372,8 @@ signals:
 
 private:
     QQmlEngine *m_engine;
+    QTemporaryDir m_credentials;
+    std::unique_ptr<SpoolTests::SearchFixture> m_picture;
     SurfaceSearchSource m_source;
     Spool::SearchController m_search;
     Spool::PlayQueueController m_queue { nullptr };
@@ -430,6 +473,8 @@ public slots:
         auto *screenshots = QQmlPropertyMap::create(this);
         screenshots->insert(QStringLiteral("directory"), qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
         qmlRegisterSingletonInstance("Spool", 1, 0, "TestScreenshots", screenshots);
+        qmlRegisterSingletonType<Spool::SignIn>(
+            "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
         qmlRegisterSingletonType<Spool::DisplayFormat>(
             "Spool", 1, 0, "Format", [](QQmlEngine *, QJSEngine *) { return new Spool::DisplayFormat; });
         qmlRegisterSingletonType<Spool::ShortcutRegistry>(
