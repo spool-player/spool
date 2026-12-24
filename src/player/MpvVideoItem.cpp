@@ -58,6 +58,16 @@ namespace Spool {
 
 namespace {
 
+    // iOS and tvOS end an app that uses the GPU in the background.
+    bool renderingAllowed()
+    {
+#if defined(SPOOL_APPLE_MOBILE)
+        return appleMobileRenderingAllowed();
+#else
+        return true;
+#endif
+    }
+
     void *getProcAddressGl(void *, const char *name)
     {
         QOpenGLContext *gl = QOpenGLContext::currentContext();
@@ -261,10 +271,8 @@ namespace {
 
         void render() override
         {
-#if defined(SPOOL_APPLE_MOBILE)
-            if (!appleMobileRenderingAllowed())
+            if (!renderingAllowed())
                 return;
-#endif
             // Qt owns the external-command bracket and binds this item's FBO.
             // Nested begin/end calls enqueue RHI state inside that bracket.
             if (m_lifecycle.hasPendingHandle()) {
@@ -1051,6 +1059,7 @@ bool MpvVideoItem::waitForRenderContext(int timeoutMs)
 bool MpvVideoItem::releaseMpvHandle(int timeoutMs)
 {
     std::shared_ptr<std::atomic_bool> completed;
+    std::shared_ptr<std::atomic_bool> attached;
     QEventLoop releaseLoop;
     {
         QMutexLocker locker(&m_handleMutex);
@@ -1065,6 +1074,24 @@ bool MpvVideoItem::releaseMpvHandle(int timeoutMs)
             m_handleDirty = true;
         }
         completed = m_releaseCompleted;
+        attached = m_attachCompleted;
+    }
+
+    // A window that shows nothing draws no frame to free the context in. Take
+    // its scene graph down instead; Qt builds a new one when it shows again.
+    if (auto *hidden = window(); hidden && !hidden->isExposed() && renderingAllowed()) {
+        const bool persistent = hidden->isPersistentSceneGraph();
+        hidden->setPersistentSceneGraph(false);
+        hidden->releaseResources();
+        hidden->setPersistentSceneGraph(persistent);
+    }
+    // Only a renderer shares the link. Without one there is no context left.
+    if (m_renderLink.use_count() == 1) {
+        completed->store(true);
+        if (attached)
+            attached->store(true);
+        emit renderContextHandoffCompleted();
+        return true;
     }
 
     QTimer timeout;
