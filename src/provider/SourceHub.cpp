@@ -2624,20 +2624,20 @@ QVariantList SourceHub::sourceNames(const QString& scopedId) const
 
 QString SourceHub::sourceNameOf(const QString& scopedId) const
 {
-    RankedSource unranked;
-    unranked.candidate.itemId = scopedId;
-    return sourceChoiceRow(unranked, sourceOrigin(scopedId)).value(QStringLiteral("name")).toString();
+    const QString name = searchSourceName(accountOf(scopedId));
+    return name.isEmpty() ? sourceOrigin(scopedId).value(QStringLiteral("providerName")).toString() : name;
 }
 
 QVariantMap SourceHub::otherPlayableSource(
-    const QString& scopedId, const QStringList& refused, const QString& preferred) const
+    const QString& scopedId, const QStringList& refused, const QString& preferred, const QString& onlyAccount) const
 {
     if (scopedId.isEmpty())
         return {};
     QString other;
     for (const RankedSource& source : rankChoices(choiceIds(scopedId))) {
         const QString& id = source.candidate.itemId;
-        if (id == scopedId || refused.contains(id) || !source.problem.isEmpty())
+        if (id == scopedId || refused.contains(id) || !source.problem.isEmpty()
+            || (!onlyAccount.isEmpty() && accountOf(id) != onlyAccount))
             continue;
         if (other.isEmpty() || id == preferred)
             other = id;

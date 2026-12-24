@@ -273,14 +273,15 @@ public:
     void returnPlaybackTo(const QString& scopedId);
     // Ranks a copy that stalled heavily this session below the others.
     void noteHeavyBuffering(const QString& scopedId);
-    // When Play can't start: the copy's name as the source menu shows it;
-    // the first other copy ranked playable as {itemId, name}, empty without
-    // one, never one of `refused`, and `preferred` for as long as it can play;
-    // and its account's health as Providers lists it, {issues,
+    // When Play can't start: the copy's server by the name people gave it, else
+    // its provider's, never an address; the first other copy ranked playable as
+    // {itemId, name}, empty without one, never one of `refused`, from
+    // `onlyAccount` when one is given, and `preferred` for as long as it can
+    // play; and its account's health as Providers lists it, {issues,
     // hasSettings}.
-    QString sourceNameOf(const QString& scopedId) const;
-    Q_INVOKABLE QVariantMap otherPlayableSource(
-        const QString& scopedId, const QStringList& refused = {}, const QString& preferred = {}) const;
+    Q_INVOKABLE QString sourceNameOf(const QString& scopedId) const;
+    Q_INVOKABLE QVariantMap otherPlayableSource(const QString& scopedId, const QStringList& refused = {},
+        const QString& preferred = {}, const QString& onlyAccount = {}) const;
     QVariantMap accountHealth(const QString& accountId) const;
 
     // SearchSource: the selected viewer on every independent server, ranked

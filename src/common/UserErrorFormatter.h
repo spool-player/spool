@@ -35,8 +35,9 @@ public:
     static QString familyName(Family family);
     // A short sentence a person can read as it stands, safe to show.
     static bool readable(const QString& text);
-    // Names a server, an account on one, a path or a query.
-    static bool namesAddress(const QString& text);
+    // Nothing but words, short numbers, times and versions: no host, address,
+    // path or token has that form.
+    static bool plainWords(const QString& text);
 };
 
 // Apply only to background problems. Explicit user actions can retry immediately.

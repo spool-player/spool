@@ -132,10 +132,9 @@ SPOOL_TEST_MAIN("user-error-formatter")
 
     for (const QString& safe : { QStringLiteral("This folder is read-only. Choose another folder."),
              QStringLiteral("That PIN wasn't accepted. Try again."), QStringLiteral("Sign in to Carol again"),
-             QStringLiteral("No spool-provider.json was found there"),
              QString::fromUtf8("Ce dossier est indisponible. Réessayez."),
              QString::fromUtf8("Android could not open the ‘Install unknown apps’ setting."),
-             QStringLiteral("Try again.").repeated(18) }) {
+             QStringLiteral("Try again. ").repeated(16).trimmed() }) {
         require(UserErrorFormatter::format(safe) == safe, "bounded readable explanations should be preserved");
     }
     require(UserErrorFormatter::format(QStringLiteral("internal_error"), Context::Playback)

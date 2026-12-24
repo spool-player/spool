@@ -62,26 +62,34 @@ namespace {
 #undef SPOOL_STATUS
 } // namespace
 
-// Text a server or provider wrote may name where it lives: an IP address, a
-// host, a path, a query or an account at a host. None of it helps a viewer.
-bool UserErrorFormatter::namesAddress(const QString& text)
+// Text from a server or a provider is shown only when it is plainly words: no
+// list of what an address looks like is ever complete, so anything that is not
+// a word, a short number, a time or a version keeps the whole text out.
+bool UserErrorFormatter::plainWords(const QString& text)
 {
-    static const QRegularExpression address
-        = pattern(R"(://|\b\d{1,3}(?:\.\d{1,3}){3}\b)" // 192.0.2.1
-                  R"(|(?:\b[0-9a-f]{1,4}:){3,}|::[0-9a-f])" // 2001:db8::1
-                  // media.example.net or nas.local, not "again.Try" or provider.json
-                  R"(|\b[\w-]{2,}(?:\.[\w-]{2,})+\.[a-z][a-z-]+\b|\blocalhost\b)"
-                  R"(|\b[\w-]{2,}\.(?:local|lan|home|internal|localdomain|arpa|direct|example|invalid|test)\b)"
-                  R"(|\b[\w-]{2,}\.(?:com|net|org|io|tv|me|app|dev|cloud|xyz|info|online|site|eu|uk|de|fr|ch|nl)\b)"
-                  R"(|\b[a-z][\w-]*:\d{2,5}\b|\w@\w)" // nas:8096, viewer@nas
-                  R"re(|(?:^|[\s"'(])(?:~?/|\\\\|[a-z]:\\)[^\s/]|\b[a-z]\w*/\d+\b)re" // /library/4, C:\Media, Items/42
-                  R"(|[?&]\w+=|\b\w+=\S+&\w+=)"); // ?key=value
-    return address.match(text).hasMatch();
+    static const QRegularExpression word(QStringLiteral(
+        // Letters, an apostrophe or hyphen between them; 4K and v3 are words.
+        "^(?:\\d{0,4}[\\p{L}\\p{M}]+(?:['\u2019\u2010-][\\p{L}\\p{M}]+)*\\d{0,2}"
+        "|\\d{1,5}(?:st|nd|rd|th)?|\\d{1,2}(?::\\d{2}){1,2}|\\d{1,2}(?:\\.\\d{1,2}){1,2}|\\d{1,3},\\d{3}"
+        "|\\p{L}(?:\\.\\p{L})+)$"));
+    static const QRegularExpression edges(QStringLiteral("^[(\"'\u2018\u201C]+|[)\"'\u2019\u201D.,;:!?\u2026]+$"));
+    // French sets a hard space before some marks. Line breaks and tabs are no
+    // part of a sentence, so they stay and fail as words.
+    QString line = text;
+    line.replace(QChar(0x00A0), QLatin1Char(' ')).replace(QChar(0x202F), QLatin1Char(' '));
+    const QStringList words = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    return !words.isEmpty() && std::all_of(words.cbegin(), words.cend(), [](QString candidate) {
+        candidate.remove(edges);
+        return candidate.isEmpty() || candidate == QLatin1String("-") || candidate == QStringLiteral("\u2013")
+            || candidate == QStringLiteral("\u2014")
+            || (candidate.size() <= 30 && word.match(candidate).hasMatch()
+                && candidate.compare(QLatin1String("localhost"), Qt::CaseInsensitive) != 0);
+    });
 }
 
 bool UserErrorFormatter::readable(const QString& text)
 {
-    if (text.size() > MaximumLength || !text.contains(QLatin1Char(' ')) || namesAddress(text))
+    if (text.size() > MaximumLength || !text.contains(QLatin1Char(' ')) || !plainWords(text))
         return false;
     // A response body is untrusted even if it contains a helpful-looking field.
     // Reject the whole body rather than extracting or truncating arbitrary data.
@@ -89,11 +97,6 @@ bool UserErrorFormatter::readable(const QString& text)
         R"([{}\[\]<>\\=:@/|`"&%_]|\b(?:token|password|secret|authorization|bearer|cookie|api.?key|stack|traceback|exception|launch\w*|payload\w*|jellyfin|nginx|apache|kestrel|http|stacktrace|sql|errno|hresult|mpv|system\.|internal server error)\b)");
     if (unsafe.match(text).hasMatch())
         return false;
-    for (const QChar ch : text) {
-        if (!ch.isLetterOrNumber() && ch != QLatin1Char(' ')
-            && !QStringLiteral(".,;!?'-()\u2018\u2019\u201C\u201D\u2013\u2014\u2026").contains(ch))
-            return false;
-    }
     // Long opaque identifiers and filenames with implementation suffixes
     // are not understandable server explanations.
     static const QRegularExpression opaque

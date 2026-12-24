@@ -374,8 +374,11 @@ clears it. It needs no capability, may be sent while the account starts, and
 ends when the account stops. Spool keeps at most 4 issues, drops any issue with
 an unknown severity or action or a code outside `^[a-z][a-z0-9_]{0,47}$`, and
 drops summaries over 120 characters, detail lines over 80 (8 at most) and labels
-over 24 that span lines or name an address: a URL, host, IP address, path or
-query. `See media.example.net` is dropped; `See your server's settings` is not.
+over 24 that span lines or are not plain words. Spool does not look for
+addresses; it shows only words, short numbers, times and versions with ordinary
+punctuation, so anything with the form of a host, address, path, file name or
+token goes. `See media.example.net` and `Turn on audio/video` are dropped; `See
+your server's settings` and `Needs version 1.32 or later` are not.
 
 ```js
 host.emit('status', {issues: [
