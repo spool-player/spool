@@ -12,6 +12,7 @@
 #include "provider/SourceHub.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QTemporaryDir>
 
@@ -73,6 +74,12 @@ struct GroupPlaybackControllerTestAccess {
     {
         group.correctPlaybackDrift(QDateTime::currentMSecsSinceEpoch());
     }
+    // Playback ends here as the player reports it, without a core to end it.
+    static void ended(PlayerController& player, const QString& itemId, bool reachedEnd)
+    {
+        player.m_sessionActive = false;
+        emit player.playbackStopped(itemId, 0, reachedEnd, reachedEnd, 1, reachedEnd);
+    }
     static void finishSpeed(GroupPlaybackController& group)
     {
         group.finishSpeedCorrection();
@@ -81,7 +88,7 @@ struct GroupPlaybackControllerTestAccess {
     {
         return !group.m_timeSyncTimer.isActive() && !group.m_commandTimer.isActive()
             && !group.m_correctionTimer.isActive() && !group.m_speedCorrectionTimer.isActive()
-            && !group.m_bufferingDebounceTimer.isActive();
+            && !group.m_bufferingDebounceTimer.isActive() && !group.m_tellAgainTimer.isActive();
     }
 };
 } // namespace Spool
@@ -113,6 +120,8 @@ public:
 export function createSource(configuration, host) {
     const actions = [];
     let refusing = false;
+    let holdingSends = false;
+    let heldSends = [];
     let held = false;
     let heldGroups = false;
     let groupItems = [{id: 'room', name: 'Movie night', participants: ['Alice']}];
@@ -140,6 +149,12 @@ export function createSource(configuration, host) {
         groupSend(args) {
             actions.push(args);
             if (refusing) throw new Error('http_403');
+            if (holdingSends) return new Promise(resolve => heldSends.push(() => resolve({})));
+            return {};
+        },
+        holdSends(args) {
+            holdingSends = Boolean(args.value);
+            if (!holdingSends) heldSends.splice(0).forEach(fn => fn());
             return {};
         },
         refuse(args) { refusing = args.value; return {}; },
@@ -213,6 +228,23 @@ export function createSource(configuration, host) {
             if (value.toMap().value(QStringLiteral("action")).toString() == action)
                 found = value.toMap();
         return found;
+    }
+    void set(const QString& method, bool value)
+    {
+        QCoro::waitFor(hub->call(account, method, { { QStringLiteral("value"), value } }));
+    }
+    void state(const QString& state, const QString& reason)
+    {
+        event({ { QStringLiteral("type"), QStringLiteral("state") }, { QStringLiteral("state"), state },
+            { QStringLiteral("reason"), reason } });
+    }
+    // The server holds this member for another that ran out of data.
+    void hold()
+    {
+        state(QStringLiteral("Playing"), QStringLiteral("Unpause"));
+        command(QStringLiteral("unpause"), 100'000'000);
+        state(QStringLiteral("Waiting"), QStringLiteral("Buffer"));
+        command(QStringLiteral("pause"), 100'000'000);
     }
     int actionCount(const QString& action)
     {
@@ -459,6 +491,169 @@ void groupWaitsForStalledMember()
     require(!f.group->waitingForPlayback(), "and stops saying so when it goes on");
 }
 
+// Whoever stops watching, for whatever reason, must not leave the others
+// waiting, neither now nor the next time the group waits for everyone.
+void stoppedMemberIsNotWaitedFor()
+{
+    const QString ignore = QStringLiteral("ignoreWait");
+    const auto ignored = [&](Fixture& f) { return f.lastAction(ignore).value(QStringLiteral("value")).toBool(); };
+    Fixture f;
+    const QString item = f.hub->scoped(f.account, QStringLiteral("b"));
+    f.join();
+    f.event(f.queueEvent());
+    waitUntil([&] { return f.queue->count() == 3; }, "the group's queue arrives");
+    Access::loaded(*f.player);
+    emit f.player->playbackStateChanged();
+    Access::setBuffering(*f.player, true);
+    waitUntil(
+        [&] { return f.lastAction().value(QStringLiteral("buffering")).toBool(); }, "the group waits for this one");
+    require(f.actionCount(ignore) == 0, "a member that plays is waited for");
+    Access::ended(*f.player, item, false);
+    require(f.actionCount(ignore) == 1 && ignored(f), "a playback that fails releases the others at once");
+    f.group->cancelPendingPlayback();
+    require(f.actionCount(ignore) == 1, "and says so once");
+    Access::loaded(*f.player);
+    emit f.player->playbackStateChanged();
+    require(f.actionCount(ignore) == 2 && !ignored(f) && !f.group->ignoreWait(),
+        "a member that plays again is waited for again");
+
+    // The next item normally follows by itself; without one the group is told.
+    Access::ended(*f.player, item, true);
+    require(f.actionCount(QStringLiteral("next")) == 1 && f.actionCount(ignore) == 2, "an end asks for the next item");
+    waitUntil(
+        [&] { return f.actionCount(ignore) == 3 && ignored(f); }, "with nothing to follow it stops being waited for");
+
+    QVariantMap missing = f.queueEvent(3000, 0);
+    missing.insert(QStringLiteral("items"),
+        QVariantList { QVariantMap { { QStringLiteral("itemId"), QStringLiteral("missing") },
+            { QStringLiteral("entryId"), QStringLiteral("entry-m") } } });
+    f.event(f.queueEvent(2500, 0));
+    waitUntil([&] { return f.actionCount(ignore) == 4 && !ignored(f); }, "a new item is waited for from its start");
+    f.event(missing);
+    waitUntil([&] { return f.actionCount(ignore) == 5 && ignored(f); }, "an item that is not here is not waited for");
+
+    // The viewer's own choice survives a stop and a start.
+    f.group->setIgnoreWait(true);
+    const int choices = f.actionCount(ignore);
+    const int starts = f.actionCount(QStringLiteral("buffering"));
+    f.event(f.queueEvent(4000, 0));
+    waitUntil([&] { return f.actionCount(QStringLiteral("buffering")) > starts; }, "the next item starts");
+    require(
+        f.group->ignoreWait() && f.actionCount(ignore) == choices && ignored(f), "Don't wait for me stays as chosen");
+
+    // Stop through the app, while the film is only being fetched.
+    Fixture g;
+    g.group.reset();
+    AppController app(&g.database, g.hub.get(), nullptr, g.player.get());
+    app.group()->joinGroup(g.hub->scoped(g.account, QStringLiteral("room")));
+    waitUntil([&] { return app.group()->enabled(); }, "app group joins");
+    Access::loaded(*g.player);
+    app.group()->handleEvent(g.account,
+        { { QStringLiteral("type"), QStringLiteral("command") },
+            { QStringLiteral("command"), QStringLiteral("stop") } });
+    Access::execute(*app.group());
+    require(!g.player->sessionActive() && g.actionCount(ignore) == 0, "a group that stops waits for nobody");
+    app.stopPlayback();
+    require(g.actionCount(ignore) == 1 && ignored(g), "Stop and Back release the others at once");
+}
+
+// The server holds everyone for a member it takes to be out of data, so what
+// it was told has to have arrived.
+void lostMessagesAreRepeated()
+{
+    Fixture f;
+    const QString buffering = QStringLiteral("buffering");
+    f.join();
+    Access::loaded(*f.player);
+    Access::setBuffering(*f.player, true);
+    waitUntil([&] { return f.lastAction(buffering).value(buffering).toBool(); }, "the group hears of a stall");
+    int told = f.actionCount(buffering);
+    f.set(QStringLiteral("refuse"), true);
+    Access::setBuffering(*f.player, false);
+    require(f.actionCount(buffering) == told + 1, "the member can go on, but the server does not take it");
+    QElapsedTimer elapsed;
+    elapsed.start();
+    emit f.player->playbackStateChanged();
+    require(f.actionCount(buffering) == told + 1, "nothing repeats it at once");
+    f.set(QStringLiteral("refuse"), false);
+    waitUntil([&] { return f.actionCount(buffering) > told + 1; }, "it is told again");
+    require(elapsed.elapsed() > 1000 && f.actionCount(buffering) == told + 2
+            && !f.lastAction(buffering).value(buffering).toBool(),
+        "after a pause, once, and as it is now");
+
+    // Two messages under way at once may arrive in either order.
+    told = f.actionCount(buffering);
+    f.set(QStringLiteral("holdSends"), true);
+    Access::setBuffering(*f.player, true);
+    waitUntil([&] { return f.actionCount(buffering) == told + 1; }, "another stall is on its way");
+    Access::setBuffering(*f.player, false);
+    require(f.actionCount(buffering) == told + 2, "its end overtakes it");
+    f.set(QStringLiteral("holdSends"), false);
+    waitUntil([&] { return f.actionCount(buffering) == told + 3; }, "so the end is told once more");
+    require(!f.lastAction(buffering).value(buffering).toBool(), "the member is ready");
+
+    f.event({ { QStringLiteral("type"), QStringLiteral("connected") } });
+    require(f.actionCount(buffering) == told + 4 && !f.lastAction(buffering).value(buffering).toBool(),
+        "a new connection hears the present state");
+    QElapsedTimer quiet;
+    quiet.start();
+    waitUntil([&] { return quiet.elapsed() > 2500; }, "time passes");
+    require(f.actionCount(buffering) == told + 4, "once");
+}
+
+// While the group waits for somebody the film stands still here too, but
+// nobody asked for a pause. When somebody does, it has to outlast the wait.
+void pauseDuringAWaitOutlastsIt()
+{
+    const QString pause = QStringLiteral("pause");
+    Fixture f;
+    f.group.reset();
+    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    app.settings()->setValue(QStringLiteral("remote/acceptCommands"), true);
+    f.group.reset(app.group());
+    f.join();
+    const auto remote = [&](const char *command) {
+        emit f.hub->accountEvent(
+            f.account, QStringLiteral("remote"), { { QStringLiteral("command"), QLatin1String(command) } });
+    };
+    Access::loaded(*f.player);
+    f.hold();
+    require(f.player->paused() && f.group->waitingForPlayback(), "held for another member");
+    remote("pause");
+    require(f.actionCount(pause) == 1 && !f.group->waitingForPlayback(),
+        "a remote Pause during the wait reaches the group");
+    remote("pause");
+    require(f.actionCount(pause) == 1, "once");
+    f.state(QStringLiteral("Waiting"), QStringLiteral("Pause"));
+    f.state(QStringLiteral("Waiting"), QStringLiteral("Buffer"));
+    require(!f.group->waitingForPlayback(), "a paused film does not wait");
+    f.group->requestTogglePause();
+    require(f.actionCount(QStringLiteral("unpause")) == 1 && f.actionCount(pause) == 1, "the button then means Play");
+    f.state(QStringLiteral("Playing"), QStringLiteral("Unpause"));
+    f.command(QStringLiteral("unpause"), 100'000'000);
+    require(!f.player->paused(), "and somebody pressing Play ends the pause");
+
+    f.hold();
+    remote("unpause");
+    require(f.actionCount(QStringLiteral("unpause")) == 1, "a film that will go on by itself needs no Play");
+    f.group->requestTogglePause();
+    require(f.actionCount(pause) == 2 && f.player->paused(), "the button during a wait means Pause");
+    f.command(QStringLiteral("unpause"), 100'000'000);
+    require(!f.player->paused(), "a pause the server knows of yields to its Unpause, as outside a wait");
+
+    // The server never hears of the pause and ends the wait.
+    f.hold();
+    f.set(QStringLiteral("refuse"), true);
+    remote("pause");
+    require(f.actionCount(pause) == 3, "the pause is refused");
+    f.set(QStringLiteral("refuse"), false);
+    f.command(QStringLiteral("unpause"), 100'000'000);
+    require(f.player->paused() && f.actionCount(pause) == 4, "the end of the wait does not overrule it");
+    f.command(QStringLiteral("unpause"), 100'000'000);
+    require(!f.player->paused(), "but somebody pressing Play later does");
+    f.group.release();
+}
+
 void groupPolicyAndEndOfItem()
 {
     Fixture f;
@@ -675,6 +870,9 @@ SPOOL_TEST_MAIN("group-playback-controller")
     queueBroadcastAndHandoff();
     clockDriftAndDisconnect();
     groupWaitsForStalledMember();
+    stoppedMemberIsNotWaitedFor();
+    lostMessagesAreRepeated();
+    pauseDuringAWaitOutlastsIt();
     groupPolicyAndEndOfItem();
     survivingGroupReply();
     removedGroupAccount();

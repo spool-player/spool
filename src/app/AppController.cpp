@@ -2189,6 +2189,8 @@ void AppController::showPlaybackFailure(const QString& message)
     setPlaybackTransition(false);
     setBusy(false);
     m_player->reportStartFailure(message);
+    if (!m_player->sessionActive())
+        m_group->stopFollowing();
     showErrorToast(message);
 }
 

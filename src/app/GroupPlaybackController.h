@@ -201,6 +201,7 @@ public:
     Q_INVOKABLE void joinGroup(const QString& groupId) override;
     Q_INVOKABLE void leaveGroup() override;
     Q_INVOKABLE void requestTogglePause() override;
+    void requestPause(bool paused) override;
     Q_INVOKABLE void requestSeek(double positionSeconds) override;
     Q_INVOKABLE void requestRelativeSeek(double deltaSeconds) override;
     Q_INVOKABLE void requestNextItem() override;
@@ -217,6 +218,7 @@ public:
     void requestUnpauseWhenReady() override;
     void cancelPendingUnpause() override;
     void cancelPendingPlayback() override;
+    void stopFollowing() override;
     QCoro::Task<void> publishQueue(QStringList itemIds, int playingIndex, qint64 startPositionTicks) override;
 
     // A `group` event from the account hosting the group.
@@ -233,6 +235,18 @@ signals:
 private:
     friend struct GroupPlaybackControllerTestAccess;
     void send(const QString& action, QVariantMap arguments = {}, const char *failure = nullptr);
+    // What the server believes about this member. It holds the whole group for
+    // one it thinks is not ready, so a message that was lost, or that another
+    // may have overtaken, is followed by the present state after a pause.
+    struct Standing {
+        quint64 serial = 0;
+        bool untold = false;
+    };
+    void tell(Standing& standing, const QString& action, QVariantMap arguments);
+    void tellAgain();
+    void tellIgnoreWait();
+    void follow();
+    void applyState(const QVariantMap& event);
     void handleCommand(const QVariantMap& event);
     void applyQueue(const QVariantMap& event);
     void applyInfo(const QVariantMap& info);
@@ -271,6 +285,10 @@ private:
     QTimer m_correctionTimer;
     QTimer m_speedCorrectionTimer;
     QTimer m_bufferingDebounceTimer;
+    QTimer m_tellAgainTimer;
+    Standing m_readiness;
+    Standing m_waitedFor;
+    int m_tellAgainMs = 2'000;
     QString m_entryId;
     QString m_entryItemId;
     QString m_repeatMode = QStringLiteral("RepeatNone");
@@ -304,6 +322,14 @@ private:
     bool m_speedCorrectionActive = false;
     bool m_shuffled = false;
     bool m_ignoreWait = false;
+    // Playback ended here while the group goes on, so it must not wait for us.
+    bool m_stoppedFollowing = false;
+    bool m_toldIgnoreWait = false;
+    bool m_groupStopping = false;
+    // Whether the group plays on by itself once nobody is waited for any more.
+    bool m_resumesAfterWait = true;
+    // A pause asked for during a wait that the server has not taken yet.
+    bool m_pauseUntold = false;
     QString m_syncMethod = QStringLiteral("None");
 };
 
