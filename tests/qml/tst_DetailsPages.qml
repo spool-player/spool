@@ -766,6 +766,50 @@ TestCase {
         verify(!button.visible, "downloads turned off")
     }
 
+    // The page of a series becomes the page of its season.
+    function test_downloadKeepsItsPlaceWhenThePageChangesTitle() {
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        openDetails({
+                        "movieId": "01234567:show",
+                        "itemType": "Series",
+                        "title": "Orbital Watch",
+                        "playable": false
+                    }, 412, 915)
+        waitForRendering(page)
+        const season = {
+            "movieId": "01234567:season",
+            "itemType": "Season",
+            "title": "Season 1",
+            "seriesId": "01234567:show",
+            "seriesName": "Orbital Watch",
+            "playable": false
+        }
+        content.detailItem = season
+        shellFixture.routeArgs = {
+            "itemId": season.movieId,
+            "itemType": season.itemType,
+            "title": season.title,
+            "seriesId": season.seriesId,
+            "seriesName": season.seriesName,
+            "seasonId": "",
+            "snapshot": season
+        }
+        const button = findChild(page, "detailDownloadAction")
+        tryVerify(() => button.visible)
+        waitForRendering(page)
+        const heading = findChild(page, "detailSeasonLink")
+        verify(heading.visible && heading.width > heading.implicitWidth && heading.width <= page.width,
+               "the season's name has the width of the page")
+        const actions = page.orderedActions()
+        for (let index = 1; index < actions.length; ++index)
+            verify(actions[index].x > actions[index - 1].x || actions[index].y > actions[index - 1].y,
+                   "every action has a place of its own")
+    }
+
     function test_downloadSeasonAndSeries() {
         sources.versions = [
                     {

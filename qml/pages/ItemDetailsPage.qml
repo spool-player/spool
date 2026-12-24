@@ -2111,7 +2111,7 @@ FocusScope {
                             label: root.showSeasonLink ? root.seasonTitleText : ""
                             dropdown: root.seasonEntries.length > 1
                             headingStyle: root.typeText === "Season"
-                            width: headingStyle ? breadcrumbFlow.width : Math.min(implicitWidth, breadcrumbFlow.width)
+                            width: headingStyle ? heroCopy.width : Math.min(implicitWidth, heroCopy.width)
                             onActivated: root.openSeasonLink()
                         }
                     }
@@ -2716,10 +2716,10 @@ FocusScope {
                                         width: trackListArea.width
                                         height: albumTracksItem.rowHeight
                                         item: trackItem
-                                        downloadMark: {
-                                            void Downloads.marksRevision
-                                            return Downloads.markFor(String(trackItem && trackItem.movieId || ""))
-                                        }
+                                        downloadMark: root.shell && root.shell.downloadMark ? root.shell.downloadMark(
+                                                                                                  trackItem
+                                                                                                  && trackItem.movieId) :
+                                                                                              ""
                                         kind: "square"
                                         leadingText: inWindow ? root.trackNumberText(trackItem, trackIndex) : ""
                                         leadingWidth: root.albumHasMultipleDiscs ? Metrics.scaled(40) : Metrics.scaled(
