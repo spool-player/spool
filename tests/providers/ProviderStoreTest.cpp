@@ -282,6 +282,8 @@ SPOOL_TEST_MAIN("provider-store")
         require(QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8())
                 == QJsonDocument::fromJson(saved.toUtf8()),
             "an origins read failure cannot erase another source's feed and dismissal");
+        waitUntil([&] { return notices > 0; }, "a failed origins read is reported");
+        QCoreApplication::processEvents();
         require(notices == 1, "a failed origins read is reported once");
         db = {};
         QSqlDatabase::removeDatabase("origins-fault");

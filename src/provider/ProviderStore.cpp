@@ -298,8 +298,13 @@ QCoro::Task<void> ProviderStore::loadOrigins()
     const auto stored = values.value(kOriginsKey).toByteArray();
     const auto document = QJsonDocument::fromJson(stored);
     if (values.isEmpty() || (!stored.isEmpty() && !document.isObject())) {
+        // Queued: the first read starts in the constructor and can finish
+        // there, before anything listens.
         if (!std::exchange(m_originsReadReported, true))
-            reportProblem(tr("Spool couldn't read your sources' update settings. Try again later."));
+            QMetaObject::invokeMethod(
+                this,
+                [this] { reportProblem(tr("Spool couldn't read your sources' update settings. Try again later.")); },
+                Qt::QueuedConnection);
         co_return;
     }
     const auto root = document.object();
