@@ -1189,11 +1189,13 @@ void homeSavesWhatWasAnnounced()
     auto *home = f.app->home();
     waitUntil([&] { return !home->loading() && home->latestLibraryRows().size() == 1; }, "Home loads");
     f.hold("latest");
+    f.hold("nextUp");
     emit f.hub->contentChanged({});
-    waitUntil([&] { return f.heldCalls("latest") > 0; }, "a library row is on its way");
+    waitUntil([&] { return f.heldCalls("latest") && f.heldCalls("nextUp"); }, "its shelves are on their way");
+    f.release("latest"); // Home waits for the other one with it.
     f.announceState("m1", { { "played", true } });
-    f.release("latest");
-    waitUntil([&] { return !home->loading(); }, "it arrives");
+    f.release("nextUp");
+    waitUntil([&] { return !home->loading(); }, "they arrive");
     const auto saved = QCoro::waitFor(f.database.loadHomePayloadAsync(f.hub->homeScopeKey({}), 16));
     const auto row = saved.value("latestRows").toArray().at(0).toObject().value("items").toArray();
     require(row.size() == 1 && row.at(0).toObject().value("played").toBool(), "Home is saved as it is shown");
@@ -1603,32 +1605,28 @@ void failedRemovalKeepsViewer(bool followTransitions)
         if (!f.app->home()->loading())
             f.app->liveTv()->refreshOnNow();
     });
-    const auto shows = [&](const QString& account, const QString& title) {
-        return std::ranges::any_of(onNow->movies(),
-            [&](const MovieItem& item) { return item.id == SourceHub::scoped(account, "ch1") && item.title == title; });
-    };
     f.app->liveTv()->refreshOnNow();
-    waitUntil([&] { return shows(f.account, "Channel 1") && shows(witness, "Channel 1"); },
-        "both servers have something on now");
+    waitUntil([&] { return onNow->count() == 2; }, "both servers have something on now");
     f.hold("items:m0");
     f.remotePlay({ "m0" }, "last");
     waitUntil([&] { return f.heldCalls("items:m0") == 1; }, "another device adds to the queue");
-    // Home, slow for whoever stays, does not ask for On Now a second time.
-    QCoro::waitFor(f.hub->call(witness, "hold", { { "call", "latest" } }));
-    QCoro::waitFor(f.hub->call(witness, "rename", { { "id", "ch1" }, { "title", "Later" } }));
+    f.hold("onNow");
+    auto question = f.hub->fetchOnNow(20);
+    waitUntil([&] { return f.heldCalls("onNow") == 1; }, "both servers are asked something");
     execute("BEGIN IMMEDIATE"); // The removal waits to be saved until this ends.
     f.registry->removeAccount(f.account);
-    require(
-        !queue->count() && !f.app->itemState()->writesPending() && onNow->count() == 1 && shows(witness, "Channel 1"),
+    require(!queue->count() && !f.app->itemState()->writesPending() && onNow->count() == 1
+            && onNow->get(0).id == SourceHub::scoped(witness, "ch1"),
         "removal immediately hides the viewer's state");
-    waitUntil([&] { return shows(witness, "Later"); }, "the page asks what is on once more");
-    require(onNow->count() == 1, "and is not told of the leaving viewer's channels");
+    f.release("onNow");
+    const auto answer = QCoro::waitFor(std::move(question));
+    require(answer.size() == 1 && answer.front().id == SourceHub::scoped(witness, "ch1"),
+        "what both were asked before is answered without them");
     const int refused = f.errorToasts;
     f.release("items:m0");
     waitUntil([&] { return queue->count() || f.errorToasts > refused; }, "what the other device added is answered");
     require(f.registry->removingAccount(f.account) && !queue->count(), "and does not bring the queue back");
     execute("COMMIT");
-    QCoro::waitFor(f.hub->call(witness, "release", { { "call", "latest" } }));
     waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
         "a rejected removal restores the viewer and queue in the same session");
     waitUntil([&] { return onNow->count() == 2; }, "and what is on now at their server");
