@@ -1327,7 +1327,7 @@ KeyRouter {
             TopBar {
                 id: navBar
                 openFilesAvailable: openMenu.available && !root.playerHoldsScreen
-                downloadsAvailable: Downloads.hasMarks
+                downloadsAvailable: !Downloads.empty
                 onDownloadsRequested: root.openDownloads("", navBar)
                 openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"

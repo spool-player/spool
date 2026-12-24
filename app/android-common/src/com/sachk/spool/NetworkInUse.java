@@ -4,6 +4,7 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.util.Log;
 
 /**
  * Follows the one network this phone uses, which is the one a download takes.
@@ -14,34 +15,31 @@ import android.net.NetworkCapabilities;
  */
 public final class NetworkInUse extends ConnectivityManager.NetworkCallback {
     private Network network;
-    private boolean mobileData;
+    private boolean metered;
 
     /** Reports every change from here on, and answers for the network in use now. */
     public static boolean watch(Context context)
     {
         final ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
-        manager.registerDefaultNetworkCallback(new NetworkInUse());
-        return isMobileData(manager.getNetworkCapabilities(manager.getActiveNetwork()));
+        try {
+            manager.registerDefaultNetworkCallback(new NetworkInUse());
+        } catch (RuntimeException problem) {
+            Log.w("Spool", "downloads: cannot follow the network", problem);
+        }
+        return manager.isActiveNetworkMetered();
     }
 
     @Override
     public void onCapabilitiesChanged(Network current, NetworkCapabilities capabilities)
     {
         // Signal strength arrives here too.
-        final boolean mobile = isMobileData(capabilities);
-        if (current.equals(network) && mobile == mobileData)
+        final boolean costs = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        if (current.equals(network) && costs == metered)
             return;
         network = current;
-        mobileData = mobile;
-        nativeChanged(mobile);
+        metered = costs;
+        nativeChanged(costs);
     }
 
-    // A VPN carries the transport underneath it as well as its own.
-    private static boolean isMobileData(NetworkCapabilities capabilities)
-    {
-        return capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-            && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
-    }
-
-    private static native void nativeChanged(boolean mobileData);
+    private static native void nativeChanged(boolean metered);
 }

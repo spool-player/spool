@@ -235,12 +235,15 @@ void jsonSamples(SourceHub& hub, const QString& directory)
         require(gone.value(u"state"_s) == u"complete"_s
                 && gone.value(u"error"_s).toString().contains(u"Drive not connected"_s),
             "a missing download stays complete with an availability notice");
+        downloads.setMetered(true);
+        require(downloads.statusFor(u"0123abcd:episode-1"_s).value(u"waiting"_s) == u"wifi"_s,
+            "an interrupted download does not go on over mobile data");
     }
 
     write(list, sample("downloads-2-season.json"));
     {
         DownloadManager downloads(&hub, directory);
-        downloads.setOnMobileData(true);
+        downloads.setMetered(true);
         const QVariantMap asked = downloads.statusFor(u"0123abcd:episode-3"_s);
         const QVariantMap paused = downloads.statusFor(u"0123abcd:episode-4"_s);
         require(asked.value(u"title"_s) == u"Example Show \u00B7 S01E03 \u00B7 Harbour"_s

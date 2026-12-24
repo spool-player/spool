@@ -36,7 +36,7 @@ class DownloadManager final : public QObject {
     Q_PROPERTY(QVariantMap selectionEpisodes READ selectionEpisodes NOTIFY selectionEpisodesChanged)
     // Moves only when a title's mark does, so every card may depend on it.
     Q_PROPERTY(int marksRevision READ marksRevision NOTIFY marksChanged)
-    Q_PROPERTY(bool hasMarks READ hasMarks NOTIFY marksChanged)
+    Q_PROPERTY(bool empty READ empty NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
     // What a download can still use in the download folder, or -1 if unknown.
     Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY changed)
@@ -58,9 +58,9 @@ public:
         return m_enabled;
     }
     void setEnabled(bool enabled);
-    // Mobile data costs money: downloads wait for Wi-Fi while it is all there
-    // is, unless the viewer allows it.
-    void setOnMobileData(bool onMobileData);
+    // Mobile data costs money, and so may a hotspot: downloads wait for another
+    // network while a metered one is in use, unless the viewer allows it.
+    void setMetered(bool metered);
     void setAllowMobileData(bool allowed);
     // The network may be back: waiting downloads try at once.
     void retryWaiting();
@@ -88,9 +88,9 @@ public:
     {
         return m_marksRevision;
     }
-    bool hasMarks() const
+    bool empty() const
     {
-        return !m_marks.isEmpty();
+        return m_order.isEmpty();
     }
     // "done" for a title on this device, "busy" for one on its way, or empty.
     Q_INVOKABLE QString markFor(const QString& itemId) const;
@@ -112,7 +112,7 @@ public:
     // Every episode of the season or series being asked about that is not here
     // yet, in the order they are watched.
     Q_INVOKABLE void startEpisodes(const QVariantMap& option);
-    // Goes ahead on mobile data, for this download alone.
+    // Goes ahead on a metered network, for this download alone.
     Q_INVOKABLE void downloadNow(const QString& id);
     Q_INVOKABLE void pause(const QString& id);
     Q_INVOKABLE void resume(const QString& id);
@@ -171,7 +171,7 @@ private:
     void writeFailed(const std::shared_ptr<Job>& job);
     std::shared_ptr<Job> nextQueued() const;
     bool waitsForWifi(const Job& job) const;
-    void mobileDataChanged();
+    void meteredChanged();
     void loadSelectionEpisodes();
     void countSelectionEpisodes();
     void announceBatch(const Job& ended);
@@ -251,7 +251,7 @@ private:
     };
     QHash<QString, Hold> m_holds;
     int m_holdRound = 0;
-    bool m_onMobileData = false;
+    bool m_metered = false;
     bool m_allowMobileData = false;
 };
 } // namespace Spool

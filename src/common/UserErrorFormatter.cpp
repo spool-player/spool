@@ -125,7 +125,7 @@ namespace {
             return QStringLiteral("Sign in again to download this.");
         case Category::Timeout:
         case Category::Unreachable:
-            return QStringLiteral("Connection lost. Resume to carry on.");
+            return QStringLiteral("Connection lost. Retry to carry on.");
         default:
             return {};
         }

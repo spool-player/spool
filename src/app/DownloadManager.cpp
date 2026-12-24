@@ -72,7 +72,7 @@ struct DownloadManager::Job {
     QFile file;
     QPointer<QNetworkReply> reply;
     QPointer<QTimer> retryTimer;
-    // The viewer asked for this one whatever the network.
+    // The viewer asked for this one whatever the network, until it ends or pauses.
     bool anyNetwork = false;
     int attempts = 0;
     int drops = 0;
@@ -197,7 +197,8 @@ DownloadManager::~DownloadManager()
 }
 namespace {
     // What a file is called wherever the row stands alone, without artwork.
-    QString labelOf(const QString& title, const QVariantMap& about)
+    // Under its series' name an episode does without it.
+    QString labelOf(const QString& title, const QVariantMap& about, bool alone = true)
     {
         const auto text = [&about](const char *key) { return about.value(QLatin1String(key)).toString(); };
         const auto number = [&about](const char *key) { return about.value(QLatin1String(key)).toInt(); };
@@ -208,7 +209,7 @@ namespace {
         item.episodeNumberEnd = number("episodeNumberEnd");
         QStringList parts;
         if (item.itemType == QStringLiteral("Episode"))
-            parts = { text("seriesName"), itemEpisodeCode(item), title };
+            parts = { alone ? text("seriesName") : QString(), itemEpisodeCode(item), title };
         else if (item.itemType == QStringLiteral("Audio"))
             parts = { text("artist"), title };
         else if (item.itemType == QStringLiteral("Movie") && number("year") > 0)
@@ -264,6 +265,7 @@ QVariantList DownloadManager::jobs() const
         const auto job = m_jobs.value(id);
         rows.push_back(QVariantMap { { QStringLiteral("id"), id }, { QStringLiteral("itemId"), job->itemId },
             { QStringLiteral("title"), labelOf(job->title, job->metadata) },
+            { QStringLiteral("titleInSeries"), labelOf(job->title, job->metadata, false) },
             { QStringLiteral("series"), job->metadata.value(QStringLiteral("seriesName")).toString() },
             { QStringLiteral("state"), job->state }, { QStringLiteral("waiting"), waitingFor(*job) },
             { QStringLiteral("missing"),
@@ -505,7 +507,8 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option, co
     m_queue.push_back(job->id);
     notifyChanged();
     if (guard && !m_opened)
-        emit announced((waitsForWifi(*job) ? tr("%1 will download on Wi-Fi") : tr("Downloading %1"))
+        emit announced(
+            (waitsForWifi(*job) ? tr("%1 will download on Wi-Fi without a data limit") : tr("Downloading %1"))
                 .arg(labelOf(job->title, job->metadata)));
     if (guard)
         startQueued();
@@ -536,7 +539,8 @@ void DownloadManager::startEpisodes(const QVariantMap& option)
     const QString episodes
         = added == 1 ? tr("1 episode of %1").arg(series) : tr("%1 episodes of %2").arg(added).arg(series);
     if (guard)
-        emit announced((m_onMobileData && !m_allowMobileData ? tr("%1 will download on Wi-Fi") : tr("Downloading %1"))
+        emit announced((m_metered && !m_allowMobileData ? tr("%1 will download on Wi-Fi without a data limit")
+                                                        : tr("Downloading %1"))
                 .arg(episodes));
     if (guard)
         startQueued();
@@ -634,19 +638,19 @@ QString DownloadManager::waitingFor(const Job& job) const
 }
 bool DownloadManager::waitsForWifi(const Job& job) const
 {
-    return m_onMobileData && !m_allowMobileData && !job.anyNetwork;
+    return m_metered && !m_allowMobileData && !job.anyNetwork;
 }
-void DownloadManager::setOnMobileData(bool onMobileData)
+void DownloadManager::setMetered(bool metered)
 {
-    if (std::exchange(m_onMobileData, onMobileData) != onMobileData)
-        mobileDataChanged();
+    if (std::exchange(m_metered, metered) != metered)
+        meteredChanged();
 }
 void DownloadManager::setAllowMobileData(bool allowed)
 {
     if (std::exchange(m_allowMobileData, allowed) != allowed)
-        mobileDataChanged();
+        meteredChanged();
 }
-void DownloadManager::mobileDataChanged()
+void DownloadManager::meteredChanged()
 {
     const QPointer<DownloadManager> guard(this);
     for (const QString& id : QStringList(m_order)) {
@@ -720,7 +724,7 @@ void DownloadManager::waitForConnection(const std::shared_ptr<Job>& job)
     const auto held = m_holds.constFind(accountKey(job->itemId));
     // A title that cannot be had while the rest can is not waiting for a network.
     if (held == m_holds.cend() && ++job->drops >= maximumDrops) {
-        finish(job, tr("Connection lost. Resume to carry on."), true);
+        finish(job, tr("Connection lost. Retry to carry on."), true);
         return;
     }
     constexpr std::array delays { 1000, 5000, 10000, 20000, 40000, 60000 };
@@ -734,7 +738,7 @@ void DownloadManager::connectionBroke(const std::shared_ptr<Job>& job)
         job->drops = 0;
     }
     if (++job->drops >= maximumDrops)
-        finish(job, tr("Connection lost. Resume to carry on."), job->received > 0);
+        finish(job, tr("Connection lost. Retry to carry on."), job->received > 0);
     else
         holdAccount(job, 1000);
 }
@@ -847,6 +851,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
     // search. Fold this job into one already holding that file.
     if (const auto existingJob = liveJobFor(coveredIds, mediaFileId, job->id)) {
         mergeFile(*existingJob, coveredIds, mediaFileId);
+        discardPartial(job);
         job->stopped = true;
         ++job->generation;
         m_queue.removeAll(job->id);
@@ -1334,6 +1339,7 @@ void DownloadManager::finish(
     const QPointer<DownloadManager> guard(this);
     // However it ended, its server was there to say so.
     m_holds.remove(accountKey(job->itemId));
+    job->anyNetwork = false;
     job->error = error;
     stop(job);
     if (!guard)
@@ -1404,6 +1410,7 @@ bool DownloadManager::pauseJob(const std::shared_ptr<Job>& job)
     if (!guard)
         return false;
     job->file.close();
+    job->anyNetwork = false;
     job->state = QStringLiteral("paused");
     job->error.clear();
     release(m_sources, std::move(job->plan)).then([] { });
@@ -1453,6 +1460,7 @@ bool DownloadManager::cancelJob(const std::shared_ptr<Job>& job)
     if (!guard)
         return false;
     discardPartial(job);
+    job->anyNetwork = false;
     job->state = QStringLiteral("cancelled");
     job->error.clear();
     release(m_sources, std::move(job->plan)).then([] { });

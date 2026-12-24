@@ -834,7 +834,8 @@ const QVector<SettingSpec>& settingSpecs()
                 SettingTarget::External)
                 .onWebOS(),
             toggleSpec("downloads/onMobileData", "Downloads", "Download on mobile data",
-                "When off, downloads wait for Wi-Fi", false, SettingTarget::External),
+                "Also on a hotspot or other Wi-Fi with a data limit. When off, downloads wait", false,
+                SettingTarget::External),
             pageSpec("action/downloads", "Downloads", "Downloads", "Manage downloads and play saved files offline",
                 SettingType::Action),
             pageSpec("action/downloadDestination", "Downloads", "Download folder", "Applies only to new downloads",

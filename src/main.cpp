@@ -1361,8 +1361,8 @@ int main(int argc, char **argv)
         QObject::connect(
             controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateMobileData);
         updateMobileData();
-        Spool::watchNetworkInUse(&downloads, [&downloads](bool onMobileData) {
-            downloads.setOnMobileData(onMobileData);
+        Spool::watchNetworkInUse(&downloads, [&downloads](bool metered) {
+            downloads.setMetered(metered);
             downloads.retryWaiting();
         });
     }

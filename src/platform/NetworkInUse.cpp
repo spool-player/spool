@@ -1,12 +1,12 @@
 #include "NetworkInUse.h"
 
+#include <QDebug>
+
 #ifdef Q_OS_ANDROID
 #include <QCoreApplication>
 #include <QJniObject>
 #include <QPointer>
 #include <QtCore/qnativeinterface.h>
-#else
-#include <QNetworkInformation>
 #endif
 
 namespace Spool {
@@ -18,7 +18,7 @@ namespace {
     std::function<void(bool)> networkChanged;
 }
 
-void watchNetworkInUse(QObject *context, std::function<void(bool onMobileData)> changed)
+void watchNetworkInUse(QObject *context, std::function<void(bool metered)> changed)
 {
     watcher = context;
     networkChanged = std::move(changed);
@@ -27,16 +27,21 @@ void watchNetworkInUse(QObject *context, std::function<void(bool onMobileData)> 
         "com/sachk/spool/NetworkInUse", "watch", "(Landroid/content/Context;)Z", activity.object<jobject>()));
 }
 #else
-void watchNetworkInUse(QObject *context, std::function<void(bool onMobileData)> changed)
+void watchNetworkInUse(QObject *context, std::function<void(bool metered)> changed)
 {
-    if (!QNetworkInformation::loadDefaultBackend())
+#ifdef Q_OS_IOS
+    constexpr bool phone = true;
+#else
+    constexpr bool phone = false;
+#endif
+    if (!QNetworkInformation::loadDefaultBackend()) {
+        qWarning() << "downloads: cannot follow the network";
+        changed(mayCostData(QNetworkInformation::TransportMedium::Unknown, false, phone));
         return;
+    }
     const auto *network = QNetworkInformation::instance();
     const auto update = [network, changed = std::move(changed)] {
-        using Medium = QNetworkInformation::TransportMedium;
-        const auto medium = network->transportMedium();
-        // Behind a VPN only the price of the connection is known.
-        changed(medium == Medium::Cellular || (medium == Medium::Unknown && network->isMetered()));
+        changed(mayCostData(network->transportMedium(), network->isMetered(), phone));
     };
     QObject::connect(network, &QNetworkInformation::transportMediumChanged, context, update);
     QObject::connect(network, &QNetworkInformation::isMeteredChanged, context, update);
@@ -48,15 +53,14 @@ void watchNetworkInUse(QObject *context, std::function<void(bool onMobileData)> 
 } // namespace Spool
 
 #ifdef Q_OS_ANDROID
-extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_NetworkInUse_nativeChanged(
-    JNIEnv *, jclass, jboolean onMobileData)
+extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_NetworkInUse_nativeChanged(JNIEnv *, jclass, jboolean metered)
 {
     if (auto *app = QCoreApplication::instance())
         QMetaObject::invokeMethod(
             app,
-            [onMobileData] {
+            [metered] {
                 if (Spool::watcher)
-                    Spool::networkChanged(onMobileData);
+                    Spool::networkChanged(metered);
             },
             Qt::QueuedConnection);
 }
