@@ -241,6 +241,10 @@ FocusScope {
     property bool overflowOpen: false
     property int providerActionsRequest: -1
     property var providerActions: []
+    // Under a thumb, what cannot be taken back goes to the end by itself.
+    readonly property var lastProviderActions: Metrics.mobileLayout ? providerActions.filter(action => action.id
+                                                                                                       === "delete") :
+                                                                      []
     property string providerActionsStatus: ""
     property bool canEditCollection: false
     readonly property string actionContainerId: itemModel === Browse.items ? String(Browse.containerId || "") : ""
@@ -354,6 +358,16 @@ FocusScope {
         text: label
         kind: "flat"
         onClicked: activated()
+    }
+
+    component ProviderOption: MenuOption {
+        required property var modelData
+        readonly property string providerAction: String(modelData.id || "")
+        iconName: String(modelData.icon || "more_horiz")
+        label: String(modelData.label || "")
+        enabled: modelData.enabled !== false
+        Accessible.description: String(modelData.reason || "")
+        onActivated: root.runProviderAction(providerAction)
     }
 
     component DetailLink: FocusScope {
@@ -1342,6 +1356,11 @@ FocusScope {
             options.push(letterboxdOption)
         for (let index = 0; index < externalLinkOptions.count; ++index) {
             const option = externalLinkOptions.itemAt(index)
+            if (option)
+                options.push(option)
+        }
+        for (let index = 0; index < lastProviderOptions.count; ++index) {
+            const option = lastProviderOptions.itemAt(index)
             if (option)
                 options.push(option)
         }
@@ -2830,17 +2849,9 @@ FocusScope {
                 }
                 Repeater {
                     id: providerActionOptions
-                    model: root.overflowOpen ? root.providerActions : []
-
-                    delegate: MenuOption {
-                        required property var modelData
-                        readonly property string providerAction: String(modelData.id || "")
-                        iconName: String(modelData.icon || "more_horiz")
-                        label: String(modelData.label || "")
-                        enabled: modelData.enabled !== false
-                        Accessible.description: String(modelData.reason || "")
-                        onActivated: root.runProviderAction(providerAction)
-                    }
+                    model: root.overflowOpen ? root.providerActions.filter(action => !root.lastProviderActions.includes(
+                                                                                         action)) : []
+                    delegate: ProviderOption {}
                 }
 
                 MenuOption {
@@ -2869,6 +2880,21 @@ FocusScope {
                         iconName: "open_in_new"
                         label: "Open in " + String(modelData.name || "")
                         onActivated: root.openExternalUrl(externalUrl)
+                    }
+                }
+
+                Rectangle {
+                    objectName: "detailOverflowSeparator"
+                    width: parent.width
+                    height: 1
+                    visible: root.lastProviderActions.length > 0
+                    color: Theme.border
+                }
+                Repeater {
+                    id: lastProviderOptions
+                    model: root.overflowOpen ? root.lastProviderActions : []
+                    delegate: ProviderOption {
+                        destructive: true
                     }
                 }
             }

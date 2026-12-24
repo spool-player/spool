@@ -822,6 +822,27 @@ TestCase {
         const bottom = last.mapToItem(scroller, 0, last.height).y
         verify(bottom <= scroller.height + 0.5, "the last row ends at " + bottom + " of " + scroller.height)
 
+        // What cannot be taken back is last on a phone, and where it was for a
+        // remote or a mouse.
+        page.providerActions = [
+                    {
+                        id: "delete",
+                        label: "Delete from server"
+                    },
+                    {
+                        id: "like",
+                        label: "Like"
+                    }
+                ]
+        const labels = () => page.overflowOptions().map(option => option.label)
+        compare(labels().filter(label => label !== "Like").pop(), "Delete from server")
+        verify(labels().indexOf("Like") < labels().indexOf("Media info"))
+        compare(page.overflowOptions().pop().destructive, true)
+        ThemeModule.Metrics.mobileLayout = false
+        verify(labels().indexOf("Delete from server") < labels().indexOf("Like"))
+        verify(page.overflowOptions().every(option => !option.destructive))
+        ThemeModule.Metrics.mobileLayout = true
+
         let panel = scroller
         while (panel && panel.sheetDismissed === undefined)
             panel = panel.parent

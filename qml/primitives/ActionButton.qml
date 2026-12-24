@@ -13,9 +13,13 @@ T.Control {
     property int minimumWidth: Metrics.scaled(132)
     signal clicked
     readonly property bool showFocus: (Metrics.keyboardFocusActive && root.activeFocus) || root.focused
-    readonly property color foreground: !enabled ? Theme.textMuted : kind === "primary" || kind === "blue"
-                                                   ? Theme.accentText : kind === "danger" ? Theme.errorText :
-                                                                                            Theme.textPrimary
+    // Something that cannot be taken back.
+    property bool destructive: false
+    readonly property color foreground: !enabled ? Theme.textMuted : destructive ? Theme.errorText : kind === "primary"
+                                                                                   || kind === "blue"
+                                                                                   ? Theme.accentText : kind
+                                                                                     === "danger" ? Theme.errorText :
+                                                                                                    Theme.textPrimary
 
     implicitWidth: Math.max(minimumWidth, buttonContent.implicitWidth + Metrics.scaled(34))
     implicitHeight: Metrics.controlHeightPx
