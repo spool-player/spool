@@ -418,12 +418,14 @@ class AndroidLanes(unittest.TestCase):
             tools, dist = Path(directory, "build-tools/1"), Path(directory, "dist")
             tools.mkdir(parents=True)
             dist.mkdir()
-            # Each fake APK holds its certificate and whether it is debuggable.
+            # Each fake APK holds its certificate, whether it is debuggable, and
+            # who else signed it: a second signer or the source stamp.
             (tools / "apksigner").write_text(
-                '#!/bin/sh\nread -r cert debug <"$3"\n[ "$cert" = none ] && exit 1\n'
-                'echo "Signer #1 certificate SHA-256 digest: $cert"\necho "Signer #1 certificate SHA-1 digest: x"\n')
+                '#!/bin/sh\nread -r cert debug more who <"$3"\n[ "$cert" = none ] && exit 1\n'
+                'echo "Signer #1 certificate SHA-256 digest: $cert"\necho "Signer #1 certificate SHA-1 digest: x"\n'
+                '[ -z "$who" ] || echo "$who certificate SHA-256 digest: $more"\n')
             (tools / "aapt").write_text(
-                '#!/bin/sh\nread -r cert debug <"$3"\necho "package: name"\n'
+                '#!/bin/sh\nread -r cert debug rest <"$3"\necho "package: name"\n'
                 '[ "$debug" = yes ] && echo application-debuggable\nexit 0\n')
             for tool in tools.iterdir():
                 tool.chmod(0o755)
@@ -438,6 +440,14 @@ class AndroidLanes(unittest.TestCase):
                     (f"{real} no", f"{other} yes", True, True), (f"{other} no", f"{other} yes", False, True),
                     (f"{real} no", f"{real} yes", True, False), (f"{real} yes", f"{other} yes", True, False),
                     (f"{other} no", f"{other} yes", True, False), (f"{real} no", f"{real} yes", False, False),
+                    # The published APK: signer 1 and nobody else.
+                    (f"{other} no {real} Signer #2", f"{other} yes", True, False),
+                    (f"{other} no {real} Source Stamp Signer", f"{other} yes", True, False),
+                    (f"{real} no {other} Signer #2", f"{other} yes", True, False),
+                    (f"{real}0 no", f"{other} yes", True, False),
+                    # A debuggable APK: the release certificate nowhere at all.
+                    (f"{real} no", f"{other} yes {real} Signer #2", True, False),
+                    (f"{real} no", f"{other} yes {real} Source Stamp Signer", True, False),
                     ("none no", f"{other} yes", False, False), (f"{other} no", "none yes", False, False)):
                 with self.subTest(app=app, tests=tests, release=release):
                     self.assertEqual(accepted(app, tests, release), expected)
