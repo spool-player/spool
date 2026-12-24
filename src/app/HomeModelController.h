@@ -121,8 +121,7 @@ public:
     // Playback of an item ended here; its new state is about to be published.
     void notePlaybackStopped(const MovieItem& item, qint64 positionTicks, bool watched, const MovieItem& successor);
     void advanceNextUp(const MovieItem& completed, const MovieItem& successor);
-    using Release = std::function<void(const ItemFilter& received)>;
-    void refreshPlaybackRows(Release release = {});
+    void refreshPlaybackRows();
     void invalidate(const std::function<bool(const QString&)>& isAvailable = {});
     void reset();
 
@@ -133,7 +132,7 @@ signals:
 
 private:
     // Which rows list the item; what the rows show follows the ledger itself.
-    void applyChange(const QString& itemId, const UserState& state);
+    void applyChange(const QString& itemId, const UserState& state, bool local);
     struct LatestLibrarySection {
         int order = 0;
         LibraryItem library;
@@ -154,7 +153,7 @@ private:
     QString payloadCacheKey() const;
     // False when an empty Home was not saved because something did not answer.
     bool saveCachedPayload(const QJsonObject& payload, bool feedsComplete);
-    QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token generation, Release release);
+    QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token request);
     void reconcilePlaybackRows(std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp);
 
     void updateProviderScope();
@@ -182,7 +181,9 @@ private:
     MovieGridModel m_nextUpItems;
     std::vector<LatestLibrarySection> m_latestLibrarySections;
     RequestGeneration m_generation;
+    // Advances with every change, which an answer asked for earlier lacks.
     RequestGeneration m_playbackRowsGeneration;
+    RequestGeneration m_playbackRowsRequest;
     RequestGeneration m_cacheGeneration;
     QHash<QString, MovieItem> m_optimisticNextUp;
     bool m_refreshInFlight = false;

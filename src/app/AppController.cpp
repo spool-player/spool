@@ -236,7 +236,7 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
     connect(provider, &SourceHub::accountRemovalStarted, this, [this](const QString& id) {
         if (m_shuttingDown)
             return;
-        suspendAccountItems(id);
+        hideAccountItems(id);
         resetVisibleModels();
     });
     connect(provider, &SourceHub::accountRemovalFailed, this, [this, retryQueue](const QString& id) {
@@ -245,13 +245,13 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
         if (m_player->sessionActive() && m_provider->accountEnabled(id) && m_provider->source(id))
             retryQueue(id, true);
     });
-    connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
+    connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::holdAccount);
     connect(provider, &SourceHub::sourceAvailable, this, [this, retryQueue](const QString& id) {
         // A request from the previous viewer can finish after the switch.
         if (!m_provider->accountEnabled(id) || !m_provider->source(id))
             return;
         retryQueue(id);
-        m_itemState->resumeAccount(id);
+        m_itemState->keepAccount(id);
     });
     m_libraryRetry.setSingleShot(true);
     connect(&m_libraryRetry, &QTimer::timeout, this, [this] {
@@ -742,7 +742,6 @@ void AppController::resetVisibleModels()
     m_browse->clear();
     m_home->reset();
     m_content->reset();
-    m_ledger->clear();
     m_search->reset();
     m_staleQueueItems.clear();
     m_libraryLoadGeneration.invalidate();
@@ -754,9 +753,9 @@ void AppController::resetVisibleModels()
     setErrorText({});
 }
 
-void AppController::suspendAccountItems(const QString& accountId)
+void AppController::hideAccountItems(const QString& accountId)
 {
-    m_itemState->suspendAccount(accountId);
+    m_itemState->hideAccount(accountId);
     m_playQueue->suspendItems([accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); },
         [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
 }
@@ -779,7 +778,7 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
     if (ownsPending)
         m_activePlaybackItem = {};
     if (restarting) {
-        suspendAccountItems(accountId);
+        hideAccountItems(accountId);
     } else {
         m_itemState->forgetAccount(accountId);
         // Compared by the id itself: an account that did not start owns waiting rows.
@@ -1908,7 +1907,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                     co_return;
                 if (rows.empty())
                     throw std::runtime_error("source_unavailable");
-                const auto fresh = collapseMultiEpisodeItems(std::move(rows)).front();
+                const auto fresh = m_ledger->joinEpisodes(std::move(rows)).front();
                 playItem.resumeTicks = normalizedResumeTicks(fresh.resumeTicks, playItem.runtimeTicks);
                 m_activePlaybackItem.resumeTicks = playItem.resumeTicks;
                 m_staleQueueItems.remove(playItem.id);
@@ -2610,10 +2609,6 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
         ? m_playQueue->nextUnplayedEpisode(m_activePlaybackItem)
         : MovieItem {};
     m_itemState->recordPlaybackStopped(m_activePlaybackItem, itemId, positionTicks, watched, successor, reportId);
-    // A file that covers several episodes starts over once it is finished, also
-    // when only this one of them is known here.
-    if (watched)
-        m_playQueue->applyUserState(itemId, { .resumeTicks = 0 });
     if (!reachedEnd || m_activePlaybackItem.id != itemId || m_playbackLookupPending || inGroup()) {
         setPlaybackTransition(false);
         return;

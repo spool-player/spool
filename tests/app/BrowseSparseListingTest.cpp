@@ -1,4 +1,5 @@
 #include "app/BrowseSessionController.h"
+#include "app/ItemStateLedger.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -215,7 +216,8 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // A seekable first page with more rows behind it holds only that page.
     {
-        BrowseSessionController session(nullptr, nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         int indexRequests = 0;
         QObject::connect(&session, &BrowseSessionController::indexRequested, [&indexRequests] { ++indexRequests; });
         const auto titles = libraryTitles(false);
@@ -277,7 +279,8 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
     // A jump the view has left gives up its fetches, so the next jump is not
     // queued behind rows nobody is looking at any more.
     {
-        BrowseSessionController session(nullptr, nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         const auto titles = libraryTitles(false);
         FakeServer server(session, titles);
         openLibrary(session, titles, false);
@@ -302,7 +305,8 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // A block on screen that fails is asked for again without the view moving.
     {
-        BrowseSessionController session(nullptr, nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         const auto titles = libraryTitles(false);
         FakeServer server(session, titles);
         openLibrary(session, titles, false);
@@ -319,7 +323,8 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // Cancelling retries or beginning a refresh stops queued sparse block and index retries.
     {
-        BrowseSessionController session(nullptr, nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         int indexRequests = 0;
         QObject::connect(&session, &BrowseSessionController::indexRequested, [&indexRequests] { ++indexRequests; });
         const auto titles = libraryTitles(false);
@@ -341,7 +346,8 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // The server's counts place every letter, ascending or descending.
     for (const bool descending : { false, true }) {
-        BrowseSessionController session(nullptr, nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         const auto titles = libraryTitles(descending);
         FakeServer server(session, titles);
         openLibrary(session, titles, descending);
@@ -370,7 +376,8 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // A listing without positions keeps paging from the top.
     {
-        BrowseSessionController session(nullptr, nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         const auto titles = libraryTitles(false);
         openLibrary(session, titles, false);
         PagedMovieItems page = serverPage(titles, 0);

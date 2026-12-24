@@ -70,6 +70,13 @@ public:
         BrowseDescriptor descriptor, QVariantMap queryOptions, QString scope = {})
         = 0;
     virtual QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) = 0;
+    // What the source itself says of these items of one account, whatever this
+    // session did with them since. Unlike the call above it fails when the
+    // source does not answer; an item left out is one it no longer has.
+    virtual QCoro::Task<std::vector<MovieItem>> fetchSourceItems(QStringList itemIds)
+    {
+        co_return co_await fetchItemsByIds(std::move(itemIds));
+    }
 };
 
 } // namespace Spool

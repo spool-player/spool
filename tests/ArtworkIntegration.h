@@ -3,6 +3,7 @@
 #include "app/ArtworkImageProvider.h"
 #include "app/ArtworkService.h"
 #include "app/BrowseSessionController.h"
+#include "app/ItemStateLedger.h"
 #include "models/LibraryListModel.h"
 #include "models/MovieGridModel.h"
 #include "provider/ArtworkSource.h"
@@ -125,7 +126,7 @@ public:
     }
     Q_INVOKABLE void prepareLibrary(QObject *window, QObject *settings)
     {
-        dense = std::make_unique<Spool::BrowseSessionController>(nullptr, nullptr);
+        dense = std::make_unique<Spool::BrowseSessionController>(&ledger, nullptr);
         const Spool::LibraryItem library { "01234567:dense", "Movies", "movies", {} };
         dense->enterLibrary(library, QStringLiteral("test-artwork"));
         replaceLibrary(300);
@@ -171,7 +172,7 @@ public:
         }
         std::sort(sparseTitles.begin(), sparseTitles.end(),
             [](const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) < 0; });
-        sparse = std::make_unique<Spool::BrowseSessionController>(nullptr, nullptr);
+        sparse = std::make_unique<Spool::BrowseSessionController>(&ledger, nullptr);
         blockRequests = 0;
         QObject::connect(
             sparse.get(), &Spool::BrowseSessionController::blockRequested, this, [this, latencyMs](int start) {
@@ -209,7 +210,7 @@ public:
     // with no way to jump ahead. answerPagedList() delivers each page.
     Q_INVOKABLE QObject *preparePagedList(QObject *window, QObject *settings, int rows)
     {
-        paged = std::make_unique<Spool::BrowseSessionController>(nullptr, nullptr);
+        paged = std::make_unique<Spool::BrowseSessionController>(&ledger, nullptr);
         pagedRows = rows;
         QObject::connect(paged.get(), &Spool::BrowseSessionController::moreItemsRequested, this, [this] {
             paged->setLoadingMore(true);
@@ -358,6 +359,7 @@ public:
     }
 
     Spool::LibraryListModel libraries;
+    Spool::ItemStateLedger ledger;
     std::unique_ptr<Spool::BrowseSessionController> dense;
     QQmlEngine *engine = nullptr;
     QStringList requestedItems;

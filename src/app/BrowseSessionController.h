@@ -253,6 +253,7 @@ private:
     void markStale();
     void clearStale();
 
+    ItemStateLedger *m_ledger = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     bool m_showing = false;
     // Items changed while the grid was out of sight.

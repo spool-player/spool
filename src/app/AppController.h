@@ -321,7 +321,7 @@ private:
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetVisibleModels();
-    void suspendAccountItems(const QString& accountId);
+    void hideAccountItems(const QString& accountId);
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
     bool hasMissingSourceLibraries() const;

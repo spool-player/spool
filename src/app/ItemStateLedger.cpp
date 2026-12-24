@@ -1,7 +1,5 @@
 #include "ItemStateLedger.h"
 
-#include "../provider/SourceHub.h"
-
 #include <algorithm>
 #include <tuple>
 #include <utility>
@@ -12,13 +10,13 @@ ItemStateFollower::ItemStateFollower(ItemStateLedger *ledger)
     : m_ledger(ledger)
 {
     if (m_ledger)
-        m_ledger->m_followers.append(this);
+        m_ledger->m_followers.insert(this);
 }
 
 ItemStateFollower::~ItemStateFollower()
 {
     if (m_ledger)
-        m_ledger->m_followers.removeOne(this);
+        m_ledger->m_followers.remove(this);
 }
 
 bool setItemUserState(MovieItem& item, const QString& itemId, const UserState& state)
@@ -33,7 +31,7 @@ bool setItemUserState(MovieItem& item, const QString& itemId, const UserState& s
         setItemPlayedState(item, itemId, *state.played);
     if (state.resumeTicks)
         item.resumeTicks = normalizedResumeTicks(*state.resumeTicks, item.runtimeTicks);
-    if (state.favorite)
+    if (state.favorite && item.id == itemId)
         item.favorite = *state.favorite;
     return held() != before;
 }
@@ -42,17 +40,27 @@ void ItemStateLedger::publish(const QString& itemId, const UserState& state, boo
 {
     if (itemId.isEmpty())
         return;
-    if (local) {
-        UserState& kept = m_local[itemId];
+    const QString account = ownerOf(itemId);
+    if (!local) {
+        if (kept(itemId))
+            m_kept.remove(itemId);
+    } else if (!m_ownerOf || !account.isEmpty()) {
+        Kept& entry = m_kept[itemId];
+        // Another account can have used the ID only while this one was away.
+        if (entry.account != account)
+            entry = {};
+        entry.account = account;
         // Marking an item either way clears its position.
         if (state.played) {
-            kept.played = state.played;
-            kept.resumeTicks = 0;
+            entry.state.played = state.played;
+            entry.state.resumeTicks.reset();
         }
         if (state.resumeTicks)
-            kept.resumeTicks = state.resumeTicks;
+            entry.state.resumeTicks = state.resumeTicks;
         if (state.favorite)
-            kept.favorite = state.favorite;
+            entry.state.favorite = state.favorite;
+        if (state.played || state.resumeTicks)
+            entry.order = ++m_order;
     }
     // A row that changes can make its page build or drop another list, or end
     // the session.
@@ -65,77 +73,83 @@ void ItemStateLedger::publish(const QString& itemId, const UserState& state, boo
         if (!guard)
             return;
     }
-    emit changed(itemId, state);
+    emit changed(itemId, state, local);
 }
 
 bool ItemStateLedger::overlay(MovieItem& item) const
 {
-    if (item.coveredItemIds.size() > 1) {
-        bool applied = false;
-        std::optional<bool> favorite;
-        qint64 maxResume = item.resumeTicks;
-        for (const QString& coveredId : itemCoveredIds(item)) {
-            const auto kept = m_local.constFind(coveredId);
-            if (kept == m_local.cend())
-                continue;
-            if (kept->favorite)
-                favorite = favorite.value_or(false) || *kept->favorite;
-            if (!kept->played && !kept->resumeTicks)
-                continue;
-            applied = true;
-            if (kept->played)
-                setItemPlayedState(item, coveredId, *kept->played);
-            else
-                maxResume
-                    = std::max(maxResume, normalizedResumeTicks(kept->resumeTicks.value_or(0), item.runtimeTicks));
-        }
-        if (applied && !item.played)
-            item.resumeTicks = normalizedResumeTicks(maxResume, item.runtimeTicks);
-        item.favorite = favorite.value_or(item.favorite);
-        return applied;
+    if (m_kept.isEmpty())
+        return false;
+    std::vector<std::pair<QString, const Kept *>> parts;
+    for (const QString& id : itemCoveredIds(item)) {
+        if (const Kept *part = kept(id))
+            parts.emplace_back(id, part);
     }
-    const auto kept = m_local.constFind(item.id);
-    if (kept == m_local.cend())
-        return false;
-    item.favorite = kept->favorite.value_or(item.favorite);
-    if (!kept->played && !kept->resumeTicks)
-        return false;
-    item.resumeTicks = normalizedResumeTicks(kept->resumeTicks.value_or(0), item.runtimeTicks);
-    if (kept->played)
-        item.played = *kept->played;
-    return true;
+    // In the order it happened, so that a copy made now ends up like one that
+    // was on screen throughout.
+    std::sort(parts.begin(), parts.end(),
+        [](const auto& left, const auto& right) { return left.second->order < right.second->order; });
+    bool playback = false;
+    for (const auto& [id, part] : parts) {
+        setItemUserState(item, id, part->state);
+        playback = playback || part->order > 0;
+    }
+    return playback;
+}
+
+std::vector<MovieItem> ItemStateLedger::joinEpisodes(std::vector<MovieItem> items) const
+{
+    items = collapseMultiEpisodeItems(std::move(items));
+    for (MovieItem& item : items)
+        overlay(item);
+    return items;
 }
 
 bool ItemStateLedger::finished(const MovieItem& item) const
 {
-    const UserState kept = m_local.value(item.id);
-    return kept.played.value_or(false) && !isMeaningfulResumePosition(kept.resumeTicks.value_or(0), item.runtimeTicks);
+    const QStringList ids = itemCoveredIds(item);
+    if (std::none_of(ids.cbegin(), ids.cend(), [this](const QString& id) {
+            const Kept *part = kept(id);
+            return part && part->state.played.value_or(false);
+        }))
+        return false;
+    MovieItem now = item;
+    overlay(now);
+    return now.played && !isMeaningfulResumePosition(now.resumeTicks, now.runtimeTicks);
 }
 
-void ItemStateLedger::release(const ItemFilter& items)
+QStringList ItemStateLedger::keptItems() const
 {
-    m_local.removeIf([&items](const auto& entry) { return items(entry.key()); });
-    emit released(items);
+    QStringList ids = m_kept.keys();
+    ids.removeIf([this](const QString& id) { return !kept(id); });
+    return ids;
 }
 
-void ItemStateLedger::clear()
+void ItemStateLedger::setAccountHidden(const QString& accountId, bool hidden)
 {
-    release([](const QString&) { return true; });
+    if (hidden)
+        m_hidden.insert(accountId);
+    else
+        m_hidden.remove(accountId);
 }
 
 void ItemStateLedger::forgetAccount(const QString& accountId)
 {
-    release([&](const QString& itemId) {
-        if (!SourceHub::belongsTo(itemId, accountId))
-            return false;
-        const QString running = m_accountOf ? m_accountOf(itemId) : QString();
-        return running.isEmpty() || running == accountId;
-    });
+    m_kept.removeIf([&](const auto& entry) { return entry.value().account == accountId; });
+    m_hidden.remove(accountId);
 }
 
-void ItemStateLedger::setAccountLookup(std::function<QString(const QString& itemId)> accountOf)
+void ItemStateLedger::setOwnerLookup(std::function<QString(const QString&)> ownerOf)
 {
-    m_accountOf = std::move(accountOf);
+    m_ownerOf = std::move(ownerOf);
+}
+
+const ItemStateLedger::Kept *ItemStateLedger::kept(const QString& itemId) const
+{
+    const auto entry = m_kept.constFind(itemId);
+    if (entry == m_kept.cend() || m_hidden.contains(entry->account) || entry->account != ownerOf(itemId))
+        return nullptr;
+    return &entry.value();
 }
 
 } // namespace Spool

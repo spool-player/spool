@@ -124,6 +124,9 @@ public:
         return !id.isEmpty() && id == scoped(accountId, rawId(id));
     }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
+    // accountOf(), and the saved account while its source is away. Empty when
+    // two of those share the digits an ID starts with.
+    QString ownerOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
     bool accountEnabled(const QString& accountId) const;
@@ -256,6 +259,7 @@ public:
     QCoro::Task<std::vector<BrowseIndexEntry>> fetchBrowseIndex(
         BrowseDescriptor descriptor, QVariantMap queryOptions, QString scope = {}) override;
     QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) override;
+    QCoro::Task<std::vector<MovieItem>> fetchSourceItems(QStringList itemIds) override;
 
     // Every copy of a title search merged into one result, best-ranked first,
     // or empty when the item has no other copy. Keyed by any member's ID.
@@ -377,7 +381,9 @@ private:
     QCoro::Task<QVariantList> fetchItemActions(
         QString itemId, QString itemType, QString containerId, QString entryId, QString scope);
     MovieItem scopedItem(MovieItem item, const QString& accountId) const;
+    // With what is kept for them; scopedRows() also joins the episodes of a file.
     std::vector<MovieItem> scopedItems(std::vector<MovieItem> items, const QString& accountId) const;
+    std::vector<MovieItem> scopedRows(std::vector<MovieItem> items, const QString& accountId) const;
     // "<module id>: <error code>" for a log line about one account's failure.
     static QString failureSource(const QPointer<SourceHub>& hub, const QString& accountId, const std::exception& error);
     template <typename Fetch>

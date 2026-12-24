@@ -188,8 +188,9 @@ public:
     QCoro::Task<std::vector<MovieItem>> fetchResumeItems(int limit = 24) override
     {
         Q_UNUSED(limit);
-        if (pendingResume) {
-            auto future = pendingResume->future();
+        // It holds one request; the next is a new one.
+        if (const auto pending = std::exchange(pendingResume, nullptr)) {
+            auto future = pending->future();
             auto awaitable = qCoro(future);
             auto rows = co_await awaitable.takeResult();
             ++completedHomeRequests;
@@ -698,8 +699,10 @@ void splitRefresh(bool rowFirst)
     }
     waitUntil([&] { return !content.detailItemBusy(); }, "split detail refresh completes");
     for (const auto& item : { content.detailItem(), content.detailSeasonAt(0) })
-        require(item.favorite && !item.played && item.resumeTicks == a.resumeTicks,
+        require(!item.played && item.resumeTicks == a.resumeTicks,
             "the split row and detail show the aggregate in either reply order");
+    require(content.detailSeasonAt(0).favorite && !content.detailItem().favorite,
+        "each shows the heart of the episode its button changes");
 }
 
 } // namespace
@@ -1221,7 +1224,7 @@ SPOOL_TEST_MAIN("content-model-controller")
         "a favourite set since a page was fetched shows when that page opens");
     cachedProgress.items.front().resumeTicks = 160'000'000;
     playbackPrefetch.storePage(progressCacheKey, cachedProgress);
-    playbackLedger.clear();
+    playbackLedger.publish(successor.id, {}, false);
     require(playbackBrowse.applyCachedPage(progressCacheKey) == 1
             && playbackBrowse.items()->get(0).resumeTicks == 160'000'000,
         "without local precedence the new server state counts");

@@ -303,7 +303,6 @@ void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
                     item.playedCoveredItemIds = collapsed->playedCoveredItemIds;
                     item.played = collapsed->played;
                     item.resumeTicks = collapsed->resumeTicks;
-                    item.favorite = collapsed->favorite;
                     if (!collapsed->title.isEmpty())
                         item.title = collapsed->title;
                 }
@@ -511,7 +510,7 @@ void ContentModelController::refreshItems(const ItemFilter& changed)
     Async::runLatest(
         this, m_api->fetchItemsByIds(std::move(rows)), m_detailRowsGeneration, m_detailRowsGeneration.current(),
         [this](std::vector<MovieItem> items) {
-            for (const auto& item : collapseMultiEpisodeItems(std::move(items))) {
+            for (const auto& item : m_ledger->joinEpisodes(std::move(items))) {
                 for (const auto& id : itemCoveredIds(item))
                     m_detailSeasons.applyUserState(
                         id, { .played = item.played || item.playedCoveredItemIds.contains(id) });
@@ -519,7 +518,6 @@ void ContentModelController::refreshItems(const ItemFilter& changed)
                     m_detailItem.played = item.played;
                     m_detailItem.playedCoveredItemIds = item.playedCoveredItemIds;
                     m_detailItem.resumeTicks = item.resumeTicks;
-                    m_detailItem.favorite = item.favorite;
                     m_detailCache.insert(m_detailItem.id, m_detailItem);
                     emit detailItemChanged();
                 }

@@ -246,9 +246,6 @@ HomeModelController::HomeModelController(DatabaseManager *database, Catalog *cat
         connect(m_sources, &SourceHub::homeProvidersChanged, this, &HomeModelController::updateProviderScope);
     }
     connect(m_ledger, &ItemStateLedger::changed, this, &HomeModelController::applyChange);
-    connect(m_ledger, &ItemStateLedger::released, this, [this](const ItemFilter& items) {
-        m_optimisticNextUp.removeIf([&items](const auto& entry) { return items(entry.value().id); });
-    });
     // Hiding or restoring a Home-only library adds or drops its only surface.
     connect(&libraries, &LibraryListModel::hiddenLibraryIdsChanged, this, [this] {
         if (!m_allLibraries.empty() && rowLibraries(m_allLibraries) != m_rowLibraries)
@@ -747,16 +744,10 @@ void HomeModelController::upsertResumeItem(MovieItem item, qint64 positionTicks)
 
     m_playbackRowsGeneration.invalidate();
     item.resumeTicks = normalizedResumeTicks(positionTicks, item.runtimeTicks);
-    item.played = false;
-    // A row it already has goes once that position is published.
-    if (!isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks))
-        return;
-
+    // A row it already has takes that position, or goes, once it is published.
     const auto& current = m_resumeItems.movies();
-    if (!current.empty() && current.front().id == item.id) {
-        m_resumeItems.applyUserState(item.id, { .resumeTicks = item.resumeTicks });
+    if (item.resumeTicks == 0 || (!current.empty() && current.front().id == item.id))
         return;
-    }
 
     std::vector<MovieItem> items = current;
     items.erase(std::remove_if(items.begin(), items.end(),
@@ -774,8 +765,11 @@ void HomeModelController::upsertResumeItem(MovieItem item, qint64 positionTicks)
         std::vector<MovieItem> { item }, 0, 12, LibraryPrefetchController::ImageKind::Landscape);
 }
 
-void HomeModelController::applyChange(const QString& itemId, const UserState& state)
+void HomeModelController::applyChange(const QString& itemId, const UserState& state, bool local)
 {
+    // Once its source has answered for it, the source lists what comes next.
+    if (!local)
+        m_optimisticNextUp.removeIf([&itemId](const auto& entry) { return entry.value().id == itemId; });
     if (!state.played && !state.resumeTicks)
         return;
     // An answer on its way predates this.
@@ -845,18 +839,10 @@ void HomeModelController::reconcilePlaybackRows(std::vector<MovieItem>& resume, 
         if (std::any_of(
                 resume.cbegin(), resume.cend(), [&current](const MovieItem& item) { return item.id == current.id; }))
             continue;
-        MovieItem state;
-        state.id = current.id;
-        state.runtimeTicks = current.runtimeTicks;
-        state.resumeTicks = current.resumeTicks;
-        state.played = current.played;
-        if (!m_ledger->overlay(state) || !isMeaningfulResumePosition(state.resumeTicks, state.runtimeTicks))
+        MovieItem retained = current;
+        if (!m_ledger->overlay(retained) || !isMeaningfulResumePosition(retained.resumeTicks, retained.runtimeTicks))
             continue;
-        if (missingLocal.empty())
-            missingLocal.reserve(24);
-        MovieItem& retained = missingLocal.emplace_back(current);
-        retained.resumeTicks = state.resumeTicks;
-        retained.played = state.played;
+        missingLocal.push_back(std::move(retained));
         if (missingLocal.size() == 24)
             break;
     }
@@ -890,34 +876,32 @@ void HomeModelController::reconcilePlaybackRows(std::vector<MovieItem>& resume, 
     std::erase_if(nextUp, finished);
 }
 
-void HomeModelController::refreshPlaybackRows(Release release)
+void HomeModelController::refreshPlaybackRows()
 {
     if (!m_api || !m_api->signedIn())
         return;
-    const auto generation = m_playbackRowsGeneration.next();
     Async::runScoped(
-        this, refreshPlaybackRowsAsync(generation, std::move(release)), []() {},
+        this, refreshPlaybackRowsAsync(m_playbackRowsRequest.next()), []() {},
         [](const std::exception_ptr&) { qWarning("home: playback rows refresh failed"); }, "home playback rows");
 }
 
-QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneration::Token generation, Release release)
+QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneration::Token request)
 {
     const QPointer<HomeModelController> guard(this);
+    const auto generation = m_playbackRowsGeneration.next();
     auto failed = std::make_shared<QSet<QString>>();
     auto resumeTask = fetchResumeItems(failed);
     auto nextUpTask = fetchNextUpEpisodes(failed);
     auto resume = co_await resumeTask;
     auto nextUp = co_await nextUpTask;
-    if (!guard || !m_playbackRowsGeneration.isCurrent(generation))
+    if (!guard || !m_playbackRowsRequest.isCurrent(request))
         co_return;
+    if (!m_playbackRowsGeneration.isCurrent(generation)) {
+        refreshPlaybackRows();
+        co_return;
+    }
     m_networkResultsPublished = true;
     m_cacheGeneration.invalidate();
-    if (release)
-        release([&](const QString& id) {
-            // Home may hide a source whose items are still open elsewhere, so only
-            // an account that could not be read keeps its local state.
-            return !m_sources || (m_sources->containsHomeItem({}, id) && !failed->contains(m_sources->accountOf(id)));
-        });
     reconcilePlaybackRows(resume, nextUp);
     m_resumeItems.setMovies(std::move(resume));
     m_nextUpItems.setMovies(std::move(nextUp));
@@ -932,6 +916,7 @@ QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneratio
 void HomeModelController::invalidate(const std::function<bool(const QString&)>& isAvailable)
 {
     m_generation.invalidate();
+    m_playbackRowsRequest.invalidate();
     m_playbackRowsGeneration.invalidate();
     m_refreshInFlight = false;
     m_latestComplete = false;
@@ -976,6 +961,7 @@ void HomeModelController::invalidate(const std::function<bool(const QString&)>& 
 void HomeModelController::reset()
 {
     m_generation.invalidate();
+    m_playbackRowsRequest.invalidate();
     m_playbackRowsGeneration.invalidate();
     m_optimisticNextUp.clear();
     m_refreshInFlight = false;

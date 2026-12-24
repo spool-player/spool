@@ -140,6 +140,8 @@ export function createSource(configuration, sourceHost) {
         },
         drop(args) { delete items[args.id]; return {}; },
         rename(args) { items[args.id].title = args.title; return {}; },
+        // What happened to an item elsewhere, without a word of it from here.
+        set(args) { Object.assign(items[args.id], args.fields); return {}; },
         hold(args) { held[args.call] = held[args.call] || []; return {}; },
         release(args) {
             const waiting = held[args.call] || [];
@@ -269,6 +271,11 @@ export function createSource(configuration, sourceHost) {
     {
         QCoro::waitFor(hub->call(
             account, QStringLiteral("position"), { { "id", "m1" }, { "ticks", ticks }, { "offline", offline } }));
+    }
+
+    void set(const QString& id, const QVariantMap& fields)
+    {
+        QCoro::waitFor(hub->call(account, QStringLiteral("set"), { { "id", id }, { "fields", fields } }));
     }
 
     QStringList reports()
@@ -804,10 +811,85 @@ void stateReachesEveryCopy()
     state->applyResumeTicks(id, position);
     require(everywhere({ .played = true, .favorite = true, .resumeTicks = position }, all - 2),
         "beginning a watched item again leaves it watched everywhere");
+}
 
-    MovieItem probe = item;
-    f.app->revokeAccountIdentity(f.account, true);
-    require(!f.ledger.overlay(probe), "an account that restarts is asked again");
+// What was done here stays with the account it was done in, until that
+// account's own source has answered for the item.
+void keptStateStaysWithItsAccount()
+{
+    Fixture f(true, true);
+    const QString id = f.scoped("m1");
+    f.app->itemState()->setFavorite(id, true);
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the source accepts the heart");
+    // Its lists never say so.
+    const auto shows = [&] { return QCoro::waitFor(f.hub->fetchItemDetails(id)).favorite; };
+    const auto kept = [&] {
+        MovieItem copy;
+        copy.id = id;
+        f.ledger.overlay(copy);
+        return copy.favorite;
+    };
+    require(shows(), "an accepted heart outranks the source's lists");
+
+    int removed = 0;
+    QObject::connect(f.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
+    for (Provider *source : f.hub->sources())
+        if (source->id() != f.account)
+            f.registry->removeAccount(source->id());
+    require(shows(), "staging another account's removal leaves this one's heart");
+    waitUntil([&] { return removed == 1; }, "the other account is removed");
+    require(shows(), "and so does its end");
+
+    turn(2200); // Until its own write is trusted.
+    f.package.files["logic/provider.mjs"]
+        .replace("let expired = false", "let expired = true")
+        .replace("if (expired) throw new Error('http_401')", "if (expired) throw new Error('offline')");
+    auto manifest = QJsonDocument::fromJson(f.package.files.value("manifest.json")).object();
+    manifest.insert("version", "1.1.0");
+    f.package.files["manifest.json"] = QJsonDocument(manifest).toJson();
+    f.package.manifest = *ProviderManifest::parse(f.package.files.value("manifest.json"));
+    QCoro::waitFor(f.registry->install(f.package));
+    waitUntil([&] { return f.registry->sourceRunning(f.account); }, "the source restarts");
+    turn(900);
+    require(shows(), "a source that restarts and does not answer changes nothing");
+
+    const auto second = f.registry->finishSetup({},
+        { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "a" }, { "label", "b" },
+            { "configuration", QVariantMap {} } });
+    waitUntil([&] { return f.registry->sourceRunning(second); }, "another viewer signs in");
+    f.registry->useAccount(second);
+    waitUntil([&] { return f.registry->sourceRunning(second); }, "and takes over");
+    require(!kept(), "who sees nothing of the first");
+    f.registry->useAccount(f.account);
+    waitUntil([&] { return f.registry->sourceRunning(f.account) && kept(); }, "which is there on the first's return");
+
+    QCoro::waitFor(f.hub->call(f.account, "expire", { { "enabled", false } }));
+    f.app->itemState()->refreshFromSource();
+    waitUntil([&] { return !shows(); }, "the source's first answer for the item counts");
+}
+
+// One change made on another device, answered once: every page shows it.
+void firstAnswerCountsEverywhere()
+{
+    Fixture f;
+    const QString id = f.scoped("m1");
+    f.set("m1", { { "favorite", true }, { "resumeTicks", "100000000" } });
+    f.app->home()->refreshPlaybackRows();
+    f.openLibrary();
+    auto *rows = f.app->home()->resumeItems();
+    const auto grid = [&] { return f.app->browse()->items()->movieAt(1); };
+    waitUntil([&] { return rows->count() == 1 && !f.app->home()->loading(); }, "resume shelf loaded");
+    require(grid().id == id && grid().favorite && rows->get(0).favorite, "the item starts as a favourite");
+    f.app->itemState()->setFavorite(id, false);
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the heart is removed here");
+    require(!grid().favorite && !rows->get(0).favorite, "and nowhere left");
+    turn(2200); // Until its own write is trusted.
+
+    f.set("m1", { { "favorite", true }, { "resumeTicks", "300000000" } });
+    f.changeItems({ "m1" });
+    waitUntil([&] { return rows->get(0).resumeTicks == 300'000'000 && grid().resumeTicks == 300'000'000; },
+        "progress made elsewhere arrives");
+    require(rows->get(0).favorite && grid().favorite, "together with the heart put back there");
 }
 
 // An answer asked for before a change arrives with it.
@@ -1136,10 +1218,20 @@ void failedRemovalKeepsViewer()
     f.app->setSleepTimerMinutes(5);
     int removed = 0;
     QObject::connect(f.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
+    MovieItem favourite;
+    favourite.id = f.scoped("m2");
+    f.app->itemState()->applyFavorite(favourite.id, true);
+    const auto kept = [&] {
+        MovieItem copy = favourite;
+        f.ledger.overlay(copy);
+        return copy.favorite;
+    };
     f.registry->removeAccount(f.account);
-    require(!queue->count() && !f.app->itemState()->writesPending(), "removal immediately hides the viewer's state");
+    require(!queue->count() && !f.app->itemState()->writesPending() && !kept(),
+        "removal immediately hides the viewer's state");
     waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
         "a rejected removal restores the viewer and queue in the same session");
+    require(kept(), "with what was done in it");
     require(f.player->sessionActive() && f.app->sleepTimerMode() == "timed",
         "a rejected removal leaves playback and its sleep timer running");
     require(!removed && queue->currentIndex() == 1 && f.registry->accountSaved(f.account)
@@ -1187,7 +1279,7 @@ void uninstallForgetsQueue()
     QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
     int published = 0;
     QObject::connect(f.app->itemState(), &UserItemStateController::playedChanged, [&] { ++published; });
-    f.app->itemState()->resumeAccount(f.account);
+    f.app->itemState()->keepAccount(f.account);
     turn(50);
     require(!published && !f.app->itemState()->writesPending() && !f.errorToasts,
         "a removed account never retries or publishes its held mark");
@@ -1399,6 +1491,8 @@ SPOOL_TEST_MAIN("app-controller")
     sourceStatesReplaceFetches();
     sourceStatesRefreshTheGridTheyDecide();
     stateReachesEveryCopy();
+    keptStateStaysWithItsAccount();
+    firstAnswerCountsEverywhere();
     answersCarryLaterChanges();
     reportAnswersReachTheCards();
     staleSourcesAreReadOnceABurst();

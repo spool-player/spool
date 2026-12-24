@@ -54,7 +54,8 @@ SPOOL_TEST_MAIN("browse-session-controller")
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
     QSettings().clear();
-    BrowseSessionController session(nullptr, nullptr);
+    Spool::ItemStateLedger sessionLedger;
+    BrowseSessionController session(&sessionLedger, nullptr);
 
     LibraryItem library;
     library.id = QStringLiteral("lib");
@@ -85,7 +86,8 @@ SPOOL_TEST_MAIN("browse-session-controller")
     require(session.query().value(QStringLiteral("isHd")).toBool(), "bool filter added");
     session.setQueryValue(QStringLiteral("isHd"), {});
     require(!session.query().contains(QStringLiteral("isHd")), "nullable filter removed");
-    BrowseSessionController restored(nullptr, nullptr);
+    Spool::ItemStateLedger restoredLedger;
+    BrowseSessionController restored(&restoredLedger, nullptr);
     restored.enterLibrary(library, account);
     require(restored.query().value(QStringLiteral("sortBy")) == QStringLiteral("DateCreated"),
         "sort restored after reopening");

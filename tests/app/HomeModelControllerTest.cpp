@@ -130,7 +130,8 @@ public:
         ++resumeRequests;
         if (failResume)
             throw std::runtime_error("fixture resume failure");
-        if (auto pending = pendingResume) {
+        // It holds one request; the next is a new one.
+        if (const auto pending = std::exchange(pendingResume, nullptr)) {
             auto future = pending->future();
             auto rows = co_await qCoro(future).takeResult();
             emit contentChanged({});

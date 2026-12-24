@@ -62,8 +62,9 @@ namespace {
 BrowseSessionController::BrowseSessionController(
     ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent)
     : QObject(parent)
-    , m_items(ledger)
+    , m_ledger(ledger)
     , m_prefetch(prefetch)
+    , m_items(ledger)
 {
     // Lead blocks wait for scrolling to pause; a fling across a library must
     // not queue a fetch for every block it passes.
@@ -361,7 +362,7 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
     if (lastRow >= 0)
         rows.push_back(m_items.movieAt(lastRow));
     rows.insert(rows.end(), page.items.cbegin(), page.items.cend());
-    rows = collapseMultiEpisodeItems(std::move(rows));
+    rows = m_ledger->joinEpisodes(std::move(rows));
     if (lastRow >= 0) {
         if (rows.front().coveredItemIds != m_items.movieAt(lastRow).coveredItemIds)
             m_items.replaceMovie(lastRow, rows.front());

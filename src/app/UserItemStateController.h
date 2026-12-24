@@ -27,10 +27,9 @@ class UserItemStateController final : public QObject {
     Q_OBJECT
 
 public:
-    using Received = std::function<void(const ItemFilter& items)>;
-
-    // `episodes` finds the other items of a played file that arrived alone.
-    UserItemStateController(UserItemStateSink *sink, ItemStateLedger *ledger, Catalog *episodes = nullptr,
+    // `catalog` is asked for items their source reports a change to, and for the
+    // other items of a played file that arrived alone.
+    UserItemStateController(UserItemStateSink *sink, ItemStateLedger *ledger, Catalog *catalog = nullptr,
         QObject *parent = nullptr, PlaybackReporter *reporter = nullptr);
 
     void applyResumeTicks(const QString& itemId, qint64 positionTicks);
@@ -40,9 +39,20 @@ public:
         const MovieItem& successor, quint64 reportId);
     // The reporter invokes this after draining the ending session's reports.
     void persistPlaybackWatched(const QString& itemId, quint64 reportId);
-    void suspendAccount(const QString& accountId);
-    void resumeAccount(const QString& accountId);
+
+    // What becomes of an account's writes and of what is kept for its items.
+    //
+    // Its source is here, for this viewer: what waited is sent, and the source
+    // is asked for everything kept, which it may have missed.
+    void keepAccount(const QString& accountId);
+    // Its source is away for a moment. Everything stays on show.
+    void holdAccount(const QString& accountId);
+    // Someone else may be watching, or its removal is being saved. Nothing of
+    // it shows until keepAccount().
+    void hideAccount(const QString& accountId);
+    // It is gone for good.
     void forgetAccount(const QString& accountId);
+
     // The source changed this item, from here or from another device. What
     // this session recorded for it gives way once our own writes have landed.
     void noteSourceChange(const QString& itemId);
@@ -69,9 +79,8 @@ signals:
     // The item on screen ended here. What is published for it follows.
     void playbackStopped(
         const Spool::MovieItem& item, qint64 positionTicks, bool watched, const Spool::MovieItem& successor);
-    // Continue Watching and Next Up have to be fetched again. `received`, if
-    // set, is told which items the answer covers, before the rows show it.
-    void playbackRowsStale(const Spool::UserItemStateController::Received& received);
+    // Continue Watching and Next Up have to be fetched again.
+    void playbackRowsStale();
     // What is on screen of these items has to be fetched again.
     void itemsStale(const Spool::ItemFilter& items);
     void errorOccurred(const QString& message);
@@ -85,12 +94,18 @@ private:
         RequestGeneration::Token playbackRevision;
     };
     struct ItemWrites {
+        QString account;
         QQueue<PendingWrite> requests;
         RequestGeneration playbackRevision;
         quint64 attempt = 0;
     };
 
-    bool suspended(const QString& itemId) const;
+    bool owns(const QString& accountId, const QString& itemId) const;
+    // What happens here outranks an answer asked for before it.
+    void keep(const QString& itemId, const UserState& state);
+    bool publishSourceState(const QString& itemId, const UserState& state);
+    void askAgain(const QString& itemId);
+    QCoro::Task<void> readItems(QStringList itemIds);
     void enqueueWrite(const QString& itemId, WriteKind kind, bool value, bool publish = true);
     void startNextWrite(const QString& itemId);
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
@@ -105,8 +120,9 @@ private:
     PlaybackReporter *m_reporter = nullptr;
     UserItemStateSink *m_api = nullptr;
     ItemStateLedger *m_ledger = nullptr;
-    Catalog *m_episodes = nullptr;
+    Catalog *m_catalog = nullptr;
     struct PendingPlaybackWatched {
+        QString account;
         quint64 reportId = 0;
         QStringList coveredIds;
         // Its file's other items are still being looked up; the server
@@ -119,16 +135,20 @@ private:
     QHash<QString, PendingPlaybackWatched> m_pendingPlaybackWatched;
     // Manual writes serialize per item and publish only after server success.
     QHash<QString, ItemWrites> m_pendingWrites;
-    QSet<QString> m_restarting;
+    // Held or hidden.
+    QSet<QString> m_awayAccounts;
     quint64 m_attempt = 0;
-    RequestGeneration m_refreshGeneration;
     // Only the latest unsaved stop can still protect an item's position.
     QHash<QString, quint64> m_unacceptedStops;
     // Written a moment ago, by the write that will stop protecting them.
     QHash<QString, quint64> m_settling;
     quint64 m_settleToken = 0;
-    // Changed at the source, waiting for our own writes of the same item.
+    // Changed at the source, waiting for our own writes of the same item or
+    // for the source.
     QSet<QString> m_waitingChanges;
+    // The latest request for an item. Gone once something newer is known.
+    QHash<QString, quint64> m_asked;
+    quint64 m_request = 0;
     bool m_allChanged = false;
     QSet<QString> m_changedAccounts;
     QSet<QString> m_staleAccounts;
