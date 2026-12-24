@@ -222,6 +222,7 @@ namespace {
     constexpr uint64_t kDemuxerUsageReply = 0x6475000000000000ULL;
     constexpr uint64_t kColorDiagnosticReply = 0x636f000000000000ULL;
     constexpr uint64_t kFullscreenSetReply = 0x6673000000000000ULL;
+    constexpr uint64_t kSeekReply = 0x736b000000000000ULL;
     constexpr uint64_t kQueuedSetReply = 0x7173000000000000ULL;
     constexpr uint64_t kFullscreenObservation = 0x666f000000000000ULL;
     constexpr uint64_t kOutputDiagnosticObservation = 0x6f64000000000000ULL;
@@ -3083,7 +3084,8 @@ void PlayerController::stepChapter(int delta)
     setSegmentPrompt({});
     updateUiPositionTimer();
     m_seekWatchdogTimer.start();
-    if (mpvCommand({ QByteArrayLiteral("add"), QByteArrayLiteral("chapter"), QByteArray::number(delta) }))
+    if (mpvCommand({ QByteArrayLiteral("add"), QByteArrayLiteral("chapter"), QByteArray::number(delta) },
+            kSeekReply | m_positionTracker.issuedSeeks()))
         return;
     m_seekWatchdogTimer.stop();
     m_positionTracker.abandonSeeks();
@@ -4166,7 +4168,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_seekWatchdogTimer.start();
-    if (mpvCommand(buildSeekCommand(clampedTarget, flags)))
+    if (mpvCommand(buildSeekCommand(clampedTarget, flags), kSeekReply | m_positionTracker.issuedSeeks()))
         return true;
 
     m_seeking = false;
@@ -4198,7 +4200,7 @@ void PlayerController::flushPendingSeek()
     m_pendingSeekFlags.clear();
     m_seekWatchdogTimer.start();
     qInfo() << "player: dispatching deferred seek target=" << target << "flags=" << flags;
-    if (mpvCommand(buildSeekCommand(target, flags)))
+    if (mpvCommand(buildSeekCommand(target, flags), kSeekReply | m_positionTracker.issuedSeeks()))
         return;
 
     m_seeking = false;
@@ -4319,6 +4321,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
     case MPV_EVENT_SEEK:
         postMpvEvent(generation, [this]() {
             m_lastStall.invalidate();
+            m_positionTracker.seekStarted();
             // A command forwarded to mpv can seek without a Spool target.
             if (!m_segmentSeekFrom && m_positionTracker.hasPlaybackPosition()) {
                 m_segmentSeekFrom = m_positionTracker.position();
@@ -4404,6 +4407,11 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 if (m_initialTrackSelectionPending && m_initialSubtitleAdds > 0 && --m_initialSubtitleAdds == 0)
                     requestInitialTrackList();
             });
+            break;
+        }
+        if ((event->reply_userdata & kMpvReplyKindMask) == kSeekReply) {
+            const quint64 seek = event->reply_userdata & kMpvReplySerialMask;
+            postMpvEvent(generation, [this, seek] { m_positionTracker.seekQueued(seek); });
             break;
         }
         if ((event->reply_userdata & kMpvReplyKindMask) != kTransportLoadReply)

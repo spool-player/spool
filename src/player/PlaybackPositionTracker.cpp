@@ -11,8 +11,8 @@ void PlaybackPositionTracker::reset(double startSeconds)
     const double start = std::isfinite(startSeconds) ? qMax(0.0, startSeconds) : 0.0;
     m_confirmedSeconds = m_positionSeconds = start;
     m_durationSeconds = 0.0;
-    m_issuedSeeks = 0;
-    m_settledSeeks = 0;
+    // The count goes on, so a late answer cannot pass for a newer seek's.
+    m_startedSeeks = m_settledSeeks = m_issuedSeeks;
     m_hasMpvPosition = false;
     m_played = start <= 0.0;
     m_sought = false;
@@ -104,8 +104,7 @@ void PlaybackPositionTracker::expectNewPosition()
 
 void PlaybackPositionTracker::settleSeek()
 {
-    if (seekInFlight())
-        ++m_settledSeeks;
+    m_settledSeeks = qMax(m_settledSeeks, m_startedSeeks);
 }
 
 void PlaybackPositionTracker::abandonSeeks()

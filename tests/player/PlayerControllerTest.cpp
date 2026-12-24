@@ -1638,6 +1638,34 @@ void unseenEndIsNotAFinishedFilm(const QString& directory, NativeAppWindow& wind
     }
 }
 
+// Seeks that follow each other quickly end in one restart.
+void playedEndsAreFinished(const QString& directory, NativeAppWindow& window)
+{
+    const auto finishes = [&](int seconds, const QList<double>& seeks, const char *message) {
+        PlaybackSession session = audioSession(directory, QStringLiteral("played-end"), seconds, 6);
+        session.itemId = QStringLiteral("film");
+        session.runtimeTicks = qint64(seconds) * 10'000'000;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        bool ended = false;
+        bool finished = false;
+        QObject::connect(&player, &PlayerController::playbackStopped, &player,
+            [&](const QString&, qint64, bool, bool reachedEnd, quint64, bool autoAdvance) {
+                ended = true;
+                finished = reachedEnd && autoAdvance;
+            });
+        player.play(session);
+        waitUntil([&] { return player.positionSeconds() > 0.3; }, "the film plays");
+        for (const double seconds : seeks)
+            player.seek(seconds);
+        waitUntil([&] { return ended; }, "it ends");
+        require(finished, message);
+        player.teardownMpv();
+    };
+    finishes(40, { 38.3, 38.5 }, "two seeks and a second of film are a finished film");
+    finishes(40, { 5, 10, 20, 30, 38.5 }, "so are five");
+}
+
 void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
 {
     const PlaybackSession first = audioSession(directory, QStringLiteral("native-first"), 1);
@@ -3141,6 +3169,7 @@ SPOOL_TEST_MAIN("player-controller")
     runningOutOfDataStopsPlayback(directory.path(), window);
     nextEntryForgetsStalls(directory.path(), window);
     unseenEndIsNotAFinishedFilm(directory.path(), window);
+    playedEndsAreFinished(directory.path(), window);
     libraryItemKeepsItsPlaceWhenAFileTakesOver(directory.path(), window);
     looseFilesPlayAsWhatTheyHold(directory.path(), window);
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
