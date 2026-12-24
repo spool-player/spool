@@ -287,7 +287,7 @@ void failedDownloadsAndRetry()
                 && controller.bytesPerSecond() == 0,
             "download and SHA-256 failures discard the partial package");
         if (badHash)
-            require(controller.errorText().contains(QStringLiteral("SHA-256")), "hash mismatch is identified");
+            require(controller.errorText().contains(QStringLiteral("checksum")), "hash mismatch is identified");
         network.package = correct;
         network.packageStatus = 200;
         network.packageError = QNetworkReply::NoError;
