@@ -885,8 +885,9 @@ TestCase {
         preparePlayback()
         const item = page()
         verify(waitForRendering(item))
+        // The first frame can precede layout of the volume delegate.
+        tryVerify(() => findChild(item, "remoteVolume")?.width > 100)
         const slider = findChild(item, "remoteVolume")
-        verify(slider && slider.width > 100)
         mousePress(slider, slider.width / 4, slider.height / 2)
         verify(slider.dragging)
         remote.busy = remote.commandBusy = true
