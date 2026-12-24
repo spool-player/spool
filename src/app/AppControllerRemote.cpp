@@ -5,7 +5,6 @@
 #include "../common/AsyncTask.h"
 #include "../player/PlayQueueController.h"
 #include "../player/PlayerController.h"
-#include "../provider/ItemStateLedger.h"
 #include "../provider/SourceHub.h"
 #include "GroupPlaybackController.h"
 
@@ -57,13 +56,7 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
     }
     qint64 ticks = positionTicks.value_or(0);
     if (!positionTicks && !fromStart) {
-        const MovieItem& selected = items[size_t(startIndex)];
-        MovieItem item;
-        item.id = selected.id;
-        item.runtimeTicks = selected.runtimeTicks;
-        item.resumeTicks = selected.resumeTicks;
-        // A page can hand over a copy it made before the latest change.
-        m_ledger->overlay(item);
+        const MovieItem& item = items[size_t(startIndex)];
         ticks = isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks) ? item.resumeTicks : 0;
     }
     const auto selection = *destination;

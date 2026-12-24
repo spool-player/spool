@@ -1905,10 +1905,7 @@ void AppController::startQueuedPlayback(
     for (const PlaybackQueueItem& item : queue)
         itemIds.push_back(item.itemId);
 
-    MovieItem item = m_playQueue->currentItem();
-    // A page can queue a copy it made before the latest change.
-    if (!explicitPositionTicks && !fromStart)
-        m_ledger->overlay(item);
+    const MovieItem item = m_playQueue->currentItem();
     const qint64 startPositionTicks = explicitPositionTicks.value_or(
         fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks) ? 0 : item.resumeTicks);
     setBusy(true, QStringLiteral("Updating SyncPlay queue…"));
@@ -1935,14 +1932,10 @@ void AppController::playQueueCurrent(
     MovieItem item = m_playQueue->currentItem();
     if (item.id.isEmpty())
         return;
-    if (explicitPositionTicks) {
+    if (explicitPositionTicks)
         item.resumeTicks = std::max<qint64>(0, *explicitPositionTicks);
-    } else {
-        // A page can queue a copy it made before the latest change.
-        m_ledger->overlay(item);
-        if (fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks))
-            item.resumeTicks = 0;
-    }
+    else if (fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks))
+        item.resumeTicks = 0;
     m_upNextPolicy = {};
     m_activePlaybackItem = item;
     if (item.itemType == QStringLiteral("Movie") && item.people.isEmpty()) {
