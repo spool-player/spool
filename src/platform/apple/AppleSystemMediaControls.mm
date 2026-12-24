@@ -50,7 +50,7 @@ void AppleSystemMediaControls::updateNowPlaying()
         MPMediaItemPropertyTitle : title,
         MPMediaItemPropertyPlaybackDuration : @(player->durationSeconds()),
         MPNowPlayingInfoPropertyElapsedPlaybackTime : @(player->estimatedPositionSeconds()),
-        MPNowPlayingInfoPropertyPlaybackRate : @(player->paused() || player->buffering() ? 0.0 : player->effectivePlaybackSpeed()),
+        MPNowPlayingInfoPropertyPlaybackRate : @(player->positionAdvancing() ? player->effectivePlaybackSpeed() : 0.0),
         MPNowPlayingInfoPropertyIsLiveStream : @(player->durationSeconds() <= 0),
     };
 }
