@@ -280,6 +280,7 @@ Item {
         artworkUrl: visible && App.upNextItem.movieId ? Art.url(App.upNextItem, "landscape", root.dp(320)) : ""
         remainingSeconds: App.upNextRemainingSeconds
         progress: App.upNextProgress
+        hasCredits: App.upNextHasCredits
         onPlayNowRequested: App.playUpNext()
         onWatchCreditsRequested: App.watchUpNextCredits()
         onDismissed: App.dismissUpNext()
@@ -336,14 +337,32 @@ Item {
 
     // The shell's busy overlay stands down while the player owns the screen, so
     // a restart that keeps the player up — a quality change — needs to say so
-    // here, in the same badge SyncPlay waits behind.
+    // here, in the same badge SyncPlay waits behind. So does a stream that has
+    // run dry, once it is more than the short dip after a seek.
     Item {
         id: playbackBusyBadge
+        objectName: "playbackBusyBadge"
+
+        readonly property bool buffering: root.overlay.hasPlayer && root.overlay.player.buffering &&
+                                          !root.overlay.player.paused
+        property bool stalled: false
+        onBufferingChanged: {
+            stalled = false
+            if (buffering)
+                stallDelay.restart()
+            else
+                stallDelay.stop()
+        }
+        Timer {
+            id: stallDelay
+            interval: 700
+            onTriggered: playbackBusyBadge.stalled = true
+        }
 
         anchors.centerIn: parent
         width: root.dp(116)
         height: width
-        visible: App.busy && !syncPlayWaitingIcon.visible
+        visible: (App.busy || stalled) && !syncPlayWaitingIcon.visible
         z: 21
 
         Rectangle {
@@ -366,8 +385,10 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.bottom
             anchors.topMargin: root.dp(14)
-            visible: App.busyText.length > 0
-            text: App.busyText
+            objectName: "playbackBusyText"
+            visible: text.length > 0
+            text: App.busy ? App.busyText : playbackBusyBadge.stalled ? qsTr("Buffering %1%").arg(
+                                                                            root.overlay.player.bufferingPercent) : ""
             color: Theme.textSecondary
             font.pixelSize: root.dp(20)
             font.weight: Font.DemiBold

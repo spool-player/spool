@@ -1340,7 +1340,7 @@ void AppController::updateUpNext()
         emit upNextItemChanged();
     }
     const bool countdownChanged = m_upNextCountdown.remainingSeconds != countdown.remainingSeconds
-        || m_upNextCountdown.progress != countdown.progress;
+        || m_upNextCountdown.progress != countdown.progress || m_upNextCountdown.hasCredits != countdown.hasCredits;
     m_upNextCountdown = countdown;
     if (countdownChanged)
         emit upNextCountdownChanged();
