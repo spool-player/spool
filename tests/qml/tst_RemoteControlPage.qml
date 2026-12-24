@@ -856,6 +856,7 @@ TestCase {
         const list = findChild(item, "remoteControlsList")
         const chooser = item.rows.findIndex(row => row.key === "chooser")
         verify(chooser > 0)
+        tryVerify(() => list.itemAtIndex(chooser) !== null)
         for (let i = 0; i <= chooser; ++i) {
             const delegate = list.itemAtIndex(i)
             verify(delegate && delegate.y + delegate.height <= list.height, item.rows[i].key)
