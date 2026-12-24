@@ -159,15 +159,21 @@ SPOOL_TEST_MAIN("remote-targets")
     require(remote.state().value("item").toMap().value("id") == hub.scoped(account, "a-movie")
             && !remote.state().contains("volume"),
         "media IDs are account scoped and unknown volume is not fabricated");
+    QString observedOwner;
     QString observedTarget;
     const auto remoteEvents = QObject::connect(
         &hub, &SourceHub::accountEvent, [&](const QString& owner, const QString& type, const QVariantMap& payload) {
-            if (owner == account && type == "remoteChanged")
+            if (type == "remoteChanged") {
+                observedOwner = owner;
                 observedTarget = payload.value("targetId").toString();
+            }
         });
     publish({ { "targetId", "b" } });
-    waitUntil([&] { return observedTarget == targetB; }, "outbound events cross the hub with scoped target identity");
+    waitUntil([&] { return observedOwner == account && observedTarget == targetB; },
+        "outbound events cross the hub with scoped target identity");
     QCoro::waitFor(hub.call(accounts[1], "publish", { { "targetId", "a" } }));
+    waitUntil([&] { return observedOwner == accounts[1] && observedTarget == hub.scoped(accounts[1], "a"); },
+        "the other account's event reaches the hub");
     require(stats().value("stateReads").toList().isEmpty(),
         "another target or another account cannot invalidate the selected target");
     QObject::disconnect(remoteEvents);
