@@ -315,6 +315,10 @@ void pressedChannelsExplainThemselves(Fixture& f)
     QStringList toasts;
     const auto listening = QObject::connect(
         f.app.get(), &AppController::toastMessage, [&toasts](const QString& message, bool) { toasts.append(message); });
+    const auto retries = QObject::connect(f.app.get(), &AppController::playbackRetryMessageChanged, [&] {
+        if (!f.app->playbackRetryMessage().isEmpty())
+            toasts.append(f.app->playbackRetryMessage());
+    });
     const auto problemOf = [&](const std::function<void()>& play) {
         f.app->dismissPlayProblem();
         const int before = f.resolves();
@@ -328,8 +332,9 @@ void pressedChannelsExplainThemselves(Fixture& f)
     require(problemOf([&] { f.app->playFromModel(&row, 0); }) == row.movieAt(0).id && toasts.isEmpty(),
         "a programme on now explains itself, not its channel");
     Access::playing(*f.app, *f.player, one);
-    require(problemOf([&] { live->channelUp(); }).isEmpty() && toasts.size() == 1, "zapping toasts");
+    require(problemOf([&] { live->channelUp(); }).isEmpty() && toasts.size() == 1, "zapping toasts once");
     QObject::disconnect(listening);
+    QObject::disconnect(retries);
 }
 
 void programmeDetails(Fixture& f)

@@ -160,6 +160,9 @@ export function createSource(configuration, host) {
                 details: ['Example Add-on'], action: 'settings', actionLabel: 'Set a streaming server'}};
         if (mode === 'invalid')
             return {unavailable: {code: 'Not A Code', severity: 'warning', summary: 'Shown nowhere.'}};
+        if (mode === 'broken')
+            return {url: configuration.media + '.gone', playMethod: 'DirectPlay',
+                streams: [{index: 0, type: 'Audio', codec: 'pcm_s16le', default: true}]};
         if (mode !== 'play')
             throw new Error(mode);
         if (configuration.languages)
@@ -214,6 +217,10 @@ export function createSource(configuration, host) {
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
         QObject::connect(
             app.get(), &AppController::toastMessage, [this](const QString& message, bool) { toasts.append(message); });
+        QObject::connect(app.get(), &AppController::playbackRetryMessageChanged, [this] {
+            if (!app->playbackRetryMessage().isEmpty())
+                toasts.append(app->playbackRetryMessage());
+        });
         // As main.cpp connects them.
         QObject::connect(registry.get(), &ProviderRegistry::problem, app.get(), &AppController::showAccountProblem);
         QObject::connect(hub.get(), &SourceHub::homeProvidersChanged, [this] { ++accountChanges; });
@@ -879,6 +886,62 @@ void signingInGoesOnWithThePlay()
     require(f.resolves(f.den) == before, "a sign-in finished later does not take the player over");
 }
 
+// Three answers, and never two for one failure.
+void everyFailureHasOneAnswer()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+    f.findCopies("same film", a, 2);
+
+    // The viewer's Play, whose file never opens.
+    f.mode(f.den, "broken");
+    f.app->playItemId(a);
+    waitUntil([&] { return !f.problem().isEmpty(); }, "a file that never opens gets the dialog");
+    turn(100);
+    require(f.problem().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty(),
+        "and no toast with Try again next to it");
+    require(!f.app->property("busy").toBool() && !f.app->playbackRetrying()
+            && !f.app->property("playbackTransition").toBool(),
+        "nothing keeps loading");
+    require(f.otherSource().value(QStringLiteral("itemId")).toString() == b,
+        "the other copy is offered for a broken file too");
+    f.app->playOtherSource();
+    waitUntil([&] { return f.player->fileLoaded() && f.player->playbackItemId() == b; }, "the other copy plays");
+    require(f.problem().isEmpty() && f.toasts.isEmpty(), "its start ends the attempt");
+
+    // Playback that had started and broke.
+    f.player->stopWithReason(QStringLiteral("the stream broke"));
+    emit f.player->playbackLoadFailed(b, 250'000'000, QStringLiteral("Stream lost"), false, -1, -1, std::nullopt);
+    turn(100);
+    require(f.toasts.size() == 1 && !f.app->playbackRetryMessage().isEmpty() && f.problem().isEmpty(),
+        "a stream that breaks offers Try again once, without the dialog");
+
+    // The account's own notice adds nothing while Spool reconnects.
+    f.toasts.clear();
+    f.mode(f.loft, "http_500");
+    f.configure(f.loft, "holdNext", {});
+    emit f.player->playbackInterrupted(b, 250'000'000, true, std::nullopt);
+    require(f.app->playbackRetrying(), "Spool reconnects on its own");
+    f.app->showAccountProblem(QStringLiteral("Can't connect to Loft."), true, f.loft);
+    require(f.toasts.isEmpty(), "the account's notice waits for the reconnect");
+    turn(50);
+    f.configure(f.loft, "release", {});
+    waitUntil([&] { return !f.app->property("busy").toBool(); }, "the reconnect gives up");
+    require(f.toasts.size() == 1 && !f.app->playbackRetryMessage().isEmpty() && f.problem().isEmpty(),
+        "a reconnect that gives up offers Try again once");
+
+    // Something that went on by itself.
+    f.toasts.clear();
+    f.app->stopPlayback();
+    f.mode(f.den, "http_403");
+    f.app->playQueue()->playNow({ QCoro::waitFor(f.hub->fetchItemDetails(a)) }, 0, false);
+    f.app->playQueueItem(0);
+    waitUntil([&] { return !f.toasts.isEmpty(); }, "a queue step that fails toasts");
+    turn(100);
+    require(f.toasts.size() == 1 && f.problem().isEmpty(), "once, without the dialog");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("play-problem")
@@ -890,7 +953,8 @@ SPOOL_TEST_MAIN("play-problem")
     std::setlocale(LC_NUMERIC, "C");
     void (*const cases[])() { onePressIsOneAnswer, historyStaysOnThisDevice, theButtonPlaysTheCopyItNames,
         theOtherCopyResumesWhereTheViewerWas, everyCopyRefusesOnce, theDialogGoesWhenSomethingElsePlays,
-        containersExplainThemselves, onePlayAtATime, recoveryWaitsForTheDialog, signingInGoesOnWithThePlay };
+        containersExplainThemselves, onePlayAtATime, recoveryWaitsForTheDialog, signingInGoesOnWithThePlay,
+        everyFailureHasOneAnswer };
     for (const auto run : cases)
         run();
     std::cout << "play-problem: one explained answer per failed Play, kept until it no longer holds\n";

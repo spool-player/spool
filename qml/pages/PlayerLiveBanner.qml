@@ -99,6 +99,7 @@ Item {
             }
             AppText {
                 objectName: "liveChannelName"
+                visible: text.length > 0
                 Layout.fillWidth: true
                 text: String(root.channel.title || "")
                 font.pixelSize: Metrics.scaled(20)

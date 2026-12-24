@@ -36,6 +36,15 @@ void AppController::connectPlayProblems()
             [&restarted](const QString& accountId, const QVariantList&) { return accountId == restarted; });
         offerOtherSource();
     });
+    connect(m_player, &PlayerController::playbackStateChanged, this, [this] {
+        if (!m_openingItemId.isEmpty() && m_player->fileLoaded() && m_player->playbackItemId() == m_openingItemId)
+            playStarted(std::exchange(m_openingItemId, {}));
+    });
+    // Leaving the player before the file opens calls the Play off.
+    connect(m_player, &PlayerController::stopRequested, this, [this] {
+        if (!m_openingItemId.isEmpty())
+            endViewerPlay();
+    });
     connect(m_player, &PlayerController::tracksChanged, this, [this] {
         if (m_player->sessionActive() && m_player->fileLoaded() && !m_player->playbackItemId().isEmpty())
             m_playedTracks.insert(m_player->playbackItemId(), m_player->selectedTrackPreferences());
@@ -102,7 +111,8 @@ void AppController::beginViewerPlay(ViewerPlay play)
 {
     dismissPlayProblem();
     forgetPlayForSignIn();
-    const bool changed = m_viewerPlay.itemId != play.itemId;
+    const bool changed = m_viewerPlay.itemId != play.itemId || !m_openingItemId.isEmpty();
+    m_openingItemId.clear();
     m_viewerPlay = std::move(play);
     m_viewerPlay.playedId = m_viewerPlay.itemId;
     m_viewerPlay.refusals = std::exchange(m_carriedRefusals, {});
@@ -147,6 +157,7 @@ void AppController::endViewerPlay()
     if (m_viewerPlay.itemId.isEmpty())
         return;
     m_viewerPlay = {};
+    m_openingItemId.clear();
     emit startingPlayItemIdChanged();
 }
 
@@ -199,8 +210,12 @@ bool AppController::viewerPlayFailed(const QString& playedId, const std::excepti
 
 void AppController::showAccountProblem(const QString& message, bool background, const QString& accountId)
 {
-    if (background && m_busy && !accountId.isEmpty() && !m_viewerPlay.itemId.isEmpty()
-        && m_provider->accountOf(m_viewerPlay.itemId) == accountId)
+    // The Play that is starting, or the stream that is reconnecting, gives its
+    // own answer about this account.
+    const QString asked = !m_viewerPlay.itemId.isEmpty() ? m_viewerPlay.itemId
+        : m_playbackRetrying                             ? m_activePlaybackItem.id
+                                                         : QString();
+    if (background && !accountId.isEmpty() && !asked.isEmpty() && m_provider->accountOf(asked) == accountId)
         return;
     showProblem(message, background);
 }

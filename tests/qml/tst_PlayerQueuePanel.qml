@@ -19,6 +19,21 @@ TestCase {
     Item {
         id: returnFocus
     }
+    TestScreenshot {
+        id: screenshot
+    }
+    Component {
+        id: framedPanelComponent
+        Rectangle {
+            property alias queuePanel: innerPanel
+            color: "#141820"
+            Pages.PlayerQueuePanel {
+                id: innerPanel
+                anchors.fill: parent
+                overlay: overlayFixture
+            }
+        }
+    }
     QtObject {
         id: overlayFixture
         property bool syncPlayActive: false
@@ -39,7 +54,8 @@ TestCase {
             jumped(row)
         }
         function removeQueueItem(row) {
-            PlayQueue.removeItem(row)
+            if (!overlayFixture.syncPlayActive)
+                PlayQueue.removeItem(row)
             removed(row)
         }
         function previewQueueMoveRange(from, count, to) {
@@ -85,6 +101,7 @@ TestCase {
         SurfaceFixture.install("App", app)
     }
     function init() {
+        overlayFixture.syncPlayActive = false
         ThemeModule.Metrics.keyboardFocusActive = true
         ThemeModule.Theme.reducedMotion = true
         SurfaceFixture.resetQueue()
@@ -278,5 +295,249 @@ TestCase {
         compare(PlayQueue.repeatMode, data.mode)
         compare(PlayQueue.shuffled, data.shuffled)
         verify(list.activeFocus)
+    }
+
+    function test_remoteRightThenOkRemovesWithoutPointer() {
+        const previousTv = Platform.isTV
+        Platform.isTV = true
+        try {
+            panel.focusRow(1)
+            tryVerify(() => list.currentItem !== null && !list.currentItem.pointerEnabled)
+            const row = list.currentItem
+            PlayQueue.shuffled = true
+            const shuffle = findChild(panel, "queueShuffleButton")
+            const remove = Utils.find(row, item => item.accessibleName === "Remove from queue")
+            verify(remove)
+            verify(remove.visible)
+            verify(panel.routeKey(Qt.Key_Right, "press", false))
+            verify(row.removeFocused)
+            compare(shuffle.background.border.width, 0, "shuffle state must not look like focus")
+            compare(remove.background.border.width, ThemeModule.Theme.focusBorderWidth)
+            verify(panel.routeKey(Qt.Key_Left, "press", false))
+            verify(!row.removeFocused)
+            compare(dismissSpy.count, 0)
+            verify(panel.routeKey(Qt.Key_Right, "press", false))
+            verify(row.removeFocused)
+            panel.activate()
+            compare(removeSpy.count, 1)
+            compare(removeSpy.signalArguments[0][0], 1)
+            tryCompare(list, "count", 3)
+            compare(list.currentIndex, 1)
+            verify(list.activeFocus)
+            verify(!list.currentItem.removeFocused)
+        } finally {
+            Platform.isTV = previousTv
+        }
+    }
+
+    function test_rowRingFitsTheList() {
+        const row = list.currentItem
+        waitForRendering(row)
+        const ring = Utils.find(row, item => item.border && item.border.width > 0 && item.visible && item.width
+                                             >= row.width)
+        verify(ring)
+        const left = ring.mapToItem(list, 0, 0).x
+        verify(left >= 0 && left + ring.width <= list.width, "the list must not clip either side of the ring")
+    }
+
+    function test_touchRowsExposeRemoveWithoutHover() {
+        const previousTouch = Platform.touchscreen
+        Platform.touchscreen = true
+        try {
+            panel.focusRow(2)
+            tryVerify(() => list.currentItem !== null && list.currentIndex === 2)
+            const row = list.currentItem
+            const remove = Utils.find(row, item => item.accessibleName === "Remove from queue")
+            verify(remove)
+            verify(remove.visible)
+            // A stationary hold still selects the row without playing it.
+            const otherRow = list.itemAtIndex(0)
+            verify(otherRow)
+            const otherRemove = Utils.find(otherRow, item => item.accessibleName === "Remove from queue")
+            verify(otherRemove && otherRemove.visible, "touch users see Remove before selecting the row")
+            mousePress(otherRow, otherRow.width / 2, otherRow.height / 2)
+            tryCompare(list, "currentIndex", 0)
+            mouseRelease(otherRow, otherRow.width / 2, otherRow.height / 2)
+            compare(list.currentIndex, 0)
+            compare(jumpSpy.count, 0)
+
+            // Remove a different row directly without first jumping to it.
+            mouseClick(remove, remove.width / 2, remove.height / 2)
+            compare(jumpSpy.count, 0)
+            compare(removeSpy.count, 1)
+            compare(removeSpy.signalArguments[0][0], 2)
+            tryCompare(list, "count", 3)
+            compare(list.currentIndex, 2)
+            verify(list.activeFocus)
+        } finally {
+            Platform.touchscreen = previousTouch
+        }
+    }
+
+    function test_removeLastAndOnlyItemSettlesFocus() {
+        panel.focusRow(3)
+        tryVerify(() => list.currentIndex === 3)
+        verify(panel.routeKey(Qt.Key_Right, "press", false))
+        panel.activate()
+        tryCompare(list, "count", 3)
+        compare(list.currentIndex, 2)
+        verify(list.activeFocus)
+
+        // Remove down to empty: focus lands on Add to queue rather than getting lost.
+        while (list.count > 0) {
+            verify(panel.routeKey(Qt.Key_Right, "press", false))
+            panel.activate()
+        }
+        tryCompare(list, "count", 0)
+        const add = Utils.find(panel, item => item.text === "Add to queue" && item.clicked !== undefined)
+        verify(add)
+        verify(add.activeFocus)
+    }
+
+    function test_groupRefusalCannotMoveFocusAfterClosing() {
+        overlayFixture.syncPlayActive = true
+        panel.focusRow(2)
+        panel.removeAtOutlineRow(2)
+        panel.dismissed()
+        tryVerify(() => returnFocus.activeFocus)
+        compare(panel.pendingRemoval, null)
+        panel.visible = true
+        panel.focusRow(0)
+        PlayQueue.removeItem(2)
+        tryCompare(list, "count", 3)
+        compare(list.currentIndex, 0)
+    }
+
+    function test_unrelatedGroupChangeCancelsRemovalFocus() {
+        overlayFixture.syncPlayActive = true
+        panel.focusRow(2)
+        panel.removeAtOutlineRow(2)
+        panel.focusRow(0)
+        returnFocus.forceActiveFocus()
+        PlayQueue.removeItem(3)
+        tryCompare(list, "count", 3)
+        waitForRendering(panel)
+        verify(returnFocus.activeFocus)
+        compare(list.currentIndex, 0)
+    }
+
+    function test_removePlayingAndGroupSessionUsesSamePath() {
+        // Playing item (row 0) uses App.removeQueueItem and keeps focus on row 0.
+        panel.focusRow(0)
+        tryVerify(() => list.currentItem && list.currentItem.current)
+        verify(panel.routeKey(Qt.Key_Right, "press", false))
+        panel.activate()
+        compare(removeSpy.count, 1)
+        compare(removeSpy.signalArguments[0][0], 0)
+        tryCompare(list, "count", 3)
+        compare(list.currentIndex, 0)
+        verify(list.activeFocus)
+
+        // Group session delegates removal to App.removeQueueItem; when the group
+        // broadcast removes the last row asynchronously, focus lands on the new last row.
+        overlayFixture.syncPlayActive = true
+        try {
+            panel.focusRow(2)
+            tryVerify(() => list.currentIndex === 2)
+            verify(panel.routeKey(Qt.Key_Right, "press", false))
+            panel.activate()
+            compare(removeSpy.count, 2)
+            compare(removeSpy.signalArguments[1][0], 2)
+            compare(list.count, 3)
+            PlayQueue.removeItem(2)
+            tryCompare(list, "count", 2)
+            compare(list.currentIndex, 1)
+            verify(list.activeFocus)
+        } finally {
+            overlayFixture.syncPlayActive = false
+        }
+    }
+
+    function test_shuffleHeaderButtonTogglesAndHidesForSingleOrGroup() {
+        const shuffleBtn = Utils.find(panel, item => item.objectName === "queueShuffleButton")
+        verify(shuffleBtn, "queue panel header exposes shuffle IconButton")
+        verify(shuffleBtn.visible)
+        verify(!shuffleBtn.selected)
+        verify(!PlayQueue.shuffled)
+
+        // Pointer/touch click toggles PlayQueue.shuffled.
+        mouseClick(shuffleBtn, shuffleBtn.width / 2, shuffleBtn.height / 2)
+        verify(PlayQueue.shuffled)
+        verify(shuffleBtn.selected)
+
+        // Remote: Up from row 0 focuses shuffle button, OK toggles, Down returns to list.
+        panel.focusRow(0)
+        tryVerify(() => list.activeFocus && list.currentIndex === 0)
+        verify(panel.routeKey(Qt.Key_Up, "press", false))
+        verify(shuffleBtn.activeFocus)
+        panel.activate()
+        verify(!PlayQueue.shuffled)
+        verify(!shuffleBtn.selected)
+        verify(panel.routeKey(Qt.Key_Down, "press", false))
+        verify(list.activeFocus)
+        compare(list.currentIndex, 0)
+
+        // Hidden while a group session owns the queue.
+        overlayFixture.syncPlayActive = true
+        verify(!shuffleBtn.visible)
+        overlayFixture.syncPlayActive = false
+        verify(shuffleBtn.visible)
+
+        // Hidden for a single-item queue.
+        while (PlayQueue.count > 1)
+            PlayQueue.removeItem(PlayQueue.count - 1)
+        tryCompare(list, "count", 1)
+        verify(!shuffleBtn.visible)
+    }
+
+    function test_captureQueueScreenshots() {
+        if (!TestScreenshots.directory)
+            return
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        const previousZoom = ThemeModule.Metrics.zoomPercent
+        const previousW = ThemeModule.Metrics.viewportWidth
+        const previousH = ThemeModule.Metrics.viewportHeight
+
+        function capture(name, w, h, zoom, isTv, isTouch, focusRemove) {
+            Platform.isTV = isTv
+            Platform.touchscreen = isTouch
+            ThemeModule.Metrics.viewportWidth = w
+            ThemeModule.Metrics.viewportHeight = h
+            ThemeModule.Metrics.zoomPercent = zoom
+            ThemeModule.Metrics.coarsePointer = isTouch
+            SurfaceFixture.resetQueue()
+            PlayQueue.shuffled = true
+            const frame = createTemporaryObject(framedPanelComponent, testCase, {
+                                                    "width": w,
+                                                    "height": h
+                                                })
+            verify(frame)
+            const qp = frame.queuePanel
+            const lv = Utils.list(qp)
+            tryCompare(lv, "count", 4)
+            qp.focusRow(1)
+            tryVerify(() => lv.currentItem !== null && lv.activeFocus)
+            if (focusRemove)
+                qp.routeKey(Qt.Key_Right, "press", false)
+            waitForRendering(frame)
+            screenshot.save(testCase, frame, name)
+            frame.destroy()
+        }
+
+        try {
+            capture("queue-touch-412x915", 412, 915, 100, false, true, false)
+            capture("queue-touch-412x915-150", 412, 915, 150, false, true, false)
+            capture("queue-desktop-1440x900", 1440, 900, 100, false, false, false)
+            capture("queue-tv-1920x1080", 1920, 1080, 100, true, false, true)
+            capture("queue-tv-1920x1080-150", 1920, 1080, 150, true, false, true)
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+            ThemeModule.Metrics.zoomPercent = previousZoom
+            ThemeModule.Metrics.viewportWidth = previousW
+            ThemeModule.Metrics.viewportHeight = previousH
+            ThemeModule.Metrics.coarsePointer = false
+        }
     }
 }

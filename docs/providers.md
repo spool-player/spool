@@ -209,8 +209,10 @@ restarts. Play from, Try again and Sign in again all go on with one request
 subtitle choice, and whether it must stay on this device. The problem
 belongs to the title that was pressed, also when another item plays for it: a
 programme's channel, or the file that holds a double episode. A Play the viewer
-calls off says nothing. Queue steps, channel zapping, remote commands and
-launches from outside still toast.
+calls off says nothing. A file that resolves but never opens counts as a Play
+that did not start. Playback that breaks later, queue steps, channel zapping,
+remote commands and launches from outside get one toast with Try again instead;
+`AppController::playbackStartFailed` holds that rule.
 A playable kind of item whose source sends `playable: false`
 (`MovieItem.lookupOnly`) shows "{source} lists this title but has nothing to
 play for it." in place of Play and Restart, then the account's first warning or
