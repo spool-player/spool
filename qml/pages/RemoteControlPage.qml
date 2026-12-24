@@ -351,13 +351,16 @@ FocusScope {
         if (!focused && !headerFocused) {
             if (attached && edit?.key === focusedKey) {
                 // Replacing a queue can give every occurrence a new ID.
-                // Only keep a move button if the intended item arrived.
                 const destination = remote.queue[Math.min(edit.index, remote.queue.length - 1)]
-                const keepMove = edit.action !== "remove" && queueAction === edit.action && edit.itemId
-                      && remote.queue[edit.index]?.itemId === edit.itemId
+                // A failed poll can empty the list until the edit reloads it.
+                if (!destination && (remote.commandBusy || remote.queueBusy))
+                    return
+                const selectedAction = queueAction
+                const moved = edit.action !== "remove" && edit.itemId && remote.queue[edit.index]?.itemId
+                      === edit.itemId
                 focusedKey = destination ? "entry:" + destination.entryId : "queue"
-                if (keepMove)
-                    queueAction = edit.action
+                if (moved)
+                    queueAction = selectedAction
             } else if (attached && focusedKey.startsWith("entry:")) {
                 const next = rows[menuAnchor]?.entry ? rows[menuAnchor] : rows[menuAnchor - 1]
                 focusedKey = next?.entry ? next.key : "queue"
@@ -378,7 +381,7 @@ FocusScope {
                             editingKey = ""
                             focusMenu(lastFocusedIndex)
                         }
-    onTransportChanged: if (!headerFocused && focusedIndex < 0 && rows.length)
+    onTransportChanged: if (!headerFocused && focusedIndex < 0 && rows.length && pendingEdit?.key !== focusedKey)
                             focusMenu(lastFocusedIndex)
     function revealFocusedRow() {
         if (visible && Metrics.keyboardFocusActive && focusedIndex >= 0) {

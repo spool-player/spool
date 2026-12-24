@@ -408,6 +408,65 @@ TestCase {
         compare(remote.sent[1].index, 2)
     }
 
+    function test_changeButtonDuringMove_data() {
+        return [
+                    {
+                        tag: "left",
+                        key: Qt.Key_Left,
+                        button: "up",
+                        command: "queueMove"
+                    },
+                    {
+                        tag: "right",
+                        key: Qt.Key_Right,
+                        button: "remove",
+                        command: "queueRemove"
+                    }
+                ]
+    }
+
+    function test_changeButtonDuringMove(data) {
+        const item = openQueue(5)
+        direction(item, Qt.Key_Down)
+        direction(item, Qt.Key_Right)
+        direction(item, Qt.Key_Right)
+        item.activate()
+        remote.commandBusy = true
+        direction(item, data.key)
+        compare(item.queueAction, data.button)
+        const entries = remote.queue.slice()
+        entries.splice(2, 0, entries.splice(1, 1)[0])
+        remote.commandBusy = false
+        remote.queue = replaceIds(entries)
+        compare(item.focusedKey, "entry:new2")
+        compare(item.queueAction, data.button)
+        item.activate()
+        compare(remote.sent[1].action, data.command)
+        compare(remote.sent[1].entryId, "new2")
+    }
+
+    function test_failedPollDuringMove() {
+        const item = openQueue(5)
+        const entries = remote.queue.slice()
+        direction(item, Qt.Key_Right)
+        item.activate()
+        remote.commandBusy = true
+        remote.queueBusy = true
+        remote.queueBusy = false
+        remote.queue = []
+        wait(0)
+        remote.commandBusy = false
+        remote.queueBusy = true
+        remote.state = Object.assign({}, remote.state, {
+                                         currentEntryId: "new0"
+                                     })
+        entries.splice(1, 0, entries.shift())
+        remote.queue = replaceIds(entries)
+        remote.queueBusy = false
+        compare(item.focusedKey, "entry:new1")
+        compare(item.queueAction, "down")
+    }
+
     function test_uncertainMoveUsesDestinationWithoutButton() {
         const item = openQueue(5)
         direction(item, Qt.Key_Right)
