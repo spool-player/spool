@@ -29,6 +29,9 @@ TestCase {
         property string title: ""
         property bool paused: false
         property bool buffering: false
+        property bool seekable: true
+        property real durationSeconds: 120
+        property real positionSeconds: 30
     }
 
     QtObject {
@@ -38,6 +41,12 @@ TestCase {
         property var state: ({})
         property string problem: ""
         property bool busy: false
+        property bool commandBusy: false
+        property string runtimeTicks: "1000000000"
+        property string positionTicks: "200000000"
+        function seekRelativeMs(delta) {
+            sent = sent.concat([delta])
+        }
         property var sent: []
         function send(command) {
             sent = sent.concat([command.action])
@@ -68,6 +77,7 @@ TestCase {
             property int remoteExpansions: 0
             property int localToggles: 0
             property int localStops: 0
+            property int localSkip: 0
             activeTarget: miniPlayer.activeFocus ? miniPlayer : null
 
             Item {
@@ -108,6 +118,7 @@ TestCase {
                         ++fixture.localToggles
                         player.paused = !player.paused
                     }
+                    onSkipLocalRequested: seconds => fixture.localSkip += seconds
                     onStopLocalRequested: {
                         ++fixture.localStops
                         testCase.endLocal()
@@ -124,7 +135,10 @@ TestCase {
         player.buffering = false
         remote.disconnectTarget()
         remote.busy = false
+        remote.commandBusy = false
         remote.sent = []
+        Metrics.pixelsPerMm = 3.8
+        Metrics.baselinePx = 1440
         Metrics.viewportWidth = 1200
         Metrics.viewportHeight = 720
         Metrics.zoomPercent = 100
@@ -180,6 +194,7 @@ TestCase {
         compare(bar.y + bar.height, fixture.height)
         compare(fixture.browsingArea.y + fixture.browsingArea.height, bar.y)
         compare(fixture.nav.y, 0)
+        waitForRendering(bar)
         const cover = findChild(bar, "miniPlayerArtwork")
         verify(cover.visible)
         compare(cover.fallbackIcon, "music_note")
@@ -277,6 +292,63 @@ TestCase {
         verify(stop.height >= Metrics.touchTargetPx)
     }
 
+    function test_skipLayoutAndProgress() {
+        Metrics.mobileLayout = true
+        Metrics.coarsePointer = true
+        Metrics.baselinePx = 720
+        Metrics.pixelsPerMm = 6.3
+        const fixture = createFixture()
+        const bar = fixture.bar
+        selectRemote("playing", ["seek", "pause", "stop"])
+        const back = findChild(bar, "miniPlayerBack")
+        const forward = findChild(bar, "miniPlayerForward")
+        const toggle = findChild(bar, "miniPlayerToggle")
+        const stop = findChild(bar, "miniPlayerStop")
+        const title = findChild(bar, "miniPlayerTitle")
+        const expand = findChild(bar, "miniPlayerExpand")
+        const line = findChild(bar, "miniPlayerProgress")
+        verify(back && forward && line)
+        for (const size of [[384, 900], [412, 915], [915, 412], [1047, 790], [790, 1047], [1280, 800], [1920, 1080]]) {
+            Metrics.viewportWidth = fixture.width = size[0]
+            Metrics.viewportHeight = fixture.height = size[1]
+            waitForRendering(bar)
+            verify(title.width >= Metrics.scaled(100))
+            verify(title.height >= title.contentHeight)
+            compare(stop.visible, size[0] >= 790)
+            let right = 0
+            for (const control of [expand, back, toggle, forward, stop].filter(button => button.visible)) {
+                verify(control.width >= Metrics.touchTargetPx && control.height >= Metrics.touchTargetPx)
+                verify(control.x >= right && control.x + control.width <= bar.width)
+                right = control.x + control.width
+            }
+            fuzzyCompare(line.width, bar.width * 0.2, 1)
+        }
+        fixture.width = 412
+        fixture.height = testCase.height
+        Metrics.viewportWidth = 412
+        Metrics.viewportHeight = 915
+        waitForRendering(bar)
+        remote.busy = true
+        mouseClick(forward)
+        mouseClick(forward)
+        mouseClick(back)
+        compare(remote.sent, [10000, 10000, -10000])
+        remote.busy = false
+        expand.forceActiveFocus()
+        keyClick(Qt.Key_Right)
+        verify(back.activeFocus)
+        keyClick(Qt.Key_Return)
+        compare(remote.sent[3], -10000)
+        startLocal()
+        verify(bar.minimizeLocal())
+        waitForPolish(bar)
+        fuzzyCompare(line.width, bar.width / 4, 1)
+        mouseClick(back)
+        compare(fixture.localSkip, -10)
+        mouseClick(forward)
+        compare(fixture.localSkip, 0)
+    }
+
     function test_keyboardAvoidance() {
         const fixture = createFixture({
                                           width: 360,
@@ -341,13 +413,16 @@ TestCase {
         verify(toggle.enabled)
         verify(!stop.enabled)
         remote.busy = true
+        verify(toggle.enabled)
+        remote.commandBusy = true
         verify(!toggle.enabled)
         selectRemote("playing")
         verify(!toggle.enabled)
         verify(!stop.enabled)
-        remote.busy = false
+        remote.commandBusy = false
         verify(toggle.enabled)
         verify(stop.enabled)
+        remote.busy = false
         selectRemote("stopped")
         compare(bar.height, 0)
 

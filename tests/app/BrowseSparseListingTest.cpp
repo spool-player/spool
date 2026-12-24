@@ -1,4 +1,5 @@
 #include "app/BrowseSessionController.h"
+#include "provider/ItemStateLedger.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -205,7 +206,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         QStringLiteral("a"), QStringLiteral("q"), QStringLiteral("wzz") };
 
     {
-        Spool::MovieGridModel model;
+        Spool::MovieGridModel model { nullptr };
         const int count = std::numeric_limits<int>::max();
         model.beginSparse(count);
         model.setRows(count - 1, { titleItem(QStringLiteral("last"), 1), titleItem(QStringLiteral("extra"), 2) });
@@ -215,7 +216,8 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // A seekable first page with more rows behind it holds only that page.
     {
-        BrowseSessionController session(nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         int indexRequests = 0;
         QObject::connect(&session, &BrowseSessionController::indexRequested, [&indexRequests] { ++indexRequests; });
         const auto titles = libraryTitles(false);
@@ -240,7 +242,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         require(session.items()->movieAt(1222).title == titles[1222], "block lands on its own rows");
         require(!session.items()->isLoaded(700), "rows far from the viewport stay unloaded");
 
-        session.items()->updateFavorite(QStringLiteral("id1222"), true);
+        session.items()->applyUserState(QStringLiteral("id1222"), { .favorite = true });
         require(session.items()->movieAt(1222).favorite, "sparse rows take user state updates");
 
         // Scrolling through the library keeps memory to the budget.
@@ -276,7 +278,8 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
     // A jump the view has left gives up its fetches, so the next jump is not
     // queued behind rows nobody is looking at any more.
     {
-        BrowseSessionController session(nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         const auto titles = libraryTitles(false);
         FakeServer server(session, titles);
         openLibrary(session, titles, false);
@@ -301,7 +304,8 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // A block on screen that fails is asked for again without the view moving.
     {
-        BrowseSessionController session(nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         const auto titles = libraryTitles(false);
         FakeServer server(session, titles);
         openLibrary(session, titles, false);
@@ -318,7 +322,8 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // Cancelling retries or beginning a refresh stops queued sparse block and index retries.
     {
-        BrowseSessionController session(nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         int indexRequests = 0;
         QObject::connect(&session, &BrowseSessionController::indexRequested, [&indexRequests] { ++indexRequests; });
         const auto titles = libraryTitles(false);
@@ -338,9 +343,83 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
             "cancelled block and index retries do not fire after leaving the grid or starting playback");
     }
 
+    // Once any row may have changed, a refresh reaches those further down too:
+    // at once what is on screen, the rest when it is shown again.
+    {
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
+        const auto titles = libraryTitles(false);
+        FakeServer server(session, titles);
+        openLibrary(session, titles, false);
+        server.loadViewport(1210, 1245);
+        server.loadViewport(610, 645);
+        server.titles[1222] += QStringLiteral(" renamed");
+        server.titles[622] += QStringLiteral(" renamed");
+        const auto refresh = [&] {
+            session.beginRefresh();
+            session.setPage(serverPage(server.titles, 0), session.cacheKey(), false);
+        };
+        session.noteContentChanged();
+        refresh();
+        require(server.requests.empty(), "a change to one item fetches the first page only");
+        session.noteContentChanged(BrowseSessionController::Outdated::All);
+        refresh();
+        require(!server.requests.empty() && server.requests.front() == 600 && session.items()->isLoaded(622),
+            "the rows on screen stay until they are fetched again");
+        server.deliverAll();
+        require(session.items()->movieAt(622).title == server.titles[622]
+                && session.items()->movieAt(1222).title == titles[1222],
+            "and then show what changed, before rows nobody looks at");
+        session.prefetchVisibleRange(1210, 1245);
+        server.awaitRequest();
+        server.deliverAll();
+        require(session.items()->movieAt(1222).title == server.titles[1222], "which follow once they are on screen");
+        session.prefetchVisibleRange(2210, 2245);
+        server.awaitRequest();
+        const int older = server.requests.front();
+        server.requests.pop_front();
+        require(older == 2200, "the rows on screen are asked for first");
+        server.deliverAll();
+        const auto titlesThen = server.titles;
+        server.titles[2222] += QStringLiteral(" renamed");
+        session.noteContentChanged(BrowseSessionController::Outdated::All);
+        refresh();
+        server.deliverAll();
+        session.applyBlock(older, serverPage(titlesThen, older), session.cacheKey());
+        server.deliverAll();
+        require(session.items()->movieAt(2222).title == server.titles[2222],
+            "rows that were on their way are fetched again as well");
+    }
+
+    // A refresh leaves alone what is on its way. The rows on screen get what
+    // they lack whether its own page arrives or not.
+    {
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
+        const auto titles = libraryTitles(false);
+        FakeServer server(session, titles);
+        openLibrary(session, titles, false);
+        session.prefetchVisibleRange(610, 645);
+        server.awaitRequest();
+        const auto underway = server.requests;
+        session.beginRefresh();
+        session.setPage(serverPage(titles, 0), session.cacheKey(), false);
+        require(server.requests == underway, "a refresh does not ask again for rows on their way");
+        server.deliverAll();
+        require(server.rangeLoaded(610, 645), "rows on screen that were on their way arrive after a refresh");
+        server.titles[622] += QStringLiteral(" renamed");
+        session.noteContentChanged(BrowseSessionController::Outdated::All);
+        session.beginRefresh();
+        session.failLoad(QStringLiteral("Offline"));
+        server.deliverAll();
+        require(session.items()->movieAt(622).title == server.titles[622],
+            "rows on screen are fetched again even when the first page fails");
+    }
+
     // The server's counts place every letter, ascending or descending.
     for (const bool descending : { false, true }) {
-        BrowseSessionController session(nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         const auto titles = libraryTitles(descending);
         FakeServer server(session, titles);
         openLibrary(session, titles, descending);
@@ -368,7 +447,8 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // A listing without positions keeps paging from the top.
     {
-        BrowseSessionController session(nullptr);
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
         const auto titles = libraryTitles(false);
         openLibrary(session, titles, false);
         PagedMovieItems page = serverPage(titles, 0);

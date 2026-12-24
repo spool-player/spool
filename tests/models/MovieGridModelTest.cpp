@@ -32,7 +32,7 @@ struct Change {
 
 void sparseModel()
 {
-    MovieGridModel model;
+    MovieGridModel model { nullptr };
     int resets = 0, counts = 0, inserts = 0;
     QList<Change> changes;
     QObject::connect(&model, &QAbstractItemModel::modelReset, [&] { ++resets; });
@@ -148,7 +148,7 @@ void sparseModel()
 
 void denseAndMutationSignals()
 {
-    MovieGridModel model;
+    MovieGridModel model { nullptr };
     int resets = 0, counts = 0;
     QList<Change> changes, inserted;
     QObject::connect(&model, &QAbstractItemModel::modelReset, [&] { ++resets; });
@@ -206,24 +206,32 @@ void denseAndMutationSignals()
             && !model.data(row, -1).isValid(),
         "loaded roles expose episode presentation, progress and the original item");
     changes.clear();
-    require(model.updateResumeTicks(episode.id, 50 * kTicksPerSecond) && changes.size() == 1
-            && changes.last().first == 7 && changes.last().last == 7
+    model.applyUserState(episode.id, { .resumeTicks = 50 * kTicksPerSecond });
+    require(model.movieAt(7).resumeTicks == 50 * kTicksPerSecond && changes.size() == 1 && changes.last().first == 7
+            && changes.last().last == 7
             && changes.last().roles
                 == QList<int> { MovieGridModel::ItemRole, MovieGridModel::ProgressRole,
                     MovieGridModel::PlayActionLabelRole },
         "resume mutation signals the sparse row rather than slot zero");
-    require(model.updateFavorite(episode.id, true) && changes.last().first == 7
+    model.applyUserState(episode.id, { .favorite = true });
+    require(model.movieAt(7).favorite && changes.size() == 2 && changes.last().first == 7
             && changes.last().roles == QList<int> { MovieGridModel::ItemRole },
         "favorite changes only the item role at the loaded row");
-    require(model.updatePlayed(episode.id, true) && model.movieAt(7).resumeTicks == 0
+    model.applyUserState(episode.id, { .played = true });
+    require(model.movieAt(7).played && changes.size() == 3 && model.movieAt(7).resumeTicks == 0
             && model.data(row, MovieGridModel::ProgressRole).toDouble() == 0
             && model.data(row, MovieGridModel::PlayActionLabelRole).toString() == "Play",
         "played mutation clears resume presentation");
-    const int mutationCount = changes.size();
-    require(!model.updatePlayed(episode.id, true) && !model.updateFavorite(episode.id, true)
-            && !model.updateResumeTicks(episode.id, 0) && !model.updateFavorite("missing", true)
-            && !model.updatePlayed({}, true) && changes.size() == mutationCount,
-        "no-op and unknown item mutations emit no changes");
+    model.applyUserState(episode.id, { .played = true });
+    model.applyUserState(episode.id, { .favorite = true });
+    model.applyUserState(episode.id, { .resumeTicks = 0 });
+    model.applyUserState("missing", { .favorite = true });
+    model.applyUserState({}, { .played = true });
+    require(changes.size() == 3, "no-op and unknown item mutations emit no changes");
+    model.applyUserState(episode.id, { .played = false, .favorite = false, .resumeTicks = 25 * kTicksPerSecond });
+    require(changes.size() == 4 && !model.movieAt(7).played && !model.movieAt(7).favorite
+            && model.movieAt(7).resumeTicks == 25 * kTicksPerSecond,
+        "a state with several parts reaches its row in one change");
     require(!model.removeUnresumable() && model.count() == 10, "resume pruning never collapses sparse rows");
     model.appendMovies({ movie(11) });
     require(model.count() == 11 && model.rowOfSlot(1) == 10 && model.isLoaded(10) && !model.isLoaded(9),

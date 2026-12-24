@@ -1,11 +1,15 @@
 #include "RouterController.h"
 
+#include "../provider/ProviderRegistry.h"
+
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaType>
 #include <QSet>
 #include <QSettings>
+
+#include <algorithm>
 
 namespace Spool {
 
@@ -177,6 +181,28 @@ void RouterController::setFrame(const QString& route, const QVariantMap& args, c
     m_args = args;
     emit this->routeChanged();
     persistSnapshot();
+}
+
+void RouterController::followAccounts(ProviderRegistry *registry)
+{
+    m_viewerTimer.setSingleShot(true);
+    connect(registry, &ProviderRegistry::accountChanged, this, [this](const AccountTransition& change) {
+        const bool left = change.data >= AccountData::Suspend;
+        m_viewerLeft |= left;
+        if (left || (m_viewerLeft && change.to == AccountPhase::Running))
+            m_viewerTimer.start(0);
+    });
+    connect(&m_viewerTimer, &QTimer::timeout, registry, [this, registry] {
+        const QVariantList accounts = registry->accounts();
+        const bool active = std::ranges::any_of(accounts, [](const QVariant& value) {
+            const QVariantMap account = value.toMap();
+            return account.value(QStringLiteral("enabled")).toBool()
+                && account.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active");
+        });
+        resetForViewerChange(active);
+        // Until someone else is there, the next to come begins anew as well.
+        m_viewerLeft = !active;
+    });
 }
 
 void RouterController::resetForViewerChange(bool active)

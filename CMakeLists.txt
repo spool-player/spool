@@ -423,6 +423,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/ItemStateLedger.cpp
+    src/provider/ItemStateLedger.h
     src/provider/PlaybackReply.cpp
     src/provider/PlaybackReply.h
     src/provider/ProviderIssue.cpp
@@ -435,6 +437,7 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderQmlCache.h
     src/provider/MediaDomain.cpp
     src/provider/ProviderRegistry.cpp
+    src/provider/AccountState.h
     src/provider/ProviderRegistry.h
     src/provider/ProviderStore.cpp
     src/provider/ProviderStore.h
@@ -1096,6 +1099,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         state-files tests/app/StateFilesTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
         home-model-controller tests/app/HomeModelControllerTest.cpp
+        item-state-ledger tests/app/ItemStateLedgerTest.cpp
         live-tv-models tests/app/LiveTvModelsTest.cpp
         live-tv-app tests/app/LiveTvAppTest.cpp
         app-controller tests/app/AppControllerTest.cpp
@@ -1180,6 +1184,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         provider-issue tests/providers/ProviderIssueTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
+        account-transitions tests/providers/AccountTransitionsTest.cpp
         artwork-authentication tests/providers/ArtworkAuthenticationTest.cpp
         provider-extension-data tests/providers/ProviderExtensionDataTest.cpp
         source-hub tests/providers/SourceHubTest.cpp
@@ -1863,6 +1868,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 --libmpv "${SPOOL_CURL_TEST_MPV}")
             # Runs nginx, openssl keygen, network-shaper, and libmpv concurrently.
             set_tests_properties(transport-protocols PROPERTIES LABELS traditional PROCESSORS 2 COST 20 TIMEOUT 300)
+            add_test(NAME transport-simulator COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/test_simulator.py")
+            set_tests_properties(transport-simulator PROPERTIES LABELS traditional)
             add_test(NAME jellyfin-latency-e2e COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/jellyfin_latency_e2e.py"
                 --libmpv "${SPOOL_CURL_TEST_MPV}"
@@ -1875,6 +1883,13 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 --libmpv "${SPOOL_CURL_TEST_MPV}")
             set_tests_properties(transport-packet-performance PROPERTIES LABELS performance
                 RUN_SERIAL TRUE RESOURCE_LOCK transport-network TIMEOUT 2400 SKIP_RETURN_CODE 77)
+            add_test(NAME transport-routed-playback COMMAND bash
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/test-transport-netns.sh"
+                --quick --libmpv "${SPOOL_CURL_TEST_MPV}"
+                --transport-helper "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/transport-routed-playback.json")
+            set_tests_properties(transport-routed-playback PROPERTIES LABELS performance
+                RUN_SERIAL TRUE RESOURCE_LOCK transport-network TIMEOUT 120 SKIP_RETURN_CODE 77)
             add_test(NAME transport-lan-slow-origin COMMAND bash
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/test-transport-netns.sh"
                 --libmpv "${SPOOL_CURL_TEST_MPV}" --lan-slow-origin)

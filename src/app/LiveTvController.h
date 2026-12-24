@@ -53,7 +53,8 @@ public:
         std::function<void(const MovieItem&)> play;
     };
 
-    LiveTvController(LiveTvSource *source, Hooks hooks, Catalog *catalog = nullptr, QObject *parent = nullptr);
+    LiveTvController(LiveTvSource *source, ItemStateLedger *ledger, Hooks hooks, Catalog *catalog = nullptr,
+        QObject *parent = nullptr);
 
     QVariantList accounts() const
     {
@@ -106,6 +107,10 @@ public:
         return m_guideEndMs;
     }
 
+    // The account is gone, or someone else may be watching. Nothing of its
+    // channels stays; what another account has on is left alone.
+    void dropAccount(const QString& accountId);
+    void dropOnNow(const QString& accountId);
     // Accounts and the lineup again, as after Live TV comes and goes.
     Q_INVOKABLE void refresh();
     // Whether the account a scoped ID belongs to offers Live TV now.
@@ -148,6 +153,7 @@ signals:
     void channelSelected(int row);
 
 private:
+    void loadAccount(const QString& accountId);
     void loadLineup();
     void loadGuideRange();
     bool zap(int step);
@@ -158,6 +164,7 @@ private:
     void clearLoadError();
 
     LiveTvSource *m_source;
+    ItemStateLedger *m_ledger;
     Hooks m_hooks;
     Catalog *m_catalog;
     RequestGeneration m_programmeGeneration;

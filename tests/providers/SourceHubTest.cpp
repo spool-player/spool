@@ -13,6 +13,7 @@
 #include "common/MetaJson.h"
 #include "platform/CredentialStore.h"
 #include "player/PlayQueueController.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/PortableProvider.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
@@ -64,13 +65,18 @@ SPOOL_TEST_MAIN("source-hub")
                 && !search.warning().contains("Alex"),
             "only the unavailable namesake is named");
         const auto id = search.movieResults()->get(0).id;
-        search.updateFavorite(id, true);
-        search.updatePlayed(id, true);
+        fixture.ledger.publish(id, { .played = true, .favorite = true }, true);
+        fixture.run({});
+        require(search.movieResults()->get(0).favorite && search.movieResults()->get(0).played,
+            "retry retains favourite and watched edits");
+        // The account that answered is not asked again, so its rows must have
+        // heard what its server said since.
+        fixture.ledger.publish(id, { .played = true, .favorite = false }, false);
         fixture.fail(second, {});
         fixture.run({});
-        require(search.warning().isEmpty() && search.movieResults()->get(0).favorite
+        require(search.warning().isEmpty() && !search.movieResults()->get(0).favorite
                 && search.movieResults()->get(0).played,
-            "retry retains favourite and watched edits");
+            "retry shows what the item's own source said last");
     }
     {
         SpoolTests::SearchFixture fixture;
@@ -85,7 +91,7 @@ SPOOL_TEST_MAIN("source-hub")
         restarted.addSource(&fixture.downloads);
         QCoro::waitFor(restored.restore());
         require(!restarted.source(jo), "saved account failed to open");
-        SearchController search(&restarted, nullptr);
+        SearchController search(&restarted, restarted.itemStates(), nullptr);
         search.search("alien");
         waitUntil([&] { return !search.busy(); }, "offline search settles");
         require(search.failed() && search.needsSignIn() && search.warning().contains("Study"),
@@ -120,7 +126,7 @@ SPOOL_TEST_MAIN("source-hub")
         hub.addSource(&fixture.downloads);
         QCoro::waitFor(missing.restore());
         require(missing.expectedAccountIds().contains(jo) && !hub.source(jo), "enabled account awaits its module");
-        SearchController search(&hub, nullptr);
+        SearchController search(&hub, hub.itemStates(), nullptr);
         search.search("film");
         waitUntil([&] { return !search.busy(); }, "missing provider search settles");
         require(search.failed() && search.warning().contains("Jo on Study"),
@@ -402,7 +408,7 @@ SPOOL_TEST_MAIN("source-hub")
         DatabaseManager queueDb;
         require(queueDb.initialize(directory.filePath(QStringLiteral("queue-retry.sqlite"))), "queue retry db opens");
         {
-            PlayQueueController writer;
+            PlayQueueController writer(nullptr);
             writer.setPersistenceDatabase(&queueDb);
             require(writer.playNow({ makeQueueItem(remoteItem, QStringLiteral("Remote")),
                                        makeQueueItem(deletedItem, QStringLiteral("Deleted")),
@@ -415,7 +421,7 @@ SPOOL_TEST_MAIN("source-hub")
         const QString savedSnapshot = QCoro::waitFor(queueDb.loadSettingAsync(QStringLiteral("playback/localQueue")));
         require(!savedSnapshot.isEmpty(), "mixed queue snapshot persisted");
 
-        PlayQueueController restored;
+        PlayQueueController restored(nullptr);
         restored.setPersistenceDatabase(&queueDb);
         QObject::connect(&hub, &SourceHub::sourceAvailable, &restored, [&](const QString& accountId) {
             if (!restored.hasDeferredRestore())
@@ -854,7 +860,7 @@ SPOOL_TEST_MAIN("source-hub")
         QCoro::waitFor(identityHub.searchProgressively("film", 80, collect));
         require(batch.answered && !batch.value.empty() && batch.unanswered == QSet<QString> { second },
             "the successful rows and unanswered account arrive together");
-        SearchController search(&identityHub, nullptr);
+        SearchController search(&identityHub, nullptr, nullptr);
         const auto settle = [&] { waitUntil([&] { return !search.busy(); }, "search settled"); };
         search.search("film");
         settle();
@@ -1115,11 +1121,12 @@ SPOOL_TEST_MAIN("source-hub")
         homeRegistry.setInstallDirectory(installs);
         homeRegistry.loadModules();
         SourceHub homeHub(&homeRegistry);
+        ItemStateLedger& ledger = *homeHub.itemStates();
         homeHub.setPlaybackActive(true);
         QCoro::waitFor(homeRegistry.restore());
-        LibraryPrefetchController homePrefetch(&homeHub);
+        LibraryPrefetchController homePrefetch(&homeHub, &ledger);
         LibraryListModel libraries;
-        HomeModelController home(nullptr, &homeHub, &homePrefetch, libraries);
+        HomeModelController home(nullptr, &homeHub, &ledger, &homePrefetch, libraries);
         const auto addHomeAccount = [&](const QString& key, const QString& module = QStringLiteral("fixture.test")) {
             const QString id = homeRegistry.finishSetup({},
                 { { QStringLiteral("module"), module }, { QStringLiteral("account"), key },

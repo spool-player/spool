@@ -14,6 +14,7 @@
 #include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderStore.h"
 #include "provider/SourceHub.h"
@@ -156,6 +157,11 @@ struct PlayerControllerTestAccess {
     static void checkPicture(PlayerController& player)
     {
         player.checkPicture();
+    }
+
+    static void failVideoOutput(PlayerController& player)
+    {
+        player.handleVideoRenderError(QStringLiteral("Video output failed."));
     }
 
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
@@ -1128,7 +1134,8 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     require(items.size() == 1, "real local provider supplies the watched-policy item");
     const MovieItem item = items.front();
     const auto details = [&] { return QCoro::waitFor(provider.fetchItemDetails(item.id)); };
-    UserItemStateController itemState(&provider, nullptr, nullptr, nullptr, nullptr);
+    ItemStateLedger ledger;
+    UserItemStateController itemState(&provider, &ledger);
     PlayerController player(&window, provider.playback(), nullptr, {});
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     bool watched = false;
@@ -1354,9 +1361,16 @@ void transportLoadLifecycle(const QString& directory, NativeAppWindow& window)
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     PlaybackSession rejected = audioSession(directory, QStringLiteral("rejected-policy"), 8);
     rejected.sourceBitrate = 1'000'000'000'001LL;
+    int failures = 0;
+    QObject::connect(&player, &PlayerController::playbackLoadFailed, &player, [&](const QString& itemId) {
+        require(
+            itemId == rejected.itemId && !player.sessionActive(), "the rejected session ends before retry is offered");
+        ++failures;
+    });
     player.play(rejected);
     waitUntil([&] { return !player.sessionActive() && !player.errorText().isEmpty(); },
         "a rejected transport configure ends the pending load");
+    require(failures == 1, "a transport rejection notifies the app exactly once");
     require(!player.fileLoaded() && player.errorText().contains(QStringLiteral("streaming policy")),
         "failed policy installation cannot load a playable file");
     waitUntil([&] { return !PlayerControllerTestAccess::holdsCore(player); },
@@ -1436,6 +1450,63 @@ void customCacheBudgetDuringPreparation(const QString& directory, NativeAppWindo
 #endif
 
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+void retryFailedLooseFile(const QString& directory, NativeAppWindow& window)
+{
+    DatabaseManager database;
+    require(database.initialize(directory + "/retry.sqlite"), "retry database");
+    ProviderRegistry registry(&database);
+    SourceHub hub(&registry);
+    PlayerController player(&window, hub.playback(), nullptr, {});
+    AppController app(&database, &hub, nullptr, &player);
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const auto retryAvailable = [&] { return !app.playbackRetryMessage().isEmpty(); };
+    const QUrl first(SpoolTests::audioSession(directory, "first", 1).url);
+    const QUrl missing = QUrl::fromLocalFile(QDir(directory).filePath("missing.wav"));
+    const QUrl tail(SpoolTests::audioSession(directory, "tail", 3).url);
+    int errors = 0;
+    QObject::connect(&app, &AppController::toastMessage, [&](const QString&, bool error) {
+        if (error)
+            ++errors;
+    });
+    app.playExternalFiles({ first, missing, tail }, false, 0, true);
+    waitUntil([&] { return !player.sessionActive() || (player.fileLoaded() && player.title() == "tail.wav"); },
+        "the missing middle file is skipped");
+    require(player.sessionActive() && !retryAvailable() && errors == 1,
+        "a broken entry reports a plain error and the following track plays");
+    app.stopPlayback();
+    app.playExternalFiles({ first, missing }, false, 0, true);
+    waitUntil([&] { return !player.sessionActive(); }, "a missing final entry ends playback");
+    require(retryAvailable() && player.title() == "missing.wav", "the last failed entry is retryable");
+    SpoolTests::audioSession(directory, "missing", 10);
+    app.retryPlayback();
+    require(app.playbackRetrying() && !retryAvailable(), "local retry consumes the action once");
+    waitUntil([&] { return player.fileLoaded(); }, "the repaired file plays");
+    const auto entries = player.localPlaylistEntries();
+    require(!app.playbackRetrying() && player.title() == "missing.wav" && entries.size() == 1,
+        "retry starts with the failed final file");
+    app.stopPlayback();
+
+    const QUrl unavailable = QUrl::fromLocalFile(QDir(directory).filePath("unavailable.wav"));
+    app.playExternalFiles({ unavailable }, false, 70'000'000, true);
+    waitUntil([&] { return !player.sessionActive() && retryAvailable(); }, "missing loose file fails");
+    SpoolTests::audioSession(directory, "unavailable", 15);
+    app.retryPlayback();
+    waitUntil([&] { return player.sampledPositionSeconds().has_value(); }, "loose retry begins playing");
+    require(player.sampledPositionSeconds().value_or(0) >= 6.9, "loose retry resumes at seven seconds");
+    require(player.title() == "unavailable.wav" && player.positionSeconds() < 9, "the same file resumes");
+    app.playExternalFiles({ tail }, true, 0, true);
+    player.stepLocalPlaylist(1);
+    waitUntil(
+        [&] {
+            return !player.sessionActive()
+                || (player.title() == "tail.wav" && player.sampledPositionSeconds().has_value());
+        },
+        "the remaining file starts");
+    require(player.sessionActive() && player.positionSeconds() < 2, "only the retried file takes the resume position");
+    app.stopPlayback();
+    player.teardownMpv();
+}
+
 void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
 {
     const PlaybackSession first = audioSession(directory, QStringLiteral("native-first"), 1);
@@ -1679,7 +1750,9 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
     ProviderRegistry registry(&database);
     QNetworkAccessManager network;
     ProviderStore store(&registry, &database, &network, QUrl(QStringLiteral("https://store.invalid/")));
-    PlayerController player(&window, nullptr, nullptr, {});
+    SourceHub hub(&registry);
+    PlayerController player(&window, hub.playback(), nullptr, {});
+    AppController app(&database, &hub, nullptr, &player);
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     player.setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
     const auto classify = [&](const QUrl& url) {
@@ -1697,7 +1770,7 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
     };
     const auto open = [&](const QUrl& url) {
         classify(url);
-        player.playLocalFiles({ url });
+        app.playLocalFiles({ url });
         waitUntil([&] { return player.fileLoaded() || !player.sessionActive(); }, "a lent file starts or fails");
     };
 
@@ -1707,6 +1780,12 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
     require(player.title() == QStringLiteral("Lent song.wav") && player.mediaKind() == QLatin1String("audio"),
         "a lent file goes by its owner's name for it");
     require(lender.opened == 1 && lender.closed == 0, "a lent file is opened once and stays open while it plays");
+    PlayerControllerTestAccess::failVideoOutput(player);
+    app.retryPlayback();
+    require(player.sessionActive() && player.fileLoaded() && lender.opened == 1 && lender.closed == 0,
+        "retry after a render error must not give back a file that cannot be reopened");
+    require(app.property("hasOneShotFiles").toBool() && !app.playbackRetrying(),
+        "the overlay can explain why it cannot offer retry");
     player.stop();
     waitUntil([&] { return lender.closed == 1; }, "a lent file is given back once its core is gone");
 
@@ -3160,6 +3239,7 @@ SPOOL_TEST_MAIN("player-controller")
     customCacheBudgetDuringPreparation(directory.path(), window);
 #endif
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    retryFailedLooseFile(directory.path(), window);
     localPlaylistLifecycle(directory.path(), window);
     libraryItemKeepsItsPlaceWhenAFileTakesOver(directory.path(), window);
     looseFilesPlayAsWhatTheyHold(directory.path(), window);

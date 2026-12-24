@@ -14,6 +14,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace Spool {
 namespace {
@@ -77,18 +78,6 @@ RemoteTargetsController::RemoteTargetsController(
             failTarget(
                 m_selection, tr("Remote control is unavailable for this account. Choose This device to play locally."));
     });
-    connect(registry, &ProviderRegistry::sourceStarted, this, [this](Provider *) {
-        emit availableChanged();
-        if (m_chooserVisible && m_foreground)
-            refreshTargets();
-    });
-    connect(registry, &ProviderRegistry::sourceStopped, this, [this](const QString& account) {
-        if (m_trickplay && m_selection.accountId == account) {
-            m_trickplay->clear();
-            m_state.remove("preview");
-            emit stateChanged();
-        }
-    });
     connect(hub, &SourceHub::accountEvent, this,
         [this](const QString& account, const QString& type, const QVariantMap& payload) {
             if (type != "remoteChanged" || account != m_selection.accountId || !m_foreground
@@ -125,17 +114,8 @@ RemoteTargetsController::RemoteTargetsController(
         if (ms >= 0 && ms <= std::numeric_limits<qint64>::max() / 10000)
             send({ { "action", "seek" }, { "positionTicks", QString::number(ms * 10000) } });
     });
-    connect(m_mediaSession.get(), &PlatformRemoteMediaSession::seekRelativeRequested, this, [this](qint64 delta) {
-        if (m_position.isEmpty())
-            return;
-        const qint64 maximum = m_runtime.toLongLong() > 0 ? m_runtime.toLongLong() : std::numeric_limits<qint64>::max();
-        qint64 ticks = std::clamp(m_position.toLongLong(), qint64(0), maximum);
-        if (delta > 0)
-            ticks = delta > (maximum - ticks) / 10000 ? maximum : ticks + delta * 10000;
-        else if (delta < 0)
-            ticks = delta < -(ticks / 10000) ? 0 : ticks + delta * 10000;
-        send({ { "action", "seek" }, { "positionTicks", QString::number(ticks) } });
-    });
+    connect(m_mediaSession.get(), &PlatformRemoteMediaSession::seekRelativeRequested, this,
+        &RemoteTargetsController::seekRelativeMs);
     connect(m_mediaSession.get(), &PlatformRemoteMediaSession::volumeRequested, this,
         [this](int volume) { send({ { "action", "volume" }, { "value", volume } }); });
 }
@@ -501,7 +481,9 @@ void RemoteTargetsController::disconnectTarget()
     m_runtime.clear();
     m_optimistic.clear();
     m_ackSequence.reset();
-    m_connecting = m_commandBusy = m_readBusy = m_readAgain = false;
+    m_pendingAdjustments.clear();
+    m_inFlightAction.clear();
+    m_connecting = m_readBusy = m_readAgain = false;
     m_pendingTarget.clear();
     m_leavingGroup = false;
     m_queueRefreshDeadline.reset();
@@ -576,7 +558,7 @@ void RemoteTargetsController::requestState()
 {
     if (!m_foreground || m_selection.targetId.isEmpty() || m_connecting)
         return;
-    if (m_readBusy || m_commandBusy) {
+    if (m_readBusy || commandBusy()) {
         m_readAgain = true;
         return;
     }
@@ -731,7 +713,7 @@ void RemoteTargetsController::beginOptimistic(const QVariantMap& command)
 
 QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantMap value)
 {
-    if (!isCurrent(selected) || selected.targetId.isEmpty() || m_connecting || m_commandBusy)
+    if (!isCurrent(selected) || selected.targetId.isEmpty() || m_connecting || commandBusy())
         co_return false;
     const auto name = value.value("action").toString();
     if (!m_state.value("commands").toStringList().contains(name)) {
@@ -766,7 +748,7 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
         }
     }
     QPointer<RemoteTargetsController> guard(this);
-    m_commandBusy = true;
+    m_inFlightAction = name;
     ++m_commandEpoch; // even an already-running HTTP read is now pre-command
     m_readAgain = false;
     setProblem({});
@@ -779,16 +761,27 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
             co_return false;
         if (result.contains("commandSequence"))
             m_ackSequence = result.value("commandSequence").toULongLong();
-        m_commandBusy = false;
-        emit busyChanged();
-        requestState();
+        m_inFlightAction.clear();
+        // A target can withdraw a capability before its queued command
+        // starts. Drain refused adjustments until one starts or we are idle.
+        while (!commandBusy() && !m_pendingAdjustments.isEmpty()) {
+            const auto pending = m_pendingAdjustments.takeFirst();
+            send(pending);
+            if (!commandBusy())
+                m_optimistic.remove(pending.value("action") == "seek" ? "positionTicks" : "volume");
+        }
+        if (!commandBusy()) {
+            emit busyChanged();
+            requestState();
+        }
         if (m_queueVisible && (name.startsWith("queue") || name == "play"))
             requestQueuePage(true);
         co_return true;
     } catch (const std::exception& error) {
         if (!guard || !isCurrent(selected))
             co_return false;
-        m_commandBusy = false;
+        m_inFlightAction.clear();
+        m_pendingAdjustments.clear();
         m_optimistic.clear();
         m_ackSequence.reset();
         emit busyChanged();
@@ -805,9 +798,23 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
         co_return false;
     }
 }
+void RemoteTargetsController::seekRelativeMs(qint64 delta)
+{
+    if (m_position.isEmpty())
+        return;
+    const qint64 maximum = m_runtime.toLongLong() > 0 ? m_runtime.toLongLong() : std::numeric_limits<qint64>::max();
+    qint64 ticks = std::clamp(predictedPositionTicks(), qint64(0), maximum);
+    if (delta > 0)
+        ticks = delta > (maximum - ticks) / 10000 ? maximum : ticks + delta * 10000;
+    else if (delta < 0)
+        ticks = delta < -(ticks / 10000) ? 0 : ticks + delta * 10000;
+    send({ { "action", "seek" }, { "positionTicks", QString::number(ticks) } });
+}
+
 void RemoteTargetsController::send(QVariantMap value)
 {
-    if (value.value("action").toString() == QStringLiteral("seek")) {
+    const auto action = value.value("action").toString();
+    if (action == "seek") {
         bool ok = false;
         qint64 ticks = value.value("positionTicks").toString().toLongLong(&ok);
         if (!ok)
@@ -818,6 +825,24 @@ void RemoteTargetsController::send(QVariantMap value)
         if (runtime > 0)
             ticks = std::min(ticks, runtime);
         value.insert("positionTicks", QString::number(ticks));
+        // A skip on the old timeline must never seek into a new item.
+        if (m_inFlightAction == "next" || m_inFlightAction == "previous" || m_inFlightAction == "play"
+            || m_inFlightAction == "queuePlay" || m_inFlightAction == "stop")
+            return;
+    }
+    if (commandBusy() && (action == "seek" || action == "volume")) {
+        if (!m_state.value("commands").toStringList().contains(action))
+            return;
+        // Retain the latest value of each slider in request order. All
+        // surfaces see it immediately, but only one write runs at a time.
+        const auto pending = std::find_if(m_pendingAdjustments.begin(), m_pendingAdjustments.end(),
+            [&](const QVariantMap& adjustment) { return adjustment.value("action") == action; });
+        if (pending == m_pendingAdjustments.end())
+            m_pendingAdjustments.append(value);
+        else
+            *pending = value;
+        beginOptimistic(value);
+        return;
     }
     Async::runScoped(
         this, command(m_selection, std::move(value)), [](bool) {},

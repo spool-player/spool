@@ -26,6 +26,12 @@ struct RemoteTargetsControllerTestAccess {
     {
         controller.m_clockNow = std::move(clock);
     }
+    static void revokeSeek(RemoteTargetsController& controller)
+    {
+        auto commands = controller.m_state.value("commands").toStringList();
+        commands.removeAll("seek");
+        controller.m_state.insert("commands", commands);
+    }
     static void tickQueueRefresh(RemoteTargetsController& controller)
     {
         controller.handleQueueRefreshTick();
@@ -105,6 +111,36 @@ SPOOL_TEST_MAIN("remote-targets")
         QCoro::waitFor(hub.call(account, "setup", { { "listDelay", n == 0 ? 300 : 30 } }));
     }
     const QString account = accounts.first();
+    {
+        MovieItem episode;
+        episode.id = hub.scoped(account, "episode");
+        episode.itemType = "Episode";
+        episode.seriesName = "Northern Lights";
+        episode.seasonNumber = 2;
+        episode.episodeNumber = 5;
+        episode.runtimeTicks = 27000000000LL;
+        const auto row = hub.remoteQueueRow(episode);
+        require(row.value("subtitle") == "Northern Lights · S02E05"
+                && row.value("runtimeTicks").toLongLong() == episode.runtimeTicks,
+            "queue episode shows series, code and duration");
+
+        episode.episodeNumberEnd = 6;
+        require(hub.remoteQueueRow(episode).value("subtitle") == "Northern Lights · S02E05–E06",
+            "a double episode includes both episode numbers");
+
+        MovieItem track;
+        track.id = hub.scoped(account, "track");
+        track.itemType = "Audio";
+        track.albumArtist = "Night Train";
+        track.year = 2023;
+        require(hub.remoteQueueRow(track).value("subtitle") == track.albumArtist, "queue track shows the artist");
+
+        MovieItem film;
+        film.id = hub.scoped(account, "film");
+        film.itemType = "Movie";
+        film.year = 2024;
+        require(hub.remoteQueueRow(film).value("subtitle") == "2024", "queue film shows the year");
+    }
     const QString targetA = hub.scoped(account, "a");
     const QString targetB = hub.scoped(account, "b");
     const auto stats = [&] { return QCoro::waitFor(hub.call(account, "stats")); };
@@ -124,7 +160,7 @@ SPOOL_TEST_MAIN("remote-targets")
         });
     remote.setChooserVisible(true);
     waitUntil([&] { return remote.targets().size() > 1; }, "fast accounts publish progressively");
-    require(remote.busy() && stats().value("lists").toInt() == 1,
+    require(remote.busy() && !remote.commandBusy() && stats().value("lists").toInt() == 1,
         "one slow discovery does not hold fast account results behind it");
     waitUntil([&] { return !remote.busy(); }, "all discovery completes");
     require(remote.targets().size() == 11, "self target is excluded separately for each account");
@@ -220,6 +256,66 @@ SPOOL_TEST_MAIN("remote-targets")
     require(!QCoro::waitFor(remote.play(selected, { hub.scoped(account, "movie") }, 0, "0", "now")),
         "captured stale selection cannot start media");
 
+    setup({ { "commandDelay", 120 } });
+    select();
+    bool released = false;
+    const auto busyObserver
+        = QObject::connect(&remote, &RemoteTargetsController::busyChanged, [&] { released = !remote.busy(); });
+    remote.send({ { "action", "pause" } });
+    remote.seekRelativeMs(10000);
+    Access::revokeSeek(remote);
+    settledCommand();
+    QObject::disconnect(busyObserver);
+    require(released, "a refused queued seek releases controls");
+    waitUntil([&] { return !stats().value("stateReads").toList().isEmpty() && remote.positionTicks() == "10000000"; },
+        "a refused queued seek refreshes the actual position immediately", 1000);
+
+    setup({ { "commandDelay", 120 } });
+    select();
+    remote.seekRelativeMs(10000);
+    remote.send({ { "action", "volume" }, { "value", 20 } });
+    remote.send({ { "action", "seek" }, { "positionTicks", "210000000" } });
+    remote.send({ { "action", "volume" }, { "value", 75 } });
+    const bool optimisticVolume = remote.state().value("volume").toInt() == 75;
+    settledCommand();
+    const auto changes = stats().value("commands").toList();
+    require(optimisticVolume && changes.size() == 3 && changes[1].toMap().value("action") == "volume"
+            && changes[1].toMap().value("value").toInt() == 75
+            && changes[2].toMap().value("positionTicks") == "210000000",
+        "a volume burst behind a seek publishes and sends only the last value without losing a pending seek");
+
+    qint64 skipClock = 1000;
+    Access::setClock(remote, [&] { return skipClock; });
+    setup({ { "commandDelay", 120 } });
+    select();
+    skipClock += 2500;
+    remote.seekRelativeMs(10000);
+    require(remote.positionTicks() == "135000000", "skips start at the playing clock between polls");
+    skipClock += 500;
+    remote.seekRelativeMs(-10000);
+    require(remote.positionTicks() == "40000000", "a queued skip advances from the optimistic clock");
+    settledCommand();
+
+    setup({ { "commandDelay", 120 } });
+    select();
+    remote.seekRelativeMs(10000);
+    remote.seekRelativeMs(10000);
+    remote.seekRelativeMs(10000);
+    require(remote.busy() && remote.commandBusy() && remote.positionTicks() == "310000000",
+        "rapid seeks publish the latest target immediately");
+    settledCommand();
+    const auto seeks = stats().value("commands").toList();
+    require(seeks.size() == 2 && seeks.last().toMap().value("positionTicks") == "310000000",
+        "a burst sends only the first and final destinations, in order");
+
+    remote.seekRelativeMs(-10000);
+    remote.seekRelativeMs(-10000);
+    select(targetB);
+    elapse(250);
+    require(remote.positionTicks() == "10000000" && stats().value("commands").toList().size() <= 3,
+        "changing targets discards queued seeks");
+
+    Access::setClock(remote, {});
     setup({ { "stateDelay", 150 }, { "ignoreCommands", true } });
     select();
     publish();

@@ -193,8 +193,6 @@ TestCase {
 
     QtObject {
         id: itemState
-        signal favoriteChanged(string itemId, bool favorite)
-        signal playedChanged(string itemId, bool played)
         function setFavorite() {
         }
         function setPlayed() {

@@ -1,6 +1,7 @@
 #include "app/BrowseSessionController.h"
 #include "app/LibraryPrefetchController.h"
 #include "app/LibraryQuery.h"
+#include "provider/ItemStateLedger.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -53,7 +54,8 @@ SPOOL_TEST_MAIN("browse-session-controller")
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
     QSettings().clear();
-    BrowseSessionController session(nullptr);
+    Spool::ItemStateLedger sessionLedger;
+    BrowseSessionController session(&sessionLedger, nullptr);
 
     LibraryItem library;
     library.id = QStringLiteral("lib");
@@ -84,7 +86,8 @@ SPOOL_TEST_MAIN("browse-session-controller")
     require(session.query().value(QStringLiteral("isHd")).toBool(), "bool filter added");
     session.setQueryValue(QStringLiteral("isHd"), {});
     require(!session.query().contains(QStringLiteral("isHd")), "nullable filter removed");
-    BrowseSessionController restored(nullptr);
+    Spool::ItemStateLedger restoredLedger;
+    BrowseSessionController restored(&restoredLedger, nullptr);
     restored.enterLibrary(library, account);
     require(restored.query().value(QStringLiteral("sortBy")) == QStringLiteral("DateCreated"),
         "sort restored after reopening");
@@ -311,9 +314,10 @@ SPOOL_TEST_MAIN("browse-session-controller")
     session.setPage(finalPage, QStringLiteral("sparse"), true);
     require(!session.hasMore() && !session.nextCursor(), "exhaustion overrides stale server totals");
 
-    Spool::LibraryPrefetchController cache(nullptr);
+    Spool::ItemStateLedger ledger;
+    Spool::LibraryPrefetchController cache(nullptr, &ledger);
     cache.storePage(QStringLiteral("cached"), page);
-    BrowseSessionController warm(&cache);
+    BrowseSessionController warm(&ledger, &cache);
     require(
         warm.applyCachedPage(QStringLiteral("cached")) == 1 && warm.nextCursor() == page.nextCursor && warm.hasMore(),
         "warm cache restores short-page continuation instead of inferring exhaustion from row count");
