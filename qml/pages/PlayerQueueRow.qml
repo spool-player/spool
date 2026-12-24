@@ -40,6 +40,8 @@ Item {
     property bool userQueuedRunStart: false
 
     property bool current: false
+    property bool busy: false
+    property real artSlotWidth: artWidth
     property bool highlighted: false
     property bool activatable: playable
     property bool selectOnHold: true
@@ -280,9 +282,19 @@ Item {
                 Layout.preferredWidth: row.dp(24)
                 Layout.fillHeight: true
 
+                Loader {
+                    anchors.centerIn: parent
+                    active: row.busy
+                    width: row.dp(20)
+                    height: width
+                    sourceComponent: BusySpinner {
+                        objectName: "queueEditSpinner"
+                        color: Theme.accent
+                    }
+                }
                 SecondaryText {
                     anchors.centerIn: parent
-                    visible: !row.current && !row.grabbed
+                    visible: !row.current && !row.grabbed && !row.busy
                     text: String(row.position)
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
@@ -290,7 +302,7 @@ Item {
 
                 MaterialIcon {
                     anchors.centerIn: parent
-                    visible: row.current && !row.grabbed
+                    visible: row.current && !row.grabbed && !row.busy
                     name: "graphic_eq"
                     iconSize: row.dp(18)
                     iconColor: Theme.accent
@@ -307,6 +319,8 @@ Item {
 
             ImageCard {
                 Layout.preferredWidth: row.artWidth
+                Layout.leftMargin: Math.floor((row.artSlotWidth - row.artWidth) / 2)
+                Layout.rightMargin: Math.ceil((row.artSlotWidth - row.artWidth) / 2)
                 Layout.preferredHeight: row.artHeight
                 visible: row.showArt
                 imageUrl: !visible ? "" : row.artworkUrl || (row.entry ? Art.url(row.entry, row.artShape, Math.round(

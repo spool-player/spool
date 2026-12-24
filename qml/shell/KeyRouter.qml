@@ -23,6 +23,7 @@ FocusScope {
     property int shortcutsHelpKey: 0
     property var armedTarget: null
     property int armedKey: 0
+    property var armedActivationKey
     property bool longPressHandled: false
     property bool pressActivated: false
     // null means no press was seen, so a release-only remote can still go Back.
@@ -315,6 +316,7 @@ FocusScope {
     function clearAccept() {
         longPressTimer.stop()
         armedTarget = null
+        armedActivationKey = undefined
         armedKey = 0
         longPressHandled = false
         pressActivated = false
@@ -327,6 +329,7 @@ FocusScope {
         if (!target || (!target.activate && !target.longPress))
             return router.deliver(target, key, "press", false)
         armedTarget = target
+        armedActivationKey = target.activationKey
         armedKey = key
         longPressHandled = false
         pressActivated = false
@@ -349,11 +352,13 @@ FocusScope {
             return router.deliver(inputTarget, key, "release", false)
         longPressTimer.stop()
         const swallowed = longPressHandled
+        // A list may have replaced the selected row while OK was held.
+        const sameAction = target.activationKey === armedActivationKey
         const activatedOnPress = pressActivated
         clearAccept()
         if (swallowed && inputTarget && inputTarget.finishOpeningGesture)
             inputTarget.finishOpeningGesture()
-        else if (!swallowed && !activatedOnPress && target.activate)
+        else if (!swallowed && !activatedOnPress && sameAction && target.activate)
             target.activate()
         return true
     }

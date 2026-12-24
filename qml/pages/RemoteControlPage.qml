@@ -28,6 +28,10 @@ FocusScope {
     property bool choosing: true
     property bool queueOpen: false
     property string queueAction: ""
+    property var pendingEdit: null
+    readonly property bool editingQueue: pendingEdit !== null && (remote.commandBusy || remote.queueBusy)
+    // OK may go down on one occurrence and come up on its replacement.
+    readonly property string activationKey: focusedRow?.entry ? queueAction + ":" + focusedKey : ""
     property bool moveMenuOpen: false
     readonly property var focusedRow: rows[focusedIndex]
     onFocusedKeyChanged: {
@@ -272,7 +276,11 @@ FocusScope {
     }
     onVisibleChanged: syncVisibility()
     onChoosingChanged: syncVisibility()
-    onQueueOpenChanged: syncVisibility()
+    onQueueOpenChanged: {
+        if (!queueOpen)
+            pendingEdit = null
+        syncVisibility()
+    }
     onAttachedChanged: {
         editingKey = ""
         if (!attached) {
@@ -289,7 +297,18 @@ FocusScope {
                 root.previewFrame = ({})
             root.previewSelectionPending = root.previewActive
         }
+        function onQueueChanged() {
+            // A state poll can arrive between command completion and the
+            // replacement queue. Retire the edit only after the rows update.
+            const edit = root.pendingEdit
+            if (edit)
+                Qt.callLater(() => {
+                    if (root.pendingEdit === edit && !root.editingQueue)
+                        root.pendingEdit = null
+                })
+        }
         function onSelectionChanged() {
+            root.pendingEdit = null
             root.editingKey = ""
             root.customContext = null
             root.syncVisibility()
@@ -327,18 +346,28 @@ FocusScope {
                             key: rows[i].key,
                             kind: rows[i].entry ? "entry" : rows[i].key
                         })
-        const focused = rows.find(entry => entry.key === focusedKey)
+        const edit = pendingEdit
+        let focused = rows.find(entry => entry.key === focusedKey)
         if (!focused && !headerFocused) {
-            if (attached && focusedKey.startsWith("entry:")) {
-                // The next occurrence takes the removed slot. At the end,
-                // step back to the preceding title or the queue toggle.
+            if (attached && edit?.key === focusedKey) {
+                // Replacing a queue can give every occurrence a new ID.
+                // Only keep a move button if the intended item arrived.
+                const destination = remote.queue[Math.min(edit.index, remote.queue.length - 1)]
+                const keepMove = edit.action !== "remove" && queueAction === edit.action && edit.itemId
+                      && remote.queue[edit.index]?.itemId === edit.itemId
+                focusedKey = destination ? "entry:" + destination.entryId : "queue"
+                if (keepMove)
+                    queueAction = edit.action
+            } else if (attached && focusedKey.startsWith("entry:")) {
                 const next = rows[menuAnchor]?.entry ? rows[menuAnchor] : rows[menuAnchor - 1]
                 focusedKey = next?.entry ? next.key : "queue"
             } else
                 focusedKey = rows[lastFocusedIndex]?.key || ""
+            focused = rows.find(entry => entry.key === focusedKey)
             editingKey = ""
             Qt.callLater(revealFocusedRow)
-        } else if (queueAction && !hasAction(focused, queueAction)) {
+        }
+        if (queueAction && !hasAction(focused, queueAction)) {
             const other = queueAction === "up" ? "down" : "up"
             queueAction = queueAction !== "remove" && hasAction(focused, other) ? other : ""
             if (!queueAction)
@@ -433,11 +462,6 @@ FocusScope {
         return Boolean(row?.entry && (row[action] || (action === "down" && row.loadAdjacent)))
     }
     function stepAction(step) {
-        if (remote.queueBusy || remote.commandBusy) {
-            if (step < 0)
-                queueAction = ""
-            return
-        }
         const actions = ["", "up", "down", "remove"].filter(action => !action || hasAction(focusedRow, action))
         const next = actions[actions.indexOf(queueAction) + step]
         if (next !== undefined)
@@ -450,10 +474,17 @@ FocusScope {
         focusedKey = row.key
         queueAction = action
         moveMenuOpen = false
-        if (action === "down" && row.loadAdjacent)
+        if (action === "down" && row.loadAdjacent) {
             remote.requestQueuePage(false)
-        else
-            remote.send(row[action])
+            return
+        }
+        pendingEdit = {
+            key: row.key,
+            itemId: row.entry.itemId,
+            action: action,
+            index: action === "remove" ? row.position - 1 : row[action].index
+        }
+        remote.send(row[action])
     }
     function perform(entry) {
         if (!actionable(entry))
@@ -853,6 +884,7 @@ FocusScope {
                             artworkUrl: media.artwork || ""
                             artShape: audio ? "square" : "poster"
                             artHeight: entryHeight - dp(4)
+                            artSlotWidth: artHeight
                             showArt: width >= 420
                             compactActions: !showArt
                             runtimeTicks: media.runtimeTicks || 0
@@ -862,7 +894,9 @@ FocusScope {
                             actionFocus: highlighted && !root.moveMenuOpen ? root.queueAction : ""
                             pointerEnabled: !Platform.isTV && Metrics.pointerActive
                             playable: true
-                            enabled: !root.remote.queueBusy && !root.remote.commandBusy
+                            enabled: !root.remote.commandBusy && !root.editingQueue
+                            busy: root.editingQueue && root.pendingEdit?.key === dataRow.key
+                            opacity: enabled ? 1 : 0.6
                             activatable: root.actionable(dataRow)
                             selectOnHold: false
                             canMoveUp: Boolean(dataRow.up)
@@ -880,8 +914,12 @@ FocusScope {
                                 root.moveMenuOpen = true
                             }
                             Accessible.role: Accessible.Button
-                            Accessible.name: (current ? qsTr("%1, %2 of %3, playing") : qsTr("%1, %2 of %3")).arg(
-                                                 title).arg(position).arg(root.remote.queue.length)
+                            Accessible.name: {
+                                if (root.remote.queueHasMore)
+                                    return (current ? qsTr("%1, %2, playing") : qsTr("%1, %2")).arg(title).arg(position)
+                                return (current ? qsTr("%1, %2 of %3, playing") : qsTr("%1, %2 of %3")).arg(title).arg(
+                                            position).arg(root.remote.queue.length)
+                            }
                             Accessible.description: subtitle
                             Accessible.focusable: true
                             Accessible.focused: highlighted && !actionFocus && !root.moveMenuOpen
@@ -997,6 +1035,15 @@ FocusScope {
                 id: moves
                 anchors.centerIn: parent
                 width: parent.width - 2 * Metrics.scaled(8)
+                AppText {
+                    width: parent.width
+                    padding: Metrics.scaled(10)
+                    text: root.focusedRow?.label || ""
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    font.pixelSize: Metrics.bodySizePx
+                    font.weight: Font.DemiBold
+                }
                 Repeater {
                     model: ["up", "down"]
                     MenuRow {
@@ -1010,6 +1057,7 @@ FocusScope {
                         highlighted: Metrics.keyboardFocusActive && root.queueAction === modelData
                         onActivated: root.queueCommand(root.focusedRow, modelData)
                         Accessible.role: Accessible.MenuItem
+                        Accessible.focused: highlighted
                         Accessible.name: !up && root.focusedRow?.loadAdjacent ? label : (up ? qsTr("Move %1 up") : qsTr(
                                                                                                   "Move %1 down")).arg(
                                                                                     root.focusedRow?.label || "")
