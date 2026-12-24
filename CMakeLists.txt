@@ -810,6 +810,7 @@ qt_add_qml_module(spool
         qml/shell/GroupMenu.qml
         qml/shell/InputLatencyWarning.qml
         qml/shell/ItemContextMenu.qml
+        qml/shell/DownloadActionsSheet.qml
         qml/shell/DownloadStatus.js
         qml/shell/DownloadsDialog.qml
         qml/shell/RememberedCertificatesDialog.qml

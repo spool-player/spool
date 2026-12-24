@@ -160,12 +160,13 @@ Item {
             // One text draws both marks, so a card costs nothing more for them.
             name: [root.downloadMark === "done" ? "download_done" : root.downloadMark ? "downloading" : "",
                 root.watchedMarkShown ? "check" : ""].filter(Boolean).join(" ")
+            // Waiting and paused ones are on their way too.
             Accessible.name: [root.downloadMark === "done" ? qsTr("Downloaded") : root.downloadMark ? qsTr(
-                                                                                                          "Downloading") :
+                                                                                                          "Not downloaded yet") :
                                                                                                       "", root.watchedMarkShown
                 ? qsTr("Watched") : ""].filter(Boolean).join(", ")
             iconSize: sourceBadge.iconSize
-            iconColor: Theme.textPrimary
+            iconColor: root.downloadMark === "done" ? Theme.accent : Theme.textPrimary
         }
     }
 

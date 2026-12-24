@@ -204,8 +204,8 @@ Item {
             Layout.alignment: Qt.AlignVCenter
             name: row.downloadMark === "done" ? "download_done" : "downloading"
             iconSize: Metrics.scaled(16)
-            iconColor: Theme.textMuted
-            Accessible.name: row.downloadMark === "done" ? qsTr("Downloaded") : qsTr("Downloading")
+            iconColor: row.downloadMark === "done" ? Theme.accent : Theme.textMuted
+            Accessible.name: row.downloadMark === "done" ? qsTr("Downloaded") : qsTr("Not downloaded yet")
         }
 
         SecondaryText {

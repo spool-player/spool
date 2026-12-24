@@ -866,7 +866,7 @@ TestCase {
                         state: "queued",
                         waiting: "wifi",
                         icon: "downloading",
-                        name: "Waiting for Wi-Fi"
+                        name: "Waiting for Wi-Fi without a data limit"
                     },
                     {
                         tag: "preparing",

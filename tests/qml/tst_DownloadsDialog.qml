@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Spool
 import "../../qml/shell" as Shell
+import "../../qml/theme"
 import "ViewIncubation.js" as Incubation
 
 TestCase {
@@ -49,6 +50,12 @@ TestCase {
         }
         function downloadNow(id) {
             calls = calls.concat(["downloadNow:" + id])
+            jobs = jobs.map(job => job.id === id ? Object.assign({}, job, {
+                                                                     waiting: ""
+                                                                 }) : job)
+        }
+        function remove(id) {
+            calls = calls.concat(["remove:" + id])
         }
         function retry(id) {
             calls = calls.concat(["retry:" + id])
@@ -114,6 +121,21 @@ TestCase {
         const dialog = createTemporaryObject(dialogComponent, testCase)
         verify(dialog)
         compare(dialog.statusText(downloads.jobs[0]), "Paused · 1.5 KB of 2.0 GB")
+    }
+
+    Item {
+        id: phone
+        width: 411
+        height: 860
+    }
+
+    function cleanup() {
+        Metrics.mobileLayout = false
+        Metrics.coarsePointer = false
+        Metrics.keyboardFocusActive = true
+        Metrics.viewportWidth = 1920
+        Metrics.viewportHeight = 1080
+        Metrics.baselinePx = 1440
     }
 
     function init() {
@@ -220,7 +242,7 @@ TestCase {
                         job: job("a", "queued", {
                                      waiting: "wifi"
                                  }),
-                        status: "Waiting for Wi-Fi",
+                        status: "Waiting for Wi-Fi without a data limit",
                         calls: [],
                         now: true
                     },
@@ -297,8 +319,10 @@ TestCase {
         const now = findChild(dialog, "downloadNowButton")
         compare(now.visible, data.now === true)
         if (data.now) {
-            now.clicked()
+            InputKeys.focus(now)
+            dialog.activate()
             compare(downloads.calls, ["downloadNow:a"])
+            tryVerify(() => findChild(dialog, "pauseDownloadButton").activeFocus, 1000, "the focus goes on")
         }
     }
 
@@ -332,7 +356,8 @@ TestCase {
 
     function test_seriesStandTogetherUnderOneHeading() {
         const watch = {
-            series: "Orbital Watch"
+            series: "Orbital Watch",
+            titleInSeries: "S01E01 · Pilot"
         }
         downloads.jobs = [job("one", "complete", watch), job("film", "queued"), job("two", "queued", watch), job("alone",
                                                                                                                  "queued", {
@@ -341,8 +366,10 @@ TestCase {
         const dialog = createTemporaryObject(dialogComponent, testCase)
         const list = findChild(dialog, "downloadsList")
         tryCompare(list, "count", 5)
-        const rows = dialog.rows.map(row => row.title)
-        compare(rows, ["Orbital Watch · 1 of 2", "one", "two", "film", "alone"])
+        tryVerify(() => list.itemAtIndex(4))
+        compare([0, 1, 2, 3, 4].map(index => list.itemAtIndex(index).label), ["Orbital Watch · 1 of 2", "S01E01 · Pilot",
+                                                                              "S01E01 · Pilot", "film", "alone"],
+                "a heading names the series for its rows")
         tryVerify(() => list.itemAtIndex(0))
         verify(list.itemAtIndex(0).section)
         compare(list.itemAtIndex(0).Accessible.name, "Orbital Watch, 1 of 2 downloaded")
@@ -364,7 +391,9 @@ TestCase {
                                   total: 2 * gigabyte
                               }), job("b", "queued"), job("c", "complete", {
                                                               received: 14 * gigabyte
-                                                          }), job("d", "failed"), job("e", "cancelled")]
+                                                          }), job("d", "failed", {
+                                                                      received: 3 * gigabyte
+                                                                  }), job("e", "cancelled")]
         const dialog = createTemporaryObject(dialogComponent, testCase)
         compare(findChild(dialog, "downloadsSummary").text,
                 "1 downloading · 1 waiting · 14.0 GB on this device · 31.0 GB free")
@@ -382,12 +411,137 @@ TestCase {
         removeFailed.clicked()
         tryVerify(question)
         compare(question().title, "Remove 2 failed downloads from the list?")
+        compare(question().message, "3.0 GB downloaded so far will be discarded. Downloaded files stay on this device.")
         question().accepted()
         compare(downloads.calls, ["cancelAll", "clearFinished"])
 
         downloads.jobs = [job("a", "queued"), job("c", "complete")]
         verify(!cancelAll.visible, "one download has its own Cancel")
         verify(!removeFailed.visible)
+    }
+
+    function test_removingAPartIsAskedAbout() {
+        downloads.jobs = [job("a", "failed", {
+                                  received: 2 * 1024 * 1024 * 1024
+                              }), job("b", "failed")]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const remove = findChild(dialog, "removeDownloadButton")
+        const question = () => findChild(dialog, "downloadsQuestion").item
+        tryCompare(dialog, "selectedJobId", "a")
+        remove.clicked()
+        compare(downloads.calls, [], "what has arrived is not thrown away unasked")
+        tryVerify(question)
+        compare(question().message, "2.0 GB downloaded so far will be discarded.")
+        question().accepted()
+        compare(downloads.calls, ["remove:a"])
+        dialog.selectRow(1)
+        remove.clicked()
+        compare(downloads.calls, ["remove:a", "remove:b"], "nothing arrived, nothing to ask")
+    }
+
+    // On a phone the list has the screen, and a title's actions are in its row.
+    function phoneDialog(properties) {
+        Metrics.mobileLayout = true
+        Metrics.coarsePointer = true
+        Metrics.keyboardFocusActive = false
+        Metrics.viewportWidth = phone.width
+        Metrics.viewportHeight = phone.height
+        Metrics.baselinePx = 640
+        const dialog = createTemporaryObject(dialogComponent, phone, properties || ({}))
+        const panel = findChild(dialog, "overlayDialogPanel")
+        tryVerify(() => Math.abs(panel.y + panel.height - phone.height) < 1, 2000, "a sheet stands on the bottom edge")
+        return dialog
+    }
+    function rowMenu(dialog) {
+        return findChild(dialog, "downloadRowMenu").item
+    }
+
+    function test_phoneListFillsTheScreen() {
+        downloads.jobs = [job("a", "downloading", {
+                                  received: 10,
+                                  total: 100
+                              }), job("b", "queued"), job("c", "complete")]
+        const dialog = phoneDialog()
+        const panel = findChild(dialog, "overlayDialogPanel")
+        compare(panel.width, phone.width)
+        verify(panel.height > phone.height * 0.95, "the list has the screen's height, got " + panel.height)
+        const shown = Array.from(findChild(dialog, "downloadsFooter").children).filter(button => button.visible)
+        compare(shown.map(button => button.text), ["Cancel all"], "the bottom is for the whole list")
+        findChild(dialog, "closeDownloadsSheet").clicked()
+        compare(downloads.calls, ["close"])
+    }
+
+    function test_phoneRowButtonIsFreeOfTheScrollBar() {
+        downloads.jobs = Array.from({
+                                        length: 30
+                                    }, (_, index) => job("job" + index, "queued"))
+        const dialog = phoneDialog()
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(2) && list.contentHeight > list.height)
+        waitForRendering(dialog)
+        mouseClick(findChild(list.itemAtIndex(2), "downloadRowMenuButton"))
+        tryVerify(() => rowMenu(dialog))
+        compare(rowMenu(dialog).title, "job2")
+    }
+
+    function test_phoneRowHasItsOwnActions() {
+        downloads.jobs = [job("a", "downloading", {
+                                  received: 10,
+                                  total: 100
+                              }), job("b", "queued", {
+                                          waiting: "wifi"
+                                      }), job("c", "complete", {
+                                                  received: 100
+                                              })]
+        const dialog = phoneDialog()
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(2))
+        const labels = () => rowMenu(dialog) ? rowMenu(dialog).entries.map(entry => entry.label) : []
+        waitForRendering(dialog)
+        mouseClick(list.itemAtIndex(0))
+        tryVerify(() => rowMenu(dialog), 1000, "a tap has nothing better to do for a running download")
+        compare(labels(), ["Pause", "Cancel download"])
+        const menuList = findChild(rowMenu(dialog), "downloadActions")
+        tryVerify(() => menuList.itemAtIndex(0))
+        const first = menuList.itemAtIndex(0)
+        downloads.jobs = downloads.jobs.map(job => job.id === "a" ? Object.assign({}, job, {
+                                                                                      received: 20
+                                                                                  }) : job)
+        wait(0)
+        verify(menuList.itemAtIndex(0) === first, "arriving bytes leave the menu under the finger alone")
+        rowMenu(dialog).chosen("cancel")
+        verify(!rowMenu(dialog))
+        const question = () => findChild(dialog, "downloadsQuestion").item
+        tryVerify(question)
+        compare(question().message, "20 B downloaded so far will be discarded.")
+        question().accepted()
+        compare(downloads.calls, ["cancel:a"])
+
+        mouseClick(findChild(list.itemAtIndex(1), "downloadRowMenuButton"))
+        tryVerify(() => rowMenu(dialog))
+        compare(labels(), ["Download now", "Pause", "Cancel download"])
+        rowMenu(dialog).chosen("now")
+        compare(downloads.calls, ["cancel:a", "downloadNow:b"])
+
+        findChild(list.itemAtIndex(2), "downloadRowMenuButton").clicked()
+        tryVerify(() => rowMenu(dialog))
+        compare(labels(), ["Play offline", "Delete downloaded file"])
+        dialog.back()
+        verify(!rowMenu(dialog), "Back puts the menu away first")
+        compare(downloads.calls.length, 2)
+        findChild(list.itemAtIndex(2), "downloadRowMenuButton").clicked()
+        tryVerify(() => rowMenu(dialog))
+        const jobs = downloads.jobs
+        downloads.jobs = jobs.slice(0, 2)
+        tryVerify(() => !rowMenu(dialog), 1000, "a title that goes takes its menu along")
+        dialog.back()
+        compare(downloads.calls.length, 3, "and Back is for the list again")
+        downloads.jobs = jobs
+        tryVerify(() => list.itemAtIndex(2))
+        waitForRendering(dialog)
+        downloads.calls = []
+        mouseClick(list.itemAtIndex(2), 40, 20)
+        compare(downloads.calls, ["close", "play:offline:c"], "a tap still plays")
     }
 
     function test_wholeSeasonIsAskedAboutOnce() {
@@ -400,11 +554,11 @@ TestCase {
         downloads.selectionEpisodes = {
             loading: true
         }
-        sources.versions = [
-                    {
-                        label: "Original"
-                    }
-                ]
+        const original = {
+            label: "Original",
+            mode: "original"
+        }
+        sources.versions = [original]
         const dialog = createTemporaryObject(dialogComponent, testCase)
         const summary = findChild(dialog, "downloadsSummary")
         const start = findChild(dialog, "startDownloadButton")
@@ -417,12 +571,12 @@ TestCase {
         }
         tryVerify(() => start.visible)
         compare(findChild(dialog, "downloadsTitle").text, "Download Season 1")
-        compare(summary.text, "12 episodes · 2 already in Downloads · about 14.0 GB · 31.0 GB free")
+        compare(summary.text, "12 episodes · 2 already in Downloads · originals about 14.0 GB · 31.0 GB free")
         compare(start.text, "Download 10 episodes")
         tryVerify(() => start.activeFocus, 1000, "OK on a remote starts what was asked for")
 
         downloads.freeBytes = 9 * gigabyte
-        compare(summary.text, "Needs about 14.0 GB. 9.0 GB free.")
+        compare(summary.text, "The original files need about 14.0 GB. 9.0 GB free.")
         verify(start.visible, "the viewer may still try")
         start.clicked()
         compare(downloads.calls, ["startEpisodes:Original"])

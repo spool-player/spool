@@ -619,7 +619,7 @@ TestCase {
                         mark: "busy",
                         played: false,
                         glyphs: "downloading",
-                        spoken: "Downloading"
+                        spoken: "Not downloaded yet"
                     },
                     {
                         tag: "on this device",
@@ -652,6 +652,8 @@ TestCase {
         compare(badge.visible, data.glyphs !== "")
         compare(label.text, data.glyphs)
         compare(label.Accessible.name, data.spoken)
+        compare(label.iconColor, data.mark === "done" ? Theme.accent : Theme.textPrimary,
+                "colour tells downloaded from watched")
         verify(label.implicitWidth <= badge.width, "both marks fit in the pill")
 
         const row = createTemporaryObject(rowComponent, testCase, {
@@ -661,7 +663,7 @@ TestCase {
         const mark = findByObjectName(row, "mediaRowDownloadMark")
         compare(mark.visible, data.mark !== "")
         if (data.mark)
-            compare(mark.Accessible.name, data.mark === "done" ? "Downloaded" : "Downloading")
+            compare(mark.Accessible.name, data.mark === "done" ? "Downloaded" : "Not downloaded yet")
     }
 
     function test_livePlayedUpdateWithoutRecreatingDelegate() {

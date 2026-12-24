@@ -38,7 +38,8 @@ function percent(job) {
 
 // What a queued download waits for, when it is not only its turn.
 function waiting(job) {
-    return job.waiting === "wifi" ? "Waiting for Wi-Fi" : job.waiting === "network" ? "Waiting for a connection" : ""
+    // Also true on a hotspot, which is Wi-Fi with somebody's data limit.
+    return job.waiting === "wifi" ? "Waiting for Wi-Fi without a data limit" : job.waiting === "network" ? "Waiting for a connection" : ""
 }
 
 // "Wait", "run" and "pause" all still have something to fetch.
@@ -48,6 +49,38 @@ function unfinished(job) {
 
 function ended(job) {
     return job.state === "failed" || job.state === "cancelled"
+}
+
+// Bytes of an unfinished file, which are gone when the title is.
+function partial(job) {
+    return unfinished(job) || ended(job) ? Number(job.received) || 0 : 0
+}
+
+const actions = {
+    "now": { "label": "Download now", "icon": "download" },
+    "pause": { "label": "Pause", "icon": "pause" },
+    "resume": { "label": "Resume", "icon": "play_arrow" },
+    "retry": { "label": "Retry", "icon": "refresh" },
+    "play": { "label": "Play offline", "icon": "play_arrow" },
+    "cancel": { "label": "Cancel download", "icon": "close" },
+    "delete": { "label": "Delete downloaded file", "icon": "delete" },
+    "remove": { "label": "Remove", "icon": "delete" }
+}
+
+// The names of the actions one title has now, what ends it last.
+function offers(job, enabled) {
+    const state = String(job.state || "")
+    if (!state)
+        return []
+    const here = state === "complete" && job.missing !== "file"
+    return [
+        job.waiting === "wifi" && "now",
+        unfinished(job) && state !== "paused" && "pause",
+        enabled && state === "paused" && "resume",
+        enabled && (ended(job) || (state === "complete" && !here)) && "retry",
+        here && !job.missing && "play",
+        unfinished(job) ? "cancel" : here ? "delete" : "remove"
+    ].filter(Boolean)
 }
 
 // The list's rows: titles of one series stand together under its name, where
@@ -68,6 +101,7 @@ function grouped(jobs) {
             rows.push({
                           "id": "series:" + job.series,
                           "section": true,
+                          "series": job.series,
                           "title": job.series + " \u00B7 " + done + " of " + series.length,
                           "spoken": job.series + ", " + done + " of " + series.length + " downloaded"
                       })
