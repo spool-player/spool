@@ -902,6 +902,11 @@ void PlayQueueController::applyUserState(const QString& itemId, const UserState&
     }
 }
 
+void PlayQueueController::visitItems(const ItemVisitor& visit) const
+{
+    std::for_each(m_entries.cbegin(), m_entries.cend(), visit);
+}
+
 bool PlayQueueController::updatePeople(const QString& itemId, const QList<PersonItem>& people)
 {
     if (itemId.isEmpty())

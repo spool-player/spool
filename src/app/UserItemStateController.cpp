@@ -13,8 +13,10 @@ UserItemStateController::UserItemStateController(
     , m_reporter(reporter)
     , m_api(sink)
     , m_ledger(ledger)
+    , m_menuItem(ledger)
     , m_catalog(catalog)
 {
+    connect(&m_menuItem, &MovieGridModel::dataChanged, this, &UserItemStateController::menuItemChanged);
     // Sources report a change once per item; one refresh covers a burst.
     m_refreshTimer.setSingleShot(true);
     m_refreshTimer.setInterval(500);
@@ -53,12 +55,7 @@ void UserItemStateController::applyPlayed(const QString& itemId, bool played)
 void UserItemStateController::keep(const QString& itemId, const UserState& state)
 {
     askAgain(itemId);
-    const QPointer<UserItemStateController> guard(this);
     m_ledger->publish(itemId, state, true);
-    if (guard && state.favorite)
-        emit favoriteChanged(itemId, *state.favorite);
-    if (guard && state.played)
-        emit playedChanged(itemId, *state.played);
 }
 
 void UserItemStateController::askAgain(const QString& itemId)
@@ -72,6 +69,10 @@ namespace {
     // A source can announce our own write, and accept it, before its lists
     // show it.
     constexpr int kSourceSettleMs = 2000;
+
+    // The rest of a larger change goes with the next one. The page that lists
+    // that many fetches itself again.
+    constexpr qsizetype kItemsPerNotice = 200;
 
     // A file starts over once it is finished, also where only some of the
     // episodes in it are known.
@@ -229,6 +230,8 @@ void UserItemStateController::hideAccount(const QString& accountId)
 {
     holdAccount(accountId);
     m_ledger->setAccountHidden(accountId, true);
+    if (owns(accountId, menuItem().id))
+        setMenuItem({});
 }
 
 void UserItemStateController::forgetAccount(const QString& accountId)
@@ -244,6 +247,8 @@ void UserItemStateController::forgetAccount(const QString& accountId)
     m_changedAccounts.remove(accountId);
     m_staleAccounts.remove(accountId);
     m_ledger->forgetAccount(accountId);
+    if (owns(accountId, menuItem().id))
+        setMenuItem({});
 }
 
 void UserItemStateController::noteSourceChange(const QString& itemId)
@@ -252,6 +257,12 @@ void UserItemStateController::noteSourceChange(const QString& itemId)
         return;
     m_waitingChanges.insert(itemId);
     scheduleRefresh();
+}
+
+void UserItemStateController::noteSourceChanges(const QStringList& itemIds)
+{
+    for (const QString& id : itemIds)
+        noteSourceChange(id);
 }
 
 void UserItemStateController::refreshFromSource()
@@ -286,20 +297,10 @@ bool UserItemStateController::applySourceState(const QString& itemId, const User
     if (!state.played.value_or(false) && state.resumeTicks.value_or(0) > 0)
         shown.played.reset();
     askAgain(itemId);
-    if (!publishSourceState(itemId, shown))
-        return false;
-    scheduleRefresh();
-    return true;
-}
-
-bool UserItemStateController::publishSourceState(const QString& itemId, const UserState& state)
-{
     const QPointer<UserItemStateController> guard(this);
-    m_ledger->publish(itemId, state, false);
-    if (guard && state.favorite)
-        emit favoriteChanged(itemId, *state.favorite);
-    if (guard && state.played)
-        emit playedChanged(itemId, *state.played);
+    m_ledger->publish(itemId, shown, false);
+    if (guard)
+        scheduleRefresh();
     return guard;
 }
 
@@ -362,34 +363,42 @@ void UserItemStateController::refreshChanged()
         return;
     const bool all = std::exchange(m_allChanged, false);
     const auto accounts = std::exchange(m_changedAccounts, {});
-    auto changed = std::exchange(m_waitingChanges, {});
-    for (const QString& id : m_ledger->keptItems()) {
-        if (all || accounts.contains(m_ledger->ownerOf(id)))
-            changed.insert(id);
-    }
-    QHash<QString, QStringList> questions;
-    for (const QString& id : std::as_const(changed)) {
-        const QString account = m_ledger->ownerOf(id);
-        if (unsaved(id) || m_awayAccounts.contains(account))
+    const auto changed = std::exchange(m_waitingChanges, {});
+    const auto mustWait
+        = [&](const QString& id) { return unsaved(id) || m_awayAccounts.contains(m_ledger->ownerOf(id)); };
+    bool news = all || !accounts.isEmpty();
+    for (const QString& id : changed) {
+        if (mustWait(id))
             m_waitingChanges.insert(id);
         else
-            questions[account].append(id);
+            news = true;
     }
-    if (!all && accounts.isEmpty() && questions.isEmpty())
+    if (!news)
         return;
+    // One request answers for every copy of an item there is. An item nobody
+    // holds is up to date whenever a list next delivers it.
+    QHash<QString, QStringList> questions;
+    QStringList asked;
+    for (const QString& id : m_ledger->copies([&](const QString& id) {
+             return all || changed.contains(id) || accounts.contains(m_ledger->ownerOf(id));
+         })) {
+        if (asked.size() == kItemsPerNotice || mustWait(id)) {
+            m_waitingChanges.insert(id);
+            continue;
+        }
+        asked.append(id);
+        questions[m_ledger->ownerOf(id)].append(id);
+    }
     // The items come first. A row fetched while something is still kept for it
     // would show that instead of what its source says.
     const auto left = std::make_shared<qsizetype>(m_catalog ? questions.size() : 0);
     const QPointer<UserItemStateController> guard(this);
-    const auto answered = [this, guard, left, all, accounts, changed] {
+    const auto answered = [this, guard, left, asked] {
         if (--*left > 0)
             return;
         emit playbackRowsStale();
         if (guard)
-            emit itemsStale([&](const QString& id) {
-                return (all || changed.contains(id) || accounts.contains(m_ledger->ownerOf(id))) && !unsaved(id)
-                    && !m_waitingChanges.contains(id);
-            });
+            emit itemsRead(asked);
     };
     if (*left == 0) {
         *left = 1;
@@ -400,11 +409,32 @@ void UserItemStateController::refreshChanged()
         if (!guard)
             return;
         Async::runScoped(
-            this, readItems(ids), answered, [answered](const std::exception_ptr&) { answered(); }, "changed items");
+            this, readItems(ids), [answered](bool) { answered(); },
+            [answered](const std::exception_ptr&) { answered(); }, "changed items");
     }
 }
 
-QCoro::Task<void> UserItemStateController::readItems(QStringList itemIds)
+bool UserItemStateController::awaitsSource(const MovieItem& item) const
+{
+    const QStringList ids = itemCoveredIds(item);
+    return std::any_of(ids.cbegin(), ids.cend(), [this](const QString& id) {
+        const QString account = m_ledger->ownerOf(id);
+        return !unsaved(id)
+            && (m_allChanged || m_waitingChanges.contains(id) || m_asked.contains(id)
+                || m_changedAccounts.contains(account) || m_staleAccounts.contains(account));
+    });
+}
+
+QCoro::Task<void> UserItemStateController::readNow(QStringList itemIds)
+{
+    for (const QString& id : std::as_const(itemIds))
+        m_waitingChanges.remove(id);
+    const bool found = m_catalog && co_await readItems(std::move(itemIds));
+    if (!found)
+        throw std::runtime_error("source_unavailable");
+}
+
+QCoro::Task<bool> UserItemStateController::readItems(QStringList itemIds)
 {
     const quint64 request = ++m_request;
     for (const QString& id : std::as_const(itemIds))
@@ -418,7 +448,8 @@ QCoro::Task<void> UserItemStateController::readItems(QStringList itemIds)
         failure = std::current_exception();
     }
     if (!guard)
-        co_return;
+        co_return false;
+    const bool found = !items.empty();
     itemIds.removeIf([&](const QString& id) { return m_asked.value(id) != request; });
     for (const QString& id : std::as_const(itemIds))
         m_asked.remove(id);
@@ -439,11 +470,25 @@ QCoro::Task<void> UserItemStateController::readItems(QStringList itemIds)
         }
     }
     for (const QString& id : std::as_const(itemIds)) {
-        if (unsaved(id))
+        if (unsaved(id)) {
             m_waitingChanges.insert(id);
-        else if (!publishSourceState(id, states.value(id)))
-            co_return;
+            continue;
+        }
+        m_ledger->publish(id, states.value(id), false);
+        if (!guard)
+            co_return false;
     }
+    co_return found;
+}
+
+void UserItemStateController::setMenuItem(const QVariant& item)
+{
+    const auto held = item.value<MovieItem>();
+    if (held.id.isEmpty())
+        m_menuItem.clear();
+    else
+        m_menuItem.setMovies({ held });
+    emit menuItemChanged();
 }
 
 void UserItemStateController::setFavorite(const QString& itemId, bool favorite)

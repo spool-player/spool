@@ -19,6 +19,7 @@ namespace Spool {
 class ItemStateLedger;
 
 using ItemFilter = std::function<bool(const QString& itemId)>;
+using ItemVisitor = std::function<void(const MovieItem& item)>;
 
 // Holds copies of items and is told of every change to one, for as long as it
 // lives. A list that is built without a follower goes stale.
@@ -29,6 +30,7 @@ public:
     Q_DISABLE_COPY_MOVE(ItemStateFollower)
 
     virtual void applyUserState(const QString& itemId, const UserState& state) = 0;
+    virtual void visitItems(const ItemVisitor& visit) const = 0;
 
 protected:
     ItemStateLedger *ledger() const
@@ -79,6 +81,10 @@ public:
     bool finished(const MovieItem& item) const;
     // The items something is kept for, but for hidden accounts.
     QStringList keptItems() const;
+    // Those of them that `wanted` names, and then every such item a follower
+    // holds a copy of, with the rest of its file. Short lists come before long
+    // ones, which their own page reads again.
+    QStringList copies(const ItemFilter& wanted) const;
 
     // Nothing kept for the account shows while it is hidden.
     void setAccountHidden(const QString& accountId, bool hidden);

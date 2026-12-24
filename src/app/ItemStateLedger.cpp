@@ -125,6 +125,29 @@ QStringList ItemStateLedger::keptItems() const
     return ids;
 }
 
+QStringList ItemStateLedger::copies(const ItemFilter& wanted) const
+{
+    QStringList ids = keptItems();
+    ids.removeIf([&](const QString& id) { return !wanted(id); });
+    std::vector<QStringList> lists;
+    for (const ItemStateFollower *follower : m_followers) {
+        QStringList& list = lists.emplace_back();
+        follower->visitItems([&](const MovieItem& item) {
+            if (item.id.isEmpty())
+                return;
+            const QStringList covered = itemCoveredIds(item);
+            if (std::any_of(covered.cbegin(), covered.cend(), wanted))
+                list.append(covered);
+        });
+    }
+    std::sort(lists.begin(), lists.end(),
+        [](const QStringList& left, const QStringList& right) { return left.size() < right.size(); });
+    for (const QStringList& list : lists)
+        ids.append(list);
+    ids.removeDuplicates();
+    return ids;
+}
+
 void ItemStateLedger::setAccountHidden(const QString& accountId, bool hidden)
 {
     if (hidden)

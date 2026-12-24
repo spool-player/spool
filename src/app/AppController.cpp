@@ -230,7 +230,9 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
     connect(m_itemState, &UserItemStateController::playbackStopped, m_home, &HomeModelController::notePlaybackStopped);
     connect(
         m_itemState, &UserItemStateController::playbackRowsStale, m_home, &HomeModelController::refreshPlaybackRows);
-    connect(m_itemState, &UserItemStateController::itemsStale, m_content, &ContentModelController::refreshItems);
+    connect(m_itemState, &UserItemStateController::itemsRead, m_content, &ContentModelController::refreshItems);
+    connect(m_content, &ContentModelController::loadedDuringChange, m_itemState,
+        &UserItemStateController::noteSourceChanges);
     // A rejected save can reveal the queue again. Leave playback, its
     // timer and the group alone until the registry commits the removal.
     connect(provider, &SourceHub::accountRemovalStarted, this, [this](const QString& id) {
@@ -302,9 +304,8 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
             }
             const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
             if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs) {
-                for (const auto& entry : m_playQueue->nowPlayingQueue())
-                    m_staleQueueItems.insert(entry.itemId);
                 m_itemState->refreshFromSource();
+                m_prefetch->expirePages();
                 m_browse->noteContentChanged();
             }
         });
@@ -334,6 +335,8 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
                     qInfo() << "remote: refused, remote control is off";
             } else if (type == QStringLiteral("userStateStale")) {
                 m_itemState->refreshAccount(accountId);
+                m_prefetch->expirePages();
+                m_browse->noteContentChanged();
             } else if (type == QStringLiteral("playbackQueueStatus")
                 && payload.value(QStringLiteral("state")).toString() == QStringLiteral("unavailable"))
                 showToast(
@@ -449,7 +452,6 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
         // item, so the grid refreshes once a burst while it is on screen and
         // once on its return otherwise.
         if (!changedItemId.isEmpty()) {
-            markQueueItemStale(changedItemId);
             m_itemState->noteSourceChange(changedItemId);
             m_browse->noteContentChanged();
             return;
@@ -461,7 +463,6 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
         refreshBrowse();
     });
     connect(m_provider, &Provider::userStateChanged, this, [this](const QString& itemId, const UserState& state) {
-        markQueueItemStale(itemId);
         // The cards show it already; only rows it may join or leave are asked
         // for. A grid may list favourites through a filter or because its
         // source says so.
@@ -743,7 +744,6 @@ void AppController::resetVisibleModels()
     m_home->reset();
     m_content->reset();
     m_search->reset();
-    m_staleQueueItems.clear();
     m_libraryLoadGeneration.invalidate();
     m_libraryFilterOptionsGeneration.invalidate();
     m_catalog->cancelRequests(BrowseScope);
@@ -1901,17 +1901,13 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 co_return;
             session = std::move(*opened);
         } else {
-            if (resumeQueueItem && m_staleQueueItems.contains(playItem.id)) {
-                auto rows = co_await m_catalog->fetchItemsByIds(itemCoveredIds(playItem));
+            if (resumeQueueItem && m_itemState->awaitsSource(playItem)) {
+                co_await m_itemState->readNow(itemCoveredIds(playItem));
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     co_return;
-                if (rows.empty())
-                    throw std::runtime_error("source_unavailable");
-                const auto fresh = m_ledger->joinEpisodes(std::move(rows)).front();
-                playItem.resumeTicks = normalizedResumeTicks(fresh.resumeTicks, playItem.runtimeTicks);
+                const MovieItem current = m_playQueue->currentItem();
+                playItem.resumeTicks = normalizedResumeTicks(current.resumeTicks, playItem.runtimeTicks);
                 m_activePlaybackItem.resumeTicks = playItem.resumeTicks;
-                m_staleQueueItems.remove(playItem.id);
-                m_playQueue->applyUserState(playItem.id, { .resumeTicks = playItem.resumeTicks });
             }
             session = co_await m_playback->resolvePlayback(playItem, forceTranscode, autoAdvance);
         }
@@ -2160,15 +2156,6 @@ void AppController::showPageErrorToast(const QString& message)
 {
     if (!message.trimmed().isEmpty())
         emit pageErrorToast(message);
-}
-
-void AppController::markQueueItemStale(const QString& itemId)
-{
-    for (int row = 0; row < m_playQueue->count(); ++row) {
-        const auto item = m_playQueue->itemAt(row);
-        if (itemCoversId(item, itemId))
-            m_staleQueueItems.insert(item.id);
-    }
 }
 
 void AppController::showFailure(const QString& detail, UserErrorFormatter::Context context)

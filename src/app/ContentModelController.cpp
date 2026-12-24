@@ -21,8 +21,8 @@ namespace {
 ContentModelController::ContentModelController(
     Catalog *catalog, ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent)
     : QObject(parent)
+    , ItemStateFollower(ledger)
     , m_api(catalog)
-    , m_ledger(ledger)
     , m_prefetch(prefetch)
     , m_detailSeasons(ledger)
     , m_detailSeasonOptions(ledger)
@@ -31,10 +31,12 @@ ContentModelController::ContentModelController(
     , m_detailExtras(ledger)
     , m_linkedItems(ledger)
 {
-    connect(m_ledger, &ItemStateLedger::changed, this, &ContentModelController::applyChange);
     const auto retry = [this] {
-        if (!m_detailItemBusy && !m_detailRowsBusy && std::exchange(m_refreshAfterLoad, false))
-            refreshItems([](const QString&) { return true; });
+        if (m_detailItemBusy || m_detailRowsBusy || !std::exchange(m_changedWhileLoading, false))
+            return;
+        QStringList ids = itemCoveredIds(m_detailItem);
+        m_detailSeasons.visitItems([&ids](const MovieItem& item) { ids.append(itemCoveredIds(item)); });
+        emit loadedDuringChange(ids);
     };
     connect(this, &ContentModelController::detailItemChanged, this, retry);
     connect(this, &ContentModelController::detailRowsChanged, this, retry);
@@ -278,11 +280,8 @@ void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
     // Refreshing the item on screen keeps it there: blanking it until the
     // answer arrives made the page drop to its sparse route copy and back.
     // Another item starts from whatever was last fetched for it.
-    if (m_detailItem.id != itemId) {
+    if (m_detailItem.id != itemId)
         m_detailItem = m_detailCache.value(itemId);
-        if (!m_detailItem.id.isEmpty())
-            m_ledger->overlay(m_detailItem);
-    }
     m_detailItemBusy = true;
     emit detailItemChanged();
 
@@ -441,7 +440,7 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
     auto appendSection = [this](QString title, QString kind, std::vector<MovieItem> items) {
         if (items.empty())
             return;
-        auto model = std::make_unique<MovieGridModel>(m_ledger);
+        auto model = std::make_unique<MovieGridModel>(ledger());
         model->setMovies(std::move(items));
         m_prefetch->prefetchPosters(model->movies());
         m_personItemSections.push_back(PersonItemSection { std::move(title), std::move(kind), std::move(model) });
@@ -476,7 +475,7 @@ void ContentModelController::prepareLinkedItem(const QString& itemId, const QStr
     m_linkedItems.setMovies({ std::move(item) });
 }
 
-void ContentModelController::applyChange(const QString& itemId, const UserState& state)
+void ContentModelController::applyUserState(const QString& itemId, const UserState& state)
 {
     if (const auto cached = m_detailCache.find(itemId); cached != m_detailCache.end())
         setItemUserState(*cached, itemId, state);
@@ -484,52 +483,28 @@ void ContentModelController::applyChange(const QString& itemId, const UserState&
         emit detailItemChanged();
 }
 
-void ContentModelController::refreshItems(const ItemFilter& changed)
+void ContentModelController::visitItems(const ItemVisitor& visit) const
 {
-    m_detailCache.removeIf([&changed](const auto& entry) { return changed(entry.key()); });
-    if (!m_api || !m_api->signedIn())
-        return;
-    if (m_detailItemBusy || m_detailRowsBusy) {
-        m_refreshAfterLoad = true;
-        return;
-    }
-    const auto covered = [&changed](const MovieItem& item) {
-        const QStringList ids = itemCoveredIds(item);
-        return std::any_of(ids.cbegin(), ids.cend(), changed);
-    };
-    if (!m_detailItem.id.isEmpty() && covered(m_detailItem))
-        fetchDetailItem(m_detailItem.id, true);
+    if (!m_detailItem.id.isEmpty())
+        visit(m_detailItem);
+    std::for_each(m_detailCache.cbegin(), m_detailCache.cend(), visit);
+}
 
-    QStringList rows;
-    for (const MovieItem& item : m_detailSeasons.movies()) {
-        if (covered(item))
-            rows.append(itemCoveredIds(item));
-    }
-    if (rows.isEmpty())
+void ContentModelController::refreshItems(const QStringList& itemIds)
+{
+    if (m_detailItemBusy || m_detailRowsBusy) {
+        m_changedWhileLoading = true;
         return;
-    Async::runLatest(
-        this, m_api->fetchItemsByIds(std::move(rows)), m_detailRowsGeneration, m_detailRowsGeneration.current(),
-        [this](std::vector<MovieItem> items) {
-            for (const auto& item : m_ledger->joinEpisodes(std::move(items))) {
-                for (const auto& id : itemCoveredIds(item))
-                    m_detailSeasons.applyUserState(
-                        id, { .played = item.played || item.playedCoveredItemIds.contains(id) });
-                if (item.coveredItemIds.size() > 1 && itemCoversId(item, m_detailItem.id)) {
-                    m_detailItem.played = item.played;
-                    m_detailItem.playedCoveredItemIds = item.playedCoveredItemIds;
-                    m_detailItem.resumeTicks = item.resumeTicks;
-                    m_detailCache.insert(m_detailItem.id, m_detailItem);
-                    emit detailItemChanged();
-                }
-                m_detailSeasons.applyUserState(item.id, { .favorite = item.favorite, .resumeTicks = item.resumeTicks });
-            }
-        },
-        [](const std::exception_ptr&) { qWarning("detail rows: changed items fetch failed"); });
+    }
+    const QStringList open = m_detailItem.id.isEmpty() ? QStringList {} : itemCoveredIds(m_detailItem);
+    if (m_api && m_api->signedIn()
+        && std::any_of(open.cbegin(), open.cend(), [&](const QString& id) { return itemIds.contains(id); }))
+        fetchDetailItem(m_detailItem.id, true);
 }
 
 void ContentModelController::cancelDetailRequests()
 {
-    m_refreshAfterLoad = false;
+    m_changedWhileLoading = false;
     m_detailRowsGeneration.invalidate();
     m_detailItemGeneration.invalidate();
     if (std::exchange(m_detailRowsBusy, false)) {

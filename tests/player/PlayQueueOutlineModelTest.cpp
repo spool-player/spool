@@ -93,6 +93,14 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
         require(kindAt(*outline, 3) == QStringLiteral("group"), "the tail should fold");
         require(countAt(*outline, 3) == 19, "the tail group should stand for 19 episodes");
         require(labelAt(*outline, 3) == QStringLiteral("19 more episodes"), "tail label should count forward");
+
+        // Watching along marks and moves rows all the time.
+        int rebuilt = 0;
+        int updated = 0;
+        QObject::connect(outline, &PlayQueueOutlineModel::outlineChanged, [&] { ++rebuilt; });
+        QObject::connect(outline, &QAbstractItemModel::dataChanged, [&] { ++updated; });
+        queue.applyUserState(QStringLiteral("sev-s3e1"), { .played = true, .favorite = true });
+        require(updated == 1 && rebuilt == 0, "what the viewer does with a row updates it and folds nothing anew");
     }
 
     // Multi-episode items inside a folded group span to the last item's ending episode number.

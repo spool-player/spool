@@ -313,6 +313,11 @@ void MovieGridModel::applyUserState(const QString& itemId, const UserState& stat
     }
 }
 
+void MovieGridModel::visitItems(const ItemVisitor& visit) const
+{
+    std::for_each(m_movies.cbegin(), m_movies.cend(), visit);
+}
+
 bool MovieGridModel::removeUnresumable()
 {
     if (isSparse())

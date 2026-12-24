@@ -21,7 +21,7 @@ namespace Spool {
 class ItemStateLedger;
 class LibraryPrefetchController;
 
-class ContentModelController final : public QObject {
+class ContentModelController final : public QObject, public ItemStateFollower {
     Q_OBJECT
     Q_PROPERTY(Spool::MovieItem detailItem READ detailItem NOTIFY detailItemChanged)
     Q_PROPERTY(Spool::MovieGridModel *detailSeasons READ detailSeasons CONSTANT)
@@ -100,8 +100,9 @@ public:
     Q_INVOKABLE QVariantMap mediaInfoForItem(const Spool::MovieItem& item, const QString& preferredAudioLanguage) const;
     Q_INVOKABLE void prepareLinkedItem(const QString& itemId, const QString& title, const QString& itemType,
         const QString& seriesId = {}, const QString& seriesName = {}, const QString& seasonId = {});
-    // Fetches these items again where the open details page shows them.
-    void refreshItems(const ItemFilter& changed);
+    // Sources changed something, and have answered for these items. The open one
+    // is fetched whole: its title may have changed too.
+    void refreshItems(const QStringList& itemIds);
     void reset();
 
 signals:
@@ -109,10 +110,13 @@ signals:
     void detailItemChanged();
     void personItemsChanged();
     void errorOccurred(const QString& message);
+    // These loaded while sources changed something, and can be older than that.
+    void loadedDuringChange(const QStringList& itemIds);
 
 private:
     // The open item and its cached copies; the lists follow the ledger themselves.
-    void applyChange(const QString& itemId, const UserState& state);
+    void applyUserState(const QString& itemId, const UserState& state) override;
+    void visitItems(const ItemVisitor& visit) const override;
     // A quiet refresh keeps what is on screen and says nothing when it fails.
     void fetchDetailItem(const QString& itemId, bool quiet);
     struct PersonItemSection {
@@ -127,7 +131,6 @@ private:
     void clearPersonItems();
 
     Catalog *m_api = nullptr;
-    ItemStateLedger *m_ledger = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     MovieGridModel m_detailSeasons;
     MovieGridModel m_detailSeasonOptions;
@@ -144,7 +147,7 @@ private:
     QHash<QString, MovieItem> m_detailCache;
     bool m_detailItemBusy = false;
     bool m_detailRowsBusy = false;
-    bool m_refreshAfterLoad = false;
+    bool m_changedWhileLoading = false;
     int m_detailContextInitialIndex = 0;
     RequestGeneration m_detailRowsGeneration;
     RequestGeneration m_detailItemGeneration;

@@ -67,6 +67,7 @@ public:
         return isSparse() ? m_rows[static_cast<size_t>(slot)] : slot;
     }
     void applyUserState(const QString& itemId, const UserState& state) override;
+    void visitItems(const ItemVisitor& visit) const override;
     bool removeUnresumable();
 
 signals:

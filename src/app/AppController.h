@@ -377,8 +377,6 @@ private:
     bool inGroup() const;
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
-    // Its saved position is asked for again before the queue resumes it.
-    void markQueueItemStale(const QString& itemId);
     void playbackStartFailed(const std::exception_ptr& error);
     void showPlaybackFailure(const QString& message);
     // Whether the end of the playing item may move the queue on, and whether
@@ -436,7 +434,6 @@ private:
     ArtworkService *m_artwork = nullptr;
     PlayerController *m_player = nullptr;
     PlayQueueController *m_playQueue = nullptr;
-    QSet<QString> m_staleQueueItems;
     ContentModelController *m_content = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;

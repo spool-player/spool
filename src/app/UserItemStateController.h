@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../common/RequestGeneration.h"
+#include "../models/MovieGridModel.h"
 #include "../provider/UserItemStateSink.h"
 #include "ItemStateLedger.h"
 
@@ -11,6 +12,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QVariant>
 
 #include <exception>
 #include <functional>
@@ -19,12 +21,14 @@ namespace Spool {
 
 class Catalog;
 class PlaybackReporter;
-struct MovieItem;
 
 // Decides whether the viewer's word or the source's counts for an item, and
 // publishes it to the ledger.
 class UserItemStateController final : public QObject {
     Q_OBJECT
+    // The item an open menu acts on, kept current like every other copy. Its
+    // row can leave its list meanwhile. Empty once its account is put away.
+    Q_PROPERTY(Spool::MovieItem menuItem READ menuItem NOTIFY menuItemChanged)
 
 public:
     // `catalog` is asked for items their source reports a change to, and for the
@@ -56,11 +60,17 @@ public:
     // The source changed this item, from here or from another device. What
     // this session recorded for it gives way once our own writes have landed.
     void noteSourceChange(const QString& itemId);
+    void noteSourceChanges(const QStringList& itemIds);
     // The app was away for a while, so any item may have changed.
     void refreshFromSource();
     // This account's changes may have gone unannounced. A source that says so
     // in a row is asked once per few seconds.
     void refreshAccount(const QString& accountId);
+    // Whether the source has changed this item, or may have, and has yet to say
+    // what it holds. False while a change of the viewer's own is on its way.
+    bool awaitsSource(const MovieItem& item) const;
+    // Asks for these items now. Throws when their source does not have them.
+    QCoro::Task<void> readNow(QStringList itemIds);
     // The source says what it holds for this item now. False when a change of
     // the viewer's own is still on its way there. `acceptedStop`: a stop
     // report the source has answered.
@@ -69,20 +79,27 @@ public:
     void setRefreshHeld(bool held);
     void playbackStopAccepted(quint64 reportId);
     bool writesPending() const;
+    MovieItem menuItem() const
+    {
+        return m_menuItem.movieAt(0);
+    }
+    // Anything but an item clears it: a page still loading has no more than a
+    // name to offer.
+    Q_INVOKABLE void setMenuItem(const QVariant& item);
     Q_INVOKABLE void setFavorite(const QString& itemId, bool favorite);
     Q_INVOKABLE void setPlayed(const QString& itemId, bool played, const QStringList& coveredItemIds = {});
     Q_INVOKABLE void clearProgress(const QString& itemId, const QStringList& coveredItemIds = {});
 
 signals:
-    void favoriteChanged(const QString& itemId, bool favorite);
-    void playedChanged(const QString& itemId, bool played);
+    void menuItemChanged();
     // The item on screen ended here. What is published for it follows.
     void playbackStopped(
         const Spool::MovieItem& item, qint64 positionTicks, bool watched, const Spool::MovieItem& successor);
     // Continue Watching and Next Up have to be fetched again.
     void playbackRowsStale();
-    // What is on screen of these items has to be fetched again.
-    void itemsStale(const Spool::ItemFilter& items);
+    // Sources changed something, and have answered for the items of it that
+    // anything here holds.
+    void itemsRead(const QStringList& itemIds);
     void errorOccurred(const QString& message);
 
 private:
@@ -103,9 +120,9 @@ private:
     bool owns(const QString& accountId, const QString& itemId) const;
     // What happens here outranks an answer asked for before it.
     void keep(const QString& itemId, const UserState& state);
-    bool publishSourceState(const QString& itemId, const UserState& state);
     void askAgain(const QString& itemId);
-    QCoro::Task<void> readItems(QStringList itemIds);
+    // False when the source has none of them.
+    QCoro::Task<bool> readItems(QStringList itemIds);
     void enqueueWrite(const QString& itemId, WriteKind kind, bool value, bool publish = true);
     void startNextWrite(const QString& itemId);
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
@@ -120,6 +137,7 @@ private:
     PlaybackReporter *m_reporter = nullptr;
     UserItemStateSink *m_api = nullptr;
     ItemStateLedger *m_ledger = nullptr;
+    MovieGridModel m_menuItem;
     Catalog *m_catalog = nullptr;
     struct PendingPlaybackWatched {
         QString account;

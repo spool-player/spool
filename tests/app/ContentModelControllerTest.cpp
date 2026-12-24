@@ -539,7 +539,9 @@ void follow(Spool::UserItemStateController& state, HomeModelController& home, Co
         &state, &UserItemStateController::playbackStopped, &home, &HomeModelController::notePlaybackStopped);
     QObject::connect(
         &state, &UserItemStateController::playbackRowsStale, &home, &HomeModelController::refreshPlaybackRows);
-    QObject::connect(&state, &UserItemStateController::itemsStale, &content, &ContentModelController::refreshItems);
+    QObject::connect(&state, &UserItemStateController::itemsRead, &content, &ContentModelController::refreshItems);
+    QObject::connect(
+        &content, &ContentModelController::loadedDuringChange, &state, &UserItemStateController::noteSourceChanges);
 }
 
 // What this session recorded for an item outranks the source only until the
@@ -643,17 +645,24 @@ void changesDuringDetailLoad()
     TestCatalog catalog;
     ItemStateLedger ledger;
     LibraryPrefetchController prefetch(&catalog, &ledger);
+    Spool::LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
     ContentModelController content(&catalog, &ledger, &prefetch);
+    Spool::UserItemStateController state(nullptr, &ledger, &catalog);
+    follow(state, home, content);
+    int answered = 0;
+    QObject::connect(&state, &Spool::UserItemStateController::itemsRead, &content, [&] { ++answered; });
     MovieItem old;
     old.id = QStringLiteral("movie");
     auto gate = std::make_shared<QPromise<MovieItem>>();
     gate->start();
     catalog.pendingDetails = gate;
     content.loadItemDetail(old.id);
-    content.refreshItems([&](const QString& id) { return id == old.id; });
     catalog.current[old.id] = old;
     catalog.current[old.id].favorite = true;
     catalog.pendingDetails.reset();
+    state.noteSourceChange(old.id);
+    waitUntil([&] { return answered == 1; }, "the change is dealt with while the details still load");
     gate->addResult(old);
     gate->finish();
     waitUntil([&] { return !content.detailItemBusy() && content.detailItem().favorite; },
@@ -665,7 +674,11 @@ void splitRefresh(bool rowFirst)
     TestCatalog catalog;
     ItemStateLedger ledger;
     LibraryPrefetchController prefetch(&catalog, &ledger);
+    Spool::LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
     ContentModelController content(&catalog, &ledger, &prefetch);
+    Spool::UserItemStateController state(nullptr, &ledger, &catalog);
+    follow(state, home, content);
     MovieItem a;
     a.id = "a";
     a.itemType = "Episode";
@@ -692,12 +705,14 @@ void splitRefresh(bool rowFirst)
         gate->start();
         catalog.pendingDetails = gate;
     }
-    content.refreshItems([&](const QString& id) { return id == a.id; });
+    state.noteSourceChange(a.id);
     if (rowFirst) {
+        waitUntil([&] { return content.detailItemBusy(); }, "the open details are fetched again");
         gate->addResult(b);
         gate->finish();
     }
-    waitUntil([&] { return !content.detailItemBusy(); }, "split detail refresh completes");
+    waitUntil([&] { return !content.detailItemBusy() && content.detailItem().resumeTicks == a.resumeTicks; },
+        "split detail refresh completes");
     for (const auto& item : { content.detailItem(), content.detailSeasonAt(0) })
         require(!item.played && item.resumeTicks == a.resumeTicks,
             "the split row and detail show the aggregate in either reply order");

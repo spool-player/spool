@@ -86,7 +86,7 @@ export function createSource(configuration, sourceHost) {
     }
     const browses = [];
     const remoteCommands = [];
-    const played = [], reports = [], starts = [], advances = [];
+    const played = [], reports = [], starts = [], advances = [], asked = [];
     let answers = {};
     let offline = false;
     let listing = 'full';
@@ -153,7 +153,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {reports, starts, advances, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {reports, starts, advances, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return {item: items[args.itemId]}; },
         played(args) {
@@ -163,6 +163,7 @@ export function createSource(configuration, sourceHost) {
         progress() { reports.push('clear'); return {}; },
         expire(args) { expired = args.enabled; return {}; },
         items(args) {
+            asked.push(args.ids.join(','));
             if (expired) throw new Error('http_401');
             return gated('items:' + args.ids.join(','),
                 () => ({items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true}));
@@ -276,6 +277,12 @@ export function createSource(configuration, sourceHost) {
     void set(const QString& id, const QVariantMap& fields)
     {
         QCoro::waitFor(hub->call(account, QStringLiteral("set"), { { "id", id }, { "fields", fields } }));
+    }
+
+    // Every question asked for items by their ID, as the IDs in it.
+    QStringList asked()
+    {
+        return stats().value(QStringLiteral("asked")).toStringList();
     }
 
     QStringList reports()
@@ -781,14 +788,15 @@ void stateReachesEveryCopy()
         list->setMovies({ item });
         lists.push_back(list);
     }
-    require(queue->playNow({ item }, 0), "the item is queued");
+    require(queue->playNow(std::vector { item }, 0), "the item is queued");
+    f.app->itemState()->setMenuItem(QVariant::fromValue(item));
 
     const auto everywhere = [&](const UserState& expected, qsizetype holding) {
         const auto agrees = [&](const MovieItem& copy) {
             return copy.played == expected.played && copy.favorite == expected.favorite
                 && copy.resumeTicks == expected.resumeTicks;
         };
-        return agrees(content->detailItem()) && agrees(queue->itemAt(0))
+        return agrees(content->detailItem()) && agrees(queue->itemAt(0)) && agrees(f.app->itemState()->menuItem())
             && holding == std::count_if(lists.cbegin(), lists.cend(), [&](const MovieGridModel *list) {
                    const auto& rows = list->movies();
                    const auto copy = std::find_if(
@@ -811,6 +819,58 @@ void stateReachesEveryCopy()
     state->applyResumeTicks(id, position);
     require(everywhere({ .played = true, .favorite = true, .resumeTicks = position }, all - 2),
         "beginning a watched item again leaves it watched everywhere");
+
+    // Then another device has its say, of this item and one that only the grid shows.
+    f.set("m1", { { "played", false }, { "favorite", false }, { "resumeTicks", "150000000" } });
+    auto before = f.asked().size();
+    f.changeItems({ "m1", "m2", "m1" });
+    const UserState changed { .played = false, .favorite = false, .resumeTicks = 150'000'000 };
+    waitUntil([&] { return everywhere(changed, all - 1); }, "a change made elsewhere shows everywhere");
+    require(f.asked().mid(before) == QStringList { "m1,m2" }, "one question covers the burst and every copy");
+
+    state->setFavorite(id, true);
+    waitUntil([&] { return !state->writesPending(); }, "the source accepts a heart");
+    before = f.asked().size();
+    f.changeItems({ "m1" });
+    turn(1000);
+    require(f.asked().size() == before, "nothing is asked of an item whose own change still settles");
+    f.set("m1", { { "favorite", true }, { "resumeTicks", "250000000" } });
+    waitUntil([&] { return everywhere({ .played = false, .favorite = true, .resumeTicks = 250'000'000 }, all - 1); },
+        "that waits until it has");
+
+    // The library's first page is kept for its return.
+    f.app->goHome();
+    f.app->browse()->setShowing(false);
+    turn(1000);
+    f.set("m1", { { "played", true }, { "favorite", false }, { "resumeTicks", "0" } });
+    f.changeItems({ "m1" });
+    waitUntil([&] { return f.app->browse()->items()->movieAt(1).played; }, "a change arrives away from the library");
+    f.hold("items:m1");
+    require(f.app->openLibraryById(f.app->libraries()->libraryAt(0).id), "the library opens again");
+    const MovieItem kept = f.app->browse()->items()->movieAt(1);
+    require(kept.id == id && kept.played && !kept.favorite, "its kept page shows the change from the start");
+}
+
+// After a while away anything may have changed. What is asked for then has a
+// limit, and begins with the lists that nobody else fetches again.
+void largeChangesAreBounded()
+{
+    Fixture f;
+    MovieGridModel wall(&f.ledger);
+    std::vector<MovieItem> many(500);
+    for (size_t i = 0; i < many.size(); ++i)
+        many[i].id = f.scoped(QStringLiteral("x%1").arg(i));
+    wall.setMovies(many);
+    MovieGridModel shelf(&f.ledger);
+    shelf.setMovies(f.movies(3));
+    const auto before = f.asked().size();
+    const auto ids = [&] { return f.asked().mid(before).join(',').split(',', Qt::SkipEmptyParts); };
+    f.announce("userStateStale");
+    waitUntil([&] { return !ids().isEmpty(); }, "a stale account is asked for its items");
+    turn(1500);
+    const QStringList first = ids();
+    require(first.size() == 200 && QSet(first.cbegin(), first.cend()).size() == 200, "a limited number of them, once");
+    require(first.contains("m0") && first.contains("m1") && first.contains("m2"), "with the short lists among them");
 }
 
 // What was done here stays with the account it was done in, until that
@@ -819,6 +879,7 @@ void keptStateStaysWithItsAccount()
 {
     Fixture f(true, true);
     const QString id = f.scoped("m1");
+    const MovieItem movie = f.movies(2).back();
     f.app->itemState()->setFavorite(id, true);
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the source accepts the heart");
     // Its lists never say so.
@@ -853,13 +914,12 @@ void keptStateStaysWithItsAccount()
     turn(900);
     require(shows(), "a source that restarts and does not answer changes nothing");
 
+    f.app->itemState()->setMenuItem(QVariant::fromValue(movie));
     const auto second = f.registry->finishSetup({},
         { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "a" }, { "label", "b" },
             { "configuration", QVariantMap {} } });
-    waitUntil([&] { return f.registry->sourceRunning(second); }, "another viewer signs in");
-    f.registry->useAccount(second);
-    waitUntil([&] { return f.registry->sourceRunning(second); }, "and takes over");
-    require(!kept(), "who sees nothing of the first");
+    waitUntil([&] { return f.registry->sourceRunning(second); }, "another viewer signs in and takes over");
+    require(!kept() && f.app->itemState()->menuItem().id.isEmpty(), "who sees nothing of the first");
     f.registry->useAccount(f.account);
     waitUntil([&] { return f.registry->sourceRunning(f.account) && kept(); }, "which is there on the first's return");
 
@@ -1278,7 +1338,7 @@ void uninstallForgetsQueue()
     f.registry->setAccountEnabled(f.account, false);
     QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
     int published = 0;
-    QObject::connect(f.app->itemState(), &UserItemStateController::playedChanged, [&] { ++published; });
+    QObject::connect(&f.ledger, &ItemStateLedger::changed, [&] { ++published; });
     f.app->itemState()->keepAccount(f.account);
     turn(50);
     require(!published && !f.app->itemState()->writesPending() && !f.errorToasts,
@@ -1491,6 +1551,7 @@ SPOOL_TEST_MAIN("app-controller")
     sourceStatesReplaceFetches();
     sourceStatesRefreshTheGridTheyDecide();
     stateReachesEveryCopy();
+    largeChangesAreBounded();
     keptStateStaysWithItsAccount();
     firstAnswerCountsEverywhere();
     answersCarryLaterChanges();

@@ -24,8 +24,8 @@ namespace {
 LibraryPrefetchController::LibraryPrefetchController(
     Catalog *catalog, ItemStateLedger *ledger, ArtworkPrefetcher *artwork, QObject *parent)
     : QObject(parent)
+    , ItemStateFollower(ledger)
     , m_api(catalog)
-    , m_ledger(ledger)
     , m_artwork(artwork)
 {
     m_timer.setSingleShot(true);
@@ -161,10 +161,21 @@ std::optional<PagedMovieItems> LibraryPrefetchController::cachedPage(const QStri
     const auto it = m_pages.constFind(cacheKey);
     if (it == m_pages.constEnd())
         return std::nullopt;
-    PagedMovieItems page = it.value();
-    for (MovieItem& item : page.items)
-        m_ledger->overlay(item);
-    return page;
+    return it.value();
+}
+
+void LibraryPrefetchController::applyUserState(const QString& itemId, const UserState& state)
+{
+    for (PagedMovieItems& page : m_pages) {
+        for (MovieItem& item : page.items)
+            setItemUserState(item, itemId, state);
+    }
+}
+
+void LibraryPrefetchController::visitItems(const ItemVisitor& visit) const
+{
+    for (const PagedMovieItems& page : m_pages)
+        std::for_each(page.items.cbegin(), page.items.cend(), visit);
 }
 
 void LibraryPrefetchController::storePage(const QString& cacheKey, const PagedMovieItems& page)
@@ -194,6 +205,11 @@ qint64 LibraryPrefetchController::pageAgeMs(const QString& cacheKey) const
 void LibraryPrefetchController::expirePage(const QString& cacheKey)
 {
     m_pageStoredAtMs.remove(cacheKey);
+}
+
+void LibraryPrefetchController::expirePages()
+{
+    m_pageStoredAtMs.clear();
 }
 
 void LibraryPrefetchController::prefetchPosters(
