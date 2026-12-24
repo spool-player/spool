@@ -1387,6 +1387,7 @@ KeyRouter {
         anchors.fill: parent
         active: root.playerExpanded
         canMinimize: miniPlayer.canMinimize
+        dialogOpen: root.overlayInputOwned || root.shortcutsHelpOpen
         mediaInfoVisible: root.mediaInfoVisible
         diagnosticsVisible: root.diagnosticsVisible
         onPlaybackBackRequested: item => root.preparePlaybackBackNavigation(item)

@@ -221,6 +221,7 @@ namespace {
     constexpr uint64_t kColorDiagnosticReply = 0x636f000000000000ULL;
     constexpr uint64_t kFullscreenSetReply = 0x6673000000000000ULL;
     constexpr uint64_t kQueuedSetReply = 0x7173000000000000ULL;
+    constexpr uint64_t kVolumeSetReply = 0x766f000000000000ULL;
     constexpr uint64_t kFullscreenObservation = 0x666f000000000000ULL;
     constexpr uint64_t kOutputDiagnosticObservation = 0x6f64000000000000ULL;
     constexpr uint64_t kMpvReplyKindMask = 0xffff000000000000ULL;
@@ -1941,13 +1942,17 @@ void PlayerController::playSession(
         return;
     if (session.initialMute && !m_restoreMute) {
         m_restoreMute = MuteState { m_muted.load(), m_muteKnown };
-        setMuted(*session.initialMute);
+        applyMuted(*session.initialMute);
     }
     if (generation != m_playGeneration)
         return;
 
-    if (!sameItem)
+    if (!sameItem) {
         m_segmentTracker.reset();
+        emit titleReplaced();
+        if (generation != m_playGeneration)
+            return;
+    }
     auto previousSegments = sameItem ? std::move(m_session.segments) : std::vector<MediaSegment>();
     m_session = session;
     if (m_session.segments.empty())
@@ -2339,6 +2344,8 @@ void PlayerController::beginLocalEntry(qint64 entryId)
         m_audioFilterRetryEntry = -1;
     const qint64 startTicks = m_localEntryStarted && entryId != m_localEntryId ? 0 : m_session.startTimeTicks;
     m_localEntryStarted = true;
+    if (entryId != m_localEntryId)
+        emit titleReplaced();
     m_localEntryId = entryId;
     refreshLocalPlaylist();
     m_session = {};
@@ -2608,6 +2615,15 @@ void PlayerController::seekForward()
 }
 
 void PlayerController::seek(double seconds)
+{
+    if (!std::isfinite(seconds))
+        return;
+    if (m_sessionActive)
+        emit seekRequested();
+    keepInStep(seconds);
+}
+
+void PlayerController::keepInStep(double seconds)
 {
     if (!std::isfinite(seconds))
         return;
@@ -3405,14 +3421,50 @@ void PlayerController::setAudioPassthrough(const QString& mode)
 
 void PlayerController::setVolume(int volume)
 {
+    m_volumeBefore.reset();
+    applyVolume(volume);
+}
+
+void PlayerController::setLevelsForNow(int volume, bool muted)
+{
+    if (!m_volumeBefore)
+        m_volumeBefore = VolumeState { m_volume.load(), m_volumeKnown };
+    // A mute that ends with the session has already kept what to go back to.
+    if (!m_muteBefore)
+        m_muteBefore = m_restoreMute.value_or(MuteState { m_muted.load(), m_muteKnown });
+    applyMuted(muted);
+    applyVolume(volume);
+}
+
+void PlayerController::restoreLevels()
+{
+    // For the next core, as in restoreSessionMute().
+    bool changed = false;
+    if (const auto before = std::exchange(m_volumeBefore, std::nullopt)) {
+        m_volumeKnown = before->known;
+        changed = m_volume.exchange(before->volume) != before->volume;
+    }
+    if (const auto before = std::exchange(m_muteBefore, std::nullopt)) {
+        m_muteKnown = before->known;
+        changed = m_muted.exchange(before->muted) != before->muted || changed;
+    }
+    if (changed)
+        emit volumeChanged();
+}
+
+void PlayerController::applyVolume(int volume)
+{
     m_volumeKnown = true;
     const int clampedVolume = qBound(0, volume, 100);
     if (m_volume.load() == clampedVolume)
         return;
 
     m_volume = clampedVolume;
-    mpvCommand({ QByteArrayLiteral("no-osd"), QByteArrayLiteral("set"), QByteArrayLiteral("volume"),
-        QByteArray::number(clampedVolume) });
+    m_volumeSerial = (m_volumeSerial + 1) & kMpvReplySerialMask;
+    if (mpvCommand({ QByteArrayLiteral("no-osd"), QByteArrayLiteral("set"), QByteArrayLiteral("volume"),
+                       QByteArray::number(clampedVolume) },
+            kVolumeSetReply | m_volumeSerial))
+        m_volumePendingGeneration = m_mpvEventGeneration;
     emit volumeChanged();
     if (m_sessionActive && !m_localPlaylist)
         sendProgressReport(m_paused);
@@ -3425,6 +3477,12 @@ void PlayerController::adjustVolume(int delta)
     setVolume(m_volume.load() + std::clamp(delta, -100, 100));
 }
 void PlayerController::setMuted(bool muted)
+{
+    m_muteBefore.reset();
+    applyMuted(muted);
+}
+
+void PlayerController::applyMuted(bool muted)
 {
     m_muteKnown = true;
     if (m_muted.load() == muted)
@@ -4066,6 +4124,8 @@ bool PlayerController::beginRelativeSeekCommand(double deltaSeconds)
 {
     if (!std::isfinite(deltaSeconds) || deltaSeconds == 0.0)
         return false;
+    if (m_sessionActive)
+        emit seekRequested();
 
     const double optimisticTarget = clampedPosition(seekAnchorPosition() + deltaSeconds);
     qInfo() << "player: relative keyframe seek" << deltaSeconds << "absoluteTarget=" << optimisticTarget;
@@ -4281,6 +4341,14 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             postMpvEvent(generation, [this] {
                 if (m_initialTrackSelectionPending && m_initialSubtitleAdds > 0 && --m_initialSubtitleAdds == 0)
                     requestInitialTrackList();
+            });
+            break;
+        }
+        if ((event->reply_userdata & kMpvReplyKindMask) == kVolumeSetReply) {
+            const auto serial = event->reply_userdata & kMpvReplySerialMask;
+            postMpvEvent(generation, [this, serial] {
+                if (serial == m_volumeSerial)
+                    m_volumePendingGeneration.reset();
             });
             break;
         }
@@ -4579,6 +4647,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         } else if (strcmp(property->name, "volume") == 0 && property->format == MPV_FORMAT_DOUBLE) {
             const auto volume = static_cast<int>(std::round(*static_cast<double *>(property->data)));
             postMpvEvent(generation, [this, volume]() {
+                // Several levels in a row are answered in turn; only the last
+                // one says anything new.
+                if (!m_sessionActive || m_volumePendingGeneration == m_mpvEventGeneration)
+                    return;
                 m_volumeKnown = true;
                 const int clampedVolume = qBound(0, volume, 100);
                 if (m_volume.load() == clampedVolume)

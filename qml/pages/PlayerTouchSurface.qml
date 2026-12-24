@@ -46,6 +46,8 @@ MultiPointTouchArea {
     // This touch landed soon enough after a tap to be its second, however long
     // it then takes to lift.
     property bool secondTap: false
+    // The level the player has from here, as opposed to one set elsewhere.
+    property bool settingLevel: false
 
     readonly property bool canSkip: overlay.canSeek && overlay.hasPlayer
     readonly property bool levelsAvailable: Boolean(levels && levels.touchLevelsAvailable) && !overlay.audioOnly
@@ -86,8 +88,10 @@ MultiPointTouchArea {
         skipSide = side
         skipped += skipSeconds
         skipRun.restart()
-        overlay.touchSkip(side * skipSeconds, side * skipped)
-        feedback.show(side < 0 ? "replay_10" : "forward_10", qsTr("%1 seconds").arg(skipped), -1, side)
+        // Less than that is left near either end of the film.
+        const moved = overlay.touchSkip(side * skipSeconds, side * skipped)
+        const label = moved === 1 ? qsTr("1 second") : qsTr("%1 seconds").arg(moved)
+        feedback.show(side < 0 ? "replay_10" : "forward_10", label, -1, side)
     }
 
     // The middle answers at once. The sides wait to see whether a second tap
@@ -161,10 +165,20 @@ MultiPointTouchArea {
         if (gesture === "brightness") {
             levels.setScreenBrightness(level)
         } else {
-            overlay.player.setMuted(false)
-            overlay.player.setVolume(Math.round(level * 100))
+            setPlayerLevels(Math.round(level * 100), false)
         }
-        feedback.show(gesture === "brightness" ? "brightness_6" : level > 0 ? "volume_up" : "volume_off", "", level, 0)
+        if (gesture === "brightness") {
+            feedback.show("brightness_6", "", level, 0)
+            return
+        }
+        const hint = level >= 1 ? qsTr("Use the volume keys to go louder") : ""
+        feedback.show(level > 0 ? "volume_up" : "volume_off", qsTr("Player volume"), level, 0, hint)
+    }
+
+    function setPlayerLevels(volume, muted) {
+        settingLevel = true
+        overlay.player.setLevelsForNow(volume, muted)
+        settingLevel = false
     }
 
     // The stretch that made it a drag counts for nothing, on either side of
@@ -174,6 +188,8 @@ MultiPointTouchArea {
     }
 
     function moved(x, y) {
+        if (x === lastX && y === lastY)
+            return
         const dy = y - lastY
         lastX = x
         lastY = y
@@ -186,11 +202,12 @@ MultiPointTouchArea {
             setLevel(level - dy / Math.max(1, height * 0.7))
         } else if (gesture === "pull") {
             pullOffset = Math.max(0, pullOffset + dy)
-            fallSpeed = first.velocity.y
         }
     }
 
-    function finish(keep) {
+    // Ends the gesture: with what the finger showed, or with the levels put
+    // back to what they were, or as things are now.
+    function finish(keep, restore = !keep) {
         const ended = gesture
         gesture = ""
         if (ended === "seek") {
@@ -199,11 +216,10 @@ MultiPointTouchArea {
                 overlay.commitSeekPreview()
             else
                 overlay.cancelSeekPreview()
-        } else if (!keep && ended === "brightness") {
+        } else if (restore && ended === "brightness") {
             levels.setScreenBrightness(levelBefore)
-        } else if (!keep && ended === "volume") {
-            overlay.player.setVolume(levelBefore.volume)
-            overlay.player.setMuted(levelBefore.muted)
+        } else if (restore && ended === "volume") {
+            setPlayerLevels(levelBefore.volume, levelBefore.muted)
         } else if (ended === "pull") {
             const leave = keep && (pullOffset > height * 0.25 || (fallSpeed > 500 && pullOffset > slop))
             if (leave)
@@ -216,11 +232,39 @@ MultiPointTouchArea {
 
     // Folded, hidden or left for another window in the middle of a touch: what
     // it was measured against is gone, so the rest of it means nothing.
-    function interrupt() {
-        finish(false)
+    function interrupt(restore = true) {
+        finish(false, restore)
         forgetTaps()
         settle.complete()
         gesture = first.pressed || second.pressed ? "none" : ""
+    }
+
+    // Back, a dialog, another title or a change from elsewhere came while the
+    // finger was down. That is newer than the gesture, so nothing is put back,
+    // and what the finger still does means nothing.
+    function letGo() {
+        if (gesture !== "" && gesture !== "none")
+            interrupt(false)
+    }
+
+    readonly property bool covered: Boolean(overlay.modalOpen || overlay.dialogOpen)
+    onCoveredChanged: if (covered)
+                          letGo()
+
+    Connections {
+        target: root.overlay.player
+        ignoreUnknownSignals: true
+        function onTitleReplaced() {
+            root.letGo()
+        }
+        function onVolumeChanged() {
+            if (root.gesture === "volume" && !root.settingLevel)
+                root.letGo()
+        }
+        function onSeekRequested() {
+            if (root.gesture === "seek")
+                root.letGo()
+        }
     }
 
     onWidthChanged: interrupt()
@@ -281,14 +325,18 @@ MultiPointTouchArea {
             return
         }
         const point = first.pressed ? first : second
+        fallSpeed = point.velocity.y
         moved(point.sceneX, point.sceneY)
     }
 
-    onReleased: {
+    onReleased: touchPoints => {
         if (first.pressed || second.pressed) {
             gesture = "none"
             return
         }
+        // It can lift somewhere no move has told of.
+        if (gesture !== "pinch")
+            moved(touchPoints[0].sceneX, touchPoints[0].sceneY)
         finish(true)
     }
 
@@ -325,8 +373,10 @@ MultiPointTouchArea {
         property string label: ""
         property real amount: -1
         property int side: 0
+        property string hint: ""
 
-        function show(nextIcon, nextLabel, nextAmount, nextSide) {
+        function show(nextIcon, nextLabel, nextAmount, nextSide, nextHint = "") {
+            hint = nextHint
             icon = nextIcon
             label = nextLabel
             amount = nextAmount
@@ -336,9 +386,9 @@ MultiPointTouchArea {
 
         x: Math.round((root.width - width) / 2 + side * root.width * 0.3)
         y: side === 0 ? Math.round(root.height * 0.14) : Math.round((root.height - height) / 2)
-        width: feedbackRow.implicitWidth + Metrics.scaled(32)
-        height: Metrics.scaled(48)
-        radius: height / 2
+        width: feedbackColumn.implicitWidth + Metrics.scaled(32)
+        height: Math.max(Metrics.scaled(48), feedbackColumn.implicitHeight + Metrics.scaled(24))
+        radius: Metrics.scaled(24)
         color: Theme.overlayFeedback
         visible: fade.running
 
@@ -347,38 +397,51 @@ MultiPointTouchArea {
             interval: 800
         }
 
-        Row {
-            id: feedbackRow
+        Column {
+            id: feedbackColumn
             anchors.centerIn: parent
-            spacing: Metrics.scaled(10)
+            spacing: Metrics.scaled(4)
 
-            MaterialIcon {
-                anchors.verticalCenter: parent.verticalCenter
-                name: feedback.icon
-                iconSize: Metrics.scaled(24)
-                iconColor: Theme.textPrimary
-            }
-            AppText {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: text.length > 0
-                text: feedback.label
-                font.pixelSize: Metrics.bodySizePx
-                font.weight: Font.DemiBold
-            }
-            Rectangle {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: feedback.amount >= 0
-                width: Metrics.scaled(120)
-                height: Metrics.scaled(4)
-                radius: height / 2
-                color: Theme.overlayPillBorder
+            Row {
+                id: feedbackRow
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: Metrics.scaled(10)
 
-                Rectangle {
-                    width: parent.width * Math.max(0, feedback.amount)
-                    height: parent.height
-                    radius: height / 2
-                    color: Theme.accent
+                MaterialIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: feedback.icon
+                    iconSize: Metrics.scaled(24)
+                    iconColor: Theme.textPrimary
                 }
+                AppText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: text.length > 0
+                    text: feedback.label
+                    font.pixelSize: Metrics.bodySizePx
+                    font.weight: Font.DemiBold
+                }
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: feedback.amount >= 0
+                    width: Metrics.scaled(120)
+                    height: Metrics.scaled(4)
+                    radius: height / 2
+                    color: Theme.overlayPillBorder
+
+                    Rectangle {
+                        width: parent.width * Math.max(0, feedback.amount)
+                        height: parent.height
+                        radius: height / 2
+                        color: Theme.accent
+                    }
+                }
+            }
+
+            SecondaryText {
+                objectName: "playerTouchHint"
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: text.length > 0
+                text: feedback.hint
             }
         }
     }

@@ -129,6 +129,9 @@ Item {
     }
 
     readonly property alias pullOffset: touchSurface.pullOffset
+    function letGoOfPicture() {
+        touchSurface.letGo()
+    }
 
     PlayerTouchSurface {
         id: touchSurface

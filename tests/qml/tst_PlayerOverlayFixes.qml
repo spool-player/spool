@@ -260,6 +260,9 @@ TestCase {
         function seek(s) {
             positionSeconds = s
         }
+        function previewSeekBy(delta) {
+            positionSeconds = Math.max(0, Math.min(durationSeconds, positionSeconds + delta))
+        }
         function togglePause() {
             paused = !paused
         }
@@ -272,6 +275,12 @@ TestCase {
         function setVolume(v) {
             volume = v
         }
+        function setLevelsForNow(v, silent) {
+            volume = v
+            muted = silent
+        }
+        signal titleReplaced
+        signal seekRequested
         property int stopCalls: 0
         function stopWithReason() {
             ++stopCalls
@@ -1118,6 +1127,51 @@ TestCase {
             Platform.isTV = previousTv
             player.backAllowed = true
             app.playbackStarting = false
+        }
+    }
+
+    function test_backEndsADragForGood() {
+        const previousTouch = Platform.touchscreen
+        try {
+            Platform.touchscreen = true
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            overlay.hideControls()
+            waitForRendering(overlay)
+            const before = player.positionSeconds
+            const touch = touchEvent(overlay)
+            touch.press(0, overlay, 500, 300).commit()
+            for (let x = 520; x <= 700; x += 20) {
+                touch.move(0, overlay, x, 300).commit()
+                wait(20)
+            }
+            tryCompare(overlay, "scrubbing", true)
+            verify(overlay.back())
+            compare(overlay.scrubbing, false)
+            for (let x = 720; x <= 860; x += 20) {
+                touch.move(0, overlay, x, 300).commit()
+                wait(20)
+            }
+            compare(overlay.scrubbing, false, "the finger brings nothing back")
+            touch.release(0, overlay, 860, 300).commit()
+            compare(player.positionSeconds, before)
+        } finally {
+            Platform.touchscreen = previousTouch
+        }
+    }
+
+    function test_skipSaysWhatWasLeft() {
+        const before = player.positionSeconds
+        const length = player.durationSeconds
+        try {
+            player.durationSeconds = 6
+            player.positionSeconds = 1
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            compare(overlay.touchSkip(10, 10), 5)
+        } finally {
+            player.durationSeconds = length
+            player.positionSeconds = before
         }
     }
 

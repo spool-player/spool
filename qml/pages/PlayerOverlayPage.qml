@@ -28,6 +28,8 @@ FocusScope {
         }
     }
     signal guideRequested
+    // Something of the shell's lies over the player.
+    property bool dialogOpen: false
     readonly property bool smartTvPlatform: Platform.isTV
     readonly property bool touchscreenControls: Boolean(Platform.touchscreen)
     readonly property bool desktopControlsAvailable: !smartTvPlatform && !touchscreenControls
@@ -658,18 +660,20 @@ FocusScope {
     // moves only once its server has answered, so there a run of taps counts
     // from where the first one found the film.
     property real touchSkipAnchor: 0
+    // Returns how far the run has really moved.
     function touchSkip(delta, total) {
         if (!canSeek || !hasPlayer)
-            return
+            return 0
         scrubbing = false
-        if (syncPlayActive) {
-            if (total === delta)
-                touchSkipAnchor = player.seekAnchorSeconds()
-            seekTo(touchSkipAnchor + total)
-        } else {
+        if (total === delta)
+            touchSkipAnchor = player.seekAnchorSeconds()
+        const target = clampSeconds(touchSkipAnchor + total)
+        if (syncPlayActive)
+            seekTo(target)
+        else
             player.previewSeekBy(delta)
-        }
         maybeRestartAutohide()
+        return Math.round(Math.abs(target - touchSkipAnchor))
     }
 
     function setPictureFilled(fill) {
@@ -1476,6 +1480,7 @@ FocusScope {
         // Back abandons a scrub — a held seek included — rather than leaving
         // playback, so read it before the input hand-back clears it.
         const wasScrubbing = scrubbing
+        chrome.letGoOfPicture()
         input.reset()
         if (wasScrubbing) {
             scrubbing = false

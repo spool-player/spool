@@ -31,6 +31,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include <algorithm>
 #include <clocale>
@@ -799,6 +800,55 @@ void backCallsOffAPlayUntilItsFirstPicture()
     f.app->stopPlayback();
 }
 
+// A swipe over the picture is about what is on now: the next episode as well,
+// but not the film after the player was closed.
+void levelsForNowEndWithThePlayer()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { QStringLiteral("m1"), QStringLiteral("m2") });
+    f.player->setVolume(70);
+    f.player->setMuted(true);
+    f.remotePlay({ QStringLiteral("m1"), QStringLiteral("m2") }, QStringLiteral("now"));
+    waitUntil([&] { return f.current() == QStringLiteral("m1") && f.player->positionSeconds() > 0; }, "m1 plays");
+
+    // The player answers for each step of a swipe, later than the next one.
+    QList<int> heard;
+    const auto listening = QObject::connect(
+        f.player.get(), &PlayerController::volumeChanged, f.player.get(), [&] { heard.append(f.player->volume()); });
+    for (int level = 60; level >= 30; --level) {
+        f.player->setLevelsForNow(level, false);
+        QThread::msleep(5);
+    }
+    turn(200);
+    QObject::disconnect(listening);
+    require(std::is_sorted(heard.crbegin(), heard.crend()) && f.player->volume() == 30 && !f.player->muted(),
+        "an answer to an earlier step takes nothing back");
+
+    f.player->seek(f.player->durationSeconds() - 0.5);
+    waitUntil([&] { return f.current() == QStringLiteral("m2") && f.player->fileLoaded(); }, "m2 follows by itself");
+    turn(200);
+    require(f.player->volume() == 30 && !f.player->muted(), "the next one is as loud");
+    f.app->stopPlayback();
+    waitUntil([&] { return f.player->volume() == 70 && f.player->muted(); }, "closing the player ends it");
+
+    // So does a next one that cannot be played: the player closes then.
+    f.remotePlay({ QStringLiteral("m1"), QStringLiteral("m3") }, QStringLiteral("now"));
+    waitUntil([&] { return f.current() == QStringLiteral("m1") && f.player->positionSeconds() > 0; }, "m1 plays");
+    f.player->setLevelsForNow(30, false);
+    f.player->seek(f.player->durationSeconds() - 0.5);
+    waitUntil([&] { return !f.player->visible() && f.player->volume() == 70; }, "m3 fails and the player closes");
+
+    // Anything set elsewhere is meant to stay, for the part it sets.
+    f.app->playItemId(f.scoped(QStringLiteral("m1")));
+    waitUntil([&] { return f.player->fileLoaded() && !f.busy(); }, "m1 plays again");
+    f.player->setLevelsForNow(20, false);
+    f.player->setVolume(55);
+    f.app->stopPlayback();
+    waitUntil([&] { return !f.player->sessionActive() && f.player->muted(); }, "the mute comes back");
+    turn(100);
+    require(f.player->volume() == 55, "the volume somebody chose stays");
+}
+
 void backLeavesTheCurrentStreamAlone()
 {
     Fixture f;
@@ -1395,6 +1445,7 @@ SPOOL_TEST_MAIN("app-controller")
     otherRepliesLeaveAPendingPlay();
     backCallsOffAPlayUntilItsFirstPicture();
     backLeavesTheCurrentStreamAlone();
+    levelsForNowEndWithThePlayer();
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();

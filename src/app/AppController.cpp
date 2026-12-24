@@ -579,6 +579,24 @@ AppController::AppController(
     };
     connect(m_player, &PlayerController::playbackStateChanged, this, updatePlaybackStart);
     connect(m_player, &PlayerController::sessionActiveChanged, this, updatePlaybackStart);
+    // The player is closed once nothing plays and nothing is to follow. Which
+    // it is shows only when everyone has answered the end of an item.
+    const auto playerClosed
+        = [this] { return !m_player->sessionActive() && !playbackStarting() && !m_playbackTransition; };
+    const auto playerMayHaveClosed = [this, playerClosed] {
+        if (!playerClosed())
+            return;
+        QMetaObject::invokeMethod(
+            this,
+            [this, playerClosed] {
+                if (playerClosed())
+                    m_player->restoreLevels();
+            },
+            Qt::QueuedConnection);
+    };
+    connect(m_player, &PlayerController::sessionActiveChanged, this, playerMayHaveClosed);
+    connect(this, &AppController::playbackStartingChanged, this, playerMayHaveClosed);
+    connect(this, &AppController::playbackTransitionChanged, this, playerMayHaveClosed);
     connect(m_player, &PlayerController::playbackStateChanged, this, [this]() {
         // The old renderer can still report state while a replacement is
         // negotiating. A new render failure must re-enable its own button.

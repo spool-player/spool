@@ -19,6 +19,10 @@ TestCase {
         property bool audioOnly: false
         property bool canMinimize: false
         property bool controlsVisible: false
+        property bool modalOpen: false
+        property bool dialogOpen: false
+        // How much film there is to skip into.
+        property int left: 1000
         property real preview: 0
         property int previews: 0
         property int commits: 0
@@ -49,6 +53,7 @@ TestCase {
         function touchSkip(delta, total) {
             skipped += delta
             runTotal = total
+            return Math.min(left, Math.abs(total))
         }
         function setPictureFilled(fill) {
             filled = fill
@@ -79,6 +84,14 @@ TestCase {
         id: speaker
         property int volume: 50
         property bool muted: false
+        // One signal for both, as the player has.
+        onMutedChanged: volumeChanged()
+        signal titleReplaced
+        signal seekRequested
+        function setLevelsForNow(level, silent) {
+            muted = silent
+            volume = level
+        }
         function setVolume(value) {
             volume = value
         }
@@ -113,6 +126,8 @@ TestCase {
         wait(700)
         overlay.canSeek = true
         overlay.canMinimize = false
+        overlay.modalOpen = overlay.dialogOpen = false
+        overlay.left = 1000
         overlay.controlsVisible = false
         overlay.preview = overlay.previews = overlay.commits = overlay.cancels = overlay.skipped = overlay.exits = 0
         overlay.filled = null
@@ -257,6 +272,112 @@ TestCase {
         touch.release(0, glass, 300, 200).commit()
         compare(overlay.commits, 0)
         compare(overlay.cancels, 1)
+    }
+
+    // The system need not send a move for where the finger lifts.
+    function test_liftingWhereItBeganSeeksNowhere() {
+        const touch = drag(300, 200, 500, 200, false)
+        verify(overlay.preview > 20)
+        touch.release(0, glass, 300, 200).commit()
+        compare(overlay.commits, 0)
+        compare(overlay.cancels, 1)
+    }
+
+    function test_liftingFurtherOnSeeksToThere() {
+        const touch = drag(300, 200, 440, 200, false)
+        touch.release(0, glass, 500, 200).commit()
+        compare(overlay.preview, (200 - surface.slop * 2) * surface.secondsPerPixel)
+        compare(overlay.commits, 1)
+    }
+
+    function test_newerThingsEndTheDrag_data() {
+        const what = [
+                  {
+                      name: "a panel of the player",
+                      act: () => overlay.modalOpen = true
+                  },
+                  {
+                      name: "a dialog over the player",
+                      act: () => overlay.dialogOpen = true
+                  },
+                  {
+                      name: "another title",
+                      act: () => speaker.titleReplaced()
+                  },
+                  {
+                      name: "a remote",
+                      act: gesture => {
+                          if (gesture === "volume")
+                              speaker.volume = 80
+                          else
+                              speaker.seekRequested()
+                      }
+                  },
+                  {
+                      name: "a remote's mute",
+                      only: "volume",
+                      act: () => speaker.muted = true
+                  }
+              ]
+        const rows = []
+        for (const gesture of ["seek", "volume"])
+            for (const entry of what)
+                if (!entry.only || entry.only === gesture)
+                    rows.push({
+                                  tag: gesture + ", " + entry.name,
+                                  gesture: gesture,
+                                  act: entry.act
+                              })
+        return rows
+    }
+
+    // Nothing is put back, and what the finger does afterwards means nothing.
+    function test_newerThingsEndTheDrag(data) {
+        const seek = data.gesture === "seek"
+        const from = seek ? [300, 200] : [700, 250]
+        const to = seek ? [450, 200] : [700, 200]
+        const touch = drag(from[0], from[1], to[0], to[1], false)
+        compare(surface.gesture, data.gesture)
+        data.act(data.gesture)
+        const volume = speaker.volume
+        const muted = speaker.muted
+        const previews = overlay.previews
+        verify(seek || volume !== 50)
+        for (let i = 1; i <= 5; ++i) {
+            touch.move(0, glass, to[0] + (seek ? i * 20 : 0), to[1] - (seek ? 0 : i * 20)).commit()
+            wait(10)
+        }
+        touch.release(0, glass, to[0], to[1]).commit()
+        compare(overlay.commits, 0)
+        compare(overlay.previews, previews)
+        compare(overlay.cancels, seek ? 1 : 0)
+        compare(speaker.volume, volume)
+        compare(speaker.muted, muted)
+        compare(overlay.controlsVisible, false, "nor is it a tap")
+    }
+
+    function test_shortFilmSaysHowFarItWent() {
+        overlay.left = 5
+        const label = findChild(surface, "playerTouchFeedback")
+        tap(700, 200)
+        tap(700, 200)
+        compare(label.label, "5 seconds")
+        tap(700, 200)
+        compare(label.label, "5 seconds", "there is no more to skip")
+    }
+
+    function test_volumeSaysWhoseItIs() {
+        const label = findChild(surface, "playerTouchFeedback")
+        const hint = findChild(surface, "playerTouchHint")
+        const touch = drag(700, 250, 700, 220, false)
+        compare(label.label, "Player volume")
+        compare(hint.visible, false)
+        touch.move(0, glass, 700, 40).commit()
+        tryCompare(speaker, "volume", 100)
+        compare(hint.visible, true, "the phone's own keys go louder")
+        verify(label.width <= 344, "it fits a folded phone")
+        touch.release(0, glass, 700, 40).commit()
+        compare(speaker.volume, 100)
     }
 
     function test_wobblyTapAndDiagonalNeverSeek() {
