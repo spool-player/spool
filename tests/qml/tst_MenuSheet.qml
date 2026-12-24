@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../qml/primitives" as Primitives
+import "../../qml/shell" as Shell
 import "../../qml/theme"
 
 // On a phone a menu is a sheet at the bottom edge that a finger can throw
@@ -17,39 +18,54 @@ TestCase {
     property int dismissals: 0
     property int rows: 5
 
-    Item {
-        id: app
-        anchors.fill: parent
+    property int backs: 0
 
-        FocusScope {
-            id: page
-            x: 0
-            y: 0
-            width: 400
-            height: 600
+    // As in the app: the key router fills the window's root item.
+    FocusScope {
+        id: windowRoot
+        parent: testCase.Window.window ? testCase.Window.window.contentItem : null
+        width: testCase.width
+        height: testCase.height
+        focus: true
 
-            Primitives.PopupMenuPanel {
-                id: panel
-                x: 100
-                y: 60
-                width: 220
-                openHeight: Math.min(400, testCase.rows * 50)
-                scroller: list
-                onSheetDismissed: {
-                    testCase.dismissals++
-                    open = false
-                }
+        Shell.KeyRouter {
+            id: app
+            anchors.fill: parent
+            backHandler: () => {
+                testCase.backs++
+                return true
+            }
 
-                Primitives.MenuListView {
-                    id: list
-                    anchors.fill: parent
-                    model: testCase.rows
-                    delegate: Primitives.MenuRow {
-                        required property int index
-                        width: ListView.view.width
-                        rowHeight: 50
-                        label: "Row " + index
-                        onActivated: testCase.accepted++
+            FocusScope {
+                id: page
+                x: 0
+                y: 0
+                width: 400
+                height: 600
+
+                Primitives.PopupMenuPanel {
+                    id: panel
+                    x: 100
+                    y: 60
+                    width: 220
+                    openHeight: Math.min(400, testCase.rows * 50)
+                    scroller: list
+                    onSheetDismissed: {
+                        testCase.dismissals++
+                        open = false
+                    }
+
+                    Primitives.MenuListView {
+                        id: list
+                        anchors.fill: parent
+                        model: testCase.rows
+                        delegate: Primitives.MenuRow {
+                            required property int index
+                            width: ListView.view.width
+                            rowHeight: 50
+                            label: "Row " + index
+                            onActivated: testCase.accepted++
+                        }
                     }
                 }
             }
@@ -104,6 +120,20 @@ TestCase {
         compare(panel.parent, page)
         compare(panel.x, 100)
         compare(panel.width, 220)
+    }
+
+    // A press on a key while the sheet is up puts the focus on one of its
+    // rows. Back has to reach the app then, and after the sheet has gone.
+    function test_backStillReachesTheAppAfterAKey() {
+        app.forceActiveFocus()
+        show()
+        list.itemAtIndex(2).forceActiveFocus()
+        backs = 0
+        keyClick(Qt.Key_Back)
+        compare(backs, 1, "with the sheet up")
+        panel.open = false
+        keyClick(Qt.Key_Back)
+        compare(backs, 2, "and once it is away")
     }
 
     function test_dragDownPutsItAway() {

@@ -30,11 +30,12 @@ Surface {
     elevated: true
     clip: true
 
-    // The app's own root rather than the window's: keys still have to pass the
-    // key router on their way up.
+    // Over everything the key router holds, but inside it. Beside it, a row
+    // that takes the focus takes it from the router for good: no key, Back
+    // included, would reach the app any more, not even with the sheet away.
     function outermostItem() {
         let item = parent
-        while (item && item.parent && item.parent.parent)
+        while (item && !item.routesKeys && item.parent && item.parent.parent)
             item = item.parent
         return item
     }

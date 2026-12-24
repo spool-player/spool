@@ -9,6 +9,8 @@ FocusScope {
     property var activeTarget: null
     property bool textInputActive: false
     property bool backspaceNavigatesInTextInput: false
+    // Tells a sheet, which moves above everything, how far up it may go.
+    readonly property bool routesKeys: true
     property bool webOsScanCodes: false
     property bool tvOsRemote: false
     property var backHandler: null
