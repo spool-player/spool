@@ -1483,6 +1483,13 @@ void signOutTakesOnlyItsOwnItems()
     f.leaves(f.account, AccountData::Forget);
     require(f.queue().isEmpty(), "signing out takes the account's own items out of the queue");
     require(saved().isEmpty(), "the last sign-out also clears the saved queue");
+
+    MovieItem file;
+    file.id = "local-playlist:1";
+    file.itemType = "Video";
+    f.app->playQueue()->playNow({ file }, 0);
+    emit f.hub->homeOwnersChanged({});
+    require(f.app->playQueue()->count() == 1, "a file opened from this device belongs to no account");
 }
 
 // An account whose source is not installed can share the digits an item ID starts
@@ -2034,6 +2041,61 @@ void refusedStopIsNotRepeated()
         "a stop its server has already is not sent again");
 }
 
+void failedPlaybackLeavesWithItsAccount()
+{
+    Fixture f;
+    waitUntil([&] { return f.registry->accountSaved(f.account); }, "the account is saved");
+    f.app->playItemId(f.scoped("m1"));
+    waitUntil([&] { return !f.retryMessage().isEmpty(); }, "a failed play can be tried again");
+    f.hub->replaceSource(f.account, {}); // As when the source breaks down.
+    require(!f.retryMessage().isEmpty() && f.app->playingItemId() == f.scoped("m1"), "its source may come back");
+    QString shown = f.app->playingItemId();
+    QObject::connect(f.app.get(), &AppController::playbackSourcesChanged, [&] { shown = f.app->playingItemId(); });
+    f.registry->removeAccount(f.account);
+    waitUntil([&] { return f.registry->phase(f.account) == AccountPhase::Gone; }, "the account is removed");
+    require(f.retryMessage().isEmpty() && shown.isEmpty(), "nothing of the play outlives the account");
+}
+
+// The app can be gone before the removal is saved. Another viewer is off, so
+// the queue as a whole cannot be restored next time either.
+void quitDuringRemoval()
+{
+    Fixture f;
+    const auto other = f.registry->finishSetup({},
+        { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "b" }, { "label", "b" },
+            { "configuration", QVariantMap {} } });
+    waitUntil(
+        [&] {
+            return f.registry->sourceRunning(other) && f.registry->accountSaved(other)
+                && f.registry->accountSaved(f.account);
+        },
+        "both accounts are saved");
+    const auto kept = SourceHub::scoped(other, "m2");
+    const auto items = QCoro::waitFor(f.hub->fetchItemsByIds({ f.scoped("m1"), kept }));
+    const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")); };
+    f.app->playQueue()->playNow(items, 0);
+    f.registry->setAccountEnabled(other, false);
+    f.registry->removeAccount(f.account);
+    f.app->shutdown();
+    f.app.reset();
+    f.player.reset();
+    f.hub.reset();
+    f.registry.reset();
+    require(saved().contains(f.scoped("m1")), "nobody was left to clean the queue");
+
+    ProviderRegistry registry(&f.database);
+    registry.setInstallDirectory(f.directory.filePath("providers"));
+    registry.loadModules();
+    SourceHub hub(&registry);
+    PlayerController player(f.window.get(), hub.playback(), nullptr, QString());
+    AppController app(&f.database, &hub, nullptr, &player);
+    QCoro::waitFor(registry.restore());
+    turn(100);
+    require(registry.keptAccountIds() == QSet<QString> { other }, "the removal was saved");
+    require(!saved().contains(f.scoped("m1")) && saved().contains(kept),
+        "the next start takes the removed viewer's rows out, and only theirs");
+}
+
 void removalStopsOwnedPlayback()
 {
     Fixture f;
@@ -2299,6 +2361,8 @@ SPOOL_TEST_MAIN("app-controller")
     lostStopGivesWay();
     lostStopWaits();
     refusedStopIsNotRepeated();
+    failedPlaybackLeavesWithItsAccount();
+    quitDuringRemoval();
     retryUsesTrackDefaults(false);
     retryUsesTrackDefaults(true);
     failedQualityChangeKeepsPlaying();

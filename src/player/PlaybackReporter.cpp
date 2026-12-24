@@ -121,7 +121,8 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
 quint64 PlaybackReporter::stop(
     qint64 positionTicks, bool failed, double playbackRate, bool watched, const QString& transition)
 {
-    const ReportPtr report = m_report;
+    // Until its stop is settled m_stopTails has it, and then nobody.
+    const ReportPtr report = std::exchange(m_report, {});
     if (!report || !report->active)
         return 0;
 

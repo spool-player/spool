@@ -228,6 +228,15 @@ AppController::AppController(
     connect(m_content, &ContentModelController::loadedDuringChange, m_itemState,
         &UserItemStateController::noteSourceChanges);
     connect(provider, &SourceHub::accountChanged, this, &AppController::followAccount);
+    // Told at every start as well, for a removal that was saved after the app
+    // had stopped following accounts.
+    connect(provider, &SourceHub::homeOwnersChanged, m_playQueue, [this](const QSet<QString>& owners) {
+        m_playQueue->forgetItems([owners](const QString& id) {
+            return SourceHub::rawId(id) != id && std::ranges::none_of(owners, [&id](const QString& owner) {
+                return SourceHub::belongsTo(id, owner);
+            });
+        });
+    });
     connect(provider, &SourceHub::sourceAvailable, this, [this](const QString& id) {
         // A request from the previous viewer can finish after the switch.
         if (!m_provider->accountEnabled(id) || !m_provider->source(id))
@@ -794,8 +803,10 @@ void AppController::followAccount(const AccountTransition& change)
     // group carry on until it is.
     const bool leaves = change.data >= AccountData::Suspend;
     if (leaves) {
-        // Its source is still there to take the last report.
-        const bool ownsPending = m_provider->accountOf(m_activePlaybackItem.id) == id;
+        // Its source is still there to take the last report, also when the
+        // account is gone. That tells nobody anything new: the report goes to
+        // the server the account belongs to, and ends the play it knows of.
+        const bool ownsPending = owned(m_activePlaybackItem.id);
         if (ownsPending)
             cancelPendingPlaybackRequests();
         if (m_playingAccountId == id || owned(m_player->playbackItemId())) {
@@ -806,6 +817,7 @@ void AppController::followAccount(const AccountTransition& change)
             m_activePlaybackItem = {};
             // Nothing is left to retry once its account is gone.
             clearPlaybackRetry();
+            emit playbackSourcesChanged();
         }
     }
     if (change.data == AccountData::Forget) {

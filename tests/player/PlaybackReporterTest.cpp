@@ -370,6 +370,22 @@ void stopsWithoutTheirSource()
     last({ reporter.stop(position, false, 1, true), true, begun, true, {} }, "but its completions are written here");
 }
 
+void endedSessionsAreForgotten()
+{
+    ReportingSource source;
+    PlaybackReporter reporter(&source);
+    const QString title = QString::fromLatin1("a title only this session names");
+    {
+        auto playing = session();
+        playing.title = title;
+        reporter.start(playing, 1, 100, false);
+    }
+    reporter.stop(1, false);
+    waitUntil([&] { return !reporter.stopInFlight(); }, "the stop is settled");
+    source.calls.clear();
+    require(title.isDetached(), "nothing of a session is left once its stop is settled");
+}
+
 void acceptedStops()
 {
     ReportingSource source;
@@ -547,6 +563,7 @@ SPOOL_TEST_MAIN("playback-reporter")
     oldSessionCannotDrainNewSession();
     orderedStopsAndContextReplacement();
     stopsWithoutTheirSource();
+    endedSessionsAreForgotten();
     acceptedStops();
     retryOrdering();
     reasonsSurviveRetries();
