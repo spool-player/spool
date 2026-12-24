@@ -721,6 +721,8 @@ export function createSource(config, sourceHost) {
         downloads.setDestination(QUrl::fromLocalFile(destination));
         QStringList announced;
         QStringList toasts;
+        int marked = 0;
+        QObject::connect(&downloads, &DownloadManager::marksChanged, &downloads, [&] { ++marked; });
         QObject::connect(&downloads, &DownloadManager::announced, &downloads,
             [&](const QString& message) { announced.append(message); });
         QObject::connect(&downloads, &DownloadManager::toastRequested, &downloads,
@@ -734,9 +736,20 @@ export function createSource(config, sourceHost) {
         };
         const QVariantMap original = hub.downloadOptions(item("show")).front().toMap();
         queueRequests.clear();
-        downloads.start(item("queue-show-1"), original);
-        finishEpisode("/queue-show-1.mp4");
+        const QString pilot = item("queue-show-1");
+        require(!downloads.hasMarks() && downloads.markFor(pilot).isEmpty(), "an unknown title has no mark");
+        downloads.start(pilot, original);
+        require(marked == 1 && downloads.markFor(pilot) == "busy", "a title on its way is marked at once");
+        waitUntil([&] { return downloads.statusFor(pilot).value("received").toLongLong() == 64; }, "bytes arrive");
+        require(marked == 1, "bytes and states on the way leave the marks alone");
+        downloads.pause(downloads.statusFor(pilot).value("id").toString());
+        downloads.resume(downloads.statusFor(pilot).value("id").toString());
+        require(marked == 1 && downloads.markFor(pilot) == "busy", "pausing leaves the marks alone");
+        waitUntil([&] { return queueRequests.size() == 2; }, "the episode starts again");
+        queuedSockets.value("/queue-show-1.mp4")->write(media.mid(64));
+        queuedSockets.value("/queue-show-1.mp4")->disconnectFromHost();
         waitUntil([&] { return episodeState("queue-show-1") == "complete"; }, "one episode is already here");
+        require(marked == 2 && downloads.markFor(pilot) == "done", "a title on this device is marked");
         announced.clear();
         toasts.clear();
 
@@ -770,8 +783,10 @@ export function createSource(config, sourceHost) {
             "a series ends with one message whatever failed in it");
         require(episodeState("refused-download_forbidden") == "failed" && episodeState("queue-show-0") == "complete",
             "one refused episode does not stop the others");
+        require(downloads.markFor(item("refused-download_forbidden")).isEmpty(), "a failed title has no mark");
         for (const auto& job : downloads.jobs())
             downloads.remove(job.toMap().value("id").toString());
+        require(!downloads.hasMarks(), "deleting a title takes its mark");
     }
     const int resumableReleases = releases;
     const int resumableRequests = authenticated;

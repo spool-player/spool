@@ -138,13 +138,19 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
 {
     if (trust)
         trust->attachNetworkAccessManager(m_network, QStringLiteral("Download"));
+    m_progressTimer = new QTimer(this);
+    m_progressTimer->setSingleShot(true);
+    m_progressTimer->setInterval(progressIntervalMs);
+    connect(m_progressTimer, &QTimer::timeout, this, &DownloadManager::changed);
     m_destination = defaultDestination();
     restore();
+    updateMarks();
     // First connection wins: snapshots are stale before any QML dependent
     // re-reads the inventory on this notification.
     connect(this, &DownloadManager::changed, this, [this] {
         m_jobsSnapshotValid = false;
         m_libraryFilesSnapshotValid = false;
+        updateMarks();
     });
     connect(m_androidStorage, &AndroidDownloadStorage::folderSelected, this, &DownloadManager::setDestination);
     connect(m_androidStorage, &AndroidDownloadStorage::problem, this, [this](const QString& problem) {
@@ -1019,7 +1025,35 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
         }
         job->checkpoint = job->received;
     }
-    emit changed();
+    reportProgress();
+}
+void DownloadManager::reportProgress()
+{
+    m_jobsSnapshotValid = false;
+    if (!m_progressTimer->isActive())
+        m_progressTimer->start();
+}
+QString DownloadManager::markFor(const QString& itemId) const
+{
+    const auto mark = m_marks.constFind(itemId);
+    return mark == m_marks.cend() ? QString() : *mark ? QStringLiteral("done") : QStringLiteral("busy");
+}
+void DownloadManager::updateMarks()
+{
+    QHash<QString, bool> marks;
+    for (const auto& job : std::as_const(m_jobs)) {
+        const bool done = job->state == QStringLiteral("complete");
+        if (job->unavailable || !isLiveState(job->state))
+            continue;
+        marks.insert(job->itemId, done);
+        for (const QString& id : job->metadata.value(QStringLiteral("coveredItemIds")).toStringList())
+            marks.insert(id, done);
+    }
+    if (marks == m_marks)
+        return;
+    m_marks = std::move(marks);
+    ++m_marksRevision;
+    emit marksChanged();
 }
 bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
 {

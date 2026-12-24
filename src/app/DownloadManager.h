@@ -11,6 +11,7 @@
 
 class QNetworkAccessManager;
 class QNetworkRequest;
+class QTimer;
 namespace Spool {
 class SourceHub;
 class AndroidDownloadStorage;
@@ -33,6 +34,9 @@ class DownloadManager final : public QObject {
     // loading, failed, total, present (already here or on their way),
     // bytes (what the rest needs, 0 when the server does not say).
     Q_PROPERTY(QVariantMap selectionEpisodes READ selectionEpisodes NOTIFY selectionEpisodesChanged)
+    // Moves only when a title's mark does, so every card may depend on it.
+    Q_PROPERTY(int marksRevision READ marksRevision NOTIFY marksChanged)
+    Q_PROPERTY(bool hasMarks READ hasMarks NOTIFY marksChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
     // What a download can still use in the download folder, or -1 if unknown.
     Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY changed)
@@ -74,6 +78,16 @@ public:
         return m_problem.isEmpty() ? lockedNotice() : m_problem;
     }
     qint64 freeBytes() const;
+    int marksRevision() const
+    {
+        return m_marksRevision;
+    }
+    bool hasMarks() const
+    {
+        return !m_marks.isEmpty();
+    }
+    // "done" for a title on this device, "busy" for one on its way, or empty.
+    Q_INVOKABLE QString markFor(const QString& itemId) const;
     QVariantMap selectionAbout() const
     {
         return m_selectionAbout;
@@ -113,6 +127,7 @@ signals:
     // News of downloads the viewer may want to look at.
     void announced(const QString& message);
     void selectionEpisodesChanged();
+    void marksChanged();
 
 private:
     struct Job;
@@ -122,6 +137,9 @@ private:
     // Says why nothing may start, or false.
     bool refuseStart();
     std::shared_ptr<Job> addJob(const QString& itemId, const QVariantMap& option, const QVariantMap& about);
+    // Announces bytes received, a few times a second.
+    void reportProgress();
+    void updateMarks();
     void loadSelectionEpisodes();
     void countSelectionEpisodes();
     void announceBatch(const Job& ended);
@@ -165,6 +183,7 @@ private:
     QStringList m_order;
     QStringList m_queue;
     static constexpr int maximumActiveDownloads = 2;
+    static constexpr int progressIntervalMs = 200;
     static constexpr int listVersion = 2;
     bool m_startingQueued = false;
     mutable QVariantList m_jobsSnapshot;
@@ -182,5 +201,9 @@ private:
     QVariantMap m_selectionEpisodes;
     std::vector<MovieItem> m_episodes;
     int m_episodesRequest = 0;
+    // Item id to whether it is on this device already.
+    QHash<QString, bool> m_marks;
+    int m_marksRevision = 0;
+    QTimer *m_progressTimer;
 };
 } // namespace Spool

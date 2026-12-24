@@ -29,6 +29,8 @@ Item {
     // Where the item comes from, shown over its artwork when set.
     property url badgeIcon
     property string badgeText: ""
+    // "done" when the title is on this device, "busy" while it is on its way.
+    property string downloadMark: ""
 
     readonly property bool posterKind: kind === "poster"
     readonly property bool squareKind: kind === "square"
@@ -147,15 +149,21 @@ Item {
         anchors.top: art.top
         anchors.margins: Metrics.scaled(8)
         overlay: true
-        visible: root.watchedMarkShown
+        visible: root.watchedMarkShown || root.downloadMark.length > 0
         height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
-        width: height
+        width: Math.max(height, stateMark.implicitWidth + Metrics.scaled(12))
 
         MaterialIcon {
             id: stateMark
             objectName: "mediaCardStateLabel"
             anchors.centerIn: parent
-            name: "check"
+            // One text draws both marks, so a card costs nothing more for them.
+            name: [root.downloadMark === "done" ? "download_done" : root.downloadMark ? "downloading" : "",
+                root.watchedMarkShown ? "check" : ""].filter(Boolean).join(" ")
+            Accessible.name: [root.downloadMark === "done" ? qsTr("Downloaded") : root.downloadMark ? qsTr(
+                                                                                                          "Downloading") :
+                                                                                                      "", root.watchedMarkShown
+                ? qsTr("Watched") : ""].filter(Boolean).join(", ")
             iconSize: sourceBadge.iconSize
             iconColor: Theme.textPrimary
         }

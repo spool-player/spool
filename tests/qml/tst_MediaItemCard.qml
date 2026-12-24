@@ -605,6 +605,65 @@ TestCase {
         }
     }
 
+    function test_downloadMark_data() {
+        return [
+                    {
+                        tag: "none",
+                        mark: "",
+                        played: false,
+                        glyphs: "",
+                        spoken: ""
+                    },
+                    {
+                        tag: "on its way",
+                        mark: "busy",
+                        played: false,
+                        glyphs: "downloading",
+                        spoken: "Downloading"
+                    },
+                    {
+                        tag: "on this device",
+                        mark: "done",
+                        played: false,
+                        glyphs: "download_done",
+                        spoken: "Downloaded"
+                    },
+                    {
+                        tag: "and watched",
+                        mark: "done",
+                        played: true,
+                        glyphs: "download_done check",
+                        spoken: "Downloaded, Watched"
+                    }
+                ]
+    }
+    function test_downloadMark(data) {
+        const item = {
+            "itemType": "Movie",
+            "title": "Harbor Lights",
+            "played": data.played
+        }
+        const card = createTemporaryObject(cardComponent, testCase, {
+                                               "item": item,
+                                               "downloadMark": data.mark
+                                           })
+        const badge = findByObjectName(card, "mediaCardStateBadge")
+        const label = findByObjectName(card, "mediaCardStateLabel")
+        compare(badge.visible, data.glyphs !== "")
+        compare(label.text, data.glyphs)
+        compare(label.Accessible.name, data.spoken)
+        verify(label.implicitWidth <= badge.width, "both marks fit in the pill")
+
+        const row = createTemporaryObject(rowComponent, testCase, {
+                                              "item": item,
+                                              "downloadMark": data.mark
+                                          })
+        const mark = findByObjectName(row, "mediaRowDownloadMark")
+        compare(mark.visible, data.mark !== "")
+        if (data.mark)
+            compare(mark.Accessible.name, data.mark === "done" ? "Downloaded" : "Downloading")
+    }
+
     function test_livePlayedUpdateWithoutRecreatingDelegate() {
         const list = createTemporaryObject(dynamicListComponent, testCase)
         verify(list !== null)

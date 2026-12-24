@@ -1068,6 +1068,12 @@ KeyRouter {
                                                                                    context || ({})) : false
     }
 
+    // For the cards, which know no service: see MediaItemCard.downloadMark.
+    function downloadMark(itemId) {
+        void Downloads.marksRevision
+        return Downloads.markFor(String(itemId || ""))
+    }
+
     function openDownloads(itemId, returnFocus, destination, item) {
         downloadsReturnFocus = returnFocus || navigationTarget
         downloadsDestinationRequested = Boolean(destination)
@@ -1321,8 +1327,7 @@ KeyRouter {
             TopBar {
                 id: navBar
                 openFilesAvailable: openMenu.available && !root.playerHoldsScreen
-                downloadsAvailable: Downloads.jobs.some(job => DownloadStatus.unfinished(job) || DownloadStatus.phase(
-                                                                   job) === "done")
+                downloadsAvailable: Downloads.hasMarks
                 onDownloadsRequested: root.openDownloads("", navBar)
                 openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"

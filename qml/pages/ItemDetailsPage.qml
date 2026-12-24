@@ -2716,6 +2716,10 @@ FocusScope {
                                         width: trackListArea.width
                                         height: albumTracksItem.rowHeight
                                         item: trackItem
+                                        downloadMark: {
+                                            void Downloads.marksRevision
+                                            return Downloads.markFor(String(trackItem && trackItem.movieId || ""))
+                                        }
                                         kind: "square"
                                         leadingText: inWindow ? root.trackNumberText(trackItem, trackIndex) : ""
                                         leadingWidth: root.albumHasMultipleDiscs ? Metrics.scaled(40) : Metrics.scaled(
