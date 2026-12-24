@@ -54,7 +54,8 @@ UpNextPolicy::Countdown UpNextPolicy::update(const Playback& playback)
         return { .advance = true };
     }
     return { .remainingSeconds = static_cast<int>(std::ceil(secondsLeft / speed)),
-        .progress = std::clamp(1 - secondsLeft / (deadline - *m_countdownStart), 0.0, 1.0) };
+        .progress = std::clamp(1 - secondsLeft / (deadline - *m_countdownStart), 0.0, 1.0),
+        .hasCredits = hasCredits };
 }
 
 void UpNextPolicy::choose(Choice choice)

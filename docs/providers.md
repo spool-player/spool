@@ -398,7 +398,7 @@ carry ids, versions and codes only, never an address.
 
 
 `Store.inspectFile(fileUrl)` returns a request ID and asynchronously reports
-`fileInspectionFinished(requestId, preview, error)`, also publishing `inspectedPackage`.
+`fileInspectionFinished(requestId, preview, error)`.
 The preview's opaque token binds exact validated contents and the installed-provider revision.
 `installInspected(token)` consumes that approval without rereading the pathname, and reports
 `fileInstallationFinished(token, moduleId, error)`. A changed pathname cannot swap approved bytes.

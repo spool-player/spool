@@ -20,6 +20,7 @@ TestCase {
             artworkUrl: Qt.resolvedUrl("../../app/icons/png/spool/64.png").toString()
             remainingSeconds: 10
             progress: 0
+            hasCredits: true
             navigationFocused: true
         }
     }
@@ -122,6 +123,30 @@ TestCase {
         card.remainingSeconds = 0
         compare(card.actionIndex, 0)
         verify(!card.routeKey(Qt.Key_Tab, "release", false))
+    }
+
+    function test_withoutCreditsOffersTwoActions() {
+        const card = createTemporaryObject(cardComponent, testCase, {
+                                               hasCredits: false
+                                           })
+        verify(card)
+        const button = findChild(card, "upNextWatchCredits")
+        verify(!button.visible)
+        verify(card.routeKey(Qt.Key_Right, "release", false))
+        verify(findChild(card, "upNextDismiss").selected)
+        verify(card.routeKey(Qt.Key_Left, "release", false))
+        verify(findChild(card, "upNextPlayNow").selected)
+        verify(card.routeKey(Qt.Key_Backtab, "release", false))
+        verify(findChild(card, "upNextDismiss").selected)
+        verify(card.routeKey(Qt.Key_Tab, "release", false))
+        verify(findChild(card, "upNextPlayNow").selected)
+
+        card.hasCredits = true
+        verify(button.visible)
+        verify(card.routeKey(Qt.Key_Right, "release", false))
+        verify(button.selected)
+        card.hasCredits = false
+        verify(findChild(card, "upNextPlayNow").selected)
     }
 
     Component {

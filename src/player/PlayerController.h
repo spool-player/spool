@@ -59,10 +59,8 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QString mediaKind READ mediaKind NOTIFY playbackStateChanged)
     Q_PROPERTY(bool paused READ paused NOTIFY playbackStateChanged)
     Q_PROPERTY(QString title READ title NOTIFY playbackStateChanged)
-    Q_PROPERTY(QString statusText READ statusText NOTIFY playbackStateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY playbackStateChanged)
     Q_PROPERTY(bool buffering READ buffering NOTIFY playbackStateChanged)
-    Q_PROPERTY(int bufferingPercent READ bufferingPercent NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seeking READ seeking NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seekable READ seekable NOTIFY playbackStateChanged)
     Q_PROPERTY(bool live READ live NOTIFY playbackStateChanged)
@@ -73,7 +71,6 @@ class PlayerController final : public QObject {
     Q_PROPERTY(qint64 delayedFrames READ delayedFrames NOTIFY performanceStatsChanged)
     Q_PROPERTY(double outputFps READ outputFps NOTIFY performanceStatsChanged)
     Q_PROPERTY(double containerFps READ containerFps NOTIFY performanceStatsChanged)
-    Q_PROPERTY(bool subtitlesEnabled READ subtitlesEnabled NOTIFY tracksChanged)
     Q_PROPERTY(QStringList subtitleTracks READ subtitleTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedSubtitleIndex READ selectedSubtitleIndex NOTIFY tracksChanged)
     Q_PROPERTY(int secondarySubtitleIndex READ secondarySubtitleIndex NOTIFY tracksChanged)
@@ -123,7 +120,6 @@ public:
     {
         return m_session.itemId;
     }
-    QString statusText() const;
     QString errorText() const;
     bool buffering() const;
     bool playbackReady() const
@@ -160,7 +156,6 @@ public:
     {
         return m_pauseRequestClock.isValid() ? m_pauseRequestClock.elapsed() : -1;
     }
-    int bufferingPercent() const;
     bool seeking() const;
     bool seekable() const
     {
@@ -199,7 +194,6 @@ public:
             metrics.insert(it.key(), it.value());
         return metrics;
     }
-    bool subtitlesEnabled() const;
     QStringList subtitleTracks() const;
     int selectedSubtitleIndex() const;
     QStringList audioTracks() const;
@@ -598,7 +592,6 @@ private:
     bool beginRelativeSeekCommand(double deltaSeconds);
     void stepChapter(int delta);
     void flushPendingSeek();
-    void updatePlaybackStatusText();
     void notifyPlaybackStateChanged();
     void setPositionSeconds(double seconds, bool publishImmediately = false);
     void notifyPositionChanged();
@@ -728,7 +721,6 @@ private:
     QElapsedTimer m_mpvEventClock;
     QElapsedTimer m_pauseRequestClock;
     bool m_buffering = false;
-    int m_bufferingPercent = 0;
     bool m_seeking = false;
     bool m_scrubbing = false;
     bool m_pendingSeek = false;
@@ -796,7 +788,6 @@ private:
     int m_initialSubtitleAdds = 0;
     bool m_backAllowed = true;
     QString m_title;
-    QString m_statusText = QStringLiteral("Ready");
     QString m_errorText;
     int m_mpvEndReason = -1;
     int m_mpvEndError = 0;
