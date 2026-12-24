@@ -286,6 +286,7 @@ Item {
         artworkUrl: visible && App.upNextItem.movieId ? Art.url(App.upNextItem, "landscape", root.dp(320)) : ""
         remainingSeconds: App.upNextRemainingSeconds
         progress: App.upNextProgress
+        hasCredits: App.upNextHasCredits
         onPlayNowRequested: App.playUpNext()
         onWatchCreditsRequested: App.watchUpNextCredits()
         onDismissed: App.dismissUpNext()

@@ -172,6 +172,7 @@ TestCase {
                                   })
         property string upNextEpisodeCode: ""
         property real upNextProgress: 0
+        property bool upNextHasCredits: false
         property real upNextRemainingSeconds: 0
         property string playingItemId: "acct:item-1"
         property var bufferingPrompt: ({})

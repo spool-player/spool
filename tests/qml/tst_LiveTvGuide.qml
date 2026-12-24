@@ -280,6 +280,13 @@ TestCase {
         }
     }
 
+    // Windows clamps a window to the display, 1024 x 768 on a runner, and a press beyond it is lost.
+    readonly property var smallDesktop: ({
+                                             width: 1000,
+                                             height: 700,
+                                             touch: false
+                                         })
+
     function openGuide(size = {
                        width: 1440,
                        height: 900,
@@ -342,6 +349,9 @@ TestCase {
         if (!waitingForLineup)
             tryVerify(() => rows.height > 0 && rows.count === entries.length)
         waitForRendering(page)
+        // On a busy machine a press can come before the list has made its rows, and reaches nothing.
+        if (!waitingForLineup)
+            tryVerify(() => rows.itemAtIndex(0) && !isPolishScheduled(rows))
     }
 
     function cleanup() {
@@ -353,7 +363,7 @@ TestCase {
     }
 
     function test_dragAxes() {
-        openGuide()
+        openGuide(smallDesktop)
         const start = grid.windowStartMs
         const dx = Math.round(grid.pxPerMs * slot)
         mouseDrag(rows, rows.width - 100, 200, -dx, 18, Qt.LeftButton)
@@ -450,7 +460,7 @@ TestCase {
     }
 
     function test_edgeTapAndDetailsFailure() {
-        openGuide()
+        openGuide(smallDesktop)
         const start = grid.windowStartMs
         ThemeModule.Metrics.keyboardFocusActive = false
         mouseClick(rows, rows.width - 20, 25)

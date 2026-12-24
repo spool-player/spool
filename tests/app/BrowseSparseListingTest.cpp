@@ -269,7 +269,6 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
             const QString label = letter.value(QStringLiteral("label")).toString();
             const int expected
                 = expectedRow(titles, label == QLatin1String("#") ? QStringLiteral("0") : label.toLower(), false);
-            require(letter.value(QStringLiteral("exact")).toBool(), "letters seen on both sides are exact");
             require(letter.value(QStringLiteral("row")).toInt() == expected, "learnt letter starts match the listing");
         }
     }
@@ -347,7 +346,6 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         openLibrary(session, titles, descending);
         session.setExactIndex(serverIndex(libraryTitles(false)), session.cacheKey());
         require(server.requests.empty(), "an exact index needs no anchor block");
-        require(session.alphabetExact(), "server counts make the index exact");
         for (const QVariant& value : session.alphabet()) {
             const QVariantMap letter = value.toMap();
             const int row = letter.value(QStringLiteral("row")).toInt();

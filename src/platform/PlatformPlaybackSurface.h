@@ -29,7 +29,6 @@ bool attachPlatformMpvSurface(mpv_handle *handle, bool needsVideoSurface, bool e
 void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QObject *context,
     std::function<void(bool ready, const QString& errorMessage)> callback);
 bool releasePlatformMpvSurface(bool embeddedVideo);
-QString platformPreparingStatus(bool needsVideoSurface, bool embeddedVideo);
 bool applyPlatformSubtitlePreload(
     mpv_handle *handle, const PlaybackSession& session, const QString& preferredLanguage, QString& errorMessage);
 

@@ -1,0 +1,67 @@
+{
+  "lan": {
+    "rtt_ms": 1, "down_mbps": 1000, "up_mbps": 1000, "queue_ms": 5,
+    "source": "Spool transport-lan-slow-origin, symmetric gigabit lab target"
+  },
+  "fibre": {
+    "rtt_ms": 8, "down_mbps": 300, "up_mbps": 100, "queue_ms": 12,
+    "source": "Synthetic 300/100 access tier with a short queue"
+  },
+  "cable": {
+    "rtt_ms": 24, "down_mbps": 60, "up_mbps": 6, "queue_ms": 650,
+    "source": "Synthetic asymmetric cable tier, 650 ms FIFO to reproduce bufferbloat"
+  },
+  "adsl": {
+    "rtt_ms": 48, "down_mbps": 8, "up_mbps": 0.8, "queue_ms": 180,
+    "source": "Synthetic near-maximum G.992.1 downstream with constrained upstream"
+  },
+  "wifi-busy": {
+    "rtt_ms": 18, "down_mbps": 24, "up_mbps": 7, "queue_ms": 80,
+    "slot_ms": [1, 12], "gemodel_pct": [0.35, 25, 75, 0.02],
+    "source": "Synthetic Wi-Fi contention with variable airtime waits and four-packet mean bad state"
+  },
+  "lte-good": {
+    "rtt_ms": 48, "down_mbps": 32, "up_mbps": 9, "queue_ms": 80,
+    "slot_ms": [1, 4], "gemodel_pct": [0.03, 50, 70, 0.005],
+    "source": "Synthetic healthy LTE with a 1 ms scheduling interval and occasional missed grants"
+  },
+  "lte-poor": {
+    "rtt_ms": 145, "down_mbps": 2, "up_mbps": 0.7, "queue_ms": 240,
+    "slot_ms": [3, 18], "gemodel_pct": [0.5, 30, 70, 0.05],
+    "trace": [[3, 1], [6, 4], [10, 0], [11, 4], [14, 8]],
+    "source": "Synthetic weak cell: steps of 1 to 4 Mbit/s, below the test stream, with a one-second hole and a recovery to 8"
+  },
+  "5g": {
+    "rtt_ms": 28, "down_mbps": 150, "up_mbps": 18, "queue_ms": 60,
+    "slot_ms": [0.5, 2],
+    "trace": [[5, 2], [9, 150], [12, 0], [13, 50]],
+    "source": "Synthetic fast cell: a four-second collapse from 150 to 2 Mbit/s, then a one-second hole and a slower 50"
+  },
+  "3g": {
+    "rtt_ms": 300, "down_mbps": 1.6, "up_mbps": 0.75, "queue_ms": 300,
+    "slot_ms": [5, 20], "gemodel_pct": [0.15, 40, 80, 0.02],
+    "source": "Synthetic high-latency 3G with the Lighthouse mobile 1.6 Mbit/s throughput target"
+  },
+  "train": {
+    "rtt_ms": 90, "down_mbps": 16, "up_mbps": 3, "queue_ms": 130,
+    "slot_ms": [2, 10], "trace": [[2, 0], [3, 9], [6, 0], [16, 22]], "handover_s": 16,
+    "source": "Spool mobility stress case, synthetic one- and ten-second tunnels followed by client renumbering"
+  },
+  "satellite": {
+    "rtt_ms": 600, "down_mbps": 25, "up_mbps": 3, "queue_ms": 200,
+    "source": "Spool 600 ms geostationary stress target, synthetic 25/3 tier"
+  },
+  "transpacific": {
+    "rtt_ms": 300, "down_mbps": 200, "up_mbps": 20, "queue_ms": 100,
+    "source": "Spool transport-auto-wan 300 ms 200 Mbit/s target with asymmetric return path"
+  },
+  "transpacific-lossy": {
+    "rtt_ms": 300, "down_mbps": 200, "up_mbps": 20, "queue_ms": 100,
+    "loss_pct": 0.5,
+    "source": "Spool transport-auto-wan with independent 0.5 percent loss per direction"
+  },
+  "hotel": {
+    "rtt_ms": 65, "down_mbps": 5, "up_mbps": 1, "queue_ms": 80,
+    "source": "Synthetic per-room guest access cap of 5/1 Mbit/s"
+  }
+}
