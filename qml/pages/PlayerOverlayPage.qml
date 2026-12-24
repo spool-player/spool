@@ -1458,7 +1458,8 @@ FocusScope {
 
     // A play still on its way is called off at once. After its first picture a
     // television holds a second Back off for a moment.
-    readonly property bool backStops: hasPlayer && (player.backAllowed || App.playbackStarting || touchscreenControls)
+    readonly property bool backStops: hasPlayer && (player.backAllowed || touchscreenControls || (Platform.isTV
+                                                                                                  && App.playbackStarting))
 
     function stopPlayback(reason) {
         if (backStops) {

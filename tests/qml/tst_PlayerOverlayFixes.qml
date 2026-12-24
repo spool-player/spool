@@ -1145,6 +1145,30 @@ TestCase {
         }
     }
 
+    // On a desktop Escape and the mouse's Back keep waiting out the guard, as
+    // they always have.
+    function test_desktopBackWaitsForTheGuard() {
+        const before = [Platform.touchscreen, Platform.isTV]
+        try {
+            Platform.touchscreen = Platform.isTV = false
+            player.backAllowed = false
+            app.playbackStarting = true
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            player.stopCalls = 0
+            verify(overlay.back())
+            compare(player.stopCalls, 0)
+            player.backAllowed = true
+            verify(overlay.back())
+            compare(player.stopCalls, 1)
+        } finally {
+            Platform.touchscreen = before[0]
+            Platform.isTV = before[1]
+            player.backAllowed = true
+            app.playbackStarting = false
+        }
+    }
+
     function test_backEndsADragForGood() {
         const previousTouch = Platform.touchscreen
         try {

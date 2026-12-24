@@ -37,6 +37,12 @@ public:
     {
     }
     Q_INVOKABLE void setImmersive(bool) { }
+    Q_INVOKABLE bool cancelPendingPlayback()
+    {
+        const bool starting = value(QStringLiteral("playbackStarting")).toBool();
+        insert(QStringLiteral("playbackStarting"), false);
+        return starting;
+    }
 signals:
     void pointerBackRequested();
     void pointerForwardRequested();
@@ -178,6 +184,7 @@ public:
         placeholders->insert("busyText", QString());
         placeholders->insert("initialized", false);
         placeholders->insert("playbackTransition", false);
+        placeholders->insert("playbackStarting", false);
         placeholders->insert("visible", false);
         placeholders->insert("busy", false);
         placeholders->insert("pending", false);

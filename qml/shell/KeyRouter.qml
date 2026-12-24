@@ -13,6 +13,9 @@ FocusScope {
     readonly property bool routesKeys: true
     property bool webOsScanCodes: false
     property bool tvOsRemote: false
+    // What Back closes ahead of the page or bar in `target`.
+    property var backFirst: null
+    // What is left once `target` had no use for it. Is told whom it asked.
     property var backHandler: null
     property var globalHandler: null
     property var shortcutsHelp: null
@@ -385,11 +388,14 @@ FocusScope {
             return claimed
         }
         const target = inputTarget
-        let claimed = router.deliver(target, Qt.Key_Back, phase, repeat)
-        if (!claimed && target && target.back)
+        let asked = null
+        let claimed = Boolean(backFirst && backFirst(target)) || router.deliver(target, Qt.Key_Back, phase, repeat)
+        if (!claimed && target && target.back) {
+            asked = target
             claimed = Boolean(target.back())
+        }
         if (!claimed && backHandler)
-            claimed = Boolean(backHandler())
+            claimed = Boolean(backHandler(asked))
         if (phase !== "release")
             backClaimed = claimed
         return claimed

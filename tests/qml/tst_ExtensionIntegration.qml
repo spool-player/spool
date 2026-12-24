@@ -159,6 +159,69 @@ TestCase {
         cycle()
     }
 
+    // The shell with its startup screen gone, on a television or a phone.
+    property var platformBefore: null
+    function openShell(phone) {
+        tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
+        platformBefore = [Spool.Platform.isTV, Spool.Platform.isMobile, Spool.Platform.hasDesktopPointer]
+        Spool.Platform.isTV = !phone
+        Spool.Platform.isMobile = phone
+        Spool.Platform.hasDesktopPointer = false
+        App.initialized = true
+        shellLoader.active = true
+        const stack = findChild(shellLoader.item, "shellRouteStack")
+        tryVerify(() => stack.activeItem)
+        stack.startupSettled = true
+        tryCompare(shellLoader.item, "overlayInputOwned", false)
+        tryCompare(shellLoader.item, "activeTarget", stack)
+        return shellLoader.item
+    }
+    function cleanup() {
+        if (!platformBefore)
+            return
+        shellLoader.active = false
+        App.initialized = App.playbackStarting = false
+        testCase.width = 1280
+        Spool.Platform.isTV = platformBefore[0]
+        Spool.Platform.isMobile = platformBefore[1]
+        Spool.Platform.hasDesktopPointer = platformBefore[2]
+        platformBefore = null
+    }
+
+    // The page would otherwise take Back for itself and leave the film coming.
+    function test_backCallsOffAPlayBeforeThePageHasIt() {
+        const shell = openShell(false)
+        shell.pushRoute("settingsSync")
+        tryVerify(() => shell.activePage && shell.activePage.advancedExpanded === false)
+        const page = shell.activePage
+        page.advancedExpanded = true
+        App.playbackStarting = true
+        keyClick(Qt.Key_Back)
+        compare(App.playbackStarting, false, "Back is for the film")
+        compare(page.advancedExpanded, true, "and leaves the page alone")
+        keyClick(Qt.Key_Back)
+        compare(page.advancedExpanded, false, "the next one is the page's")
+    }
+
+    // Folded into More on a narrow screen, Open is a row of a menu, and an
+    // open menu is one of the things that keep files away.
+    function test_openInTheMoreMenu() {
+        const shell = openShell(true)
+        const bar = findChild(shell, "shellNavigationBar")
+        testCase.width = 280
+        tryCompare(bar, "overflowToMore", true)
+        compare(bar.openFilesEnabled, true)
+        bar.openMoreMenu()
+        compare(bar.moreMenuOpen, true)
+        compare(shell.fileInputBlocked, true, "a drop still waits for the menu")
+        const index = bar.moreEntries.findIndex(entry => entry.id === "openFiles")
+        verify(index >= 0)
+        compare(bar.moreEntries[index].enabled, true)
+        bar.activateMoreEntry(index)
+        compare(bar.moreMenuOpen, false)
+        verify(findChild(shell, "openChoice"), "the Open menu takes its place")
+    }
+
     function test_conflictsTogether() {
         tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
         const keys = ["subtitles/textColor", "theme/accent", "theme/technicalMetadata"]

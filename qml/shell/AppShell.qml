@@ -213,21 +213,25 @@ KeyRouter {
                                                                   || activePage.resetVisible || activePage.editingKey))
     readonly property bool startupFailurePending: App.startupError.length > 0
     readonly property bool overlayInputOwned: otherOverlayInputOwned || conflictPrompt.active
-    readonly property bool otherOverlayInputOwned: startupFailurePending || Providers.startupChoicePending
-                                                   || startupSplash.visible || updateDialog.open || tlsTrustPending
-                                                   || networkConsentPending || remoteGroupConfirmationPending
-                                                   || providerOverlay !== null || Downloads.opened || itemMenuOpen
-                                                   || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
-                                                       videoSurface.active && videoSurface.modalInputActive)
-                                                   || openMenu.opened
+    readonly property bool otherOverlayInputOwned: navBar.menuOpen || layerInputOwned
+    readonly property bool layerInputOwned: startupFailurePending || Providers.startupChoicePending
+                                            || startupSplash.visible || updateDialog.open || tlsTrustPending
+                                            || networkConsentPending || remoteGroupConfirmationPending
+                                            || providerOverlay !== null || Downloads.opened || itemMenuOpen
+                                            || mediaInfoVisible || pageInputOwned || (videoSurface.active
+                                                                                      && videoSurface.modalInputActive)
+                                            || openMenu.opened
     // Something opened from another app plays over a form; a drop waits for it.
-    readonly property bool unrelatedFileInputOwned: overlayInputOwned || shortcutsHelpOpen || (!(fileDropDialog
-                                                                                                 && fileDropDialog.openingFromOutside)
-                                                                                               && (textInputActive
-                                                                                                   || setupRoute))
-    readonly property bool fileInputBlocked: unrelatedFileInputOwned || (providerInstallDialog.visible && (
-                                                                             !fileDropDialog || fileDropDialog.phase
-                                                                             !== "installing"))
+    readonly property bool formInputOwned: shortcutsHelpOpen || (!(fileDropDialog && fileDropDialog.openingFromOutside)
+                                                                 && (textInputActive || setupRoute))
+    readonly property bool installInputOwned: providerInstallDialog.visible && (!fileDropDialog || fileDropDialog.phase
+                                                                                !== "installing")
+    readonly property bool unrelatedFileInputOwned: overlayInputOwned || formInputOwned
+    readonly property bool fileInputBlocked: unrelatedFileInputOwned || installInputOwned
+    // On a narrow screen Open is a row of the bar's More menu, which cannot be
+    // what keeps it away.
+    readonly property bool openEntryBlocked: layerInputOwned || conflictPrompt.active || formInputOwned
+                                             || installInputOwned || (navBar.menuOpen && !navBar.moreMenuOpen)
     readonly property bool itemMenuOpen: itemContextMenuLoader.item ? itemContextMenuLoader.item.opened : false
     readonly property bool tlsTrustPending: TlsTrust.pending
     readonly property var networkConsent: Providers.networkConsent || ({})
@@ -284,8 +288,11 @@ KeyRouter {
                                                                                                               || providerReviewLoader.item
                                                                                                               || conflictPrompt.item
                                                                                                               || navigationTarget
-    backHandler: function () {
-        return root.back()
+    backFirst: function (target) {
+        return target === navigationTarget && !textInputActive && !navBar.menuOpen && pageBack.callOffPlay()
+    }
+    backHandler: function (asked) {
+        return root.back(asked === routeStack)
     }
     globalHandler: function (key, phase, repeat, modifiers) {
         return root.globalShortcut(key, phase, repeat, modifiers)
@@ -950,7 +957,7 @@ KeyRouter {
         return videoSurface.openPlaybackSetting(key)
     }
 
-    function back() {
+    function back(pageAsked = false) {
         if (conflictPrompt.item)
             return conflictPrompt.item.back()
         if (updateDialog.open)
@@ -1019,14 +1026,14 @@ KeyRouter {
                 root.minimizeAudioPlayback()
                 return true
             }
-            if (root.player.backAllowed || App.playbackStarting || Platform.touchscreen) {
+            if (root.player.backAllowed || Platform.touchscreen || (Platform.isTV && App.playbackStarting)) {
                 root.preparePlaybackBackNavigation(PlayQueue.currentIndex >= 0 ? PlayQueue.get(PlayQueue.currentIndex) :
                                                                                  ({}))
                 root.player.stopWithReason("shell-back-fallback", true)
             }
             return true
         }
-        return pageBack.back()
+        return pageBack.back(pageAsked)
     }
 
     function forward() {
@@ -1313,7 +1320,7 @@ KeyRouter {
             TopBar {
                 id: navBar
                 openFilesAvailable: openMenu.available && !root.playerHoldsScreen
-                openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
+                openFilesEnabled: !root.openEntryBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left
                 width: !root.navBarAtSide ? parent.width : root.setupRoute || Providers.startupChoicePending ? 0 :

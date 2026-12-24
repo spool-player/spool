@@ -115,6 +115,16 @@ TestCase {
         compare(routes.taken, 1, "the next Back is the page's")
     }
 
+    function test_aPageIsAskedOnce() {
+        on("television")
+        routes.steps = 1
+        router.route = "settings"
+        router.canPop = true
+        verify(pageBack.back(true))
+        compare(routes.taken, 0, "it has already said no")
+        compare(pageBack.pops.length, 1)
+    }
+
     function test_televisionLeavesOnTheSecondBackAfterThat() {
         on("television")
         app.pending = true
