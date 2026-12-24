@@ -406,6 +406,8 @@ private:
     template <typename Fetch> QCoro::Task<std::vector<MovieItem>> gatherHome(HomeQuery query, Fetch fetch, int limit);
     ProviderRegistry *m_registry;
     ItemStateLedger *m_ledger;
+    // Whether pages browsed it.
+    bool detachSource(const QString& accountId);
     QHash<QString, Entry> m_entries; // by prefix
     QHash<QString, QString> m_homeAccountModules; // every account's module ID, by account ID
     QSet<QString> m_homeUnavailableAccounts;
