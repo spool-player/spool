@@ -571,6 +571,7 @@ public:
         QElapsedTimer deadline;
         deadline.start();
         QJsonObject descriptor;
+        bool ready = false;
         while (deadline.elapsed() < 60000) {
             if (!productRunning()) {
                 propagateObservedCrash();
@@ -592,16 +593,32 @@ public:
             }
             if (bytes.size() <= 4096)
                 descriptor = QJsonDocument::fromJson(bytes).object();
-            if (descriptor["transport"] == "tcp" && descriptor["endpoint"] == "127.0.0.1"
+            ready = descriptor["transport"] == "tcp" && descriptor["endpoint"] == "127.0.0.1"
                 && descriptor["token"].toString().size() == 64 && descriptor["instance"] == instance
-                && descriptor["port"].toInt() > 0 && descriptor["port"].toInt() <= 65535)
+                && descriptor["port"].toInt() > 0 && descriptor["port"].toInt() <= 65535;
+            if (ready)
                 break;
             turn(200);
         }
-        require(descriptor["transport"] == "tcp" && descriptor["endpoint"] == "127.0.0.1"
-                && descriptor["token"].toString().size() == 64 && descriptor["instance"] == instance
-                && descriptor["port"].toInt() > 0 && descriptor["port"].toInt() <= 65535,
-            "actual mobile app did not publish its private authenticated automation descriptor");
+        if (!ready) {
+            QString reason = "actual mobile app did not publish its private authenticated automation descriptor";
+            if (this->kind == "android") {
+                try {
+                    const auto activities = QString::fromUtf8(run(
+                        tool, { "-s", device, "shell", "dumpsys", "activity", "activities" }, environment, {}, 3000));
+                    // Relay only the component. The public failure log rejects paths, including slashes.
+                    const QRegularExpression resumed(
+                        QStringLiteral(R"(topResumedActivity=ActivityRecord\{\S+ u\d+ ([\w.]+)/([\w.$]+)\s)"));
+                    const auto match = resumed.match(activities);
+                    if (match.hasMatch() && match.captured(1) != bundle)
+                        reason += QStringLiteral(", foreground package %1 activity %2")
+                                      .arg(match.captured(1), match.captured(2).replace('$', '.'));
+                } catch (const std::runtime_error&) {
+                    // A failed diagnostic must preserve the original timeout.
+                }
+            }
+            throw std::runtime_error(reason.toStdString());
+        }
         require(descriptor["pid"].toInteger() == processPid,
             "actual mobile app capability did not match the launched OS process identity");
         if (this->kind == "android") {
