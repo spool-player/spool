@@ -359,7 +359,8 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
         if (m_prefetch)
             m_prefetch->prefetchPosters(page.items);
         emit pagingChanged();
-        scheduleBlocks();
+        if (!m_staleBlocks.empty())
+            scheduleBlocks();
         return;
     }
 
