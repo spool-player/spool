@@ -165,11 +165,11 @@ KeyRouter {
     // Routes that stand outside browsing: no rail, no now-playing chrome.
     readonly property bool setupRoute: chromeRoute === "addProvider" || chromeRoute === "providerScreen"
     readonly property bool signedIn: Providers.hasAccounts || Downloads.jobs.some(job => job.state === "complete")
-    onRouteChanged: {
-        root.exitArmedAt = 0
-        // Why Play failed belongs to the page it was pressed on.
-        App.dismissPlayProblem()
-    }
+    onRouteChanged: root.exitArmedAt = 0
+    // One title's page after another is the same route. A Play still on its
+    // way, or why it failed, belongs to the page it was pressed on.
+    readonly property string pageKey: [route, routeArgs.itemId || "", routeArgs.personId || ""].join(" ")
+    onPageKeyChanged: App.leavePage()
 
     // Back is how an Android app is left, and at the top of the stack there is
     // nowhere further to go. Nothing here ever exited, so the press did
@@ -444,15 +444,17 @@ KeyRouter {
             if (accountId !== root.linkingAccountId)
                 return
             root.linkingAccountId = ""
-            if (!selected)
+            if (!selected) {
+                App.playAfterSignIn(accountId, false)
                 return
+            }
             const account = Providers.accounts.find(entry => entry.id === accountId)
             if (!account || String(account.startupMode || "") !== "ask")
                 Providers.setStartupChoice(accountId, "always")
             Providers.finishOnboarding(accountId)
             root.goHome()
             // A sign-in asked for by a Play that failed goes on with it.
-            App.playAfterSignIn(accountId)
+            App.playAfterSignIn(accountId, true)
             if (account)
                 toast.show("Signed in" + (account.detail ? " to " + account.detail : ""))
         }
@@ -887,9 +889,11 @@ KeyRouter {
                 // Leaving the sign-in leaves the Play waiting on it too.
                 context.finished.connect((result, cancelled) => {
                     if (cancelled)
-                        App.forgetPlayForSignIn()
+                        App.playAfterSignIn(accountId, false)
                 })
                 openProviderScreen(context)
+            } else {
+                App.playAfterSignIn(accountId, false)
             }
         }
     }

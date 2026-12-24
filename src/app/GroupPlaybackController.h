@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <exception>
 
 namespace Spool {
 
@@ -145,6 +146,11 @@ public:
     {
         return !m_groupId.isEmpty();
     }
+    // The one account the group plays from.
+    QString accountId() const
+    {
+        return m_account;
+    }
     QStringList participants() const
     {
         return m_participants;
@@ -234,6 +240,8 @@ signals:
     void clockChanged();
     void syncStatusChanged();
     void errorText(const QString& text);
+    // The item the group moved to cannot be fetched or queued here.
+    void queueItemFailed(const QString& itemId, const std::exception_ptr& error);
 
 private:
     friend struct GroupPlaybackControllerTestAccess;

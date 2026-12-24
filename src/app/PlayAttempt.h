@@ -1,0 +1,95 @@
+#pragma once
+
+#include "../media/SeriesTrackPreferences.h"
+#include "RemoteTargetsController.h"
+
+#include <QString>
+#include <QVariantMap>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace Spool {
+
+// One start of playback, from the press (or whatever else asked) until its
+// first picture, a failure or a cancel. AppController holds at most one: the
+// next start, Stop, Back or leaving the page ends or replaces it, and every
+// answer that comes later for an ended one is dropped.
+struct PlayAttempt {
+    // Who asked decides who answers when it fails; see
+    // AppController::startFailed.
+    enum class Asker {
+        Viewer, // a press of Play, on a page they are looking at
+        Queue, // the queue moved on, or a stream that broke is started again
+        Device, // another device's command, or a launch
+        Group, // the group moved to another title
+    };
+    enum class Stage {
+        LookingUp, // the title, its album or its episodes
+        Grouping, // the group has been given the title and starts it for all
+        Starting, // the server is asked for the stream
+        Opening, // the player has it, and shows its own progress
+        SigningIn, // refused; goes on once its account is signed in again
+    };
+    // nullopt never leaves this device. A viewer's start keeps even the local
+    // selection, so choosing another device meanwhile ends it.
+    using Destination = std::optional<RemoteTargetsController::Selection>;
+    struct Position {
+        qint64 ticks = 0;
+        qint64 runtimeTicks = 0;
+    };
+    // A copy that would not start, and exactly what was asked of it.
+    struct Refusal {
+        QString itemId; // as the title's page knows the copy
+        QString sourceName;
+        QVariantMap issue;
+        bool retry = false; // asking again may be answered differently
+        std::shared_ptr<const PlayAttempt> asked;
+    };
+
+    Asker asker = Asker::Viewer;
+    QString itemId = {}; // what was asked for: a title, or the album, show or season
+    bool container = false;
+    bool fromStart = false;
+    bool local = false; // never sent to a selected device
+    bool muted = false;
+    bool autoAdvance = false; // nobody opened this item; the queue went on to it
+    std::optional<Position> position = {}; // where it resumes, once known
+    bool positionAsked = false; // there, whatever place the copy has of its own
+    std::optional<SeriesTrackPreferences> tracks = {}; // picked on another copy
+    SeriesTrackScope series = {}; // whose remembered tracks count otherwise
+    std::vector<Refusal> refusals = {}; // the copies that refused so far
+    std::function<void()> run = {}; // the first step; asks for exactly this again
+
+    // Set as it goes.
+    Stage stage = Stage::LookingUp;
+    Destination destination = {};
+    QString playedId = {}; // the item that plays for it, usually the same
+    std::optional<qint64> startTicks = {}; // `position` within that item
+
+    bool starting() const
+    {
+        return stage != Stage::SigningIn;
+    }
+    // What plays now is not yet the item asked for.
+    bool lookingUp() const
+    {
+        return stage == Stage::LookingUp || stage == Stage::Grouping;
+    }
+    // The viewer presses the same button once more. Steps through a queue and
+    // commands from other devices each count.
+    bool isRepeatedBy(const PlayAttempt& press) const
+    {
+        return starting() && asker == Asker::Viewer && press.asker == Asker::Viewer && itemId == press.itemId
+            && fromStart == press.fromStart;
+    }
+    // A viewer's Play that stays here is one from this device's own history,
+    // whose position no server or group is told.
+    bool fromHistory() const
+    {
+        return asker == Asker::Viewer && local;
+    }
+};
+
+} // namespace Spool

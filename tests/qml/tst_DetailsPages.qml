@@ -67,8 +67,6 @@ TestCase {
         function playEpisodicContainer(seriesId, seasonId) {
             testCase.plays.push(["playEpisodicContainer", seriesId, seasonId])
         }
-        function cancelEpisodicPlaybackSelection() {
-        }
         function openNamedCollection(kind, name) {
             testCase.collectionOpens.push([kind, name])
         }

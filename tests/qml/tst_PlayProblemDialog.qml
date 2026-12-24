@@ -106,6 +106,9 @@ TestCase {
         function accountOf(itemId) {
             return String(itemId).split(":")[0]
         }
+        function sourceNameOf() {
+            return "Den Plex"
+        }
         function originOf() {
             return {
                 "providerName": "Example",

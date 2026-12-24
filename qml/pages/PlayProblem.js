@@ -33,8 +33,3 @@ function lookupLine(sourceName) {
 function lookupAccountIssue(issues) {
     return (issues || []).find(issue => issue.severity === "warning" || issue.severity === "error") || null
 }
-
-// The name the source menu gives a copy: its server, else its provider.
-function sourceName(origin) {
-    return String(origin && (origin.serverName || origin.providerName) || "")
-}

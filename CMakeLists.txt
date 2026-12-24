@@ -365,6 +365,7 @@ set(SPOOL_SHELL_SOURCES
     src/app/AppControllerRemote.cpp
     src/app/AppControllerSources.cpp
     src/app/AppControllerPlayProblem.cpp
+    src/app/PlayAttempt.h
     src/app/PlayProblem.cpp
     src/app/PlayProblem.h
     src/app/RebufferMonitor.cpp

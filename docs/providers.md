@@ -183,8 +183,9 @@ in plain words; forgotten on that operation's next success, on restart and on
 **Try again**, `retryAccount`). Then the provider's, from its `status` event:
 no capability needed, accepted while the account starts, at most 4 issues with
 a `^[a-z][a-z0-9_]{0,47}$` code, a single-line summary of at most 120
-characters and up to 8 detail lines of at most 80 (text naming a URL,
-host, IP address, path or query is dropped), cleared when the account stops. An `info` issue never asks for
+characters and up to 8 detail lines of at most 80 (text that is not plain
+words, numbers, times and versions is dropped, so no address, path or token can
+show; `UserErrorFormatter::plainWords`), cleared when the account stops. An `info` issue never asks for
 anything; `error` and `warning` issues with an action become the card's action
 and light the Accounts dot in the nav bar.
 
@@ -197,22 +198,36 @@ the thrown code, or Spool's words for the shared codes (`nothing_to_play`,
 `setup_required`, then the families `UserErrorFormatter::classify` recognises
 in any wording: sign-in, permission, refused origin, not found, certificate,
 timeout, unreachable, refused request, unplayable file; else the code itself, or the server's own sentence when
-it is safe to show). `otherSource` is the first other copy `SourceHub` ranks as
-playable that has not refused in this attempt; it follows the servers while the
-dialog is open. When every copy has refused, one issue (`no_copy_plays`) names
-them all and only Try again and Close are left. The shell's `PlayProblemDialog`
+it is safe to show). `sourceName` is the server's own name, or its provider's
+when that name is generic or has the form of an address. `otherSource` is the
+first other copy `SourceHub` ranks as playable that has not refused in this
+attempt and, in a group, is on the group's account; it follows the servers while
+the dialog is open. When every copy has refused, one issue (`no_copy_plays`)
+names them all, and Try again asks the copy that may answer differently. A
+sign-in that expired stays the action whatever refused after it, with its
+server's name and `accountId`, else a setting to change. The shell's `PlayProblemDialog`
 shows the problem until it is answered, something else plays or the page is
 left; the title page keeps it under Play (`playProblems`) until a Play of the
 title starts, the account's issues change while the dialog is closed, or it
-restarts. Play from, Try again and Sign in again all go on with one request
-(`AppController::ViewerPlay`): the title or list, its position, its audio and
-subtitle choice, and whether it must stay on this device. The problem
+restarts. The problem
 belongs to the title that was pressed, also when another item plays for it: a
 programme's channel, or the file that holds a double episode. A Play the viewer
 calls off says nothing. A file that resolves but never opens counts as a Play
-that did not start. Playback that breaks later, queue steps, channel zapping,
-remote commands and launches from outside get one toast with Try again instead;
-`AppController::playbackStartFailed` holds that rule.
+that did not start.
+
+Every start is one `PlayAttempt` (`src/app/PlayAttempt.h`), held by
+`AppController` from the press to the first picture, a failure or a cancel: the
+title or list, its position, its audio and subtitle choice, where it plays, who
+asked, and the copies that refused with what was asked of each. Play from, Try
+again and Sign in again start it anew. The next start, Stop, Back
+(`cancelPendingPlayback`) and, for a Play the viewer pressed, leaving the page
+(`leavePage`) end it, and later answers for it are dropped. While it runs
+(`playbackStarting`) a second press of the same Play does nothing and its
+account's own notice stays quiet. `AppController::startFailed` holds the one
+rule for who answers a failure: a Play the viewer pressed gets the dialog;
+playback that breaks later, queue steps, channel zapping, remote commands, the
+group and launches from outside get one toast, with Try again when there is an
+item to try.
 A playable kind of item whose source sends `playable: false`
 (`MovieItem.lookupOnly`) shows "{source} lists this title but has nothing to
 play for it." in place of Play and Restart, then the account's first warning or

@@ -207,6 +207,25 @@ TestCase {
         fail()
         Router.push("settings")
         tryVerify(() => !App.playProblem.itemId, 2000, "leaving the page closes the dialog")
+        // One title's page after another is the same route, and another page.
+        Router.reset("itemDetails", {
+                         "itemId": "den:film",
+                         "title": "Film",
+                         "itemType": "Movie"
+                     })
+        const left = App.pagesLeft
+        Router.push("itemDetails", {
+                        "itemId": "den:sequel",
+                        "title": "Sequel",
+                        "itemType": "Movie"
+                    })
+        verify(App.pagesLeft > left, "the first title's Play does not follow to the next")
+        // A Play that waits for a sign-in hears how the sign-in ended.
+        for (const signedIn of [false, true]) {
+            shell.linkingAccountId = "den"
+            Providers.accountSelectionFinished("den", signedIn)
+        }
+        compare(Array.from(App.signIns), ["den failed", "den"])
         Router.reset(start)
         shellLoader.active = false
         Spool.Platform.isTV = wasTV

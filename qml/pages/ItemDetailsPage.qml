@@ -103,9 +103,7 @@ FocusScope {
     readonly property var playProblemLine: playProblem ? PlayProblem.lineIssue(playProblem) : ({})
     // A title its source only lists: the source and why, always; then the
     // account's own warning, when it has one, with its fix.
-    readonly property var lookupLine: lookupOnly ? PlayProblem.lookupLine(PlayProblem.sourceName(Sources.originOf(
-                                                                                                     pageItemId))) : (
-                                                       {})
+    readonly property var lookupLine: lookupOnly ? PlayProblem.lookupLine(Sources.sourceNameOf(pageItemId)) : ({})
     readonly property var lookupAccountIssue: {
         if (!lookupOnly)
             return null
@@ -119,10 +117,13 @@ FocusScope {
     }
     // One press, one attempt: the button pressed spins while its Play starts.
     property var pressedAction: null
-    readonly property bool playStarting: App.busy && String(App.startingPlayItemId || "").length > 0 && (
-                                             App.startingPlayItemId === pageItemId || sourceIds.indexOf(
-                                                 App.startingPlayItemId) >= 0 || App.startingPlayItemId === String(
-                                                 otherSource.itemId || ""))
+    readonly property bool playStarting: String(App.startingPlayItemId || "").length > 0 && (App.startingPlayItemId === pageItemId
+                                                                                             || sourceIds.indexOf(
+                                                                                                 App.startingPlayItemId)
+                                                                                             >= 0 || App.startingPlayItemId
+                                                                                             === String(
+                                                                                                 otherSource.itemId
+                                                                                                 || ""))
     readonly property bool albumDetail: typeText === "MusicAlbum"
     readonly property bool canPlayEpisodicContainer: typeText === "Series" ? String(item.movieId || "").length > 0 : typeText === "Season"
                                                                              && seriesIdText.length > 0
@@ -780,7 +781,6 @@ FocusScope {
             overflowOpen = false
             returnChip = ""
             Content.cancelDetailRequests()
-            App.cancelEpisodicPlaybackSelection()
         }
     }
 

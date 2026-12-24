@@ -130,15 +130,17 @@ void AppController::switchPlaybackSource(const QString& itemId)
     const SeriesTrackPreferences tracks = m_player->selectedTrackPreferences();
     const bool paused = m_player->paused();
     setBufferingPrompt({});
-    const auto generation = cancelPendingPlaybackRequests();
-    if (!m_playbackLoadGeneration.isCurrent(generation))
+    if (!beginAttempt({ .asker = PlayAttempt::Asker::Queue, .itemId = itemId, .local = true }))
         return;
-    setBusy(true, tr("Switching source…"));
+    // The copy that plays now is not let go before the other one is known.
+    m_attempt->playedId = current;
+    const auto generation = lookUp(tr("Switching source…"));
+    setStage(PlayAttempt::Stage::Starting);
     Async::runLatest(
         this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
         [this, current, positionTicks, runtimeTicks, tracks, paused](const MovieItem& details) {
-            if (m_activePlaybackItem.id != current || !m_player->sessionActive()) {
-                setBusy(false);
+            if (!playbackStarting() || m_activePlaybackItem.id != current || !m_player->sessionActive()) {
+                endAttempt();
                 return;
             }
             // Another cut of the film: the same moment, not the same second,
@@ -150,6 +152,7 @@ void AppController::switchPlaybackSource(const QString& itemId)
             if (queued)
                 m_playQueue->replaceCurrent(next);
             m_activePlaybackItem = next;
+            m_attempt->playedId = next.id;
             m_upNextPolicy = {};
             Async::runScoped(
                 this, startPlayback(next, paused, false, -2, -2, false, {}, tracks), []() {},
@@ -162,15 +165,11 @@ void AppController::switchPlaybackSource(const QString& itemId)
                         m_provider->returnPlaybackTo(previous.id);
                         emit playbackSourcesChanged();
                     }
-                    playbackStartFailed(error);
+                    startFailed(error);
                 },
                 "playback source switch");
         },
-        [this](const std::exception_ptr& error) {
-            setBusy(false);
-            showFailure(exceptionMessage(error));
-        },
-        "playback source details");
+        [this](const std::exception_ptr& error) { startFailed(error); }, "playback source details");
 }
 
 } // namespace Spool

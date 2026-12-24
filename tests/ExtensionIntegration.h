@@ -37,10 +37,23 @@ public:
     {
     }
     Q_INVOKABLE void setImmersive(bool) { }
+    Q_INVOKABLE void goHome() { }
     // Closing the dialog, as AppController does; the test opens it.
     Q_INVOKABLE void dismissPlayProblem()
     {
         insert(QStringLiteral("playProblem"), QVariantMap {});
+    }
+    Q_INVOKABLE void leavePage()
+    {
+        dismissPlayProblem();
+        insert(QStringLiteral("pagesLeft"), value(QStringLiteral("pagesLeft")).toInt() + 1);
+    }
+    // Every sign-in the shell reported, as "account" or "account failed".
+    Q_INVOKABLE void playAfterSignIn(const QString& accountId, bool signedIn)
+    {
+        insert(QStringLiteral("signIns"),
+            value(QStringLiteral("signIns")).toStringList()
+                << (signedIn ? accountId : accountId + QStringLiteral(" failed")));
     }
 signals:
     void pointerBackRequested();
@@ -184,6 +197,8 @@ public:
         placeholders->insert("initialized", false);
         placeholders->insert("playbackTransition", false);
         placeholders->insert("playProblem", QVariantMap {});
+        placeholders->insert("pagesLeft", 0);
+        placeholders->insert("signIns", QStringList {});
         placeholders->insert("visible", false);
         placeholders->insert("busy", false);
         placeholders->insert("pending", false);

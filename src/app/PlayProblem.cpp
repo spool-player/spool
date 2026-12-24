@@ -66,6 +66,9 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
         }
         return reason;
     }
+    if (code == QLatin1String("mixed_source_queue"))
+        return own(
+            code, QStringLiteral("The group plays from another server, so %1 can't play this for it.").arg(source));
     if (code == QLatin1String("setup_required"))
         return own(code, QStringLiteral("%1 needs more setup before it can play this.").arg(source), {},
             account.hasSettings ? QStringLiteral("settings") : QString());

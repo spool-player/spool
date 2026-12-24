@@ -655,7 +655,7 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
                 return;
             if (!queued) {
                 setWaitingForGroupPlayback(false);
-                emit errorText(QStringLiteral("The group's current item isn't available here."));
+                emit queueItemFailed(selectedItemId, std::make_exception_ptr(std::runtime_error("item_not_found")));
                 return;
             }
             m_waitingForPlaybackStart = true;
@@ -669,12 +669,12 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
                 return;
             hydrate();
         },
-        [this, generation](const std::exception_ptr& error) {
+        [this, generation, selectedItemId](const std::exception_ptr& error) {
             if (generation != m_queueGeneration)
                 return;
             m_queueLoading = false;
             setWaitingForGroupPlayback(false);
-            emit errorText(exceptionMessage(error));
+            emit queueItemFailed(selectedItemId, error);
         },
         "group item");
 }

@@ -3,6 +3,7 @@
 #include "TestWait.h"
 #include "app/AppController.h"
 #include "app/ContentModelController.h"
+#include "app/GroupPlaybackController.h"
 #include "app/RemoteTargetsController.h"
 #include "cache/DatabaseManager.h"
 #include "models/MovieGridModel.h"
@@ -55,6 +56,17 @@ bool writeSilentWav(const QString& path, int seconds)
     return out.status() == QDataStream::Ok;
 }
 
+// As the shell does when another page takes the screen, and when a sign-in ends.
+void leavePage(AppController& app)
+{
+    app.leavePage();
+}
+
+void signInEnds(AppController& app, const QString& accountId, bool signedIn)
+{
+    app.playAfterSignIn(accountId, signedIn);
+}
+
 void turn(int milliseconds)
 {
     QElapsedTimer elapsed;
@@ -103,6 +115,8 @@ export function createSource(configuration, host) {
     let listing = true;
     let release = null;
     let holding = false;
+    let missing = false;
+    const published = [];
     const remoteCommands = [];
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
@@ -120,18 +134,27 @@ export function createSource(configuration, host) {
             return {items: configuration.languages ? [pilot()] : [episode(1), episode(2)], exhausted: true};
         },
         resume() { return {items: [episode(2)], exhausted: true}; },
-        describe() { return {capabilities: {search: true, reporting: true, remoteTargets: true}}; },
+        describe() { return {capabilities: {search: true, reporting: true, remoteTargets: true,
+            groupPlayback: true}}; },
         libraries() {
             if (!listing) throw new Error('http_500');
             return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]};
         },
         search(args) { return {items: [args.query.includes('pilot') ? pilot() : film()], exhausted: true}; },
-        items(args) { return {items: args.ids.map(() => film()), exhausted: true}; },
+        items(args) {
+            if (missing) return {items: [], exhausted: true};
+            return {items: args.ids.map(id => id === 'show' ? {id: 'show', title: 'The Show', type: 'Series'}
+                : String(id).startsWith('pilot') ? pilot() : film()), exhausted: true};
+        },
         details(args) { return {item: String(args.itemId).startsWith('pilot') ? pilot() : film()}; },
         setListing(args) { listing = Boolean(args.listing); return {}; },
         setResume(args) { resume = args.resume; return {}; },
         holdNext() { holding = true; return {}; },
         release() { if (release) release(); release = null; return {}; },
+        groupJoin() { return {}; },
+        groupSend(args) { if (args.action === 'setQueue') published.push(args.itemIds.map(String)); return {}; },
+        clock() { return {received: Date.now(), sent: Date.now()}; },
+        setMissing(args) { missing = Boolean(args.missing); return {}; },
         remoteTargets() {
             return {targets: [{id: 'tv', name: 'TV', detail: 'Fixture target', commands: ['play', 'stop'],
                 origins: [], queueEditing: 'none', customControls: false}]};
@@ -151,7 +174,7 @@ export function createSource(configuration, host) {
             return answer();
         },
         report() { return {}; },
-        stats() { return {log: log, remoteCommands: remoteCommands}; }
+        stats() { return {log: log, remoteCommands: remoteCommands, published: published}; }
     };
     function answer() {
         if (mode === 'unavailable')
@@ -245,6 +268,46 @@ export function createSource(configuration, host) {
                 return player->fileLoaded() && app->playingItemId() == itemId && at >= from && at <= to;
             },
             what);
+    }
+
+    bool busy() const
+    {
+        return app->property("busy").toBool();
+    }
+
+    void joinGroup(const QString& account)
+    {
+        app->group()->joinGroup(hub->scoped(account, QStringLiteral("room")));
+        waitUntil([&] { return app->group()->enabled(); }, "the group is joined");
+    }
+
+    // The group answers a published queue with the entry everyone starts.
+    void groupQueue(const QString& account, const QString& rawItemId)
+    {
+        emit hub->accountEvent(account, QStringLiteral("group"),
+            { { QStringLiteral("type"), QStringLiteral("queue") },
+                { QStringLiteral("items"),
+                    QVariantList { QVariantMap {
+                        { QStringLiteral("itemId"), rawItemId }, { QStringLiteral("entryId"), rawItemId } } } },
+                { QStringLiteral("index"), 0 }, { QStringLiteral("positionTicks"), QStringLiteral("0") } });
+    }
+
+    qsizetype published(const QString& account)
+    {
+        return QCoro::waitFor(hub->call(account, QStringLiteral("stats")))
+            .value(QStringLiteral("published"))
+            .toList()
+            .size();
+    }
+
+    // Another device plays `rawItemId` here through its account.
+    void remotePlay(const QString& account, const QString& rawItemId, const char *mode = "now")
+    {
+        app->settings()->setValue(QStringLiteral("remote/acceptCommands"), true);
+        emit hub->accountEvent(account, QStringLiteral("remote"),
+            { { QStringLiteral("command"), QStringLiteral("play") },
+                { QStringLiteral("itemIds"), QVariantList { rawItemId } },
+                { QStringLiteral("mode"), QLatin1String(mode) } });
     }
 
     void configure(const QString& account, const char *method, const QVariantMap& arguments)
@@ -863,7 +926,7 @@ void signingInGoesOnWithThePlay()
         f.registry->retryAccount(f.den);
         waitUntil([&] { return f.hub->source(f.den) && f.hub->source(f.den) != before; }, "the account is back");
         f.mode(f.den, "play");
-        f.app->playAfterSignIn(f.den);
+        signInEnds(*f.app, f.den, true);
     };
     f.mode(f.den, "http_401");
     f.press([&] { f.app->playItemIdFrom(a, 600000000, 1000000000); }, f.den, "the sign-in has expired");
@@ -881,7 +944,7 @@ void signingInGoesOnWithThePlay()
     waitUntil([&] { return f.player->fileLoaded(); }, "another title plays instead");
     const qsizetype before = f.resolves(f.den);
     f.mode(f.den, "play");
-    f.app->playAfterSignIn(f.den);
+    signInEnds(*f.app, f.den, true);
     turn(200);
     require(f.resolves(f.den) == before, "a sign-in finished later does not take the player over");
 }
@@ -945,6 +1008,215 @@ void everyFailureHasOneAnswer()
     require(f.toasts.size() == 1 && f.problem().isEmpty(), "once, without the dialog");
 }
 
+// A Play belongs to the page it was asked from, until its first picture.
+void leavingThePageCallsThePlayOff()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    f.mode(f.den, "http_500");
+    f.press([&] { f.app->playItemId(a); }, f.den, "a Play fails");
+    const auto retryThenLeave = [&] {
+        const qsizetype before = f.resolves(f.den);
+        f.configure(f.den, "holdNext", {});
+        f.app->retryPlay();
+        waitUntil([&] { return f.resolves(f.den) > before; }, "the slow server is asked again");
+        leavePage(*f.app);
+        require(!f.busy(), "leaving the page ends the wait");
+        f.configure(f.den, "release", {});
+        turn(200);
+    };
+    retryThenLeave();
+    require(f.problem().isEmpty() && f.toasts.isEmpty(), "a refusal that comes later opens no dialog on another page");
+    f.press([&] { f.app->playItemId(a); }, f.den, "the Play fails again");
+    f.mode(f.den, "play");
+    retryThenLeave();
+    require(!f.player->sessionActive(), "and a stream that comes later does not start there");
+
+    // Only the viewer's own Play belongs to a page.
+    f.configure(f.den, "holdNext", {});
+    f.remotePlay(f.den, QStringLiteral("a"));
+    const qsizetype before = f.resolves(f.den);
+    waitUntil([&] { return f.resolves(f.den) > before; }, "another device plays something here");
+    leavePage(*f.app);
+    f.configure(f.den, "release", {});
+    waitUntil([&] { return f.player->fileLoaded(); }, "what another device asked for goes on");
+}
+
+// From the press to the first picture there is one start, however often the
+// button is pressed.
+void aPressUntilTheFirstPicture()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    f.mode(f.den, "play");
+    bool between = false;
+    const auto connection = QObject::connect(f.app.get(), &AppController::busyChanged, [&] {
+        // The server has answered; the file is not open yet.
+        if (f.busy() || between || f.resolves(f.den) == 0 || f.player->fileLoaded())
+            return;
+        between = true;
+        QMetaObject::invokeMethod(f.app.get(), [&] { f.app->playItemId(a); }, Qt::QueuedConnection);
+    });
+    f.app->playItemId(a);
+    waitUntil([&] { return between && f.player->fileLoaded(); }, "the title plays");
+    turn(200);
+    QObject::disconnect(connection);
+    require(f.resolves(f.den) == 1, "a press while the file opens starts nothing more");
+    f.app->stopPlayback();
+    f.app->playItemId(a);
+    waitUntil([&] { return f.resolves(f.den) == 2 && f.player->fileLoaded(); }, "after a stop it is a new Play");
+}
+
+// A sign-in that fails ends the Play that waited for it.
+void aFailedSignInForgetsThePlay()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    f.mode(f.den, "http_401");
+    f.press([&] { f.app->playItemId(a); }, f.den, "the sign-in has expired");
+    f.app->keepPlayForSignIn();
+    f.app->dismissPlayProblem();
+    signInEnds(*f.app, f.den, false);
+    f.mode(f.den, "play");
+    const qsizetype before = f.resolves(f.den);
+    signInEnds(*f.app, f.den, true);
+    turn(200);
+    require(f.resolves(f.den) == before && !f.busy(), "signing in later, from Accounts, plays nothing");
+}
+
+// A group plays from one account: other copies are no way out, and what it
+// cannot play ends the viewer's Play with one message.
+void aGroupPlaysFromItsOwnServer()
+{
+    Fixture f(false, true);
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+    f.findCopies("same film", a, 2);
+    f.joinGroup(f.den);
+    f.mode(f.den, "http_403");
+    f.app->playItemId(a);
+    waitUntil([&] { return f.published(f.den) == 1; }, "the group is given the title");
+    f.groupQueue(f.den, QStringLiteral("a"));
+    waitUntil([&] { return !f.problem().isEmpty(); }, "its server refuses it");
+    turn(100);
+    require(f.otherSource().isEmpty(), "a copy the group cannot play is not offered");
+    f.app->dismissPlayProblem();
+
+    // The group's own server may no longer have it.
+    f.configure(f.den, "setMissing", { { QStringLiteral("missing"), true } });
+    f.app->playItemId(a);
+    waitUntil([&] { return f.published(f.den) == 2; }, "the group is given the title again");
+    f.groupQueue(f.den, QStringLiteral("a"));
+    waitUntil([&] { return !f.busy(); }, "a title the group cannot fetch ends the Play");
+    turn(100);
+    require(f.toasts.size() + (f.problem().isEmpty() ? 0 : 1) == 1, "with one message");
+    f.app->dismissPlayProblem();
+    f.toasts.clear();
+    f.configure(f.den, "setMissing", { { QStringLiteral("missing"), false } });
+
+    // A copy from elsewhere is refused here, and the group's own is the way out.
+    f.app->playItemId(b);
+    waitUntil([&] { return !f.problem().isEmpty(); }, "a copy from another server is refused");
+    require(f.issue().value(QStringLiteral("summary")).toString().contains(QStringLiteral("group"))
+            && f.otherSource().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty(),
+        "because of the group, whose own copy is offered");
+    f.app->dismissPlayProblem();
+
+    // An episode with a place to resume at goes to the group like any other.
+    const QString pilot = f.hub->scoped(f.den, QStringLiteral("pilot-a"));
+    const qsizetype before = f.published(f.den);
+    f.app->playItemIdFrom(pilot, 300000000, 1000000000);
+    waitUntil([&] { return !f.busy() || f.published(f.den) > before; }, "an episode is played from its place");
+    require(f.published(f.den) == before + 1, "the group is given the episode");
+    f.app->group()->leaveGroup();
+    waitUntil([&] { return !f.busy(); }, "leaving the group ends the wait for it");
+}
+
+// The first failure of an account has its own notice; a Play that asked for it
+// already says so, whoever asked.
+void oneMessageWhoeverAsked()
+{
+    for (const char *failure : { "http_401", "http_500" }) {
+        for (const bool remote : { false, true }) {
+            Fixture f;
+            const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+            f.mode(f.den, failure);
+            if (remote) {
+                f.remotePlay(f.den, QStringLiteral("a"));
+            } else {
+                f.app->playQueue()->playNow({ QCoro::waitFor(f.hub->fetchItemDetails(a)) }, 0, false);
+                f.app->playQueueItem(0);
+            }
+            waitUntil([&] { return !f.app->playbackRetryMessage().isEmpty(); }, "the failure is shown");
+            turn(100);
+            require(f.toasts.size() == 1 && f.problem().isEmpty(),
+                remote ? "another device's Play that fails toasts once" : "a queue step that fails toasts once");
+        }
+    }
+    Fixture f;
+    for (const char *mode : { "now", "last" }) {
+        f.toasts.clear();
+        f.remotePlay(f.den, QStringLiteral("show"), mode);
+        turn(300);
+        require(!f.busy() && f.toasts.size() == 1, "what the queue does not take is refused aloud");
+    }
+    f.joinGroup(f.den);
+    f.toasts.clear();
+    f.remotePlay(f.den, QStringLiteral("show"), "last");
+    turn(300);
+    require(f.toasts.size() == 1, "in a group too");
+}
+
+// Each server that refused is asked again exactly as it was asked before.
+void tryAgainRepeatsWhatWasRefused()
+{
+    Fixture f(false, true);
+    const QString show = f.hub->scoped(f.den, QStringLiteral("show"));
+    const QString pilotA = f.hub->scoped(f.den, QStringLiteral("pilot-a"));
+    f.findCopies("the pilot", pilotA, 2);
+    f.mode(f.den, "http_500");
+    f.mode(f.loft, "http_403");
+    f.press([&] { f.app->playEpisodicContainer(show); }, f.den, "a show's episode fails for now");
+    f.press([&] { f.app->playOtherSource(); }, f.loft, "the other server refuses its copy");
+    require(f.issue().value(QStringLiteral("code")).toString() == QStringLiteral("no_copy_plays"),
+        "one answer for both servers");
+    f.press([&] { f.app->retryPlay(); }, f.den, "trying again");
+    require(f.problem().value(QStringLiteral("itemId")).toString() == show, "plays the show again, not one episode");
+}
+
+// Whatever else refused, a sign-in that expired is something to do.
+void theFixOutlivesLaterRefusals()
+{
+    for (const bool expiredFirst : { true, false }) {
+        Fixture f;
+        const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+        f.findCopies("same film", a, 2);
+        f.mode(f.den, expiredFirst ? "http_401" : "http_403");
+        f.mode(f.loft, expiredFirst ? "http_403" : "http_401");
+        f.press([&] { f.app->playItemId(a); }, f.den, "the first server refuses");
+        f.press([&] { f.app->playOtherSource(); }, f.loft, "the second server refuses");
+        const QString expired = expiredFirst ? f.den : f.loft;
+        require(f.issue().value(QStringLiteral("details")).toStringList().size() == 2, "both reasons are given");
+        require(f.issue().value(QStringLiteral("action")).toString() == QStringLiteral("signIn")
+                && f.issue().value(QStringLiteral("actionLabel")).toString()
+                    == (expiredFirst ? QStringLiteral("Sign in to Den Plex again")
+                                     : QStringLiteral("Sign in to Loft again"))
+                && f.problem().value(QStringLiteral("accountId")).toString() == expired,
+            "the button signs in to the server whose sign-in expired, by name");
+        require(!f.problem().value(QStringLiteral("retry")).toBool(), "asking again without signing in is no help");
+        // Signing in goes on with that server's copy.
+        f.app->keepPlayForSignIn();
+        f.app->dismissPlayProblem();
+        const QPointer<Provider> before(f.hub->source(expired));
+        f.registry->retryAccount(expired);
+        waitUntil([&] { return f.hub->source(expired) && f.hub->source(expired) != before; }, "the account is back");
+        f.mode(expired, "play");
+        signInEnds(*f.app, expired, true);
+        waitUntil([&] { return f.player->fileLoaded(); }, "the title plays after signing in");
+        require(f.hub->accountOf(f.app->playingItemId()) == expired, "from the server signed in to");
+    }
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("play-problem")
@@ -957,7 +1229,9 @@ SPOOL_TEST_MAIN("play-problem")
     void (*const cases[])() { onePressIsOneAnswer, historyStaysOnThisDevice, theButtonPlaysTheCopyItNames,
         theOtherCopyResumesWhereTheViewerWas, everyCopyRefusesOnce, theDialogGoesWhenSomethingElsePlays,
         containersExplainThemselves, onePlayAtATime, recoveryWaitsForTheDialog, signingInGoesOnWithThePlay,
-        everyFailureHasOneAnswer };
+        everyFailureHasOneAnswer, leavingThePageCallsThePlayOff, aPressUntilTheFirstPicture,
+        aFailedSignInForgetsThePlay, aGroupPlaysFromItsOwnServer, oneMessageWhoeverAsked, tryAgainRepeatsWhatWasRefused,
+        theFixOutlivesLaterRefusals };
     for (const auto run : cases)
         run();
     std::cout << "play-problem: one explained answer per failed Play, kept until it no longer holds\n";
