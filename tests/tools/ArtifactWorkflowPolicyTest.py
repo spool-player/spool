@@ -219,6 +219,10 @@ class QueueCoverage(unittest.TestCase):
         self.assertIn('gh run list --workflow build-artifacts.yml --event schedule --branch master', step)
         self.assertIn('--commit "$GITHUB_SHA" --status success', step)
         self.assertIn("nightly_passed: ${{ steps.nightly.outputs.passed }}", self.TEXT)
+
+    @unittest.skipIf(os.name == "nt", "runs the lookup step's bash")
+    def test_a_failed_or_empty_daily_lookup_runs_the_apple_jobs(self):
+        step = self.TEXT.split("id: nightly\n", 1)[1].split("\n      - ", 1)[0]
         script = textwrap.dedent(step.split("run: |\n", 1)[1].split("\n  lint:", 1)[0])
         for lookup, expected in (("echo 123", "passed=true"), ("true", ""), ("return 1", "")):
             with self.subTest(lookup=lookup), tempfile.NamedTemporaryFile() as output:
