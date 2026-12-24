@@ -459,7 +459,21 @@ QVariantMap SourceHub::remoteQueueRow(const MovieItem& item) const
         image.itemId = item.albumId;
         image.tag = item.albumPrimaryImageTag;
     }
+    QString subtitle;
+    if (item.itemType == QStringLiteral("Episode")) {
+        subtitle = item.seriesName;
+        if (item.seasonNumber > 0 && item.episodeNumber > 0) {
+            if (!subtitle.isEmpty())
+                subtitle += QStringLiteral(" · ");
+            subtitle += QStringLiteral("S%1E%2").arg(item.seasonNumber).arg(item.episodeNumber);
+        }
+    } else if (item.itemType == QStringLiteral("Audio") || item.itemType == QStringLiteral("AudioBook")) {
+        subtitle = item.albumArtist;
+    } else if (item.year > 0) {
+        subtitle = QString::number(item.year);
+    }
     return { { "itemId", item.id }, { "entryId", item.playlistItemId }, { "title", item.title },
-        { "itemType", item.itemType }, { "artwork", imageUrl(image) } };
+        { "subtitle", subtitle }, { "runtimeTicks", item.runtimeTicks }, { "itemType", item.itemType },
+        { "artwork", imageUrl(image) } };
 }
 } // namespace Spool
