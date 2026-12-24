@@ -2772,6 +2772,57 @@ void writeFixture(const QString& path, const QByteArray& contents)
 }
 
 // mpv plays the sound on over black when it cannot open its video output again.
+// The picture of a film is not missed in the song that follows it, however late
+// Spool hears of the change.
+void songAfterAFilmNeedsNoPicture(const QString& directory)
+{
+    using Access = PlayerControllerTestAccess;
+    NativeAppWindow window(QStringLiteral("playlist-window"));
+    window.resize(320, 180);
+    MpvVideoItem video(window.contentItem());
+    video.setSize(QSizeF(window.size()));
+    window.show();
+    QTemporaryDir configuration;
+    writeFixture(configuration.filePath(QStringLiteral("mpv.conf")), "ao=null\nhwdec=no\nloop-file=inf\n");
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configuration.path() });
+    player.playLocalFiles({ QUrl::fromLocalFile(SpoolTests::fixturePath("tests/fixtures/local-thumbnail.mkv")),
+        QUrl(audioSession(directory, QStringLiteral("song-after-a-film"), 60).url) });
+    waitUntil([&] { return Access::showsPicture(player); }, "the film shows its picture");
+
+    // Another client of the core keeps it between the two files for a while.
+    mpv_handle *other = mpv_create_client(Access::core(player).lock()->handle(), "between-files");
+    require(mpv_hook_add(other, 0, "on_load", 0) >= 0, "the core waits between the files");
+    player.selectLocalPlaylistEntry(
+        player.localPlaylistEntries().value(1).toMap().value(QStringLiteral("id")).toString());
+    uint64_t hook = 0;
+    waitUntil(
+        [&] {
+            const mpv_event *event = mpv_wait_event(other, 0);
+            if (event->event_id == MPV_EVENT_HOOK)
+                hook = static_cast<mpv_event_hook *>(event->data)->id;
+            return hook && !player.fileLoaded();
+        },
+        "the film has ended");
+    Access::checkPicture(player);
+    processFor(300);
+    // No events here: the song plays before Spool hears that it is one.
+    mpv_hook_continue(other, hook);
+    double position = 0;
+    for (int tries = 0; tries < 1000 && position < 0.2; ++tries) {
+        QThread::msleep(10);
+        mpv_get_property(other, "playback-time", MPV_FORMAT_DOUBLE, &position);
+    }
+    require(position >= 0.2 && player.mediaKind() == QLatin1String("video"), "Spool is late to hear of the song");
+    Access::checkPicture(player);
+    waitUntil([&] { return !player.sessionActive() || (player.fileLoaded() && player.positionSeconds() > 1); },
+        "the song starts");
+    require(player.sessionActive() && player.mediaKind() == QLatin1String("audio"), "a song after a film plays on");
+    mpv_destroy(other);
+    player.stop();
+    player.teardownMpv();
+}
+
 void filmWithoutItsPictureStartsAnewOnce(const QString& directory)
 {
     using Access = PlayerControllerTestAccess;
@@ -2822,6 +2873,16 @@ void filmWithoutItsPictureStartsAnewOnce(const QString& directory)
         waitUntil([&] { return Access::showsPicture(player); }, "the film shows its picture");
     };
 
+    // A viewer's own shortcut sends the picture through a filter. mpv then says
+    // that no track is selected.
+    start(false);
+    set("lavfi-complex", "[vid1]bwdif[vo]");
+    processFor(300);
+    player.seek(10);
+    waitUntil([&] { return player.positionSeconds() > 10.2; }, "the film goes on behind a filter");
+    processFor(300);
+    require(player.sessionActive() && restarts == 0, "a picture that goes through a filter is no loss");
+
     start(true);
     player.seek(20);
     waitUntil([&] { return qAbs(player.positionSeconds() - 20) < 0.5; }, "the film seeks");
@@ -2835,7 +2896,6 @@ void filmWithoutItsPictureStartsAnewOnce(const QString& directory)
         "a picture that comes back is no loss, nor one that the viewer switches off");
     set("vid", "auto");
     processFor(300);
-
     set("vo", "null");
     comeBack("image");
     waitUntil([&] { return restarts == 1; }, "a film whose picture does not come back starts anew");
@@ -2884,7 +2944,9 @@ void filmWithoutItsPictureStartsAnewOnce(const QString& directory)
     require(!player.fileLoaded(), "the film still loads");
     Access::losePicture(player);
     require(restarts == 3 && film.startTimeTicks == startTicks, "it starts anew from where it was to start");
-    player.stop();
+    player.play(film);
+    waitUntil([&] { return failures == 2; }, "a film started anew without a picture fails");
+    require(!player.sessionActive() && restarts == 3, "it does not start again");
 }
 
 void userConfigCannotOverrideAppVolumeOrVerification(const QString& directory, NativeAppWindow& window)
@@ -3107,6 +3169,7 @@ SPOOL_TEST_MAIN("player-controller")
     liveLinkKeepsUpWithItsPlaylist(directory.path(), window);
     linkTitlesHoldNoCredentials(directory.path(), window);
     userConfigCannotOverrideAppVolumeOrVerification(directory.path(), window);
+    songAfterAFilmNeedsNoPicture(directory.path());
     filmWithoutItsPictureStartsAnewOnce(directory.path());
     offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(directory.path(), window);
 #endif

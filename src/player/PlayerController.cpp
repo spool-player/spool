@@ -1840,23 +1840,26 @@ void PlayerController::checkPicture()
 {
     if (m_mediaKind != QStringLiteral("video"))
         return;
-    const char *question[] = { "expand-text", "${=options/vid} ${=vid} ${=options/vo} ${=vo-configured}", nullptr };
+    const char *question[] = { "expand-text",
+        "${=options/vid} ${=vid} ${=current-tracks/video/id:no} ${=options/vo} ${=vo-configured}", nullptr };
     mpv_command_async(m_mpvLifecycle.handle(), kPictureReply, question);
 }
 
 void PlayerController::judgePicture(const QByteArray& answer)
 {
     const QByteArrayList parts = answer.split(' ');
-    if (parts.size() != 4 || parts[0] == "no")
+    if (parts.size() != 5 || parts[0] == "no")
         return;
     // Without a surface a film goes to mpv's null output. Whatever happens to
     // it there is looked at once the surface is back.
-    const bool away = parts[2] == "null" || !platformVideoSurfaceThere();
-    if (parts[1] == "no") {
-        if (!away && m_picture != Picture::None)
-            losePicture();
-    } else if (parts[3] == "yes" && !(away && m_picture == Picture::Retried)) {
-        m_picture = Picture::Shown;
+    const bool away = parts[3] == "null" || !platformVideoSurfaceThere();
+    // While nothing is loaded only the ID is missing, and the last output may
+    // still be there. A track in a filter graph has only the ID.
+    if (parts[2] != "no") {
+        if (parts[4] == "yes" && !(away && m_picture == Picture::Retried))
+            m_picture = Picture::Shown;
+    } else if (parts[1] == "no" && !away && m_picture != Picture::None) {
+        losePicture();
     }
 }
 
@@ -4278,6 +4281,9 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             m_mpvLifecycle.completeFileLoad();
             qInfo() << "player: file loaded";
             m_fileLoaded = true;
+            // Its sound may stall before the restart that asks otherwise.
+            if (m_picture == Picture::Retried)
+                checkPicture();
             // A runtime property read can wait for the VO. Keep both the GUI
             // and the mpv event consumer free to service the renderer.
             mpv_get_property_async(
