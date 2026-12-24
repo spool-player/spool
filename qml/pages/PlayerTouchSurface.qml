@@ -183,20 +183,22 @@ MultiPointTouchArea {
 
     // The stretch that made it a drag counts for nothing, on either side of
     // where the finger went down.
-    function seekOffset(dx) {
-        return Math.sign(dx) * Math.max(0, Math.abs(dx) - slop * 2) * secondsPerPixel
+    function past(distance, stretch) {
+        return Math.sign(distance) * Math.max(0, Math.abs(distance) - stretch)
     }
 
     function moved(x, y) {
         if (x === lastX && y === lastY)
             return
-        const dy = y - lastY
+        const before = gesture === "touch" ? 0 : past(lastY - startY, slop)
         lastX = x
         lastY = y
-        if (gesture === "touch") {
+        // A quick finger gets far in the very move that decides what it does.
+        if (gesture === "touch")
             decide(x - startX, y - startY)
-        } else if (gesture === "seek") {
-            soughtSeconds = seekOffset(x - startX)
+        const dy = past(y - startY, slop) - before
+        if (gesture === "seek") {
+            soughtSeconds = past(x - startX, slop * 2) * secondsPerPixel
             overlay.dragSeekTo(soughtSeconds)
         } else if (gesture === "brightness" || gesture === "volume") {
             setLevel(level - dy / Math.max(1, height * 0.7))
@@ -241,10 +243,12 @@ MultiPointTouchArea {
 
     // Back, a dialog, another title or a change from elsewhere came while the
     // finger was down. That is newer than the gesture, so nothing is put back,
-    // and what the finger still does means nothing.
+    // and what the finger still does means nothing. Nor does a tap before it.
     function letGo() {
         if (gesture !== "" && gesture !== "none")
             interrupt(false)
+        else
+            forgetTaps()
     }
 
     readonly property bool covered: Boolean(overlay.modalOpen || overlay.dialogOpen)
@@ -256,6 +260,11 @@ MultiPointTouchArea {
         ignoreUnknownSignals: true
         function onTitleReplaced() {
             root.letGo()
+        }
+        // It may ask for just what the swipe has reached.
+        function onVolumeRequested() {
+            if (root.gesture === "volume")
+                root.letGo()
         }
         function onVolumeChanged() {
             if (root.gesture === "volume" && !root.settingLevel)

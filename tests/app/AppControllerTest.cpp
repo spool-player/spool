@@ -924,6 +924,21 @@ void levelsForNowEndWithThePlayer()
     waitUntil([&] { return !f.player->sessionActive() && f.player->muted(); }, "the mute comes back");
     turn(100);
     require(f.player->volume() == 55, "the volume somebody chose stays");
+
+    // Also when it is what the swipe had already reached.
+    f.app->playItemId(f.scoped(QStringLiteral("m1")));
+    waitUntil([&] { return f.player->fileLoaded() && !f.busy(); }, "m1 plays once more");
+    f.player->setLevelsForNow(20, false);
+    int asked = 0;
+    const auto asking
+        = QObject::connect(f.player.get(), &PlayerController::volumeRequested, f.player.get(), [&] { ++asked; });
+    f.player->setVolume(20);
+    QObject::disconnect(asking);
+    require(asked == 1, "a swipe still going on hears of it");
+    f.app->stopPlayback();
+    waitUntil([&] { return !f.player->sessionActive() && f.player->muted(); }, "the mute comes back again");
+    turn(100);
+    require(f.player->volume() == 20, "and stays");
 }
 
 void backLeavesTheCurrentStreamAlone()

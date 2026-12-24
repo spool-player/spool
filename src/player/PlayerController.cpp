@@ -3551,6 +3551,7 @@ void PlayerController::setAudioPassthrough(const QString& mode)
 void PlayerController::setVolume(int volume)
 {
     m_volumeBefore.reset();
+    emit volumeRequested();
     applyVolume(volume);
 }
 
@@ -3608,6 +3609,7 @@ void PlayerController::adjustVolume(int delta)
 void PlayerController::setMuted(bool muted)
 {
     m_muteBefore.reset();
+    emit volumeRequested();
     applyMuted(muted);
 }
 

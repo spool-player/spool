@@ -89,14 +89,17 @@ TestCase {
         onMutedChanged: volumeChanged()
         signal titleReplaced
         signal seekRequested
+        signal volumeRequested
         function setLevelsForNow(level, silent) {
             muted = silent
             volume = level
         }
         function setVolume(value) {
+            volumeRequested()
             volume = value
         }
         function setMuted(value) {
+            volumeRequested()
             muted = value
         }
     }
@@ -309,7 +312,7 @@ TestCase {
                       name: "a remote",
                       act: gesture => {
                           if (gesture === "volume")
-                              speaker.volume = 80
+                              speaker.setVolume(80)
                           else
                               speaker.seekRequested()
                       }
@@ -317,7 +320,17 @@ TestCase {
                   {
                       name: "a remote's mute",
                       only: "volume",
-                      act: () => speaker.muted = true
+                      act: () => speaker.setMuted(true)
+                  },
+                  {
+                      name: "a remote that wants what it is now",
+                      only: "volume",
+                      act: () => speaker.setVolume(speaker.volume)
+                  },
+                  {
+                      name: "the player's own core",
+                      only: "volume",
+                      act: () => speaker.volume = 80
                   }
               ]
         const rows = []
@@ -348,13 +361,73 @@ TestCase {
             touch.move(0, glass, to[0] + (seek ? i * 20 : 0), to[1] - (seek ? 0 : i * 20)).commit()
             wait(10)
         }
-        touch.release(0, glass, to[0], to[1]).commit()
+        touch.release(0, glass, to[0] + (seek ? 100 : 0), to[1] - (seek ? 0 : 100)).commit()
         compare(overlay.commits, 0)
         compare(overlay.previews, previews)
         compare(overlay.cancels, seek ? 1 : 0)
         compare(speaker.volume, volume)
         compare(speaker.muted, muted)
         compare(overlay.controlsVisible, false, "nor is it a tap")
+    }
+
+    // The first of two taps was meant for the film before.
+    function test_aNewTitleForgetsTheTapBefore() {
+        tap(700, 200)
+        speaker.titleReplaced()
+        tap(700, 200)
+        compare(overlay.skipped, 0, "one tap on the new film")
+        tryCompare(overlay, "controlsVisible", true)
+        overlay.controlsVisible = false
+        tap(700, 200)
+        tap(700, 200)
+        compare(overlay.skipped, 10)
+        speaker.titleReplaced()
+        tap(700, 200)
+        compare(overlay.skipped, 10, "nor does it go on with the skips")
+    }
+
+    function test_aQuickFingerCountsFromItsFirstMove_data() {
+        return [
+                    {
+                        tag: "brightness",
+                        x: 100,
+                        level: () => Math.round(device.brightness * 100)
+                    },
+                    {
+                        tag: "volume",
+                        x: 700,
+                        level: () => speaker.volume
+                    }
+                ]
+    }
+
+    // One move each way: down makes it quieter at once, and back where the
+    // finger went down it is as loud as it was, never louder.
+    function test_aQuickFingerCountsFromItsFirstMove(data) {
+        const range = surface.height * 0.7
+        const touch = testCase.touchEvent(glass)
+        touch.press(0, glass, data.x, 150).commit()
+        touch.move(0, glass, data.x, 290).commit()
+        arrive(data.x, 290)
+        compare(data.level(), Math.round(50 - (140 - surface.slop) / range * 100))
+        touch.move(0, glass, data.x, 150).commit()
+        arrive(data.x, 150)
+        compare(data.level(), 50)
+        touch.move(0, glass, data.x, 80).commit()
+        arrive(data.x, 80)
+        compare(data.level(), Math.round(50 + (70 - surface.slop) / range * 100), "above it, louder")
+        touch.release(0, glass, data.x, 150).commit()
+        compare(data.level(), 50)
+    }
+
+    function test_aQuickSeekCountsFromItsFirstMove() {
+        const touch = testCase.touchEvent(glass)
+        touch.press(0, glass, 300, 200).commit()
+        touch.move(0, glass, 500, 200).commit()
+        arrive(500, 200)
+        touch.release(0, glass, 500, 200).commit()
+        compare(overlay.preview, (200 - surface.slop * 2) * surface.secondsPerPixel)
+        compare(overlay.commits, 1)
     }
 
     function test_shortFilmSaysHowFarItWent() {

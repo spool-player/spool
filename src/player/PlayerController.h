@@ -467,8 +467,10 @@ signals:
     void subtitleDelayMsChanged();
     void audioOutputModeChanged();
     void volumeChanged();
-    // Whoever asked for it: a remote, a group, a key or the page.
+    // Whoever asked for it: a remote, a group, a key or the page. A level
+    // asked for may be the one there is, which changes nothing but is meant.
     void seekRequested();
+    void volumeRequested();
     // Another title from here on, not the same one at another quality.
     void titleReplaced();
     void playbackSpeedChanged();
