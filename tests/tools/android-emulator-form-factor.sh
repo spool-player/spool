@@ -25,6 +25,12 @@ case "$*" in
     sed -i '1d' "$emulator_work/answers"
     echo "$answer"
     [[ "$answer" != false ]] ;;
+  'shell pm disable-user --user 0 com.google.android.tvlauncher')
+    [[ "$SPOOL_ANDROID_FORM_FACTOR" == tv ]] ;;
+  'shell pm list packages -d --user 0 com.google.android.tvlauncher')
+    echo "package:${disabled_launcher-com.google.android.tvlauncher}" ;;
+  'shell cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME')
+    echo "${home_activity-com.android.tv.settings/.system.FallbackHome}" ;;
   *) exit 2 ;;
 esac
 EOF
@@ -49,3 +55,7 @@ if check_lane tv false 2>"$scratch/error"; then exit 1; fi
 grep -q 'does not match' "$scratch/error"
 if check_lane phone '' 2>"$scratch/error"; then exit 1; fi
 grep -q 'timed out checking phone lane.*android.software.leanback' "$scratch/error"
+if disabled_launcher='' check_lane tv true 2>"$scratch/error"; then exit 1; fi
+grep -q 'could not disable com.google.android.tvlauncher' "$scratch/error"
+if home_activity='No activity found' check_lane tv true 2>"$scratch/error"; then exit 1; fi
+grep -q 'verify .*FallbackHome' "$scratch/error"
