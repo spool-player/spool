@@ -24,10 +24,7 @@ FocusScope {
     // while the name keeps a readable width, and the provider stamp goes.
     property bool compact: false
 
-    readonly property int labelHeight: compact ? Metrics.scaled(addTile || detail.length === 0 ? 26 : 42) : Metrics.scaled(addTile
-                                                                                                                           || detail.length
-                                                                                                                           === 0 ? 34 :
-                                                                                                                                   52)
+    readonly property int labelHeight: labels.implicitHeight + labels.anchors.topMargin
 
     readonly property string initial: {
         const name = String(username).trim()
@@ -48,7 +45,7 @@ FocusScope {
     signal contextRequested
 
     width: compact ? Math.max(tileSize, Metrics.scaled(96), Metrics.touchTargetPx) : tileSize
-    height: tileSize + labelHeight + (errorText.length > 0 ? errorLabel.implicitHeight + Metrics.scaled(8) : 0)
+    height: tileSize + labelHeight
     focus: true
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.Button
@@ -180,6 +177,7 @@ FocusScope {
     }
 
     Column {
+        id: labels
         anchors.top: avatar.bottom
         anchors.topMargin: Metrics.scaled(root.compact ? 6 : 12)
         anchors.left: parent.left
@@ -193,7 +191,8 @@ FocusScope {
             font.pixelSize: Metrics.scaled(root.compact ? 14 : 16)
             font.weight: Font.DemiBold
             horizontalAlignment: Text.AlignHCenter
-            maximumLineCount: 1
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
             elide: Text.ElideRight
         }
 

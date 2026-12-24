@@ -85,6 +85,9 @@ public:
     }
     QString imageUrl(const ImageRequest& request) const override
     {
+        // As a source with artwork headers has it: no address Qt can load.
+        if (request.itemId.startsWith("01234567:protected-") && !request.tag.isEmpty())
+            return QStringLiteral("spool-artwork://account-01234567/image/") + request.itemId.mid(9);
         if ((request.imageType == "Primary" && request.itemId == "01234567:movie" && request.tag == "poster")
             || (request.imageType == "Thumb" && request.itemId == "01234567:owner" && request.tag == "thumb")
             || (request.imageType == "Backdrop" && request.itemId == "01234567:backdrop-owner"
@@ -99,6 +102,13 @@ public:
                 .arg(request.maxWidth)
                 .arg(request.quality);
         return {};
+    }
+    ImageResource resolveImage(const QUrl& url) const override
+    {
+        return { QUrl(QStringLiteral("http://127.0.0.1:%1/green.png?owner=%2")
+                         .arg(server.serverPort())
+                         .arg(url.path().section(QLatin1Char('/'), -1))),
+            "Authorization: fixture\n", true };
     }
     static std::vector<Spool::MovieItem> libraryItems(int count)
     {
@@ -189,6 +199,67 @@ public:
         engine->rootContext()->setContextProperty("NativeWindow", window);
         engine->rootContext()->setContextProperty("Settings", settings);
         return sparse.get();
+    }
+    // Stands `object` in for the app's singleton of that name.
+    Q_INVOKABLE void install(const QString& name, QObject *object)
+    {
+        engine->rootContext()->setContextProperty(name, object);
+    }
+    // A playlist of `rows` titles read 50 at a time from a cursor: a listing
+    // with no way to jump ahead. answerPagedList() delivers each page.
+    Q_INVOKABLE QObject *preparePagedList(QObject *window, QObject *settings, int rows)
+    {
+        paged = std::make_unique<Spool::BrowseSessionController>(nullptr);
+        pagedRows = rows;
+        QObject::connect(paged.get(), &Spool::BrowseSessionController::moreItemsRequested, this, [this] {
+            paged->setLoadingMore(true);
+            pagedRequest = paged->nextStartIndex();
+        });
+        Spool::MovieItem playlist;
+        playlist.id = QStringLiteral("01234567:list");
+        playlist.title = QStringLiteral("Road trip");
+        playlist.itemType = QStringLiteral("Playlist");
+        paged->enterItem(playlist);
+        exposeBrowse(paged.get(), window, settings);
+        reloadPagedList(false);
+        return paged.get();
+    }
+    // As AppController opens the listing again, or refreshes it in place.
+    Q_INVOKABLE void reloadPagedList(bool inPlace)
+    {
+        if (inPlace) {
+            paged->beginRefresh();
+        } else {
+            paged->resetPaging(QStringLiteral("list"));
+            paged->clear();
+            paged->setLoadingMore(true);
+        }
+        pagedRequest = 0;
+    }
+    Q_INVOKABLE bool pagedListWaits() const
+    {
+        return pagedRequest >= 0;
+    }
+    // Delivers the page asked for last.
+    Q_INVOKABLE void answerPagedList()
+    {
+        if (pagedRequest < 0)
+            return;
+        const int start = std::exchange(pagedRequest, -1);
+        const auto all = libraryItems(pagedRows);
+        const int end = std::min(pagedRows, start + 50);
+        Spool::PagedMovieItems page;
+        page.items.assign(all.begin() + start, all.begin() + end);
+        page.startIndex = start;
+        page.limit = 50;
+        page.exhausted = end >= pagedRows;
+        if (!page.exhausted)
+            page.nextCursor = QString::number(end);
+        paged->setPage(page, QStringLiteral("list"), start > 0);
+    }
+    Q_INVOKABLE void setPagedRows(int rows)
+    {
+        pagedRows = rows;
     }
     Q_INVOKABLE void setSparsePlayed(const QString& itemId, bool played)
     {
@@ -300,4 +371,7 @@ public:
     Spool::LibraryListModel sparseLibraries;
     std::unique_ptr<Spool::BrowseSessionController> sparse;
     int blockRequests = 0;
+    std::unique_ptr<Spool::BrowseSessionController> paged;
+    int pagedRows = 0;
+    int pagedRequest = -1;
 };

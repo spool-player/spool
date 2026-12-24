@@ -5,6 +5,8 @@
 #include <QString>
 #include <QVariantMap>
 
+#include "PlaybackReply.h"
+
 namespace Spool {
 
 class ArtworkSource;
@@ -95,6 +97,8 @@ signals:
     void toastRequested(const QString& message, bool isError);
     // Something changed the library; an empty id means "whatever is shown".
     void contentChanged(const QString& changedItemId);
+    // One item changed, and this is what the source now holds for it.
+    void userStateChanged(const QString& itemId, const Spool::UserState& state);
     // Everything else the source pushes: group state, remote commands.
     void sourceEvent(const QString& type, const QVariantMap& payload);
 };

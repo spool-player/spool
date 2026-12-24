@@ -158,7 +158,7 @@ public:
     {
         return true;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool, bool) override
     {
         co_return m_provider->playbackSession(item.id, item.resumeTicks);
     }
@@ -170,19 +170,22 @@ public:
     {
         co_return {};
     }
-    QCoro::Task<void> reportPlaybackStart(PlaybackSession, double, int, bool) override
+    QCoro::Task<PlaybackReply> reportPlaybackStart(PlaybackSession, double, int, bool) override
     {
-        co_return;
+        co_return {};
     }
-    QCoro::Task<void> reportPlaybackProgress(PlaybackSession session, qint64 position, bool, double, int, bool) override
+    QCoro::Task<PlaybackReply> reportPlaybackProgress(
+        PlaybackSession session, qint64 position, bool, double, int, bool) override
     {
         co_await m_provider->setItemPlaybackPosition(session.itemId, position);
+        co_return {};
     }
-    QCoro::Task<void> reportPlaybackStopped(PlaybackSession session, qint64 position, bool, double) override
+    QCoro::Task<PlaybackReply> reportPlaybackStopped(PlaybackSession session, qint64 position, bool, double) override
     {
         // The player classifies watched versus natural end. Its item-state
         // mutation follows this report, so never infer completion here.
         co_await m_provider->setItemPlaybackPosition(session.itemId, position);
+        co_return {};
     }
 
 private:

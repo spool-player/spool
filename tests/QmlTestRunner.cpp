@@ -1,18 +1,22 @@
 #include "TestMain.h"
 #include "app/ArtworkService.h"
+#include "app/DisplayFormat.h"
 #include "app/PendingRowGuard.h"
 #include "app/SearchController.h"
 #include "app/ShortcutRegistry.h"
+#include "app/SignIn.h"
 #include "app/TrickplayPreviewItem.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "media/MediaTypes.h"
 #include "models/WatchHistoryModel.h"
 #include "platform/PlatformCapabilities.h"
+#include "player/MpvVideoItem.h"
 #include "player/PlayQueueController.h"
 
 #include "ArtworkIntegration.h"
 #include "ExtensionIntegration.h"
 #include "HomeSearchFixture.h"
+#include "providers/SearchFixture.h"
 
 #include <QAccessible>
 #include <QByteArray>
@@ -22,6 +26,7 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QInputMethodEvent>
+#include <QMetaProperty>
 #include <QPromise>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -213,6 +218,22 @@ public:
         auto awaitable = qCoro(future);
         co_return co_await awaitable.takeResult();
     }
+    QString searchSourceName(const QString&) const override
+    {
+        return QStringLiteral("Living Room");
+    }
+    QCoro::Task<void> searchProgressively(QString query, int limit, SearchUpdate update, bool) override
+    {
+        Results result;
+        result.value = co_await searchItems(query, limit);
+        result.answered = true;
+        if (query == "partial" || query == "expired") {
+            result.unanswered.insert("source");
+            if (query == "expired")
+                result.signIn = result.unanswered;
+        }
+        update(std::move(result));
+    }
     QCoro::Task<std::vector<Spool::MovieItem>> fetchSearchSuggestions(int) override
     {
         co_return std::vector<Spool::MovieItem> {};
@@ -259,8 +280,31 @@ public:
         }
         m_queue.playNow(items, 0, !grouped);
     }
+    Q_INVOKABLE void useSearchHub(const QString& state)
+    {
+        resetSearch();
+        qputenv("SPOOL_CREDENTIAL_STORE_DIR", m_credentials.path().toUtf8());
+        m_picture = std::make_unique<SpoolTests::SearchFixture>();
+        if (state == "stopped") {
+            const auto id = m_picture->add("Jo", "Study");
+            m_picture->hub.removeSource(id);
+        }
+        if (state == "broken" || state == "partial")
+            m_picture->add("Jo", "Living Room", { { "failureCode", "offline" } });
+        if (state == "partial")
+            m_picture->add("Alex", "Study");
+        if (state == "clipped")
+            m_picture->add("Jo", "Living Room", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
+        if (state == "limit" || state == "clipped")
+            m_picture->add("Alex", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
+        install("Search", &m_picture->search);
+    }
     Q_INVOKABLE void resetSearch()
     {
+        if (m_picture) {
+            install("Search", &m_search);
+            m_picture.reset();
+        }
         m_search.clear();
         m_search.reset();
         for (const auto& [query, pending] : m_source.requests) {
@@ -294,6 +338,19 @@ public:
         pending->finish();
         return true;
     }
+    // The item QML gets from a model, with the C++ rules it carries (what can
+    // play, Play or Resume). `values` are its properties by name.
+    Q_INVOKABLE Spool::MovieItem mediaItem(const QVariantMap& values) const
+    {
+        Spool::MovieItem item;
+        const QMetaObject& meta = Spool::MovieItem::staticMetaObject;
+        for (auto value = values.cbegin(); value != values.cend(); ++value) {
+            const int index = meta.indexOfProperty(value.key().toUtf8().constData());
+            if (index < 0 || !meta.property(index).writeOnGadget(&item, value.value()))
+                qFatal("unknown media item property %s", qPrintable(value.key()));
+        }
+        return item;
+    }
     // What an on-screen keyboard sends the focused field: an unfinished word
     // (preedit) and committed text, which may replace text before the cursor.
     Q_INVOKABLE bool compose(
@@ -315,6 +372,8 @@ signals:
 
 private:
     QQmlEngine *m_engine;
+    QTemporaryDir m_credentials;
+    std::unique_ptr<SpoolTests::SearchFixture> m_picture;
     SurfaceSearchSource m_source;
     Spool::SearchController m_search;
     Spool::PlayQueueController m_queue;
@@ -362,7 +421,17 @@ public slots:
 
     void applicationAvailable()
     {
-        if (qEnvironmentVariableIsSet("SPOOL_ACCESSIBILITY_TEST")) {
+        if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
+            QCoreApplication::setOrganizationName(QStringLiteral("Spool Tests"));
+            qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
+            m_platform->insert("splashPixelsPerDp", 0);
+            m_platform->insert("splashCoreWidthDp", 0);
+            m_platform->insert("splashCoreWidthFraction", 0.5);
+            m_platform->insert("splashCoreAspect", 1);
+            m_platform->insert("splashImageUrl", QUrl());
+        }
+        if (qEnvironmentVariableIsSet("SPOOL_ACCESSIBILITY_TEST")
+            || qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
             // Exercise the full tab order independently of the host keyboard setting.
             QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
             m_accessibility = std::make_unique<QmlAccessibilityProbe>();
@@ -404,6 +473,10 @@ public slots:
         auto *screenshots = QQmlPropertyMap::create(this);
         screenshots->insert(QStringLiteral("directory"), qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
         qmlRegisterSingletonInstance("Spool", 1, 0, "TestScreenshots", screenshots);
+        qmlRegisterSingletonType<Spool::SignIn>(
+            "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
+        qmlRegisterSingletonType<Spool::DisplayFormat>(
+            "Spool", 1, 0, "Format", [](QQmlEngine *, QJSEngine *) { return new Spool::DisplayFormat; });
         qmlRegisterSingletonType<Spool::ShortcutRegistry>(
             "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");

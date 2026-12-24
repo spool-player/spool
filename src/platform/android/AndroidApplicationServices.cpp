@@ -2,15 +2,44 @@
 
 #include "AndroidLocalMediaSession.h"
 
+#include "app/OpenRequests.h"
 #include "platform/AudioRouteLookup.h"
 #include "player/PlayerController.h"
 
+#include <QDebug>
 #include <QGuiApplication>
 #include <QJniArray>
 #include <QJniObject>
 #include <QTimer>
 
 namespace Spool {
+
+namespace {
+
+    // Runs on the GUI thread; what arrives before start() waits in Java.
+    std::function<void()> openRequested;
+
+    QList<QUrl> takeOpenRequests()
+    {
+        const auto requests = QJniObject::callStaticMethod<jobjectArray>(
+            "com/sachk/spool/SpoolActivity", "takeOpenRequests", "()[Ljava/lang/String;");
+        const QJniArray<QString> data(requests);
+        const QString package = QJniObject(QNativeInterface::QAndroidApplication::context())
+                                    .callObjectMethod<jstring>("getPackageName")
+                                    .toString();
+        QList<QUrl> urls;
+        for (qsizetype index = 0; requests.isValid() && index + 3 < data.size(); index += 4) {
+            const bool shared = data.at(index) == QLatin1String("android.intent.action.SEND");
+            urls.append(openableAddress(
+                { shared, data.at(index + 1), data.at(index + 2), !data.at(index + 3).isEmpty() }, package));
+            // The shell reports an empty address and leaves what is playing alone.
+            if (urls.constLast().isEmpty())
+                qInfo() << "app: refused to open what another app sent";
+        }
+        return urls;
+    }
+
+} // namespace
 
 struct PlatformApplicationServices::PlatformData {
     explicit PlatformData(ApplicationHooks& applicationHooks)
@@ -53,11 +82,16 @@ PlatformApplicationServices::PlatformApplicationServices(
 {
 }
 
-PlatformApplicationServices::~PlatformApplicationServices() = default;
+PlatformApplicationServices::~PlatformApplicationServices()
+{
+    openRequested = {};
+}
 
 void PlatformApplicationServices::start()
 {
     PlatformData *platform = m_platform.get();
+    openRequested = [platform] { platform->hooks->openUrls(takeOpenRequests()); };
+    openRequested();
     platform->audioRouteTimer.setInterval(500);
     QObject::connect(
         &platform->audioRouteTimer, &QTimer::timeout, platform->player, [platform] { platform->audioRoute.request(); });
@@ -99,3 +133,15 @@ void PlatformApplicationServices::start()
 }
 
 } // namespace Spool
+
+extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_SpoolActivity_nativeOpenRequested(JNIEnv *, jclass)
+{
+    if (qGuiApp)
+        QMetaObject::invokeMethod(
+            qGuiApp,
+            [] {
+                if (Spool::openRequested)
+                    Spool::openRequested();
+            },
+            Qt::QueuedConnection);
+}

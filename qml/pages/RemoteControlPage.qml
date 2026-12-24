@@ -6,6 +6,7 @@ import Spool
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
+import "../primitives/Artwork.js" as Artwork
 import "../shell"
 
 FocusScope {
@@ -602,7 +603,7 @@ FocusScope {
                     Image {
                         objectName: "remoteArtwork"
                         visible: source.toString().length > 0
-                        source: root.snapshot.artwork || ""
+                        source: Artwork.source(root.snapshot.artwork || "")
                         Layout.alignment: Qt.AlignHCenter
                         Layout.fillHeight: panel.stacked
                         Layout.preferredHeight: panel.stacked ? Math.min(layout.height * 0.42, controls.width * 0.86) :
