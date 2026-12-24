@@ -28,7 +28,10 @@
 #endif
 
 #include <clocale>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <new>
 
 extern "C" {
 #include <mpv/client.h>
@@ -550,6 +553,17 @@ SPOOL_TEST_MAIN("mpv-video-item")
                 qPrintable(upper.name()), qPrintable(lower.name()));
             return 1;
         }
+    }
+    // Qt destroys the renderer only when the window next draws, after the item
+    // is gone. What is written over the item then must not reach the renderer.
+    {
+        alignas(Spool::MpvVideoItem) std::byte storage[sizeof(Spool::MpvVideoItem)];
+        auto *shortLived = new (storage) Spool::MpvVideoItem(window.contentItem());
+        shortLived->setSize(QSizeF(64, 64));
+        window.grabWindow();
+        shortLived->~MpvVideoItem();
+        std::memset(storage, 0xbf, sizeof(storage));
+        window.grabWindow();
     }
 #ifdef Q_OS_WIN
     if (qEnvironmentVariable("SPOOL_TEST_RENDER_BACKEND") == "opengl" && !cpuOpenGLProven.load()) {
