@@ -13,7 +13,11 @@ Item {
     property string detail: ""
     property string iconName: ""
     property bool checked: false
+    // Whether being checked means anything here, for a screen reader.
+    property bool checkable: checked
     property bool section: false
+    // Something that cannot be taken back, set apart from its neighbours.
+    property bool destructive: false
     property bool highlighted: false
     // The remote's and the mouse's selection. A finger points at nothing
     // between touches, so it is shown its press instead.
@@ -35,6 +39,16 @@ Item {
     property string stepperEditText: stepperText
     property bool stepperEditable: false
     property bool stepperInvalid: false
+
+    Accessible.role: section ? Accessible.StaticText : Accessible.MenuItem
+    Accessible.name: label
+    Accessible.description: detail
+    Accessible.focusable: !section && actionable
+    Accessible.focused: highlighted
+    Accessible.checkable: !section && checkable
+    Accessible.checked: Accessible.checkable && checked
+    Accessible.onPressAction: if (tap.enabled)
+                                  root.activated()
 
     signal activated
     signal hovered
@@ -80,6 +94,15 @@ Item {
     }
 
     Rectangle {
+        objectName: "menuRowSeparator"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 1
+        visible: root.destructive
+        color: Theme.border
+    }
+
+    Rectangle {
         id: rowBackground
         objectName: "menuRowBackground"
         anchors.fill: parent
@@ -116,7 +139,9 @@ Item {
                 Layout.preferredHeight: width
                 name: root.iconName
                 iconSize: Metrics.scaled(root.compact ? 18 : 22)
-                iconColor: root.selectionShown ? Theme.accent : root.actionable ? Theme.textSecondary : Theme.textMuted
+                iconColor: root.destructive ? Theme.errorText : root.selectionShown ? Theme.accent : root.actionable
+                                                                                      ? Theme.textSecondary :
+                                                                                        Theme.textMuted
             }
 
             ColumnLayout {
@@ -127,7 +152,8 @@ Item {
                     id: rowLabel
                     Layout.fillWidth: true
                     text: root.label
-                    color: root.actionable || root.highlighted ? Theme.textPrimary : Theme.textSecondary
+                    color: root.destructive ? Theme.errorText : root.actionable || root.highlighted ? Theme.textPrimary :
+                                                                                                      Theme.textSecondary
                     font.pixelSize: root.compact ? Metrics.metaSizePx + 2 : Metrics.bodySizePx + Metrics.scaled(2)
                     font.weight: root.selectionShown ? Font.DemiBold : Font.Medium
                     maximumLineCount: 1

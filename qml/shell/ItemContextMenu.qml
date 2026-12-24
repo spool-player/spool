@@ -129,6 +129,8 @@ FocusScope {
 
     function rebuildMenu() {
         const options = []
+        // Under a thumb, what cannot be taken back goes to the end by itself.
+        const last = []
         if (libraryContext) {
             if (showingHiddenLibraries) {
                 for (const library of Libraries.hiddenLibraries) {
@@ -259,15 +261,19 @@ FocusScope {
                                  label: "Manage entries",
                                  checked: false
                              })
-            for (const action of providerActions)
-                options.push({
-                                 action: "provider:" + action.id,
-                                 icon: action.icon || "more_horiz",
-                                 label: action.label,
-                                 enabled: action.enabled !== false,
-                                 reason: action.reason || "",
-                                 checked: false
-                             })
+            for (const action of providerActions) {
+                const destructive = Metrics.mobileLayout && action.id === "delete"
+                const list = destructive ? last : options
+                list.push({
+                              action: "provider:" + action.id,
+                              destructive: destructive,
+                              icon: action.icon || "more_horiz",
+                              label: action.label,
+                              enabled: action.enabled !== false,
+                              reason: action.reason || "",
+                              checked: false
+                          })
+            }
             if (actionsLoading || actionsProblem)
                 options.push({
                                  action: "providerStatus",
@@ -294,7 +300,7 @@ FocusScope {
                              label: "Media info",
                              checked: false
                          })
-        menuOptions = options
+        menuOptions = options.concat(last)
         return menuOptions.length > 0
     }
 
@@ -513,7 +519,9 @@ FocusScope {
             anchors.leftMargin: Metrics.scaled(20)
             anchors.rightMargin: Metrics.scaled(20)
             visible: menuPanel.sheet && text.length > 0
-            height: visible ? implicitHeight + Metrics.scaled(12) : 0
+            height: visible ? implicitHeight : 0
+            bottomPadding: Metrics.scaled(12)
+            color: Theme.textSecondary
             text: root.libraryContext ? String(root.item.name || "") : String(root.item.displayTitle || root.item.title
                                                                               || "")
 
@@ -521,6 +529,14 @@ FocusScope {
             font.weight: Font.DemiBold
             maximumLineCount: 1
             elide: Text.ElideRight
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: Theme.border
+            }
         }
 
         MenuListView {
@@ -542,6 +558,7 @@ FocusScope {
                 label: modelData.label || ""
                 iconName: modelData.icon || "more_horiz"
                 checked: Boolean(modelData.checked)
+                destructive: Boolean(modelData.destructive)
                 actionable: modelData.enabled !== false
                 detail: modelData.reason || ""
                 highlighted: ListView.isCurrentItem

@@ -792,6 +792,45 @@ TestCase {
         compare(glyph.iconColor, ThemeModule.Theme.accent)
     }
 
+    // The menu is a sheet on a phone. Thrown away, it must take the keyboard's
+    // place in it along, and a short one must still reach its last row.
+    function test_overflowSheetLeavesNothingBehind() {
+        ThemeModule.Metrics.mobileLayout = true
+        ThemeModule.Metrics.coarsePointer = true
+        const links = []
+        for (let i = 0; i < 12; ++i)
+            links.push({
+                           "name": "Site " + i,
+                           "url": "https://example.invalid/" + i
+                       })
+        openDetails({
+                        "movieId": "01234567:detail-links",
+                        "itemType": "Movie",
+                        "title": "Horizon Drift",
+                        "externalUrls": links,
+                        "playable": true
+                    }, 412, 500, 100)
+        page.toggleOverflow()
+        tryCompare(page, "focusZone", "overflow")
+        const scroller = findChild(page, "detailOverflowScroller") || findChild(testCase, "detailOverflowScroller")
+        verify(scroller)
+        tryVerify(() => scroller.height > 0 && scroller.contentHeight > scroller.height)
+        compare(scroller.interactive, true)
+        const options = page.overflowOptions()
+        page.focusOverflow(options.length - 1)
+        const last = options[options.length - 1]
+        const bottom = last.mapToItem(scroller, 0, last.height).y
+        verify(bottom <= scroller.height + 0.5, "the last row ends at " + bottom + " of " + scroller.height)
+
+        let panel = scroller
+        while (panel && panel.sheetDismissed === undefined)
+            panel = panel.parent
+        verify(panel)
+        panel.sheetDismissed()
+        compare(page.overflowOpen, false)
+        compare(page.focusZone, "actions")
+    }
+
     function detailsFlickable(rootPage) {
         const flicks = allItems(rootPage, item => item.contentY !== undefined && item.contentHeight !== undefined
                                                   && item.flicking !== undefined)

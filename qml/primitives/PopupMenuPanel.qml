@@ -43,6 +43,9 @@ Surface {
         sheetMotion.stop()
         if (!sheetShown)
             return
+        // The keyboard would lie over the bottom of it.
+        if (Qt.inputMethod.visible)
+            Qt.inputMethod.hide()
         sheetHost = outermostItem()
         sheetOffset = Theme.reducedMotion ? 0 : openHeight
         slideTo(0, false)

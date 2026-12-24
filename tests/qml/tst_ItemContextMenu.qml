@@ -148,6 +148,63 @@ TestCase {
         sources.itemActionsReady(menu.actionsRequest, actions || [], "")
     }
 
+    readonly property var serverActions: [
+        {
+            id: "collection",
+            label: "Add to collection",
+            icon: "library_add"
+        },
+        {
+            id: "delete",
+            label: "Delete from server",
+            icon: "delete"
+        }
+    ]
+
+    // One slip of a thumb from "Media info" is no place for it.
+    function test_deleteStandsApartUnderAFinger() {
+        ThemeModule.Metrics.mobileLayout = true
+        try {
+            const list = open()
+            settle(serverActions)
+            compare(menu.menuOptions[menu.menuOptions.length - 1].action, "provider:delete")
+            tryVerify(() => list.itemAtIndex(list.count - 1) !== null)
+            const row = list.itemAtIndex(list.count - 1)
+            compare(row.label, "Delete from server")
+            compare(row.destructive, true)
+            compare(findChild(row, "menuRowSeparator").visible, true)
+            compare(findChild(list.itemAtIndex(0), "menuRowSeparator").visible, false)
+            menu.activateMenuIndex(list.count - 1)
+            compare(providerSpy.count, 1)
+            compare(providerSpy.signalArguments[0][0], "delete")
+        } finally {
+            ThemeModule.Metrics.mobileLayout = false
+        }
+    }
+
+    function test_remoteAndMouseKeepTheOrder() {
+        open()
+        settle(serverActions)
+        const actions = menu.menuOptions.map(entry => entry.action)
+        verify(actions.indexOf("provider:delete") < actions.indexOf("info"))
+        verify(menu.menuOptions.every(entry => !entry.destructive))
+    }
+
+    // TalkBack reads and presses rows, not the picture of them.
+    function test_rowsSpeakAndAnswerAScreenReader() {
+        const list = open()
+        settle()
+        const index = menu.menuOptions.findIndex(entry => entry.action === "favorite")
+        tryVerify(() => list.itemAtIndex(index) !== null)
+        const row = list.itemAtIndex(index)
+        compare(row.Accessible.role, Accessible.MenuItem)
+        compare(row.Accessible.name, "Add favourite")
+        compare(row.Accessible.focusable, true)
+        row.Accessible.pressAction()
+        compare(favoriteSpy.count, 1)
+        compare(menu.opened, false)
+    }
+
     function test_downloadCapabilityMatrix_data() {
         return [
                     {

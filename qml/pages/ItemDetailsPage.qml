@@ -1352,7 +1352,13 @@ FocusScope {
         const options = overflowOptions()
         overflowIndex = Math.max(0, Math.min(index, options.length - 1))
         focusZone = "overflow"
-        InputKeys.focus(options[overflowIndex])
+        const option = options[overflowIndex]
+        InputKeys.focus(option)
+        if (option) {
+            const top = option.mapToItem(menuColumn, 0, 0).y
+            overflowFlick.contentY = Math.max(0, Math.min(top, Math.max(overflowFlick.contentY, top + option.height
+                                                                        - overflowFlick.height)))
+        }
     }
 
     function updateOverflowAnchor() {
@@ -1367,8 +1373,15 @@ FocusScope {
                 focusOverflow(0)
             })
         } else {
-            focusActionIndex(orderedActions().indexOf(menuAction))
+            closeOverflow()
         }
+    }
+
+    // The keyboard goes back to the button that opened it, or its next press
+    // would choose from a menu nobody can see.
+    function closeOverflow() {
+        overflowOpen = false
+        focusActionIndex(orderedActions().indexOf(menuAction))
     }
 
     function runProviderAction(actionId) {
@@ -2751,10 +2764,7 @@ FocusScope {
         anchors.fill: parent
         visible: root.overflowOpen
         z: 39
-        onClicked: {
-            root.overflowOpen = false
-            root.focusActionIndex(root.orderedActions().indexOf(menuAction))
-        }
+        onClicked: root.closeOverflow()
     }
 
     PopupMenuPanel {
@@ -2766,87 +2776,100 @@ FocusScope {
         open: root.overflowOpen
         openHeight: menuColumn.implicitHeight + Metrics.scaled(14)
         z: 40
-        onSheetDismissed: root.overflowOpen = false
+        scroller: overflowFlick
+        onSheetDismissed: root.closeOverflow()
 
-        Column {
-            id: menuColumn
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
+        // Large text in a short window makes more menu than a sheet can show.
+        Flickable {
+            id: overflowFlick
+            objectName: "detailOverflowScroller"
+            anchors.fill: parent
             anchors.margins: Metrics.scaled(7)
+            contentHeight: menuColumn.implicitHeight
+            interactive: contentHeight > height
+            clip: interactive
 
-            MenuOption {
-                id: playAllOption
-                visible: root.showContextPlaybackActions
-                iconName: "play_arrow"
-                label: "Play all"
-                onActivated: root.playDetailContext(false)
+            TouchScroll {
+                view: overflowFlick
             }
 
-            MenuOption {
-                id: shuffleOption
-                visible: root.showContextPlaybackActions
-                iconName: "shuffle"
-                label: "Shuffle play"
-                onActivated: root.playDetailContext(true)
-            }
+            Column {
+                id: menuColumn
+                width: overflowFlick.width
 
-            MenuOption {
-                id: collectionEditorOption
-                visible: root.canEditCollection
-                iconName: "edit"
-                label: "Manage entries"
-                onActivated: root.openCollectionEditor()
-            }
-            AppText {
-                width: parent.width
-                visible: root.providerActionsStatus.length > 0
-                text: root.providerActionsStatus
-                color: Theme.textSecondary
-                font.pixelSize: Metrics.bodySizePx
-                wrapMode: Text.WordWrap
-            }
-            Repeater {
-                id: providerActionOptions
-                model: root.overflowOpen ? root.providerActions : []
-
-                delegate: MenuOption {
-                    required property var modelData
-                    readonly property string providerAction: String(modelData.id || "")
-                    iconName: String(modelData.icon || "more_horiz")
-                    label: String(modelData.label || "")
-                    enabled: modelData.enabled !== false
-                    Accessible.description: String(modelData.reason || "")
-                    onActivated: root.runProviderAction(providerAction)
+                MenuOption {
+                    id: playAllOption
+                    visible: root.showContextPlaybackActions
+                    iconName: "play_arrow"
+                    label: "Play all"
+                    onActivated: root.playDetailContext(false)
                 }
-            }
 
-            MenuOption {
-                id: mediaInfoOption
-                visible: root.mediaInfoAvailable
-                iconName: "info"
-                label: "Media info"
-                onActivated: root.openMediaInfo()
-            }
+                MenuOption {
+                    id: shuffleOption
+                    visible: root.showContextPlaybackActions
+                    iconName: "shuffle"
+                    label: "Shuffle play"
+                    onActivated: root.playDetailContext(true)
+                }
 
-            MenuOption {
-                id: letterboxdOption
-                visible: root.showLetterboxdAction
-                iconName: "open_in_new"
-                label: "Open in Letterboxd"
-                onActivated: root.openLetterboxd()
-            }
+                MenuOption {
+                    id: collectionEditorOption
+                    visible: root.canEditCollection
+                    iconName: "edit"
+                    label: "Manage entries"
+                    onActivated: root.openCollectionEditor()
+                }
+                AppText {
+                    width: parent.width
+                    visible: root.providerActionsStatus.length > 0
+                    text: root.providerActionsStatus
+                    color: Theme.textSecondary
+                    font.pixelSize: Metrics.bodySizePx
+                    wrapMode: Text.WordWrap
+                }
+                Repeater {
+                    id: providerActionOptions
+                    model: root.overflowOpen ? root.providerActions : []
 
-            Repeater {
-                id: externalLinkOptions
-                model: root.externalLinks
+                    delegate: MenuOption {
+                        required property var modelData
+                        readonly property string providerAction: String(modelData.id || "")
+                        iconName: String(modelData.icon || "more_horiz")
+                        label: String(modelData.label || "")
+                        enabled: modelData.enabled !== false
+                        Accessible.description: String(modelData.reason || "")
+                        onActivated: root.runProviderAction(providerAction)
+                    }
+                }
 
-                delegate: MenuOption {
-                    required property var modelData
-                    externalUrl: String(modelData.url || "")
+                MenuOption {
+                    id: mediaInfoOption
+                    visible: root.mediaInfoAvailable
+                    iconName: "info"
+                    label: "Media info"
+                    onActivated: root.openMediaInfo()
+                }
+
+                MenuOption {
+                    id: letterboxdOption
+                    visible: root.showLetterboxdAction
                     iconName: "open_in_new"
-                    label: "Open in " + String(modelData.name || "")
-                    onActivated: root.openExternalUrl(externalUrl)
+                    label: "Open in Letterboxd"
+                    onActivated: root.openLetterboxd()
+                }
+
+                Repeater {
+                    id: externalLinkOptions
+                    model: root.externalLinks
+
+                    delegate: MenuOption {
+                        required property var modelData
+                        externalUrl: String(modelData.url || "")
+                        iconName: "open_in_new"
+                        label: "Open in " + String(modelData.name || "")
+                        onActivated: root.openExternalUrl(externalUrl)
+                    }
                 }
             }
         }
