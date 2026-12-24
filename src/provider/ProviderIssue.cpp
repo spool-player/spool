@@ -1,5 +1,7 @@
 #include "provider/ProviderIssue.h"
 
+#include "common/UserErrorFormatter.h"
+
 #include <QRegularExpression>
 #include <QSet>
 
@@ -10,7 +12,7 @@ namespace {
 
     bool plainLine(const QString& text, int limit)
     {
-        if (text.isEmpty() || text.size() > limit || text.contains(QStringLiteral("://")))
+        if (text.isEmpty() || text.size() > limit || UserErrorFormatter::namesAddress(text))
             return false;
         return std::none_of(text.cbegin(), text.cend(), [](QChar ch) {
             return ch.unicode() < 0x20 || ch.unicode() == 0x7f || ch.category() == QChar::Separator_Line

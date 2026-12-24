@@ -104,13 +104,20 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
     case Family::Unreachable:
         return own(QStringLiteral("unreachable"),
             QStringLiteral("Spool could not reach %1. Check your connection and try again.").arg(source), {}, {}, true);
+    case Family::BadRequest:
+        return own(named("bad_request"),
+            QStringLiteral("%1 could not accept this request. Check your choices and try again.").arg(source), {}, {},
+            true);
+    case Family::Media:
+        return own(named("media_failed"),
+            QStringLiteral("Spool could not play the file %1 sent. Try another quality.").arg(source), {}, {}, true);
     default:
         break;
     }
     QStringList details;
     if (printable)
         details << QStringLiteral("Reason code: %1").arg(code);
-    else if (UserErrorFormatter::readable(code) && !code.contains(QLatin1String("://")))
+    else if (UserErrorFormatter::readable(code))
         // What the toast would have said: the source's own sentence.
         details << code;
     return own(named("play_failed"), QStringLiteral("%1 couldn't start this.").arg(source), details, {}, true);

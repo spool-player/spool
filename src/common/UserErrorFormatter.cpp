@@ -62,9 +62,26 @@ namespace {
 #undef SPOOL_STATUS
 } // namespace
 
+// Text a server or provider wrote may name where it lives: an IP address, a
+// host, a path, a query or an account at a host. None of it helps a viewer.
+bool UserErrorFormatter::namesAddress(const QString& text)
+{
+    static const QRegularExpression address
+        = pattern(R"(://|\b\d{1,3}(?:\.\d{1,3}){3}\b)" // 192.0.2.1
+                  R"(|(?:\b[0-9a-f]{1,4}:){3,}|::[0-9a-f])" // 2001:db8::1
+                  // media.example.net or nas.local, not "again.Try" or provider.json
+                  R"(|\b[\w-]{2,}(?:\.[\w-]{2,})+\.[a-z][a-z-]+\b|\blocalhost\b)"
+                  R"(|\b[\w-]{2,}\.(?:local|lan|home|internal|localdomain|arpa|direct|example|invalid|test)\b)"
+                  R"(|\b[\w-]{2,}\.(?:com|net|org|io|tv|me|app|dev|cloud|xyz|info|online|site|eu|uk|de|fr|ch|nl)\b)"
+                  R"(|\b[a-z][\w-]*:\d{2,5}\b|\w@\w)" // nas:8096, viewer@nas
+                  R"re(|(?:^|[\s"'(])(?:~?/|\\\\|[a-z]:\\)[^\s/]|\b[a-z]\w*/\d+\b)re" // /library/4, C:\Media, Items/42
+                  R"(|[?&]\w+=|\b\w+=\S+&\w+=)"); // ?key=value
+    return address.match(text).hasMatch();
+}
+
 bool UserErrorFormatter::readable(const QString& text)
 {
-    if (text.size() > MaximumLength || !text.contains(QLatin1Char(' ')))
+    if (text.size() > MaximumLength || !text.contains(QLatin1Char(' ')) || namesAddress(text))
         return false;
     // A response body is untrusted even if it contains a helpful-looking field.
     // Reject the whole body rather than extracting or truncating arbitrary data.

@@ -44,6 +44,20 @@ SPOOL_TEST_MAIN("provider-issue")
     require(
         rejected(issue(QStringLiteral("has_url"), QStringLiteral("error"), QStringLiteral("Go to http://x.invalid"))),
         "a summary with an address");
+    // An address needs no scheme to be one.
+    for (const char *address : { "Failed at 192.0.2.1", "Failed at 192.0.2.1:8096.", "Failed at [2001:db8::1]",
+             "Failed at 2001:db8:0:0:0:0:0:1", "Failed at media.example.net", "Failed at nas.local:8096",
+             "Failed at localhost:8096", "Failed at viewer@nas", "Failed at /library/sections/4",
+             "Failed at C:\\Media\\Film", "Failed at Items/42/PlaybackInfo", "Failed with ?api_key=1234",
+             "Failed with token=1234&user=2" }) {
+        require(
+            rejected(issue(QStringLiteral("has_address"), QStringLiteral("error"), QLatin1String(address))), address);
+    }
+    // Ordinary writing stays: abbreviations, times, versions and fractions.
+    for (const char *words : { "Available 24/7 and/or on request, e.g. at 10:30:15.", "Needs version 1.32.5 or later.",
+             "TCP/IP is off. Is this right?", "At 9 a.m. the U.S. list changes.", "Costs $1.50 (50 % less) & up." }) {
+        require(!rejected(issue(QStringLiteral("plain_words"), QStringLiteral("error"), QLatin1String(words))), words);
+    }
     require(rejected(issue(QStringLiteral("two_lines"), QStringLiteral("error"), QStringLiteral("One\nTwo"))),
         "a summary over two lines");
     require(rejected(issue(QStringLiteral("too_long"), QStringLiteral("error"),

@@ -46,6 +46,11 @@ SPOOL_TEST_MAIN("play-problem-rules")
         { "econnrefused", "Spool could not reach Den Plex. Check your connection and try again.", "", true, {} },
         { "SSL certificate expired",
             "Spool could not verify Den Plex's certificate. Check the server's security settings.", "", true, {} },
+        // What the server refused or the file holds; asking again unchanged
+        // can still be answered differently.
+        { "http_400", "Den Plex could not accept this request. Check your choices and try again.", "", true, {} },
+        { "http_422", "Den Plex could not accept this request. Check your choices and try again.", "", true, {} },
+        { "unsupported codec", "Spool could not play the file Den Plex sent. Try another quality.", "", true, {} },
         { "provider_error", "Den Plex couldn't start this.", "", true,
             { QStringLiteral("Reason code: provider_error") } },
         // A readable sentence from the server is what the toast showed; it
@@ -54,6 +59,8 @@ SPOOL_TEST_MAIN("play-problem-rules")
             { QStringLiteral("This title is only available in another region.") } },
         // Free text that is not safe to show never is.
         { "The server said: /library/42 failed", "Den Plex couldn't start this.", "", true, {} },
+        { "Failed at 192.0.2.1", "Den Plex couldn't start this.", "", true, {} },
+        { "Could not open media.example.net today", "Den Plex couldn't start this.", "", true, {} },
         { "See https://media.example/help for more", "Den Plex couldn't start this.", "", true, {} },
     };
     for (const Row& row : rows) {
