@@ -42,6 +42,12 @@ public:
         setUrl(request.url());
         open(QIODevice::ReadOnly);
     }
+    void fail(NetworkError error)
+    {
+        setError(error, QStringLiteral("private transport detail"));
+        setFinished(true);
+        emit finished();
+    }
     void abort() override
     {
         ++*m_aborted;
@@ -283,6 +289,24 @@ SPOOL_TEST_MAIN("script-bridge")
     access.capabilities.insert("lanProbe", true);
     requests.probeLocalHttp({}, ok, fail);
     require(lastError() == "discovery_denied", "LAN probe also requires a login draft, consent and session");
+
+    // The providers deliberately collapse unknown transport details into network_error.
+    // Login can still explain a failed request without exposing private reply text to script.
+    for (const auto& [error, expected] :
+        QList<QPair<QNetworkReply::NetworkError, QString>> { { QNetworkReply::SslHandshakeFailedError, "tls_error" },
+            { QNetworkReply::HostNotFoundError, "host_not_found" },
+            { QNetworkReply::TimeoutError, "operation_timeout" } }) {
+        access.loginDraft = true;
+        auto login = std::make_shared<Sink>();
+        auto *attempt = new ScriptOperation(&access, login, "login", nullptr);
+        attempt->http("https://allowed.invalid", { { "method", "POST" } }, ok, fail);
+        static_cast<Reply *>(network.replies.last().data())->fail(error);
+        require(lastError() == "network_error", "script still receives the stable transport code");
+        attempt->reject(engine.newErrorObject(QJSValue::GenericError, "network_error"));
+        require(login->errors == QStringList { expected }, "login preserves the transport failure family");
+        flushDeletes();
+        access.loginDraft = false;
+    }
 
     // Settling is terminal. Late resolve/reject/cancel calls cannot replace a
     // result, resurrect a timer, or send another native request.

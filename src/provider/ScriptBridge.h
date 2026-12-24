@@ -122,6 +122,10 @@ public:
     void delay(int milliseconds, QJSValue resolve, QJSValue reject);
     void discover(int port, const QString& message, int timeoutMs, QJSValue resolve, QJSValue reject);
     void release();
+    const char *loginNetworkError() const
+    {
+        return m_loginNetworkError;
+    }
     void probeLocalHttp(const QVariantMap& options, QJSValue resolve, QJSValue reject);
 
 signals:
@@ -133,6 +137,7 @@ private:
     void sendHttp(const std::shared_ptr<HttpCall>& call);
     void startQueuedHttp();
     ScriptAccess *m_access;
+    const char *m_loginNetworkError = "network_error";
     QSet<QNetworkReply *> m_replies;
     QSet<QTimer *> m_httpRetries;
     // Requests past the concurrency cap wait here, in order, and are dropped
