@@ -961,12 +961,6 @@ void keptStateStaysWithItsAccount()
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the source accepts the heart");
     // Its lists never say so.
     const auto shows = [&] { return QCoro::waitFor(f.hub->fetchItemDetails(id)).favorite; };
-    const auto kept = [&] {
-        MovieItem copy;
-        copy.id = id;
-        f.ledger->overlay(copy);
-        return copy.favorite;
-    };
     require(shows(), "an accepted heart outranks the source's lists");
 
     int removed = 0;
@@ -993,14 +987,21 @@ void keptStateStaysWithItsAccount()
 
     f.app->itemState()->setMenuItem(QVariant::fromValue(movie));
     f.app->liveTv()->onNow()->setMovies({ movie });
+    // Home keeps a row like this even when no source lists it.
+    auto *resume = f.app->home()->resumeItems();
+    f.app->home()->upsertResumeItem(movie, 200'000'000);
+    f.app->itemState()->applyResumeTicks(id, 200'000'000);
+    require(resume->count() == 1, "the first viewer has begun the film");
     const auto second = f.registry->finishSetup({},
         { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "a" }, { "label", "b" },
             { "configuration", QVariantMap {} } });
     waitUntil([&] { return f.registry->sourceRunning(second); }, "another viewer signs in and takes over");
-    require(!kept() && f.app->itemState()->menuItem().id.isEmpty() && f.app->liveTv()->onNow()->count() == 0,
+    f.app->home()->refreshPlaybackRows();
+    turn(200);
+    require(f.app->itemState()->menuItem().id.isEmpty() && !f.app->liveTv()->onNow()->count() && !resume->count(),
         "who sees nothing of the first");
     f.registry->useAccount(f.account);
-    waitUntil([&] { return f.registry->sourceRunning(f.account) && kept(); }, "which is there on the first's return");
+    waitUntil([&] { return f.registry->sourceRunning(f.account) && shows(); }, "which is there on the first's return");
 
     QCoro::waitFor(f.hub->call(f.account, "expire", { { "enabled", false } }));
     f.app->itemState()->refreshFromSource();

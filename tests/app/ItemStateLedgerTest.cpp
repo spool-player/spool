@@ -171,13 +171,6 @@ void accounts()
     ledger.publish(item.id, { .played = true }, true);
     ledger.publish(elsewhere.id, { .played = true }, true);
 
-    ledger.setAccountHidden(running, true);
-    require(!shows(item) && shows(elsewhere) && ledger.keptItems() == QStringList { elsewhere.id },
-        "a hidden account shows nothing, and hides nobody else's");
-    ledger.publish(item.id, {}, false);
-    ledger.setAccountHidden(running, false);
-    require(shows(item), "it finds everything as it was when it returns");
-
     attached = twin;
     require(!shows(item), "an account that shares its digits does not inherit it");
     ledger.forgetAccount(twin);

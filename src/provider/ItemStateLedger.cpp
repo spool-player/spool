@@ -148,18 +148,9 @@ QStringList ItemStateLedger::copies(const ItemFilter& wanted) const
     return ids;
 }
 
-void ItemStateLedger::setAccountHidden(const QString& accountId, bool hidden)
-{
-    if (hidden)
-        m_hidden.insert(accountId);
-    else
-        m_hidden.remove(accountId);
-}
-
 void ItemStateLedger::forgetAccount(const QString& accountId)
 {
     m_kept.removeIf([&](const auto& entry) { return entry.value().account == accountId; });
-    m_hidden.remove(accountId);
 }
 
 void ItemStateLedger::setOwnerLookup(std::function<QString(const QString&)> ownerOf)
@@ -170,7 +161,7 @@ void ItemStateLedger::setOwnerLookup(std::function<QString(const QString&)> owne
 const ItemStateLedger::Kept *ItemStateLedger::kept(const QString& itemId) const
 {
     const auto entry = m_kept.constFind(itemId);
-    if (entry == m_kept.cend() || m_hidden.contains(entry->account) || entry->account != ownerOf(itemId))
+    if (entry == m_kept.cend() || entry->account != ownerOf(itemId))
         return nullptr;
     return &entry.value();
 }

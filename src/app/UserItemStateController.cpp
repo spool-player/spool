@@ -196,7 +196,6 @@ bool UserItemStateController::owns(const QString& accountId, const QString& item
 void UserItemStateController::keepAccount(const QString& accountId)
 {
     m_awayAccounts.remove(accountId);
-    m_ledger->setAccountHidden(accountId, false);
     const auto ids = m_pendingWrites.keys();
     for (const auto& id : ids) {
         if (const auto pending = m_pendingWrites.constFind(id);
@@ -229,14 +228,13 @@ void UserItemStateController::holdAccount(const QString& accountId)
 void UserItemStateController::hideAccount(const QString& accountId)
 {
     holdAccount(accountId);
-    m_ledger->setAccountHidden(accountId, true);
     if (owns(accountId, menuItem().id))
         setMenuItem({});
 }
 
 void UserItemStateController::forgetAccount(const QString& accountId)
 {
-    holdAccount(accountId);
+    hideAccount(accountId);
     m_awayAccounts.remove(accountId);
     m_pendingWrites.removeIf([&](const auto& entry) { return entry.value().account == accountId; });
     m_pendingPlaybackWatched.removeIf([&](const auto& entry) { return entry.value().account == accountId; });
@@ -247,8 +245,6 @@ void UserItemStateController::forgetAccount(const QString& accountId)
     m_changedAccounts.remove(accountId);
     m_staleAccounts.remove(accountId);
     m_ledger->forgetAccount(accountId);
-    if (owns(accountId, menuItem().id))
-        setMenuItem({});
 }
 
 void UserItemStateController::noteSourceChange(const QString& itemId)

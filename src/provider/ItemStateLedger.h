@@ -57,9 +57,9 @@ bool setItemUserState(MovieItem& item, const QString& itemId, const UserState& s
 // What the session did itself outranks what sources deliver until the item's
 // own source is asked again and answers for it. A source that restarts and a
 // viewer who steps aside change nothing about that: each entry names its
-// account in full, and a hidden account's entries wait for its return. A
-// position does not change whether an item is played: a short replay of a
-// watched item leaves it watched.
+// account in full, and shows on that account's own items only. A position does
+// not change whether an item is played: a short replay of a watched item
+// leaves it watched.
 class ItemStateLedger final : public QObject {
     Q_OBJECT
 
@@ -79,15 +79,13 @@ public:
     std::vector<MovieItem> joinEpisodes(std::vector<MovieItem> items) const;
     // Watched to the end here, and not begun again since.
     bool finished(const MovieItem& item) const;
-    // The items something is kept for, but for hidden accounts.
+    // The items something is kept for.
     QStringList keptItems() const;
     // Those of them that `wanted` names, and then every such item a follower
     // holds a copy of, with the rest of its file. Short lists come before long
     // ones, which their own page reads again.
     QStringList copies(const ItemFilter& wanted) const;
 
-    // Nothing kept for the account shows while it is hidden.
-    void setAccountHidden(const QString& accountId, bool hidden);
     // The account is gone, and with it what was kept for it.
     void forgetAccount(const QString& accountId);
     // The account an item belongs to, in full: an item ID starts with only
@@ -117,7 +115,6 @@ private:
     QSet<ItemStateFollower *> m_followers;
     QHash<QString, Kept> m_kept;
     quint64 m_order = 0;
-    QSet<QString> m_hidden;
     std::function<QString(const QString&)> m_ownerOf;
 };
 

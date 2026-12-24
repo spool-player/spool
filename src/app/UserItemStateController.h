@@ -51,8 +51,8 @@ public:
     void keepAccount(const QString& accountId);
     // Its source is away for a moment. Everything stays on show.
     void holdAccount(const QString& accountId);
-    // Someone else may be watching, or its removal is being saved. Nothing of
-    // it shows until keepAccount().
+    // Someone else may be watching, or its removal is being saved. A menu open
+    // on one of its items closes too.
     void hideAccount(const QString& accountId);
     // It is gone for good.
     void forgetAccount(const QString& accountId);
