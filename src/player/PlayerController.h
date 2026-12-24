@@ -49,6 +49,7 @@ class PlatformPerformanceSampler;
 class PlayerController final : public QObject {
     Q_OBJECT
     friend struct AppleMediaControlsTestAccess;
+    friend struct AppControllerTestAccess;
     friend struct PlayerControllerTestAccess;
     friend struct LocalCommandServerTestAccess;
     Q_PROPERTY(bool visible READ visible NOTIFY visibleChanged)
@@ -335,6 +336,10 @@ public:
     }
     // Keeps a choice made before its film has tracks to choose from.
     void awaitTrack(TrackKind kind, int streamIndex);
+    void awaitTracks(const StreamChoice& tracks)
+    {
+        m_tracks.awaited() = tracks;
+    }
     const QList<MediaStreamInfo>& sourceStreams() const
     {
         return m_session.mediaStreams;
@@ -488,6 +493,7 @@ signals:
     void playbackSpeedChanged();
     void effectivePlaybackSpeedChanged();
     void localPlaylistChanged();
+    void localEntrySkipped(const QString& message);
     void localEntryEnded(const QString& entryId, qint64 positionTicks, bool completed);
 
 public:
@@ -520,7 +526,7 @@ private:
     void refreshLocalPlaylist();
     void releaseLentFiles(const QSet<QByteArray>& listed);
     void beginLocalEntry(qint64 entryId);
-    bool loadLocalFiles(const QList<LocalFile>& files);
+    bool loadLocalFiles(const QList<LocalFile>& files, double startSeconds = 0);
     void setMediaKind(const QString& kind);
     bool m_localPlaylist = false;
     bool m_liveStreamReleased = false;

@@ -108,7 +108,8 @@ export function createSource(configuration, host) {
     // a title (`bare`) or the episode list (`unlisted`) leaves its streams out,
     // the tracks it refuses, whether it says which ones it took (`silent`) or
     // takes its own (`deaf`), whether its stream starts at the position, and
-    // whether a subtitle file comes with it (`text`).
+    // whether a subtitle file comes with it (`text`), and the quality it
+    // refuses (`badQuality`) or sends a broken stream for (`brokenQuality`).
     let mode = {};
     let holding = false;
     let held = [];
@@ -121,7 +122,8 @@ export function createSource(configuration, host) {
     const converted = args => {
         const audio = mode.deaf ? 1 : args.audioStreamIndex === undefined ? 1 : args.audioStreamIndex;
         const drawn = !mode.deaf && args.subtitleStreamIndex === 3 ? 3 : -1;
-        return Object.assign({url: configuration.media, playMethod: mode.answer, variantId: 'file', headers: headers,
+        return Object.assign({url: mode.brokenQuality === args.maxBitrate ? 'missing.wav' : configuration.media,
+            playMethod: mode.answer, variantId: 'file', headers: headers,
             timelineOriginTicks: mode.fromPosition ? String(args.positionTicks) : '0',
             streams: mode.text ? sourceStreams.concat(Object.assign({url: configuration.text}, textFile)) : sourceStreams},
             mode.silent || mode.answer === 'DirectPlay' ? {} : {audioStreamIndex: audio, subtitleStreamIndex: drawn});
@@ -139,11 +141,13 @@ export function createSource(configuration, host) {
         setHeaders(args) { headers = args.headers || {}; return {}; },
         resolve(args) {
             log.push({itemId: args.itemId, positionTicks: String(args.positionTicks), variantId: args.variantId,
-                audio: args.audioStreamIndex, subtitle: args.subtitleStreamIndex});
+                audio: args.audioStreamIndex, subtitle: args.subtitleStreamIndex, bitrate: args.maxBitrate});
             if (failing)
                 throw new Error('source_unavailable');
             if (mode.answer) {
                 const done = () => {
+                    if (mode.badQuality === args.maxBitrate)
+                        throw new Error('quality_unavailable');
                     if ((mode.refuse || []).some(index => index === args.audioStreamIndex || index === args.subtitleStreamIndex))
                         throw new Error('playback_unavailable');
                     return converted(args);
@@ -278,6 +282,11 @@ public:
                 && last.value(QStringLiteral("subtitle")) == subtitle,
             what);
         return last;
+    }
+    // Counts the requests so far as seen.
+    void catchUp()
+    {
+        count = f.resolves(f.first).size();
     }
     void nothingResolves(const char *what)
     {
@@ -605,6 +614,62 @@ void positionAtTheHandover(Fixture& f)
     }
 }
 
+// A quality that fails is not the fault of a track chosen meanwhile.
+void choicesWhileSomethingFails(Fixture& f)
+{
+    constexpr int kGood = 6'000'000;
+    constexpr int kBad = 1'500'000;
+    for (const char *problem : { "badQuality", "brokenQuality" }) {
+        Converted c(f);
+        f.app->selectStreamingQuality(kGood, 1080);
+        c.answer({ { QLatin1String(problem), kBad } });
+        c.play(c.episode);
+        c.resolvedWith(c.none, c.none, "English plays");
+        c.hold(true);
+        f.app->selectStreamingQuality(kBad, 480);
+        c.asked(1, "another quality is asked for");
+        f.player->selectAudio(kFrench);
+        c.hold(false);
+        const QVariantMap last
+            = c.resolvedWith(2, -1, "the choice is asked for with that quality, then with the one before", 2);
+        require(last.value(QStringLiteral("bitrate")).toInt() == kGood, "the quality is restored");
+        require(f.player->selectedAudioIndex() == kFrench && !f.player->awaitedTracks().any()
+                && f.app->playbackRetryMessage().isEmpty(),
+            "and the chosen audio plays");
+    }
+
+    // Try again repeats what was asked for, a choice from another device included.
+    Converted c(f);
+    c.hold(true);
+    f.app->playItemIdFrom(c.episode, 200'000'000, 0);
+    c.asked(1, "a film is asked for");
+    Access::remote(*f.app, f.first,
+        { { QStringLiteral("command"), QStringLiteral("audioTrack") }, { QStringLiteral("index"), 4 } });
+    f.configure(f.first, "failResolves", { { QStringLiteral("failing"), true } });
+    c.hold(false);
+    c.asked(1, "and again with the audio chosen meanwhile");
+    waitUntil([&] { return !f.app->playbackRetryMessage().isEmpty(); }, "a film that does not start offers Try again");
+    f.configure(f.first, "failResolves", { { QStringLiteral("failing"), false } });
+    c.catchUp();
+    f.app->retryPlayback();
+    const QVariantMap again = c.resolvedWith(4, c.none, "Try again asks for the chosen audio");
+    require(again.value(QStringLiteral("positionTicks")).toString() == QStringLiteral("200000000")
+            && f.player->selectedAudioIndex() == kJapanese,
+        "at the position it was to start from");
+    c.stop();
+
+    // The same film again: what it played last time is not this start's.
+    f.database.saveSeriesTrackPreference(
+        { f.first, f.hub->scoped(f.first, QStringLiteral("series")) }, TrackKind::Audio, {});
+    f.configure(f.first, "failResolves", { { QStringLiteral("failing"), true } });
+    c.play(c.episode);
+    waitUntil([&] { return !f.app->playbackRetryMessage().isEmpty(); }, "a second play fails to start");
+    f.configure(f.first, "failResolves", { { QStringLiteral("failing"), false } });
+    c.catchUp();
+    f.app->retryPlayback();
+    c.resolvedWith(c.none, c.none, "Try again starts it as a first play would");
+}
+
 // Another device may choose before the film has loaded.
 void remoteChoiceBeforeLoading(Fixture& f)
 {
@@ -692,6 +757,8 @@ SPOOL_TEST_MAIN("playback-source-switch")
     f.app->switchPlaybackSource(b);
     waitUntil([&] { return !f.resolves(f.second).isEmpty() && !f.app->property("busy").toBool(); },
         "the failed switch finishes");
+    require(f.player->sessionActive() && f.app->playbackRetryMessage().isEmpty(),
+        "a failed source switch cannot offer to restart the original copy");
     // Quality settings are read for the account playback requests go to.
     QString preferencesAccount;
     f.hub->setPlaybackPreferenceResolver([&](const QString& account) {
@@ -805,6 +872,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
     providersThatIgnoreTheChoice(f);
     subtitlesAfterOneInThePicture(f);
     positionAtTheHandover(f);
+    choicesWhileSomethingFails(f);
     remoteChoiceBeforeLoading(f);
 
     std::cout << "playback-source-switch: offer, dismissal and a switch at the same position passed\n";
