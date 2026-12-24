@@ -352,10 +352,14 @@ set(SPOOL_SHELL_SOURCES
     src/app/AudioFilterSharing.h
     src/app/FilterCatalog.cpp
     src/app/FilterCatalog.h
+    src/app/DisplayFormat.h
     src/app/ShortcutRegistry.cpp
     src/app/ShortcutRegistry.h
+    src/app/SignIn.h
     src/app/LaunchParameters.cpp
     src/app/LaunchParameters.h
+    src/app/OpenRequests.cpp
+    src/app/OpenRequests.h
     src/app/UpdateManifest.cpp
     src/app/UpdateManifest.h
     src/app/AppController.cpp
@@ -371,6 +375,10 @@ set(SPOOL_SHELL_SOURCES
     src/cache/DatabaseManager.cpp
     src/cache/DatabaseManager.h
     src/common/AsyncTask.h
+    src/common/ByteSize.cpp
+    src/common/ByteSize.h
+    src/common/LentFile.cpp
+    src/common/LentFile.h
     src/common/LogRotation.h
     src/common/MetaJson.h
     src/common/HttpRequest.cpp
@@ -415,6 +423,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/PlaybackReply.cpp
+    src/provider/PlaybackReply.h
     src/provider/ProviderIssue.cpp
     src/provider/ProviderIssue.h
     src/provider/ProviderMediaPage.cpp
@@ -511,6 +521,8 @@ target_sources(spool PRIVATE
     src/automation/LocalCommandServer.h
     src/automation/LocalControlProtocol.cpp
     src/automation/LocalControlProtocol.h
+    src/automation/OpenHandOff.cpp
+    src/automation/OpenHandOff.h
     src/automation/SceneQuery.cpp
     src/automation/SceneQuery.h
 )
@@ -702,8 +714,10 @@ qt_add_qml_module(spool
         qml/pages/LibraryNavigation.js
         qml/pages/SourceChoices.js
         qml/pages/LiveTvGuide.qml
+        qml/pages/LiveTvProgrammeSheet.qml
         qml/pages/LiveTvPage.qml
         qml/shell/ItemActivation.js
+        qml/primitives/Artwork.js
         qml/primitives/ItemTypes.js
         qml/primitives/ModelAccess.js
         qml/pages/OpenSourceNoticesPage.qml
@@ -804,7 +818,10 @@ qt_add_qml_module(spool
         qml/shell/RememberedCertificatesDialog.qml
         qml/shell/MediaInfoOverlay.qml
         qml/shell/OverlayDialog.qml
+        qml/shell/OpenLinkDialog.qml
+        qml/shell/OpenMenu.qml
         qml/shell/PageBack.qml
+        qml/shell/SettingsConflictPrompt.qml
         qml/shell/ShortcutsHelpDialog.qml
         qml/shell/ProviderSurface.qml
         qml/shell/ServerLogin.qml
@@ -1097,6 +1114,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         group-playback-controller tests/app/GroupPlaybackControllerTest.cpp
         update-manifest tests/app/UpdateManifestTest.cpp
         launch-parameters tests/app/LaunchParametersTest.cpp
+        open-requests tests/app/OpenRequestsTest.cpp
         startup-database-failure tests/app/StartupDatabaseFailureTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
         touch-speed tests/app/TouchSpeedTest.cpp
@@ -1125,6 +1143,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         http-retry tests/common/HttpRetryTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
+        byte-size tests/common/ByteSizeTest.cpp
         bounded-zstd tests/common/BoundedZstdTest.cpp
         test-supervisor tests/common/TestSupervisorTest.cpp
     )
@@ -1359,6 +1378,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     if(TARGET spoolet)
         target_sources(spool-tests PRIVATE tests/automation/LocalControlProtocolTest.cpp
             tests/automation/LocalControlAdmissionTest.cpp tests/automation/LocalCommandServerTest.cpp
+            tests/automation/OpenHandOffTest.cpp src/automation/OpenHandOff.cpp
             src/automation/LocalControlProtocol.cpp
             src/automation/LocalCommandServer.cpp src/automation/SceneQuery.cpp)
         add_dependencies(spool-tests spoolet)
@@ -1467,6 +1487,12 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/PackageAuditTest.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/package-audit.py"
         )
+        find_program(DESKTOP_FILE_VALIDATE desktop-file-validate)
+        if(DESKTOP_FILE_VALIDATE)
+            add_test(NAME desktop-entry
+                COMMAND "${DESKTOP_FILE_VALIDATE}" "${CMAKE_CURRENT_SOURCE_DIR}/app/com.sachk.spool.desktop")
+            set_tests_properties(desktop-entry PROPERTIES LABELS traditional)
+        endif()
         add_test(NAME webos-tooling
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/WebosToolingTest.py")
         add_test(NAME bigalloc-table
@@ -1576,6 +1602,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             row-stack-view tests/qml/tst_RowStackView.qml
             key-router tests/qml/tst_KeyRouter.qml
             shortcuts-help-dialog tests/qml/tst_ShortcutsHelpDialog.qml
+            open-menu tests/qml/tst_OpenMenu.qml
+            file-drop-dialog tests/qml/tst_FileDropDialog.qml
             player-overlay-input tests/qml/tst_PlayerOverlayInput.qml
             player-skip-segment tests/qml/tst_PlayerSkipSegment.qml
             player-up-next-overlay tests/qml/tst_PlayerUpNextOverlay.qml
@@ -1661,7 +1689,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set_property(TARGET spool-e2e-tests PROPERTY QT_QML_IMPORT_SCANNER_EXTRA_ARGS ${SPOOL_TEST_SCAN_ARGS})
         endif()
         set(SPOOL_TEST_QML_RESOURCES ${SPOOL_APP_SOURCES})
-        list(FILTER SPOOL_TEST_QML_RESOURCES INCLUDE REGEX "/qrc_(qmake_Spool|application_icons|trickplay_preview_shaders|spool_raw_qml_[0-9]+(_extra_qmldirs)?)\\.cpp$")
+        list(FILTER SPOOL_TEST_QML_RESOURCES INCLUDE REGEX "/qrc_(qmake_Spool|application_icons|startup_splash_qml|trickplay_preview_shaders|spool_raw_qml_[0-9]+(_extra_qmldirs)?)\\.cpp$")
         # Reuse the application's generated resources rather than declaring a
         # second Spool module (which would also overwrite qrc_qmake_Spool.cpp).
         target_sources(spool-e2e-tests PRIVATE ${SPOOL_TEST_PLATFORM_SOURCES} ${SPOOL_TEST_QML_RESOURCES})
@@ -1684,6 +1712,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_CollectionEditorPage.qml
                 tests/qml/tst_MediaInfoOverlay.qml
                 tests/qml/tst_TopBar.qml
+                tests/qml/tst_OpenMenu.qml
+                tests/qml/tst_FileDropDialog.qml
                 tests/qml/tst_NarrowLayout.qml
                 tests/qml/tst_SearchPage.qml
                 tests/qml/tst_RowStackView.qml
@@ -1738,7 +1768,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|touch-scroll|touch-tap|menu-sheet|player-touch-surface|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|page-back|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|touch-scroll|touch-tap|menu-sheet|player-touch-surface|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|page-back|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages|open-menu|file-drop-dialog)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
@@ -1751,7 +1781,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "details-pages")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\"); qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
-            elseif(qml_test_name MATCHES "^(page-back|player-queue-panel|player-overlay-fixes|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide)$")
+            elseif(qml_test_name MATCHES "^(page-back|player-queue-panel|player-overlay-fixes|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide|file-drop-dialog)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")

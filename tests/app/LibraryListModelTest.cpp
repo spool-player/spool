@@ -111,6 +111,17 @@ SPOOL_TEST_MAIN("library-list-model")
         "only removed slots disappear, even when both accounts are disconnected");
 
     QSettings().clear();
+    {
+        Spool::LibraryListModel stale;
+        stale.setLibraries({ a, b, c });
+        require(stale.hideLibrary(b.id), "hide the middle library");
+        // A second instance saved a different order while this list was open.
+        QSettings().setValue("home/libraryOrder", QStringList { b.id, a.id, c.id });
+        require(stale.moveLibrary(1, 0), "reorder the two visible libraries");
+        require(QSettings().value("home/libraryOrder").toStringList() == QStringList { b.id, c.id, a.id },
+            "moving visible rows keeps the hidden library in its saved slot");
+    }
+    QSettings().clear();
     auto shelf = library("cccccccc:popular");
     shelf.homeOnly = true;
     Spool::LibraryListModel shelvesOnly;

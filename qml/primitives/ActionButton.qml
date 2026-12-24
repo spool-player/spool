@@ -6,6 +6,7 @@ T.Control {
     id: root
     property string kind: "secondary"
     property string iconName: ""
+    property bool trailingIcon: false
     property bool pointerHovered: hover.hovered
     property bool focused: false
     property string text: ""
@@ -15,13 +16,14 @@ T.Control {
     readonly property bool showFocus: (Metrics.keyboardFocusActive && root.activeFocus) || root.focused
     // Something that cannot be taken back.
     property bool destructive: false
-    readonly property color foreground: !enabled ? Theme.textMuted : destructive ? Theme.errorText : kind === "primary"
-                                                                                   || kind === "blue"
-                                                                                   ? Theme.accentText : kind
-                                                                                     === "danger" ? Theme.errorText :
-                                                                                                    Theme.textPrimary
+    readonly property color foreground: !enabled ? Theme.textMuted : destructive ? Theme.errorText : kind === "current"
+                                                                                   ? Theme.accent : kind === "primary"
+                                                                                     || kind === "blue"
+                                                                                     ? Theme.accentText : kind
+                                                                                       === "danger" ? Theme.errorText :
+                                                                                                      Theme.textPrimary
 
-    implicitWidth: Math.max(minimumWidth, buttonContent.implicitWidth + Metrics.scaled(34))
+    implicitWidth: Math.max(minimumWidth, buttonContent.implicitWidth + Metrics.scaled(trailingIcon ? 8 : 34))
     implicitHeight: Metrics.controlHeightPx
     focusPolicy: Metrics.keyboardFocusActive ? Qt.StrongFocus : Qt.NoFocus
     Accessible.role: Accessible.Button
@@ -35,21 +37,24 @@ T.Control {
     background: Rectangle {
         radius: Theme.radiusMedium
         color: root.kind === "blue" ? Qt.darker(Theme.paletteBlue, !root.enabled ? 2.8 : tap.showPressed ? 1.25 : 1) :
-                                      !root.enabled ? Theme.bgPanel : root.kind === "primary" ? (tap.showPressed &&
-                                                                                                 !Metrics.keyboardFocusActive
-                                                                                                 ? Theme.accentDim :
-                                                                                                   Theme.accent) :
-                                                                                                root.kind === "danger"
-                                                                                                ? Theme.errorPanel :
-                                                                                                  tap.showPressed
-                                                                                                  ? Theme.bgRaised :
-                                                                                                    root.kind
-                                                                                                    === "flat"
-                                                                                                    ? "transparent" :
-                                                                                                      Theme.bgPanel
-        border.width: root.showFocus ? Theme.focusBorderWidth : root.pointerHovered ? Theme.hoverBorderWidth :
-                                                                                      root.kind === "flat" ? 0 :
-                                                                                                             Theme.hoverBorderWidth
+                                      !root.enabled ? Theme.bgPanel : root.kind === "current" ? Theme.focusedFill :
+                                                                                                root.kind === "primary"
+                                                                                                ? (tap.showPressed &&
+                                                                                                   !Metrics.keyboardFocusActive
+                                                                                                   ? Theme.accentDim :
+                                                                                                     Theme.accent) :
+                                                                                                  root.kind
+                                                                                                  === "danger"
+                                                                                                  ? Theme.errorPanel :
+                                                                                                    tap.showPressed
+                                                                                                    ? Theme.bgRaised :
+                                                                                                      root.kind
+                                                                                                      === "flat"
+                                                                                                      ? "transparent" :
+                                                                                                        Theme.bgPanel
+        border.width: root.kind === "current" ? 0 : root.showFocus ? Theme.focusBorderWidth : root.pointerHovered
+                                                                     ? Theme.hoverBorderWidth : root.kind === "flat"
+                                                                       ? 0 : Theme.hoverBorderWidth
         border.color: root.kind === "blue" ? (root.showFocus ? Theme.textPrimary : Qt.darker(Theme.paletteBlue, 1.4)) :
                                              !root.enabled ? Theme.border : root.showFocus ? Theme.textPrimary :
                                                                                              root.pointerHovered
@@ -69,6 +74,8 @@ T.Control {
         clip: true
         Item {
             id: buttonContent
+            LayoutMirroring.enabled: root.trailingIcon
+            LayoutMirroring.childrenInherit: true
             anchors.centerIn: parent
             // Measure unelided text with an unconstrained AppText using the exact
             // same variable font shaping path without feeding buttonLabel's elided
@@ -83,7 +90,8 @@ T.Control {
                 maximumLineCount: 1
                 Accessible.ignored: true
             }
-            readonly property real maxContentWidth: Math.max(0, parent.width - Metrics.scaled(34))
+            readonly property real maxContentWidth: Math.max(0, parent.width - Metrics.scaled(root.trailingIcon ? 8 :
+                                                                                                                  34))
             readonly property bool needsElide: implicitWidth > maxContentWidth
             implicitWidth: Math.ceil(labelMeasure.implicitWidth) + 8 + (buttonIcon.visible ? buttonIcon.width
                                                                                              + Metrics.scaled(8) : 0)

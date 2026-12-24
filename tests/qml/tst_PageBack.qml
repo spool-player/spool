@@ -25,10 +25,7 @@ TestCase {
         property string route: "home"
         property var args: ({})
         property bool canPop: false
-        property int pops: 0
-        function pop() {
-            ++pops
-        }
+        property var stack: []
     }
     QtObject {
         id: nativeWindow
@@ -56,10 +53,14 @@ TestCase {
     Shell.PageBack {
         id: pageBack
         property int hints: 0
+        property int homes: 0
+        property var pops: []
         routes: routes
         signedIn: true
         exitsAtRoot: true
         onExitHinted: ++hints
+        onHomeRequested: ++homes
+        onPopRequested: fallback => pops.push(fallback)
     }
 
     function initTestCase() {
@@ -73,11 +74,12 @@ TestCase {
         app.cancelled = 0
         router.route = "home"
         router.canPop = false
-        router.pops = 0
+        router.stack = []
         nativeWindow.exits = nativeWindow.leaves = 0
         routes.steps = routes.taken = 0
         pageBack.exitArmedAt = 0
-        pageBack.hints = 0
+        pageBack.hints = pageBack.homes = 0
+        pageBack.pops = []
     }
 
     function on(kind) {
@@ -108,7 +110,7 @@ TestCase {
         router.canPop = true
         verify(pageBack.back())
         compare(app.cancelled, 1)
-        compare(routes.taken + router.pops, 0, "the page stays")
+        compare(routes.taken + pageBack.pops.length, 0, "the page stays")
         verify(pageBack.back())
         compare(routes.taken, 1, "the next Back is the page's")
     }
@@ -124,6 +126,21 @@ TestCase {
         compare(nativeWindow.exits, 0)
         verify(pageBack.back())
         compare(nativeWindow.exits, 1)
+    }
+
+    function test_aGenreGoesBackToItsTitle() {
+        router.route = "libraryGrid"
+        router.stack = [
+                    {
+                        route: "itemDetails"
+                    }
+                ]
+        verify(pageBack.back())
+        compare(pageBack.pops, ["home"])
+        compare(pageBack.homes, 0)
+        router.stack = []
+        verify(pageBack.back())
+        compare(pageBack.homes, 1, "a library goes Home")
     }
 
     function test_phoneLeavesAtOnce() {

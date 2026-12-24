@@ -544,7 +544,14 @@ Item {
                         objectName: "playerErrorText"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: root.overlay.hasPlayer ? root.overlay.player.errorText : ""
+                        text: {
+                            if (!root.overlay.hasError)
+                                return ""
+                            const error = root.overlay.player.errorText
+                            return App.hasOneShotFiles ? qsTr(
+                                                             "%1\nSpool can’t reopen this file. Open it again from the other app.").arg(
+                                                             error) : error
+                        }
                         color: Theme.errorText
                         opacity: root.overlay.retryingPlayback ? 0.6 : 1
                         font.pixelSize: root.dp(18)

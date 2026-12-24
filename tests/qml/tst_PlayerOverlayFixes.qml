@@ -34,6 +34,7 @@ TestCase {
         property bool playbackTransition: false
         property bool playbackStarting: false
         property bool playbackRetrying: false
+        property bool hasOneShotFiles: false
         property string busyText: ""
         property int retryCalls: 0
         function retryPlayback() {
@@ -303,6 +304,12 @@ TestCase {
             return itemId === "mov-01"
         }
         signal numberNotFound(string number)
+        function enterDigit(digit) {
+            pendingNumber += digit
+        }
+        function enterSeparator() {
+            pendingNumber += "."
+        }
     }
 
     ListModel {
@@ -442,6 +449,7 @@ TestCase {
         app.playingItemId = "mov-01"
         app.playbackTransition = false
         app.playbackRetrying = false
+        app.hasOneShotFiles = false
         app.retryCalls = 0
         player.stopCalls = 0
         player.sessionActive = true
@@ -839,6 +847,13 @@ TestCase {
         verify(overlay)
         overlay.hideControls()
         return overlay
+    }
+
+    function test_liveSubchannelNumber() {
+        const overlay = liveOverlay(false)
+        for (const key of [Qt.Key_1, Qt.Key_1, Qt.Key_Period, Qt.Key_1])
+            verify(overlay.routeKey(key, "press", false, Qt.NoModifier))
+        compare(liveTv.pendingNumber, "11.1")
     }
 
     function test_liveSeekableKeysButtonsAndRemoteReadout() {
@@ -1564,6 +1579,23 @@ TestCase {
         verify(feedback && !feedback.visible)
         player.effectivePlaybackSpeed = 1
         verify(!feedback.visible)
+    }
+
+    function test_renderErrorKeepsLentFileOpenUntilBack() {
+        app.hasOneShotFiles = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.controlsVisible = false
+        player.errorText = "Video output failed."
+        verify(overlay.controlsVisible && overlay.isPinned())
+        verify(!findChild(overlay, "playerRetryButton").visible)
+        verify(overlay.focusZone !== "errorRetry")
+        const error = findChild(overlay, "playerErrorText")
+        verify(error.visible && error.text.includes("Open it again from the other app"))
+        overlay.retryPlayback()
+        compare(app.retryCalls, 0)
+        compare(player.stopCalls, 0)
+        verify(overlay.back())
+        compare(player.stopCalls, 1)
     }
 
     function test_renderErrorHasNoSoloRetryInGroup() {

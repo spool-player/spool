@@ -13,7 +13,7 @@ FocusScope {
     readonly property bool hasPlayer: player.sessionActive
     readonly property bool hasError: hasPlayer && player.errorText.length > 0
     readonly property bool retryingPlayback: Boolean(App.playbackRetrying)
-    readonly property bool retryButtonVisible: hasError && !retryingPlayback && !syncPlayActive
+    readonly property bool retryButtonVisible: hasError && !retryingPlayback && !syncPlayActive && !App.hasOneShotFiles
     readonly property bool liveStream: hasPlayer && player.live
     readonly property bool guideAvailable: liveStream && ProviderCapabilities.liveTv && LiveTv.offers(App.playingItemId)
     readonly property bool canSeek: !liveStream || player.seekable

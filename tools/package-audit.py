@@ -409,6 +409,10 @@ def audit_apple_mobile_ipa(args: argparse.Namespace) -> int:
             raise AuditError(f"{platform} Info.plist must target {supported_platform} device family {device_family}")
         if any(metadata.get(key) != args.version for key in ("CFBundleShortVersionString", "CFBundleVersion")):
             raise AuditError(f"{platform} embedded bundle version must match {args.version}")
+        if platform == "iOS":
+            audit_document_types(metadata, platform)
+            if metadata.get("LSSupportsOpeningDocumentsInPlace") is not True:
+                raise AuditError("iOS Info.plist must open documents in place")
         closure = argparse.Namespace(app=app, mobile_platform=platform, architecture=["arm64"], root_binary=[])
         audit_macho(closure)
         if args.extract:
@@ -420,12 +424,29 @@ def audit_apple_mobile_ipa(args: argparse.Namespace) -> int:
     return 0
 
 
+def audit_document_types(metadata: dict, platform: str) -> None:
+    """The system must offer Spool for video and audio files, never as their default."""
+    offered = {}
+    for document in metadata.get("CFBundleDocumentTypes", []):
+        for content_type in document.get("LSItemContentTypes", []):
+            offered[content_type] = document.get("LSHandlerRank")
+    for content_type in ("public.movie", "public.audio"):
+        if offered.get(content_type) != "Alternate":
+            raise AuditError(f"{platform} Info.plist must offer to open {content_type} as an alternate")
+
+
 def audit_macho(args: argparse.Namespace) -> int:
     app = args.app.resolve()
     mobile_platform = getattr(args, "mobile_platform", None)
     executable = app / ("Spool" if mobile_platform else "Contents/MacOS/Spool")
     if not executable.is_file():
         raise AuditError(f"main Mach-O executable is missing: {executable}")
+    if not mobile_platform:
+        try:
+            with (app / "Contents/Info.plist").open("rb") as source:
+                audit_document_types(plistlib.load(source), "macOS")
+        except (OSError, ValueError, plistlib.InvalidFileException) as error:
+            raise AuditError(f"missing or invalid macOS Info.plist: {error}") from error
     files: list[MachOInfo] = []
     for path in app.rglob("*"):
         if path.is_file() and not path.is_symlink():

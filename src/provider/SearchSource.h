@@ -4,6 +4,7 @@
 
 #include <QCoroTask>
 
+#include <QSet>
 #include <QString>
 
 #include <functional>
@@ -30,10 +31,27 @@ public:
 
     // Hands `update` everything found so far each time more arrives, so one
     // slow source does not hold back the rest. A single source answers once.
-    using SearchUpdate = std::function<void(std::vector<MovieItem>)>;
-    virtual QCoro::Task<void> searchProgressively(QString searchTerm, int limit, SearchUpdate update)
+    struct Results {
+        std::vector<MovieItem> value;
+        QSet<QString> unanswered;
+        QSet<QString> signIn;
+        bool answered = false;
+        QSet<QString> atLimit;
+        QSet<QString> stopped;
+    };
+    using SearchUpdate = std::function<void(Results)>;
+    // Keep user edits in the source rows that a progressive update or retry will merge again.
+    virtual void editSearchItems(const std::function<void(MovieItem&)>&) { }
+    virtual QString searchSourceName(const QString&) const
     {
-        update(co_await searchItems(std::move(searchTerm), limit));
+        return {};
+    }
+    virtual QCoro::Task<void> searchProgressively(QString searchTerm, int limit, SearchUpdate update, bool = false)
+    {
+        Results results;
+        results.value = co_await searchItems(std::move(searchTerm), limit);
+        results.answered = true;
+        update(std::move(results));
     }
 };
 

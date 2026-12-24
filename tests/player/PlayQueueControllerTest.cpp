@@ -299,6 +299,18 @@ void testPersistence()
     database.saveSetting(key, saved);
     const QStringList all = savedIds();
     {
+        PlayQueueController clearing;
+        bool recovered = false;
+        waitingQueue(clearing, recovered);
+        // B is hidden. A has two visible occurrences and a third still waiting for its server.
+        clearing.setPersistenceDatabase(&database, [&](const QString& id) { return id == entries[1].id; });
+        clearing.clear();
+        require(!clearing.count() && savedIds() == QStringList { "entry-b" },
+            "clear drops even the acting viewer's waiting rows and keeps only the hidden viewer's rows");
+        waitingOwner = nullptr;
+        database.saveSetting(key, saved);
+    }
+    {
         PlayQueueController mixed;
         mixed.setPersistenceDatabase(&database);
         QCoro::waitFor(mixed.restorePersistedQueue(resolve));
@@ -602,7 +614,7 @@ public:
     {
         return true;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool) override
     {
         co_return PlaybackSession {};
     }
@@ -610,17 +622,17 @@ public:
     {
         co_return std::vector<MediaSegment> {};
     }
-    QCoro::Task<void> reportPlaybackStart(PlaybackSession, double, int, bool) override
+    QCoro::Task<PlaybackReply> reportPlaybackStart(PlaybackSession, double, int, bool) override
     {
-        co_return;
+        co_return {};
     }
-    QCoro::Task<void> reportPlaybackProgress(PlaybackSession, qint64, bool, double, int, bool) override
+    QCoro::Task<PlaybackReply> reportPlaybackProgress(PlaybackSession, qint64, bool, double, int, bool) override
     {
-        co_return;
+        co_return {};
     }
-    QCoro::Task<void> reportPlaybackStopped(PlaybackSession, qint64, bool, double) override
+    QCoro::Task<PlaybackReply> reportPlaybackStopped(PlaybackSession, qint64, bool, double) override
     {
-        co_return;
+        co_return {};
     }
 
     QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString seriesId) override

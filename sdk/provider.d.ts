@@ -256,6 +256,32 @@ export interface Stream {
     url?: string;
 }
 
+/** What a server holds for one item, when an answer or an event says so. Each field means what the
+ *  `Item` field of that name means; an absent one says nothing. Spool shows `played`, `resumeTicks`
+ *  and `favorite` at once and reads the other two from listings. */
+export interface UserState {
+    played?: boolean; playCount?: number;
+    resumeTicks?: number | string;
+    favorite?: boolean;
+    datePlayed?: string;
+}
+
+/** Why a progress report was sent. `tick` is the periodic one. Treat a word you do not know as
+ *  `tick`: Spool sends `tick`, `pause`, `unpause`, `seek`, `track`, `volume` and `background` today. */
+export type ReportReason = 'tick' | 'pause' | 'unpause' | 'seek' | 'track' | 'volume' | 'rate'
+    | 'quality' | 'buffering' | 'background' | 'queue';
+
+/** One play the server never saw, such as one made offline. */
+export interface PastPlay {
+    itemId: string;
+    /** When the viewer stopped, by this device's clock, in ms since the epoch. See "Clocks" in README.md. */
+    deviceAt: number;
+    positionTicks: string;
+    runtimeTicks?: string;
+    /** Whether it counts as watched by the viewer's own threshold; the server may apply its own. */
+    played?: boolean;
+}
+
 /** Merged into every resolve call by Spool. */
 export interface PlaybackContext {
     /** The viewer's pick in the player; 0 is automatic. */
@@ -270,6 +296,10 @@ export interface PlaybackContext {
     parallelRequests: number;
     /** Global seek-preview preference, default true. When false, omit preview descriptors and skip preview-only metadata requests/prefetch. */
     videoPreviews: boolean;
+    /** True when Spool moved to this item itself: the queue went on, or the viewer pressed "next". What
+     *  was chosen for the previous item of the same series may then be used again instead of asking.
+     *  Absent: the viewer opened this item, so ask as usual. */
+    autoAdvance?: boolean;
 }
 
 export interface Resolved {
@@ -453,7 +483,11 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
      * Offer every available capability in `host.capabilities`, including baseline features.
      * Missing capabilities means no offers; undeclared flags cannot enable features.
      */
-    describe(): { artwork?: string; capabilities?: Capabilities;
+    describe(): { artwork?: string;
+        /** Sent with every picture made from `artwork`, so a token need not be in the address. Only to
+         *  origins this account may reach. See "Artwork headers" in README.md. */
+        artworkHeaders?: Record<string, string>;
+        capabilities?: Capabilities;
         /** Replaces the line sign-in gave; omit to keep it. */
         detail?: string;
         activation?: { familyId: string; identityId: string } };
@@ -477,6 +511,10 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     nextUp?: Operation<PageArgs, Page>;
     latest?: Operation<PageArgs & { parentId?: string }, Page>;
     similar?: Operation<PageArgs & { itemId: string }, Page>;
+    /** Playable rows of one kind, and only that kind: a trailers row filled with extras looks right and
+     *  is wrong, so answer a kind you do not have with an empty page. `trailers`: previews of this item.
+     *  `extras`: behind the scenes, deleted scenes and other featurettes. */
+    relatedMedia?: Operation<PageArgs & { itemId: string; kind: 'trailers' | 'extras' }, Page>;
     personItems?: Operation<PageArgs & { personId: string }, Page>;
     /** How a `SortName` listing divides by leading character, so a long library can show and jump to letters
      *  before those rows are loaded. Takes the same arguments as `browse` without paging; `entries` run in
@@ -505,11 +543,31 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     segments?: Operation<{ itemId: string }, { segments: Segment[] }>;
     /** Requires the declared and account-offered speedTest capability. */
     speedTest?: Operation<{}, SpeedTestResult>;
+    /** `{}` is a full answer. Everything optional may be absent, and then means nothing. */
     report?: Operation<{ event: 'start' | 'progress' | 'stop'; itemId: string; variantId: string; playSessionId: string;
         playMethod: string; positionTicks: string; paused?: boolean; rate: number; volume?: number; muted?: boolean;
         failed?: boolean; audioStreamIndex: number; subtitleStreamIndex: number;
+        /** Progress only. */
+        reason?: ReportReason;
+        /** Progress only: the player is waiting for data. `paused` stays the viewer's wish. */
+        buffering?: boolean;
+        /** Absent while unknown and for a live stream. */
+        runtimeTicks?: string;
+        /** When this position was read, by this device's clock, in ms since the epoch. A report sent
+         *  again keeps it. See "Clocks" in README.md. */
+        deviceAt?: number;
+        /** 'restart': the stop and the start of one play that resolved again, as for another quality.
+         *  'advance': a stop that the next queue item follows. Treat a word you do not know as absent. */
+        transition?: 'restart' | 'advance';
+        /** Absent in a group, whose server owns both. */
+        repeatMode?: 'RepeatNone' | 'RepeatAll' | 'RepeatOne'; shuffled?: boolean;
         /** playbackQueueReporting: immutable membership/order revision, omitted on unchanged progress. */
-        queue?: PlaybackQueueSnapshot; queueIndex?: number }, {}>;
+        queue?: PlaybackQueueSnapshot; queueIndex?: number },
+        /** `ended`: the server ended this play. Spool stops it, shows `summary` as an error, whatever the
+         *  `severity`, without the `action`, and starts nothing else. A falsy value says nothing, so
+         *  `ended: over && {...}` works; any other value ends the play, with a general reason if it is not a
+         *  valid issue. `userState`: what the server holds for this item now. */
+        { ended?: AccountIssue | false | null; userState?: UserState }>;
 
     favorite?: Operation<{ itemId: string; value: boolean }, {}>;
     /** Marking unplayed also clears the resume position on the server. */
@@ -521,6 +579,11 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
      * needs another way to reset it.
      */
     progress?: Operation<{ itemId: string; positionTicks: string }, {}>;
+    /** Capability `userState`. Plays the server did not see: oldest first, at most 50. Give one result per
+     *  play, in order. 'superseded': the server holds something newer for the item, which must stay.
+     *  'rejected': it will never take this one. Throw when it may work later. After a throw or a lost answer
+     *  the same plays come again: one with an `itemId` and `deviceAt` you have recorded must not count twice. */
+    pastPlays?: Operation<{ plays: PastPlay[] }, { results: ('applied' | 'superseded' | 'rejected')[] }>;
 
     /** Manifest `actions` are run here; `pick` shows the picker, then runs again with its result merged in. */
     runItemAction?: Operation<{ action: string; itemId: string; itemType: string; [choice: string]: Value },
@@ -558,10 +621,15 @@ export type GroupAction =
     /** This member only: the group stops waiting for it while it buffers. */
     | { action: 'ignoreWait'; value: boolean };
 
-/** `host.emit(type, payload)`. Times are server ms since the epoch. */
+/** `host.emit(type, payload)`. Times are server ms since the epoch. A host ignores an event it does not know. */
 export interface Events {
-    /** Something on the server changed; `itemId` narrows it. */
-    changed: { itemId?: string };
+    /** Something on the server changed; `itemId` narrows it. With `userState`, which needs `itemId`,
+     *  Spool updates the item where it is shown and asks again only for lists it may join, leave or move in. */
+    changed: { itemId?: string; userState?: UserState };
+    /** Watch state may have moved without a `changed` per item, as after a lost connection. Spool fetches
+     *  this account's open item and every account's Continue Watching and Next Up again, at most once per
+     *  5 seconds. */
+    userStateStale: {};
     /** Private credential update. Drafts retain it until successful setup; live
      * accounts persist it. Never forwarded to QML/account events or support reports. */
     configuration: Record<string, Value>;
@@ -640,7 +708,11 @@ export interface ScreenContext {
     readonly capabilities: Capabilities;
     /** Notifying, device-local boolean options for this activation family; no credentials/grants. */
     readonly activationConfiguration?: Readonly<Record<string, boolean>>;
-    request(operation: string, args?: Record<string, Value>): Promise<Record<string, Value>>;
+    /** Login requests still reject with the string "network_error". When known,
+     * the host sets the cause on this request before delivering that rejection. */
+    request(operation: string, args?: Record<string, Value>): Promise<Record<string, Value>> & {
+        readonly networkCause?: 'operation_timeout' | 'host_not_found' | 'tls_error';
+    };
     /** Moves `items` into `rows` (a list model with `record` and `title` roles, up to 10,000 rows). */
     requestList(operation: string, args?: Record<string, Value>, append?: boolean): Promise<Record<string, Value>>;
     rows: unknown;

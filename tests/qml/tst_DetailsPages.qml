@@ -22,6 +22,8 @@ TestCase {
     property var seriesOpens: []
     property var personOpens: []
     property var detailOpens: []
+    property var collectionOpens: []
+    property var menus: []
 
     QtObject {
         id: sources
@@ -66,6 +68,9 @@ TestCase {
             testCase.plays.push(["playEpisodicContainer", seriesId, seasonId])
         }
         function cancelEpisodicPlaybackSelection() {
+        }
+        function openNamedCollection(kind, name) {
+            testCase.collectionOpens.push([kind, name])
         }
     }
 
@@ -124,6 +129,16 @@ TestCase {
         }
     }
 
+    // The listing behind the page, as the browse session's model.
+    QtObject {
+        id: listing
+        property var rows: []
+        readonly property int count: rows.length
+        function get(index) {
+            return rows[index]
+        }
+    }
+
     QtObject {
         id: browse
         property var items: null
@@ -150,6 +165,11 @@ TestCase {
     QtObject {
         id: router
         signal routeChanged
+        // As RouterController: kept with the frame on screen, unannounced.
+        property var kept: ({})
+        function checkpoint(args) {
+            Object.assign(kept, args)
+        }
     }
 
     QtObject {
@@ -183,8 +203,23 @@ TestCase {
                 "personImageTag": String(person && person.imageTag || "")
             }
         }
-        function openItemMenu() {
+        function openItemMenu(item, anchor, context) {
+            testCase.menus.push(context)
             return true
+        }
+        property var left: []
+        function show(nextRoute, args) {
+            router.kept = Object.assign({}, args)
+            routeArgs = args
+            route = nextRoute
+            router.routeChanged()
+        }
+        function pushRoute(nextRoute) {
+            left.push(Object.assign({}, routeArgs, router.kept))
+            show(nextRoute, {})
+        }
+        function pop() {
+            show("itemDetails", left.pop())
         }
     }
 
@@ -248,6 +283,13 @@ TestCase {
         seriesOpens = []
         personOpens = []
         detailOpens = []
+        collectionOpens = []
+        menus = []
+        listing.rows = []
+        browse.items = null
+        browse.containerId = ""
+        shellFixture.left = []
+        router.kept = ({})
         seasonsModel.clear()
         seasonOptionsModel.clear()
         similarModel.clear()
@@ -326,6 +368,203 @@ TestCase {
     function visibleTexts(rootItem) {
         return allItems(rootItem, item => item.visible && item.text !== undefined && typeof item.text === "string"
                                           && item.text.length > 0 && item.opacity > 0)
+    }
+
+    function test_technicalDetailsShowUnlessHidden_data() {
+        return [
+                    {
+                        tag: "Always",
+                        shown: true
+                    },
+                    {
+                        tag: "On details only",
+                        shown: true
+                    },
+                    {
+                        tag: "Hidden",
+                        shown: false
+                    }
+                ]
+    }
+    function test_technicalDetailsShowUnlessHidden(data) {
+        ThemeModule.Theme.technicalMetadataMode = data.tag
+        content.detailInfo = {
+            "resolution": "4K UHD",
+            "videoCodec": "HEVC"
+        }
+        openDetails({
+                        "movieId": "film",
+                        "itemType": "Movie",
+                        "title": "Film",
+                        "playable": true
+                    })
+        const bar = findChild(page, "detailTechnicalBar")
+        verify(bar)
+        compare(bar.visible, data.shown)
+    }
+
+    function test_oneCopyInAPlaylistIsNotTakenForAnother() {
+        const copy = entry => {
+            return {
+                "movieId": "film",
+                "itemType": "Movie",
+                "title": "Film",
+                "playable": true,
+                "playlistItemId": entry
+            }
+        }
+        const menuPlace = () => {
+            menus = []
+            verify(page.longPress())
+            return [menus[0].containerId, menus[0].entryId]
+        }
+        const plays = () => {
+            testCase.plays = []
+            page.activatePrimary(false)
+            return testCase.plays
+        }
+        listing.rows = [copy("first"), copy("second")]
+        browse.items = listing
+        browse.containerId = "list"
+        openDetails(copy("second"))
+        shellFixture.routeArgs = RoutePolicy.detailsRouteAt(listing, 1, "movies", "libraryGrid", "libraryGrid", null,
+                                                            browse)
+
+        // The full details know the film, not its place in a list.
+        content.detailItem = {
+            "movieId": "film",
+            "itemType": "Movie",
+            "title": "Film",
+            "playable": true
+        }
+        compare(menuPlace(), ["list", "second"])
+        compare(plays(), [["playFromModel", 1, false]])
+
+        testCase.plays = []
+        listing.rows = [copy("first"), copy("second"),
+                        {
+                            "movieId": "film-4k",
+                            "itemType": "Movie",
+                            "playlistItemId": "third"
+                        }
+                ]
+        page.selectSource({
+                              "itemId": "film-4k"
+                          })
+        compare(testCase.plays, [["playFromModel", 2, false]], "another version chosen here has its own row")
+
+        listing.rows = [copy("first")]
+        compare(menuPlace(), ["", "second"], "a copy that has gone offers no removal, and never its twin's")
+        compare(plays(), [["playItemId", "film", false]])
+
+        // Same number of rows, so nothing announces that they are others.
+        listing.rows = [copy("first"), copy("second")]
+        compare(menuPlace(), ["list", "second"])
+        listing.rows = [copy("first"), copy("third")]
+        compare(menuPlace(), ["", "second"])
+
+        listing.rows = [copy("second")]
+        browse.containerId = "other-list"
+        compare(menuPlace(), ["", "second"], "another list on the shared grid is not the one it came from")
+        compare(plays(), [["playItemId", "film", false]])
+    }
+
+    function chipFilm() {
+        return {
+            "movieId": "film",
+            "itemType": "Movie",
+            "title": "Film",
+            "playable": true,
+            "genres": ["Drama", "Comedy"],
+            "studios": ["Fixture Pictures"]
+        }
+    }
+    function selectedChips() {
+        return allItems(page, item => item.visible && item.selected === true && typeof item.text === "string").map(item
+                                                                                                                   => item.text)
+    }
+
+    function test_backFromAChipReturnsToIt_data() {
+        return [
+                    {
+                        tag: "resident page",
+                        rebuilt: false
+                    },
+                    {
+                        tag: "rebuilt page",
+                        rebuilt: true
+                    }
+                ]
+    }
+    function test_backFromAChipReturnsToIt(data) {
+        openDetails(chipFilm())
+        press(page, Qt.Key_Down)
+        compare(page.focusZone, "metadata")
+        page.activate()
+        press(page, Qt.Key_Right)
+        compare(selectedChips(), ["Comedy"])
+        page.activate()
+        compare(collectionOpens, [["genre", "Comedy"]])
+        compare(shellFixture.route, "libraryGrid")
+        compare(shellFixture.left.length, 1, "the title stays behind the genre's grid")
+
+        if (data.rebuilt) {
+            page.destroy()
+            wait(0)
+            content.detailItem = ({})
+            content.detailItemBusy = true
+            shellFixture.pop()
+            page = createTemporaryObject(detailsComponent, testCase)
+            page.forceActiveFocus()
+            tryVerify(() => page.orderedActions()[0].activeFocus)
+            content.detailItem = chipFilm()
+            content.detailItemBusy = false
+        } else {
+            shellFixture.pop()
+        }
+        tryVerify(() => page.focusZone === "metadata" && selectedChips().join() === "Comedy")
+        page.activate()
+        compare(collectionOpens.length, 2)
+        compare(collectionOpens[1], ["genre", "Comedy"], "the chip has the focus, not just its look")
+
+        shellFixture.pop()
+        tryVerify(() => page.focusZone === "metadata")
+        verify(!page.routeKey(Qt.Key_Back, "press", false) && !page.back(), "Back carries on past the title")
+        press(page, Qt.Key_Left)
+        compare(selectedChips(), ["Drama"])
+        verify(page.back(), "Back first leaves chips the viewer has moved between")
+
+        // Only the visit that opened the chip comes back to it.
+        shellFixture.pushRoute("playerStandIn")
+        shellFixture.pop()
+        tryVerify(() => page.focusZone === "actions")
+        compare(selectedChips(), [])
+    }
+
+    function test_chipThatOpensNothingIsNotReturnedTo() {
+        const film = chipFilm()
+        film.people = [
+                    {
+                        "name": "Uncredited",
+                        "type": "Director"
+                    }
+                ]
+        openDetails(film)
+        const chip = visibleTexts(page).find(item => item.text === "Uncredited")
+        verify(chip)
+        mouseClick(chip)
+        compare(shellFixture.route, "itemDetails")
+        verify(!router.kept.rowKey)
+    }
+
+    function test_backFromATappedChipReturnsToIt() {
+        openDetails(chipFilm())
+        const chip = visibleTexts(page).find(item => item.text === "Fixture Pictures")
+        verify(chip)
+        mouseClick(chip)
+        compare(collectionOpens, [["studio", "Fixture Pictures"]])
+        shellFixture.pop()
+        tryVerify(() => page.focusZone === "metadata" && selectedChips().join() === "Fixture Pictures")
     }
 
     function test_typeLabelsCoverProviderSchemaAndPassThroughUnknown() {
@@ -457,6 +696,38 @@ TestCase {
         compare(page.metadataLine(), "2024 / Collection")
         const boxPlayed = findChild(page, "detailPlayedAction")
         verify(boxPlayed !== null && boxPlayed.visible)
+    }
+
+    // The backdrop of a source that sends its token as a header has no
+    // address Qt can load.
+    function test_protectedBackdropLoads() {
+        const film = {
+            "movieId": "01234567:protected-film",
+            "itemType": "Movie",
+            "title": "Horizon Drift",
+            "posterTag": "poster",
+            "backdropTag": "backdrop",
+            "playable": true
+        }
+        const lanes = [
+                  {
+                      "w": 1440,
+                      "h": 900,
+                      "art": "detailBackdrop"
+                  },
+                  {
+                      "w": 412,
+                      "h": 915,
+                      "art": "detailCompactArt"
+                  }
+              ]
+        for (const lane of lanes) {
+            openDetails(film, lane.w, lane.h, 100)
+            const picture = findChild(page, lane.art)
+            verify(picture)
+            tryCompare(picture, "status", Image.Ready)
+            page.destroy()
+        }
     }
 
     function test_artworkVisibleOnEveryLaneAndUnchangedAt1080p() {

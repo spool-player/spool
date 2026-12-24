@@ -3,6 +3,9 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import "../theme"
 import "../primitives"
+import "../primitives/ItemTypes.js" as ItemTypes
+import "ItemActivation.js" as ItemActivation
+import "RoutePolicy.js" as RoutePolicy
 
 FocusScope {
     id: root
@@ -25,8 +28,7 @@ FocusScope {
     readonly property string containerId: String(context && context.containerId || "")
     readonly property bool libraryContext: Boolean(context.library)
     property bool showingHiddenLibraries: false
-    readonly property string entryId: String(context && context.entryId || item && (item.playlistItemId || item.entryId)
-                                             || "")
+    readonly property string entryId: String(context && context.entryId || RoutePolicy.entryIdFor(item))
     readonly property string editorContainerId: itemType === "Playlist" || itemType === "BoxSet" ? itemId : containerId
     signal closed
     readonly property int windowWidth: root.Window.window ? root.Window.window.width : 1920
@@ -49,10 +51,9 @@ FocusScope {
                                                     === "resumeItems"
     readonly property bool partialEpisode: itemType === "Episode" && hasProgress && !playedState
     readonly property bool actionable: itemId.length > 0
-    readonly property bool queueable: Boolean(actionable && item && item.playable !== false)
-    readonly property string currentViewKind: String(Browse.viewKind || "")
-    readonly property bool inPlaylist: currentViewKind === "playlist"
-    readonly property bool inCollection: currentViewKind === "boxset" || currentViewKind === "collection"
+    readonly property bool queueable: actionable && ItemTypes.isPlayable(item)
+    readonly property bool inPlaylist: containerId.length > 0 && Browse.viewKind === "playlist"
+    readonly property bool inCollection: containerId.length > 0 && Browse.viewKind === "boxset"
     readonly property bool collectionEligible: actionable && (itemType === "Movie" || itemType === "Series" || itemType
                                                               === "Episode")
 
@@ -178,6 +179,24 @@ FocusScope {
             menuOptions = options
             return true
         }
+        const playKind = ItemActivation.playKind(item)
+        if (playKind) {
+            const resumable = ItemTypes.canResume(item)
+            options.push({
+                             action: "play",
+                             icon: "play_arrow",
+                             label: resumable ? "Resume" : "Play",
+                             checked: false
+                         })
+            // A show or season plays whichever episode is next.
+            if (resumable && playKind === "item")
+                options.push({
+                                 action: "playFromStart",
+                                 icon: "replay",
+                                 label: "Play from beginning",
+                                 checked: false
+                             })
+        }
         if (continueWatchingContext && actionable)
             options.push({
                              action: "details",
@@ -294,6 +313,16 @@ FocusScope {
                              label: String(rowActions[index].label || ""),
                              checked: false
                          })
+        // It cannot be undone, so it sits apart from the common entries.
+        if (actionable && (inPlaylist || inCollection) && Sources.collectionEditingAvailable(containerId))
+            (Metrics.mobileLayout ? last : options).push({
+                                                             action: "removeEntry",
+                                                             destructive: Metrics.mobileLayout,
+                                                             icon: "remove_circle_outline",
+                                                             label: inPlaylist ? "Remove from playlist" :
+                                                                                 "Remove from collection",
+                                                             checked: false
+                                                         })
         if (itemType !== "Series" && itemType !== "Season" && item && (item.movieId || item.id || item.title || item.displayTitle
                                                                        || item.seriesName))
             options.push({
@@ -405,7 +434,11 @@ FocusScope {
             closeMenu()
             return
         }
-        if (action === "details") {
+        if (action === "play" || action === "playFromStart") {
+            ItemActivation.play(item, entryId, App, context.model, Number(context.index || 0), action
+                                === "playFromStart")
+
+        } else if (action === "details") {
             shell.openDetailsAt(context.model, Number(context.index || 0), "resume", String(context.returnRoute
                                                                                             || "home"))
         } else if (action === "series") {
@@ -440,6 +473,8 @@ FocusScope {
             ItemState.setFavorite(itemId, !favoriteState)
         } else if (action === "download") {
             shell.openDownloads(itemId, anchorItem, false, item)
+        } else if (action === "removeEntry") {
+            CollectionEditing.removeItem(containerId, itemId, entryId)
         } else if (action === "collectionEditor") {
             shell.openCollectionEditor(editorContainerId, itemType === "Playlist" || itemType === "BoxSet" ? String(
                                                                                                                  item.title

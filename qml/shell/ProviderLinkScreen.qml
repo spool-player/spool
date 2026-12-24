@@ -30,6 +30,8 @@ FocusScope {
     property string footnote: ""
     property bool linkOpened: false
     readonly property bool desktop: !Platform.isTV && !Platform.isAndroid
+    onChoicesChanged: if (choices.length)
+                          panel.resetNotice()
     onCodeChanged: {
         if (code && linkUrl && desktop && !linkOpened) {
             linkOpened = true
@@ -85,10 +87,17 @@ FocusScope {
             wrapMode: Text.WordWrap
         }
         ProviderCodePanel {
+            id: panel
             Layout.fillWidth: true
             visible: !!root.code
             code: root.code
-            instructions: root.linkUrl ? (root.instructions || "On your phone or computer, go to") : root.instructions
+            instructions: {
+                if (root.instructions || !root.linkUrl)
+                    return root.instructions
+                return Platform.isTV ? qsTr(
+                                           "Scan the code, or open the link on your phone or computer and enter this code.") :
+                                       qsTr("Open the link on your phone or computer and enter this code.")
+            }
             linkUrl: root.linkUrl
         }
         RowLayout {
@@ -196,16 +205,28 @@ FocusScope {
                 onClicked: Qt.openUrlExternally(root.linkUrl)
             }
             ActionButton {
+                id: retry
                 visible: root.retryVisible
+                readonly property bool ready: Platform.isTV && visible && enabled && !!root.code
+                onReadyChanged: if (ready) {
+                                    Qt.callLater(() => {
+                                        if (ready && !back.activeFocus)
+                                            InputKeys.focus(retry)
+                                    })
+                                }
                 iconName: "refresh"
                 text: "Get a new code"
                 enabled: !root.busy
-                onClicked: root.retryRequested()
+                onClicked: {
+                    panel.resetNotice()
+                    root.retryRequested()
+                }
             }
             ActionButton {
+                id: back
                 visible: !!root.backText
                 text: root.backText
-                kind: "flat"
+                kind: "secondary"
                 onClicked: root.backRequested()
             }
         }

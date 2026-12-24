@@ -13,8 +13,7 @@ QtObject {
     property double exitArmedAt: 0
 
     signal homeRequested
-    // Another page is in front now.
-    signal pageShown
+    signal popRequested(string fallback)
     signal exitHinted
 
     function back() {
@@ -26,19 +25,22 @@ QtObject {
             return true
         const route = Router.route
         if (route === "itemDetails") {
-            Router.pop(String((Router.args || ({})).returnRoute || "libraryGrid"))
-            pageShown()
+            popRequested(String((Router.args || ({})).returnRoute || "libraryGrid"))
             return true
         }
         if (route === "libraryGrid") {
-            homeRequested()
+            // A genre or studio opened from a title goes back to the title.
+            const below = Router.stack[Router.stack.length - 1]
+            if (below && below.route === "itemDetails")
+                popRequested("home")
+            else
+                homeRequested()
             return true
         }
         if (route === "home" || (!signedIn && !Router.canPop && (route === "addProvider" || route === "accounts")))
             return backAtRoot()
         if (Router.canPop) {
-            Router.pop(route === "personDetails" ? "itemDetails" : "home")
-            pageShown()
+            popRequested(route === "personDetails" ? "itemDetails" : "home")
             return true
         }
         return false

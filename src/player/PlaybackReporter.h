@@ -22,7 +22,11 @@ public:
 
     void start(const PlaybackSession& session, double playbackRate, int volume, bool muted);
     bool setStreamIndexes(int audioStreamIndex, int subtitleStreamIndex);
-    void reportProgress(qint64 positionTicks, bool paused, double playbackRate, int volume, bool muted);
+    // `reason` is one of the contract's report reasons. A reason other than
+    // the periodic "tick" reaches the source even when its report is retried
+    // or overtaken by a tick.
+    void reportProgress(qint64 positionTicks, bool paused, double playbackRate, int volume, bool muted,
+        const QString& reason = QStringLiteral("tick"), bool buffering = false, qint64 runtimeTicks = 0);
     bool retryingProgress() const
     {
         return m_progressRetryTimer.isActive();
@@ -30,7 +34,8 @@ public:
     // Queue, repeat and shuffle stay truthful across progress reports; group
     // playback reports an empty repeat mode.
     bool setQueue(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
-    quint64 stop(qint64 positionTicks, bool failed, double playbackRate = 1.0, bool watched = false);
+    quint64 stop(qint64 positionTicks, bool failed, double playbackRate = 1.0, bool watched = false,
+        const QString& transition = {});
     // A stop report is on its way. One waiting to be retried does not count.
     bool stopInFlight() const;
     // Wait for a sent stop, or retire its retry before a newer write.
@@ -47,6 +52,11 @@ signals:
     void stopSettled(quint64 reportId);
     // The source has the stop, so its saved state now includes this session.
     void stopAccepted(quint64 reportId);
+    // The source says the running session is over, and why.
+    void endedBySource(const QVariantMap& issue);
+    // The source says what it holds for the item. `reportId` is the stop it
+    // answers, or zero.
+    void userStateReceived(const QString& itemId, const UserState& state, quint64 reportId);
 
 private:
     struct Report {
@@ -64,6 +74,8 @@ private:
         bool watched = false;
         bool stopFinished = false;
         bool stopRetryWaiting = false;
+        // The source ended the play, so its reports are not sent again.
+        bool ended = false;
         QList<std::function<void()>> waiting;
     };
     using ReportPtr = std::shared_ptr<Report>;
@@ -73,6 +85,7 @@ private:
     void sendStopIfReady(const ReportPtr& report);
     void sendStop(const ReportPtr& report, int attempt);
     void finishStop(const ReportPtr& report);
+    void takeReply(const ReportPtr& report, const PlaybackReply& reply);
     bool contextCurrent(const ReportPtr& report) const;
 
     QPointer<PlaybackSource> m_api;
@@ -91,6 +104,7 @@ private:
     bool m_startMuted = false;
     bool m_pendingMuted = false;
     bool m_progressPending = false;
+    PlaybackReportDetails m_pendingDetails;
 };
 
 } // namespace Spool

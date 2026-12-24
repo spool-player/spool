@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../media/MediaTypes.h"
+#include "PlaybackReply.h"
 
 #include <QCoroTask>
 
@@ -57,8 +58,10 @@ public:
     // Turns an item into something mpv can open: the URL, its streams, and
     // where to start. `forceTranscode` asks a source that can re-encode to
     // do so after a direct stream failed to decode; a source that cannot
-    // ignores it.
-    virtual QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode) = 0;
+    // ignores it. `autoAdvance` says Spool moved to this item by itself or by
+    // "next", so a source may reuse the viewer's last choice, not ask again.
+    virtual QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode, bool autoAdvance = false)
+        = 0;
     // Intro and credit markers; empty for a source without them.
     virtual QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString itemId) = 0;
 
@@ -66,12 +69,13 @@ public:
     // past the one the viewer started.
     virtual QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString seriesId) = 0;
 
-    virtual QCoro::Task<void> reportPlaybackStart(PlaybackSession session, double playbackRate, int volume, bool muted)
+    virtual QCoro::Task<PlaybackReply> reportPlaybackStart(
+        PlaybackSession session, double playbackRate, int volume, bool muted)
         = 0;
-    virtual QCoro::Task<void> reportPlaybackProgress(
+    virtual QCoro::Task<PlaybackReply> reportPlaybackProgress(
         PlaybackSession session, qint64 positionTicks, bool paused, double playbackRate, int volume, bool muted)
         = 0;
-    virtual QCoro::Task<void> reportPlaybackStopped(
+    virtual QCoro::Task<PlaybackReply> reportPlaybackStopped(
         PlaybackSession session, qint64 positionTicks, bool failed, double playbackRate)
         = 0;
 

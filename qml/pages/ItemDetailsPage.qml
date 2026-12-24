@@ -4,8 +4,10 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
+import "../primitives/Artwork.js" as Artwork
 import "../primitives/ItemTypes.js" as ItemTypes
 import "../primitives/ModelAccess.js" as ModelAccess
+import "../shell/ItemActivation.js" as ItemActivation
 import "../shell/RoutePolicy.js" as RoutePolicy
 import "SourceChoices.js" as SourceChoices
 
@@ -20,7 +22,7 @@ FocusScope {
     readonly property var similarRow: detailRowsLoader.item ? detailRowsLoader.item.similarRow : null
     readonly property var seasonPickerList: seasonPickerPanel.menuList
     readonly property var sourcePickerList: sourcePickerPanel.menuList
-    readonly property var routeContext: RoutePolicy.detailsContext(shell ? shell.routeArgs : ({}), Browse.items)
+    readonly property var routeContext: RoutePolicy.detailsContext(shell ? shell.routeArgs : ({}), Browse)
     readonly property var itemModel: routeContext.model
     readonly property int selectedIndex: routeContext.index
     readonly property var routeItem: routeContext.item
@@ -247,8 +249,14 @@ FocusScope {
                                                                       []
     property string providerActionsStatus: ""
     property bool canEditCollection: false
-    readonly property string actionContainerId: itemModel === Browse.items ? String(Browse.containerId || "") : ""
-    readonly property string actionEntryId: String(routeItem.playlistItemId || "")
+    readonly property string actionEntryId: routeContext.entryId
+    // The list this title can be taken out of: the one it was opened from,
+    // while that still holds it. Looked up when it is needed, because rows can
+    // change without the list announcing it.
+    function actionContainer() {
+        return RoutePolicy.modelIndexForItemId(itemModel, routeItem.movieId, selectedIndex, actionEntryId) >= 0
+                ? routeContext.containerId : ""
+    }
     onOverflowOpenChanged: {
         if (overflowOpen)
             loadProviderActions()
@@ -265,7 +273,7 @@ FocusScope {
                                                                                                                          || ""))
         providerActions = []
         providerActionsStatus = "Loading provider actions…"
-        providerActionsRequest = Sources.requestItemActions(String(item.movieId || ""), typeText, actionContainerId,
+        providerActionsRequest = Sources.requestItemActions(String(item.movieId || ""), typeText, actionContainer(),
                                                             actionEntryId)
     }
     Connections {
@@ -446,13 +454,16 @@ FocusScope {
         property int currentRow: 0
         property int currentChip: 0
         property bool browsing: false
+        // On a chip because Back returned to it: the next Back keeps going.
+        property bool returned: false
         readonly property bool hasRows: rows && rows.length > 0
-        signal activated(string kind, var value)
+        signal activated(var row, var value)
         signal leaveUp
         signal leaveDown
 
         function focusPanel() {
             browsing = false
+            returned = false
             InputKeys.focus(panel)
         }
 
@@ -479,6 +490,23 @@ FocusScope {
             }
             currentRow = Math.max(0, Math.min(currentRow, rows.length - 1))
             currentChip = Math.max(0, Math.min(currentChip, Math.max(0, rowValues(currentRow).length - 1)))
+        }
+
+        function chipKey(row, value) {
+            return String(row.kind || "") + ":" + chipText(value)
+        }
+
+        // Selects the chip `key` names, if it is here.
+        function selectChip(key) {
+            for (let row = 0; hasRows && row < rows.length; ++row) {
+                const chip = Array.from(rowValues(row)).findIndex(value => chipKey(rows[row], value) === key)
+                if (chip >= 0) {
+                    currentRow = row
+                    currentChip = chip
+                    return true
+                }
+            }
+            return false
         }
 
         function moveRow(delta) {
@@ -511,7 +539,7 @@ FocusScope {
             const values = rowValues(currentRow)
             if (values.length <= 0)
                 return false
-            activated(rows[currentRow].kind || "", values[currentChip])
+            activated(rows[currentRow], values[currentChip])
             return true
         }
 
@@ -523,6 +551,9 @@ FocusScope {
         function routeKey(key, phase, repeat) {
             if (!hasRows)
                 return false
+            // Back is offered here before back() is asked.
+            if (!InputKeys.isBack(key))
+                returned = false
             normalizeSelection()
             if (!browsing) {
                 if (key === Qt.Key_Up) {
@@ -554,7 +585,7 @@ FocusScope {
         }
 
         function back() {
-            if (!browsing)
+            if (!browsing || returned)
                 return false
             leaveBrowse()
             return true
@@ -625,7 +656,7 @@ FocusScope {
                                         id: chipMouse
                                         anchors.fill: parent
                                         hoverEnabled: true
-                                        onClicked: panel.activated(rowDelegate.modelData.kind || "", modelData)
+                                        onClicked: panel.activated(rowDelegate.modelData, modelData)
                                     }
                                 }
                             }
@@ -714,6 +745,7 @@ FocusScope {
             enterRoute(false)
         else {
             overflowOpen = false
+            returnChip = ""
             Content.cancelDetailRequests()
             App.cancelEpisodicPlaybackSelection()
         }
@@ -722,7 +754,7 @@ FocusScope {
     onActiveFocusChanged: {
         if (activeFocus) {
             Qt.callLater(function () {
-                if (root.routeActive && root.activeFocus && root.focusZone === "actions")
+                if (root.routeActive && root.activeFocus && root.focusZone === "actions" && !root.focusReturnChip())
                     root.focusDefaultAction()
             })
         }
@@ -764,16 +796,40 @@ FocusScope {
         enteredItemId = id
         heldOverviewHeight = 0
         heldCreditsHeight = 0
+        returnChip = ""
         seasonPickerOpen = false
         overflowOpen = false
         if (routeActive)
             enterRoute(true)
     }
+    // The chip that led away from this page, until Back has put the focus on
+    // it again. A rebuilt page has no chips before its details load.
+    property string returnChip: ""
+
     function enterRoute(resetFocus) {
         syncUserState()
-        if (resetFocus)
-            focusDefaultAction()
+        if (resetFocus) {
+            const marked = String(shell && shell.routeArgs.rowKey || "")
+            if (marked.length > 0) {
+                returnChip = marked
+                Router.checkpoint({
+                                      "rowKey": ""
+                                  })
+            }
+            if (!focusReturnChip())
+                focusDefaultAction()
+        }
         scheduleActiveRouteRefresh()
+    }
+
+    function focusReturnChip() {
+        if (returnChip.length <= 0 || !metadataPanel.selectChip(returnChip))
+            return false
+        returnChip = ""
+        focusNamedZone("metadata")
+        metadataPanel.browsing = true
+        metadataPanel.returned = true
+        return true
     }
 
     function scheduleActiveRouteRefresh() {
@@ -1131,6 +1187,7 @@ FocusScope {
         if (detailsFlick)
             detailsFlick.contentY = 0
         actionIndex = 0
+        metadataPanel.browsing = false
         focusNamedZone("actions")
     }
 
@@ -1307,13 +1364,8 @@ FocusScope {
     }
 
     function playItem(itemId, fromStart) {
-        // The model can change after this page was opened. Resolve the ID
-        // again at activation, and fetch it directly if it has left the model.
-        const index = RoutePolicy.modelIndexForItemId(itemModel, itemId, selectedIndex)
-        if (index >= 0)
-            App.playFromModel(itemModel, index, fromStart === true)
-        else
-            App.playItemId(itemId, fromStart === true)
+        const own = itemId === RoutePolicy.itemIdFor(routeItem)
+        ItemActivation.playItem(App, itemId, own ? actionEntryId : "", itemModel, selectedIndex, fromStart)
     }
 
     function playDetailContext(shuffled) {
@@ -1407,7 +1459,7 @@ FocusScope {
 
     function runProviderAction(actionId) {
         closeOverflow()
-        Sources.runItemAction(actionId, String(item.movieId || ""), typeText, actionContainerId, actionEntryId)
+        Sources.runItemAction(actionId, String(item.movieId || ""), typeText, actionContainer(), actionEntryId)
     }
 
     function openCollectionEditor() {
@@ -1490,10 +1542,11 @@ FocusScope {
         App.openNamedCollection(kind, name, typeText === "MusicAlbum" || typeText === "MusicArtist" || typeText
                                 === "Audio" ? "music" : "")
         if (shell)
-            shell.replaceRoute("libraryGrid")
+            shell.pushRoute("libraryGrid")
     }
 
     function routeKey(key, phase, repeat) {
+        returnChip = ""
         if (seasonPickerOpen)
             return seasonPickerList ? seasonPickerList.routeKey(key, phase, repeat) : true
         if (sourcePickerOpen)
@@ -1632,8 +1685,10 @@ FocusScope {
         if (focusZone === "extras")
             return extrasRow.longPress()
         return focusZone === "actions" && shell ? shell.openItemMenu(item, orderedActions()[actionIndex], {
+                                                                         "model": itemModel,
+                                                                         "index": selectedIndex,
                                                                          "deferBackdropDismissal": true,
-                                                                         "containerId": actionContainerId,
+                                                                         "containerId": actionContainer(),
                                                                          "containerTitle": String(Browse.title || ""),
                                                                          "entryId": actionEntryId
                                                                      }) : false
@@ -1842,7 +1897,13 @@ FocusScope {
         return String(value.name || value.title || value.value || "")
     }
 
-    function activateMetadata(kind, value) {
+    function activateMetadata(row, value) {
+        const kind = String(row.kind || "")
+        if (kind === "person" ? !(value && value.id) : !chipText(value))
+            return
+        Router.checkpoint({
+                              "rowKey": metadataPanel.chipKey(row, value)
+                          })
         if (kind === "genre" || kind === "studio")
             openNamedCollection(kind, value)
         else if (kind === "person")
@@ -1870,8 +1931,9 @@ FocusScope {
 
     Image {
         id: backdrop
+        objectName: "detailBackdrop"
         anchors.fill: parent
-        source: root.showCompactArt ? "" : root.backgroundArt
+        source: root.showCompactArt ? "" : Artwork.source(root.backgroundArt)
         visible: !root.showCompactArt
         fillMode: Image.PreserveAspectCrop
         opacity: status === Image.Ready ? 0.34 : 0
@@ -1981,8 +2043,9 @@ FocusScope {
 
                     Image {
                         id: compactArtImage
+                        objectName: "detailCompactArt"
                         anchors.fill: parent
-                        source: root.compactHeaderArt
+                        source: Artwork.source(root.compactHeaderArt)
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         cache: true
@@ -2284,7 +2347,9 @@ FocusScope {
                         MetadataPanel {
                             id: metadataPanel
                             rows: root.compactEpisodicDetail ? root.metadataRows.slice(0, 2) : root.metadataRows
-                            onActivated: (kind, value) => root.activateMetadata(kind, value)
+                            onActivated: (row, value) => root.activateMetadata(row, value)
+                            onRowsChanged: if (root.activeFocus && root.focusZone === "actions")
+                                               root.focusReturnChip()
                             onLeaveUp: root.focusActionRow()
                             onLeaveDown: root.focusFirstMediaRow()
                         }
@@ -2772,7 +2837,7 @@ FocusScope {
     TechnicalDetailsBar {
         id: technicalInfoBar
         objectName: "detailTechnicalBar"
-        visible: root.technicalInfo !== null && Theme.technicalMetadataMode === "Always" && hasContent
+        visible: root.technicalInfo !== null && Theme.technicalMetadataMode !== "Hidden" && hasContent
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         width: Math.max(0, parent.width - root.contentMargin)

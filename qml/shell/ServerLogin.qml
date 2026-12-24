@@ -32,12 +32,55 @@ FocusScope {
     readonly property bool lanAvailable: !closed && provider.capabilities.lanProbe === true
     property bool lanSearching: false
     property string error: ""
+    property bool passwordRejected: false
     property string code: ""
     property string secret: ""
     property int generation: 0
     property int validationGeneration: 0
     property int discoveryGeneration: 0
     property int codeGeneration: 0
+    property bool polling: false
+    property int pollDelay: 2000
+    property double firstPollUntil: 0
+    property bool previousCodeFailed: false
+    property int renewalRetries: 0
+    property int applicationState: Qt.application.state
+    readonly property bool onScreen: visible && (!Window.window || (Window.window.visible && Window.window.visibility
+                                                                    !== Window.Minimized))
+    readonly property bool codeActive: onScreen && !alternateActive && !closed && step === "account" && (
+                                           applicationState === Qt.ApplicationActive || (applicationState
+                                                                                         === Qt.ApplicationInactive &&
+                                                                                         !Platform.isTV &&
+                                                                                         !Platform.isMobile))
+    readonly property string serverAddress: server.server || ""
+    onServerAddressChanged: password.text = ""
+
+    // Timers can be suspended with the app. Check the elapsed time again
+    // on return, even if the expiry timer never got to run.
+    property double awaySince: 0
+    readonly property bool away: !onScreen || applicationState !== Qt.ApplicationActive
+    onAwayChanged: {
+        if (away) {
+            password.secretVisible = false
+            awaySince = Date.now()
+        } else {
+            if (awaySince && Date.now() - awaySince >= passwordExpiry.interval)
+                password.text = ""
+            awaySince = 0
+        }
+    }
+    Timer {
+        id: passwordExpiry
+        objectName: "passwordExpiry"
+        interval: 5 * 60 * 1000
+        running: root.away && !!password.text
+        onTriggered: password.text = ""
+    }
+
+    onClosedChanged: if (closed) {
+                         password.text = ""
+                         cancelCode()
+                     }
     readonly property bool closed: !provider || provider.closed
     readonly property real keyboardInset: {
         if (!Qt.inputMethod.visible)
@@ -76,6 +119,7 @@ FocusScope {
     }
 
     onErrorChanged: {
+        passwordRejected = false
         if (root.step !== "account" || !root.error.length)
             return
         Qt.callLater(() => {
@@ -205,14 +249,17 @@ FocusScope {
             }
         })
     }
+    // A provider still rejects with its stable code. Use the per-request
+    // cause only when presenting the final failure to the viewer.
+    function request(operation, args) {
+        const pending = provider.request(operation, args)
+        return pending.catch(reason => {
+            throw reason === "network_error" && pending.networkCause ? pending.networkCause : reason
+        })
+    }
     function fail(value) {
         busy = false
-        error = errorMessages[value] || ({
-                                             http_401: "Wrong username or password",
-                                             invalid_credentials: "Wrong username or password",
-                                             invalid_server: "Enter a valid server address",
-                                             origin_denied: "This server address was not allowed"
-                                         })[value] || "Couldn't reach the server. Try again."
+        error = errorMessages[value] || SignIn.errorMessage(value)
     }
     function connect(input) {
         if (busy || closed || !String(input).trim())
@@ -233,16 +280,16 @@ FocusScope {
             return provider.allowOrigin(candidate).then(() => {
                 if (!current())
                     return null
-                return provider.request("probe", {
-                                            server: candidate
-                                        }).catch(reason => {
-                                            if (!current())
-                                                return null
-                                            if (reason !== "cancelled" && reason !== "origin_denied" && index + 1
-                                                    < candidates.length)
-                                                return attempt(candidates, index + 1)
-                                            throw reason
-                                        })
+                return request("probe", {
+                                   server: candidate
+                               }).catch(reason => {
+                                   if (!current())
+                                       return null
+                                   if (reason !== "cancelled" && reason !== "origin_denied" && index + 1
+                                           < candidates.length)
+                                       return attempt(candidates, index + 1)
+                                   throw reason
+                               })
             })
         }
         provider.request("serverCandidates", {
@@ -271,47 +318,103 @@ FocusScope {
         const stamp = generation
         busy = true
         error = ""
-        password.text = ""
-        provider.request("authenticate", {
-                             server: server.server,
-                             username: name,
-                             password: value
-                         }).then(account => {
-                             if (stamp === generation && !closed)
-                                 provider.complete(account)
-                         }, reason => {
-                             if (stamp === generation && !closed)
-                                 fail(reason)
-                         })
+        // Pause linking while a password is being tried. A pending poll
+        // must not complete a second sign-in or replace the code mid-try.
+        if (polling) {
+            ++codeGeneration
+            polling = false
+        }
+        password.secretVisible = false
+        request("authenticate", {
+                    server: server.server,
+                    username: name,
+                    password: value
+                }).then(account => {
+                    if (stamp === generation && !closed) {
+                        cancelCode()
+                        password.text = ""
+                        provider.complete(account)
+                    }
+                }, reason => {
+                    if (stamp !== generation || closed)
+                        return
+                    fail(reason)
+                    passwordRejected = reason === "http_401" || reason === "invalid_credentials"
+                    // Respect someone already correcting the name during the request.
+                    if (visible && step === "account" && !alternateActive) {
+                        if (!usernameField.text.trim())
+                            usernameField.focusForCorrection()
+                        else if (!usernameField.editing)
+                            password.focusForCorrection()
+                    }
+                })
     }
-    function cancelCode() {
+    function cancelCode(renewing = false) {
+        if (!renewing) {
+            codePanel.resetNotice()
+            previousCodeFailed = false
+            renewalRetries = 0
+        }
         ++codeGeneration
-        codePoll.stop()
+        polling = false
+        pollDelay = 2000
         code = ""
         secret = ""
     }
-    function startCode() {
+    function startCode(renewing = false) {
         if (busy || closed)
             return
-        cancelCode()
+        cancelCode(renewing)
         const stamp = codeGeneration
         busy = true
         error = ""
-        provider.request(codeStartOperation, {
-                             server: server.server
-                         }).then(result => {
-                             if (stamp !== codeGeneration || closed)
-                                 return
-                             code = result.code
-                             secret = result.secret
-                             busy = false
-                             codePoll.start()
-                         }, reason => {
-                             if (stamp === codeGeneration && !closed)
-                                 fail(reason)
-                         })
+        request(codeStartOperation, {
+                    server: server.server
+                }).then(result => {
+                    if (stamp !== codeGeneration || closed)
+                        return
+                    code = result.code
+                    secret = result.secret
+                    // The first poll may be minutes late after switching apps.
+                    firstPollUntil = Date.now() + 30000
+                    renewalRetries = 0
+                    busy = false
+                }, reason => {
+                    if (stamp !== codeGeneration || closed)
+                        return
+                    // A restarting server can briefly return a proxy's 404.
+                    // Wait 4, 8, 16 and 32 seconds before giving up.
+                    if (renewing && renewalRetries < 4) {
+                        pollDelay = 4000 * Math.pow(2, renewalRetries);
+                        ++renewalRetries
+                        busy = false
+                        return
+                    }
+                    renewalRetries = 0
+                    if (reason === "http_404") {
+                        busy = false
+                        error = qsTr("Could not get a code from the server. Try again later.")
+                    } else {
+                        fail(reason)
+                    }
+                })
+    }
+    function expiredCode() {
+        const immediate = Date.now() < firstPollUntil
+        if (immediate && previousCodeFailed) {
+            cancelCode()
+            error = qsTr("The server rejected two new codes. Try again later.")
+            if (!usernameField.editing && !password.editing)
+                InputKeys.focus(codeButton)
+            return
+        }
+        previousCodeFailed = immediate
+        startCode(true)
     }
     function pollCode() {
+        if (!codeActive || busy || polling || !secret)
+            return
+        polling = true
         const stamp = codeGeneration
         provider.request(codePollOperation, {
                              server: server.server,
@@ -321,28 +424,41 @@ FocusScope {
                                  return
                              if (result.authenticated) {
                                  cancelCode()
+                                 password.text = ""
                                  provider.complete(result.account)
-                             } else
-                                 codePoll.start()
-                         }, () => {
-                             if (stamp === codeGeneration && !closed)
-                                 codePoll.start()
+                             } else if (result.expired) {
+                                 expiredCode()
+                             } else {
+                                 firstPollUntil = 0
+                                 pollDelay = 2000
+                                 polling = false
+                             }
+                         }, reason => {
+                             if (stamp !== codeGeneration || closed)
+                                 return
+                             if (reason === "http_404" || reason === "http_410") {
+                                 expiredCode()
+                             } else {
+                                 firstPollUntil = 0
+                                 pollDelay = Math.min(30000, pollDelay * 2)
+                                 polling = false
+                             }
                          })
     }
     function retryAvailability() {
         const stamp = generation
         busy = true
-        provider.request("probe", {
-                             server: server.server
-                         }).then(result => {
-                             if (stamp === generation && !closed) {
-                                 server = result
-                                 busy = false
-                             }
-                         }, reason => {
-                             if (stamp === generation && !closed)
-                                 fail(reason)
-                         })
+        request("probe", {
+                    server: server.server
+                }).then(result => {
+                    if (stamp === generation && !closed) {
+                        server = result
+                        busy = false
+                    }
+                }, reason => {
+                    if (stamp === generation && !closed)
+                        fail(reason)
+                })
     }
     function back() {
         if (alternateActive) {
@@ -413,8 +529,10 @@ FocusScope {
     }
     Timer {
         id: codePoll
-        interval: 2000
-        onTriggered: root.pollCode()
+        objectName: "signInCodePoll"
+        running: root.codeActive && !root.busy && !root.polling && (!!root.secret || root.renewalRetries > 0)
+        interval: root.pollDelay
+        onTriggered: root.renewalRetries > 0 ? root.startCode(true) : root.pollCode()
     }
 
     Flickable {
@@ -546,6 +664,8 @@ FocusScope {
                         providerIcon: root.installedModule ? root.installedModule.iconUrl : ""
                         badgeIcon: modelData.hasPassword ? "lock" : ""
                         onAccepted: {
+                            if (usernameField.text !== modelData.name)
+                                password.text = ""
                             usernameField.text = modelData.name
                             if (modelData.hasPassword)
                                 password.focusRow()
@@ -555,41 +675,40 @@ FocusScope {
                     }
                 }
             }
-            AppText {
-                visible: root.step === "account"
-                text: "Username"
-                font.weight: Font.Medium
-            }
             TextFieldRow {
                 id: usernameField
                 Layout.fillWidth: true
                 visible: root.step === "account"
-                accessibleName: "Username"
+                label: "Username"
                 inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 enterKeyType: Qt.EnterKeyNext
                 onAccepted: password.focusRow()
             }
-            AppText {
-                visible: root.step === "account"
-                text: "Password"
-                font.weight: Font.Medium
-            }
             TextFieldRow {
                 id: password
                 objectName: "signInPassword"
+                onTextChanged: if (!text && root.passwordRejected)
+                                   root.error = ""
                 Layout.fillWidth: true
                 visible: root.step === "account"
-                accessibleName: "Password"
+                label: "Password"
                 echoMode: TextInput.Password
                 inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                 enterKeyType: Qt.EnterKeyGo
-                onAccepted: root.signIn(usernameField.text, text)
+                onAccepted: {
+                    if (!usernameField.text.trim())
+                        usernameField.focusRow()
+                    else if (submit.enabled)
+                        submit.clicked()
+                }
             }
-            RowLayout {
+            Rectangle {
                 id: accountError
                 Layout.fillWidth: true
                 visible: root.step === "account" && root.error.length > 0
-                spacing: Metrics.scaled(8)
+                color: Theme.errorPanel
+                radius: Theme.radiusMedium
+                implicitHeight: Math.max(errorIcon.height, errorCaption.implicitHeight) + Metrics.scaled(16)
                 Accessible.role: Accessible.AlertMessage
                 Accessible.name: root.error
                 Accessible.description: "Sign-in failed. Review the message and try again."
@@ -598,16 +717,21 @@ FocusScope {
                 onHeightChanged: Qt.callLater(root.revealAccountError)
                 onYChanged: Qt.callLater(root.revealAccountError)
                 MaterialIcon {
-                    Layout.alignment: Qt.AlignTop
-                    Layout.preferredWidth: iconSize
-                    Layout.preferredHeight: iconSize
+                    id: errorIcon
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.margins: Metrics.scaled(8)
                     name: "error_outline"
                     iconSize: Metrics.scaled(24)
                     iconColor: Theme.errorText
                     Accessible.ignored: true
                 }
                 SecondaryText {
-                    Layout.fillWidth: true
+                    id: errorCaption
+                    anchors.left: errorIcon.right
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: Metrics.scaled(8)
                     font.pixelSize: Metrics.bodySizePx
                     text: root.error
                     color: Theme.errorText
@@ -616,6 +740,7 @@ FocusScope {
                 }
             }
             ActionButton {
+                id: submit
                 Layout.fillWidth: true
                 Layout.preferredHeight: Metrics.scaled(56)
                 visible: root.step === "account"
@@ -652,6 +777,7 @@ FocusScope {
                 }
             }
             ActionButton {
+                id: codeButton
                 kind: "secondary"
                 Layout.fillWidth: true
                 visible: root.step === "account" && !!root.codeLabel && root.server[root.codeEnabledField] === true
@@ -661,6 +787,7 @@ FocusScope {
                 onClicked: root.code ? root.cancelCode() : root.startCode()
             }
             ProviderCodePanel {
+                id: codePanel
                 Layout.fillWidth: true
                 visible: !!root.code
                 code: root.code

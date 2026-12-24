@@ -1,5 +1,6 @@
 #include "ArtworkScheduling.h"
 #include "../common/HttpRequest.h"
+#include "../common/StorageSpace.h"
 #include "ArtworkConcurrency.h"
 
 #include <QCryptographicHash>
@@ -25,22 +26,33 @@ QString artworkCacheKey(const QUrl& identity, const QUrl& resolved, const QByteA
     return key;
 }
 
+QUrl artworkKeptUrl(QUrl url, const QByteArray& headers)
+{
+    url.setFragment(StorageSpace::DiskCachePartition::fingerprint(headers));
+    return url;
+}
+
+bool artworkKept(const QUrl& url)
+{
+    return StorageSpace::DiskCachePartition::isFingerprint(url.fragment());
+}
+
 QNetworkRequest artworkNetworkRequest(const QUrl& url, const QByteArray& headers)
 {
-    QNetworkRequest request(url);
+    const bool kept = artworkKept(url);
+    QNetworkRequest request(kept ? url.adjusted(QUrl::RemoveFragment) : url);
     Http::configure(request, 15000, QNetworkRequest::UserVerifiedRedirectPolicy);
     // Qt otherwise caps HTTP/1.1 at six connections, hiding the adaptive limit.
     QHttp1Configuration http1;
     http1.setNumberOfConnectionsPerHost(ArtworkConcurrency::kMaximum);
     request.setHttp1Configuration(http1);
-    if (headers.isEmpty()) {
+    if (headers.isEmpty() || kept) {
         request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferCache);
-        return request;
+    } else {
+        // Qt's disk cache is URL-only, and previews of one play are not kept.
+        request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+        request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
     }
-    // Qt's disk cache is URL-only. Protected images use partitioned memory
-    // keys and must not send credentials to a redirected foreign origin.
-    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
-    request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
     for (const QByteArray& line : headers.split('\n')) {
         const auto colon = line.indexOf(':');
         if (colon > 0)

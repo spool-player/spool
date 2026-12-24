@@ -444,6 +444,21 @@ TestCase {
         compare(activateCalls, 1)
     }
 
+    function test_acceptThatOpensATextFieldDoesNotSwallowTheNextOne() {
+        const accept = {
+            key: Qt.Key_Return,
+            modifiers: Qt.NoModifier,
+            text: ""
+        }
+        verify(keyRouter.dispatch(accept, "press"))
+        compare(activateCalls, 1)
+        keyRouter.textInputActive = true
+        keyRouter.dispatch(accept, "release")
+        keyRouter.textInputActive = false
+        verify(keyRouter.dispatch(accept, "press"))
+        compare(activateCalls, 2)
+    }
+
     function test_acceptOnARowThatOpensAKeyboardWaitsForRelease() {
         textRow.forceActiveFocus()
         compare(keyRouter.Window.activeFocusItem, textRow)
