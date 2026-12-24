@@ -462,10 +462,10 @@ QVariantMap SourceHub::remoteQueueRow(const MovieItem& item) const
     QString subtitle;
     if (item.itemType == QStringLiteral("Episode")) {
         subtitle = item.seriesName;
-        if (item.seasonNumber > 0 && item.episodeNumber > 0) {
+        if (const auto code = itemEpisodeCode(item); !code.isEmpty()) {
             if (!subtitle.isEmpty())
                 subtitle += QStringLiteral(" · ");
-            subtitle += QStringLiteral("S%1E%2").arg(item.seasonNumber).arg(item.episodeNumber);
+            subtitle += code;
         }
     } else if (item.itemType == QStringLiteral("Audio") || item.itemType == QStringLiteral("AudioBook")) {
         subtitle = item.albumArtist;

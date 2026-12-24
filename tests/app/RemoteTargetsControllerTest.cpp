@@ -120,9 +120,13 @@ SPOOL_TEST_MAIN("remote-targets")
         episode.episodeNumber = 5;
         episode.runtimeTicks = 27000000000LL;
         const auto row = hub.remoteQueueRow(episode);
-        require(row.value("subtitle") == "Northern Lights · S2E5"
+        require(row.value("subtitle") == "Northern Lights · S02E05"
                 && row.value("runtimeTicks").toLongLong() == episode.runtimeTicks,
             "queue episode shows series, code and duration");
+
+        episode.episodeNumberEnd = 6;
+        require(hub.remoteQueueRow(episode).value("subtitle") == "Northern Lights · S02E05–E06",
+            "a double episode includes both episode numbers");
 
         MovieItem track;
         track.id = hub.scoped(account, "track");
