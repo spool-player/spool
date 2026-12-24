@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
@@ -285,7 +286,7 @@ AppController::AppController(
             if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs) {
                 m_itemState->refreshFromSource();
                 m_prefetch->expirePages();
-                m_browse->noteContentChanged(true);
+                m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
             }
         });
     }
@@ -315,7 +316,7 @@ AppController::AppController(
             } else if (type == QStringLiteral("userStateStale")) {
                 m_itemState->refreshAccount(accountId);
                 m_prefetch->expirePages();
-                m_browse->noteContentChanged(true);
+                m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
             } else if (type == QStringLiteral("playbackQueueStatus")
                 && payload.value(QStringLiteral("state")).toString() == QStringLiteral("unavailable"))
                 showToast(
@@ -437,7 +438,7 @@ AppController::AppController(
         // once on its return otherwise.
         if (!changedItemId.isEmpty()) {
             m_itemState->noteSourceChange(changedItemId);
-            m_browse->noteContentChanged();
+            m_browse->noteContentChanged(BrowseSessionController::Outdated::OnTheirWay);
             return;
         }
         // No item: an account came or went, or a whole library changed, so
@@ -459,7 +460,13 @@ AppController::AppController(
         if (!rowsKept || state.favorite || libraryQueryFollowsPlays(m_browse->query()))
             m_browse->noteContentChanged();
     });
-    connect(m_browse, &BrowseSessionController::refreshRequested, this, &AppController::refreshBrowse);
+    connect(m_browse, &BrowseSessionController::refreshRequested, this, [this] {
+        // Beginning anew for every change would never let a slow answer in.
+        if (m_firstPageLoad && m_libraryLoadGeneration.isCurrent(*m_firstPageLoad))
+            m_refreshBrowseAgain = true;
+        else
+            refreshBrowse();
+    });
     connect(m_provider, &Provider::sessionStarted, this, [this]() {
         m_home->loadCachedPayload();
         loadLibraries();
@@ -1604,12 +1611,11 @@ void AppController::loadBrowseBlock(int start)
         m_browse->blockFailed(start);
         return;
     }
-    const RequestGeneration::Token loadGeneration = m_libraryLoadGeneration.current();
     const QString cacheKey = m_browse->cacheKey();
     const QVariantMap query = m_libraryQueryPlan.providerQuery;
     Async::runLatest(
         this, m_catalog->fetchBrowsePage(descriptor, start, m_browse->blockSize(), query, std::nullopt),
-        m_libraryLoadGeneration, loadGeneration,
+        m_browse->listing(), m_browse->listing().current(),
         [this, start, cacheKey](const PagedMovieItems& page) { m_browse->applyBlock(start, page, cacheKey); },
         [this, start](const std::exception_ptr& error) {
             if (const QString message = exceptionMessage(error); message != QLatin1String("action_cancelled"))
@@ -2501,17 +2507,26 @@ void AppController::beginBrowse(BrowseLoad mode)
         m_browse->setLoadingMore(true);
     }
 
+    m_firstPageLoad = generation;
+    m_refreshBrowseAgain = false;
+    const auto loaded = [this] {
+        m_firstPageLoad.reset();
+        if (std::exchange(m_refreshBrowseAgain, false))
+            m_browse->noteContentChanged();
+    };
     Async::runLatest(
         this, fetchCurrentBrowsePage(descriptor, m_libraryQueryPlan, 0, 0, std::nullopt, generation),
         m_libraryLoadGeneration, generation,
-        [this, cacheKey](const BrowsePageResult& result) {
+        [this, cacheKey, loaded](const BrowsePageResult& result) {
             m_librarySourceOffset = result.nextSourceOffset;
             showCurrentItemsPage(result.page, cacheKey, false);
+            loaded();
         },
-        [this](const std::exception_ptr& error) {
+        [this, loaded](const std::exception_ptr& error) {
             const QString message = Diagnostics::userError(exceptionMessage(error));
             if (!m_browse->failLoad(message))
                 showPageErrorToast(message);
+            loaded();
         });
 }
 

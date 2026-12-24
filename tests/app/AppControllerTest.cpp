@@ -123,7 +123,7 @@ export function createSource(configuration, sourceHost) {
         search(args) {
             return asAsked('search', () => ({items: Object.values(items).filter(item => item.title === args.query), exhausted: true}));
         },
-        onNow() { return {items: [items['ch1']], exhausted: true}; },
+        onNow() { return asAsked('onNow', () => ({items: [items['ch1']], exhausted: true})); },
         setListing(args) { listing = args.state; return {}; },
         fill(args) {
             for (let i = 20; i < args.count; ++i)
@@ -1161,40 +1161,96 @@ void olderAnswersGetWhatWasAnnounced()
     };
     for (const Page& page : pages) {
         asked(page, " shows a mark announced meanwhile", { { "played", true }, { "favorite", true } });
-        turn(600); // Until the pages that reload for a mark have.
         asked(page, " shows it taken back", { { "played", false }, { "favorite", false } });
-        turn(600);
     }
+}
 
-    // Told only that an item changed, the app has to ask, also when no page has
-    // the item yet.
+// Told only that an item changed, the app has to ask, also when no page has the
+// item yet.
+void searchShowsWhatChangedMeanwhile()
+{
+    Fixture f;
     f.hold("search");
-    search->search("Movie 5");
+    f.app->search()->search("Movie 5");
     waitUntil([&] { return f.heldCalls("search") > 0; }, "a search is on its way");
     f.set("m5", { { "played", true } });
     f.changeItems({ "m5" });
-    turn(1000);
+    waitUntil([&] { return f.asked().contains("m5"); }, "an item that no page has yet is asked for");
     f.release("search");
-    waitUntil([&] { return !search->busy(); }, "the search is answered");
-    require(inList(search->movieResults(), 0).played, "a result shows what changed while it was on its way");
+    const auto *results = f.app->search()->movieResults();
+    waitUntil([&] { return results->count() == 1 && results->movieAt(0).played; },
+        "a result shows what changed while it was on its way");
+}
+
+// The next launch begins with what Home saved.
+void homeSavesWhatWasAnnounced()
+{
+    Fixture f;
+    auto *home = f.app->home();
+    waitUntil([&] { return !home->loading() && home->latestLibraryRows().size() == 1; }, "Home loads");
+    f.hold("latest");
+    f.hold("nextUp");
+    emit f.hub->contentChanged({});
+    waitUntil([&] { return f.heldCalls("latest") && f.heldCalls("nextUp"); }, "its shelves are on their way");
+    f.release("latest"); // Home waits for the other one with it.
+    f.announceState("m1", { { "played", true } });
+    f.release("nextUp");
+    waitUntil([&] { return !home->loading(); }, "they arrive");
+    const auto saved = QCoro::waitFor(f.database.loadHomePayloadAsync(f.hub->homeScopeKey({}), 16));
+    const auto row = saved.value("latestRows").toArray().at(0).toObject().value("items").toArray();
+    require(row.size() == 1 && row.at(0).toObject().value("played").toBool(), "Home is saved as it is shown");
 }
 
 // The rows of a long library come in parts, as they are scrolled to.
 void laterRowsGetWhatWasAnnounced()
 {
     Fixture f;
-    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 700 } }));
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 1500 } }));
     f.openLibrary();
     auto *browse = f.app->browse();
+    waitUntil([&] { return browse->items()->isLoaded(1499); }, "the far end is fetched for the letters");
+    int refreshes = 0;
+    QObject::connect(browse, &BrowseSessionController::refreshRequested, browse, [&] { ++refreshes; });
+    const auto before = f.browses();
     f.hold("browse");
     browse->prefetchVisibleRange(610, 640);
-    waitUntil([&] { return f.heldCalls("browse") > 0; }, "rows further down are on their way");
-    f.set("m622", { { "played", true } });
-    f.announceState("m622", { { "played", true } });
+    waitUntil([&] { return f.heldCalls("browse") == 3; }, "rows further down are on their way, and their neighbours");
+    const QVariantMap mark { { "played", true }, { "favorite", true } };
+    f.set("m622", mark);
+    f.announceState("m622", mark);
+    waitUntil([&] { return f.heldCalls("browse") == 4; }, "a mark has the first page fetched again");
+    for (const int wanted : { 2, 3 }) {
+        f.announceState("m1", { { "favorite", wanted == 2 } });
+        waitUntil([&] { return refreshes == wanted; }, "and so do the next ones");
+    }
+    require(f.heldCalls("browse") == 4, "which wait for that page instead of beginning anew");
     f.release("browse");
-    waitUntil([&] { return browse->items()->isLoaded(622); }, "they arrive");
+    waitUntil([&] { return browse->items()->isLoaded(622); }, "the rows arrive");
     const MovieItem shown = browse->items()->movieAt(622);
-    require(shown.id == f.scoped("m622") && shown.played, "with the mark that was announced meanwhile");
+    require(
+        shown.id == f.scoped("m622") && shown.played && shown.favorite, "with the mark that was announced meanwhile");
+    waitUntil([&] { return refreshes == 4 && !browse->loadingMore(); }, "one refresh follows for all the others");
+    require(f.browses() == before + 5, "and nothing was asked for twice");
+
+    // Too many to ask about one by one, and nothing said of what they are now.
+    QStringList changed;
+    for (int i = 900; i < 1200; ++i)
+        changed.append(QStringLiteral("m%1").arg(i));
+    f.hold("browse");
+    browse->prefetchVisibleRange(1010, 1040);
+    waitUntil([&] { return f.heldCalls("browse") == 3; }, "more rows are on their way");
+    for (const QString& id : std::as_const(changed))
+        f.set(id, { { "played", true } });
+    f.changeItems(changed);
+    f.release("browse");
+    waitUntil(
+        [&] {
+            for (int row = 900; row < 1200; ++row)
+                if (!browse->items()->movieAt(row).played)
+                    return false;
+            return true;
+        },
+        "rows that were on their way show a change nobody described");
 }
 
 // The shelves of Home land together, so one waits for another.
@@ -1206,22 +1262,27 @@ void continueWatchingWaitsWithWhatWasAnnounced()
     auto *rows = home->resumeItems();
     home->refreshPlaybackRows();
     waitUntil([&] { return rows->count() == 1 && !home->loading(); }, "Continue Watching loads");
-    turn(700);
+    // Each answer brings a film more, which tells that it has arrived.
+    f.set("m2", { { "resumeTicks", "100000000" } });
     f.hold("nextUp");
     home->refreshPlaybackRows();
-    waitUntil([&] { return f.heldCalls("nextUp") == 1; }, "the other shelf keeps it waiting");
+    waitUntil([&] { return f.heldCalls("nextUp") > 0; }, "the other shelf keeps it waiting");
     f.announceState("m1", { { "played", false }, { "resumeTicks", "300000000" } });
     require(rows->get(0).resumeTicks == 300'000'000, "the announced position shows at once");
     f.release("nextUp");
-    turn(300);
-    require(rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000, "and the older answer leaves it");
+    waitUntil([&] { return rows->count() == 2; }, "the older answer arrives");
+    require(rows->get(0).resumeTicks == 300'000'000, "and leaves it");
+    f.set("m3", { { "resumeTicks", "100000000" } });
     f.hold("nextUp");
     home->refreshPlaybackRows();
-    waitUntil([&] { return f.heldCalls("nextUp") == 1; }, "it waits once more");
+    waitUntil([&] { return f.heldCalls("nextUp") > 0; }, "it waits once more");
     f.announceState("m1", { { "played", true }, { "resumeTicks", "0" } });
     f.release("nextUp");
-    turn(300);
-    require(rows->count() == 0, "nor does one bring back what was watched to the end meanwhile");
+    const auto lists = [&](const char *id) {
+        return std::ranges::any_of(rows->movies(), [&](const MovieItem& item) { return item.id == f.scoped(id); });
+    };
+    waitUntil([&] { return lists("m3"); }, "the next one arrives");
+    require(!lists("m1"), "nor does one bring back what was watched to the end meanwhile");
 }
 
 // What a source answers to a report reaches the cards like anything else it
@@ -1550,24 +1611,37 @@ void failedRemovalKeepsViewer()
         f.ledger->overlay(copy);
         return copy.favorite;
     };
+    // As Home's page does.
     const auto *onNow = f.app->liveTv()->onNow();
+    QObject::connect(f.app->home(), &HomeModelController::loadingChanged, f.app->liveTv(), [&] {
+        if (!f.app->home()->loading())
+            f.app->liveTv()->refreshOnNow();
+    });
     f.app->liveTv()->refreshOnNow();
     waitUntil([&] { return onNow->count() == 2; }, "both servers have something on now");
     f.hold("items:m0");
     f.remotePlay({ "m0" }, "last");
     waitUntil([&] { return f.heldCalls("items:m0") == 1; }, "another device adds to the queue");
+    f.hold("onNow");
+    auto question = f.hub->fetchOnNow(20);
+    waitUntil([&] { return f.heldCalls("onNow") == 1; }, "both servers are asked something");
     execute("BEGIN IMMEDIATE"); // The removal waits to be saved until this ends.
     f.registry->removeAccount(f.account);
     require(!queue->count() && !f.app->itemState()->writesPending() && onNow->count() == 1
             && onNow->get(0).id == SourceHub::scoped(witness, "ch1"),
         "removal immediately hides the viewer's state");
+    f.release("onNow");
+    const auto answer = QCoro::waitFor(std::move(question));
+    require(answer.size() == 1 && answer.front().id == SourceHub::scoped(witness, "ch1"),
+        "what both were asked before is answered without them");
+    const int refused = f.errorToasts;
     f.release("items:m0");
-    turn(100);
-    require(f.registry->removingAccount(f.account) && !queue->count(),
-        "and what was on its way to them does not bring it back");
+    waitUntil([&] { return queue->count() || f.errorToasts > refused; }, "what the other device added is answered");
+    require(f.registry->removingAccount(f.account) && !queue->count(), "and does not bring the queue back");
     execute("COMMIT");
     waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
         "a rejected removal restores the viewer and queue in the same session");
+    waitUntil([&] { return onNow->count() == 2; }, "and what is on now at their server");
     require(kept(), "with what was done in it");
     require(f.player->sessionActive() && f.app->sleepTimerMode() == "timed",
         "a rejected removal leaves playback and its sleep timer running");
@@ -2026,6 +2100,8 @@ SPOOL_TEST_MAIN("app-controller")
     firstAnswerCountsEverywhere();
     answersCarryLaterChanges();
     olderAnswersGetWhatWasAnnounced();
+    searchShowsWhatChangedMeanwhile();
+    homeSavesWhatWasAnnounced();
     laterRowsGetWhatWasAnnounced();
     continueWatchingWaitsWithWhatWasAnnounced();
     reportAnswersReachTheCards();

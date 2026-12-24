@@ -480,10 +480,11 @@ QString HomeModelController::payloadCacheKey() const
     return m_sources ? m_sources->homeScopeKey(m_homeQuery) : m_api ? m_api->libraryScopeKey() : QString();
 }
 
-bool HomeModelController::saveCachedPayload(const QJsonObject& payload, bool feedsComplete)
+bool HomeModelController::saveCachedPayload(bool feedsComplete)
 {
     if (!m_database)
         return true;
+    const QJsonObject payload = shownPayload();
     // A cold refresh has no fallback cards yet. Only an answer from every
     // shelf and account can establish that the saved Home really is empty.
     const bool empty = payload.value("resumeItems").toArray().isEmpty()
@@ -682,10 +683,9 @@ QCoro::Task<void> HomeModelController::refreshAsync(
     m_latestComplete = failedLatestOrders.empty();
     // An empty Home that could not be confirmed is asked for again; one
     // offline account must not reload shelves that have cards.
-    m_loaded = complete
-        && saveCachedPayload(payloadFromSections(m_resumeItems.movies(), m_nextUpItems.movies(), latestSections),
-            failed->isEmpty() && m_playbackRowsGeneration.isCurrent(playbackGeneration));
     const bool latestRowsChanged = updateLatestLibraryRows(std::move(latestSections), &read);
+    m_loaded
+        = complete && saveCachedPayload(failed->isEmpty() && m_playbackRowsGeneration.isCurrent(playbackGeneration));
     emit loadingChanged();
 
     m_prefetch->prefetchPosters(m_resumeItems.movies(), 0, 12, LibraryPrefetchController::ImageKind::Landscape);
@@ -903,11 +903,7 @@ QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneratio
     reconcilePlaybackRows(resume, nextUp, &read);
     m_resumeItems.setMovies(std::move(resume));
     m_nextUpItems.setMovies(std::move(nextUp));
-    std::vector<PendingLatestLibrarySection> sections;
-    sections.reserve(m_latestLibrarySections.size());
-    for (const auto& section : m_latestLibrarySections)
-        sections.push_back({ section.order, section.library, section.model->movies() });
-    saveCachedPayload(payloadFromSections(m_resumeItems.movies(), m_nextUpItems.movies(), sections), failed->isEmpty());
+    saveCachedPayload(failed->isEmpty());
     m_prefetch->prefetchPosters(m_nextUpItems.movies(), 0, 12, LibraryPrefetchController::ImageKind::Landscape);
 }
 
@@ -1027,23 +1023,22 @@ bool HomeModelController::updateLatestLibraryRows(
     return true;
 }
 
-QJsonObject HomeModelController::payloadFromSections(const std::vector<MovieItem>& resumeItems,
-    const std::vector<MovieItem>& nextUpItems, const std::vector<PendingLatestLibrarySection>& sections) const
+QJsonObject HomeModelController::shownPayload() const
 {
     QJsonArray latestRows;
-    for (const PendingLatestLibrarySection& section : sections) {
-        if (section.library.id.isEmpty() || section.items.empty())
+    for (const LatestLibrarySection& section : m_latestLibrarySections) {
+        if (section.library.id.isEmpty() || section.model->movies().empty())
             continue;
         latestRows.push_back(QJsonObject {
             { QStringLiteral("order"), section.order },
             { QStringLiteral("library"), metaToJson(section.library) },
-            { QStringLiteral("items"), movieArrayToJson(section.items) },
+            { QStringLiteral("items"), movieArrayToJson(section.model->movies()) },
         });
     }
     return {
         { QStringLiteral("schemaVersion"), kHomePayloadSchemaVersion },
-        { QStringLiteral("resumeItems"), movieArrayToJson(resumeItems) },
-        { QStringLiteral("nextUpItems"), movieArrayToJson(nextUpItems) },
+        { QStringLiteral("resumeItems"), movieArrayToJson(m_resumeItems.movies()) },
+        { QStringLiteral("nextUpItems"), movieArrayToJson(m_nextUpItems.movies()) },
         { QStringLiteral("latestRows"), latestRows },
     };
 }

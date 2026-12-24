@@ -148,13 +148,12 @@ private:
     QCoro::Task<std::vector<MovieItem>> fetchLatestLibraryItems(LibraryItem library);
     bool updateLatestLibraryRows(
         std::vector<PendingLatestLibrarySection> sections, const ItemStateRead *read = nullptr);
-    QJsonObject payloadFromSections(const std::vector<MovieItem>& resumeItems,
-        const std::vector<MovieItem>& nextUpItems, const std::vector<PendingLatestLibrarySection>& sections) const;
+    QJsonObject shownPayload() const;
     friend struct HomeModelControllerTestAccess;
     QCoro::Task<void> loadCachedPayloadAsync();
     QString payloadCacheKey() const;
     // False when an empty Home was not saved because something did not answer.
-    bool saveCachedPayload(const QJsonObject& payload, bool feedsComplete);
+    bool saveCachedPayload(bool feedsComplete);
     QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token generation);
     void reconcilePlaybackRows(
         std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp, const ItemStateRead *read);
