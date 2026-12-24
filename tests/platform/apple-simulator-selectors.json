@@ -54,6 +54,7 @@
     "tests/providers/ProviderExtensionDataTest.cpp": "ScriptBridge's one mobile branch (discovery) runs in script-runtime-network",
     "tests/providers/ScriptBridgeTest.cpp": "discovery cases stop before the mobile branch; script-runtime-network runs it",
     "tests/providers/ScriptRuntimeTest.cpp": "ScriptBridge's one mobile branch (discovery) runs in script-runtime-network",
+    "tests/providers/SourceHubTest.cpp": "search waits for the fixture file store before restoring a failed account. The provider-registry selector covers CredentialStore on the Keychain",
     "tests/app/TrickplayTest.cpp": "only skips a host-only case on mobile",
     "tests/platform/NativeAppWindowInputTest.cpp": "only skips desktop window input on mobile",
     "tests/providers/ArtworkAuthenticationTest.cpp": "only skips a host-only case on mobile",
