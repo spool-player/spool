@@ -9,6 +9,7 @@
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
 #include "provider/SourceHub.h"
+#include "providers/local/LocalProvider.h"
 
 #include <QCoreApplication>
 #include <QSqlDatabase>
@@ -53,17 +54,9 @@ QString nameOf(AccountPhase phase)
     return names.at(int(phase));
 }
 
-QString nameOf(AccountCause cause)
-{
-    static const QStringList names { "Startup", "Added", "Selected", "SetAside", "TurnedOff", "SourceUpdated",
-        "SourceInterrupted", "ConfigurationChanged", "SignInExpired", "ConnectionLost", "ConnectionRestored",
-        "SourceMissing", "Removed", "SourceUninstalled" };
-    return names.at(int(cause));
-}
-
 QString nameOf(AccountData data)
 {
-    static const QStringList names { "Keep", "Hold", "Suspend", "Forget" };
+    static const QStringList names { "Keep", "Hold", "Hide", "Suspend", "Forget" };
     return names.at(int(data));
 }
 
@@ -108,9 +101,12 @@ struct Device {
 // One launch. The recorder hears the registry before the hub does, so an entry
 // the hub causes follows the registry's own.
 struct Launch {
-    explicit Launch(Device& device)
+    // `first` may connect listeners that hear everything before the recorder.
+    explicit Launch(Device& device, const std::function<void(ProviderRegistry&)>& first = {})
         : registry(&device.database)
     {
+        if (first)
+            first(registry);
         record();
         hub.emplace(&registry);
         QObject::connect(&*hub, &SourceHub::sourceAvailable, &registry,
@@ -118,6 +114,10 @@ struct Launch {
         registry.setInstallDirectory(device.installs());
         registry.loadModules();
         QCoro::waitFor(registry.restore());
+    }
+    ~Launch()
+    {
+        closing = true;
     }
 
     void record()
@@ -129,6 +129,13 @@ struct Launch {
         QObject::connect(&registry, &ProviderRegistry::sourceStarted, &registry,
             [this](Provider *provider) { add(QStringLiteral("sourceStarted"), provider->id()); });
         listen(&ProviderRegistry::sourceStopped, "sourceStopped");
+        QObject::connect(&registry, &ProviderRegistry::sourceStopped, &registry, [this](const QString& id) {
+            // Listeners stop playback when they suspend or forget an account,
+            // and its last report needs the source.
+            require(
+                closing || (phases.value(id) != AccountPhase::Running && phases.value(id) != AccountPhase::Removing),
+                "an account's listeners are told before its source goes");
+        });
         listen(&ProviderRegistry::sourceRestarting, "sourceRestarting");
         listen(&ProviderRegistry::accountRemovalStarted, "accountRemovalStarted");
         listen(&ProviderRegistry::accountRemovalFailed, "accountRemovalFailed");
@@ -147,11 +154,6 @@ struct Launch {
                 require(
                     change.from == phases.value(id, AccountPhase::Gone), "each transition starts where the last ended");
                 require(change.to == registry.phase(id), "a transition says where the account stands");
-                // Listeners stop playback when they suspend an account, and its
-                // last report needs the source.
-                require(change.from != AccountPhase::Running || change.data == AccountData::Keep
-                        || change.data == AccountData::Forget || hub->source(id),
-                    "an account is suspended before its source detaches");
                 phases.insert(id, change.to);
                 transitionLog.append({ id, change });
                 if (change.data != AccountData::Keep)
@@ -175,8 +177,9 @@ struct Launch {
         if (signal == QLatin1StringView("sourceRestarting"))
             data.append(AccountData::Hold);
         else if (signal == QLatin1StringView("accountRemovalStarted"))
-            data.append(AccountData::Suspend);
-        else if (signal == QLatin1StringView("accountRemoved"))
+            data.append(AccountData::Hide);
+        // Also said of a viewer only a damaged copy named, who never was an account here.
+        else if (signal == QLatin1StringView("accountRemoved") && phases.contains(id))
             data.append(AccountData::Forget);
         else if (signal == QLatin1StringView("accountIdentityRevoked(restarting)")) {
             if (!signalLog.isEmpty() && signalLog.last() == qMakePair(id, QStringLiteral("sourceRestarting")))
@@ -232,8 +235,8 @@ struct Launch {
     {
         QStringList actual;
         for (const auto& [id, change] : std::as_const(transitionLog)) {
-            QString entry = QStringLiteral("%1: %2 > %3, %4")
-                                .arg(names.value(id, id), nameOf(change.from), nameOf(change.to), nameOf(change.cause));
+            QString entry
+                = QStringLiteral("%1: %2 > %3").arg(names.value(id, id), nameOf(change.from), nameOf(change.to));
             if (change.data != AccountData::Keep)
                 entry += QStringLiteral(", ") + nameOf(change.data);
             actual.append(entry);
@@ -259,6 +262,7 @@ struct Launch {
     QList<QPair<QString, QString>> signalLog;
     QList<QPair<QString, AccountTransition>> transitionLog;
     QHash<QString, AccountPhase> phases;
+    bool closing = false;
     // By account, in order: what each kind of signal asks of listeners.
     QHash<QString, QList<AccountData>> signalled;
     QHash<QString, QList<AccountData>> announced;
@@ -278,22 +282,20 @@ void launchAndSignIn()
         bob = app.signIn("bob", "server-1");
         app.expectSignals({ "sourceStarted bob", "sourceAvailable bob", "sourceAvailable bob" }, "a first sign-in");
         app.expectTransitions(
-            { "bob: Gone > Off, Added", "bob: Off > Starting, Added", "bob: Starting > Running, Added" },
-            "a first sign-in");
+            { "bob: Gone > Off", "bob: Off > Starting", "bob: Starting > Running" }, "a first sign-in");
         alice = app.signIn("alice", "server-1");
         app.expectSignals({ "accountIdentityRevoked(restarting) bob", "sourceStopped bob", "sourceStarted alice",
                               "sourceAvailable alice", "sourceAvailable alice" },
             "signing in as another user of the server");
-        app.expectTransitions({ "alice: Gone > Off, Added", "alice: Off > Starting, Added",
-                                  "bob: Running > Off, SetAside, Suspend", "alice: Starting > Running, Added" },
+        app.expectTransitions({ "alice: Gone > Off", "alice: Off > Starting", "bob: Running > Off, Suspend",
+                                  "alice: Starting > Running" },
             "signing in as another user of the server");
         app.registry.useAccount(bob);
         waitUntil([&] { return app.registry.sourceRunning(bob); }, "bob is chosen");
         app.expectSignals({ "accountIdentityRevoked(restarting) alice", "sourceStopped alice", "sourceStarted bob",
                               "sourceAvailable bob", "sourceAvailable bob" },
             "switching viewer on one server");
-        app.expectTransitions({ "bob: Off > Starting, Selected", "alice: Running > Off, SetAside, Suspend",
-                                  "bob: Starting > Running, Selected" },
+        app.expectTransitions({ "bob: Off > Starting", "alice: Running > Off, Suspend", "bob: Starting > Running" },
             "switching viewer on one server");
         app.registry.useAccount(alice);
         waitUntil([&] { return app.registry.sourceRunning(alice); }, "alice is chosen");
@@ -303,8 +305,7 @@ void launchAndSignIn()
     waitUntil([&] { return app.registry.sourceRunning(alice); }, "the last viewer starts");
     app.expectSignals({ "sourceStarted alice", "sourceAvailable alice", "sourceAvailable alice" },
         "a launch starts the viewer in use and says nothing of the other");
-    app.expectTransitions(
-        { "bob: Gone > Off, Startup", "alice: Gone > Starting, Startup", "alice: Starting > Running, Startup" },
+    app.expectTransitions({ "bob: Gone > Off", "alice: Gone > Starting", "alice: Starting > Running" },
         "a launch starts the viewer in use and says nothing of the other");
 }
 
@@ -320,22 +321,18 @@ void updatedSource()
         app.expectSignals({ "sourceRestarting alice", "sourceStopped alice", "sourceStarted alice",
                               "sourceAvailable alice", "sourceAvailable alice" },
             "a source update");
-        app.expectTransitions(
-            { "alice: Running > Starting, SourceUpdated, Hold", "alice: Starting > Running, Startup" },
-            "a source update");
+        app.expectTransitions({ "alice: Running > Starting, Hold", "alice: Starting > Running" }, "a source update");
         app.registry.restartAccount(alice, { { "token", "new" } });
         waitUntil([&] { return !row(app.registry, alice).value("pending").toBool(); }, "the restart settles");
         app.expectSignals(
             { "sourceStopped alice", "sourceStarted alice", "sourceAvailable alice", "sourceAvailable alice" },
             "new configuration replaces the source in place");
-        app.expectTransitions(
-            { "alice: Running > Starting, ConfigurationChanged", "alice: Starting > Running, ConfigurationChanged" },
+        app.expectTransitions({ "alice: Running > Starting", "alice: Starting > Running" },
             "new configuration replaces the source in place");
         app.registry.restartAccount(alice, { { "describeFailure", "network_error" } });
         waitUntil([&] { return !row(app.registry, alice).value("pending").toBool(); }, "the restart settles");
         app.expectSignals({ "sourceAvailable alice" }, "a replacement that does not start leaves the old source");
-        app.expectTransitions(
-            { "alice: Running > Starting, ConfigurationChanged", "alice: Starting > Running, ConfigurationChanged" },
+        app.expectTransitions({ "alice: Running > Starting", "alice: Starting > Running" },
             "a replacement that does not start leaves the old source");
     }
     Device device("source update with activation", activationPackage());
@@ -348,26 +345,25 @@ void updatedSource()
     app.expectSignals({ "sourceRestarting open", "accountIdentityRevoked(restarting) open", "sourceStopped open",
                           "sourceStarted open", "sourceAvailable open", "sourceAvailable open" },
         "a source update revokes a viewer who may need to prove who they are");
-    app.expectTransitions({ "open: Running > Starting, SourceUpdated, Suspend", "open: Starting > Running, Startup" },
+    app.expectTransitions({ "open: Running > Starting, Suspend", "open: Starting > Running" },
         "a source update revokes a viewer who may need to prove who they are");
     const auto locked = app.signIn("locked", "server-1", { { "identity", "locked" } }, "fixture.activation");
     app.expectSignals({ "accountIdentityRevoked(restarting) open", "sourceStopped open", "sourceStarted locked",
                           "sourceAvailable locked", "sourceAvailable locked" },
         "another identity");
-    app.expectTransitions({ "locked: Gone > Off, Added", "locked: Off > Starting, Added",
-                              "open: Running > Off, SetAside, Suspend", "locked: Starting > Running, Added" },
+    app.expectTransitions({ "locked: Gone > Off", "locked: Off > Starting", "open: Running > Off, Suspend",
+                              "locked: Starting > Running" },
         "another identity");
     QCoro::waitFor(app.registry.install(activationPackage("fixture.activation", "1.2.0")));
     waitUntil([&] { return connectionState(app.registry, locked) == "locked"; }, "the viewer waits for a PIN");
     app.expectSignals(
         { "sourceRestarting locked", "accountIdentityRevoked(restarting) locked", "sourceStopped locked" },
         "a source update locks a protected viewer");
-    app.expectTransitions(
-        { "locked: Running > Starting, SourceUpdated, Suspend", "locked: Starting > Locked, Startup" },
+    app.expectTransitions({ "locked: Running > Starting, Suspend", "locked: Starting > Locked" },
         "a source update locks a protected viewer");
     app.registry.setAccountEnabled(locked, false);
     app.expectSignals({ "accountIdentityRevoked(restarting) locked" }, "turning off a viewer who is locked");
-    app.expectTransitions({ "locked: Locked > Locked, TurnedOff, Suspend" }, "turning off a viewer who is locked");
+    app.expectTransitions({ "locked: Locked > Locked, Suspend" }, "turning off a viewer who is locked");
 }
 
 void interruptedSource()
@@ -381,15 +377,12 @@ void interruptedSource()
         ignoreFailure(app.registry.callSource(alice, "spin"));
         waitUntil([&] { return !app.registry.sourceRunning(alice); }, "the watchdog stops the source");
         app.expectSignals({ "sourceRestarting alice", "sourceStopped alice" }, "an interrupted source");
-        app.expectTransitions(
-            { "alice: Running > Failed, SourceInterrupted, Hold", "bob: Off > Failed, SourceInterrupted" },
-            "an interrupted source");
+        app.expectTransitions({ "alice: Running > Failed, Hold", "bob: Off > Failed" }, "an interrupted source");
         app.registry.retryAccount(alice);
         waitUntil([&] { return app.registry.sourceRunning(alice); }, "a retry starts it again");
         app.expectSignals({ "sourceStarted alice", "sourceAvailable alice", "sourceAvailable alice" }, "a retry");
-        app.expectTransitions({ "bob: Failed > Off, SourceUpdated", "alice: Failed > Starting, Startup",
-                                  "alice: Starting > Running, Startup" },
-            "a retry");
+        app.expectTransitions(
+            { "bob: Failed > Off", "alice: Failed > Starting", "alice: Starting > Running" }, "a retry");
     }
     Device device("interrupted source with activation", activationPackage());
     Launch app(device);
@@ -399,8 +392,7 @@ void interruptedSource()
     waitUntil([&] { return !app.registry.sourceRunning(alice); }, "the watchdog stops the source");
     app.expectSignals({ "sourceRestarting alice", "accountIdentityRevoked(restarting) alice", "sourceStopped alice" },
         "an interrupted source of a protected viewer");
-    app.expectTransitions(
-        { "alice: Running > Failed, SourceInterrupted, Suspend" }, "an interrupted source of a protected viewer");
+    app.expectTransitions({ "alice: Running > Failed, Suspend" }, "an interrupted source of a protected viewer");
 }
 
 void turnedOff()
@@ -411,22 +403,21 @@ void turnedOff()
     app.clear();
     app.registry.setAccountEnabled(alice, false);
     app.expectSignals({ "accountIdentityRevoked(restarting) alice", "sourceStopped alice" }, "turning off");
-    app.expectTransitions({ "alice: Running > Off, TurnedOff, Suspend" }, "turning off");
+    app.expectTransitions({ "alice: Running > Off, Suspend" }, "turning off");
     app.registry.setAccountEnabled(alice, false);
     app.expectSignals({}, "turning off twice");
     app.expectTransitions({}, "turning off twice");
     app.registry.setAccountEnabled(alice, true);
     waitUntil([&] { return app.registry.sourceRunning(alice); }, "it starts again");
     app.expectSignals({ "sourceStarted alice", "sourceAvailable alice", "sourceAvailable alice" }, "turning on");
-    app.expectTransitions({ "alice: Off > Starting, Selected", "alice: Starting > Running, Selected" }, "turning on");
+    app.expectTransitions({ "alice: Off > Starting", "alice: Starting > Running" }, "turning on");
     const auto offline = app.registry.finishSetup({},
         { { "module", "fixture.test" }, { "account", "offline" }, { "group", "server-2" }, { "label", "offline" },
             { "configuration", QVariantMap { { "describeFailure", "network_error" } } } });
     app.names.insert(offline, "offline");
     waitUntil([&] { return connectionState(app.registry, offline) == "failed"; }, "its server does not answer");
     app.expectSignals({}, "a sign-in that never opens");
-    app.expectTransitions(
-        { "offline: Gone > Off, Added", "offline: Off > Starting, Added", "offline: Starting > Failed, Added" },
+    app.expectTransitions({ "offline: Gone > Off", "offline: Off > Starting", "offline: Starting > Failed" },
         "a sign-in that never opens");
 }
 
@@ -448,30 +439,29 @@ void abandonedStart()
     const auto bob = open();
     app.registry.cancelActivation(bob);
     app.expectSignals({}, "backing out of a sign-in");
-    app.expectTransitions({ "bob: Gone > Off, Added", "bob: Off > Starting, Added", "bob: Starting > Off, Selected" },
-        "backing out of a sign-in");
+    app.expectTransitions(
+        { "bob: Gone > Off", "bob: Off > Starting", "bob: Starting > Off" }, "backing out of a sign-in");
     open();
     app.registry.setAccountEnabled(bob, false);
     app.expectSignals({}, "turning off a viewer who is still opening");
     app.expectTransitions(
-        { "bob: Off > Starting, Added", "bob: Starting > Off, Selected" }, "turning off a viewer who is still opening");
+        { "bob: Off > Starting", "bob: Starting > Off" }, "turning off a viewer who is still opening");
     open();
     app.registry.useAccount(alice);
     app.expectSignals({}, "staying with the viewer in use gives up the other");
-    app.expectTransitions({ "bob: Off > Starting, Added", "bob: Starting > Off, Selected" },
-        "staying with the viewer in use gives up the other");
+    app.expectTransitions(
+        { "bob: Off > Starting", "bob: Starting > Off" }, "staying with the viewer in use gives up the other");
     app.registry.restartAccount(alice, never);
     app.registry.cancelActivation(alice);
     app.expectSignals({ "sourceAvailable alice" }, "giving up a restart leaves the source running");
-    app.expectTransitions({ "alice: Running > Starting, ConfigurationChanged", "alice: Starting > Running, Selected" },
-        "giving up a restart leaves the source running");
+    app.expectTransitions(
+        { "alice: Running > Starting", "alice: Starting > Running" }, "giving up a restart leaves the source running");
     app.registry.restartAccount(alice, never);
     app.registry.setAccountEnabled(alice, false);
     app.expectSignals(
         { "accountIdentityRevoked(restarting) alice", "sourceStopped alice" }, "turning off during a restart");
     app.expectTransitions(
-        { "alice: Running > Starting, ConfigurationChanged", "alice: Starting > Off, TurnedOff, Suspend" },
-        "turning off during a restart");
+        { "alice: Running > Starting", "alice: Starting > Off, Suspend" }, "turning off during a restart");
     app.registry.setAccountEnabled(alice, true);
     waitUntil([&] { return app.registry.sourceRunning(alice); }, "alice starts again");
     app.registry.restartAccount(alice, never);
@@ -481,8 +471,8 @@ void abandonedStart()
     app.expectSignals({ "sourceAvailable alice", "sourceRestarting alice", "sourceStopped alice", "sourceStarted alice",
                           "sourceAvailable alice", "sourceAvailable alice" },
         "a source update during a restart");
-    app.expectTransitions({ "alice: Starting > Starting, SourceUpdated, Hold", "alice: Starting > Running, Startup" },
-        "a source update during a restart");
+    app.expectTransitions(
+        { "alice: Starting > Starting, Hold", "alice: Starting > Running" }, "a source update during a restart");
     app.registry.restartAccount(alice, never);
     app.registry.removeAccount(alice);
     waitUntil([&] { return row(app.registry, alice).isEmpty(); }, "alice goes");
@@ -490,8 +480,7 @@ void abandonedStart()
                           "accountRemoved alice" },
         "removing an account during a restart");
     app.expectTransitions(
-        { "alice: Running > Starting, ConfigurationChanged", "alice: Starting > Removing, Removed, Suspend",
-            "alice: Removing > Gone, Removed, Forget" },
+        { "alice: Running > Starting", "alice: Starting > Removing, Hide", "alice: Removing > Gone, Forget" },
         "removing an account during a restart");
 }
 
@@ -509,14 +498,13 @@ void askedAtLaunch()
     Launch app(device);
     app.names = { { alice, "alice" }, { bob, "bob" } };
     app.expectSignals({}, "nobody starts before the viewer is chosen");
-    app.expectTransitions({ "alice: Gone > Choosing, Startup", "bob: Gone > Choosing, Startup" },
-        "nobody starts before the viewer is chosen");
+    app.expectTransitions(
+        { "alice: Gone > Choosing", "bob: Gone > Choosing" }, "nobody starts before the viewer is chosen");
     app.registry.useAccount(alice);
     waitUntil([&] { return app.registry.sourceRunning(alice); }, "alice is chosen");
     app.expectSignals(
         { "sourceStarted alice", "sourceAvailable alice", "sourceAvailable alice" }, "choosing who is watching");
-    app.expectTransitions({ "alice: Choosing > Starting, Selected", "bob: Choosing > Off, Selected",
-                              "alice: Starting > Running, Selected" },
+    app.expectTransitions({ "alice: Choosing > Starting", "bob: Choosing > Off", "alice: Starting > Running" },
         "choosing who is watching");
 }
 
@@ -532,17 +520,16 @@ void changedViewer()
     app.expectSignals({ "sourceStarted a1", "sourceAvailable a1", "sourceAvailable a1", "sourceStarted a2",
                           "sourceAvailable a2", "sourceAvailable a2" },
         "one person on two servers");
-    app.expectTransitions({ "a1: Gone > Off, Added", "a1: Off > Starting, Added", "a1: Starting > Running, Added",
-                              "a2: Gone > Off, Added", "a2: Off > Starting, Added", "a2: Starting > Running, Added" },
+    app.expectTransitions({ "a1: Gone > Off", "a1: Off > Starting", "a1: Starting > Running", "a2: Gone > Off",
+                              "a2: Off > Starting", "a2: Starting > Running" },
         "one person on two servers");
     const auto b1 = app.signIn("b1", "server-1", b, module);
     app.expectSignals(
         { "accountIdentityRevoked(restarting) a1", "accountIdentityRevoked(restarting) a2", "sourceStopped a1",
             "sourceStopped a2", "sourceStarted b1", "sourceAvailable b1", "sourceAvailable b1" },
         "another identity sets the first aside everywhere");
-    app.expectTransitions(
-        { "b1: Gone > Off, Added", "b1: Off > Starting, Added", "a1: Running > Off, SetAside, Suspend",
-            "a2: Running > Off, SetAside, Suspend", "b1: Starting > Running, Added" },
+    app.expectTransitions({ "b1: Gone > Off", "b1: Off > Starting", "a1: Running > Off, Suspend",
+                              "a2: Running > Off, Suspend", "b1: Starting > Running" },
         "another identity sets the first aside everywhere");
     app.registry.useAccount(a1);
     waitUntil([&] { return app.registry.sourceRunning(a1) && app.registry.sourceRunning(a2); }, "both servers start");
@@ -550,9 +537,8 @@ void changedViewer()
         { "accountIdentityRevoked(restarting) b1", "sourceStopped b1", "sourceStarted a1", "sourceAvailable a1",
             "sourceAvailable a1", "sourceStarted a2", "sourceAvailable a2", "sourceAvailable a2" },
         "switching back brings the other server along");
-    app.expectTransitions(
-        { "a1: Off > Starting, Selected", "b1: Running > Off, SetAside, Suspend", "a1: Starting > Running, Selected",
-            "a2: Off > Starting, Startup", "a2: Starting > Running, Startup" },
+    app.expectTransitions({ "a1: Off > Starting", "b1: Running > Off, Suspend", "a1: Starting > Running",
+                              "a2: Off > Starting", "a2: Starting > Running" },
         "switching back brings the other server along");
     require(!app.registry.sourceRunning(b1), "one identity is in use");
 }
@@ -565,25 +551,23 @@ void expiredSignIn()
     app.clear();
     ignoreFailure(app.registry.callSource(alice, "unreachable"));
     app.expectSignals({}, "a server that stops answering");
-    app.expectTransitions({ "alice: Running > Failed, ConnectionLost" }, "a server that stops answering");
+    app.expectTransitions({ "alice: Running > Failed" }, "a server that stops answering");
     ignoreFailure(app.registry.callSource(alice, "libraries"));
     app.expectSignals({ "sourceAvailable alice" }, "a server that answers again");
-    app.expectTransitions({ "alice: Failed > Running, ConnectionRestored" }, "a server that answers again");
+    app.expectTransitions({ "alice: Failed > Running" }, "a server that answers again");
     ignoreFailure(app.registry.callSource(alice, "expired"));
     app.expectSignals({}, "an expired sign-in");
-    app.expectTransitions({ "alice: Running > NeedsSignIn, SignInExpired" }, "an expired sign-in");
+    app.expectTransitions({ "alice: Running > NeedsSignIn" }, "an expired sign-in");
     require(app.signIn("alice", "server-1") == alice, "the same account signs in again");
     app.expectSignals(
         { "sourceStopped alice", "sourceStarted alice", "sourceAvailable alice", "sourceAvailable alice" },
         "signing in again");
-    app.expectTransitions(
-        { "alice: NeedsSignIn > Starting, Added", "alice: Starting > Running, Added" }, "signing in again");
+    app.expectTransitions({ "alice: NeedsSignIn > Starting", "alice: Starting > Running" }, "signing in again");
     app.registry.restartAccount(alice, { { "describeFailure", "http_401" } });
     waitUntil([&] { return !row(app.registry, alice).value("pending").toBool(); }, "the restart settles");
     app.expectSignals({}, "a restart that finds the sign-in refused");
     app.expectTransitions(
-        { "alice: Running > Starting, ConfigurationChanged", "alice: Starting > NeedsSignIn, SignInExpired" },
-        "a restart that finds the sign-in refused");
+        { "alice: Running > Starting", "alice: Starting > NeedsSignIn" }, "a restart that finds the sign-in refused");
 }
 
 void removedAccount()
@@ -608,20 +592,29 @@ void removedAccount()
             "BEGIN SELECT RAISE(ABORT, 'refused'); END");
     app.registry.removeAccount(carol);
     app.expectSignals({ "accountRemovalStarted carol" }, "a removal hides the account at once");
-    app.expectTransitions({ "carol: Running > Removing, Removed, Suspend" }, "a removal hides the account at once");
+    app.expectTransitions({ "carol: Running > Removing, Hide" }, "a removal hides the account at once");
     waitUntil([&] { return !app.registry.removingAccount(carol); }, "the removal is refused");
     app.expectSignals({ "sourceAvailable carol", "accountRemovalFailed carol" },
         "a removal that cannot be saved gives the account back");
-    app.expectTransitions(
-        { "carol: Removing > Running, Removed" }, "a removal that cannot be saved gives the account back");
+    app.expectTransitions({ "carol: Removing > Running" }, "a removal that cannot be saved gives the account back");
+    ignoreFailure(app.registry.callSource(carol, "unreachable"));
+    app.clear();
+    app.registry.removeAccount(carol);
+    waitUntil([&] { return !app.registry.removingAccount(carol); }, "the removal is refused again");
+    app.expectSignals({ "accountRemovalStarted carol", "sourceAvailable carol", "accountRemovalFailed carol" },
+        "a refused removal of an account whose server does not answer");
+    app.expectTransitions({ "carol: Failed > Removing, Hide", "carol: Removing > Failed" },
+        "a refused removal of an account whose server does not answer");
+    ignoreFailure(app.registry.callSource(carol, "libraries"));
+    app.clear();
     execute("DROP TRIGGER refuse");
     app.registry.removeAccount(carol);
     waitUntil([&] { return row(app.registry, carol).isEmpty(); }, "the running account goes");
     app.expectSignals({ "accountRemovalStarted carol", "accountIdentityRevoked carol", "sourceStopped carol",
                           "accountRemoved carol" },
         "removing a running account");
-    app.expectTransitions({ "carol: Running > Removing, Removed, Suspend", "carol: Removing > Gone, Removed, Forget" },
-        "removing a running account");
+    app.expectTransitions(
+        { "carol: Running > Removing, Hide", "carol: Removing > Gone, Forget" }, "removing a running account");
     // An earlier sign-in of the same viewer, named only in a damaged copy.
     const QString earlier = QStringLiteral("89abcdef-0000-4000-8000-000000000001");
     app.names.insert(earlier, "earlier");
@@ -632,28 +625,32 @@ void removedAccount()
     app.expectSignals({ "accountRemovalStarted alice", "accountIdentityRevoked alice", "accountRemoved alice",
                           "accountRemoved earlier", "accountOriginsRemoved(1 removed, 0 kept)" },
         "removing a viewer who was set aside, and their earlier sign-in");
-    app.expectTransitions({ "alice: Off > Removing, Removed, Suspend", "alice: Removing > Gone, Removed, Forget",
-                              "earlier: Gone > Gone, Removed, Forget" },
-        "removing a viewer who was set aside, and their earlier sign-in");
+    app.expectTransitions({ "alice: Off > Removing, Hide", "alice: Removing > Gone, Forget" },
+        "an earlier sign-in is no account that could go");
     // Queued listeners hear of an account after it is gone.
     QStringList queued;
     QObject::connect(
         &app.registry, &ProviderRegistry::accountChanged, &device.database,
         [&queued](const AccountTransition& change) {
-            queued.append(change.accountId + QLatin1Char(' ') + nameOf(change.to) + QLatin1Char(' ')
-                + nameOf(change.cause) + QLatin1Char(' ') + nameOf(change.data));
+            queued.append(
+                change.accountId + QLatin1Char(' ') + nameOf(change.to) + QLatin1Char(' ') + nameOf(change.data));
         },
         Qt::QueuedConnection);
+    // Someone else entirely, whom only a damaged copy still names.
+    const QString stranger = QStringLiteral("89abcdef-0000-4000-8000-000000000002");
+    app.names.insert(stranger, "stranger");
+    device.database.saveSetting("providers/accounts/2/invalid/copy",
+        QStringLiteral(R"({"accounts":[{"id":"%1","key":"eve@server-9","module":"fixture.other"}]})").arg(stranger));
     app.registry.removeAccount(bob);
     waitUntil([&] { return row(app.registry, bob).isEmpty(); }, "the last account goes");
     app.expectSignals({ "accountRemovalStarted bob", "accountIdentityRevoked bob", "sourceStopped bob",
-                          "accountRemoved bob", "lastAccountRemoved" },
-        "removing the last account");
-    app.expectTransitions({ "bob: Running > Removing, Removed, Suspend", "bob: Removing > Gone, Removed, Forget" },
-        "removing the last account");
+                          "accountRemoved bob", "accountRemoved stranger", "lastAccountRemoved" },
+        "removing the last account clears what damaged copies kept");
+    app.expectTransitions(
+        { "bob: Running > Removing, Hide", "bob: Removing > Gone, Forget" }, "removing the last account");
     waitUntil([&] { return queued.size() == 2; }, "queued listeners are told too");
-    require(queued == QStringList { bob + " Removing Removed Suspend", bob + " Gone Removed Forget" },
-        "a queued transition arrives whole");
+    require(
+        queued == QStringList { bob + " Removing Hide", bob + " Gone Forget" }, "a queued transition arrives whole");
 }
 
 void uninstalledSource()
@@ -669,9 +666,8 @@ void uninstalledSource()
                           "accountRemoved alice", "accountIdentityRevoked bob", "sourceStopped bob",
                           "accountRemoved bob", "lastAccountRemoved" },
         "uninstalling a source");
-    app.expectTransitions(
-        { "alice: Off > Removing, SourceUninstalled, Suspend", "bob: Running > Removing, SourceUninstalled, Suspend",
-            "alice: Removing > Gone, SourceUninstalled, Forget", "bob: Removing > Gone, SourceUninstalled, Forget" },
+    app.expectTransitions({ "alice: Off > Removing, Hide", "bob: Running > Removing, Hide",
+                              "alice: Removing > Gone, Forget", "bob: Removing > Gone, Forget" },
         "uninstalling a source");
 }
 
@@ -690,20 +686,179 @@ void missingSource()
     app.names = { { alice, "alice" }, { carol, "carol" } };
     require(app.registry.waitingAccounts().size() == 2, "its accounts wait");
     app.expectSignals({}, "accounts whose source is missing");
-    app.expectTransitions({ "alice: Gone > Waiting, SourceMissing", "carol: Gone > Waiting, SourceMissing" },
-        "accounts whose source is missing");
+    app.expectTransitions({ "alice: Gone > Waiting", "carol: Gone > Waiting" }, "accounts whose source is missing");
     app.registry.removeAccount(carol);
     waitUntil([&] { return !app.registry.keptAccountIds().contains(carol); }, "a waiting account can go");
     app.expectSignals({ "accountRemovalStarted carol", "accountIdentityRevoked carol", "accountRemoved carol" },
         "removing a waiting account");
-    app.expectTransitions({ "carol: Waiting > Removing, Removed, Suspend", "carol: Removing > Gone, Removed, Forget" },
-        "removing a waiting account");
+    app.expectTransitions(
+        { "carol: Waiting > Removing, Hide", "carol: Removing > Gone, Forget" }, "removing a waiting account");
     QCoro::waitFor(app.registry.install(ProviderFixture::package()));
     waitUntil([&] { return app.registry.sourceRunning(alice); }, "the account starts once the source is back");
     app.expectSignals(
         { "sourceStarted alice", "sourceAvailable alice", "sourceAvailable alice" }, "the source comes back");
+    app.expectTransitions({ "alice: Waiting > Starting", "alice: Starting > Running" }, "the source comes back");
+}
+
+// A crash takes every viewer of the source, and each is told while theirs can
+// still take a last report.
+void sharedCrash()
+{
+    Device device("a crash two running viewers share");
+    Launch app(device);
+    const auto alice = app.signIn("alice", "server-1");
+    const auto carol = app.signIn("carol", "server-2");
+    app.clear();
+    ignoreFailure(app.registry.callSource(alice, "spin"));
+    waitUntil([&] { return !app.registry.sourceRunning(alice) && !app.registry.sourceRunning(carol); },
+        "the watchdog stops both");
+    std::ranges::sort(app.transitionLog, {}, [&](const auto& entry) { return app.names.value(entry.first); });
     app.expectTransitions(
-        { "alice: Waiting > Starting, SourceUpdated", "alice: Starting > Running, Startup" }, "the source comes back");
+        { "alice: Running > Failed, Hold", "carol: Running > Failed, Hold" }, "a crash two running viewers share");
+}
+
+// Whoever is told of a start first may give it up. The source must not open.
+void givenUpWhenAnnounced()
+{
+    Device device("a start given up as it is announced");
+    int opened = 0;
+    std::function<void()> giveUp;
+    Launch app(device, [&](ProviderRegistry& registry) {
+        ProviderManifest manifest;
+        manifest.id = QStringLiteral("fixture.native");
+        manifest.name = QStringLiteral("Native");
+        manifest.version = QStringLiteral("1.0.0");
+        registry.addNativeModule(
+            manifest, [&opened, &device](const QString& source, const QVariantMap&, QObject *parent) {
+                ++opened;
+                return new LocalProvider(source, { device.directory.path() }, parent);
+            });
+        QObject::connect(&registry, &ProviderRegistry::accountChanged, &registry, [&](const AccountTransition& change) {
+            if (change.to == AccountPhase::Starting && giveUp)
+                std::exchange(giveUp, {})();
+        });
+    });
+    const auto signIn = [&](const QString& name) {
+        const auto id = app.registry.finishSetup({},
+            { { "module", "fixture.native" }, { "account", name }, { "group", "home" }, { "label", name },
+                { "configuration", QVariantMap {} } });
+        app.names.insert(id, name);
+        waitUntil([&] { return app.registry.accountSaved(id) && app.registry.sourceRunning(id); }, "a viewer opens");
+        return id;
+    };
+    const auto bob = signIn("bob");
+    const auto alice = signIn("alice");
+    const QList<std::pair<const char *, std::function<void()>>> ways {
+        { "by choosing someone else", [&] { app.registry.useAccount(alice); } },
+        { "by backing out", [&] { app.registry.cancelActivation(bob); } },
+        { "by turning it off", [&] { app.registry.setAccountEnabled(bob, false); } },
+    };
+    for (const auto& [way, act] : ways) {
+        app.clear();
+        opened = 0;
+        giveUp = act;
+        app.registry.useAccount(bob);
+        waitUntil([&] { return app.registry.phase(bob) == AccountPhase::Off; }, way);
+        require(!opened, way);
+        require(app.registry.sourceRunning(alice), "the viewer in use stays");
+        app.expectSignals({}, way);
+        app.expectTransitions({ "bob: Off > Starting", "bob: Starting > Off" }, way);
+    }
+}
+
+// A listener may answer a transition by changing accounts. Everybody must still
+// hear one history: what happened, in order, each true while it is told, and
+// each before the source it takes away has gone. The recorder checks all but
+// the first, and hears everything after the listener that acts.
+void listenerActs()
+{
+    struct Act {
+        const char *scenario;
+        std::function<bool(const AccountTransition&)> when;
+        std::function<void(ProviderRegistry&, const QString& alice, const QString& bob, const QString& carol)> act;
+        std::function<void(ProviderRegistry&, const QString& alice)> begin;
+        std::function<bool(const ProviderRegistry&, const QString& alice, const QString& bob, const QString& carol)>
+            settled;
+    };
+    const auto reaches = [](AccountPhase phase) { return [phase](const auto& change) { return change.to == phase; }; };
+    const auto choose = [](ProviderRegistry& registry, const QString& alice) { registry.useAccount(alice); };
+    const auto running = [](const ProviderRegistry& registry, const QString& id) {
+        return registry.phase(id) == AccountPhase::Running;
+    };
+    // Bob watches server-1, Alice is set aside there, and Carol watches server-2.
+    const QList<Act> acts {
+        { "turning off a viewer who has just opened", reaches(AccountPhase::Running),
+            [](auto& registry, auto& alice, auto&, auto&) { registry.setAccountEnabled(alice, false); }, choose,
+            [](auto& registry, auto& alice, auto&, auto&) { return registry.phase(alice) == AccountPhase::Off; } },
+        { "choosing again the viewer being set aside", reaches(AccountPhase::Off),
+            [](auto& registry, auto&, auto& bob, auto&) { registry.useAccount(bob); }, choose,
+            [&](auto& registry, auto& alice, auto& bob, auto&) {
+                return running(registry, bob) && registry.phase(alice) == AccountPhase::Off;
+            } },
+        { "restarting one being set aside", reaches(AccountPhase::Off),
+            [](auto& registry, auto&, auto& bob, auto&) { registry.retryAccount(bob); }, choose,
+            [&](auto& registry, auto&, auto& bob, auto&) { return running(registry, bob); } },
+        { "restarting another", reaches(AccountPhase::Off),
+            [](auto& registry, auto&, auto&, auto& carol) { registry.restartAccount(carol); }, choose,
+            [&](auto& registry, auto& alice, auto&, auto& carol) {
+                return running(registry, alice) && running(registry, carol);
+            } },
+        { "removing the viewer being set aside", reaches(AccountPhase::Off),
+            [](auto& registry, auto&, auto& bob, auto&) { registry.removeAccount(bob); }, choose,
+            [&](auto& registry, auto& alice, auto& bob, auto&) {
+                return running(registry, alice) && registry.phase(bob) == AccountPhase::Gone;
+            } },
+        { "turning off another when one goes", reaches(AccountPhase::Gone),
+            [](auto& registry, auto&, auto&, auto& carol) { registry.setAccountEnabled(carol, false); },
+            [](auto& registry, auto& alice) { registry.removeAccount(alice); },
+            [](auto& registry, auto& alice, auto&, auto& carol) {
+                return registry.phase(alice) == AccountPhase::Gone && registry.phase(carol) == AccountPhase::Off;
+            } },
+        { "signing someone in when one goes", reaches(AccountPhase::Gone),
+            [](auto& registry, auto&, auto&, auto&) {
+                registry.finishSetup({},
+                    { { "module", "fixture.test" }, { "account", "dave" }, { "group", "server-3" }, { "label", "dave" },
+                        { "configuration", QVariantMap {} } });
+            },
+            [](auto& registry, auto& alice) { registry.removeAccount(alice); },
+            [&](auto& registry, auto& alice, auto&, auto&) {
+                return registry.phase(alice) == AccountPhase::Gone && registry.accountList().size() == 3
+                    && running(registry, registry.accountList().back().id);
+            } },
+    };
+    for (const Act& act : acts) {
+        Device device(act.scenario);
+        QString alice;
+        QString bob;
+        QString carol;
+        std::function<void()> once;
+        QList<std::pair<QString, AccountPhase>> heardFirst;
+        Launch app(device, [&](ProviderRegistry& registry) {
+            QObject::connect(
+                &registry, &ProviderRegistry::accountChanged, &registry, [&](const AccountTransition& change) {
+                    heardFirst.append({ change.accountId, change.to });
+                    if (once && act.when(change))
+                        std::exchange(once, {})();
+                });
+        });
+        alice = app.signIn("alice", "server-1");
+        bob = app.signIn("bob", "server-1");
+        carol = app.signIn("carol", "server-2");
+        app.clear();
+        heardFirst.clear();
+        once = [&] { act.act(app.registry, alice, bob, carol); };
+        act.begin(app.registry, alice);
+        waitUntil([&] { return !once && act.settled(app.registry, alice, bob, carol); }, act.scenario);
+        QList<std::pair<QString, AccountPhase>> heardLast;
+        for (const auto& [id, change] : std::as_const(app.transitionLog))
+            heardLast.append({ id, change.to });
+        require(heardFirst == heardLast, act.scenario);
+        for (const auto& account : app.registry.accountList())
+            require(app.registry.phase(account.id) == app.phases.value(account.id), act.scenario);
+        require(app.registry.sourceRunning(bob) == bool(app.hub->source(bob))
+                && app.registry.sourceRunning(carol) == bool(app.hub->source(carol)),
+            "the hub holds the sources that run");
+    }
 }
 
 // Each phase, with what the pages are told of the account in it.
@@ -801,6 +956,9 @@ SPOOL_TEST_MAIN("account-transitions")
     removedAccount();
     uninstalledSource();
     missingSource();
+    sharedCrash();
+    givenUpWhenAnnounced();
+    listenerActs();
     phases();
     return 0;
 }

@@ -70,6 +70,8 @@ public:
         package.files[QStringLiteral("manifest.json")] = QJsonDocument(manifest).toJson();
         package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
+// Titles the server was told had stopped, for a viewer still there to ask about.
+const stopped = [];
 export function createSource(configuration, sourceHost) {
     const items = {};
     for (let i = 0; i < 20; ++i)
@@ -127,6 +129,8 @@ export function createSource(configuration, sourceHost) {
         report(args) {
             return gated(args.event + ':' + args.itemId, () => {
                 reports.push(args.event);
+                if (args.event === 'stop')
+                    stopped.push(args.itemId);
                 return {};
             });
         },
@@ -142,7 +146,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {reports, starts, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {reports, stopped, starts, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return {item: items[args.itemId]}; },
         played(args) {
@@ -213,6 +217,17 @@ export function createSource(configuration, sourceHost) {
             if (isError)
                 ++errorToasts;
         });
+    }
+
+    // Stops playback from the account transitions instead of the older signal.
+    void followTransitions()
+    {
+        QObject::disconnect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(), nullptr);
+        QObject::connect(
+            registry.get(), &ProviderRegistry::accountChanged, app.get(), [this](const AccountTransition& change) {
+                if (change.data >= AccountData::Suspend)
+                    app->revokeAccountIdentity(change.accountId, change.data == AccountData::Suspend);
+            });
     }
 
     QString scoped(const QString& id) const
@@ -750,9 +765,15 @@ void switchProfiles()
         "clearing a queue does not clear another profile's queue");
 }
 
-void failedRemovalKeepsViewer()
+void failedRemovalKeepsViewer(bool followTransitions)
 {
     Fixture f;
+    if (followTransitions)
+        f.followTransitions();
+    const auto witness = f.registry->finishSetup({},
+        { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "b" }, { "label", "b" },
+            { "configuration", QVariantMap {} } });
+    waitUntil([&] { return f.hub->source(witness); }, "someone else watches from another server");
     auto *queue = f.app->playQueue();
     queue->playNow(f.movies(2), 1);
     queue->flushPersistence();
@@ -807,9 +828,13 @@ void failedRemovalKeepsViewer()
     execute("DROP TRIGGER fail_removal");
     db = {};
     QSqlDatabase::removeDatabase("fail-removal");
+    const auto stops
+        = [&] { return QCoro::waitFor(f.hub->call(witness, "stats")).value("stopped").toStringList().size(); };
+    const auto before = stops();
     f.registry->removeAccount(f.account);
     waitUntil([&] { return removed == 1; }, "the same removal can be retried");
     require(!f.player->sessionActive() && f.app->sleepTimerMode() == "off", "the saved removal stops playback");
+    waitUntil([&] { return stops() == before + 1; }, "the removed viewer's server hears where playback stopped");
     require(!queue->count() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty()
             && !QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle,
         "a saved retry removes the queue and track choice");
@@ -1042,7 +1067,8 @@ SPOOL_TEST_MAIN("app-controller")
     watchedWriteSurvivesUpdate();
     switchProfiles();
     restartingAccountWaitsForAuthorization();
-    failedRemovalKeepsViewer();
+    failedRemovalKeepsViewer(false);
+    failedRemovalKeepsViewer(true);
     uninstallForgetsQueue();
     confirmEmptyLibraries();
     filteredFirstPage();

@@ -13,6 +13,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QPromise>
+#include <QQueue>
 #include <QSet>
 #include <QThreadPool>
 #include <QTimer>
@@ -297,8 +298,9 @@ public:
 signals:
     // An account changed phase, or its data needs handling in the phase it is
     // in. Follows whichever of the older signals below say part of the same.
-    // Whatever a listener has to suspend, the account's source can still take a
-    // last report; only an account that is Gone has lost it already.
+    // One is told at a time, in order, and stays true until everybody has heard
+    // it: an account a listener asks to change does so in a turn of its own. A
+    // source this takes away goes only then, so it still takes a last report.
     void accountChanged(const Spool::AccountTransition& change);
     void modulesChanged();
     void accountsChanged();
@@ -367,16 +369,21 @@ private:
     ScriptRuntime *runtimeFor(ProviderModule& module);
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
-    QCoro::Task<bool> removeAccounts(QStringList ids, AccountCause cause);
+    QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
     void forgetAccount(const QString& accountId, bool signOut);
     void retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
         QVariantMap& options, QVariantMap& endpoints) const;
     // Announces where an account stands once what decides its phase is written.
-    void transition(const QString& accountId, AccountCause cause);
-    // The same for every account, or those of one source.
-    void transitionAll(AccountCause cause, const QString& moduleId = {});
-    // With a cause, the account's listeners are told before its source goes.
-    void stop(const QString& sourceId, std::optional<AccountCause> cause = {});
+    void transition(const QString& accountId, AccountData data = AccountData::Keep);
+    // The same for every account that moved.
+    void transitionAll();
+    // True while a transition is being told: `request` then runs afterwards.
+    // Begins every request that can move an account.
+    bool postponed(std::function<void()> request);
+    // Listeners who have more to do than keep the data are told before the source goes.
+    void stop(const QString& sourceId, AccountData data = AccountData::Keep);
+    // Stops a source whose code is being replaced, or stopped responding.
+    void stopForReplacement(const QString& sourceId);
     void stopPublished(const QString& accountId, bool signOut = false);
     QString runtimeSourceId(const QString& sourceId) const;
     bool lastUsedIdentity(const ProviderAccount& candidate) const;
@@ -478,8 +485,11 @@ private:
     QHash<QString, QHash<QString, quint64>> m_networkPointSamples;
     QTimer m_networkSaveTimer;
     QSet<QString> m_removingAccounts;
-    // The last transition of each account that is not Gone.
-    QHash<QString, AccountTransition> m_announced;
+    // The phase last announced for each account that is not Gone.
+    QHash<QString, AccountPhase> m_announced;
+    // The transition being told, and those that follow it.
+    QQueue<AccountTransition> m_transitions;
+    int m_postponed = 0;
     std::shared_ptr<QPromise<bool>> m_consentPromise;
     QString m_consentSource;
     QString m_consentScope;
