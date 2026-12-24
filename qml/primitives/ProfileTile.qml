@@ -207,14 +207,16 @@ FocusScope {
             elide: Text.ElideRight
         }
         AppText {
-            id: errorLabel
+            objectName: "profileError"
             width: parent.width
             visible: root.errorText.length > 0
             text: root.errorText
             color: Theme.errorText
             font.pixelSize: Metrics.scaled(13)
             horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
+            maximumLineCount: 5
+            elide: Text.ElideRight
             Accessible.role: Accessible.AlertMessage
             Accessible.name: text
         }
