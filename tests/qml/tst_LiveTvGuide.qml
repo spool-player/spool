@@ -458,6 +458,15 @@ TestCase {
         compare(source.requests, 1)
     }
 
+    function test_leavingGuideCancelsSheet() {
+        openGuide()
+        page.activate()
+        page.visible = false
+        compare(source.cancels, 1)
+        page.visible = true
+        verify(!findChild(page, "programmeSheet").visible)
+    }
+
     function test_sheetCancelAndWatch() {
         openGuide()
         page.activate()

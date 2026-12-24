@@ -57,6 +57,8 @@ FocusScope {
 
     onVisibleChanged: {
         if (!visible) {
+            // A cached route can be hidden by its loader and shown again.
+            visible = false
             cancel()
             programme = ({})
             channel = ({})
