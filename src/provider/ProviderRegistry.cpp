@@ -3111,9 +3111,14 @@ void ProviderRegistry::cancelLanDiscovery(const QString& draftId, const QString&
 QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap& result)
 {
     const Running draft = m_running.value(draftId);
+    return draft.draft || draftId.isEmpty() ? admit(draft, result, newAccountId()) : QString {};
+}
+
+QString ProviderRegistry::admit(const Running& draft, const QVariantMap& result, const QString& newId)
+{
     const QString moduleId = draft.draft ? draft.module : result.value(QStringLiteral("module")).toString();
     const QString key = result.value(QStringLiteral("account")).toString().left(256);
-    if (!m_modules.contains(moduleId) || key.isEmpty() || (!draft.draft && !draftId.isEmpty()))
+    if (!m_modules.contains(moduleId) || key.isEmpty())
         return {};
     const QVariantMap context = draft.setupConfiguration.value(QStringLiteral("setupContext")).toMap();
     if (context.value(QStringLiteral("purpose")).toString() == QStringLiteral("reconnect")) {
@@ -3133,7 +3138,7 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
     }
     ProviderAccount candidate = existing == m_accounts.end() ? ProviderAccount {} : *existing;
     if (candidate.id.isEmpty())
-        candidate.id = newAccountId();
+        candidate.id = newId;
     candidate.module = moduleId;
     candidate.key = key;
     candidate.group = result.value(QStringLiteral("group")).toString().left(256);
@@ -3147,6 +3152,10 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
     const QString id = candidate.id;
     if (removingAccount(id))
         return {};
+    // Checked again in its own turn, when the login screen and what it was
+    // allowed are gone and the account may be too.
+    if (postponed([this, draft, result, newId] { admit(draft, result, newId); }))
+        return id;
     if (existing == m_accounts.end()) {
         m_onboarding.insert(id);
         ProviderAccount pending = candidate;
@@ -3155,14 +3164,10 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
         m_accounts.push_back(std::move(pending));
     }
     emit accountSetupStarted(id);
-    const auto open = [this, id, candidate, linked = draft.draft] {
-        transition(id);
-        Async::runScoped(
-            this, start(id, linked ? QStringLiteral("linked") : QStringLiteral("switch"), true, candidate), [] { },
-            [](const std::exception_ptr&) { }, "provider link");
-    };
-    if (!postponed(open))
-        open();
+    transition(id);
+    Async::runScoped(
+        this, start(id, draft.draft ? QStringLiteral("linked") : QStringLiteral("switch"), true, candidate), [] { },
+        [](const std::exception_ptr&) { }, "provider link");
     return id;
 }
 

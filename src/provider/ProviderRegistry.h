@@ -371,14 +371,17 @@ private:
         std::optional<ProviderAccount> replacement = {});
     QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
     void forgetAccount(const QString& accountId, bool signOut);
+    // Adds the account a sign-in ended with, as `newId` unless it is already here.
+    QString admit(const Running& draft, const QVariantMap& result, const QString& newId);
     void retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
         QVariantMap& options, QVariantMap& endpoints) const;
     // Announces where an account stands once what decides its phase is written.
     void transition(const QString& accountId, AccountData data = AccountData::Keep);
     // The same for every account that moved.
     void transitionAll();
-    // True while a transition is being told: `request` then runs afterwards.
-    // Begins every request that can move an account.
+    // True while a transition is being told: `request` then runs afterwards, so
+    // a listener must not wait for it. Begins every request that can add, move
+    // or remove an account.
     bool postponed(std::function<void()> request);
     // Listeners who have more to do than keep the data are told before the source goes.
     void stop(const QString& sourceId, AccountData data = AccountData::Keep);

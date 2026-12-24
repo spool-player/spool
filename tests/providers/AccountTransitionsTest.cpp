@@ -808,6 +808,18 @@ void listenerActs()
             [&](auto& registry, auto& alice, auto& bob, auto&) {
                 return running(registry, alice) && registry.phase(bob) == AccountPhase::Gone;
             } },
+        { "removing the viewer being set aside, who signs in again", reaches(AccountPhase::Off),
+            [](auto& registry, auto&, auto& bob, auto&) {
+                registry.removeAccount(bob);
+                registry.finishSetup({},
+                    { { "module", "fixture.test" }, { "account", "bob@server-1" }, { "group", "server-1" },
+                        { "label", "bob" }, { "configuration", QVariantMap {} } });
+            },
+            choose,
+            [&](auto& registry, auto& alice, auto& bob, auto&) {
+                return running(registry, alice) && registry.phase(bob) == AccountPhase::Gone
+                    && registry.accountList().size() == 2;
+            } },
         { "turning off another when one goes", reaches(AccountPhase::Gone),
             [](auto& registry, auto&, auto&, auto& carol) { registry.setAccountEnabled(carol, false); },
             [](auto& registry, auto& alice) { registry.removeAccount(alice); },
@@ -858,6 +870,53 @@ void listenerActs()
         require(app.registry.sourceRunning(bob) == bool(app.hub->source(bob))
                 && app.registry.sourceRunning(carol) == bool(app.hub->source(carol)),
             "the hub holds the sources that run");
+    }
+}
+
+// Signing in on hearing that the last account went does not make it any less the
+// last: what only its removal clears is cleared before the new one is there.
+void signInAfterTheLast()
+{
+    for (const bool screen : { true, false }) {
+        Device device("signing in when the last account goes");
+        std::function<void()> once;
+        Launch app(device, [&](ProviderRegistry& registry) {
+            QObject::connect(
+                &registry, &ProviderRegistry::accountChanged, &registry, [&](const AccountTransition& change) {
+                    if (once && change.to == AccountPhase::Gone)
+                        std::exchange(once, {})();
+                });
+        });
+        const auto alice = app.signIn("alice", "server-1");
+        QPointer<ProviderUiContext> login;
+        if (screen)
+            login = qobject_cast<ProviderUiContext *>(app.registry.beginSetup("fixture.test"));
+        app.clear();
+        QString answered;
+        QString started;
+        QObject::connect(&app.registry, &ProviderRegistry::accountSetupStarted, &app.registry, [&](const QString& id) {
+            started = id;
+            app.names.insert(id, "eve");
+        });
+        const QVariantMap eve { { "module", "fixture.test" }, { "account", "eve" }, { "group", "server-1" },
+            { "label", "eve" }, { "configuration", QVariantMap {} } };
+        once = [&] {
+            if (login)
+                login->complete(eve);
+            else
+                answered = app.registry.finishSetup({}, eve);
+            require(!login || login->closed(), "the login screen closes at once");
+        };
+        app.registry.removeAccount(alice);
+        waitUntil([&] { return !started.isEmpty() && app.registry.sourceRunning(started); }, "the new account starts");
+        require(screen || answered == started, "the answer names the account that was added");
+        app.expectSignals({ "accountRemovalStarted alice", "accountIdentityRevoked alice", "sourceStopped alice",
+                              "accountRemoved alice", "lastAccountRemoved", "sourceStarted eve", "sourceAvailable eve",
+                              "sourceAvailable eve" },
+            "signing in when the last account goes");
+        app.expectTransitions({ "alice: Running > Removing, Hide", "alice: Removing > Gone, Forget", "eve: Gone > Off",
+                                  "eve: Off > Starting", "eve: Starting > Running" },
+            "signing in when the last account goes");
     }
 }
 
@@ -958,6 +1017,7 @@ SPOOL_TEST_MAIN("account-transitions")
     missingSource();
     sharedCrash();
     givenUpWhenAnnounced();
+    signInAfterTheLast();
     listenerActs();
     phases();
     return 0;
