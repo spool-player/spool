@@ -442,13 +442,16 @@ void guideJoinsBlockEdges()
     const qint64 edge = 200 * LiveTvGuideModel::kBlockMs;
     guide.show(0, 2, edge - kHour, edge + kHour);
     require(source.guideCalls.size() == 2, "a window across a block edge needs both blocks");
-    const LiveProgramme across = programme("across", "acct:ch1", edge - 30 * 60 * 1000, edge + 30 * 60 * 1000);
+    LiveProgramme across = programme("across", "acct:ch1", edge - 30 * 60 * 1000, edge + 30 * 60 * 1000);
+    across.thumbTag = QStringLiteral("still");
     answer(source.guideCalls[0], { programme("before", "acct:ch1", edge - kHour, edge - 30 * 60 * 1000), across });
     answer(source.guideCalls[1], { across, programme("after", "acct:ch1", edge + 30 * 60 * 1000, edge + kHour) });
     settle([&] { return !guide.loading(); });
     require(programmeIds(guide, 1)
             == QStringList { QStringLiteral("before"), QStringLiteral("across"), QStringLiteral("after") },
         "a programme across the edge shows once, in start order");
+    require(guide.programmeAt(1, edge).value(QStringLiteral("thumbTag")) == across.thumbTag,
+        "a sheet can show the programme picture before the details arrive");
     require(guide.programmeAt(1, edge).value(QStringLiteral("id")) == QStringLiteral("across")
             && guide.adjacentProgramme(1, edge, 1).value(QStringLiteral("id")) == QStringLiteral("after")
             && guide.adjacentProgramme(1, edge, -1).value(QStringLiteral("id")) == QStringLiteral("before"),
@@ -544,6 +547,17 @@ void lineupZappingAndNumbers()
     live.enterDigit(7);
     require(!live.commitNumber() && missing == QStringLiteral("007") && tuned.size() == 1,
         "a number no channel has tunes nothing and says so");
+
+    int selected = -1;
+    QObject::connect(&live, &LiveTvController::channelSelected, [&](int row) { selected = row; });
+    live.enterDigit(1, true);
+    live.enterDigit(2, true);
+    require(selected < 0 && live.pendingNumber() == QStringLiteral("12"), "guide digits wait for a longer number");
+    live.enterDigit(0, true);
+    require(selected == 118 && tuned.size() == 1, "guide numbers select a lineup row without tuning");
+    live.enterDigit(1, true);
+    live.cancelNumber();
+    require(!live.commitNumber() && selected == 118, "leaving the guide drops incomplete numbers");
 
     // Zapping walks the playing channel's own lineup.
     live.notePlaying(channel(QStringLiteral("b:one"), QStringLiteral("1")));

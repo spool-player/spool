@@ -29,7 +29,7 @@ namespace {
             { QStringLiteral("title"), programme.title }, { QStringLiteral("episodeTitle"), programme.episodeTitle },
             { QStringLiteral("season"), programme.season }, { QStringLiteral("episode"), programme.episode },
             { QStringLiteral("startMs"), programme.startMs }, { QStringLiteral("endMs"), programme.endMs },
-            { QStringLiteral("flags"), programme.flags } };
+            { QStringLiteral("thumbTag"), programme.thumbTag }, { QStringLiteral("flags"), programme.flags } };
     }
 
 } // namespace
