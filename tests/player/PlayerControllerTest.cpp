@@ -152,25 +152,10 @@ struct PlayerControllerTestAccess {
         player.losePicture();
     }
 
-    static QTimer& pictureTimer(PlayerController& player)
+    // As the platform does when mpv has taken the surface of a return.
+    static void checkPicture(PlayerController& player)
     {
-        return player.m_pictureTimer;
-    }
-
-    static bool pictureAway(const PlayerController& player)
-    {
-        return player.m_pictureAway;
-    }
-
-    // mpv says it opened an output, or its null output, and nothing after that.
-    static void openOutput(PlayerController& player, const char *name)
-    {
-        player.m_pictureTimer.setInterval(100);
-        player.m_networkBufferSeconds = 5;
-        mpv_event_property property { "current-vo", MPV_FORMAT_STRING, &name };
-        mpv_event event { MPV_EVENT_PROPERTY_CHANGE, 0, 0, &property };
-        player.handleMpvEvent(&event, player.m_mpvEventGeneration, player.m_mpvLifecycle.handle());
-        QCoreApplication::sendPostedEvents(&player);
+        player.checkPicture();
     }
 
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
@@ -2827,11 +2812,10 @@ void filmWithoutItsPictureStartsAnewOnce(const QString& directory)
         require(mpv_set_property_string(Access::core(player).lock()->handle(), name, value.constData()) >= 0,
             "mpv takes the property");
     };
-    const auto leaveAndReturn = [&](const char *output) {
+    const auto comeBack = [&](const char *output) {
         set("vo-image-outdir", settingsPath.toUtf8()); // No directory, so "image" does not open.
-        set("vo", "null");
-        waitUntil([&] { return Access::pictureAway(player); }, "the film is without its surface");
         set("vo", output);
+        Access::checkPicture(player);
     };
     const auto start = [&](bool paused) {
         player.play(film, paused);
@@ -2841,42 +2825,53 @@ void filmWithoutItsPictureStartsAnewOnce(const QString& directory)
     start(true);
     player.seek(20);
     waitUntil([&] { return qAbs(player.positionSeconds() - 20) < 0.5; }, "the film seeks");
-    QTimer& deadline = Access::pictureTimer(player);
-    int awaited = 0;
-    const auto starts = deadline.bindableActive().addNotifier([&] { awaited += deadline.isActive(); });
-    leaveAndReturn("libmpv");
-    waitUntil([&] { return awaited > 0; }, "the film awaits its picture after the return");
-    waitUntil([&] { return !deadline.isActive(); }, "the picture is back");
+    set("vo", "null");
+    processFor(300);
+    comeBack("libmpv");
+    processFor(300);
     set("vid", "no");
     processFor(300);
-    require(player.sessionActive() && restarts == 0, "a viewer may switch the picture off");
+    require(player.sessionActive() && restarts == 0,
+        "a picture that comes back is no loss, nor one that the viewer switches off");
     set("vid", "auto");
     processFor(300);
 
-    leaveAndReturn("image");
+    set("vo", "null");
+    comeBack("image");
     waitUntil([&] { return restarts == 1; }, "a film whose picture does not come back starts anew");
     require(!player.sessionActive() && restartPaused && qAbs(film.startTimeTicks - 200'000'000) < 5'000'000,
         "it starts anew where it was and as it was");
-    start(false);
-    waitUntil([&] { return player.positionSeconds() > 20; }, "the film plays on");
 
-    // An output that opens and never shows a picture. Leaving again is no loss.
-    Access::openOutput(player, "null");
-    Access::openOutput(player, "libmpv");
-    Access::openOutput(player, "null");
+    // Another app takes the decoder while this one is away.
+    start(false);
+    set("vo", "null");
+    set("vd", "none,-");
+    waitUntil(
+        [&] {
+            char *track = mpv_get_property_string(Access::core(player).lock()->handle(), "vid");
+            const bool lost = qstrcmp(track, "no") == 0;
+            mpv_free(track);
+            return lost;
+        },
+        "mpv gives the video track up");
     processFor(300);
-    require(player.sessionActive() && restarts == 1, "nobody waits for the picture of a film left behind");
-    Access::openOutput(player, "libmpv");
-    waitUntil([&] { return restarts == 2; }, "a picture that stays away starts the film anew");
+    require(player.sessionActive() && restarts == 1, "a film does not start anew while the app is away");
+    comeBack("libmpv");
+    waitUntil([&] { return restarts == 2; }, "a decoder lost while away is noticed after the return");
     require(!restartPaused, "a film that played goes on playing");
+
+    // Away again before the film that was started anew has shown its picture.
+    player.play(film);
+    waitUntil([&] { return !Access::core(player).expired(); }, "the film has a core again");
+    set("vo", "null");
+    waitUntil([&] { return player.positionSeconds() > film.startTimeTicks / 1e7 + 0.5; }, "the film plays unseen");
+    comeBack("image");
+    waitUntil([&] { return failures == 1; }, "a film that is still without its picture fails");
+    require(!player.sessionActive() && restarts == 2, "it does not start a third time");
 
     // Spool chooses the output, so here it is the decoder that never opens.
     writeFixture(settingsPath, settings + "vd=none,-\n");
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configuration.path() });
-    player.play(film);
-    waitUntil([&] { return failures == 1; }, "a film that is still without its picture fails");
-    require(!player.sessionActive() && restarts == 2, "it does not start a third time");
-
     film.itemId = QStringLiteral("another-film");
     player.play(film);
     waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > film.startTimeTicks / 1e7 + 1; },

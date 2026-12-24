@@ -112,6 +112,11 @@ void releasePlatformMpvSurface(bool embeddedVideo)
         videoItem->releaseMpvHandle();
 }
 
+bool platformVideoSurfaceThere()
+{
+    return true;
+}
+
 QString platformPreparingStatus(bool needsVideoSurface, bool embeddedVideo)
 {
     if (!needsVideoSurface)

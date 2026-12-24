@@ -649,15 +649,6 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         m_renderStrainReported = true;
         emit renderQualityStrained(m_outputDroppedFrames + m_delayedFrames);
     });
-    m_pictureTimer.setSingleShot(true);
-    m_pictureTimer.setInterval(5000);
-    connect(&m_pictureTimer, &QTimer::timeout, this, [this] {
-        // Without data the source is late, not the picture.
-        if (m_networkBufferSeconds < 1.0)
-            m_pictureTimer.start();
-        else if (m_fileLoaded)
-            losePicture();
-    });
     connect(&m_backGuardTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive || m_backAllowed)
             return;
@@ -784,8 +775,6 @@ void PlayerController::teardownMpv()
         emit audioPassthroughEnabledChanged();
     m_videoWidth = 0;
     m_videoHeight = 0;
-    m_pictureAway = false;
-    m_pictureTimer.stop();
     releasePlatformMpvSurface(std::exchange(m_embeddedVideoOutput, false));
 }
 
@@ -1815,7 +1804,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
                 if (embeddedVideo)
                     handleVideoRenderError(message);
                 else if (const auto mine = output.lock(); mine && mine->handle() == m_mpvLifecycle.handle())
-                    losePicture();
+                    message.isEmpty() ? checkPicture() : losePicture();
             },
             attachmentError)) {
         m_statusText = QStringLiteral("Playback unavailable");
@@ -1864,20 +1853,36 @@ void PlayerController::handleVideoRenderError(const QString& message)
 
 // mpv gives a film up only when neither picture nor sound is left. If its video
 // output or decoder does not open, it plays the sound on over black. Asks
-// whether the film still has its picture, and whether the viewer wants one.
-void PlayerController::checkPicture(bool restarted)
+// whether the film still has its picture, whether the viewer wants one, and
+// where it goes.
+void PlayerController::checkPicture()
 {
     if (m_mediaKind != QStringLiteral("video"))
         return;
-    const char *tracks[] = { "expand-text", "${options/vid} ${vid}", nullptr };
-    mpv_command_async(m_mpvLifecycle.handle(), kPictureReply | uint64_t(restarted), tracks);
+    const char *question[] = { "expand-text", "${=options/vid} ${=vid} ${=options/vo} ${=vo-configured}", nullptr };
+    mpv_command_async(m_mpvLifecycle.handle(), kPictureReply, question);
+}
+
+void PlayerController::judgePicture(const QByteArray& answer)
+{
+    const QByteArrayList parts = answer.split(' ');
+    if (parts.size() != 4 || parts[0] == "no")
+        return;
+    // Without a surface a film goes to mpv's null output. Whatever happens to
+    // it there is looked at once the surface is back.
+    const bool away = parts[2] == "null" || !platformVideoSurfaceThere();
+    if (parts[1] == "no") {
+        if (!away && m_picture != Picture::None)
+            losePicture();
+    } else if (parts[3] == "yes" && !(away && m_picture == Picture::Retried)) {
+        m_picture = Picture::Shown;
+    }
 }
 
 // Starts the film anew where it was, once. If its picture does not come then
 // either, playback ends with an error.
 void PlayerController::losePicture()
 {
-    m_pictureTimer.stop();
     if (!m_sessionActive)
         return;
     const bool again = m_picture != Picture::Retried && !m_localPlaylist;
@@ -4337,8 +4342,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
     case MPV_EVENT_PLAYBACK_RESTART:
         postMpvEvent(generation, [this]() {
             qInfo() << "player: playback restart";
-            m_pictureTimer.stop();
-            checkPicture(true);
+            checkPicture();
             // The first restart has the final output parameters. Collect them
             // without holding up GUI synchronization or draining mpv events.
             if (!m_seekDispatchReady)
@@ -4451,18 +4455,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         break;
     }
     case MPV_EVENT_COMMAND_REPLY: {
-        if ((event->reply_userdata & kMpvReplyKindMask) == kPictureReply) {
+        if (event->reply_userdata == kPictureReply) {
             const auto *reply = static_cast<mpv_event_command *>(event->data);
-            if (event->error < 0 || !reply || reply->result.format != MPV_FORMAT_STRING)
-                break;
-            const QByteArray tracks(reply->result.u.string);
-            postMpvEvent(generation, [this, tracks, restarted = (event->reply_userdata & 1) != 0] {
-                const bool wanted = !tracks.startsWith("no ");
-                if (wanted && tracks.endsWith(" no") && m_picture != Picture::None)
-                    losePicture();
-                else if (wanted && restarted && !tracks.endsWith(" no"))
-                    m_picture = Picture::Shown;
-            });
+            if (event->error >= 0 && reply && reply->result.format == MPV_FORMAT_STRING)
+                postMpvEvent(generation, [this, answer = QByteArray(reply->result.u.string)] { judgePicture(answer); });
             break;
         }
         if (event->reply_userdata == kInitialSubtitleAddReply) {
@@ -4644,19 +4640,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         }
         if (property && strcmp(property->name, "current-tracks/video/id") == 0) {
             if (property->format == MPV_FORMAT_NONE)
-                postMpvEvent(generation, [this] { checkPicture(false); });
+                postMpvEvent(generation, [this] { checkPicture(); });
             break;
-        }
-        if (property && strcmp(property->name, "current-vo") == 0) {
-            // Without a surface to draw on, a film goes to mpv's null output.
-            const bool away = property->format == MPV_FORMAT_STRING
-                && strcmp(*static_cast<const char **>(property->data), "null") == 0;
-            postMpvEvent(generation, [this, away] {
-                if (std::exchange(m_pictureAway, away) && !away && m_fileLoaded)
-                    m_pictureTimer.start();
-                else if (away)
-                    m_pictureTimer.stop();
-            });
         }
         if (!property || !property->data)
             break;

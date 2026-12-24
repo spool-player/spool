@@ -2,22 +2,20 @@
 
 #include "media/MediaTypes.h"
 #include "platform/NativeAppWindow.h"
+#include "player/AndroidDirectOutput.h"
 #include "player/AndroidVideoPolicy.h"
 #include "player/MpvCore.h"
 #include "player/MpvVideoItem.h"
 
 #include <QCoreApplication>
-#include <QDeadlineTimer>
 #include <QDebug>
 #include <QHash>
 #include <QJniObject>
 #include <QMetaObject>
-#include <QMutex>
 #include <QObject>
 #include <QPointer>
 #include <QThreadPool>
 #include <QUrl>
-#include <QWaitCondition>
 
 #include <mpv/client.h>
 
@@ -40,24 +38,17 @@ namespace {
 
     class DirectView;
 
-    // What a core does with the Surface it was given. Opening counts as drawing:
-    // mpv may use the Surface before it answers.
-    enum class DirectOutput { Closed, Opening, Open, Refused };
-
-    struct DirectSurface {
-        QMutex mutex;
-        QWaitCondition changed;
+    struct DirectSurface : AndroidDirectOutput {
         // A global reference: the local one the callback is handed dies with
         // the JNI frame.
         QJniObject surface;
         // The latest view, so that a late core hides only its own.
         DirectView *view = nullptr;
-        DirectOutput output = DirectOutput::Closed;
         // Whether that view's core plays on. One that is torn down takes no
         // new surface.
         bool playing = false;
-        // Tells the player that mpv refused the surface of a film that plays.
-        std::function<void()> refused;
+        // Tells the player whether mpv took the new surface of a film that plays.
+        std::function<void(quint64 number, bool accepted)> answered;
     };
 
     DirectSurface& directSurface()
@@ -101,9 +92,10 @@ namespace {
             DirectSurface& state = directSurface();
             const QMutexLocker locker(&state.mutex);
             state.view = this;
-            state.output = DirectOutput::Closed;
+            state.set(State::Closed);
+            state.renew(false);
             state.playing = true;
-            state.refused = {};
+            state.answered = {};
             state.surface = QJniObject();
             // Gone already, unless its core is stuck.
             callBridge("hide");
@@ -116,33 +108,22 @@ namespace {
             if (state.view != this)
                 return;
             state.view = nullptr;
-            publish(state, DirectOutput::Closed);
+            state.set(State::Closed);
+            state.renew(false);
             callBridge("hide");
         }
         Q_DISABLE_COPY_MOVE(DirectView)
 
-        bool waitForSurface()
-        {
-            DirectSurface& state = directSurface();
-            const QMutexLocker locker(&state.mutex);
-            const QDeadlineTimer deadline(kSurfaceWaitMs);
-            while (state.output != DirectOutput::Open && state.output != DirectOutput::Refused
-                && state.changed.wait(&state.mutex, deadline)) {
-            }
-            return state.output == DirectOutput::Open;
-        }
-
         // With the state locked, on the Android UI thread.
-        void surfaceReady()
+        void surfaceReady(quint64 number)
         {
-            switchOutput([this](mpv_handle *handle) {
+            switchOutput([this, number](mpv_handle *handle) {
                 DirectSurface& state = directSurface();
                 {
                     const QMutexLocker locker(&state.mutex);
-                    if (state.view != this || !state.playing || !state.surface.isValid())
+                    if (!state.playing || !state.setFor(number, State::Pending))
                         return;
                     m_surface = state.surface;
-                    publish(state, DirectOutput::Opening);
                 }
                 // wid is UPDATE_VO rather than fixed, so setting it after
                 // mpv_initialize, like webOS sets its Starfish window, still
@@ -151,14 +132,10 @@ namespace {
                 const bool accepted = mpv_set_property(handle, "wid", MPV_FORMAT_INT64, &wid) >= 0
                     && mpv_set_property_string(handle, "vo", m_output.constData()) >= 0;
                 const QMutexLocker locker(&state.mutex);
-                if (state.view != this)
-                    return;
-                publish(state, accepted ? DirectOutput::Open : DirectOutput::Refused);
-                if (accepted)
-                    return;
-                qCritical() << "playback surface: mpv refused the android video surface";
-                if (state.playing && state.refused)
-                    state.refused();
+                if (!accepted)
+                    qCritical() << "playback surface: mpv refused the android video surface";
+                if (state.setFor(number, accepted ? State::Open : State::Refused) && state.playing && state.answered)
+                    state.answered(number, accepted);
             });
         }
         void surfaceLost()
@@ -168,16 +145,12 @@ namespace {
                 DirectSurface& state = directSurface();
                 const QMutexLocker locker(&state.mutex);
                 if (closed && state.view == this)
-                    publish(state, DirectOutput::Closed);
+                    state.set(State::Closed);
             });
         }
 
     private:
-        static void publish(DirectSurface& state, DirectOutput output)
-        {
-            state.output = output;
-            state.changed.wakeAll();
-        }
+        using State = AndroidDirectOutput::State;
 
         // mpv answers when it gets to it, so the Android UI thread cannot ask.
         void switchOutput(std::function<void(mpv_handle *)> change)
@@ -201,9 +174,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_VideoSurfaceBridge_native
     DirectSurface& state = directSurface();
     const QMutexLocker locker(&state.mutex);
     state.surface = QJniObject(surface);
+    const quint64 number = state.renew(state.surface.isValid());
     qInfo() << "playback surface: android video surface ready" << state.surface.isValid();
     if (state.view)
-        state.view->surfaceReady();
+        state.view->surfaceReady(number);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_VideoSurfaceBridge_nativeSurfaceResized(
@@ -217,13 +191,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_VideoSurfaceBridge_native
     DirectSurface& state = directSurface();
     const QMutexLocker locker(&state.mutex);
     state.surface = QJniObject();
+    state.renew(false);
     if (state.view)
         state.view->surfaceLost();
     // Android takes it back when this returns.
-    const QDeadlineTimer deadline(kSurfaceReleaseMs);
-    while (state.output != DirectOutput::Closed && state.changed.wait(&state.mutex, deadline)) {
-    }
-    if (state.output != DirectOutput::Closed)
+    if (!state.waitFor(AndroidDirectOutput::State::Closed, kSurfaceReleaseMs))
         qCritical() << "playback surface: mpv still draws in the android video surface that goes";
     qInfo() << "playback surface: android video surface lost";
 }
@@ -297,13 +269,15 @@ bool configurePlatformMpvSurface(
         errorMessage = QStringLiteral("The video surface is unavailable. Return to the library and try again.");
         return false;
     }
-    const auto view = std::make_shared<DirectView>(core);
-    core.keep(view);
-    if (!view->waitForSurface()) {
+    core.keep(std::make_shared<DirectView>(core));
+    DirectSurface& state = directSurface();
+    QMutexLocker locker(&state.mutex);
+    if (!state.waitFor(AndroidDirectOutput::State::Open, kSurfaceWaitMs)) {
         qCritical() << "playback surface: android video surface did not arrive";
         errorMessage = QStringLiteral("The video surface did not become ready. Return to the library and try again.");
         return false;
     }
+    locker.unlock();
     mpv_handle *handle = core.handle();
 
     // The video output places nothing itself -- the Java view is sized to the
@@ -330,9 +304,17 @@ bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVi
     if (!embeddedVideo) {
         DirectSurface& state = directSurface();
         const QMutexLocker locker(&state.mutex);
-        state.refused = [&context, errorHandler = std::move(errorHandler)] {
+        state.answered = [&context, errorHandler = std::move(errorHandler)](quint64 number, bool accepted) {
             QMetaObject::invokeMethod(
-                &context, [errorHandler] { errorHandler(QStringLiteral("mpv refused the video surface")); },
+                &context,
+                [errorHandler, number, accepted] {
+                    DirectSurface& state = directSurface();
+                    QMutexLocker locker(&state.mutex);
+                    if (!state.counts(number))
+                        return; // The app has left again.
+                    locker.unlock();
+                    errorHandler(accepted ? QString() : QStringLiteral("mpv refused the video surface"));
+                },
                 Qt::QueuedConnection);
         };
         return true;
@@ -378,7 +360,7 @@ void releasePlatformMpvSurface(bool embeddedVideo)
             DirectSurface& state = directSurface();
             const QMutexLocker locker(&state.mutex);
             state.playing = false;
-            state.refused = {};
+            state.answered = {};
         }
         // mpv is still running and may draw into the view until its core is
         // gone, which takes the view away. Cover it with the interface now.
@@ -390,6 +372,13 @@ void releasePlatformMpvSurface(bool embeddedVideo)
     }
     if (auto *videoItem = MpvVideoItem::instance())
         videoItem->releaseMpvHandle();
+}
+
+bool platformVideoSurfaceThere()
+{
+    DirectSurface& state = directSurface();
+    const QMutexLocker locker(&state.mutex);
+    return !state.playing || state.surfaceThere;
 }
 
 QString platformPreparingStatus(bool needsVideoSurface, bool embeddedVideo)

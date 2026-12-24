@@ -83,6 +83,11 @@ void releasePlatformMpvSurface(bool)
         videoItem->releaseMpvHandle();
 }
 
+bool platformVideoSurfaceThere()
+{
+    return true;
+}
+
 QString platformPreparingStatus(bool needsVideoSurface, bool)
 {
     return needsVideoSurface ? QStringLiteral("Preparing libmpv...") : QStringLiteral("Preparing audio...");

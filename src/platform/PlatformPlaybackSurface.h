@@ -27,11 +27,15 @@ QString platformPlaybackBackendName(bool embeddedVideo);
 // Whatever the core draws on that is not its own, it keeps until it is gone.
 bool configurePlatformMpvSurface(
     MpvCore& core, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage);
+// For direct output, the handler also hears that mpv took a surface that came
+// back while the film played: with an empty message.
 bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVideoSurface, bool embeddedVideo,
     QObject& context, std::function<void(const QString&)> errorHandler, QString& errorMessage);
 void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QObject *context,
     std::function<void(bool ready, const QString& errorMessage)> callback);
 void releasePlatformMpvSurface(bool embeddedVideo);
+// False while the system has taken away what direct output draws on.
+bool platformVideoSurfaceThere();
 QString platformPreparingStatus(bool needsVideoSurface, bool embeddedVideo);
 bool applyPlatformSubtitlePreload(
     mpv_handle *handle, const PlaybackSession& session, const QString& preferredLanguage, QString& errorMessage);

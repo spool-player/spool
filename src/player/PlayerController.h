@@ -621,7 +621,8 @@ private:
     void discardPreparedMpvForOptionChange(const char *reason);
     void discardPreparedMpvForRuntimeOptionChange(const char *reason);
     void handleVideoRenderError(const QString& message);
-    void checkPicture(bool restarted);
+    void checkPicture();
+    void judgePicture(const QByteArray& answer);
     void losePicture();
     void changePlaybackSpeed(double speed, bool syncOverride, bool clearSyncOverride = false);
     void updateHdrOutput(bool applySubtitleOptions);
@@ -795,9 +796,6 @@ private:
     // Whether the film has shown its picture, or was started anew to get it back.
     enum class Picture { None, Shown, Retried };
     Picture m_picture = Picture::None;
-    // The surface to draw on is gone. After its return the picture is due.
-    bool m_pictureAway = false;
-    QTimer m_pictureTimer;
     PlaybackTrackState m_tracks;
     std::vector<MpvOption> m_savedSubtitleLayout;
     QString m_pictureMode = QStringLiteral("fit");
