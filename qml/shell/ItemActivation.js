@@ -36,6 +36,18 @@ function hasChildren(item) {
     return isEpisodic(item) || isContainer(item) || itemType(item) === "MusicAlbum" || itemType(item) === "BoxSet"
 }
 
+// A Live TV library opens its own account's lineup, when that account offers
+// Live TV; otherwise it is a library like any other and this says false.
+function openLiveTvLibrary(library, liveTv, sources, shell) {
+    const libraryId = String((library && library.libraryId) || "")
+    if (!shell || String((library && library.collectionType) || "") !== "livetv" || !liveTv.offers(libraryId))
+        return false
+    shell.pushRoute("liveTv", {
+        "accountId": sources.accountOf(libraryId)
+    })
+    return true
+}
+
 // context: { source, returnRoute, browseRoute }
 // browseRoute is where to land after playing a container; empty means the
 // caller is already looking at it.

@@ -103,6 +103,7 @@ Item {
 
     ImageCard {
         id: art
+        objectName: "mediaCardArtwork"
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
@@ -112,7 +113,8 @@ Item {
         artworkEnabled: root.artworkEnabled
         artworkDeferred: root.artworkDeferred
         fallbackText: root.fallbackText()
-        fallbackIcon: root.fallbackIcon.length > 0 ? root.fallbackIcon : root.posterKind ? "movie" : ""
+        fallbackIcon: root.fallbackIcon.length > 0 ? root.fallbackIcon : root.posterKind || root.squareKind
+                                                     ? ItemTypes.icon(root.text("itemType")) : ""
         fallbackTint: root.fallbackTint
         artworkVisible: root.artworkVisible
     }

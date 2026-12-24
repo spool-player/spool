@@ -140,15 +140,7 @@ Item {
             Layout.preferredHeight: row.artHeight
             Layout.alignment: Qt.AlignVCenter
             imageUrl: Art.url(row.item, row.kind, Math.round(row.artWidth * 2))
-            fallbackIcon: row.fallbackIcon.length > 0 ? row.fallbackIcon : row.value("itemType") === "Episode" ? "tv" : (
-                                                                                                                     row.value(
-                                                                                                                         "itemType")
-                                                                                                                     === "Audio"
-                                                                                                                     || row.value(
-                                                                                                                         "itemType")
-                                                                                                                     === "MusicAlbum")
-                                                                                                                 ? "music_note" :
-                                                                                                                   "movie"
+            fallbackIcon: row.fallbackIcon.length > 0 ? row.fallbackIcon : ItemTypes.icon(row.value("itemType"))
 
             fallbackTint: Theme.bgHover
 
