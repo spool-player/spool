@@ -14,6 +14,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QRandomGenerator>
 #include <QTemporaryDir>
 
 #include <cmath>
@@ -64,6 +65,25 @@ struct GroupPlaybackControllerTestAccess {
         group.m_scheduledPositionTicks = 100'000'000 + qint64(behindMs * 10000);
         group.m_lastCorrectionAtMs = 0;
         setBuffering(player, true);
+    }
+    // A play has reached the player, which has yet to open the film.
+    static void opening(PlayerController& player)
+    {
+        loaded(player, 0);
+        player.m_fileLoaded = false;
+        emit player.playbackStateChanged();
+    }
+    // Whatever waits for its time is due now.
+    static bool hurry(GroupPlaybackController& group)
+    {
+        bool waiting = false;
+        for (QTimer *timer : { &group.m_tellAgainTimer, &group.m_bufferingDebounceTimer }) {
+            if (timer->isActive()) {
+                waiting = true;
+                timer->start(0);
+            }
+        }
+        return waiting;
     }
     static void setBuffering(PlayerController& player, bool buffering)
     {
@@ -123,6 +143,19 @@ export function createSource(configuration, host) {
     let holdingSends = false;
     let heldSends = [];
     let held = false;
+    // What a group's server knows of this member, and how badly it is reached.
+    let server = {ignored: false, entry: '', ready: false};
+    let trouble = 0;
+    let playing = '';
+    let mistaken = '';
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    let seed = 1;
+    const take = args => {
+        if (args.action === 'ignoreWait') server.ignored = args.value;
+        if (args.action !== 'buffering') return;
+        server.entry = args.entryId;
+        server.ready = !args.buffering;
+    };
     let heldGroups = false;
     let groupItems = [{id: 'room', name: 'Movie night', participants: ['Alice']}];
     let pending = [];
@@ -148,7 +181,20 @@ export function createSource(configuration, host) {
         groupLeave() { actions.push({action: 'leave'}); return {}; },
         groupSend(args) {
             actions.push(args);
-            if (refusing) throw new Error('http_403');
+            if (args.action === 'buffering' && !args.buffering && args.entryId !== playing)
+                mistaken = args.entryId + ' while playing ' + playing;
+            if (args.action === refusing) throw new Error('http_503');
+            const luck = random();
+            if (luck < trouble) {
+                // Refused, taken with the answer lost, or slow in any order.
+                if (luck < trouble / 4) throw new Error('http_503');
+                if (luck < trouble / 2) { take(args); throw new Error('timeout'); }
+                const early = luck < trouble * 3 / 4;
+                if (early) take(args);
+                return new Promise(resolve => heldSends.push(() => { if (!early) take(args); resolve({}); }));
+            }
+            take(args);
+            if (refusing === true) throw new Error('http_403');
             if (holdingSends) return new Promise(resolve => heldSends.push(() => resolve({})));
             return {};
         },
@@ -157,10 +203,23 @@ export function createSource(configuration, host) {
             if (!holdingSends) heldSends.splice(0).forEach(fn => fn());
             return {};
         },
+        reach(args) {
+            trouble = args.trouble;
+            if (args.seed) seed = args.seed;
+            if (!trouble) heldSends.splice(0).forEach(fn => fn());
+            else if (heldSends.length) heldSends.splice(Math.floor(random() * heldSends.length), 1)[0]();
+            return {};
+        },
+        serverForgets() { server = {ignored: false, entry: '', ready: false}; return {}; },
+        plays(args) { playing = args.entry; return {}; },
+        begin() { actions.length = 0; mistaken = ''; return {}; },
+        serverKnows() { return {ignored: server.ignored, entry: server.entry, ready: server.ready,
+            mistaken: mistaken, held: heldSends.length, lookups: pending.length}; },
         refuse(args) { refusing = args.value; return {}; },
         clock() { return {received: 0, sent: 0}; },
         stats() { return {actions: actions, pending: pending.length, completed: completed}; },
         holdItems() { held = true; return {}; },
+        findItems() { held = false; return this.releaseItems(); },
         releaseItems() { const calls = pending; pending = []; calls.forEach(resolve => resolve()); return {}; },
         items(args) {
             const result = {items: args.ids.filter(id => id !== 'missing').reverse().map(id =>
@@ -232,6 +291,16 @@ export function createSource(configuration, host) {
     void set(const QString& method, bool value)
     {
         QCoro::waitFor(hub->call(account, method, { { QStringLiteral("value"), value } }));
+    }
+    QVariantMap server()
+    {
+        return QCoro::waitFor(hub->call(account, QStringLiteral("serverKnows")));
+    }
+    QVariantMap startEvent(qint64 at, int index, const char *reason)
+    {
+        QVariantMap update = queueEvent(at, index);
+        update.insert(QStringLiteral("reason"), QLatin1String(reason));
+        return update;
     }
     void state(const QString& state, const QString& reason)
     {
@@ -481,6 +550,21 @@ void groupWaitsForStalledMember()
     require(std::abs(f.player->positionSeconds() - 10) < 0.5 && f.group->syncMethod() == QStringLiteral("None"),
         "the group resumes from this member's place, so nothing is skipped");
 
+    // A seek made while paused may last until the command that resumes the
+    // film: with that on its way there is nothing to wait for.
+    const int quiet = f.actionCount(QStringLiteral("buffering"));
+    Access::setBuffering(*f.player, true);
+    QElapsedTimer elapsed;
+    elapsed.start();
+    waitUntil([&] { return elapsed.elapsed() > 700; }, "a stop nears its second");
+    f.event({ { QStringLiteral("type"), QStringLiteral("command") },
+        { QStringLiteral("command"), QStringLiteral("unpause") },
+        { QStringLiteral("positionTicks"), QStringLiteral("100000000") } });
+    waitUntil([&] { return elapsed.elapsed() > 1300; }, "its second passes");
+    require(f.actionCount(QStringLiteral("buffering")) == quiet, "a command gives the member time to follow it");
+    waitUntil([&] { return f.actionCount(QStringLiteral("buffering")) == quiet + 1; }, "but no longer than a second");
+    Access::setBuffering(*f.player, false);
+
     // The others: held by the server, and told why.
     f.event(
         { { QStringLiteral("type"), QStringLiteral("state") }, { QStringLiteral("state"), QStringLiteral("Waiting") },
@@ -601,6 +685,217 @@ void lostMessagesAreRepeated()
     require(f.actionCount(buffering) == told + 4, "once");
 }
 
+// Between a queue change and the new film there is a lookup and a start, and
+// either can take seconds. The group waits for this member through all of it.
+void nextItemIsWaitedForFromItsAnnouncement()
+{
+    const QString ignore = QStringLiteral("ignoreWait");
+    const QString buffering = QStringLiteral("buffering");
+    const QString entry = QStringLiteral("entryId");
+    Fixture f;
+    f.join();
+    f.event(f.queueEvent());
+    waitUntil([&] { return f.queue->count() == 3; }, "the group's queue arrives");
+    Access::loaded(*f.player);
+    emit f.player->playbackStateChanged();
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdItems")));
+    Access::ended(*f.player, f.hub->scoped(f.account, QStringLiteral("b")), true);
+    f.event(f.startEvent(3000, 2, "NextItem"));
+    QElapsedTimer lookup;
+    lookup.start();
+    waitUntil([&] { return lookup.elapsed() > 2300; }, "the lookup takes its time");
+    require(f.actionCount(ignore) == 0, "a slow lookup is not a member that stopped");
+    require(f.lastAction(buffering).value(entry) == QStringLiteral("entry-a2")
+            && f.lastAction(buffering).value(buffering).toBool()
+            && f.lastAction(buffering).value(QStringLiteral("positionTicks")) == QStringLiteral("120000000"),
+        "the group hears at once that this member is not ready for the new film");
+
+    // The first film is still on screen when the connection comes back.
+    Access::loaded(*f.player, 0, true);
+    f.event({ { QStringLiteral("type"), QStringLiteral("connected") } });
+    require(f.lastAction(buffering).value(entry) == QStringLiteral("entry-a2")
+            && f.lastAction(buffering).value(buffering).toBool(),
+        "the old film's readiness is not the new one's");
+
+    // Found, but not open yet, and what was said about it was refused.
+    f.set(QStringLiteral("refuse"), true);
+    f.event({ { QStringLiteral("type"), QStringLiteral("connected") } });
+    f.set(QStringLiteral("refuse"), false);
+    int told = f.actionCount(buffering);
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("findItems")));
+    waitUntil([&] { return f.actionCount(buffering) > told; }, "it is told again before the film opens");
+    require(f.lastAction(buffering).value(buffering).toBool(), "and is still not ready");
+    emit f.player->playbackStateChanged();
+    require(f.lastAction(buffering).value(buffering).toBool(), "the old film going on does not make it ready");
+    Access::opening(*f.player);
+    Access::loaded(*f.player, 12);
+    emit f.player->playbackStateChanged();
+    require(f.lastAction(buffering).value(entry) == QStringLiteral("entry-a2")
+            && !f.lastAction(buffering).value(buffering).toBool(),
+        "the open film does");
+
+    // Stopped, then back for another film, but the server refuses to wait
+    // again and the connection is replaced before that can be repeated.
+    f.group->cancelPendingPlayback();
+    Access::ended(*f.player, f.hub->scoped(f.account, QStringLiteral("a")), false);
+    require(f.server().value(QStringLiteral("ignored")).toBool(), "a stopped member is not waited for");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("refuse"), { { QStringLiteral("value"), ignore } }));
+    f.event(f.startEvent(4000, 1, "SetCurrentItem"));
+    waitUntil([&] { return f.queue->currentIndex() == 1; }, "the next film is found");
+    Access::loaded(*f.player);
+    emit f.player->playbackStateChanged();
+    f.set(QStringLiteral("refuse"), false);
+    f.event({ { QStringLiteral("type"), QStringLiteral("connected") } });
+    require(!f.server().value(QStringLiteral("ignored")).toBool(), "the new connection hears that it follows again");
+}
+
+// Any order of events, over a connection that refuses, loses and delays, ends
+// with a server that knows how things stand here.
+void serverKnowsHowThingsStand()
+{
+    Fixture f;
+    f.join();
+    bool starting = false;
+    QObject::connect(f.group.get(), &GroupPlayback::queuePlaybackRequested, f.group.get(), [&] { starting = true; });
+    const QStringList items { QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("a") };
+    const QStringList entries { QStringLiteral("entry-a"), QStringLiteral("entry-b"), QStringLiteral("entry-a2") };
+    const auto call = [&](const char *method, const QVariantMap& args = {}) {
+        QCoro::waitFor(f.hub->call(f.account, QLatin1String(method), args));
+    };
+    const auto plays = [&](const QString& entry) { call("plays", { { QStringLiteral("entry"), entry } }); };
+    const auto lookups = [&] { return f.server().value(QStringLiteral("lookups")).toInt(); };
+    qint64 at = 10'000;
+    for (int seed = 1; seed <= 500; ++seed) {
+        call("begin");
+        call("reach", { { QStringLiteral("trouble"), 0.6 }, { QStringLiteral("seed"), seed * 7919 } });
+        QRandomGenerator random(seed);
+        int index = 0;
+        bool stopped = false;
+        QStringList story;
+        const auto start = [&](const char *reason) {
+            index = int(random.bounded(3));
+            // The film of another entry says nothing about this one.
+            plays({});
+            stopped = starting = false;
+            f.event(f.startEvent(++at, index, reason));
+        };
+        const auto end
+            = [&](bool reachedEnd) { Access::ended(*f.player, f.hub->scoped(f.account, items.at(index)), reachedEnd); };
+        const auto open = [&] {
+            if (!starting)
+                return;
+            starting = false;
+            Access::opening(*f.player);
+            plays(entries.at(index));
+            Access::loaded(*f.player, 10);
+            emit f.player->playbackStateChanged();
+        };
+        Access::ended(*f.player, {}, false);
+        start("NewPlaylist");
+        for (int step = 0; step < 14; ++step) {
+            const int what = int(random.bounded(12));
+            story.append(QString::number(what));
+            switch (what) {
+            case 0:
+                stopped = true;
+                starting = false;
+                f.group->cancelPendingPlayback();
+                end(false);
+                break;
+            case 1:
+                start("SetCurrentItem");
+                break;
+            case 2:
+                if (f.player->sessionActive() && !starting && lookups() == 0)
+                    end(true);
+                start("NextItem");
+                break;
+            case 3:
+            case 4:
+                open();
+                break;
+            case 5:
+                if (f.player->fileLoaded())
+                    Access::setBuffering(*f.player, !f.player->buffering());
+                break;
+            case 6:
+                call("serverForgets");
+                f.event({ { QStringLiteral("type"), QStringLiteral("connected") } });
+                break;
+            case 7:
+                call(random.bounded(2) ? "holdItems" : "findItems");
+                break;
+            case 8:
+                f.command(QStringLiteral("seek"), 100'000'000);
+                if (f.player->sessionActive() && f.player->fileLoaded())
+                    Access::loaded(*f.player, 10, true);
+                emit f.player->playbackStateChanged();
+                break;
+            case 9:
+                Access::hurry(*f.group);
+                break;
+            case 10:
+                f.group->setIgnoreWait(!f.group->ignoreWait());
+                break;
+            case 11:
+                call("reach", { { QStringLiteral("trouble"), 0.6 } });
+                break;
+            }
+            QCoreApplication::processEvents();
+        }
+        call("reach", { { QStringLiteral("trouble"), 0 } });
+        call("findItems");
+        waitUntil([&] { return lookups() == 0; }, "the lookups end");
+        waitUntil(
+            [&] {
+                // The answers under way arrive before this one.
+                const bool answered = f.server().value(QStringLiteral("held")).toInt() == 0;
+                QCoreApplication::processEvents();
+                return !Access::hurry(*f.group) && answered;
+            },
+            "the connection comes to rest");
+        const QVariantMap server = f.server();
+        const QString how = QStringLiteral(" after seed %1: %2").arg(seed).arg(story.join(QLatin1Char(' ')));
+        const auto check
+            = [&](bool right, const QByteArray& message) { require(right, (message + how).toUtf8().constData()); };
+        const QString mistaken = server.value(QStringLiteral("mistaken")).toString();
+        check(mistaken.isEmpty(), "no film is ready before it is open" + mistaken.toUtf8());
+        check(server.value(QStringLiteral("ignored")).toBool() == (stopped || f.group->ignoreWait()),
+            "the server waits for this member if it should");
+        // A seek kept for the film's start never lands without a core.
+        const bool ready = f.player->sessionActive() && !starting && !f.player->buffering() && !f.player->seeking();
+        if (!stopped)
+            check(server.value(QStringLiteral("entry")) == entries.at(index)
+                    && server.value(QStringLiteral("ready")).toBool() == ready,
+                "the server knows whether this member is ready");
+        f.group->setIgnoreWait(false);
+    }
+}
+
+// Skipping the credits asks for the very end, where no film can stand: what is
+// left there is played, or an end could not be told from a lost connection.
+void groupSeeksToTheEnd()
+{
+    Fixture f;
+    f.join();
+    Access::loaded(*f.player);
+    emit f.player->playbackStateChanged();
+    f.group->requestSeek(600);
+    const qint64 asked = f.lastAction().value(QStringLiteral("positionTicks")).toLongLong();
+    require(asked == playbackPositionTicks(f.player->reachablePosition(600)) && asked < 6'000'000'000,
+        "the group is asked for a place this member can reach");
+    // Another client asks for the end itself.
+    const int told = f.actionCount(QStringLiteral("buffering"));
+    f.command(QStringLiteral("seek"), 6'000'000'000);
+    Access::loaded(*f.player, f.player->reachablePosition(600), true);
+    emit f.player->playbackStateChanged();
+    waitUntil([&] { return f.actionCount(QStringLiteral("buffering")) > told; }, "the member reports from there");
+    require(!f.lastAction(QStringLiteral("buffering")).value(QStringLiteral("buffering")).toBool()
+            && f.lastAction(QStringLiteral("buffering")).value(QStringLiteral("positionTicks"))
+                == QStringLiteral("6000000000"),
+        "standing as close as it can counts as being there");
+}
+
 // While the group waits for somebody the film stands still here too, but
 // nobody asked for a pause. When somebody does, it has to outlast the wait.
 void pauseDuringAWaitOutlastsIt()
@@ -641,14 +936,37 @@ void pauseDuringAWaitOutlastsIt()
     f.command(QStringLiteral("unpause"), 100'000'000);
     require(!f.player->paused(), "a pause the server knows of yields to its Unpause, as outside a wait");
 
+    // Somebody presses Play while the group still waits, and then Pause.
+    f.hold();
+    remote("pause");
+    f.group->requestTogglePause();
+    f.state(QStringLiteral("Waiting"), QStringLiteral("Unpause"));
+    const int pauses = f.actionCount(pause);
+    remote("pause");
+    require(f.actionCount(pause) == pauses + 1 && !f.group->waitingForPlayback(),
+        "a Pause after a Play during the wait reaches the group");
+    const int plays = f.actionCount(QStringLiteral("unpause"));
+    f.group->requestTogglePause();
+    require(f.actionCount(QStringLiteral("unpause")) == plays + 1, "and leaves Play to be asked for again");
+    f.state(QStringLiteral("Waiting"), QStringLiteral("Unpause"));
+    f.command(QStringLiteral("unpause"), 100'000'000);
+
+    // Any other wait goes on by itself as well.
+    f.command(QStringLiteral("seek"), 100'000'000);
+    f.state(QStringLiteral("Waiting"), QStringLiteral("Seek"));
+    remote("pause");
+    require(f.actionCount(pause) == pauses + 2, "a Pause while the group seeks reaches it");
+    f.command(QStringLiteral("unpause"), 100'000'000);
+
     // The server never hears of the pause and ends the wait.
     f.hold();
     f.set(QStringLiteral("refuse"), true);
+    const int refused = f.actionCount(pause);
     remote("pause");
-    require(f.actionCount(pause) == 3, "the pause is refused");
+    require(f.actionCount(pause) == refused + 1, "the pause is refused");
     f.set(QStringLiteral("refuse"), false);
     f.command(QStringLiteral("unpause"), 100'000'000);
-    require(f.player->paused() && f.actionCount(pause) == 4, "the end of the wait does not overrule it");
+    require(f.player->paused() && f.actionCount(pause) == refused + 2, "the end of the wait does not overrule it");
     f.command(QStringLiteral("unpause"), 100'000'000);
     require(!f.player->paused(), "but somebody pressing Play later does");
     f.group.release();
@@ -872,6 +1190,9 @@ SPOOL_TEST_MAIN("group-playback-controller")
     groupWaitsForStalledMember();
     stoppedMemberIsNotWaitedFor();
     lostMessagesAreRepeated();
+    nextItemIsWaitedForFromItsAnnouncement();
+    serverKnowsHowThingsStand();
+    groupSeeksToTheEnd();
     pauseDuringAWaitOutlastsIt();
     groupPolicyAndEndOfItem();
     survivingGroupReply();

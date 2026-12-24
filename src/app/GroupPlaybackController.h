@@ -12,6 +12,9 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <exception>
+#include <functional>
+
 namespace Spool {
 
 class PlayQueueController;
@@ -234,18 +237,29 @@ signals:
 
 private:
     friend struct GroupPlaybackControllerTestAccess;
-    void send(const QString& action, QVariantMap arguments = {}, const char *failure = nullptr);
-    // What the server believes about this member. It holds the whole group for
-    // one it thinks is not ready, so a message that was lost, or that another
-    // may have overtaken, is followed by the present state after a pause.
-    struct Standing {
+    using Settled = std::function<void(const std::exception_ptr& error)>;
+    void send(const QString& action, QVariantMap arguments = {}, Settled settled = {});
+    Settled report(const char *request);
+    // What the server was last told about this member, and whether it is
+    // certain to have taken it. It holds the whole group for a member it
+    // believes is not ready.
+    struct Told {
+        QVariant value;
         quint64 serial = 0;
-        bool untold = false;
+        bool sure = false;
+        void set(const QVariant& now, bool certain)
+        {
+            *this = { now, serial + 1, certain };
+        }
     };
-    void tell(Standing& standing, const QString& action, QVariantMap arguments);
-    void tellAgain();
-    void tellIgnoreWait();
-    void follow();
+    // The one place that keeps the server up to date about this member: it
+    // compares what the server should know with what it was told and sends the
+    // difference. Whatever happens only changes the state and calls this.
+    // What was refused, or a stall that may pass, waits until it is `due`.
+    void synchronize(bool due = false);
+    void tell(Told& told, const QVariant& value, const QString& action, QVariantMap arguments);
+    void tellAgainIn(int ms);
+    void forgetPlayback();
     void applyState(const QVariantMap& event);
     void handleCommand(const QVariantMap& event);
     void applyQueue(const QVariantMap& event);
@@ -256,8 +270,9 @@ private:
     void finishSpeedCorrection();
     void handlePlayerStateChanged();
     void handlePlaybackStopped(const QString& itemId, bool reachedEnd, bool autoAdvanceAllowed);
-    void sendPlayerBufferingState(bool force = false);
     bool heldForAnotherMember() const;
+    // The group plays, or will as soon as nobody is waited for any more.
+    bool goesOnByItself() const;
     void sendPendingUnpause();
     void requestGroupUnpause();
     void setWaitingForGroupPlayback(bool waiting);
@@ -286,8 +301,9 @@ private:
     QTimer m_speedCorrectionTimer;
     QTimer m_bufferingDebounceTimer;
     QTimer m_tellAgainTimer;
-    Standing m_readiness;
-    Standing m_waitedFor;
+    Told m_toldReady; // entry and whether it can play
+    Told m_toldIgnoreWait { false, 0, true }; // what a server starts from
+    quint64 m_ignoreWaitChoice = 0; // the message carrying the viewer's choice
     int m_tellAgainMs = 2'000;
     QString m_entryId;
     QString m_entryItemId;
@@ -296,6 +312,7 @@ private:
     QString m_lastCommandKey;
     QString m_scheduledCommand;
     qint64 m_scheduledPositionTicks = 0;
+    qint64 m_startTicks = 0;
     qint64 m_scheduledServerTimeMs = 0;
     qint64 m_lastCorrectionAtMs = 0;
     qint64 m_suppressSeekBufferingUntilMs = 0;
@@ -311,10 +328,10 @@ private:
     GroupSeekResume m_seekResume;
     int m_syncCorrectionAttempts = 0;
     bool m_timeSyncInFlight = false;
-    bool m_playerStateKnown = false;
-    bool m_lastPlayerBuffering = false;
+    bool m_toldStalled = false;
     bool m_queueLoading = false;
     bool m_waitingForPlaybackStart = false;
+    bool m_replacingSession = false;
     bool m_commandDue = false;
     bool m_waitingForGroupPlayback = false;
     bool m_playbackDiffValid = false;
@@ -323,8 +340,7 @@ private:
     bool m_shuffled = false;
     bool m_ignoreWait = false;
     // Playback ended here while the group goes on, so it must not wait for us.
-    bool m_stoppedFollowing = false;
-    bool m_toldIgnoreWait = false;
+    bool m_stopped = false;
     bool m_groupStopping = false;
     // Whether the group plays on by itself once nobody is waited for any more.
     bool m_resumesAfterWait = true;
