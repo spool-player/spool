@@ -124,6 +124,11 @@ export function createSource(configuration, sourceHost) {
             return asAsked('search', () => ({items: Object.values(items).filter(item => item.title === args.query), exhausted: true}));
         },
         setListing(args) { listing = args.state; return {}; },
+        fill(args) {
+            for (let i = 20; i < args.count; ++i)
+                items['m' + i] = {id: 'm' + i, title: 'Movie ' + i, type: 'Movie', runtimeTicks: '600000000'};
+            return {};
+        },
         libraries() {
             if (listing === 'failed') throw new Error('offline');
             return {items: listing === 'empty' ? [] : [{id: 'films', title: 'Films', collectionType: 'movies'}]};
@@ -133,9 +138,11 @@ export function createSource(configuration, sourceHost) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
             const all = Object.values(items).filter(item => item.type !== 'TvChannel');
             if (missingPage) return {items: [], total: all.length, exhausted: true};
-            const start = Number(args.startIndex || 0);
-            const limit = Number(args.limit || 100);
-            return asAsked('browse', () => ({items: all.slice(start, start + limit), total: all.length, exhausted: start + limit >= all.length}));
+            const start = Number(args.offset || args.cursor || 0);
+            const end = start + Number(args.limit || 100);
+            return asAsked('browse', () => end < all.length
+                ? {items: all.slice(start, end), total: all.length, exhausted: false, cursor: String(end), seekable: true}
+                : {items: all.slice(start), total: all.length, exhausted: true});
         },
         // What a server's user-data or session events turn into.
         poke(args) {
@@ -1157,6 +1164,36 @@ void olderAnswersGetWhatWasAnnounced()
         asked(page, " shows it taken back", { { "played", false }, { "favorite", false } });
         turn(600);
     }
+
+    // Told only that an item changed, the app has to ask, also when no page has
+    // the item yet.
+    f.hold("search");
+    search->search("Movie 5");
+    waitUntil([&] { return f.heldCalls("search") > 0; }, "a search is on its way");
+    f.set("m5", { { "played", true } });
+    f.changeItems({ "m5" });
+    turn(1000);
+    f.release("search");
+    waitUntil([&] { return !search->busy(); }, "the search is answered");
+    require(inList(search->movieResults(), 0).played, "a result shows what changed while it was on its way");
+}
+
+// The rows of a long library come in parts, as they are scrolled to.
+void laterRowsGetWhatWasAnnounced()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 700 } }));
+    f.openLibrary();
+    auto *browse = f.app->browse();
+    f.hold("browse");
+    browse->prefetchVisibleRange(610, 640);
+    waitUntil([&] { return f.heldCalls("browse") > 0; }, "rows further down are on their way");
+    f.set("m622", { { "played", true } });
+    f.announceState("m622", { { "played", true } });
+    f.release("browse");
+    waitUntil([&] { return browse->items()->isLoaded(622); }, "they arrive");
+    const MovieItem shown = browse->items()->movieAt(622);
+    require(shown.id == f.scoped("m622") && shown.played, "with the mark that was announced meanwhile");
 }
 
 // The shelves of Home land together, so one waits for another.
@@ -1927,6 +1964,7 @@ SPOOL_TEST_MAIN("app-controller")
     firstAnswerCountsEverywhere();
     answersCarryLaterChanges();
     olderAnswersGetWhatWasAnnounced();
+    laterRowsGetWhatWasAnnounced();
     continueWatchingWaitsWithWhatWasAnnounced();
     reportAnswersReachTheCards();
     staleSourcesAreReadOnceABurst();

@@ -353,7 +353,7 @@ void UserItemStateController::refreshChanged()
         return;
     }
     // One request answers for every copy of an item there is. An item nobody
-    // holds is up to date whenever a list next delivers it.
+    // holds is up to date whenever a list next asks for it.
     QHash<QString, QStringList> questions;
     QStringList asked;
     const auto stale = [&](const QString& id) { return all || accounts.contains(m_ledger->ownerOf(id)); };

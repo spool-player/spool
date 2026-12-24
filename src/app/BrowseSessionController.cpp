@@ -111,6 +111,7 @@ void BrowseSessionController::noteContentChanged(bool all)
     if (all) {
         for (const auto& block : m_loadedBlocks)
             m_staleBlocks.insert(block.first);
+        m_staleBlocks.insert(m_pendingBlocks.cbegin(), m_pendingBlocks.cend());
     }
     if (!m_showing) {
         markStale();
@@ -433,7 +434,9 @@ void BrowseSessionController::applyBlock(int start, const PagedMovieItems& page,
     }
     m_items.setRows(start, page.items);
     m_loadedBlocks[start] = ++m_useClock;
-    m_staleBlocks.erase(start);
+    // Before a refresh it can still be as old as what that is for.
+    if (!m_stale && !m_refreshTimer.isActive())
+        m_staleBlocks.erase(start);
     if (!m_index.exact()) {
         observeRows(start, page.items);
         noteAlphabetChanged();

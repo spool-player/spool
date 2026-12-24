@@ -184,6 +184,8 @@ QStringList ItemStateLedger::copies(const QSet<QString>& named, const ItemFilter
         [](const QStringList& left, const QStringList& right) { return left.size() < right.size(); });
     for (const QStringList& list : lists)
         ids.append(list);
+    if (m_openReads > 0)
+        ids.append(named.values());
     ids.removeDuplicates();
     return ids;
 }

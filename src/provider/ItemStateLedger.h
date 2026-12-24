@@ -112,7 +112,8 @@ public:
     // What to ask sources about once the `named` items have changed, and those
     // that are `stale` may have: what something is kept for, and then what a
     // follower holds a copy of, with the rest of its file. Short lists come
-    // before long ones.
+    // before long ones. While a request is open, a named item may be on its way
+    // to a follower as well.
     QStringList copies(const QSet<QString>& named, const ItemFilter& stale) const;
 
     // The account is gone, and with it what was kept for it.
