@@ -789,9 +789,33 @@ void AppController::goHome()
         m_home->refresh(m_libraries.libraries());
 }
 
+void AppController::refreshHome()
+{
+    if (!m_provider->ready())
+        return;
+    m_home->invalidate();
+    loadLibraries();
+}
+
 void AppController::refreshLibrary()
 {
-    refreshBrowse();
+    beginBrowse(m_browse->rowCount() > 0 ? BrowseLoad::Refresh : BrowseLoad::Reset);
+}
+
+bool AppController::cancelPendingPlayback()
+{
+    if (!m_busy && !m_playbackTransition)
+        return false;
+    const bool currentItemPlaying = m_player->sessionActive() && m_player->playbackItemId() == m_activePlaybackItem.id;
+    if (currentItemPlaying && !m_playbackLookupPending)
+        return false;
+    // A lookup has not touched what plays behind it. Once it has replaced the
+    // queue there is nothing to go back to, and the whole request stops.
+    if (currentItemPlaying)
+        cancelPendingPlaybackRequests(true);
+    else
+        m_player->stopWithReason(QStringLiteral("pending-playback-cancelled"), true);
+    return true;
 }
 
 void AppController::openLibrary(int index)

@@ -172,8 +172,13 @@ public:
     void finishReports(int timeoutMs);
     Q_INVOKABLE void goHome();
     Q_INVOKABLE void openLibrary(int index);
-    // Load the library on screen again, keeping what is shown until it lands.
+    // What a viewer asks for by hand: everything on Home, or the listing on
+    // screen, asked for again while what is there stays until the answer.
+    Q_INVOKABLE void refreshHome();
     Q_INVOKABLE void refreshLibrary();
+    // Calls off what is still on its way to playing, up to and between items.
+    // False when nothing is, or when it is only the current stream changing.
+    Q_INVOKABLE bool cancelPendingPlayback();
     Q_INVOKABLE bool openLibraryById(const QString& libraryId);
     Q_INVOKABLE void playFromModel(QObject *model, int index, bool fromStart = false);
     Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId);

@@ -8,12 +8,13 @@ Item {
     objectName: "pullToRefresh"
 
     required property Flickable view
-    // Whether what was asked for is still on its way.
+    // Whether the view is loading already, for this or on its own account. A
+    // pull then would only throw that load away, so it asks for nothing.
     property bool busy: false
     readonly property real triggerDistance: Metrics.scaled(72)
-    readonly property real pulled: enabled && Metrics.coarsePointer && view.dragging ? Math.max(0,
-                                                                                                -view.verticalOvershoot) :
-                                                                                       0
+    readonly property real pulled: enabled && !busy && Metrics.coarsePointer && view.dragging ? Math.max(0,
+                                                                                                         -view.verticalOvershoot) :
+                                                                                                0
     readonly property bool armed: pulled >= triggerDistance
     property bool refreshing: false
 
@@ -36,7 +37,7 @@ Item {
     }
 
     function start() {
-        if (refreshing)
+        if (refreshing || busy)
             return
         refreshing = true
         shown.restart()

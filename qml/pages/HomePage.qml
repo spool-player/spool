@@ -389,7 +389,7 @@ FocusScope {
         sections: root.buildSections()
         loading: Home.loading
         refreshable: true
-        onRefreshRequested: App.goHome()
+        onRefreshRequested: App.refreshHome()
         contextReturnRoute: "home"
         measureFirstRow: true
         focus: true

@@ -118,6 +118,7 @@ export function createSource(configuration, sourceHost) {
         setMissingPage(args) { missingPage = args.enabled; return {}; },
         browse(args) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
+            if (offline) throw new Error('offline');
             const all = Object.keys(items).map(id => items[id]);
             if (missingPage) return {items: [], total: all.length, exhausted: true};
             const start = Number(args.startIndex || 0);
@@ -161,7 +162,7 @@ export function createSource(configuration, sourceHost) {
                 waiting[call] = held[call].length;
             return {reports, starts, resolved, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
-        details(args) { return {item: items[args.itemId]}; },
+        details(args) { return gated('details:' + args.itemId, () => ({item: items[args.itemId]})); },
         played(args) {
             return gated('played:' + args.itemId, () => { played.push(args.itemId); return {}; });
         },
@@ -641,6 +642,103 @@ void itemChangesRefreshOpenDetails()
     f.changeItems({ QStringLiteral("m2") });
     waitUntil([&] { return f.app->content()->detailItem().title == QStringLiteral("Renamed"); },
         "the open details follow the change");
+}
+
+// Pulling Home down fetches it again, though everything on it has loaded.
+void pullingHomeDownReloadsIt()
+{
+    Fixture f;
+    const auto reads = [&f] { return f.stats().value(QStringLiteral("reads")).toInt(); };
+    auto *home = f.app->home();
+    waitUntil([&] { return !home->loading() && reads() > 0; }, "Home loads");
+    const int before = reads();
+    f.position(100'000'000);
+    f.app->goHome();
+    turn(300);
+    require(reads() == before, "coming back to a loaded Home asks for nothing");
+    f.app->refreshHome();
+    require(home->loading(), "the pull is seen to be under way");
+    waitUntil([&] { return !home->loading(); }, "the refresh ends");
+    require(reads() > before && home->resumeItems()->rowCount() == 1, "a refresh shows what is new on the server");
+
+    f.position(100'000'000, true);
+    f.app->refreshHome();
+    waitUntil([&] { return !home->loading(); }, "a refresh that fails ends too");
+    require(home->resumeItems()->rowCount() == 1, "and keeps the row it could not replace");
+}
+
+// A playlist or a folder belongs to no library, and is refreshed all the same.
+void refreshOfflineKeepsTheListing()
+{
+    Fixture f;
+    f.openLibrary();
+    f.app->content()->loadItemDetail(f.scoped(QStringLiteral("m2")));
+    waitUntil([&] { return !f.app->content()->detailItem().title.isEmpty(); }, "the film with the genre opens");
+    f.app->openNamedCollection(QStringLiteral("genre"), QStringLiteral("Drama"), QStringLiteral("movies"));
+    waitUntil([&] { return !f.app->browse()->loadingMore() && f.app->browse()->rowCount() > 0; }, "the listing shows");
+    const int rows = f.app->browse()->rowCount();
+    f.position(0, true);
+    f.app->refreshLibrary();
+    require(f.app->browse()->rowCount() == rows, "the listing stays while it is fetched again");
+    waitUntil([&] { return !f.app->browse()->loadingMore(); }, "the refresh fails");
+    require(f.app->browse()->rowCount() == rows, "a refresh without a connection keeps what is there");
+}
+
+// Back while something is on its way to playing calls it off, whichever step
+// it has reached, and leaves a stream that is only changing alone.
+void backCallsOffAPendingPlay()
+{
+    for (const QString step : { QStringLiteral("details:m1"), QStringLiteral("resolve:m1") }) {
+        Fixture f;
+        f.hold(step);
+        require(!f.app->cancelPendingPlayback(), "with nothing pending Back is not taken");
+        f.app->playItemId(f.scoped(QStringLiteral("m1")));
+        waitUntil([&] { return f.heldCalls(step) == 1; }, "the server is slow to answer");
+        require(f.app->cancelPendingPlayback() && !f.busy(), "Back ends the wait");
+        f.release(step);
+        turn(300);
+        require(!f.busy() && !f.player->sessionActive() && f.errorToasts == 0, "the late answer starts nothing");
+    }
+
+    // Between two items, with the player already gone.
+    Fixture f;
+    MovieGridModel model;
+    model.setMovies(f.movies(2));
+    f.app->playModel(&model, false);
+    waitUntil([&] { return f.errorToasts == 1; }, "the first item ends");
+    f.hold(QStringLiteral("resolve:m1"));
+    emit f.player->playbackStopped(f.scoped(QStringLiteral("m0")), 600'000'000, true, true, 0, true);
+    waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "the next item is being resolved");
+    require(f.app->cancelPendingPlayback(), "Back is taken between items");
+    require(!f.app->property("playbackTransition").toBool() && !f.busy(), "and ends the gap");
+    f.release(QStringLiteral("resolve:m1"));
+    turn(300);
+    require(f.errorToasts == 1 && !f.player->sessionActive(), "the next item does not come after it");
+}
+
+void backLeavesTheCurrentStreamAlone()
+{
+    Fixture f;
+    f.enableAudio();
+    f.app->playItemId(f.scoped(QStringLiteral("m1")));
+    waitUntil([&] { return f.player->fileLoaded() && !f.busy(); }, "music plays");
+    f.setMedia({});
+    f.hold(QStringLiteral("resolve:m1"));
+    f.app->selectStreamingQuality(1'000'000, 0);
+    waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "its quality is changing");
+    require(!f.app->cancelPendingPlayback() && f.player->sessionActive(), "Back is not about the music's quality");
+    f.release(QStringLiteral("resolve:m1"));
+    waitUntil([&] { return !f.busy(); }, "the change ends");
+
+    // Something else being looked up behind it is called off; the music is not.
+    f.hold(QStringLiteral("details:m2"));
+    f.app->playItemId(f.scoped(QStringLiteral("m2")));
+    waitUntil([&] { return f.heldCalls(QStringLiteral("details:m2")) == 1; }, "a film is looked up");
+    require(f.app->cancelPendingPlayback() && !f.busy() && f.player->sessionActive(), "the music plays on");
+    f.release(QStringLiteral("details:m2"));
+    turn(300);
+    require(f.current() == QStringLiteral("m1") && f.player->sessionActive(), "and stays what is playing");
+    f.app->stopPlayback();
 }
 
 // Closing the app waits for a write on its way to the source, but not forever.
@@ -1208,6 +1306,10 @@ SPOOL_TEST_MAIN("app-controller")
     remotePlayThenAppendInAnyReplyOrder();
     itemChangesRefreshOnlyTheGridOnScreen();
     itemChangesRefreshOpenDetails();
+    pullingHomeDownReloadsIt();
+    refreshOfflineKeepsTheListing();
+    backCallsOffAPendingPlay();
+    backLeavesTheCurrentStreamAlone();
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();

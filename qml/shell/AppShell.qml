@@ -193,7 +193,8 @@ KeyRouter {
                                           !providerOverlay && !Downloads.opened && !textInputActive && !navBar.menuOpen
                                           && !diagnosticsVisible && !itemMenuOpen && !mediaInfoVisible &&
                                           !updatePrompt.visibleNow && !playerExpanded && !routeStack.loadFailed &&
-                                          !pageInputOwned && !(activePage && activePage.holdsBack)
+                                          !pageInputOwned && !(activePage && activePage.holdsBack) && !busyValue &&
+                                          !App.playbackTransition && !toast.retryActionVisible
     onBackLeavesAppChanged: NativeWindow.setBackLeavesApp(backLeavesApp)
     property int exitConfirmWindowMs: 3000
     property double exitArmedAt: 0
@@ -957,6 +958,10 @@ KeyRouter {
             }
             return true
         }
+        // A film still on its way would start over whatever Back had gone to,
+        // the home screen included, so on a handset it is what Back closes.
+        if (Platform.touchscreen && App.cancelPendingPlayback())
+            return true
         if (routeStack.back())
             return true
         if (route === "itemDetails") {
