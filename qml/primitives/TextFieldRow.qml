@@ -80,6 +80,12 @@ T.Control {
         focusField()
     }
 
+    // Puts the clipboard in place of what is there.
+    function paste() {
+        field.selectAll()
+        field.paste()
+    }
+
     // Only meaningful where the row is a real focus stop. Otherwise there is
     // nothing to step back to, and claiming Back here would trap the user.
     function releaseTextInput() {

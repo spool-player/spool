@@ -4,6 +4,7 @@
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
 
+#include <QCborArray>
 #include <QDateTime>
 #include <QDebug>
 #include <QPointer>
@@ -114,6 +115,29 @@ namespace {
         if (rank > 0 && !item.seriesName.isEmpty())
             rank = std::min(rank, matchRank(folded(item.seriesName), query) + 2);
         return std::min(rank, 4);
+    }
+
+    // The resource of a picture fetched with an account's headers says which
+    // picture, not where it is. Any QML can write one, and with an address in
+    // it could send the headers anywhere on the account's servers; this way
+    // only the source's own template makes the address.
+    constexpr auto pictureEncoding = QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals;
+
+    QString pictureResource(const ArtworkSource::ImageRequest& request)
+    {
+        const QCborArray fields { request.itemId, request.tag, request.imageType, request.maxWidth, request.fillWidth,
+            request.fillHeight, request.format, request.quality };
+        return QString::fromLatin1(QCborValue(fields).toCbor().toBase64(pictureEncoding));
+    }
+
+    // Empty, and so without an address, for anything else.
+    ArtworkSource::ImageRequest pictureRequest(const QString& resource)
+    {
+        const QCborArray fields
+            = QCborValue::fromCbor(QByteArray::fromBase64(resource.toLatin1(), pictureEncoding)).toArray();
+        const auto number = [&](qsizetype index) { return static_cast<int>(fields.at(index).toInteger()); };
+        return { fields.at(0).toString(), fields.at(1).toString(), fields.at(2).toString(), number(3), number(4),
+            number(5), fields.at(6).toString(), number(7) };
     }
 
     // An account Home may draw from: switched on, signed in and not leaving.
@@ -361,7 +385,7 @@ public:
         m_source.clear();
     }
 
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode, bool autoAdvance) override
     {
         const QString account = m_hub->accountOf(item.id);
         const QPointer<Provider> provider(m_hub->owner(item.id));
@@ -402,7 +426,7 @@ public:
         else if (!m_hub->m_registry->accountOriginAllowed(account, wanted))
             wanted.clear();
         emit mediaOriginWanted(wanted, item.itemType);
-        PlaybackSession session = co_await playback->resolvePlayback(std::move(item), forceTranscode);
+        PlaybackSession session = co_await playback->resolvePlayback(std::move(item), forceTranscode, autoAdvance);
         if (!current() || hub->m_playbackAccount != account) {
             // A newer play, perhaps on another account, superseded this one.
             // A live stream it opened on the server holds a tuner until its
@@ -464,31 +488,33 @@ public:
     {
         return m_hub->fetchEpisodes(std::move(seriesId));
     }
-    QCoro::Task<void> reportPlaybackStart(PlaybackSession session, double rate, int volume, bool muted) override
+    QCoro::Task<PlaybackReply> reportPlaybackStart(
+        PlaybackSession session, double rate, int volume, bool muted) override
     {
         PlaybackSource *playback = sourceFor(session.itemId);
         if (!playback)
-            co_return;
+            co_return {};
         session.itemId = rawId(session.itemId);
-        co_await playback->reportPlaybackStart(std::move(session), rate, volume, muted);
+        co_return co_await playback->reportPlaybackStart(std::move(session), rate, volume, muted);
     }
-    QCoro::Task<void> reportPlaybackProgress(
+    QCoro::Task<PlaybackReply> reportPlaybackProgress(
         PlaybackSession session, qint64 positionTicks, bool paused, double rate, int volume, bool muted) override
     {
         PlaybackSource *playback = sourceFor(session.itemId);
         if (!playback)
-            co_return;
+            co_return {};
         session.itemId = rawId(session.itemId);
-        co_await playback->reportPlaybackProgress(std::move(session), positionTicks, paused, rate, volume, muted);
+        co_return co_await playback->reportPlaybackProgress(
+            std::move(session), positionTicks, paused, rate, volume, muted);
     }
-    QCoro::Task<void> reportPlaybackStopped(
+    QCoro::Task<PlaybackReply> reportPlaybackStopped(
         PlaybackSession session, qint64 positionTicks, bool failed, double rate) override
     {
         PlaybackSource *playback = sourceFor(session.itemId);
         if (!playback)
-            co_return;
+            co_return {};
         session.itemId = rawId(session.itemId);
-        co_await playback->reportPlaybackStopped(std::move(session), positionTicks, failed, rate);
+        co_return co_await playback->reportPlaybackStopped(std::move(session), positionTicks, failed, rate);
     }
 
 private:
@@ -527,8 +553,18 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         }
     });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
-    connect(registry, &ProviderRegistry::accountRemoved, this,
-        [this](const QString& id) { emit homeAccountRemoved(prefixOf(id)); });
+    // Checked at every start too, for a removal that could not finish.
+    const auto updateHomeOwners = [this] {
+        if (!m_registry->retainedAccountsKnown())
+            return;
+        auto owners = m_registry->retainedAccountIds();
+        // Sources without a saved account, such as Downloads.
+        for (const Entry& entry : std::as_const(m_entries))
+            owners.insert(entry.accountId);
+        emit homeOwnersChanged(owners);
+    };
+    connect(registry, &ProviderRegistry::accountRemoved, this, updateHomeOwners);
+    connect(registry, &ProviderRegistry::restoredChanged, this, updateHomeOwners);
     connect(registry, &ProviderRegistry::startupSourcesReady, this, &SourceHub::startupSourcesReady);
     // Every saved account has started or failed by now, so the launch burst
     // is over and Home need not wait out the rest of the settle window.
@@ -537,6 +573,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
             m_settled.start(0);
     });
     connect(registry, &ProviderRegistry::accountRemovalStarted, this, &SourceHub::accountRemovalStarted);
+    connect(registry, &ProviderRegistry::accountRemovalFailed, this, &SourceHub::accountRemovalFailed);
     connect(registry, &ProviderRegistry::sourceRestarting, this, &SourceHub::sourceRestarting);
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::removeSource);
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {
@@ -693,6 +730,10 @@ void SourceHub::addSource(Provider *provider)
     connect(provider, &Provider::contentChanged, this, [this, accountId](const QString& itemId) {
         emit contentChanged(itemId.isEmpty() ? QString() : scoped(accountId, itemId));
     });
+    connect(
+        provider, &Provider::userStateChanged, this, [this, accountId](const QString& itemId, const UserState& state) {
+            emit userStateChanged(scoped(accountId, itemId), state);
+        });
     connect(provider, &Provider::sourceEvent, this, [this, accountId](const QString& type, const QVariantMap& payload) {
         if (type == QStringLiteral("remoteChanged")) {
             const auto target = payload.value(QStringLiteral("targetId"));
@@ -1025,7 +1066,7 @@ QString SourceHub::homeScopeKey(const HomeQuery& query) const
 {
     QStringList keys;
     for (Provider *provider : homeSources(query))
-        keys.push_back(prefixOf(provider->id()));
+        keys.push_back(provider->id());
     return keys.join(QLatin1Char('+'));
 }
 
@@ -1286,7 +1327,8 @@ bool SourceHub::collectionEditingAvailable(const QString& containerId) const
         && m_registry->hasCapability(account, QStringLiteral("collectionEditing"));
 }
 
-QCoro::Task<QVariantMap> SourceHub::collectionCall(QString containerId, QString operation, QVariantMap arguments)
+QCoro::Task<QVariantMap> SourceHub::collectionCall(
+    QString containerId, QString operation, QVariantMap arguments, QString scope)
 {
     if (!collectionEditingAvailable(containerId))
         throw std::runtime_error("unsupported_capability");
@@ -1295,10 +1337,11 @@ QCoro::Task<QVariantMap> SourceHub::collectionCall(QString containerId, QString 
         throw std::runtime_error("unsupported_capability");
     arguments.insert(QStringLiteral("containerId"), rawId(containerId));
     co_return co_await m_registry->callSource(
-        accountOf(containerId), std::move(operation), std::move(arguments), QStringLiteral("collection-editor"));
+        accountOf(containerId), std::move(operation), std::move(arguments), std::move(scope));
 }
 
-QCoro::Task<PagedMovieItems> SourceHub::collectionEntries(QString containerId, std::optional<QString> cursor)
+QCoro::Task<PagedMovieItems> SourceHub::collectionEntries(
+    QString containerId, std::optional<QString> cursor, QString scope)
 {
     if (!collectionEditingAvailable(containerId))
         throw std::runtime_error("unsupported_capability");
@@ -1308,7 +1351,7 @@ QCoro::Task<PagedMovieItems> SourceHub::collectionEntries(QString containerId, s
         args.insert(QStringLiteral("cursor"), *cursor);
     QPointer<SourceHub> guard(this);
     auto page = co_await m_registry->callSourceMediaPage(
-        account, QStringLiteral("collectionEntries"), std::move(args), 50, QStringLiteral("collection-editor"));
+        account, QStringLiteral("collectionEntries"), std::move(args), 50, std::move(scope));
     if (!guard)
         throw std::runtime_error("cancelled");
     PagedMovieItems result;
@@ -2415,7 +2458,12 @@ QString SourceHub::imageUrl(const ImageRequest& request) const
         return {};
     ImageRequest local = request;
     local.itemId = rawId(request.itemId);
-    return provider->artwork()->imageUrl(local);
+    const QString address = provider->artwork()->imageUrl(local);
+    if (address.isEmpty() || provider->artwork()->resolveImage(QUrl(address)).headers.isEmpty())
+        return address;
+    // Headers never reach QML; this names the account they belong to.
+    return QStringLiteral("spool-artwork://account-") + prefixOf(provider->id()) + QStringLiteral("/image/")
+        + pictureResource(local);
 }
 
 ArtworkSource::ImageResource SourceHub::resolveImage(const QUrl& url) const
@@ -2428,6 +2476,11 @@ ArtworkSource::ImageResource SourceHub::resolveImage(const QUrl& url) const
     const auto entry = m_entries.constFind(host.mid(8));
     if (entry == m_entries.cend() || !entry->provider)
         return {};
+    if (url.path().startsWith(QLatin1String("/image/"))) {
+        const auto *artwork = entry->provider->artwork();
+        const auto resource = artwork->resolveImage(QUrl(artwork->imageUrl(pictureRequest(url.path().mid(7)))));
+        return resource.headers.isEmpty() ? ImageResource {} : resource;
+    }
     if (url.path().startsWith(QLatin1String("/preview/"))) {
         if (!m_videoPreviewsEnabled)
             return {};

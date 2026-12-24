@@ -182,12 +182,88 @@ TestCase {
         compare(RoutePolicy.detailsNavigationMode(data.route, data.currentArgs, data.nextArgs, data.source), data.mode)
     }
 
+    function copyOf(entry) {
+        return {
+            movieId: "film",
+            itemType: "Movie",
+            playlistItemId: entry
+        }
+    }
+
+    // A playlist can hold one film twice. The page opened for one copy never
+    // acts on the other, whatever happens to the list behind it.
+    function test_aCopyIsNotMistakenForItsTwin() {
+        const model = modelFor([copyOf("first"), copyOf("second")])
+        const browse = {
+            items: model,
+            containerId: "list"
+        }
+        const route = RoutePolicy.detailsRouteAt(model, 1, "movies", "libraryGrid", "libraryGrid", null, browse)
+        const shown = () => RoutePolicy.detailsContext(route, browse)
+        compare(shown().index, 1)
+        compare(shown().containerId, "list")
+        compare(shown().entryId, "second")
+
+        model.values = [copyOf("second"),
+                        {
+                            movieId: "other"
+                        },
+                        copyOf("first")]
+        compare(shown().index, 0, "it is followed to its new row")
+
+        model.values = [
+                    {
+                        movieId: "other"
+                    },
+                    copyOf("first")]
+        compare(shown().index, -1, "its twin does not take its place")
+        compare(shown().item.playlistItemId, "second")
+
+        // The one grid has moved on to another list, which numbers its own
+        // entries and may well use the same numbers.
+        model.values = [copyOf("second")]
+        browse.containerId = "other-list"
+        compare(shown().index, -1)
+        verify(!shown().model)
+        compare(shown().containerId, "list")
+    }
+
+    // A restart keeps which row the page was opened from, not of which list.
+    function test_aRecoveredRoutePlaysFromTheListButTakesNothingOut() {
+        const model = modelFor([copyOf("first"), copyOf("second")])
+        const context = RoutePolicy.detailsContext({
+                                                       itemId: "film",
+                                                       focusIndex: 1
+                                                   }, {
+                                                       items: model,
+                                                       containerId: "list"
+                                                   })
+        compare(context.model, model)
+        compare(context.index, 1)
+        compare(context.containerId, "")
+    }
+
+    function test_onlyRowsOfTheListOnScreenBelongToIt() {
+        const model = modelFor([copyOf("first")])
+        const browse = {
+            items: modelFor([]),
+            containerId: "list"
+        }
+        const route = RoutePolicy.detailsRouteAt(model, 0, "similar", "libraryGrid", "itemDetails", null, browse)
+        compare(route.containerId, "")
+        const context = RoutePolicy.detailsContext(route, browse)
+        compare(context.index, 0)
+        compare(context.model, model)
+    }
+
     function test_detailsContextResolvesModelAndItem() {
-        const fallback = modelFor([
-                                      {
-                                          movieId: "fallback"
-                                      }
-                                  ])
+        const fallback = {
+            items: modelFor([
+                                {
+                                    movieId: "fallback"
+                                }
+                            ])
+        }
         const model = modelFor([
                                    {
                                        movieId: "first"

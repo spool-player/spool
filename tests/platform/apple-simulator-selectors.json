@@ -36,6 +36,9 @@
   ],
   "host": {
     "tests/app/AppControllerTest.cpp": "queue, remote and browse logic has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
+    "tests/app/GroupPlaybackPolicyTest.cpp": "group policy has no Apple mobile branch; it builds a PlayerController only to give the group controller one",
+    "tests/common/UserErrorFormatterTest.cpp": "error wording has no Apple mobile branch; it builds a ProviderStore only to send its problem",
+    "tests/providers/ProviderStoreTest.cpp": "the one iOS branch opens a picked file through QFile, for a grant that only another app's file carries; a simulator selector has no such file",
     "tests/app/GroupPlaybackControllerTest.cpp": "only skips a host-only case on mobile",
     "tests/app/LiveTvAppTest.cpp": "Live TV playback logic has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
     "tests/app/RouterControllerTest.cpp": "only picks the offscreen platform on the host; the router has no Apple mobile branch",

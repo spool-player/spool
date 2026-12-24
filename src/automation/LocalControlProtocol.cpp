@@ -127,6 +127,14 @@ QString localEndpoint(const QString& registryDirectory, const QString& instance,
 #endif
 }
 
+QString dataDirectoryKey(const QString& path)
+{
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    return canonical.isEmpty()
+        ? QString()
+        : QString::fromLatin1(QCryptographicHash::hash(canonical.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
 bool validInstance(const QString& instance)
 {
     static const QRegularExpression expression(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"));
@@ -283,7 +291,7 @@ QJsonObject requestSsh(const QString& host, const QJsonObject& descriptor, const
               .toJson(QJsonDocument::Compact)
         + '\n';
     if (bytes.size() > MaxRequestBytes)
-        return failure(id, QStringLiteral("request_too_large"), QStringLiteral("Request exceeds 64 KiB"));
+        return failure(id, QStringLiteral("request_too_large"), QStringLiteral("Request exceeds 1 MiB"));
     QString error;
     const QByteArray reply = sshExchange(host, {}, bytes, timeoutMs, MaxResponseBytes, &error, port);
     if (!error.isEmpty())
@@ -311,7 +319,7 @@ QJsonObject request(const QJsonObject& descriptor, const QString& command, const
         { QStringLiteral("args"), arguments }, { QStringLiteral("token"), descriptor.value(QStringLiteral("token")) } };
     const QByteArray bytes = QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
     if (bytes.size() > MaxRequestBytes)
-        return failure(id, QStringLiteral("request_too_large"), QStringLiteral("Request exceeds 64 KiB"));
+        return failure(id, QStringLiteral("request_too_large"), QStringLiteral("Request exceeds 1 MiB"));
     QElapsedTimer elapsed;
     elapsed.start();
     const auto remaining = [&] { return qMax(0, timeoutMs - int(elapsed.elapsed())); };

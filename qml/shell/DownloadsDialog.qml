@@ -86,30 +86,20 @@ OverlayDialog {
         return String(error || "").replace(/\s+/g, " ").trim().slice(0, 160)
     }
 
-    function bytes(value) {
-        let amount = Math.max(0, Number(value) || 0)
-        const units = ["B", "KiB", "MiB", "GiB", "TiB"]
-        let unit = 0
-        while (amount >= 1024 && unit < units.length - 1) {
-            amount /= 1024;
-            ++unit
-        }
-        return (unit === 0 ? Math.round(amount) : amount.toFixed(1)) + " " + units[unit]
-    }
-
     function statusText(job) {
-        const received = bytes(job.received)
+        const received = Format.bytes(job.received)
         switch (job.state) {
         case "queued":
             return "Queued · Waiting for a download slot"
         case "paused":
-            return "Paused · " + received + (Number(job.total) > 0 ? " of " + bytes(job.total) : " received")
+            return "Paused · " + received + (Number(job.total) > 0 ? " of " + Format.bytes(job.total) : " received")
         case "preparing":
             return "Preparing download…"
         case "downloading":
             return Number(job.total) > 0 ? Math.min(100, Math.floor(Number(job.received) / Number(job.total) * 100))
-                                           + "% · " + received + " of " + bytes(job.total) : received
+                                           + "% · " + received + " of " + Format.bytes(job.total) : received
                                            + " received · Downloading…"
+
         case "complete":
             return "Downloaded · " + received
         case "failed":
@@ -642,7 +632,7 @@ OverlayDialog {
         active: root.deletionJob !== null
         sourceComponent: ConfirmationDialog {
             title: root.cancelling ? "Cancel download?" : "Delete downloaded file?"
-            message: root.cancelling ? root.bytes(root.deletionJob ? root.deletionJob.received : 0)
+            message: root.cancelling ? Format.bytes(root.deletionJob ? root.deletionJob.received : 0)
                                        + " downloaded so far will be discarded." : "Delete “" + String(root.deletionJob
                                                                                                        ? root.deletionJob.title :
                                                                                                          "") + "” from this device? The server copy is not changed."

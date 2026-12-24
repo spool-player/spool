@@ -52,6 +52,13 @@ SPOOL_TEST_MAIN("library-query")
     require(libraryCacheKey(movies, defaults) == QStringLiteral("movies-id"),
         "default query should not be part of the cache key");
     require(activeLibraryFilterCount(defaults) == 0, "default sort should not count as an active filter");
+    require(!Spool::libraryQueryFollowsPlays(defaults), "plays leave a name-sorted library alone");
+    for (const auto& [key, value] : { std::pair { "sortBy", "DatePlayed" }, std::pair { "sortBy", "PlayCount" },
+             std::pair { "watched", "inProgress" } }) {
+        QVariantMap query = defaults;
+        query.insert(QLatin1String(key), QLatin1String(value));
+        require(Spool::libraryQueryFollowsPlays(query), "a play can move an item in or out of the listing");
+    }
 
     QVariantMap filtered = defaults;
     filtered.insert(QStringLiteral("genres"), QStringList { QStringLiteral("Drama"), QStringLiteral("Comedy") });

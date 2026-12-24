@@ -20,6 +20,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -732,6 +733,112 @@ SPOOL_TEST_MAIN("settings-controller")
         fault.close();
     }
     QSqlDatabase::removeDatabase(QStringLiteral("facade-fault"));
+    // The start-up snapshot: DatabaseManager::values() answers an empty map when its
+    // SELECT fails (a damaged page, an I/O error), which is not "nothing was saved".
+    {
+        const QString key = QStringLiteral("playback/maxStreamingHeight");
+        const QString overridesKey = QStringLiteral("playback/serverOverrides-v2");
+        SettingsController startup(&database, nullptr, nullptr);
+        QCoro::waitFor(startup.loadLocalAsync());
+        startup.setServerValue(key, QStringLiteral("720"), QStringLiteral("server-a"));
+        startup.setServerValue(key, QStringLiteral("480"), QStringLiteral("server-b"));
+        require(QCoro::waitFor(database.loadSettingAsync(overridesKey)).contains(QStringLiteral("server-b")),
+            "each server's limit was saved");
+        int warnings = 0;
+        QObject::connect(&startup, &SettingsController::errorOccurred, [&] { ++warnings; });
+        startup.applyLocalValues({});
+        startup.applyLocalValues({});
+        startup.setServerValue(key, QStringLiteral("1080"), QStringLiteral("server-a"));
+        require(QCoro::waitFor(database.loadSettingAsync(overridesKey)).contains(QStringLiteral("server-b")),
+            "a failed start-up settings read must not drop the other servers' limits");
+        require(warnings == 1, "a failed read explains once why settings cannot be saved");
+    }
+    {
+        const QString key = QString::fromLatin1(Spool::AudioFilters::ProfileKey);
+        const QString unreadable = QStringLiteral(R"({"version":999})");
+        QCoro::waitFor(database.saveSettings({ { key, unreadable } }));
+        SettingsController older(&database, nullptr, nullptr);
+        int notices = 0;
+        QObject::connect(&older, &SettingsController::errorOccurred, [&] { ++notices; });
+        QCoro::waitFor(older.loadLocalAsync());
+        const auto error = older.removeAudioFilter(QString::fromLatin1(Spool::AudioFilters::SpeakerEqId));
+        QCoro::waitFor(
+            older.applyValues({ { key, Spool::AudioFilters::encodeProfile(Spool::AudioFilters::defaults(true)) } },
+                Spool::ChangeOrigin::User));
+        require(QCoro::waitFor(database.loadSettingAsync(key)) == unreadable && !error.isEmpty() && notices == 1,
+            "an unreadable audio profile is reported and refuses edits through the editor and settings");
+        QCoro::waitFor(database.saveSettings({ { key, QString() } }));
+    }
+    // Only an explicit edit can replace a newer build's unreadable setting.
+    {
+        const QString key = QStringLiteral("playback/maxStreamingHeight");
+        QCoro::waitFor(database.saveSettings({ { key, QStringLiteral("1440") } }));
+        SettingsController older(&database, nullptr, nullptr);
+        QCoro::waitFor(older.loadLocalAsync());
+        require(older.value(key).toString() == QStringLiteral("0"), "use the default for an unknown height");
+        require(QCoro::waitFor(database.loadSettingAsync(key)) == QStringLiteral("1440"),
+            "a setting value this build does not know is left alone, not rewritten as the default");
+        QCoro::waitFor(older.applyValues({ { key, "1080" } }, Spool::ChangeOrigin::RemoteSync));
+        require(!older.settingReadable(key) && QCoro::waitFor(database.loadSettingAsync(key)) == "1440",
+            "sync cannot overwrite an unreadable value");
+        QCoro::waitFor(older.applyValues({ { key, "720" } }, Spool::ChangeOrigin::User));
+        require(older.settingReadable(key) && older.value(key) == "720"
+                && QCoro::waitFor(database.loadSettingAsync(key)) == "720",
+            "the viewer can replace an unreadable setting and resume syncing it");
+        QCoro::waitFor(database.saveSettings({ { key, "1440" } }));
+        QCoro::waitFor(older.loadLocalAsync());
+        QCoro::waitFor(older.applyValues({ { key, "0" } }, Spool::ChangeOrigin::User));
+        require(older.settingReadable(key) && QCoro::waitFor(database.loadSettingAsync(key)) == "0",
+            "explicitly picking the fallback value also replaces the unreadable setting");
+        QCoro::waitFor(database.saveSettings({ { key, QString() } }));
+    }
+    // A custom mpv configuration folder that is only unavailable this launch
+    // (a USB drive not mounted yet) must keep the choice it was saved with.
+    {
+        const QString modeKey = QStringLiteral("playback/mpvConfigMode");
+        const QString dirKey = QStringLiteral("playback/mpvConfigDirectory");
+        const QString folder = directory.path() + QStringLiteral("/usb-mpv-config");
+        require(QDir().mkpath(folder), "custom mpv configuration folder");
+        SettingsController withConfig(&database, nullptr, nullptr);
+        QCoro::waitFor(withConfig.loadLocalAsync());
+        const QString scaleKey = QStringLiteral("subtitles/scalePercent");
+        QCoro::waitFor(withConfig.applyValues(
+            { { modeKey, "custom" }, { dirKey, folder }, { scaleKey, 125 } }, Spool::ChangeOrigin::RemoteSync));
+        require(withConfig.value(modeKey) == "disabled" && withConfig.value(dirKey).toString().isEmpty()
+                && withConfig.value(scaleKey).toInt() == 125,
+            "sync ignores device-local mpv configuration while applying other settings");
+#if defined(SPOOL_APPLE_MOBILE)
+        // Simulate a database containing a folder chosen on a build that allows it.
+        QCoro::waitFor(database.saveSettings({ { modeKey, "custom" }, { dirKey, folder } }));
+        const QString savedFolder = folder;
+#else
+        const QString savedFolder = QFileInfo(folder).canonicalFilePath();
+        require(!savedFolder.isEmpty(), "resolve the custom mpv folder before unmounting it");
+        QCoro::waitFor(withConfig.applyValues(
+            { { modeKey, QStringLiteral("custom") }, { dirKey, folder } }, Spool::ChangeOrigin::User));
+        require(QCoro::waitFor(database.loadSettingAsync(dirKey)) == savedFolder
+                && QCoro::waitFor(database.loadSettingAsync(modeKey)) == QStringLiteral("custom"),
+            "the custom mpv folder was saved");
+        require(QDir(folder).removeRecursively(), "the folder is unmounted for this launch");
+#endif
+        SettingsController withoutFolder(&database, nullptr, nullptr);
+        int notices = 0;
+        QObject::connect(&withoutFolder, &SettingsController::errorOccurred, [&] { ++notices; });
+        QCoro::waitFor(withoutFolder.loadLocalAsync());
+        QCoro::waitFor(withoutFolder.loadLocalAsync());
+        require(notices == 1 && withoutFolder.value(modeKey) == "disabled", "disable custom config and explain once");
+        require(QCoro::waitFor(database.loadSettingAsync(dirKey)) == savedFolder
+                && QCoro::waitFor(database.loadSettingAsync(modeKey)) == QStringLiteral("custom"),
+            "an mpv folder that is only unavailable keeps its saved choice");
+        require(withoutFolder.value(scaleKey).toInt() == 125, "refusing the folder preserves other settings");
+#if !defined(SPOOL_APPLE_MOBILE)
+        require(QDir().mkpath(folder), "the drive returns");
+        SettingsController restored(&database, nullptr, nullptr);
+        QCoro::waitFor(restored.loadLocalAsync());
+        require(restored.value(modeKey) == "custom" && restored.value(dirKey) == savedFolder,
+            "the saved folder is used on the next launch");
+#endif
+    }
     database.shutdown();
     return EXIT_SUCCESS;
 }

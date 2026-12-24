@@ -197,6 +197,14 @@ int activeLibraryFilterCount(const QVariantMap& query)
     return count;
 }
 
+bool libraryQueryFollowsPlays(const QVariantMap& query)
+{
+    static const QSet<QString> sorts { QStringLiteral("DatePlayed"), QStringLiteral("SeriesDatePlayed"),
+        QStringLiteral("PlayCount") };
+    return sorts.contains(query.value(QStringLiteral("sortBy")).toString())
+        || !query.value(QStringLiteral("watched")).toString().isEmpty();
+}
+
 LibraryQueryPlan planLibraryQuery(const QVariantMap& query, const QVariantMap& filterOptions)
 {
     LibraryQueryPlan plan { query, {} };

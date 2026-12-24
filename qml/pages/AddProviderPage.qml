@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
+import "../primitives/Artwork.js" as Artwork
 
 // Adding an account: pick the service your media is on and sign in. Whether
 // that service's provider still has to be downloaded, or updated first, is
@@ -370,11 +371,7 @@ FocusScope {
                                 ProviderIcon {
                                     Layout.preferredWidth: Metrics.scaled(64)
                                     Layout.preferredHeight: Metrics.scaled(64)
-                                    source: {
-                                        const url = String(slot.modelData.iconUrl || "")
-                                        return /^https?:\/\//.test(url) ? "image://artwork/" + encodeURIComponent(url) :
-                                                                          url
-                                    }
+                                    source: Artwork.source(String(slot.modelData.iconUrl || ""))
                                     name: slot.modelData.name || ""
                                     seed: slot.modelData.id || ""
                                     // The folders provider is built in and has no package icon.

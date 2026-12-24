@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
+import "../primitives/Artwork.js" as Artwork
 
 FocusScope {
     id: root
@@ -53,7 +54,8 @@ FocusScope {
         anchors.rightMargin: Metrics.pageMarginPx
         spacing: Metrics.gapPx
         Image {
-            source: root.snapshot.artwork || ""
+            objectName: "remoteArtwork"
+            source: Artwork.source(root.snapshot.artwork || "")
             visible: source.toString().length > 0
             Layout.preferredWidth: root.height - Metrics.scaled(12)
             Layout.preferredHeight: Layout.preferredWidth
