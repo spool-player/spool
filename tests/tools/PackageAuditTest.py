@@ -76,6 +76,11 @@ def ipa_fixture(path: Path, *, version: str = "0.9.0", binary: bytes | None = No
         "CFBundleSupportedPlatforms": ["AppleTVOS" if platform == "tvOS" else "iPhoneOS"],
         "UIDeviceFamily": [3] if platform == "tvOS" else [1, 2],
     }
+    if platform == "iOS":
+        with (Path(__file__).resolve().parents[2] / "app/ios/Info.plist.in").open("rb") as source:
+            template = plistlib.load(source)
+        for key in ("CFBundleDocumentTypes", "LSSupportsOpeningDocumentsInPlace"):
+            info[key] = template[key]
     info.update(metadata or {})
     binary = macho_fixture(platform=3 if platform == "tvOS" else 2) if binary is None else binary
     with zipfile.ZipFile(path, "w") as archive:
@@ -361,6 +366,21 @@ def publisher_contract(script: Path, manifest: bytes) -> None:
             assert git("rev-parse", "main", cwd=origin) == head
 
 
+def document_types_contract(script: Path) -> None:
+    """Both Apple templates put Spool in "Open with", and neither claims the default."""
+    module = runpy.run_path(str(script))
+    for template in ("app/ios/Info.plist.in", "app/macos/Info.plist.in"):
+        metadata = plistlib.loads((script.resolve().parent.parent / template).read_bytes())
+        module["audit_document_types"](metadata, template)
+        owner = [{**document, "LSHandlerRank": "Owner"} for document in metadata["CFBundleDocumentTypes"]]
+        for refused in ([], metadata["CFBundleDocumentTypes"][:1], owner):
+            try:
+                module["audit_document_types"]({"CFBundleDocumentTypes": refused}, template)
+            except module["AuditError"]:
+                continue
+            raise AssertionError(f"{template}: accepted document types {refused}")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         raise SystemExit("usage: PackageAuditTest.py <package-audit.py>")
@@ -405,6 +425,7 @@ def main() -> int:
         assert "missing ELF dependency" in missing.stderr
     for platform in ("tvOS", "iOS"):
         apple_mobile_contract(script, platform)
+    document_types_contract(script)
     website_contract(script.with_name("generate-website-manifest.py"))
     workflow_artifact_contract(script.with_name("check-release-artifacts.sh"))
     return 0

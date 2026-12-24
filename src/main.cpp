@@ -11,6 +11,7 @@
 #include "app/LaunchParameters.h"
 #include "app/LocalizationManager.h"
 #include "app/MemoryBudget.h"
+#include "app/OpenRequests.h"
 #include "app/PendingRowGuard.h"
 #include "app/RemoteTargetsController.h"
 #include "app/RouterController.h"
@@ -20,6 +21,7 @@
 #include "app/TrickplayService.h"
 #include "app/UserItemStateController.h"
 #include "automation/LocalCommandServer.h"
+#include "automation/OpenHandOff.h"
 #include "cache/DatabaseManager.h"
 #include "common/AsyncTask.h"
 #include "common/LogRotation.h"
@@ -71,6 +73,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
+#include <QLockFile>
 #include <QLoggingCategory>
 #include <QScopeGuard>
 #include <QSet>
@@ -103,7 +106,9 @@
 #include <QWebSocket>
 #include <qqml.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <clocale>
 #include <cstdarg>
 #include <cstdio>
@@ -117,6 +122,8 @@
 #include "common/FontFallbackWarmup.h"
 
 #include <qt_windows.h>
+
+#include <shellapi.h>
 #endif
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
@@ -147,6 +154,42 @@ QString optionValue(
         return QString::fromLocal8Bit(qgetenv(environmentVariable));
     return fallback;
 }
+
+#if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+constexpr auto kUsage = R"(Usage: spool [options] [FILE or URL]...
+
+Plays each file or http(s) link, in order. If Spool is already running with the
+same data directory, it plays them there. A Spool provider package (.szo) opens
+its install confirmation.
+
+Options:
+  --data-dir DIR       Keep settings, accounts and caches in DIR
+  --instance NAME      Name this instance for spoolet
+  --no-local-control   Do not accept commands from spoolet or later launches
+  --                   Treat everything after this as a file or link
+  -v, --version        Show the version
+  -h, --help           Show this help
+)";
+
+// main() receives names in the system code page on Windows, which cannot spell
+// every file.
+QStringList launchArguments(int argc, char **argv)
+{
+    QStringList arguments;
+#ifdef Q_OS_WIN
+    Q_UNUSED(argv);
+    if (wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+        for (int index = 0; index < argc; ++index)
+            arguments.append(QString::fromWCharArray(wide[index]));
+        LocalFree(wide);
+    }
+#else
+    for (int index = 0; index < argc; ++index)
+        arguments.append(QFile::decodeName(argv[index]));
+#endif
+    return arguments;
+}
+#endif
 
 // The window's stock incubation controller advances async QML construction
 // ~5 ms per frame, so a page whose creation costs ~200 ms of CPU takes
@@ -765,6 +808,13 @@ int main(int argc, char **argv)
     g_startupTimer.start();
     g_previousTerminateHandler = std::set_terminate(terminateHandler);
     QElapsedTimer& startupTimer = g_startupTimer;
+#if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    const QStringList launched = launchArguments(argc, argv);
+#endif
+    // What follows "--" is a file or link, whatever it looks like. Nothing
+    // that reads options may see it, and neither may Qt.
+    argc = int(
+        std::find_if(argv + std::min(argc, 1), argv + argc, [](const char *it) { return !strcmp(it, "--"); }) - argv);
     bool launchTest = false;
     QString launchTestNonce;
     int automationPort = -1;
@@ -816,6 +866,15 @@ int main(int argc, char **argv)
 #endif
         }
     }
+    QList<QUrl> launchUrls;
+#if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    const Spool::OpenArguments open = Spool::parseOpenArguments(launched, QDir::currentPath());
+    if (open.help) {
+        std::fputs(kUsage, stdout);
+        return 0;
+    }
+    launchUrls = open.urls;
+#endif
     if (!dataDirectory.isEmpty()) {
         if (!QDir().mkpath(dataDirectory)) {
             std::fprintf(stderr, "could not create the requested data directory\n");
@@ -840,6 +899,24 @@ int main(int argc, char **argv)
     // locations, so name the app before opening the log or resolving the root.
     setIdentity();
     QCoreApplication::setApplicationVersion(QString::fromLatin1(kAppVersion));
+
+#if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    // Before this process touches the running app's log or database.
+    std::unique_ptr<QLockFile> runningLock;
+    switch (Spool::handOffOpenRequest(
+        launchUrls, Spool::persistentDataRoot(), runningLock, std::chrono::seconds(launchTest ? 0 : 15))) {
+    case Spool::HandOff::OpenHere:
+        break;
+    case Spool::HandOff::Delivered:
+        return 0;
+    case Spool::HandOff::Unreachable:
+        std::fprintf(stderr, "Spool is already running and did not take what this launch should open.\n");
+        return 1;
+    case Spool::HandOff::CannotLock:
+        std::fprintf(stderr, "Nothing was opened: the data directory cannot be locked, so Spool may be using it.\n");
+        return 1;
+    }
+#endif
 
     const QString appRootPath = Spool::resolveAppRoot(argv[0]);
     if (appRootPath.isEmpty())
@@ -917,6 +994,10 @@ int main(int argc, char **argv)
     // store is read.
     app.setApplicationDisplayName(QStringLiteral("Spool"));
     Spool::TerminationSignalHandler terminationSignals(app);
+    // Before the first event is processed: macOS sends the files a launch was
+    // for as soon as there is an event loop.
+    Spool::OpenRequests openRequests;
+    openRequests.add(launchUrls);
     logLine("startup: QGuiApplication constructed");
 
     QString autoplayItemId;
@@ -1302,6 +1383,7 @@ int main(int argc, char **argv)
         });
     QObject::connect(
         &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);
+    player->setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
     QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::showProblem);
     // The update schedule hears the preference, the foreground and playback.
     const auto updateProviderPolicy = [&store, settings = controller->settings()] {
@@ -1514,6 +1596,7 @@ int main(int argc, char **argv)
     applicationHooks.stopPlayback = [controller = controller.get()] { controller->stopPlayback(); };
     applicationHooks.playNext = [controller = controller.get()] { controller->stepLocalPlaybackQueue(1); };
     applicationHooks.playPrevious = [controller = controller.get()] { controller->stepLocalPlaybackQueue(-1); };
+    applicationHooks.openUrls = [&openRequests](const QList<QUrl>& urls) { openRequests.add(urls); };
     QObject::connect(controller.get(), &Spool::AppController::playbackTransitionChanged, &applicationHooks,
         &Spool::ApplicationHooks::playbackTransitionChanged);
     QObject::connect(controller.get(), &Spool::AppController::aggressiveMemoryPressure, &applicationHooks,
@@ -1567,6 +1650,7 @@ int main(int argc, char **argv)
     qmlRegisterSingletonInstance("Spool", 1, 0, "SettingsSync", &settingsSync);
     qmlRegisterSingletonInstance("Spool", 1, 0, "RemoteTargets", &remoteTargets);
     qmlRegisterSingletonInstance("Spool", 1, 0, "Store", &store);
+    qmlRegisterSingletonInstance("Spool", 1, 0, "OpenRequests", &openRequests);
     qmlRegisterSingletonInstance("Spool", 1, 0, "Group", controller->group());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Art", artworkService.get());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Browse", controller->browse());
@@ -1775,7 +1859,7 @@ int main(int argc, char **argv)
             Spool::StorageSpace::removeRetiredCaches(cachePath);
         });
     });
-    Spool::LocalCommandServer localCommands(controller.get(), router.get(), &window, &downloads, &hub);
+    Spool::LocalCommandServer localCommands(controller.get(), router.get(), &window, &downloads, &hub, &openRequests);
     const bool controlDisabled = app.arguments().contains(QStringLiteral("--no-local-control"));
     if (automationPort >= 0 && controlDisabled) {
         std::fprintf(stderr, "--automation-port conflicts with --no-local-control\n");
