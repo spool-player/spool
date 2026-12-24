@@ -725,6 +725,7 @@ void itemChangesRefreshOpenDetails()
 // ignored.
 void sourceStatesReplaceFetches()
 {
+    bool received = false;
     Fixture f;
     f.position(100'000'000);
     f.app->home()->refreshPlaybackRows();
@@ -741,8 +742,16 @@ void sourceStatesReplaceFetches()
     require(settled() == before && rows->count() == 1 && rows->get(0).resumeTicks == 100'000'000 && !f.errorToasts,
         "an unknown event changes nothing");
 
-    f.announce("changed",
-        { { "itemId", "m1" }, { "userState", QVariantMap { { "played", false }, { "resumeTicks", "300000000" } } } });
+    // The script reply can be ready before its queued event reaches the hub.
+    QObject::connect(f.hub.get(), &SourceHub::userStateChanged, [&] { received = true; });
+    const auto announcePosition = [&] {
+        received = false;
+        f.announce("changed",
+            { { "itemId", "m1" },
+                { "userState", QVariantMap { { "played", false }, { "resumeTicks", "300000000" } } } });
+        waitUntil([&] { return received; }, "the hub delivers the announced position");
+    };
+    announcePosition();
     require(rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000, "the announced position shows at once");
     require(settled() == before && rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000, "and needs no fetch");
     f.announce("changed", { { "itemId", "m1" }, { "userState", QVariantMap { { "played", "yes" } } } });
@@ -753,8 +762,7 @@ void sourceStatesReplaceFetches()
     f.hold("played:m1");
     f.app->itemState()->setPlayed(f.scoped("m1"), true);
     waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "the viewer's mark is on its way");
-    f.announce("changed",
-        { { "itemId", "m1" }, { "userState", QVariantMap { { "played", false }, { "resumeTicks", "300000000" } } } });
+    announcePosition();
     require(settled() && rows->count() == 1 && rows->get(0).resumeTicks == 100'000'000,
         "nothing the source announces is applied over an unsaved mark");
     f.position(0);

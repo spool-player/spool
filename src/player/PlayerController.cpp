@@ -2553,7 +2553,12 @@ void PlayerController::removeLocalPlaylistEntry(const QString& entryId)
     refreshLocalPlaylist();
     for (qsizetype index = 0; index < m_localPlaylistEntries.size(); ++index) {
         if (m_localPlaylistEntries[index].toMap().value(QStringLiteral("id")).toString() == entryId) {
-            mpvCommand({ QByteArrayLiteral("playlist-remove"), QByteArray::number(index) });
+            // An append followed by a removal can leave mpv's observed playlist
+            // unchanged. Refresh after the command so we also release the loan.
+            const QByteArray position = QByteArray::number(index);
+            const char *command[] = { "playlist-remove", position.constData(), nullptr };
+            if (auto *handle = m_mpvLifecycle.handle(); handle && mpv_command(handle, command) >= 0)
+                refreshLocalPlaylist();
             return;
         }
     }
