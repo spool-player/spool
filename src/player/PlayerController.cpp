@@ -32,6 +32,7 @@ extern "C" {
 #include <QMetaObject>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QStandardPaths>
 #include <QThread>
@@ -1932,7 +1933,12 @@ void PlayerController::playSession(
 
     if (m_mpvLifecycle.handle()) {
         qInfo() << "player: retiring stale mpv before play";
-        teardownMpv(true);
+        {
+            // Letting the surface go runs queued events, and the end of the
+            // old file must not end the session taking its place.
+            const QScopedValueRollback replacing(m_replacingCore, true);
+            teardownMpv(true);
+        }
         if (generation != m_playGeneration)
             return;
         if (m_mpvLifecycle.handle()) {
@@ -4871,6 +4877,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         // Only a possible filter retry needs to run behind the queued END_FILE.
         m_deferPlaylistHook = endFileError == MPV_ERROR_NOTHING_TO_PLAY && m_filterFailureLogged;
         postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId]() {
+            if (m_replacingCore)
+                return;
             const bool rejectedAtStartup = std::exchange(m_restoreAudioTrackAfterFilterFailure, false);
             if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && rejectedAtStartup && m_audioFilterRetryEntry != entryId) {
                 // Reuse the entry and core, including the original start,

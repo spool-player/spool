@@ -655,6 +655,7 @@ private:
     MpvLifecycle m_mpvLifecycle;
     quint64 m_mpvTeardownGeneration = 0;
     quint64 m_mpvEventGeneration = 0;
+    bool m_replacingCore = false; // a new play lets the old core go
     // Owned by the mpv event thread, from START_FILE through the end hook.
     bool m_filterFailureLogged = false;
     bool m_deferPlaylistHook = false;
