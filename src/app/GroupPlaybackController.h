@@ -13,7 +13,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
-#include <optional>
+#include <memory>
 
 namespace Spool {
 
@@ -290,16 +290,20 @@ private:
     qint64 m_suppressSeekBufferingUntilMs = 0;
     qint64 m_joinedAtServerMs = 0;
     qint64 m_lastQueueUpdateMs = 0;
-    // A queue asked for here comes back as the group's own, like anybody's.
-    // Stopped in between, that answer must not start it after all.
-    struct RequestedQueue {
+    // Every play sent to the group and not answered yet, oldest first. The
+    // answer comes as the group's own queue, like anybody's, and does not say
+    // whose it is: it settles the oldest entry that asked for the same. So of
+    // two equal plays a stopped one is answered first, and if its answer never
+    // comes the wanted one does not start. That is the side to err on: a
+    // stopped film must not start.
+    struct SentQueue {
         QString playingItemId;
         QStringList itemIds; // sorted: a shuffled group answers in its order
-        bool operator==(const RequestedQueue&) const = default;
+        bool wanted = true;
     };
-    static RequestedQueue requestedQueue(QStringList itemIds, int playingIndex);
-    std::optional<RequestedQueue> m_requestedQueue;
-    QList<RequestedQueue> m_stoppedQueues;
+    // The entry these answer, taken off the list; null for anybody else's.
+    std::shared_ptr<SentQueue> takeSentQueue(QStringList itemIds, int playingIndex);
+    QList<std::shared_ptr<SentQueue>> m_sentQueues;
     double m_playbackDiffMs = 0.0;
     quint64 m_queueGeneration = 0;
     // Queue hydration can refresh without canceling an in-flight seek or
