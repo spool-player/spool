@@ -32,6 +32,7 @@ TestCase {
         id: app
         property bool busy: false
         property bool playbackTransition: false
+        property bool playbackStarting: false
         property bool playbackRetrying: false
         property string busyText: ""
         property int retryCalls: 0
@@ -1055,6 +1056,69 @@ TestCase {
         compare(overlay.scrubSeconds, 20)
         overlay.cancelSeekPreview()
         compare(overlay.scrubbing, false)
+    }
+
+    // The player guards against a second Back for a moment after a start. That
+    // must not hold off one that calls off a film nobody has seen yet.
+    function test_backDuringAStart_data() {
+        return [
+                    {
+                        tag: "phone, still starting",
+                        phone: true,
+                        starting: true,
+                        stops: 1
+                    },
+                    {
+                        tag: "phone, just started",
+                        phone: true,
+                        starting: false,
+                        stops: 1
+                    },
+                    {
+                        tag: "television, still starting",
+                        phone: false,
+                        starting: true,
+                        stops: 1
+                    },
+                    {
+                        tag: "television, still starting under its controls",
+                        phone: false,
+                        starting: true,
+                        controls: true,
+                        stops: 1
+                    },
+                    {
+                        tag: "television, just started",
+                        phone: false,
+                        starting: false,
+                        stops: 0
+                    }
+                ]
+    }
+
+    function test_backDuringAStart(data) {
+        const previousTouch = Platform.touchscreen
+        const previousTv = Platform.isTV
+        try {
+            Platform.touchscreen = data.phone
+            Platform.isTV = !data.phone
+            player.backAllowed = false
+            app.playbackStarting = data.starting
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            if (data.controls)
+                overlay.showControls("actions")
+            else
+                overlay.hideControls()
+            player.stopCalls = 0
+            verify(overlay.back(), "Back is the player's either way")
+            compare(player.stopCalls, data.stops)
+        } finally {
+            Platform.touchscreen = previousTouch
+            Platform.isTV = previousTv
+            player.backAllowed = true
+            app.playbackStarting = false
+        }
     }
 
     // The surface that reads swipes on the picture covers the whole player. A

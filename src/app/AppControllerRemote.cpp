@@ -39,7 +39,6 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
         return false;
     if (startIndex < 0 || startIndex >= static_cast<int>(items.size()) || items[size_t(startIndex)].id.isEmpty()
         || !isPlayableItem(items[size_t(startIndex)])) {
-        setBusy(false);
         showErrorToast(QStringLiteral("This item cannot be queued."));
         return true;
     }
@@ -66,9 +65,6 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
     }
     const auto selection = *destination;
     const bool startsPlayback = mode == QStringLiteral("now") || mode == QStringLiteral("shuffle");
-    // The remote controller owns command busy/error state. Do not leave the
-    // local loading indicator behind when a selected target disappears.
-    setBusy(false);
     Async::runScoped(
         this, m_remoteTargets->play(selection, ids, index, QString::number(ticks), mode),
         [this, selection, startsPlayback](bool accepted) {
@@ -307,14 +303,14 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
     cancelPendingPlaybackRequests();
     m_playbackLookupPending = true;
     const RequestGeneration::Token generation = m_remotePlaybackRequestGeneration.current();
-    setBusy(true, QStringLiteral("Starting playback…"));
+    beginPlaybackStart(QStringLiteral("Starting playback…"));
     Async::runLatest(
         this, m_catalog->fetchItemsByIds(itemIds), m_remotePlaybackRequestGeneration, generation,
         [this, generation, itemIds, mode, requestedIndex, startTicks](const std::vector<MovieItem>& items) {
             if (!m_remotePlaybackRequestGeneration.isCurrent(generation))
                 return;
             m_playbackLookupPending = false;
-            setBusy(false);
+            endPlaybackStart();
             // Preserve the requested order and the identity of the requested
             // row even when some items could not be fetched.
             int index = -1;
@@ -337,7 +333,7 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
             if (!m_remotePlaybackRequestGeneration.isCurrent(generation))
                 return;
             m_playbackLookupPending = false;
-            setBusy(false);
+            endPlaybackStart();
             showFailure(exceptionMessage(error));
         },
         "remote playback");

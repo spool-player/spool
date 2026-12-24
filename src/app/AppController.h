@@ -59,6 +59,9 @@ class AppController final : public QObject {
     friend struct PlaybackSourceSwitchTestAccess;
     Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ watchHistory CONSTANT)
     Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
+    // A play is on its way: from the tap until its first picture, a failure or
+    // a cancel. Only the play itself sets and clears it, so Back can rely on it.
+    Q_PROPERTY(bool playbackStarting READ playbackStarting NOTIFY playbackStartingChanged)
     // True only while the queue is stepping from one item to the next, so the
     // shell can hold the player surface up instead of dropping to the page
     // behind it for the length of a negotiate.
@@ -179,6 +182,10 @@ public:
     // Calls off what is still on its way to playing, up to and between items.
     // False when nothing is, or when it is only the current stream changing.
     Q_INVOKABLE bool cancelPendingPlayback();
+    bool playbackStarting() const
+    {
+        return m_playbackStart != PlaybackStart::None;
+    }
     Q_INVOKABLE bool openLibraryById(const QString& libraryId);
     Q_INVOKABLE void playFromModel(QObject *model, int index, bool fromStart = false);
     Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId);
@@ -306,6 +313,7 @@ public:
 signals:
     void busyChanged();
     void playbackTransitionChanged();
+    void playbackStartingChanged();
     void playbackRetryMessageChanged();
     void playbackRetryingChanged();
     void sleepTimerChanged();
@@ -330,7 +338,12 @@ signals:
 
 private:
     int claimInstanceSlot();
+    enum class PlaybackStart { None, AwaitingGroup, Resolving, Opening };
     void setBusy(bool busy, const QString& busyText = {});
+    void beginPlaybackStart(const QString& busyText);
+    void endPlaybackStart();
+    void playbackHandedOver();
+    void setPlaybackStart(PlaybackStart start);
     void setPlaybackRetrying(bool retrying);
     void offerPlaybackRetry(const QString& message);
     void clearPlaybackRetry();
@@ -491,6 +504,7 @@ private:
     QTimer m_bufferingPromptExpiry;
     QSet<QString> m_dismissedSourcePrompts; // by the title's first copy
     bool m_busy = false;
+    PlaybackStart m_playbackStart = PlaybackStart::None;
     bool m_playbackTransition = false;
     QString m_playbackRetryMessage;
     bool m_playbackRetrying = false;

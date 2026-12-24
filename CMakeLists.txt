@@ -804,6 +804,7 @@ qt_add_qml_module(spool
         qml/shell/RememberedCertificatesDialog.qml
         qml/shell/MediaInfoOverlay.qml
         qml/shell/OverlayDialog.qml
+        qml/shell/PageBack.qml
         qml/shell/ShortcutsHelpDialog.qml
         qml/shell/ProviderSurface.qml
         qml/shell/ServerLogin.qml
@@ -1622,6 +1623,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             atomic-view-reveal tests/qml/tst_AtomicViewReveal.qml
             input-latency-warning tests/qml/tst_InputLatencyWarning.qml
             toast-layer tests/qml/tst_ToastLayer.qml
+            page-back tests/qml/tst_PageBack.qml
             player-seek-bar-hover tests/qml/tst_PlayerSeekBarHover.qml
             player-chapters-panel tests/qml/tst_PlayerChaptersPanel.qml
             player-overlay-fixes tests/qml/tst_PlayerOverlayFixes.qml
@@ -1697,6 +1699,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_ProviderForms.qml
                 tests/qml/tst_ServerLogin.qml
                 tests/qml/tst_ToastLayer.qml
+                tests/qml/tst_PageBack.qml
                 tests/qml/ScreenshotUtils.js
                 tests/qml/tst_ProviderUpdateSection.qml
                 tests/qml/tst_ProviderUpdatePrompt.qml
@@ -1735,7 +1738,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|touch-scroll|touch-tap|menu-sheet|player-touch-surface|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|touch-scroll|touch-tap|menu-sheet|player-touch-surface|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|page-back|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
@@ -1748,7 +1751,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "details-pages")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\"); qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
-            elseif(qml_test_name MATCHES "^(player-queue-panel|player-overlay-fixes|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide)$")
+            elseif(qml_test_name MATCHES "^(page-back|player-queue-panel|player-overlay-fixes|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")

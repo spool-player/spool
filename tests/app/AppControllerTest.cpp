@@ -21,12 +21,15 @@
 #include "provider/SourceHub.h"
 
 #include <QElapsedTimer>
+#include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 
 #include <algorithm>
@@ -62,7 +65,7 @@ public:
     QString account;
     int errorToasts = 0;
 
-    explicit Fixture(bool reporting = true, bool secondSource = false)
+    explicit Fixture(bool reporting = true, bool secondSource = false, const QString& origin = {})
     {
         require(directory.isValid(), "fixture directory");
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -78,6 +81,8 @@ public:
         if (!reporting)
             capabilities.removeAt(capabilities.toVariantList().indexOf(QStringLiteral("reporting")));
         manifest.insert(QStringLiteral("capabilities"), capabilities);
+        if (!origin.isEmpty())
+            manifest.insert(QStringLiteral("origins"), QJsonArray { origin });
         package.files[QStringLiteral("manifest.json")] = QJsonDocument(manifest).toJson();
         package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
@@ -89,7 +94,7 @@ export function createSource(configuration, sourceHost) {
     // Replies the test holds back, by call ('items:m1', 'resolve:m1'), so it
     // decides which of two requests finishes first.
     const held = {};
-    let media = '';
+    let media = '', playable = [];
     function gated(call, reply) {
         if (!held[call])
             return reply();
@@ -112,8 +117,10 @@ export function createSource(configuration, sourceHost) {
         channels() { return {items: [items['ch1']], exhausted: true}; },
         setListing(args) { listing = args.state; return {}; },
         libraries() {
-            if (listing === 'failed') throw new Error('offline');
-            return {items: listing === 'empty' ? [] : [{id: 'films', title: 'Films', collectionType: 'movies'}]};
+            return gated('libraries', () => {
+                if (listing === 'failed') throw new Error('offline');
+                return {items: listing === 'empty' ? [] : [{id: 'films', title: 'Films', collectionType: 'movies'}]};
+            });
         },
         setMissingPage(args) { missingPage = args.enabled; return {}; },
         browse(args) {
@@ -123,7 +130,8 @@ export function createSource(configuration, sourceHost) {
             if (missingPage) return {items: [], total: all.length, exhausted: true};
             const start = Number(args.startIndex || 0);
             const limit = Number(args.limit || 100);
-            return {items: all.slice(start, start + limit), total: all.length, exhausted: start + limit >= all.length};
+            return gated('browse',
+                () => ({items: all.slice(start, start + limit), total: all.length, exhausted: start + limit >= all.length}));
         },
         // What a server's user-data or session events turn into.
         poke(args) {
@@ -176,13 +184,14 @@ export function createSource(configuration, sourceHost) {
         },
         setMedia(args) {
             media = args.url;
-            items.m1.type = 'Audio';
+            playable = args.items;
+            playable.forEach(id => items[id].type = 'Audio');
             return {};
         },
         resolve(args) {
             starts.push(args.positionTicks);
             resolved.push(args.itemId + '@' + String(args.positionTicks));
-            if (media && args.itemId === 'm1')
+            if (media && playable.includes(args.itemId))
                 return {url: media, playMethod: 'DirectPlay'};
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
@@ -296,9 +305,9 @@ export function createSource(configuration, sourceHost) {
         return stats().value(QStringLiteral("reports")).toStringList();
     }
 
-    void setMedia(const QString& url)
+    void setMedia(const QString& url, const QStringList& items = { QStringLiteral("m1") })
     {
-        QCoro::waitFor(hub->call(account, "setMedia", { { "url", url } }));
+        QCoro::waitFor(hub->call(account, "setMedia", { { "url", url }, { "items", items } }));
     }
 
     QString enableAudio()
@@ -716,12 +725,86 @@ void backCallsOffAPendingPlay()
     require(f.errorToasts == 1 && !f.player->sessionActive(), "the next item does not come after it");
 }
 
+// The library list and a page of films were asked for before the play, and
+// answer while it is still being negotiated. They say nothing about the play.
+void otherRepliesLeaveAPendingPlay()
+{
+    for (const QString reply : { QStringLiteral("libraries"), QStringLiteral("browse") }) {
+        Fixture f;
+        f.openLibrary();
+        f.hold(reply);
+        f.hold(QStringLiteral("resolve:m1"));
+        if (reply == QStringLiteral("browse"))
+            f.app->refreshLibrary();
+        else
+            f.app->refreshHome();
+        waitUntil([&] { return f.heldCalls(reply) == 1; }, "the list is asked for");
+        f.app->playItemId(f.scoped(QStringLiteral("m1")));
+        waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "the film is being negotiated");
+        f.release(reply);
+        turn(300);
+        require(f.busy(), "the list's reply leaves the film's message up");
+        require(f.app->cancelPendingPlayback() && !f.busy(), "and Back still calls the film off");
+        f.release(QStringLiteral("resolve:m1"));
+        turn(300);
+        require(!f.player->sessionActive() && f.errorToasts == 0, "so it does not start later");
+    }
+}
+
+// Negotiated is not playing yet: the first bytes of the file can take seconds.
+void backCallsOffAPlayUntilItsFirstPicture()
+{
+    QTcpServer origin;
+    require(origin.listen(QHostAddress::LocalHost), "the slow server listens");
+    const QString address = QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort());
+    Fixture f(true, false, address);
+    QFile audio(QUrl(f.enableAudio()).toLocalFile());
+    require(audio.open(QIODevice::ReadOnly), "the audio reads");
+    const QByteArray body = audio.readAll();
+    QList<QPointer<QTcpSocket>> waiting;
+    QObject::connect(&origin, &QTcpServer::newConnection, &origin, [&] {
+        while (auto *socket = origin.nextPendingConnection())
+            waiting.append(socket);
+    });
+    const auto playSlowly = [&] {
+        waiting.clear();
+        f.app->playItemId(f.scoped(QStringLiteral("m1")));
+        waitUntil([&] { return f.player->sessionActive() && !waiting.isEmpty(); }, "the player waits for the file");
+    };
+    f.setMedia(address + QStringLiteral("/slow.wav"));
+
+    playSlowly();
+    require(f.app->cancelPendingPlayback(), "Back calls off a film whose file has not come");
+    require(!f.player->sessionActive() && !f.player->visible(), "and the player goes");
+    require(!f.app->cancelPendingPlayback(), "once");
+
+    playSlowly();
+    const auto answer = [&](QTcpSocket *socket) {
+        socket->write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: " + QByteArray::number(body.size())
+            + "\r\nConnection: close\r\n\r\n" + body);
+        socket->disconnectFromHost();
+    };
+    waitUntil(
+        [&] {
+            for (auto& socket : waiting) {
+                if (socket && socket->bytesAvailable() > 0) {
+                    socket->readAll();
+                    answer(socket);
+                }
+            }
+            return f.player->fileLoaded() && f.player->sampledPositionSeconds().value_or(0) > 0;
+        },
+        "the file comes and plays");
+    require(!f.app->cancelPendingPlayback() && f.player->sessionActive(), "what plays is no longer on its way");
+    f.app->stopPlayback();
+}
+
 void backLeavesTheCurrentStreamAlone()
 {
     Fixture f;
     f.enableAudio();
     f.app->playItemId(f.scoped(QStringLiteral("m1")));
-    waitUntil([&] { return f.player->fileLoaded() && !f.busy(); }, "music plays");
+    waitUntil([&] { return f.player->fileLoaded() && !f.app->playbackStarting(); }, "music plays");
     f.setMedia({});
     f.hold(QStringLiteral("resolve:m1"));
     f.app->selectStreamingQuality(1'000'000, 0);
@@ -1309,6 +1392,8 @@ SPOOL_TEST_MAIN("app-controller")
     pullingHomeDownReloadsIt();
     refreshOfflineKeepsTheListing();
     backCallsOffAPendingPlay();
+    otherRepliesLeaveAPendingPlay();
+    backCallsOffAPlayUntilItsFirstPicture();
     backLeavesTheCurrentStreamAlone();
     quittingFinishesReports();
     queueFollowsSource();

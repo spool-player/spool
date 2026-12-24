@@ -172,7 +172,7 @@ KeyRouter {
     // Routes that stand outside browsing: no rail, no now-playing chrome.
     readonly property bool setupRoute: chromeRoute === "addProvider" || chromeRoute === "providerScreen"
     readonly property bool signedIn: Providers.hasAccounts || Downloads.jobs.some(job => job.state === "complete")
-    onRouteChanged: root.exitArmedAt = 0
+    onRouteChanged: pageBack.exitArmedAt = 0
 
     // Back is how an Android app is left, and at the top of the stack there is
     // nowhere further to go. Nothing here ever exited, so the press did
@@ -193,11 +193,18 @@ KeyRouter {
                                           !providerOverlay && !Downloads.opened && !textInputActive && !navBar.menuOpen
                                           && !diagnosticsVisible && !itemMenuOpen && !mediaInfoVisible &&
                                           !updatePrompt.visibleNow && !playerExpanded && !routeStack.loadFailed &&
-                                          !pageInputOwned && !(activePage && activePage.holdsBack) && !busyValue &&
-                                          !App.playbackTransition && !toast.retryActionVisible
+                                          !pageInputOwned && !(activePage && activePage.holdsBack) &&
+                                          !App.playbackStarting && !App.playbackTransition && !toast.retryActionVisible
     onBackLeavesAppChanged: NativeWindow.setBackLeavesApp(backLeavesApp)
-    property int exitConfirmWindowMs: 3000
-    property double exitArmedAt: 0
+    PageBack {
+        id: pageBack
+        routes: routeStack
+        signedIn: root.signedIn
+        exitsAtRoot: root.backExitsAtRoot
+        onHomeRequested: root.goHome()
+        onPageShown: InputKeys.focus(routeStack)
+        onExitHinted: toast.show("Press back again to exit", toast.briefDurationMs)
+    }
     readonly property bool diagnosticsVisible: Boolean(Settings.values["shell/diagnostics"])
     property bool mediaInfoVisible: false
     property bool itemMenuLoaded: false
@@ -951,55 +958,14 @@ KeyRouter {
                 root.minimizeAudioPlayback()
                 return true
             }
-            if (root.player.backAllowed) {
+            if (root.player.backAllowed || App.playbackStarting || Platform.touchscreen) {
                 root.preparePlaybackBackNavigation(PlayQueue.currentIndex >= 0 ? PlayQueue.get(PlayQueue.currentIndex) :
                                                                                  ({}))
                 root.player.stopWithReason("shell-back-fallback", true)
             }
             return true
         }
-        // A film still on its way would start over whatever Back had gone to,
-        // the home screen included, so on a handset it is what Back closes.
-        if (Platform.touchscreen && App.cancelPendingPlayback())
-            return true
-        if (routeStack.back())
-            return true
-        if (route === "itemDetails") {
-            Router.pop(String(routeArgs.returnRoute || "libraryGrid"))
-            InputKeys.focus(routeStack)
-            return true
-        }
-        if (route === "libraryGrid") {
-            goHome()
-            return true
-        }
-        if (route === "home" || (!root.signedIn && !Router.canPop && (route === "addProvider" || route === "accounts")))
-            return backAtRoot()
-        if (Router.canPop) {
-            Router.pop(route === "personDetails" ? "itemDetails" : "home")
-            InputKeys.focus(routeStack)
-            return true
-        }
-        return false
-    }
-
-    function backAtRoot() {
-        if (!backExitsAtRoot)
-            return false
-        // A handset's apps go behind the home screen on the first Back and are
-        // found again as they were.
-        if (Platform.touchscreen) {
-            NativeWindow.leaveApp()
-            return true
-        }
-        if (exitArmedAt > 0 && Date.now() - exitArmedAt <= exitConfirmWindowMs) {
-            exitArmedAt = 0
-            NativeWindow.exitToLauncher()
-            return true
-        }
-        exitArmedAt = Date.now()
-        toast.show("Press back again to exit", toast.briefDurationMs)
-        return true
+        return pageBack.back()
     }
 
     function forward() {

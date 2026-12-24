@@ -209,6 +209,11 @@ public:
     int selectedAudioIndex() const;
     SeriesTrackPreferences selectedTrackPreferences() const;
     bool backAllowed() const;
+    // The file has opened and its first picture or sound is out.
+    bool playbackStarted() const
+    {
+        return m_fileLoaded && m_seekDispatchReady;
+    }
     double positionSeconds() const;
     double estimatedPositionSeconds() const;
     double durationSeconds() const;

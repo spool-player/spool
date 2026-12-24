@@ -302,7 +302,11 @@ AppController::AppController(
         if (key == QLatin1String(kAutoAdvanceEpisodesKey))
             scheduleUpNextUpdate();
     });
-    connect(m_group, &GroupPlaybackController::errorText, this, &AppController::showErrorToast);
+    connect(m_group, &GroupPlaybackController::errorText, this, [this](const QString& message) {
+        if (m_playbackStart == PlaybackStart::AwaitingGroup)
+            endPlaybackStart();
+        showErrorToast(message);
+    });
     connect(provider, &SourceHub::accountEvent, this,
         [this](const QString& accountId, const QString& type, const QVariantMap& payload) {
             if (type == QStringLiteral("remote")) {
@@ -347,6 +351,7 @@ AppController::AppController(
     connect(m_content, &ContentModelController::personItemsChanged, this, updateProbeActivity);
     connect(m_playQueue, &PlayQueueController::successorLookupFinished, this, [this](bool ready) {
         if (!ready || inGroup() || !autoAdvanceEpisodes()) {
+            setPlaybackStart(PlaybackStart::None);
             setPlaybackTransition(false);
             return;
         }
@@ -361,6 +366,8 @@ AppController::AppController(
             return;
         m_playQueue->setPersistenceEnabled(!inGroup() && !m_player->localPlaylist());
         m_player->setGroupPlaybackActive(inGroup());
+        if (!inGroup() && m_playbackStart == PlaybackStart::AwaitingGroup)
+            endPlaybackStart();
         // The server owns group repetition; local modes must not leak out of it.
         if (inGroup()) {
             clearPlaybackRetry();
@@ -394,7 +401,7 @@ AppController::AppController(
             if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                 return;
             m_activePlaybackItem = item;
-            setBusy(true, QStringLiteral("Joining the group…"));
+            beginPlaybackStart(QStringLiteral("Joining the group…"));
             if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                 return;
             Async::runScoped(
@@ -517,7 +524,7 @@ AppController::AppController(
             const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
             setPlaybackTransition(true);
             setPlaybackRetrying(true);
-            setBusy(true, QStringLiteral("Reconnecting…"));
+            beginPlaybackStart(QStringLiteral("Reconnecting…"));
             auto reconnect = [this, resumeItem, retryMute] {
                 Async::runScoped(
                     this,
@@ -537,6 +544,7 @@ AppController::AppController(
                     return;
                 if (m_activePlaybackItem.id != itemId || m_player->sessionActive() || inGroup()) {
                     setPlaybackRetrying(false);
+                    endPlaybackStart();
                     return;
                 }
                 reconnect();
@@ -564,6 +572,13 @@ AppController::AppController(
             []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
             "render quality fallback");
     });
+    const auto updatePlaybackStart = [this] {
+        if (m_playbackStart == PlaybackStart::Opening
+            && (m_player->playbackStarted() || !m_player->sessionActive() || !m_player->errorText().isEmpty()))
+            setPlaybackStart(PlaybackStart::None);
+    };
+    connect(m_player, &PlayerController::playbackStateChanged, this, updatePlaybackStart);
+    connect(m_player, &PlayerController::sessionActiveChanged, this, updatePlaybackStart);
     connect(m_player, &PlayerController::playbackStateChanged, this, [this]() {
         // The old renderer can still report state while a replacement is
         // negotiating. A new render failure must re-enable its own button.
@@ -611,7 +626,7 @@ AppController::AppController(
             // quality, not the thing they were watching.
             if (restorePreviousQuality() && !syncPlayActive) {
                 const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
-                setBusy(true, QStringLiteral("Restoring the previous quality…"));
+                beginPlaybackStart(QStringLiteral("Restoring the previous quality…"));
                 setPlaybackRetrying(true);
                 Async::runScoped(
                     this,
@@ -636,7 +651,7 @@ AppController::AppController(
             m_codecFallbackAttempted = true;
             const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
             m_player->teardownMpv();
-            setBusy(true, QStringLiteral("Trying a compatible server stream…"));
+            beginPlaybackStart(QStringLiteral("Trying a compatible server stream…"));
             setPlaybackRetrying(true);
             Async::runScoped(
                 this, startPlayback(retryItem, false, true, audioStreamIndex, subtitleStreamIndex, false, retryMute),
@@ -735,7 +750,6 @@ void AppController::resetVisibleModels()
     m_catalog->cancelRequests(BrowseScope);
     m_libraryListGeneration.invalidate();
     m_browse->reset();
-    setBusy(false);
     setErrorText({});
 }
 
@@ -782,7 +796,6 @@ void AppController::goHome()
     m_libraryFilterOptionsGeneration.invalidate();
     m_browse->cancelPendingRetries();
     m_catalog->cancelRequests(BrowseScope);
-    setBusy(false);
     if (m_librariesLoading || hasMissingSourceLibraries())
         loadLibraries();
     else
@@ -804,14 +817,11 @@ void AppController::refreshLibrary()
 
 bool AppController::cancelPendingPlayback()
 {
-    if (!m_busy && !m_playbackTransition)
-        return false;
-    const bool currentItemPlaying = m_player->sessionActive() && m_player->playbackItemId() == m_activePlaybackItem.id;
-    if (currentItemPlaying && !m_playbackLookupPending)
+    if (!playbackStarting())
         return false;
     // A lookup has not touched what plays behind it. Once it has replaced the
     // queue there is nothing to go back to, and the whole request stops.
-    if (currentItemPlaying)
+    if (m_playbackLookupPending && m_player->sessionActive())
         cancelPendingPlaybackRequests(true);
     else
         m_player->stopWithReason(QStringLiteral("pending-playback-cancelled"), true);
@@ -893,7 +903,7 @@ void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDes
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return;
     m_playbackLookupPending = true;
-    setBusy(true, QStringLiteral("Loading item for playback…"));
+    beginPlaybackStart(QStringLiteral("Loading item for playback…"));
     if (!guard)
         return;
     // A local item lookup and playback negotiation can both complete inline.
@@ -907,7 +917,7 @@ void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDes
                 this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
                 [this, itemId, fromStart, destination, historyAccount, muted, carried](const MovieItem& item) {
                     m_playbackLookupPending = false;
-                    setBusy(false);
+                    endPlaybackStart();
                     if (!destinationIsCurrent(destination))
                         return;
                     if (item.id.isEmpty()) {
@@ -931,7 +941,7 @@ void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDes
                 },
                 [this, destination](const std::exception_ptr& error) {
                     m_playbackLookupPending = false;
-                    setBusy(false);
+                    endPlaybackStart();
                     if (!destinationIsCurrent(destination))
                         return;
                     showFailure(exceptionMessage(error));
@@ -1021,7 +1031,7 @@ void AppController::playAlbumFrom(const MovieItem& track, bool fromStart, PlayDe
     cancelPendingPlaybackRequests();
     const quint64 generation = m_albumQueueGeneration;
     m_playbackLookupPending = true;
-    setBusy(true, QStringLiteral("Loading album…"));
+    beginPlaybackStart(QStringLiteral("Loading album…"));
     // The same descriptor ContentModelController uses for album children, so
     // there is one definition of what an album contains.
     Async::runScoped(
@@ -1030,7 +1040,7 @@ void AppController::playAlbumFrom(const MovieItem& track, bool fromStart, PlayDe
             if (generation != m_albumQueueGeneration)
                 return;
             m_playbackLookupPending = false;
-            setBusy(false);
+            endPlaybackStart();
             if (!destinationIsCurrent(destination))
                 return;
             const auto found = std::find_if(page.items.cbegin(), page.items.cend(),
@@ -1046,7 +1056,7 @@ void AppController::playAlbumFrom(const MovieItem& track, bool fromStart, PlayDe
             if (generation != m_albumQueueGeneration)
                 return;
             m_playbackLookupPending = false;
-            setBusy(false);
+            endPlaybackStart();
             if (!destinationIsCurrent(destination))
                 return;
             // The track is still what the user asked for; losing the rest of
@@ -1078,7 +1088,7 @@ RequestGeneration::Token AppController::cancelPendingPlaybackRequests(bool cance
     setPlaybackRetrying(false);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return generation;
-    setBusy(false);
+    endPlaybackStart();
     return generation;
 }
 
@@ -1125,7 +1135,7 @@ void AppController::retryPlayback()
     const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, live ? 0 : positionTicks);
     cancelPendingPlaybackRequests();
     setPlaybackRetrying(true);
-    setBusy(true, QStringLiteral("Negotiating playback…"));
+    beginPlaybackStart(QStringLiteral("Negotiating playback…"));
     Async::runScoped(
         this, startPlayback(retryItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex, false),
         []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "playback manual retry");
@@ -1181,7 +1191,11 @@ bool AppController::playExternalFiles(
     m_playQueue->setPersistenceEnabled(false);
     m_playQueue->clear();
     m_settings->preparePlayback({});
+    setPlaybackStart(PlaybackStart::Resolving);
     m_player->playLocalFiles(urls, startTicks, muted);
+    playbackHandedOver();
+    if (!m_player->sessionActive())
+        setPlaybackStart(PlaybackStart::None);
     if (!m_player->localPlaylist())
         m_playQueue->setPersistenceEnabled(!inGroup());
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty())
@@ -1693,9 +1707,8 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
     const auto destination = userPlayDestination();
 
     const quint64 generation = m_episodeQueueGeneration;
-    setBusy(true,
-        seasonId.isEmpty() ? QStringLiteral("Finding the next episode…")
-                           : QStringLiteral("Finding the next episode in this season…"));
+    beginPlaybackStart(seasonId.isEmpty() ? QStringLiteral("Finding the next episode…")
+                                          : QStringLiteral("Finding the next episode in this season…"));
     Async::runScoped(
         this, m_catalog->fetchEpisodes(seriesId, seasonId),
         [this, generation, destination](std::vector<MovieItem> episodes) {
@@ -1703,14 +1716,13 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
                 return;
             m_episodeQueuePending = false;
             m_playbackLookupPending = false;
-            setBusy(false);
+            endPlaybackStart();
             if (!destinationIsCurrent(destination))
                 return;
             for (MovieItem& episode : episodes)
                 m_catalog->applyLocalPlaybackState(episode);
             const int startIndex = episodicPlaybackStartIndex(episodes);
             if (startIndex < 0) {
-                setBusy(false);
                 const bool watchedEpisode = std::any_of(
                     episodes.cbegin(), episodes.cend(), [](const MovieItem& episode) { return episode.played; });
                 showToast(watchedEpisode
@@ -1725,7 +1737,7 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
                 return;
             m_episodeQueuePending = false;
             m_playbackLookupPending = false;
-            setBusy(false);
+            endPlaybackStart();
             if (!destinationIsCurrent(destination))
                 return;
             showFailure(exceptionMessage(error));
@@ -1740,7 +1752,7 @@ void AppController::cancelEpisodicPlaybackSelection()
     ++m_episodeQueueGeneration;
     m_episodeQueuePending = false;
     m_playbackLookupPending = false;
-    setBusy(false);
+    endPlaybackStart();
 }
 
 void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination,
@@ -1781,7 +1793,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
     const quint64 generation = m_episodeQueueGeneration;
     m_episodeQueuePending = true;
     m_playbackLookupPending = true;
-    setBusy(true, direction == 0 ? QStringLiteral("Loading episode queue…") : QStringLiteral("Finding episode…"));
+    beginPlaybackStart(direction == 0 ? QStringLiteral("Loading episode queue…") : QStringLiteral("Finding episode…"));
     Async::runScoped(
         this, m_catalog->fetchEpisodes(episode.seriesId),
         [this, generation, episode, direction, fromStart, destination, explicitPositionTicks, muted](
@@ -1790,7 +1802,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 return;
             m_episodeQueuePending = false;
             m_playbackLookupPending = false;
-            setBusy(false);
+            endPlaybackStart();
             if (!destinationIsCurrent(destination) || (explicitPositionTicks && inGroup()))
                 return;
             for (MovieItem& item : episodes)
@@ -1804,7 +1816,6 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 });
             }
             if (current == episodes.end()) {
-                setBusy(false);
                 if (direction == 0)
                     playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks, muted);
                 else
@@ -1829,7 +1840,6 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                     candidate += direction;
                 }
                 if (candidate < 0 || candidate >= static_cast<int>(episodes.size())) {
-                    setBusy(false);
                     showToast(direction < 0 ? QStringLiteral("There is no previous episode.")
                                             : QStringLiteral("There is no next episode."));
                     return;
@@ -1840,7 +1850,6 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 return;
 
             if (!m_playQueue->playNow(episodes, targetIndex)) {
-                setBusy(false);
                 showErrorToast(QStringLiteral("The adjacent episode could not be queued."));
                 return;
             }
@@ -1853,7 +1862,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 return;
             m_episodeQueuePending = false;
             m_playbackLookupPending = false;
-            setBusy(false);
+            endPlaybackStart();
             if (!destinationIsCurrent(destination) || (explicitPositionTicks && inGroup()))
                 return;
             if (direction == 0) {
@@ -1883,19 +1892,26 @@ void AppController::startQueuedPlayback(bool fromStart, std::optional<qint64> ex
         m_catalog->applyLocalPlaybackState(item);
     const qint64 startPositionTicks = explicitPositionTicks.value_or(
         fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks) ? 0 : item.resumeTicks);
-    setBusy(true, QStringLiteral("Updating SyncPlay queue…"));
+    beginPlaybackStart(QStringLiteral("Updating SyncPlay queue…"));
+    setPlaybackStart(PlaybackStart::AwaitingGroup);
     const RequestGeneration::Token generation = m_syncPlayQueueRequestGeneration.next();
     // Arm this before SetNewQueue: the websocket PlayQueue update can arrive
     // before or after the HTTP response. Waiting for the response allowed an
     // old loaded session to consume the pending unpause request.
     m_group->requestUnpauseWhenReady();
     Async::runScoped(
-        this, m_group->publishQueue(itemIds, m_playQueue->currentIndex(), startPositionTicks), []() {},
+        this, m_group->publishQueue(itemIds, m_playQueue->currentIndex(), startPositionTicks),
+        [this, generation] {
+            // The group answers with the item to start, unless it plays here.
+            if (m_syncPlayQueueRequestGeneration.isCurrent(generation) && m_player->sessionActive()
+                && m_player->playbackItemId() == m_playQueue->currentItem().id)
+                endPlaybackStart();
+        },
         [this, generation](const std::exception_ptr& error) {
             if (!m_syncPlayQueueRequestGeneration.isCurrent(generation))
                 return;
             m_group->cancelPendingUnpause();
-            setBusy(false);
+            endPlaybackStart();
             showFailure(exceptionMessage(error));
         },
         "syncplay queue update");
@@ -1922,7 +1938,7 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
             [this, itemId](const MovieItem& details) { m_playQueue->updatePeople(itemId, details.people); },
             [](const std::exception_ptr&) { qInfo("app: movie credits unavailable"); }, "movie credits");
     }
-    setBusy(true, QStringLiteral("Negotiating playback…"));
+    beginPlaybackStart(QStringLiteral("Negotiating playback…"));
     Async::runScoped(
         this,
         startPlayback(item, false, false, -2, -2, false, muted ? std::optional(true) : std::nullopt, {},
@@ -2080,6 +2096,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         && (!source || m_provider->source(session.seriesTrackScope.accountId) != source
             || m_provider->accountOf(session.itemId) != session.seriesTrackScope.accountId)) {
         setPlaybackRetrying(false);
+        endPlaybackStart();
         co_return;
     }
     m_settings->preparePlayback(m_provider->accountOf(session.itemId));
@@ -2092,6 +2109,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_player->play(session, startPaused, restartActive);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
+    playbackHandedOver();
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty()) {
         offerPlaybackRetry(Diagnostics::userError(m_player->errorText(), UserErrorFormatter::Context::Playback));
         co_return;
@@ -2211,6 +2229,34 @@ void AppController::setBusy(bool busy, const QString& busyText)
     emit busyChanged();
 }
 
+void AppController::beginPlaybackStart(const QString& busyText)
+{
+    setPlaybackStart(PlaybackStart::Resolving);
+    setBusy(true, busyText);
+}
+
+void AppController::endPlaybackStart()
+{
+    setPlaybackStart(PlaybackStart::None);
+    setBusy(false);
+}
+
+// The player has the start now, and its first picture ends it. Restarting what
+// already plays, for another quality say, is not a start.
+void AppController::playbackHandedOver()
+{
+    if (m_playbackStart == PlaybackStart::Resolving)
+        setPlaybackStart(PlaybackStart::Opening);
+}
+
+void AppController::setPlaybackStart(PlaybackStart start)
+{
+    const bool wasStarting = playbackStarting();
+    m_playbackStart = start;
+    if (playbackStarting() != wasStarting)
+        emit playbackStartingChanged();
+}
+
 void AppController::setErrorText(const QString& errorText)
 {
     const QString message = Diagnostics::userError(errorText);
@@ -2270,6 +2316,9 @@ void AppController::playbackStartFailed(const std::exception_ptr& error)
     setPlaybackTransition(false);
     setPlaybackRetrying(false);
     setBusy(false);
+    // A change of quality can fail while the stream it was for still opens.
+    if (m_playbackStart == PlaybackStart::Resolving)
+        setPlaybackStart(PlaybackStart::None);
     const QString message = Diagnostics::userError(exceptionMessage(error), UserErrorFormatter::Context::Playback);
     if (m_player->sessionActive() && m_player->playbackItemId() == m_activePlaybackItem.id) {
         // Renegotiation left the current stream intact. A failed renderer
@@ -2320,10 +2369,8 @@ void AppController::loadLibraries(bool retry)
             m_unconfirmedEmptyAccounts = listing.unconfirmedEmptyAccounts;
             const std::vector<LibraryItem> previous = m_libraries.libraries();
             m_libraries.setLibraries(listing.libraries);
-            if (!retry) {
-                setBusy(false);
+            if (!retry)
                 m_librariesLoading = false;
-            }
             if (!retry || listing.complete() || m_libraries.libraries() != previous)
                 m_home->publishLibraries(m_libraries.libraries(), listing.unansweredAccounts());
             if (listing.complete()) {
@@ -2338,7 +2385,6 @@ void AppController::loadLibraries(bool retry)
         [this, retry](const std::exception_ptr& error) {
             if (retry)
                 return;
-            setBusy(false);
             m_librariesLoading = false;
             m_home->setLibrariesLoading(false);
             setErrorText(exceptionMessage(error));
@@ -2416,7 +2462,6 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
     try {
         m_browse->setPage(page, cacheKey, append);
     } catch (const std::exception& error) {
-        setBusy(false);
         const QString message = Diagnostics::userError(QString::fromUtf8(error.what()));
         if (append || !m_browse->failLoad(message))
             showPageErrorToast(message);
@@ -2426,7 +2471,6 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
     // open of this library can skip the refresh while the data is fresh.
     if (!append && page.startIndex == 0 && m_prefetch && m_libraryQueryPlan.localFilters.isEmpty())
         m_prefetch->storePage(cacheKey, page);
-    setBusy(false);
 }
 
 void AppController::beginBrowse(BrowseLoad mode)
@@ -2701,6 +2745,7 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
         playQueueCurrent(repeatCurrent);
     } else {
         setPlaybackTransition(true);
+        setPlaybackStart(PlaybackStart::Resolving);
         m_playQueue->enqueueEpisodeSuccessors(m_activePlaybackItem);
     }
 }
@@ -2727,6 +2772,7 @@ void AppController::setPlaybackTransition(bool transition)
 void AppController::offerPlaybackRetry(const QString& message)
 {
     setPlaybackRetrying(false);
+    setPlaybackStart(PlaybackStart::None);
     if (inGroup() || (m_activePlaybackItem.id.isEmpty() && m_lastLocalFiles.isEmpty())) {
         showErrorToast(message);
         return;

@@ -1,0 +1,65 @@
+import QtQuick
+import Spool
+
+// What Back does once no dialog, menu or player is in front of the page.
+QtObject {
+    id: root
+
+    required property var routes
+    property bool signedIn: false
+    // Android apps are left with Back; see AppShell.
+    property bool exitsAtRoot: false
+    readonly property int confirmWindowMs: 3000
+    property double exitArmedAt: 0
+
+    signal homeRequested
+    // Another page is in front now.
+    signal pageShown
+    signal exitHinted
+
+    function back() {
+        // A film still on its way would start over whatever Back had gone to,
+        // the home screen included, so it is what Back closes.
+        if ((Platform.touchscreen || Platform.isTV) && App.cancelPendingPlayback())
+            return true
+        if (routes.back())
+            return true
+        const route = Router.route
+        if (route === "itemDetails") {
+            Router.pop(String((Router.args || ({})).returnRoute || "libraryGrid"))
+            pageShown()
+            return true
+        }
+        if (route === "libraryGrid") {
+            homeRequested()
+            return true
+        }
+        if (route === "home" || (!signedIn && !Router.canPop && (route === "addProvider" || route === "accounts")))
+            return backAtRoot()
+        if (Router.canPop) {
+            Router.pop(route === "personDetails" ? "itemDetails" : "home")
+            pageShown()
+            return true
+        }
+        return false
+    }
+
+    function backAtRoot() {
+        if (!exitsAtRoot)
+            return false
+        // A handset's apps go behind the home screen on the first Back and are
+        // found again as they were.
+        if (Platform.touchscreen) {
+            NativeWindow.leaveApp()
+            return true
+        }
+        if (exitArmedAt > 0 && Date.now() - exitArmedAt <= confirmWindowMs) {
+            exitArmedAt = 0
+            NativeWindow.exitToLauncher()
+            return true
+        }
+        exitArmedAt = Date.now()
+        exitHinted()
+        return true
+    }
+}

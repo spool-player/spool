@@ -133,12 +133,12 @@ void AppController::switchPlaybackSource(const QString& itemId)
     const auto generation = cancelPendingPlaybackRequests();
     if (!m_playbackLoadGeneration.isCurrent(generation))
         return;
-    setBusy(true, tr("Switching source…"));
+    beginPlaybackStart(tr("Switching source…"));
     Async::runLatest(
         this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
         [this, current, positionTicks, runtimeTicks, tracks, paused](const MovieItem& details) {
             if (m_activePlaybackItem.id != current || !m_player->sessionActive()) {
-                setBusy(false);
+                endPlaybackStart();
                 return;
             }
             // Another cut of the film: the same moment, not the same second,
@@ -167,7 +167,7 @@ void AppController::switchPlaybackSource(const QString& itemId)
                 "playback source switch");
         },
         [this](const std::exception_ptr& error) {
-            setBusy(false);
+            endPlaybackStart();
             showFailure(exceptionMessage(error));
         },
         "playback source details");
