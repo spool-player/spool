@@ -1161,22 +1161,25 @@ void olderAnswersGetWhatWasAnnounced()
     };
     for (const Page& page : pages) {
         asked(page, " shows a mark announced meanwhile", { { "played", true }, { "favorite", true } });
-        turn(600); // Until the pages that reload for a mark have.
         asked(page, " shows it taken back", { { "played", false }, { "favorite", false } });
-        turn(600);
     }
+}
 
-    // Told only that an item changed, the app has to ask, also when no page has
-    // the item yet.
+// Told only that an item changed, the app has to ask, also when no page has the
+// item yet.
+void searchShowsWhatChangedMeanwhile()
+{
+    Fixture f;
     f.hold("search");
-    search->search("Movie 5");
+    f.app->search()->search("Movie 5");
     waitUntil([&] { return f.heldCalls("search") > 0; }, "a search is on its way");
     f.set("m5", { { "played", true } });
     f.changeItems({ "m5" });
-    turn(1000);
+    waitUntil([&] { return f.asked().contains("m5"); }, "an item that no page has yet is asked for");
     f.release("search");
-    waitUntil([&] { return !search->busy(); }, "the search is answered");
-    require(inList(search->movieResults(), 0).played, "a result shows what changed while it was on its way");
+    const auto *results = f.app->search()->movieResults();
+    waitUntil([&] { return results->count() == 1 && results->movieAt(0).played; },
+        "a result shows what changed while it was on its way");
 }
 
 // The next launch begins with what Home saved.
@@ -1237,22 +1240,27 @@ void continueWatchingWaitsWithWhatWasAnnounced()
     auto *rows = home->resumeItems();
     home->refreshPlaybackRows();
     waitUntil([&] { return rows->count() == 1 && !home->loading(); }, "Continue Watching loads");
-    turn(700);
+    // Each answer brings a film more, which tells that it has arrived.
+    f.set("m2", { { "resumeTicks", "100000000" } });
     f.hold("nextUp");
     home->refreshPlaybackRows();
-    waitUntil([&] { return f.heldCalls("nextUp") == 1; }, "the other shelf keeps it waiting");
+    waitUntil([&] { return f.heldCalls("nextUp") > 0; }, "the other shelf keeps it waiting");
     f.announceState("m1", { { "played", false }, { "resumeTicks", "300000000" } });
     require(rows->get(0).resumeTicks == 300'000'000, "the announced position shows at once");
     f.release("nextUp");
-    turn(300);
-    require(rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000, "and the older answer leaves it");
+    waitUntil([&] { return rows->count() == 2; }, "the older answer arrives");
+    require(rows->get(0).resumeTicks == 300'000'000, "and leaves it");
+    f.set("m3", { { "resumeTicks", "100000000" } });
     f.hold("nextUp");
     home->refreshPlaybackRows();
-    waitUntil([&] { return f.heldCalls("nextUp") == 1; }, "it waits once more");
+    waitUntil([&] { return f.heldCalls("nextUp") > 0; }, "it waits once more");
     f.announceState("m1", { { "played", true }, { "resumeTicks", "0" } });
     f.release("nextUp");
-    turn(300);
-    require(rows->count() == 0, "nor does one bring back what was watched to the end meanwhile");
+    const auto lists = [&](const char *id) {
+        return std::ranges::any_of(rows->movies(), [&](const MovieItem& item) { return item.id == f.scoped(id); });
+    };
+    waitUntil([&] { return lists("m3"); }, "the next one arrives");
+    require(!lists("m1"), "nor does one bring back what was watched to the end meanwhile");
 }
 
 // What a source answers to a report reaches the cards like anything else it
@@ -2027,6 +2035,7 @@ SPOOL_TEST_MAIN("app-controller")
     firstAnswerCountsEverywhere();
     answersCarryLaterChanges();
     olderAnswersGetWhatWasAnnounced();
+    searchShowsWhatChangedMeanwhile();
     homeSavesWhatWasAnnounced();
     laterRowsGetWhatWasAnnounced();
     continueWatchingWaitsWithWhatWasAnnounced();
