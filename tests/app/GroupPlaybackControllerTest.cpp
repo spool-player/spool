@@ -374,6 +374,64 @@ void queueBroadcastAndHandoff()
         "leave cancels queue handoff and scheduled commands");
 }
 
+// Stop can come between asking the group for a queue and the group saying so.
+void stoppedBeforeTheGroupAnswers()
+{
+    Fixture f;
+    f.join();
+    int requests = 0;
+    QObject::connect(f.group.get(), &GroupPlayback::queuePlaybackRequested, f.group.get(), [&](qint64) { ++requests; });
+    const auto scoped = [&](const char *id) { return f.hub->scoped(f.account, QString::fromLatin1(id)); };
+    const QStringList film { scoped("a"), scoped("b"), scoped("a") };
+    const auto publish = [&](const QStringList& ids, int index) {
+        QCoro::waitFor(f.group->publishQueue(ids, index, 0));
+        f.group->requestUnpauseWhenReady();
+    };
+    // A provider round trip drains whatever lookup an event started.
+    const auto settle = [&] {
+        f.actions();
+        QCoreApplication::sendPostedEvents();
+        f.actions();
+    };
+    publish(film, 1);
+    f.group->cancelPendingPlayback();
+    f.event(f.queueEvent(2000));
+    settle();
+    require(requests == 0 && !f.group->waitingForPlayback(), "the answer to a stopped play starts nothing");
+    f.event(f.queueEvent(3000));
+    waitUntil([&] { return requests == 1; }, "somebody else choosing it does");
+
+    // Stopped, then something else: only the second is wanted.
+    Access::loaded(*f.player);
+    f.group->cancelPendingPlayback();
+    publish(film, 0);
+    f.group->cancelPendingPlayback();
+    publish({ scoped("c") }, 0);
+    f.event(f.queueEvent(4000, 0));
+    settle();
+    require(requests == 1, "the first answer is not taken for the second");
+    f.event({ { QStringLiteral("type"), QStringLiteral("queue") }, { QStringLiteral("at"), 5000 },
+        { QStringLiteral("index"), 0 }, { QStringLiteral("positionTicks"), QStringLiteral("0") },
+        { QStringLiteral("items"),
+            QVariantList { QVariantMap { { QStringLiteral("itemId"), QStringLiteral("c") },
+                { QStringLiteral("entryId"), QStringLiteral("entry-c") } } } } });
+    waitUntil([&] { return requests == 2; }, "the second one starts");
+    require(f.queue->currentItem().id == scoped("c"), "with what was chosen last");
+
+    // A queue the group refused has no answer to wait for.
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("refuse"), { { QStringLiteral("value"), true } }));
+    bool refused = false;
+    try {
+        publish(film, 1);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    f.group->cancelPendingPlayback();
+    f.event(f.queueEvent(6000));
+    waitUntil([&] { return requests == 3; }, "so the next one is somebody else's");
+    require(refused, "the fixture refuses");
+}
+
 void clockDriftAndDisconnect()
 {
     Fixture f;
@@ -617,6 +675,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     lifecycleAndAccountIsolation();
     localRequestsAndServerReconciliation();
     queueBroadcastAndHandoff();
+    stoppedBeforeTheGroupAnswers();
     clockDriftAndDisconnect();
     groupPolicyAndEndOfItem();
     survivingGroupReply();

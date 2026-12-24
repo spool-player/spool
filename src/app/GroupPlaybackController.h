@@ -4,6 +4,7 @@
 #include "GroupClock.h"
 
 #include <QCoroTask>
+#include <QList>
 #include <QObject>
 #include <QSet>
 #include <QString>
@@ -11,6 +12,8 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+
+#include <optional>
 
 namespace Spool {
 
@@ -287,6 +290,16 @@ private:
     qint64 m_suppressSeekBufferingUntilMs = 0;
     qint64 m_joinedAtServerMs = 0;
     qint64 m_lastQueueUpdateMs = 0;
+    // A queue asked for here comes back as the group's own, like anybody's.
+    // Stopped in between, that answer must not start it after all.
+    struct RequestedQueue {
+        QString playingItemId;
+        QStringList itemIds; // sorted: a shuffled group answers in its order
+        bool operator==(const RequestedQueue&) const = default;
+    };
+    static RequestedQueue requestedQueue(QStringList itemIds, int playingIndex);
+    std::optional<RequestedQueue> m_requestedQueue;
+    QList<RequestedQueue> m_stoppedQueues;
     double m_playbackDiffMs = 0.0;
     quint64 m_queueGeneration = 0;
     // Queue hydration can refresh without canceling an in-flight seek or
