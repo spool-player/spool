@@ -18,7 +18,8 @@ on:
   schedule:
     # Test both Macs and the Apple simulators and refresh master build caches.
     # The weekly warm-caches caller sets cache_only and still warms every platform.
-    - cron: '17 5 * * *'
+    # Allow for up to seven hours of delay in the quieter Mac runner window.
+    - cron: '17 22 * * *'
   workflow_dispatch:
     inputs:
       build_linux:
@@ -112,7 +113,7 @@ env:
   # commit the queue just landed, writes what later runs restore. Merge groups
   # are not trusted builds either: they publish nothing, like pull requests.
   SPOOL_CACHE_WRITE: ${{ inputs.cache_only || github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
-  SPOOL_TRUSTED_BUILD: ${{ !inputs.cache_only && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+  SPOOL_TRUSTED_BUILD: ${{ !inputs.cache_only && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
 concurrency:
   # Superseded PR builds release their runner slots for the new head. Every
   # other event, merge groups included, gets a group of its own ref and commit:

@@ -213,7 +213,7 @@ class QueueCoverage(unittest.TestCase):
                     self.assertEqual(evaluate(condition, names, **dict(values, **options)), job in expected)
 
     def test_only_a_successful_daily_run_of_this_commit_suppresses_the_next(self):
-        self.assertIn("cron: '17 5 * * *'", self.TEXT)
+        self.assertIn("cron: '17 22 * * *'", self.TEXT)
         step = self.TEXT.split("id: nightly\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("github.event_name == 'schedule' && !inputs.cache_only", step)
         self.assertIn('gh run list --workflow build-artifacts.yml --event schedule --branch master', step)
@@ -351,7 +351,7 @@ class InfrastructureRetry(unittest.TestCase):
         for change, expected in (({}, True), ({"conclusion": "cancelled"}, True), ({"event": "push"}, True),
                                  ({"event": "merge_group"}, True),
                                  ({"attempt": 2}, False), ({"conclusion": "success"}, False),
-                                 ({"head": "fork/spool"}, False), ({"event": "schedule"}, False),
+                                 ({"head": "fork/spool"}, False), ({"event": "schedule"}, True),
                                  ({"event": "workflow_dispatch"}, False)):
             with self.subTest(change=change):
                 self.assertEqual(evaluate(condition, names, **functions, **dict(base, **change)), expected)
@@ -505,9 +505,10 @@ class MergeQueue(unittest.TestCase):
                 with self.subTest(workflow=workflow, event=event, head=head):
                     self.assertEqual(bool(evaluate(expression, names, **dict(base, event=event, head=head))),
                                      expected if workflow == "build-artifacts.yml" else event == "schedule")
-        for event, expected in (("merge_group", False), ("pull_request", False), ("push", True), ("schedule", False)):
+        for event, expected in (("merge_group", False), ("pull_request", False), ("push", True), ("schedule", True)):
             with self.subTest(trusted=event):
                 self.assertEqual(bool(evaluate(trusted, names, **dict(base, event=event))), expected)
+                self.assertFalse(evaluate(trusted, names, **dict(base, event=event, cache_only=True)))
 
     def test_gate_needs_every_build_and_test_job(self):
         jobs = set(self.JOB.findall(self.TEXT.split("\njobs:\n", 1)[1])) - {"ci-gate"}
