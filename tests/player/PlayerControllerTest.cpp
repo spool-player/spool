@@ -2133,8 +2133,12 @@ void Spool::PlayerControllerTestAccess::runConvertedTrackContract(NativeAppWindo
             wanted.push_back(streams);
         });
     player.play(session);
-    waitUntil([&] { return player.fileLoaded() && player.audioTracks().size() == 2; }, "both source tracks are listed");
-    require(player.selectedAudioIndex() == 0, "the one asked for is selected");
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && player.audioTracks().size() == 2 && player.selectedAudioIndex() == 0
+                && !player.m_initialTrackSelectionPending;
+        },
+        "both source tracks are listed, with the one asked for selected");
     player.selectAudio(0);
     require(wanted.empty(), "the playing track needs no new stream");
     player.selectAudio(1);
@@ -2147,8 +2151,13 @@ void Spool::PlayerControllerTestAccess::runConvertedTrackContract(NativeAppWindo
     session.requestedStreams = wanted.front();
     session.restore(session.requestedStreams);
     player.play(session, false, true);
-    waitUntil([&] { return player.fileLoaded() && player.selectedAudioIndex() == 1; }, "the new stream's track shows");
-    require(player.paused() && mpvProperty(player, "aid") == "1", "it stays paused on the stream's only track");
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && player.selectedAudioIndex() == 1 && !player.m_initialTrackSelectionPending
+                && mpvProperty(player, "aid") == "1";
+        },
+        "the new stream's only track shows as the chosen one");
+    require(player.paused() && mpvProperty(player, "pause") == "yes", "it stays paused");
     player.selectAudio(1);
     require(wanted.size() == 1, "the same track is not asked for again");
     player.stop();
