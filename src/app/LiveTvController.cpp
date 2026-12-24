@@ -37,10 +37,12 @@ namespace {
 
 } // namespace
 
-LiveTvController::LiveTvController(LiveTvSource *source, Hooks hooks, QObject *parent)
+LiveTvController::LiveTvController(LiveTvSource *source, ItemStateLedger *ledger, Hooks hooks, QObject *parent)
     : QObject(parent)
     , m_source(source)
     , m_hooks(std::move(hooks))
+    , m_channels(ledger)
+    , m_onNow(ledger)
     , m_guide(source)
 {
     m_numberTimer.setSingleShot(true);

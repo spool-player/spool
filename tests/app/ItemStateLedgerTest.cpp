@@ -1,9 +1,12 @@
 #include "app/ItemStateLedger.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "models/MovieGridModel.h"
 #include "provider/SourceHub.h"
 
 #include <QCoreApplication>
+
+#include <memory>
 
 using namespace Spool;
 using SpoolTests::require;
@@ -85,6 +88,24 @@ void release()
     require(!ledger.overlay(b), "clearing releases everything");
 }
 
+void followers()
+{
+    auto ledger = std::make_unique<ItemStateLedger>();
+    MovieGridModel page(ledger.get());
+    auto popup = std::make_unique<MovieGridModel>(ledger.get());
+    page.setMovies({ movie("film") });
+    popup->setMovies({ movie("film") });
+    bool shown = false;
+    QObject::connect(ledger.get(), &ItemStateLedger::changed, [&] { shown = page.movieAt(0).favorite; });
+    QObject::connect(&page, &MovieGridModel::dataChanged, [&] { popup.reset(); });
+    ledger->publish("film", { .favorite = true }, true);
+    require(shown && !popup, "lists show a change before anyone else hears of it, and one may close another");
+
+    QObject::connect(&page, &MovieGridModel::dataChanged, [&] { ledger.reset(); });
+    ledger->publish("film", { .resumeTicks = 600 * second }, true);
+    require(!ledger && page.movieAt(0).resumeTicks == 600 * second, "a change may end the session");
+}
+
 // An item ID holds only the first eight digits of its account's.
 void forgetAccount()
 {
@@ -120,6 +141,7 @@ SPOOL_TEST_MAIN("item-state-ledger")
     singleItem();
     multiEpisodeItem();
     release();
+    followers();
     forgetAccount();
     return EXIT_SUCCESS;
 }

@@ -59,8 +59,10 @@ namespace {
 
 } // namespace
 
-BrowseSessionController::BrowseSessionController(LibraryPrefetchController *prefetch, QObject *parent)
+BrowseSessionController::BrowseSessionController(
+    ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent)
     : QObject(parent)
+    , m_items(ledger)
     , m_prefetch(prefetch)
 {
     // Lead blocks wait for scrolling to pause; a fling across a library must

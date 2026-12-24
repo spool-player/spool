@@ -746,7 +746,7 @@ SPOOL_TEST_MAIN("content-model-controller")
     controller.updateFavorite(QStringLiteral("movie-1"), true);
     require(displayedDetail.favorite, "favorite update left stale detail state");
 
-    SearchController search(&catalog, &prefetch);
+    SearchController search(&catalog, &ledger, &prefetch);
     require(waitForSearch(search, 1000), "mixed search did not finish with all result types");
     require(search.movieResults()->rowCount() == 1, "mixed search did not partition its movie result");
     require(search.seriesResults()->rowCount() == 1, "mixed search did not partition its series result");
@@ -785,7 +785,7 @@ SPOOL_TEST_MAIN("content-model-controller")
         "playlist browse page was not fetched");
     require(playlistPage.items.size() == 1, "playlist browse response was not exposed as one item");
 
-    MovieGridModel playlistModel;
+    MovieGridModel playlistModel { nullptr };
     playlistModel.setMovies(playlistPage.items);
     const MovieItem playlistRow = playlistModel.get(0);
     require(playlistRow.id == QStringLiteral("playlist-movie-1"),
@@ -1066,7 +1066,7 @@ SPOOL_TEST_MAIN("content-model-controller")
     LibraryPrefetchController playbackPrefetch(&playbackCatalog, &playbackLedger);
     HomeModelController playbackHome(nullptr, &playbackCatalog, &playbackLedger, &playbackPrefetch, libraries);
     ContentModelController playbackContent(&playbackCatalog, &playbackLedger, &playbackPrefetch);
-    Spool::BrowseSessionController playbackBrowse(&playbackPrefetch);
+    Spool::BrowseSessionController playbackBrowse(&playbackLedger, &playbackPrefetch);
     Spool::UserItemStateController playbackState(
         nullptr, &playbackLedger, &playbackBrowse, &playbackHome, &playbackContent, nullptr);
     MovieItem completedEpisode;
@@ -1240,7 +1240,7 @@ SPOOL_TEST_MAIN("content-model-controller")
         LibraryPrefetchController multiPrefetch(&multiCatalog, &multiLedger);
         Spool::LibraryListModel multiLibraries;
         ContentModelController multiContent(&multiCatalog, &multiLedger, &multiPrefetch);
-        Spool::BrowseSessionController multiBrowse(&multiPrefetch);
+        Spool::BrowseSessionController multiBrowse(&multiLedger, &multiPrefetch);
         HomeModelController multiHome(nullptr, &multiCatalog, &multiLedger, &multiPrefetch, multiLibraries);
         Spool::UserItemStateController multiState(
             &sink, &multiLedger, &multiBrowse, &multiHome, &multiContent, nullptr);

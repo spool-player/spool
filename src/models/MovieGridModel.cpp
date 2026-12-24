@@ -24,8 +24,9 @@ namespace {
 
 }
 
-MovieGridModel::MovieGridModel(QObject *parent)
+MovieGridModel::MovieGridModel(ItemStateLedger *ledger, QObject *parent)
     : QAbstractListModel(parent)
+    , ItemStateFollower(ledger)
 {
 }
 
@@ -299,61 +300,17 @@ const std::vector<MovieItem>& MovieGridModel::movies() const
     return m_movies;
 }
 
-bool MovieGridModel::updateResumeTicks(const QString& itemId, qint64 resumeTicks)
+void MovieGridModel::applyUserState(const QString& itemId, const UserState& state)
 {
-    if (itemId.isEmpty())
-        return false;
-
-    bool updated = false;
+    const QList<int> roles = state.played || state.resumeTicks
+        ? QList<int> { ItemRole, ProgressRole, PlayActionLabelRole }
+        : QList<int> { ItemRole };
     for (int slot = 0; slot < loadedCount(); ++slot) {
-        auto& movie = m_movies[static_cast<size_t>(slot)];
-        const qint64 normalizedTicks = normalizedResumeTicks(resumeTicks, movie.runtimeTicks);
-        if (!itemCoversId(movie, itemId) || movie.resumeTicks == normalizedTicks)
+        if (!setItemUserState(m_movies[static_cast<size_t>(slot)], itemId, state))
             continue;
-
-        movie.resumeTicks = normalizedTicks;
         const QModelIndex changed = index(rowOfSlot(slot), 0);
-        emit dataChanged(changed, changed, { ItemRole, ProgressRole, PlayActionLabelRole });
-        updated = true;
+        emit dataChanged(changed, changed, roles);
     }
-    return updated;
-}
-
-bool MovieGridModel::updateFavorite(const QString& itemId, bool favorite)
-{
-    if (itemId.isEmpty())
-        return false;
-
-    bool updated = false;
-    for (int slot = 0; slot < loadedCount(); ++slot) {
-        auto& movie = m_movies[static_cast<size_t>(slot)];
-        if (!itemCoversId(movie, itemId) || movie.favorite == favorite)
-            continue;
-
-        movie.favorite = favorite;
-        const QModelIndex changed = index(rowOfSlot(slot), 0);
-        emit dataChanged(changed, changed, { ItemRole });
-        updated = true;
-    }
-    return updated;
-}
-
-bool MovieGridModel::updatePlayed(const QString& itemId, bool played)
-{
-    if (itemId.isEmpty())
-        return false;
-
-    bool updated = false;
-    for (int slot = 0; slot < loadedCount(); ++slot) {
-        auto& movie = m_movies[static_cast<size_t>(slot)];
-        if (!setItemPlayedState(movie, itemId, played))
-            continue;
-
-        const QModelIndex changed = index(rowOfSlot(slot), 0);
-        emit dataChanged(changed, changed, { ItemRole, ProgressRole, PlayActionLabelRole });
-        updated = true;
-    }
-    return updated;
 }
 
 bool MovieGridModel::removeUnresumable()

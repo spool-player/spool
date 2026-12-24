@@ -136,7 +136,7 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
                 && !multi.mediaFileId.contains(QLatin1String("/tv/")) && multi.coveredItemIds.size() == 2
                 && after.episodeNumber == 3,
             "collapsed Plex episode exposes range, joined title, opaque file identity and covered IDs");
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         require(queue.playNow(episodes, 0) && queue.count() == 2 && queue.nextUnplayedEpisode(multi).id == after.id,
             "play queue deduplicates shared-file Plex episodes and advances directly to E03");
         ItemStateLedger ledger;

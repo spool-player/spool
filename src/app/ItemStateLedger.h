@@ -4,15 +4,38 @@
 #include "../provider/PlaybackReply.h"
 
 #include <QHash>
+#include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 
 #include <functional>
 
 namespace Spool {
 
+class ItemStateLedger;
+
+// Holds copies of items and is told of every change to one, for as long as it
+// lives. A list that is built without a follower goes stale.
+class ItemStateFollower {
+public:
+    explicit ItemStateFollower(ItemStateLedger *ledger);
+    virtual ~ItemStateFollower();
+    Q_DISABLE_COPY_MOVE(ItemStateFollower)
+
+    virtual void applyUserState(const QString& itemId, const UserState& state) = 0;
+
+private:
+    QPointer<ItemStateLedger> m_ledger;
+};
+
+// Gives `item` the state published for `itemId`, one of the IDs it covers.
+// False when that changes nothing.
+bool setItemUserState(MovieItem& item, const QString& itemId, const UserState& state);
+
 // The one owner of what the viewer did with an item in this session: whether
-// it is played and where it resumes. A change is published here once.
+// it is played and where it resumes. A change is published here once and
+// reaches every copy.
 //
 // What the session did itself outranks what sources deliver until the source
 // reports a change to the item, the app returns after a while away, or the
@@ -26,7 +49,8 @@ public:
 
     using QObject::QObject;
 
-    // `local`: this session did it, so it is kept for overlay().
+    // Tells every follower, then `changed`. `local`: this session did it, so
+    // it is kept for overlay().
     void publish(const QString& itemId, const UserState& state, bool local);
     // Gives an item from a source, or from a copy made earlier, what is kept
     // for it. False when nothing is.
@@ -42,9 +66,13 @@ public:
     void setAccountLookup(std::function<QString(const QString& itemId)> accountOf);
 
 signals:
+    // Every follower already shows it.
     void changed(const QString& itemId, const Spool::UserState& state);
 
 private:
+    friend class ItemStateFollower;
+
+    QList<ItemStateFollower *> m_followers;
     QHash<QString, UserState> m_local;
     std::function<QString(const QString&)> m_accountOf;
 };

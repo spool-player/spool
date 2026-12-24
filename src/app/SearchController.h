@@ -29,7 +29,8 @@ class SearchController final : public QObject {
     Q_PROPERTY(bool suggestionsBusy READ suggestionsBusy NOTIFY suggestionsChanged)
 
 public:
-    SearchController(SearchSource *source, LibraryPrefetchController *prefetch, QObject *parent = nullptr);
+    SearchController(
+        SearchSource *source, ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent = nullptr);
 
     QString query() const
     {

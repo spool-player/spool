@@ -53,7 +53,7 @@ public:
         std::function<void(const MovieItem&)> play;
     };
 
-    LiveTvController(LiveTvSource *source, Hooks hooks, QObject *parent = nullptr);
+    LiveTvController(LiveTvSource *source, ItemStateLedger *ledger, Hooks hooks, QObject *parent = nullptr);
 
     QVariantList accounts() const
     {

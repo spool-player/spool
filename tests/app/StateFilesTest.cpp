@@ -300,7 +300,7 @@ void databaseSample(const QString& directory)
     };
     SpoolTests::waitUntil([&] { return origin() == u"url"_s; }, "where a source came from loads");
 
-    PlayQueueController queue;
+    PlayQueueController queue(nullptr);
     queue.setPersistenceDatabase(&database);
     QCoro::waitFor(queue.restorePersistedQueue([](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
         std::vector<MovieItem> items;

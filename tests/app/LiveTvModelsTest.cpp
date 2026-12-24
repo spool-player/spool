@@ -423,7 +423,7 @@ void lineupPagesUntilExhausted()
     for (int i = 0; i < 250; ++i)
         lineup.push_back(channel(QStringLiteral("a:ch%1").arg(i), QString::number(i + 1)));
     source.lineups.insert(QStringLiteral("a"), lineup);
-    LiveTvController live(&source,
+    LiveTvController live(&source, nullptr,
         { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
             [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&) {} });
     live.refresh();
@@ -503,7 +503,7 @@ void lineupZappingAndNumbers()
     source.ranges.insert(QStringLiteral("a"), { 1000, 5000 });
     source.ranges.insert(QStringLiteral("b"), { 1000, 9000 });
     std::vector<QString> tuned;
-    LiveTvController live(&source,
+    LiveTvController live(&source, nullptr,
         { [] {
              return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } },
                  QVariantMap { { QStringLiteral("id"), QStringLiteral("b") } } };
@@ -576,7 +576,7 @@ void zapPressesGather()
 {
     FakeLiveTv source;
     Tuner tuner;
-    LiveTvController live(&source, tunerHooks(tuner));
+    LiveTvController live(&source, nullptr, tunerHooks(tuner));
     tuner.started = [&](const MovieItem& item) { live.notePlaying(item); };
     twentyChannels(source, live);
     live.playChannel(0);
@@ -621,7 +621,7 @@ void releaseComesFirst()
 {
     FakeLiveTv source;
     Tuner tuner;
-    LiveTvController live(&source, tunerHooks(tuner));
+    LiveTvController live(&source, nullptr, tunerHooks(tuner));
     tuner.started = [&](const MovieItem& item) { live.notePlaying(item); };
     twentyChannels(source, live);
     live.playChannel(0);
@@ -663,7 +663,7 @@ void slowOpensAreWaitedFor()
 {
     FakeLiveTv source;
     Tuner tuner;
-    LiveTvController live(&source, tunerHooks(tuner));
+    LiveTvController live(&source, nullptr, tunerHooks(tuner));
     tuner.started = [&](const MovieItem& item) { live.notePlaying(item); };
     twentyChannels(source, live);
     live.playChannel(0);
@@ -694,7 +694,7 @@ void replayedChannelIsSteppedFrom()
 {
     FakeLiveTv source;
     std::vector<QString> tuned;
-    LiveTvController live(&source,
+    LiveTvController live(&source, nullptr,
         { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
             [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); },
             [&](const MovieItem& item) { tuned.push_back(item.id); } });
@@ -745,7 +745,7 @@ void lineupFailureStates()
     source.lineups[QStringLiteral("a")] = { ch };
     source.failChannels = true;
 
-    LiveTvController live(&source,
+    LiveTvController live(&source, nullptr,
         { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
             [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&) {} });
     QStringList toasts;

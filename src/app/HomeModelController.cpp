@@ -235,6 +235,8 @@ HomeModelController::HomeModelController(DatabaseManager *database, Catalog *cat
     , m_prefetch(prefetch)
     , m_sources(dynamic_cast<SourceHub *>(catalog))
     , m_libraries(libraries, *this)
+    , m_resumeItems(ledger)
+    , m_nextUpItems(ledger)
 {
     if (m_sources) {
         if (m_database)
@@ -1051,7 +1053,7 @@ bool HomeModelController::updateLatestLibraryRows(std::vector<PendingLatestLibra
             [&pending](const LatestLibrarySection& current) { return current.library.id == pending.library.id; });
         auto model = existing != m_latestLibrarySections.end() ? std::move(existing->model) : nullptr;
         if (!model) {
-            model = std::make_unique<MovieGridModel>();
+            model = std::make_unique<MovieGridModel>(m_ledger);
             QQmlEngine::setObjectOwnership(model.get(), QQmlEngine::CppOwnership);
         }
         model->setMovies(std::move(pending.items));

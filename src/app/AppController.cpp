@@ -101,7 +101,7 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
     , m_player(player)
     , m_watchHistory(persistentDataRoot() + QStringLiteral("/watch-history.json"))
 {
-    m_playQueue = new PlayQueueController(m_playback, this);
+    m_playQueue = new PlayQueueController(m_ledger, m_playback, this);
     m_playQueue->setPersistenceDatabase(database, [provider](const QString& id) {
         // A different viewer may replace or clear their own queue.
         const auto owner = provider->accountOf(id);
@@ -211,9 +211,9 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
             applyWatchedThreshold();
     });
     m_prefetch = new LibraryPrefetchController(m_catalog, m_ledger, artwork, this);
-    m_browse = new BrowseSessionController(m_prefetch, this);
+    m_browse = new BrowseSessionController(m_ledger, m_prefetch, this);
     m_home = new HomeModelController(database, m_catalog, m_ledger, m_prefetch, m_libraries, this);
-    m_liveTv = new LiveTvController(provider,
+    m_liveTv = new LiveTvController(provider, m_ledger,
         { [provider] { return provider->liveTvAccounts(); },
             [provider](const QString& id) { return provider->accountOf(id); },
             [this](const MovieItem& channel) { playQueuedItem(channel, true, userPlayDestination()); } },
@@ -222,7 +222,7 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
     m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
-    m_search = new SearchController(provider->search(), m_prefetch, this);
+    m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);
     m_itemState = new UserItemStateController(
         provider->itemState(), m_ledger, m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
     connect(provider, &SourceHub::accountRemovalStarted, this,

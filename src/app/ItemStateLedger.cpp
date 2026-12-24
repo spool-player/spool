@@ -3,9 +3,40 @@
 #include "../provider/SourceHub.h"
 
 #include <algorithm>
+#include <tuple>
 #include <utility>
 
 namespace Spool {
+
+ItemStateFollower::ItemStateFollower(ItemStateLedger *ledger)
+    : m_ledger(ledger)
+{
+    if (m_ledger)
+        m_ledger->m_followers.append(this);
+}
+
+ItemStateFollower::~ItemStateFollower()
+{
+    if (m_ledger)
+        m_ledger->m_followers.removeOne(this);
+}
+
+bool setItemUserState(MovieItem& item, const QString& itemId, const UserState& state)
+{
+    if (itemId.isEmpty() || !itemCoversId(item, itemId))
+        return false;
+    const auto held
+        = [&item] { return std::tuple(item.played, item.playedCoveredItemIds, item.resumeTicks, item.favorite); };
+    const auto before = held();
+    // Marking an item either way clears its position, so that comes first.
+    if (state.played)
+        setItemPlayedState(item, itemId, *state.played);
+    if (state.resumeTicks)
+        item.resumeTicks = normalizedResumeTicks(*state.resumeTicks, item.runtimeTicks);
+    if (state.favorite)
+        item.favorite = *state.favorite;
+    return held() != before;
+}
 
 void ItemStateLedger::publish(const QString& itemId, const UserState& state, bool local)
 {
@@ -20,6 +51,17 @@ void ItemStateLedger::publish(const QString& itemId, const UserState& state, boo
         }
         if (state.resumeTicks)
             kept.resumeTicks = state.resumeTicks;
+    }
+    // A row that changes can make its page build or drop another list, or end
+    // the session.
+    const QPointer<ItemStateLedger> guard(this);
+    const auto followers = m_followers;
+    for (ItemStateFollower *follower : followers) {
+        if (!m_followers.contains(follower))
+            continue;
+        follower->applyUserState(itemId, state);
+        if (!guard)
+            return;
     }
     emit changed(itemId, state);
 }

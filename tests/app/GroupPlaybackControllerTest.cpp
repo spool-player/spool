@@ -154,7 +154,7 @@ export function createSource(configuration, host) {
             "group-capable provider starts");
         window = std::make_unique<NativeAppWindow>(QStringLiteral("group-controller-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
-        queue = std::make_unique<PlayQueueController>(hub->playback());
+        queue = std::make_unique<PlayQueueController>(&ledger, hub->playback());
         group = std::make_unique<GroupPlaybackController>(hub.get(), player.get(), queue.get());
     }
     void join()

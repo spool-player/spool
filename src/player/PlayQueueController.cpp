@@ -241,8 +241,9 @@ namespace {
 
 } // namespace
 
-PlayQueueController::PlayQueueController(PlaybackSource *api, QObject *parent)
+PlayQueueController::PlayQueueController(ItemStateLedger *ledger, PlaybackSource *api, QObject *parent)
     : QAbstractListModel(parent)
+    , ItemStateFollower(ledger)
     , m_api(api)
     , m_outline(new PlayQueueOutlineModel(this, this))
 {
@@ -890,41 +891,14 @@ MovieItem PlayQueueController::nextUnplayedEpisode(const MovieItem& episode) con
     return successor ? *successor : MovieItem {};
 }
 
-bool PlayQueueController::updateResumeTicks(const QString& itemId, qint64 resumeTicks)
+void PlayQueueController::applyUserState(const QString& itemId, const UserState& state)
 {
-    if (itemId.isEmpty())
-        return false;
-
-    bool updated = false;
     for (int row = 0; row < rowCount(); ++row) {
-        MovieItem& item = m_entries[static_cast<size_t>(row)];
-        const qint64 normalizedTicks = normalizedResumeTicks(resumeTicks, item.runtimeTicks);
-        if (!itemCoversId(item, itemId) || item.resumeTicks == normalizedTicks)
+        if (!setItemUserState(m_entries[static_cast<size_t>(row)], itemId, state))
             continue;
-        item.resumeTicks = normalizedTicks;
-        updated = true;
-        // The queue is a visible list now, so a silent write leaves stale
-        // progress on screen until something else rebuilds the delegates.
         const QModelIndex changed = index(row);
         emit dataChanged(changed, changed, { ItemRole, ProgressRole });
     }
-    return updated;
-}
-
-bool PlayQueueController::updatePlayed(const QString& itemId, bool played)
-{
-    if (itemId.isEmpty())
-        return false;
-    bool updated = false;
-    for (int row = 0; row < rowCount(); ++row) {
-        MovieItem& item = m_entries[static_cast<size_t>(row)];
-        if (!setItemPlayedState(item, itemId, played))
-            continue;
-        updated = true;
-        const QModelIndex changed = index(row);
-        emit dataChanged(changed, changed, { ItemRole, ProgressRole });
-    }
-    return updated;
 }
 
 bool PlayQueueController::updatePeople(const QString& itemId, const QList<PersonItem>& people)

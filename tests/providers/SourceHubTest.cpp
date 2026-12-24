@@ -295,7 +295,7 @@ SPOOL_TEST_MAIN("source-hub")
         DatabaseManager queueDb;
         require(queueDb.initialize(directory.filePath(QStringLiteral("queue-retry.sqlite"))), "queue retry db opens");
         {
-            PlayQueueController writer;
+            PlayQueueController writer(nullptr);
             writer.setPersistenceDatabase(&queueDb);
             require(writer.playNow({ makeQueueItem(remoteItem, QStringLiteral("Remote")),
                                        makeQueueItem(deletedItem, QStringLiteral("Deleted")),
@@ -308,7 +308,7 @@ SPOOL_TEST_MAIN("source-hub")
         const QString savedSnapshot = QCoro::waitFor(queueDb.loadSettingAsync(QStringLiteral("playback/localQueue")));
         require(!savedSnapshot.isEmpty(), "mixed queue snapshot persisted");
 
-        PlayQueueController restored;
+        PlayQueueController restored(nullptr);
         restored.setPersistenceDatabase(&queueDb);
         QObject::connect(&hub, &SourceHub::sourceAvailable, &restored, [&](const QString& accountId) {
             if (!restored.hasDeferredRestore())

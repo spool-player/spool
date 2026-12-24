@@ -352,7 +352,7 @@ void testMediaBrowserMultiEpisode(
             && ep3.episodeNumber == 3 && ep3.episodeNumberEnd == 0,
         "provider parses IndexNumberEnd into Spool episode range labels");
 
-    PlayQueueController queue;
+    PlayQueueController queue(nullptr);
     check(queue.playNow(episodes, 0) && queue.nextUnplayedEpisode(doubleEp).id == ep3.id,
         "multi-episode item advances directly to E03");
     // The player OSD reads "<series> · <episodeCode>" and the title off the
@@ -436,7 +436,7 @@ void testPlexMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
         "search lists a split Plex file once, covering both items");
 
     // Verify PlayQueueController deduplicates even if raw uncollapsed Plex items are passed directly.
-    PlayQueueController queue;
+    PlayQueueController queue(nullptr);
     require(queue.playNow({ rawEp1, rawEp2, rawEp3 }, 1) && queue.count() == 2 && queue.currentIndex() == 0
             && queue.nextUnplayedEpisode(queue.currentItem()).id == rawEp3.id,
         "queue collapses raw Plex split items, starts on the merged file and advances to E03");

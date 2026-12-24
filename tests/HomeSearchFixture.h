@@ -39,7 +39,7 @@ signals:
     void changed();
 
 private:
-    Spool::MovieGridModel m_onNow;
+    Spool::MovieGridModel m_onNow { nullptr };
 };
 
 class HomeSearchFixture final : public QObject, public Spool::SearchSource {
@@ -163,6 +163,6 @@ private:
     Spool::LibraryListModel m_libraries;
     Spool::ItemStateLedger m_itemStates;
     Spool::HomeModelController m_home { nullptr, nullptr, &m_itemStates, nullptr, m_libraries };
-    Spool::SearchController m_search { this, nullptr };
+    Spool::SearchController m_search { this, &m_itemStates, nullptr };
     HomeLiveTvFixture m_liveTv;
 };

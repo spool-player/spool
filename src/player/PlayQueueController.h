@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../app/ItemStateLedger.h"
 #include "../media/MediaTypes.h"
 // Full definition, not a forward declaration: moc needs the pointed-to type
 // of a Q_PROPERTY to be complete. The outline only forward-declares this
@@ -22,7 +23,7 @@ namespace Spool {
 class PlaybackSource;
 class DatabaseManager;
 
-class PlayQueueController final : public QAbstractListModel {
+class PlayQueueController final : public QAbstractListModel, public ItemStateFollower {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY queueChanged)
     Q_PROPERTY(int currentIndex READ currentIndex NOTIFY currentIndexChanged)
@@ -77,7 +78,7 @@ public:
         UserQueuedRole,
     };
 
-    explicit PlayQueueController(PlaybackSource *api = nullptr, QObject *parent = nullptr);
+    explicit PlayQueueController(ItemStateLedger *ledger, PlaybackSource *api = nullptr, QObject *parent = nullptr);
 
     // Durable local state only. External queues may use the model, but never
     // replace the saved local queue, even after external control ends.
@@ -190,8 +191,15 @@ public:
     void enqueueEpisodeSuccessors(const MovieItem& episode);
     void cancelEpisodeSuccessors();
     MovieItem nextUnplayedEpisode(const MovieItem& episode) const;
-    bool updateResumeTicks(const QString& itemId, qint64 resumeTicks);
-    bool updatePlayed(const QString& itemId, bool played);
+    void applyUserState(const QString& itemId, const UserState& state) override;
+    void updateResumeTicks(const QString& itemId, qint64 resumeTicks)
+    {
+        applyUserState(itemId, { .resumeTicks = resumeTicks });
+    }
+    void updatePlayed(const QString& itemId, bool played)
+    {
+        applyUserState(itemId, { .played = played });
+    }
     bool updatePeople(const QString& itemId, const QList<PersonItem>& people);
     // Another copy of the playing title takes its place in the queue.
     bool replaceCurrent(const MovieItem& item);

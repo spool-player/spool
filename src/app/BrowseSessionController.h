@@ -52,7 +52,7 @@ class BrowseSessionController final : public QObject {
     Q_PROPERTY(bool showing READ showing WRITE setShowing NOTIFY showingChanged)
 
 public:
-    explicit BrowseSessionController(LibraryPrefetchController *prefetch, QObject *parent = nullptr);
+    BrowseSessionController(ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent = nullptr);
 
     MovieGridModel *items()
     {

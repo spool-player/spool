@@ -54,7 +54,7 @@ SPOOL_TEST_MAIN("browse-session-controller")
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
     QSettings().clear();
-    BrowseSessionController session(nullptr);
+    BrowseSessionController session(nullptr, nullptr);
 
     LibraryItem library;
     library.id = QStringLiteral("lib");
@@ -85,7 +85,7 @@ SPOOL_TEST_MAIN("browse-session-controller")
     require(session.query().value(QStringLiteral("isHd")).toBool(), "bool filter added");
     session.setQueryValue(QStringLiteral("isHd"), {});
     require(!session.query().contains(QStringLiteral("isHd")), "nullable filter removed");
-    BrowseSessionController restored(nullptr);
+    BrowseSessionController restored(nullptr, nullptr);
     restored.enterLibrary(library, account);
     require(restored.query().value(QStringLiteral("sortBy")) == QStringLiteral("DateCreated"),
         "sort restored after reopening");
@@ -315,7 +315,7 @@ SPOOL_TEST_MAIN("browse-session-controller")
     Spool::ItemStateLedger ledger;
     Spool::LibraryPrefetchController cache(nullptr, &ledger);
     cache.storePage(QStringLiteral("cached"), page);
-    BrowseSessionController warm(&cache);
+    BrowseSessionController warm(&ledger, &cache);
     require(
         warm.applyCachedPage(QStringLiteral("cached")) == 1 && warm.nextCursor() == page.nextCursor && warm.hasMore(),
         "warm cache restores short-page continuation instead of inferring exhaustion from row count");

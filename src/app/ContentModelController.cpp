@@ -24,6 +24,12 @@ ContentModelController::ContentModelController(
     , m_api(catalog)
     , m_ledger(ledger)
     , m_prefetch(prefetch)
+    , m_detailSeasons(ledger)
+    , m_detailSeasonOptions(ledger)
+    , m_detailSimilarItems(ledger)
+    , m_detailTrailers(ledger)
+    , m_detailExtras(ledger)
+    , m_linkedItems(ledger)
 {
     const auto retry = [this] {
         if (!m_detailItemBusy && !m_detailRowsBusy && std::exchange(m_refreshAfterLoad, false))
@@ -438,7 +444,7 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
     auto appendSection = [this](QString title, QString kind, std::vector<MovieItem> items) {
         if (items.empty())
             return;
-        auto model = std::make_unique<MovieGridModel>();
+        auto model = std::make_unique<MovieGridModel>(m_ledger);
         model->setMovies(std::move(items));
         m_prefetch->prefetchPosters(model->movies());
         m_personItemSections.push_back(PersonItemSection { std::move(title), std::move(kind), std::move(model) });

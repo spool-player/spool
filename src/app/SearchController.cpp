@@ -15,10 +15,16 @@ namespace {
     constexpr int kSearchDebounceMs = 260;
 }
 
-SearchController::SearchController(SearchSource *source, LibraryPrefetchController *prefetch, QObject *parent)
+SearchController::SearchController(
+    SearchSource *source, ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent)
     : QObject(parent)
     , m_api(source)
     , m_prefetch(prefetch)
+    , m_movieResults(ledger)
+    , m_seriesResults(ledger)
+    , m_episodeResults(ledger)
+    , m_otherResults(ledger)
+    , m_suggestions(ledger)
 {
     m_debounceTimer.setSingleShot(true);
     m_debounceTimer.setInterval(kSearchDebounceMs);

@@ -362,7 +362,7 @@ void turn(int milliseconds)
 void shuffleStartsAnywhere()
 {
     Fixture f;
-    MovieGridModel model;
+    MovieGridModel model { nullptr };
     model.setMovies(f.movies(20));
     QList<int> starts;
     for (int trial = 0; trial < 8; ++trial) {
@@ -431,7 +431,7 @@ void remoteControlSwitchRefusesOtherDevices()
 void shuffleToRemoteKeepsLocalQueue()
 {
     Fixture f;
-    MovieGridModel model;
+    MovieGridModel model { nullptr };
     model.setMovies(f.movies(20));
     f.app->playModel(&model, false);
     waitUntil([&] { return !f.busy(); }, "the local play settles");
@@ -485,7 +485,7 @@ void remoteAppendKeepsPendingPlays()
 void failedResolveEndsLoading()
 {
     Fixture f;
-    MovieGridModel model;
+    MovieGridModel model { nullptr };
     model.setMovies(f.movies(2));
     f.hold(QStringLiteral("resolve:m1"));
     f.app->playModel(&model, false);
@@ -852,7 +852,7 @@ void signOutTakesOnlyItsOwnItems()
 void queueWaitsForSignIn()
 {
     Fixture f;
-    PlayQueueController before;
+    PlayQueueController before(nullptr);
     before.setPersistenceDatabase(&f.database);
     before.playNow(f.movies(2), 1);
     before.flushPersistence();

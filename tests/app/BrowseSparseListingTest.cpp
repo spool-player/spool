@@ -205,7 +205,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         QStringLiteral("a"), QStringLiteral("q"), QStringLiteral("wzz") };
 
     {
-        Spool::MovieGridModel model;
+        Spool::MovieGridModel model { nullptr };
         const int count = std::numeric_limits<int>::max();
         model.beginSparse(count);
         model.setRows(count - 1, { titleItem(QStringLiteral("last"), 1), titleItem(QStringLiteral("extra"), 2) });
@@ -215,7 +215,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // A seekable first page with more rows behind it holds only that page.
     {
-        BrowseSessionController session(nullptr);
+        BrowseSessionController session(nullptr, nullptr);
         int indexRequests = 0;
         QObject::connect(&session, &BrowseSessionController::indexRequested, [&indexRequests] { ++indexRequests; });
         const auto titles = libraryTitles(false);
@@ -240,7 +240,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         require(session.items()->movieAt(1222).title == titles[1222], "block lands on its own rows");
         require(!session.items()->isLoaded(700), "rows far from the viewport stay unloaded");
 
-        session.items()->updateFavorite(QStringLiteral("id1222"), true);
+        session.items()->applyUserState(QStringLiteral("id1222"), { .favorite = true });
         require(session.items()->movieAt(1222).favorite, "sparse rows take user state updates");
 
         // Scrolling through the library keeps memory to the budget.
@@ -277,7 +277,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
     // A jump the view has left gives up its fetches, so the next jump is not
     // queued behind rows nobody is looking at any more.
     {
-        BrowseSessionController session(nullptr);
+        BrowseSessionController session(nullptr, nullptr);
         const auto titles = libraryTitles(false);
         FakeServer server(session, titles);
         openLibrary(session, titles, false);
@@ -302,7 +302,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // A block on screen that fails is asked for again without the view moving.
     {
-        BrowseSessionController session(nullptr);
+        BrowseSessionController session(nullptr, nullptr);
         const auto titles = libraryTitles(false);
         FakeServer server(session, titles);
         openLibrary(session, titles, false);
@@ -319,7 +319,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // Cancelling retries or beginning a refresh stops queued sparse block and index retries.
     {
-        BrowseSessionController session(nullptr);
+        BrowseSessionController session(nullptr, nullptr);
         int indexRequests = 0;
         QObject::connect(&session, &BrowseSessionController::indexRequested, [&indexRequests] { ++indexRequests; });
         const auto titles = libraryTitles(false);
@@ -341,7 +341,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // The server's counts place every letter, ascending or descending.
     for (const bool descending : { false, true }) {
-        BrowseSessionController session(nullptr);
+        BrowseSessionController session(nullptr, nullptr);
         const auto titles = libraryTitles(descending);
         FakeServer server(session, titles);
         openLibrary(session, titles, descending);
@@ -370,7 +370,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
     // A listing without positions keeps paging from the top.
     {
-        BrowseSessionController session(nullptr);
+        BrowseSessionController session(nullptr, nullptr);
         const auto titles = libraryTitles(false);
         openLibrary(session, titles, false);
         PagedMovieItems page = serverPage(titles, 0);
