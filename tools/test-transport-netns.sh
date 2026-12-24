@@ -3,6 +3,15 @@ set -euo pipefail
 # All shaping stays inside a fresh user+network namespace. Never changes host
 # routes, qdiscs, sysctls or socket ceilings and never invokes sudo.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The routed scenarios have their own options. Anything else is one of the
+# loopback protocol and PCM acceptance runs below.
+for arg in "$@"; do
+  case "${arg%%=*}" in
+    --quick|--full|--check|--list|--profile|--profiles|--spool|--compare|--cause|--requests|--bitrate|\
+    --repeat|--seconds|--jobs|--seed|--transport-helper|-h|--help)
+      exec python3 "$ROOT/tests/transport/simulator.py" "$@" ;;
+  esac
+done
 usage() { echo "Usage: $0 --libmpv ABS [--output ABS] [--rtt-ms N] [--loss-percent N] [--counts 1,4,auto] [--protocols http1,tcp,prefer-h3] [--lan-slow-origin | --auto-wan]"; }
 LIBRARY= OUTPUT= RTT= LOSS=0 COUNTS=1,4,auto PROTOCOLS=http1,tcp,prefer-h3 SCENARIO=capacity
 while (( $# )); do
