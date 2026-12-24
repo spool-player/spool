@@ -24,8 +24,9 @@ MpvOptionProfile::Platform platformMpvOptionProfile();
 bool platformUsesEmbeddedVideo(const PlaybackSession& session, bool directRequested);
 QString platformPlaybackBackendName(bool embeddedVideo);
 
+// Whatever the core draws on that is not its own, it keeps until it is gone.
 bool configurePlatformMpvSurface(
-    mpv_handle *handle, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage);
+    MpvCore& core, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage);
 bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVideoSurface, bool embeddedVideo,
     QObject& context, std::function<void(const QString&)> errorHandler, QString& errorMessage);
 void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QObject *context,

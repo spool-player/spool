@@ -1738,7 +1738,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         return fail(QStringLiteral("Failed to restore the playback volume."));
 
     QString surfaceError;
-    if (!configurePlatformMpvSurface(handle, *m_window, needsVideoSurface, embeddedVideo, surfaceError))
+    if (!configurePlatformMpvSurface(*core, *m_window, needsVideoSurface, embeddedVideo, surfaceError))
         return fail(surfaceError);
 
     // A runtime change can arrive while the idle core is being prepared.

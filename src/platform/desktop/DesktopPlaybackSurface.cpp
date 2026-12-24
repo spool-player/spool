@@ -33,7 +33,7 @@ QString platformPlaybackBackendName(bool)
 #endif
 }
 
-bool configurePlatformMpvSurface(mpv_handle *, NativeAppWindow&, bool, bool, QString&)
+bool configurePlatformMpvSurface(MpvCore&, NativeAppWindow&, bool, bool, QString&)
 {
     return true;
 }

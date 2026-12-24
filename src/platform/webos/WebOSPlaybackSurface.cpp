@@ -1,6 +1,7 @@
 #include "platform/PlatformPlaybackSurface.h"
 
 #include "platform/NativeAppWindow.h"
+#include "player/MpvCore.h"
 #include "player/MpvVideoItem.h"
 
 #include <QDebug>
@@ -49,10 +50,11 @@ QString platformPlaybackBackendName(bool embeddedVideo)
 }
 
 bool configurePlatformMpvSurface(
-    mpv_handle *handle, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage)
+    MpvCore& core, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage)
 {
     if (!needsVideoSurface || embeddedVideo)
         return true;
+    mpv_handle *handle = core.handle();
     if (setRequiredProperty(handle, "vo-starfish-window-id", window.windowId().toUtf8())
         && setRequiredProperty(handle, "vo-starfish-window-width", QByteArray::number(window.width()))
         && setRequiredProperty(handle, "vo-starfish-window-height", QByteArray::number(window.height()))) {

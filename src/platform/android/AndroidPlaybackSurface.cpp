@@ -3,6 +3,7 @@
 #include "media/MediaTypes.h"
 #include "platform/NativeAppWindow.h"
 #include "player/AndroidVideoPolicy.h"
+#include "player/MpvCore.h"
 #include "player/MpvVideoItem.h"
 
 #include <QCoreApplication>
@@ -35,9 +36,11 @@ namespace {
         QMutex mutex;
         QWaitCondition arrived;
         // A global reference: the local one the callback is handed dies with
-        // the JNI frame, and mpv keeps the Surface for the life of the VO.
+        // the JNI frame.
         QJniObject surface;
         bool present = false;
+        // Counts the views shown, so that a late core hides only its own.
+        quint64 view = 0;
     };
 
     DirectSurface& directSurface()
@@ -50,6 +53,52 @@ namespace {
     {
         return QNativeInterface::QAndroidApplication::context();
     }
+
+    void callBridge(const char *method)
+    {
+        const QJniObject context = activity();
+        if (context.isValid())
+            QJniObject::callStaticMethod<void>(kBridge, method, "(Landroid/app/Activity;)V", context.object<jobject>());
+    }
+
+    // The view one core draws in directly, and that core's own reference to
+    // its Surface. MediaCodec may use both until the core is gone.
+    class DirectView final {
+    public:
+        DirectView()
+        {
+            DirectSurface& state = directSurface();
+            const QMutexLocker locker(&state.mutex);
+            m_view = ++state.view;
+            state.present = false;
+            state.surface = QJniObject();
+            // Gone already, unless its core is stuck.
+            callBridge("hide");
+            callBridge("show");
+        }
+        ~DirectView()
+        {
+            DirectSurface& state = directSurface();
+            const QMutexLocker locker(&state.mutex);
+            if (state.view == m_view)
+                callBridge("hide");
+        }
+        Q_DISABLE_COPY_MOVE(DirectView)
+
+        jobject waitForSurface()
+        {
+            DirectSurface& state = directSurface();
+            const QMutexLocker locker(&state.mutex);
+            if (!state.present)
+                state.arrived.wait(&state.mutex, kSurfaceWaitMs);
+            m_surface = state.surface;
+            return m_surface.object<jobject>();
+        }
+
+    private:
+        quint64 m_view = 0;
+        QJniObject m_surface;
+    };
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_sachk_spool_VideoSurfaceBridge_nativeSurfaceReady(
@@ -138,43 +187,29 @@ QString platformPlaybackBackendName(bool embeddedVideo)
 }
 
 bool configurePlatformMpvSurface(
-    mpv_handle *handle, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage)
+    MpvCore& core, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage)
 {
     if (!needsVideoSurface || embeddedVideo)
         return true;
 
-    DirectSurface& state = directSurface();
-    {
-        const QMutexLocker locker(&state.mutex);
-        state.present = false;
-        state.surface = QJniObject();
-    }
-    const QJniObject context = activity();
-    if (!context.isValid()) {
+    if (!activity().isValid()) {
         errorMessage = QStringLiteral("The video surface is unavailable. Return to the library and try again.");
         return false;
     }
-    QJniObject::callStaticMethod<void>(kBridge, "show", "(Landroid/app/Activity;)V", context.object<jobject>());
-
-    QJniObject surface;
-    {
-        QMutexLocker locker(&state.mutex);
-        if (!state.present)
-            state.arrived.wait(&state.mutex, kSurfaceWaitMs);
-        surface = state.surface;
-        if (!state.present || !surface.isValid()) {
-            locker.unlock();
-            qCritical() << "playback surface: android video surface did not arrive";
-            errorMessage
-                = QStringLiteral("The video surface did not become ready. Return to the library and try again.");
-            return false;
-        }
+    const auto view = std::make_shared<DirectView>();
+    core.keep(view);
+    const jobject surface = view->waitForSurface();
+    if (!surface) {
+        qCritical() << "playback surface: android video surface did not arrive";
+        errorMessage = QStringLiteral("The video surface did not become ready. Return to the library and try again.");
+        return false;
     }
+    mpv_handle *handle = core.handle();
 
     // wid is UPDATE_VO rather than fixed, so setting it here -- after
     // mpv_initialize, like webOS sets its Starfish window -- still reaches the
     // VO when it is created.
-    auto wid = static_cast<int64_t>(reinterpret_cast<intptr_t>(surface.object<jobject>()));
+    auto wid = static_cast<int64_t>(reinterpret_cast<intptr_t>(surface));
     if (mpv_set_property(handle, "wid", MPV_FORMAT_INT64, &wid) < 0) {
         errorMessage = QStringLiteral("Failed to configure the native video surface.");
         return false;
@@ -237,22 +272,11 @@ void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QOb
 void releasePlatformMpvSurface(bool embeddedVideo)
 {
     if (!embeddedVideo) {
-        // Reverse of the order it was brought up in: mpv has already been torn
-        // down by the time this runs, so the Surface has no reader left before
-        // the view goes away.
-        DirectSurface& state = directSurface();
-        {
-            const QMutexLocker locker(&state.mutex);
-            state.present = false;
-            state.surface = QJniObject();
-        }
+        // mpv is still running and may draw into the view until its core is
+        // gone, which takes the view away. Cover it with the interface now.
         if (g_underlaidWindow) {
             g_underlaidWindow->setVideoUnderlayActive(false);
             g_underlaidWindow = nullptr;
-        }
-        const QJniObject context = activity();
-        if (context.isValid()) {
-            QJniObject::callStaticMethod<void>(kBridge, "hide", "(Landroid/app/Activity;)V", context.object<jobject>());
         }
         return;
     }
