@@ -781,6 +781,7 @@ void AppController::resetVisibleModels()
 void AppController::hideAccountItems(const QString& accountId)
 {
     m_itemState->hideAccount(accountId);
+    m_liveTv->dropOnNow(accountId);
     m_playQueue->suspendItems([accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); },
         [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
 }

@@ -84,13 +84,18 @@ void LiveTvController::loadAccount(const QString& accountId)
     loadLineup();
 }
 
-void LiveTvController::dropAccount(const QString& accountId)
+void LiveTvController::dropOnNow(const QString& accountId)
 {
-    const auto owned = [&](const MovieItem& item) { return SourceHub::belongsTo(item.id, accountId); };
     m_onNowGeneration.invalidate();
     std::vector<MovieItem> onNow = m_onNow.movies();
-    if (std::erase_if(onNow, owned) > 0)
+    if (std::erase_if(onNow, [&](const MovieItem& item) { return SourceHub::belongsTo(item.id, accountId); }) > 0)
         m_onNow.setMovies(std::move(onNow));
+}
+
+void LiveTvController::dropAccount(const QString& accountId)
+{
+    dropOnNow(accountId);
+    const auto owned = [&](const MovieItem& item) { return SourceHub::belongsTo(item.id, accountId); };
     if (owned(targetChannel()))
         cancelPending();
     if (owned(m_previous))

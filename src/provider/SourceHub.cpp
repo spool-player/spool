@@ -2233,7 +2233,13 @@ QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemId
             if (!guard)
                 co_return ItemLookup { {}, {}, {}, {}, true };
             m_transientlyUnavailableAccounts.remove(accountId);
-            answers.emplace_back(accountId, std::move(items));
+            // Its viewer can have stepped aside since, or be on their way out.
+            if (accountEnabled(accountId)) {
+                answers.emplace_back(accountId, std::move(items));
+            } else {
+                lookup.transientFailedAccounts.append(accountId);
+                lookup.hadTransientFailures = true;
+            }
         } catch (const std::exception& error) {
             const ItemLookupFailure kind = classifyItemLookupFailure(QString::fromUtf8(error.what()));
             if (kind == ItemLookupFailure::Transient) {

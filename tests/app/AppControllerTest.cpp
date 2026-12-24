@@ -123,6 +123,7 @@ export function createSource(configuration, sourceHost) {
         search(args) {
             return asAsked('search', () => ({items: Object.values(items).filter(item => item.title === args.query), exhausted: true}));
         },
+        onNow() { return {items: [items['ch1']], exhausted: true}; },
         setListing(args) { listing = args.state; return {}; },
         fill(args) {
             for (let i = 20; i < args.count; ++i)
@@ -1537,8 +1538,22 @@ void failedRemovalKeepsViewer(bool followTransitions)
         f.ledger->overlay(copy);
         return copy.favorite;
     };
+    const auto *onNow = f.app->liveTv()->onNow();
+    f.app->liveTv()->refreshOnNow();
+    waitUntil([&] { return onNow->count() == 2; }, "both servers have something on now");
+    f.hold("items:m0");
+    f.remotePlay({ "m0" }, "last");
+    waitUntil([&] { return f.heldCalls("items:m0") == 1; }, "another device adds to the queue");
+    execute("BEGIN IMMEDIATE"); // The removal waits to be saved until this ends.
     f.registry->removeAccount(f.account);
-    require(!queue->count() && !f.app->itemState()->writesPending(), "removal immediately hides the viewer's state");
+    require(!queue->count() && !f.app->itemState()->writesPending() && onNow->count() == 1
+            && onNow->get(0).id == SourceHub::scoped(witness, "ch1"),
+        "removal immediately hides the viewer's state");
+    f.release("items:m0");
+    turn(100);
+    require(f.registry->removingAccount(f.account) && !queue->count(),
+        "and what was on its way to them does not bring it back");
+    execute("COMMIT");
     waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
         "a rejected removal restores the viewer and queue in the same session");
     require(kept(), "with what was done in it");

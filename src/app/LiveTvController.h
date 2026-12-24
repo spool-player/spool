@@ -115,6 +115,7 @@ public:
     // The account is gone, or someone else may be watching. Nothing of its
     // channels stays; what another account has on is left alone.
     void dropAccount(const QString& accountId);
+    void dropOnNow(const QString& accountId);
     // Accounts and the lineup again, as after Live TV comes and goes.
     Q_INVOKABLE void refresh();
     // Whether the account a scoped ID belongs to offers Live TV now.
