@@ -108,7 +108,7 @@ export function createSource(config, sourceHost) {
         preferencesRead(args, host) {
             if (options.preferencesUnavailable) throw new Error('preferences_unavailable');
             fail(); ++preferenceReads;
-            return delay(host, options.nativeReadDelay || 0, {values: clone(native), writable: clone(writable)});
+            return respond('preferencesRead', host, options.nativeReadDelay || 0, {values: clone(native), writable: clone(writable)});
         },
         preferencesWrite(args, host) {
             fail();
