@@ -32,6 +32,7 @@ FocusScope {
     readonly property bool lanAvailable: !closed && provider.capabilities.lanProbe === true
     property bool lanSearching: false
     property string error: ""
+    property bool passwordRejected: false
     property string code: ""
     property string secret: ""
     property int generation: 0
@@ -40,9 +41,9 @@ FocusScope {
     property int codeGeneration: 0
     property bool polling: false
     property int pollDelay: 2000
-    property bool firstPoll: false
+    property double firstPollUntil: 0
     property bool previousCodeFailed: false
-    property bool retryReplacement: false
+    property int renewalRetries: 0
     property int applicationState: Qt.application.state
     readonly property bool onScreen: visible && (!Window.window || (Window.window.visible && Window.window.visibility
                                                                     !== Window.Minimized))
@@ -118,6 +119,7 @@ FocusScope {
     }
 
     onErrorChanged: {
+        passwordRejected = false
         if (root.step !== "account" || !root.error.length)
             return
         Qt.callLater(() => {
@@ -337,6 +339,7 @@ FocusScope {
                     if (stamp !== generation || closed)
                         return
                     fail(reason)
+                    passwordRejected = reason === "http_401" || reason === "invalid_credentials"
                     // Respect someone already correcting the name during the request.
                     if (visible && step === "account" && !alternateActive) {
                         if (!usernameField.text.trim())
@@ -350,8 +353,8 @@ FocusScope {
         if (!renewing) {
             codePanel.resetNotice()
             previousCodeFailed = false
+            renewalRetries = 0
         }
-        retryReplacement = false;
         ++codeGeneration
         polling = false
         pollDelay = 2000
@@ -361,7 +364,6 @@ FocusScope {
     function startCode(renewing = false) {
         if (busy || closed)
             return
-        const retry = retryReplacement
         cancelCode(renewing)
         const stamp = codeGeneration
         busy = true
@@ -373,28 +375,40 @@ FocusScope {
                         return
                     code = result.code
                     secret = result.secret
-                    firstPoll = true
+                    // The first poll may be minutes late after switching apps.
+                    firstPollUntil = Date.now() + 30000
+                    renewalRetries = 0
                     busy = false
                 }, reason => {
                     if (stamp !== codeGeneration || closed)
                         return
-                    if (renewing && !retry) {
-                        pollDelay = 4000
-                        retryReplacement = true
+                    // A restarting server can briefly return a proxy's 404.
+                    // Wait 4, 8, 16 and 32 seconds before giving up.
+                    if (renewing && renewalRetries < 4) {
+                        pollDelay = 4000 * Math.pow(2, renewalRetries);
+                        ++renewalRetries
                         busy = false
+                        return
+                    }
+                    renewalRetries = 0
+                    if (reason === "http_404") {
+                        busy = false
+                        error = qsTr("Could not get a code from the server. Try again later.")
                     } else {
                         fail(reason)
                     }
                 })
     }
     function expiredCode() {
-        if (firstPoll && previousCodeFailed) {
+        const immediate = Date.now() < firstPollUntil
+        if (immediate && previousCodeFailed) {
             cancelCode()
             error = qsTr("The server rejected two new codes. Try again later.")
-            InputKeys.focus(codeButton)
+            if (!usernameField.editing && !password.editing)
+                InputKeys.focus(codeButton)
             return
         }
-        previousCodeFailed = firstPoll
+        previousCodeFailed = immediate
         startCode(true)
     }
     function pollCode() {
@@ -415,7 +429,7 @@ FocusScope {
                              } else if (result.expired) {
                                  expiredCode()
                              } else {
-                                 firstPoll = false
+                                 firstPollUntil = 0
                                  pollDelay = 2000
                                  polling = false
                              }
@@ -425,7 +439,7 @@ FocusScope {
                              if (reason === "http_404" || reason === "http_410") {
                                  expiredCode()
                              } else {
-                                 firstPoll = false
+                                 firstPollUntil = 0
                                  pollDelay = Math.min(30000, pollDelay * 2)
                                  polling = false
                              }
@@ -516,9 +530,9 @@ FocusScope {
     Timer {
         id: codePoll
         objectName: "signInCodePoll"
-        running: root.codeActive && !root.busy && !root.polling && (!!root.secret || root.retryReplacement)
+        running: root.codeActive && !root.busy && !root.polling && (!!root.secret || root.renewalRetries > 0)
         interval: root.pollDelay
-        onTriggered: root.retryReplacement ? root.startCode(true) : root.pollCode()
+        onTriggered: root.renewalRetries > 0 ? root.startCode(true) : root.pollCode()
     }
 
     Flickable {
@@ -673,6 +687,8 @@ FocusScope {
             TextFieldRow {
                 id: password
                 objectName: "signInPassword"
+                onTextChanged: if (!text && root.passwordRejected)
+                                   root.error = ""
                 Layout.fillWidth: true
                 visible: root.step === "account"
                 label: "Password"

@@ -25,6 +25,7 @@ TestCase {
         property int attempts: 0
         property int starts: 0
         property bool failNextStart: false
+        property string startError: ""
         property string networkCause: ""
         property int polls: 0
         property string pollError: ""
@@ -43,6 +44,8 @@ TestCase {
                                            server: "https://fixture.invalid",
                                            users: []
                                        })
+            if (operation === "start" && startError)
+                return Promise.reject(startError)
             if (operation === "start" && failNextStart) {
                 failNextStart = false
                 return Promise.reject("network_error")
@@ -107,6 +110,7 @@ TestCase {
         provider.attempts = 0
         provider.starts = 0
         provider.failNextStart = false
+        provider.startError = ""
         provider.networkCause = ""
         provider.polls = 0
         provider.pollError = ""
@@ -534,6 +538,7 @@ TestCase {
         findItem(view, item => item.username === "Bob").accepted()
         compare(items.username.text, "Bob")
         compare(items.password.text, "")
+        compare(view.error, "")
         items.password.text = "test"
         view.server = {
             server: "https://other.invalid"
@@ -550,15 +555,30 @@ TestCase {
         compare(timer.interval, 300000)
         view.applicationState = Qt.ApplicationActive
         compare(items.password.text, "incorrect-password")
+        compare(view.error, rejection)
         view.applicationState = Qt.ApplicationInactive
         view.awaySince -= 300001
         view.applicationState = Qt.ApplicationSuspended
         view.applicationState = Qt.ApplicationActive
         compare(items.password.text, "")
+        compare(view.error, "")
         items.password.text = "test"
         timer.interval = 1
         view.visible = false
         tryCompare(items.password, "text", "")
+    }
+
+    function test_passwordTimerClearsRejection() {
+        const view = form()
+        const password = field(view, "Password")
+        password.text = "sample"
+        view.signIn("viewer", password.text)
+        provider.pending.reject("http_401")
+        tryCompare(view, "error", "Wrong username or password.")
+        findChild(view, "passwordExpiry").interval = 1
+        view.visible = false
+        tryCompare(password, "text", "")
+        compare(view.error, "")
     }
 
     function test_visibleInactiveDesktop() {
@@ -624,6 +644,109 @@ TestCase {
         tryCompare(view, "code", "000003")
         view.pollCode()
         tryCompare(view, "code", "000004")
+    }
+
+    function test_expiredWhileHidden() {
+        const view = form()
+        view.startCode()
+        tryCompare(view, "code", "000001")
+        provider.pollError = "http_404"
+        // Simulate time passing while the phone browser is foregrounded.
+        // A late first poll must also break a run of immediate rejections.
+        for (const age of [31000, 31000, 2000, 31000, 2000]) {
+            const expected = provider.starts + 1
+            const remaining = view.firstPollUntil - Date.now()
+            verify(remaining > 25000 && remaining <= 30000)
+            view.visible = false
+            view.firstPollUntil -= age
+            view.visible = true
+            view.pollCode()
+            tryCompare(provider, "starts", expected)
+            tryCompare(view, "busy", false)
+            compare(view.error, "")
+        }
+    }
+
+    function test_rejectionKeepsEditingFocus_data() {
+        return [
+                    {
+                        tag: "username",
+                        label: "Username"
+                    },
+                    {
+                        tag: "password",
+                        label: "Password"
+                    }
+                ]
+    }
+
+    function test_rejectionKeepsEditingFocus(data) {
+        const view = form()
+        view.codeLabel = "Quick Connect"
+        view.codeEnabledField = "enabled"
+        view.server = {
+            server: "https://fixture.invalid",
+            enabled: true
+        }
+        view.startCode()
+        tryCompare(view, "code", "000001")
+        provider.pollError = "http_404"
+        view.pollCode()
+        tryCompare(view, "code", "000002")
+        const editor = field(view, data.label)
+        editor.forceActiveFocus()
+        view.pollCode()
+        tryVerify(() => !!view.error)
+        verify(editor.activeFocus)
+    }
+
+    function test_restartDuringRenewal_data() {
+        return [
+                    {
+                        tag: "recovers",
+                        recovers: true
+                    },
+                    {
+                        tag: "offline",
+                        recovers: false
+                    }
+                ]
+    }
+
+    function test_restartDuringRenewal(data) {
+        const view = form()
+        view.startCode()
+        tryCompare(view, "code", "000001")
+        provider.pollError = "http_404"
+        provider.startError = "http_404"
+        view.pollCode()
+        const timer = findChild(view, "signInCodePoll")
+        let elapsed = 0
+        for (const delay of [4000, 8000, 16000, 32000]) {
+            tryCompare(view, "pollDelay", delay, 500)
+            verify(timer.running)
+            compare(view.error, "")
+            elapsed += delay
+            if (data.recovers && elapsed >= 20000) {
+                provider.startError = ""
+                provider.pollError = ""
+            }
+            timer.triggered()
+            if (!provider.startError)
+                break
+        }
+        if (data.recovers) {
+            tryCompare(view, "code", "000002")
+            compare(view.pollDelay, 2000)
+            compare(view.error, "")
+        } else {
+            compare(elapsed, 60000)
+            tryCompare(view, "error", "Could not get a code from the server. Try again later.")
+            verify(!timer.running)
+            provider.startError = ""
+            view.startCode()
+            tryCompare(view, "code", "000002")
+        }
     }
 
     function test_retryFailedReplacement() {
