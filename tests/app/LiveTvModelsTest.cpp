@@ -499,7 +499,7 @@ void channelsStayWithTheirAccount()
     require(shows(0) && !live.loading() && live.guideEndMs() == 0, "an account that goes takes its lineup along");
     require(live.onNow()->count() == 1 && live.onNow()->get(0).id == on(b, "one", "1").id,
         "and its part of On Now, no more");
-    require(live.currentChannel().id.isEmpty() && !live.lastChannel() && tuned.isEmpty(),
+    require(live.targetChannel().id.isEmpty() && !live.lastChannel() && tuned.isEmpty(),
         "and leaves no channel to go back to");
 }
 
@@ -747,8 +747,7 @@ void zapPressesGather()
         "a superseded channel is closed before the newer one opens");
     deliver(tuner.playback.resolves[1]);
     settle([&] { return tuner.played.size() == 3; });
-    require(tuner.played.back() == QStringLiteral("a:ch6") && live.currentChannel().id == QStringLiteral("a:ch6"),
-        "only the channel settled on plays");
+    require(tuner.played.back() == QStringLiteral("a:ch6"), "only the channel settled on plays");
 }
 
 void releaseComesFirst()

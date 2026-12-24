@@ -7,6 +7,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <utility>
 
 // SPOOL_MPV_ITEM_RHI comes from a header CMake generates, which knows the
 // platform before any Qt header does -- and so does moc, which would otherwise
@@ -96,9 +97,26 @@ public:
     // (such as mobile simulators) cannot flood the GUI event queue.
     void scheduleMpvUpdate();
 
-    // Published for lifecycle diagnostics. Creation and destruction happen
-    // exclusively in Renderer::render(), with the original GL context current.
-    std::atomic<mpv_render_context *> m_renderCtxAtomic { nullptr };
+    // How the renderer and mpv's threads reach the item. Qt destroys the
+    // renderer only when the window next synchronizes, after the item is gone,
+    // so both share this and the item takes itself out of it first.
+    struct RenderLink {
+        QMutex mutex;
+        MpvVideoItem *item;
+        // Created and freed by the renderer alone, with its graphics context
+        // current.
+        std::atomic<mpv_render_context *> context { nullptr };
+
+        // Runs `call` with the item on the item's thread, if it still exists.
+        template <typename Call> void post(Call&& call)
+        {
+            QMutexLocker locker(&mutex);
+            if (item)
+                QMetaObject::invokeMethod(
+                    item, [item = item, call = std::forward<Call>(call)] { call(item); }, Qt::QueuedConnection);
+        }
+    };
+    const std::shared_ptr<RenderLink> m_renderLink { new RenderLink { .mutex = {}, .item = this } };
 
 signals:
     void renderError(const QString& message);

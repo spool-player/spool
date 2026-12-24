@@ -80,6 +80,7 @@ class AppController final : public QObject {
     Q_PROPERTY(QString upNextEpisodeCode READ upNextEpisodeCode NOTIFY upNextItemChanged)
     Q_PROPERTY(int upNextRemainingSeconds READ upNextRemainingSeconds NOTIFY upNextCountdownChanged)
     Q_PROPERTY(double upNextProgress READ upNextProgress NOTIFY upNextCountdownChanged)
+    Q_PROPERTY(bool upNextHasCredits READ upNextHasCredits NOTIFY upNextCountdownChanged)
     // The playing item and its other copies (empty when it has none, or when
     // a group or live stream pins the source).
     Q_PROPERTY(QString playingItemId READ playingItemId NOTIFY playbackSourcesChanged)
@@ -226,6 +227,10 @@ public:
     double upNextProgress() const
     {
         return m_upNextCountdown.progress;
+    }
+    bool upNextHasCredits() const
+    {
+        return m_upNextCountdown.hasCredits;
     }
     Q_INVOKABLE void setUpNextScrubbing(bool scrubbing);
     Q_INVOKABLE void playUpNext();

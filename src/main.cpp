@@ -1441,6 +1441,8 @@ int main(int argc, char **argv)
     //      objects are destroyed. Otherwise the bindings keep evaluating
     //      against null pointers and emit a flood of "Cannot read property
     //      'X' of null" warnings during the unwind.
+    //   3. Take the scene graph down, and with it a render context that step 1
+    //      could not free. mpv aborts if its core goes first.
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [controller = controller.get(), &window]() {
         Spool::Diagnostics::setInstanceState(QStringLiteral("shutting_down"));
         Spool::Diagnostics::Phase shutdownPhase(QStringLiteral("shutdown"), QStringLiteral("aboutToQuit"));
@@ -1462,6 +1464,16 @@ int main(int argc, char **argv)
             window.setSource(QUrl());
         }
         logLine("aboutToQuit: QML source cleared");
+#ifndef SPOOL_APPLE_MOBILE
+        // The player destroys the mpv core next. If its release above got no
+        // frame, the scene graph still holds the core's render context.
+        {
+            Spool::Diagnostics::Phase phase(QStringLiteral("shutdown"), QStringLiteral("release_scene_graph"));
+            window.setPersistentSceneGraph(false);
+            window.hide();
+            window.releaseResources();
+        }
+#endif
     });
 
 #ifdef Q_OS_WIN
@@ -1634,12 +1646,12 @@ int main(int argc, char **argv)
     qmlRegisterSingletonInstance("Spool", 1, 0, "SystemPerformance", &systemPerformanceMonitor);
     qmlRegisterSingletonInstance("Spool", 1, 0, "I18n", localization.get());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Platform", platformInfo);
-    qmlRegisterSingletonType<Spool::SignIn>(
-        "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
     qmlRegisterSingletonType<Spool::DisplayFormat>(
         "Spool", 1, 0, "Format", [](QQmlEngine *, QJSEngine *) { return new Spool::DisplayFormat; });
     qmlRegisterSingletonType<Spool::ShortcutRegistry>(
         "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
+    qmlRegisterSingletonType<Spool::SignIn>(
+        "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
     qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
     qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
     qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");

@@ -25,6 +25,17 @@ const TYPE_LABELS = {
     "Person": "Person"
 }
 
+// What stands in for missing artwork; any other type is a film.
+const TYPE_ICONS = {
+    "Audio": "music_note",
+    "MusicAlbum": "music_note",
+    "MusicArtist": "person",
+    "Person": "person",
+    "Episode": "tv",
+    "Season": "tv",
+    "Series": "tv"
+}
+
 const WATCHABLE_TYPES = ["Movie", "Episode", "Video", "MusicVideo", "Series", "Season", "BoxSet"]
 
 // What the play queue takes: the same list as isPlayableItem in
@@ -36,6 +47,10 @@ function label(type) {
     if (raw.length === 0)
         return ""
     return Object.prototype.hasOwnProperty.call(TYPE_LABELS, raw) ? TYPE_LABELS[raw] : raw
+}
+
+function icon(type) {
+    return TYPE_ICONS[String(type || "")] || "movie"
 }
 
 function supportsWatchedState(type) {
