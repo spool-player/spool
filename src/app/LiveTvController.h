@@ -166,6 +166,7 @@ private:
     void clearLoadError();
 
     LiveTvSource *m_source;
+    ItemStateLedger *m_ledger;
     Hooks m_hooks;
     Catalog *m_catalog;
     RequestGeneration m_programmeGeneration;

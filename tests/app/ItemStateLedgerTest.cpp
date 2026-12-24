@@ -132,6 +132,60 @@ void sourceAnswers()
     require(ledger.keptItems() == QStringList { "b" }, "the other still waits for its source");
 }
 
+// An answer on its way when a source speaks is older than what it says.
+void openRequests()
+{
+    ItemStateLedger ledger;
+    const MovieItem asKnown = movie("film");
+    const auto answer = [&](const ItemStateRead& read) {
+        MovieItem item = asKnown;
+        ledger.overlay(item, &read);
+        return item;
+    };
+    auto before = std::make_unique<ItemStateRead>(&ledger);
+    ledger.publish("film", { .played = true, .resumeTicks = 0 }, false);
+    const ItemStateRead between(&ledger);
+    ledger.publish("film", { .played = false, .resumeTicks = 600 * second }, false);
+    ledger.publish("film", { .favorite = true }, false);
+    const ItemStateRead after(&ledger);
+    for (const ItemStateRead *read : std::initializer_list<const ItemStateRead *> { before.get(), &between }) {
+        const MovieItem item = answer(*read);
+        require(!item.played && item.resumeTicks == 600 * second && item.favorite,
+            "an older answer gets the last its source said of every part");
+    }
+    require(answer(after) == asKnown, "an answer to a later request stands as it came");
+    MovieItem copy = asKnown;
+    require(!ledger.overlay(copy) && copy == asKnown && ledger.keptItems().isEmpty(),
+        "nothing is kept for the item because of it");
+
+    // The source has the viewer's own change by now; an older answer does not.
+    ledger.publish("mark", { .played = true }, true);
+    ledger.publish("mark", {}, false);
+    MovieItem mark = movie("mark");
+    ledger.overlay(mark, before.get());
+    require(mark.played, "what the session did stays on answers older than its source's word");
+    before.reset();
+    require(answer(between).favorite, "an older request still open keeps it");
+}
+
+void requestsEnd()
+{
+    ItemStateLedger ledger;
+    auto first = std::make_unique<ItemStateRead>(&ledger);
+    auto second = std::make_unique<ItemStateRead>(&ledger);
+    ledger.publish("film", { .played = true }, false);
+    ledger.publish("mark", { .favorite = true }, true);
+    second.reset();
+    MovieItem film = movie("film");
+    require(ledger.overlay(film, first.get()) && film.played && ledger.finished(film, first.get()),
+        "a film watched elsewhere is finished for an older answer");
+    require(!ledger.finished(film), "and only there");
+    first.reset();
+    MovieItem mark = movie("mark");
+    ledger.overlay(mark);
+    require(mark.favorite && ledger.keptItems() == QStringList { "mark" }, "the end of a request leaves what was kept");
+}
+
 void followers()
 {
     auto ledger = std::make_unique<ItemStateLedger>();
@@ -199,6 +253,8 @@ SPOOL_TEST_MAIN("item-state-ledger")
     singleItem();
     multiEpisodeItem();
     sourceAnswers();
+    openRequests();
+    requestsEnd();
     followers();
     accounts();
     return EXIT_SUCCESS;

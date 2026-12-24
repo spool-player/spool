@@ -286,13 +286,8 @@ bool UserItemStateController::applySourceState(const QString& itemId, const User
 {
     if (itemId.isEmpty() || unsaved(itemId, acceptedStop))
         return false;
-    // Marking either way clears the position and takes the item out of
-    // Continue Watching, so "not watched, at 12:00" is only the position.
-    UserState shown = state;
-    if (!state.played.value_or(false) && state.resumeTicks.value_or(0) > 0)
-        shown.played.reset();
     askAgain(itemId);
-    if (!publishSourceState(itemId, shown))
+    if (!publishSourceState(itemId, state))
         return false;
     scheduleRefresh();
     return true;

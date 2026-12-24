@@ -99,6 +99,11 @@ export function createSource(configuration, sourceHost) {
             return reply();
         return new Promise(function(resume) { held[call].push(resume); }).then(reply);
     }
+    // As it was when asked, however long the answer takes.
+    function asAsked(call, reply) {
+        const answer = JSON.stringify(reply());
+        return gated(call, () => JSON.parse(answer));
+    }
     const browses = [];
     const remoteCommands = [];
     const played = [], reports = [], starts = [], advances = [], resolved = [], asked = [];
@@ -110,11 +115,14 @@ export function createSource(configuration, sourceHost) {
     let reads = 0;
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     return {
-        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, groupPlayback: true}}; },
+        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, groupPlayback: true, search: true}}; },
         groupJoin() { return {}; },
         groupSend() { return {}; },
         clock() { return {received: Date.now(), sent: Date.now()}; },
-        channels() { return {items: [items['ch1']], exhausted: true}; },
+        channels() { return asAsked('channels', () => ({items: [items['ch1']], exhausted: true})); },
+        search(args) {
+            return asAsked('search', () => ({items: Object.values(items).filter(item => item.title === args.query), exhausted: true}));
+        },
         setListing(args) { listing = args.state; return {}; },
         libraries() {
             if (listing === 'failed') throw new Error('offline');
@@ -127,7 +135,7 @@ export function createSource(configuration, sourceHost) {
             if (missingPage) return {items: [], total: all.length, exhausted: true};
             const start = Number(args.startIndex || 0);
             const limit = Number(args.limit || 100);
-            return {items: all.slice(start, start + limit), total: all.length, exhausted: start + limit >= all.length};
+            return asAsked('browse', () => ({items: all.slice(start, start + limit), total: all.length, exhausted: start + limit >= all.length}));
         },
         // What a server's user-data or session events turn into.
         poke(args) {
@@ -148,9 +156,9 @@ export function createSource(configuration, sourceHost) {
             if (offline) throw new Error('offline');
             return {items: Object.values(items).filter(item => Number(item.resumeTicks) > 0), exhausted: true};
         },
-        nextUp() { return {items: [], exhausted: true}; },
-        latest() { return {items: [items.m1], exhausted: true}; },
-        personItems() { return {items: [items.m1], exhausted: true}; },
+        nextUp() { return asAsked('nextUp', () => ({items: [], exhausted: true})); },
+        latest() { return asAsked('latest', () => ({items: [items.m1], exhausted: true})); },
+        personItems() { return asAsked('person', () => ({items: [items.m1], exhausted: true})); },
         report(args) {
             return gated(args.event + ':' + args.itemId, () => {
                 reports.push(args.event);
@@ -176,7 +184,7 @@ export function createSource(configuration, sourceHost) {
                 waiting[call] = held[call].length;
             return {reports, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
-        details(args) { return {item: items[args.itemId]}; },
+        details(args) { return asAsked('details', () => ({item: items[args.itemId]})); },
         played(args) {
             return gated('played:' + args.itemId, () => { played.push(args.itemId); return {}; });
         },
@@ -411,6 +419,17 @@ export function createSource(configuration, sourceHost) {
     void announce(const QString& type, const QVariantMap& payload = {})
     {
         QCoro::waitFor(hub->call(account, QStringLiteral("announce"), { { "type", type }, { "payload", payload } }));
+    }
+
+    // Returns once the app has heard it: the script answers first.
+    void announceState(const QString& id, const QVariantMap& state)
+    {
+        bool heard = false;
+        const auto connection
+            = QObject::connect(hub.get(), &SourceHub::userStateChanged, app.get(), [&] { heard = true; });
+        announce(QStringLiteral("changed"), { { "itemId", id }, { "userState", state } });
+        waitUntil([&] { return heard; }, "the hub delivers the announced state");
+        QObject::disconnect(connection);
     }
 
     void answerReports(const QVariantMap& answers)
@@ -905,6 +924,9 @@ void stateReachesEveryCopy()
     state->applyResumeTicks(id, position);
     require(everywhere({ .played = true, .favorite = true, .resumeTicks = position }, all - 2),
         "beginning a watched item again leaves it watched everywhere");
+    emit f.hub->userStateChanged(id, { .played = false, .resumeTicks = 2 * position });
+    require(everywhere({ .played = false, .favorite = true, .resumeTicks = 2 * position }, all - 2),
+        "marked unwatched elsewhere and begun again, it shows both");
 }
 
 // What was done here stays with the account it was done in, until that
@@ -1010,6 +1032,97 @@ void answersCarryLaterChanges()
     require(
         items.size() == 2 && std::ranges::all_of(items, [](const auto& item) { return item.played && item.favorite; }),
         "every item carries what was done while the answer was on its way");
+}
+
+// A source announces a change while a page waits for an answer it was asked for
+// before that, and answers with the older state.
+void olderAnswersGetWhatWasAnnounced()
+{
+    Fixture f;
+    auto *home = f.app->home();
+    auto *content = f.app->content();
+    auto *browse = f.app->browse();
+    auto *search = f.app->search();
+    waitUntil([&] { return !home->loading() && home->latestLibraryRows().size() == 1; }, "Home loads");
+    const auto firstRow = [](const QVariantList& rows) {
+        const auto *model
+            = qobject_cast<MovieGridModel *>(rows.value(0).toMap().value(QStringLiteral("model")).value<QObject *>());
+        return model && model->count() ? model->movieAt(0) : MovieItem();
+    };
+    const auto inList
+        = [](const MovieGridModel *model, int row) { return row < model->count() ? model->movieAt(row) : MovieItem(); };
+    struct Page {
+        const char *name;
+        QString call;
+        QString item;
+        std::function<void()> open;
+        std::function<bool()> loading;
+        std::function<MovieItem()> shown;
+    };
+    const std::vector<Page> pages {
+        { "details", "details", "m2", [&] { content->loadItemDetail(f.scoped("m2")); },
+            [&] { return content->detailItemBusy(); }, [&] { return content->detailItem(); } },
+        { "a person", "person", "m1", [&] { content->loadPersonItems(f.scoped("somebody")); },
+            [&] { return content->personItemsBusy(); }, [&] { return firstRow(content->personItemRows()); } },
+        { "Home's library row", "latest", "m1", [&] { emit f.hub->contentChanged({}); },
+            [&] { return home->loading(); }, [&] { return firstRow(home->latestLibraryRows()); } },
+        { "a grid", "browse", "m3",
+            [&, visit = 0]() mutable {
+                f.app->openNamedCollection("genre", QStringLiteral("Drama %1").arg(++visit), "movies");
+            },
+            [&] { return browse->loadingMore(); }, [&] { return inList(browse->items(), 3); } },
+        { "search", "search", "m4", [&] { search->search("Movie 4"); }, [&] { return search->busy(); },
+            [&] { return inList(search->movieResults(), 0); } },
+        { "Live TV", "channels", "ch1", [&] { f.app->liveTv()->refresh(); }, [&] { return f.app->liveTv()->loading(); },
+            [&] { return inList(f.app->liveTv()->channels(), 0); } },
+    };
+    const auto asked = [&](const Page& page, const char *change, const QVariantMap& state) {
+        f.hold(page.call);
+        page.open();
+        waitUntil([&] { return f.heldCalls(page.call) > 0; }, page.name);
+        f.set(page.item, state);
+        f.announceState(page.item, state);
+        f.release(page.call);
+        waitUntil([&] { return !page.loading(); }, page.name);
+        const MovieItem shown = page.shown();
+        const std::string rule = std::string(page.name) + change;
+        require(shown.id == f.scoped(page.item) && shown.played == state.value("played").toBool()
+                && shown.favorite == state.value("favorite").toBool(),
+            rule.c_str());
+    };
+    for (const Page& page : pages) {
+        asked(page, " shows a mark announced meanwhile", { { "played", true }, { "favorite", true } });
+        turn(600); // Until the pages that reload for a mark have.
+        asked(page, " shows it taken back", { { "played", false }, { "favorite", false } });
+        turn(600);
+    }
+}
+
+// The shelves of Home land together, so one waits for another.
+void continueWatchingWaitsWithWhatWasAnnounced()
+{
+    Fixture f;
+    f.position(100'000'000);
+    auto *home = f.app->home();
+    auto *rows = home->resumeItems();
+    home->refreshPlaybackRows();
+    waitUntil([&] { return rows->count() == 1 && !home->loading(); }, "Continue Watching loads");
+    turn(700);
+    f.hold("nextUp");
+    home->refreshPlaybackRows();
+    waitUntil([&] { return f.heldCalls("nextUp") == 1; }, "the other shelf keeps it waiting");
+    f.announceState("m1", { { "played", false }, { "resumeTicks", "300000000" } });
+    require(rows->get(0).resumeTicks == 300'000'000, "the announced position shows at once");
+    f.release("nextUp");
+    turn(300);
+    require(rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000, "and the older answer leaves it");
+    f.hold("nextUp");
+    home->refreshPlaybackRows();
+    waitUntil([&] { return f.heldCalls("nextUp") == 1; }, "it waits once more");
+    f.announceState("m1", { { "played", true }, { "resumeTicks", "0" } });
+    f.release("nextUp");
+    turn(300);
+    require(rows->count() == 0, "nor does one bring back what was watched to the end meanwhile");
 }
 
 // What a source answers to a report reaches the cards like anything else it
@@ -1751,6 +1864,8 @@ SPOOL_TEST_MAIN("app-controller")
     keptStateStaysWithItsAccount();
     firstAnswerCountsEverywhere();
     answersCarryLaterChanges();
+    olderAnswersGetWhatWasAnnounced();
+    continueWatchingWaitsWithWhatWasAnnounced();
     reportAnswersReachTheCards();
     staleSourcesAreReadOnceABurst();
     advancingSaysSo();

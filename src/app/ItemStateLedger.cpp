@@ -1,6 +1,7 @@
 #include "ItemStateLedger.h"
 
 #include <algorithm>
+#include <limits>
 #include <tuple>
 #include <utility>
 
@@ -36,31 +37,49 @@ bool setItemUserState(MovieItem& item, const QString& itemId, const UserState& s
     return held() != before;
 }
 
+ItemStateRead::ItemStateRead(ItemStateLedger *ledger)
+    : m_ledger(ledger)
+{
+    if (!m_ledger)
+        return;
+    m_since = m_ledger->m_order;
+    ++m_ledger->m_openReads;
+}
+
+ItemStateRead::~ItemStateRead()
+{
+    if (m_ledger && --m_ledger->m_openReads == 0)
+        m_ledger->endReads();
+}
+
 void ItemStateLedger::publish(const QString& itemId, const UserState& state, bool local)
 {
     if (itemId.isEmpty())
         return;
+    const quint64 order = ++m_order;
     const QString account = ownerOf(itemId);
-    if (!local) {
-        if (kept(itemId))
-            m_kept.remove(itemId);
-    } else if (!m_ownerOf || !account.isEmpty()) {
-        Kept& entry = m_kept[itemId];
-        // Another account can have used the ID only while this one was away.
-        if (entry.account != account)
-            entry = {};
-        entry.account = account;
+    if ((!m_ownerOf || !account.isEmpty()) && (local || !m_hidden.contains(account))) {
+        const Key key(account, itemId);
+        Words& words = m_words[key];
+        const quint64 until = local ? std::numeric_limits<quint64>::max() : order;
+        const auto end = [until](auto& word) {
+            if (word)
+                word->until = std::min(word->until, until);
+        };
+        end(words.played);
+        end(words.favorite);
+        end(words.resumeTicks);
         // Marking an item either way clears its position.
         if (state.played) {
-            entry.state.played = state.played;
-            entry.state.resumeTicks.reset();
+            words.played = { *state.played, order, until };
+            words.resumeTicks.reset();
         }
         if (state.resumeTicks)
-            entry.state.resumeTicks = state.resumeTicks;
+            words.resumeTicks = { *state.resumeTicks, order, until };
         if (state.favorite)
-            entry.state.favorite = state.favorite;
-        if (state.played || state.resumeTicks)
-            entry.order = ++m_order;
+            words.favorite = { *state.favorite, order, until };
+        if (!local && m_openReads == 0)
+            m_words.remove(key);
     }
     // A row that changes can make its page build or drop another list, or end
     // the session.
@@ -76,52 +95,72 @@ void ItemStateLedger::publish(const QString& itemId, const UserState& state, boo
     emit changed(itemId, state, local);
 }
 
-bool ItemStateLedger::overlay(MovieItem& item) const
+std::vector<ItemStateLedger::Said> ItemStateLedger::said(const MovieItem& item, const ItemStateRead *read) const
 {
-    if (m_kept.isEmpty())
-        return false;
-    std::vector<std::pair<QString, const Kept *>> parts;
+    std::vector<Said> parts;
+    if (m_words.isEmpty())
+        return parts;
+    const quint64 since = read ? read->m_since : m_order;
     for (const QString& id : itemCoveredIds(item)) {
-        if (const Kept *part = kept(id))
-            parts.emplace_back(id, part);
+        const QString account = ownerOf(id);
+        const auto words = m_words.constFind({ account, id });
+        if (words == m_words.cend() || m_hidden.contains(account))
+            continue;
+        Said& part = parts.emplace_back();
+        part.itemId = id;
+        const auto take = [since](const auto& word, auto& field) {
+            if (!word || since >= word->until)
+                return quint64(0);
+            field = word->value;
+            return word->order;
+        };
+        take(words->favorite, part.state.favorite);
+        part.order = std::max(take(words->played, part.state.played), take(words->resumeTicks, part.state.resumeTicks));
     }
     // In the order it happened, so that a copy made now ends up like one that
     // was on screen throughout.
-    std::sort(parts.begin(), parts.end(),
-        [](const auto& left, const auto& right) { return left.second->order < right.second->order; });
+    std::sort(parts.begin(), parts.end(), [](const Said& left, const Said& right) { return left.order < right.order; });
+    return parts;
+}
+
+bool ItemStateLedger::overlay(MovieItem& item, const ItemStateRead *read) const
+{
     bool playback = false;
-    for (const auto& [id, part] : parts) {
-        setItemUserState(item, id, part->state);
-        playback = playback || part->order > 0;
+    for (const auto& [id, state, order] : said(item, read)) {
+        setItemUserState(item, id, state);
+        playback = playback || order > 0;
     }
     return playback;
 }
 
-std::vector<MovieItem> ItemStateLedger::joinEpisodes(std::vector<MovieItem> items) const
+std::vector<MovieItem> ItemStateLedger::joinEpisodes(std::vector<MovieItem> items, const ItemStateRead *read) const
 {
     items = collapseMultiEpisodeItems(std::move(items));
     for (MovieItem& item : items)
-        overlay(item);
+        overlay(item, read);
     return items;
 }
 
-bool ItemStateLedger::finished(const MovieItem& item) const
+bool ItemStateLedger::finished(const MovieItem& item, const ItemStateRead *read) const
 {
-    const QStringList ids = itemCoveredIds(item);
-    if (std::none_of(ids.cbegin(), ids.cend(), [this](const QString& id) {
-            const Kept *part = kept(id);
-            return part && part->state.played.value_or(false);
-        }))
+    const auto parts = said(item, read);
+    if (std::none_of(parts.cbegin(), parts.cend(), [](const Said& part) { return part.state.played.value_or(false); }))
         return false;
     MovieItem now = item;
-    overlay(now);
+    overlay(now, read);
     return now.played && !isMeaningfulResumePosition(now.resumeTicks, now.runtimeTicks);
 }
 
 QStringList ItemStateLedger::keptItems() const
 {
-    QStringList ids = m_kept.keys();
-    ids.removeIf([this](const QString& id) { return !kept(id); });
+    QStringList ids;
+    for (auto entry = m_words.cbegin(); entry != m_words.cend(); ++entry) {
+        const auto& [account, id] = entry.key();
+        const auto kept = [this](const auto& word) { return word && m_order < word->until; };
+        if (!m_hidden.contains(account) && account == ownerOf(id)
+            && (kept(entry->played) || kept(entry->favorite) || kept(entry->resumeTicks)))
+            ids.append(id);
+    }
     return ids;
 }
 
@@ -135,7 +174,7 @@ void ItemStateLedger::setAccountHidden(const QString& accountId, bool hidden)
 
 void ItemStateLedger::forgetAccount(const QString& accountId)
 {
-    m_kept.removeIf([&](const auto& entry) { return entry.value().account == accountId; });
+    m_words.removeIf([&](const auto& entry) { return entry.key().first == accountId; });
     m_hidden.remove(accountId);
 }
 
@@ -144,12 +183,19 @@ void ItemStateLedger::setOwnerLookup(std::function<QString(const QString&)> owne
     m_ownerOf = std::move(ownerOf);
 }
 
-const ItemStateLedger::Kept *ItemStateLedger::kept(const QString& itemId) const
+void ItemStateLedger::endReads()
 {
-    const auto entry = m_kept.constFind(itemId);
-    if (entry == m_kept.cend() || m_hidden.contains(entry->account) || entry->account != ownerOf(itemId))
-        return nullptr;
-    return &entry.value();
+    m_words.removeIf([this](const auto& entry) {
+        const auto drop = [this](auto& word) {
+            if (word && word->until <= m_order)
+                word.reset();
+            return !word;
+        };
+        Words& words = entry.value();
+        const bool played = drop(words.played);
+        const bool favorite = drop(words.favorite);
+        return drop(words.resumeTicks) && played && favorite;
+    });
 }
 
 } // namespace Spool
