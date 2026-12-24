@@ -76,6 +76,16 @@ T.Control {
         InputKeys.focus(field)
         Qt.inputMethod.show()
     }
+    function focusForCorrection() {
+        if (!editing)
+            focusRow()
+        if (focusEntersField && !Metrics.mobileLayout) {
+            field.selectAll()
+        } else {
+            field.deselect()
+            field.cursorPosition = field.length
+        }
+    }
     function activate() {
         focusField()
     }
