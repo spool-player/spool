@@ -1218,7 +1218,7 @@ public:
     {
         if (app.state() != QProcess::NotRunning) {
             app.terminate();
-            if (!finish(app, 10000))
+            if (!finish(app, AwaitTimeoutMs))
                 return;
         }
         if (app.exitStatus() != QProcess::CrashExit)
@@ -1232,8 +1232,6 @@ public:
     // Ends the app in the middle of a film, when the most is still running.
     void quitDuringPlayback(const QString& itemId)
     {
-        if (device)
-            return;
         command({ "play", itemId, "--from-start" });
         await(
             [&] {
@@ -1242,7 +1240,7 @@ public:
             },
             "the film to quit from did not play");
         app.terminate();
-        require(finish(app, 10000), "built Spool did not quit during playback");
+        require(finish(app, AwaitTimeoutMs), "built Spool did not quit during playback");
         if (app.exitStatus() == QProcess::CrashExit)
             propagateAppCrash();
     }
@@ -2754,6 +2752,28 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.expect(byItem(itemId, "libraryResultsGrid"));
         journey.await([&] { return posterVisible(journey.capture()); },
             "browse card is shown but independent fixture artwork is not rendered");
+        // The last step of both desktop journeys. The server still has to hear
+        // where the film stopped, and nothing it does not expect.
+        const auto quitDuringPlayback = [&] {
+            if (!deviceKind.isEmpty())
+                return;
+            fixturePhase = QStringLiteral("quit");
+            const auto reportsBefore = fixture.reports.size();
+            journey.quitDuringPlayback(itemId);
+            const auto stopReported = [&] {
+                return std::any_of(
+                    fixture.reports.cbegin() + reportsBefore, fixture.reports.cend(), [](const QJsonObject& report) {
+                        return report["endpoint"] == "/Sessions/Playing/Stopped" && report["ItemId"] == "journey-movie";
+                    });
+            };
+            // The app is gone, but what it sent last may still wait to be read.
+            QElapsedTimer clock;
+            clock.start();
+            while (!stopReported() && clock.elapsed() < AwaitTimeoutMs)
+                turn();
+            require(stopReported(), "quitting during playback did not report the stop");
+            require(fixture.unexpected.isEmpty(), "quitting sent unexpected or unauthorized traffic");
+        };
         if (smoke) {
             fixturePhase = QStringLiteral("smoke-details");
             journey.activate(byItem(itemId, "libraryResultsGrid"));
@@ -2786,8 +2806,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
             require(fixture.unexpected.isEmpty(), "fixture observed unexpected or unauthorized production traffic");
             require(fixture.connectionsAhead <= fixture.playbackNegotiations,
                 "the player connected to the server ahead of a play that was never resolved");
-            fixturePhase = QStringLiteral("quit");
-            journey.quitDuringPlayback(itemId);
+            quitDuringPlayback();
             fixturePhase = QStringLiteral("complete");
             std::cout << "app-journey: smoke launch/sign-in/details/playback/back journey completed on "
                       << (deviceKind.isEmpty() ? std::string("desktop") : deviceKind.toStdString()) << '\n';
@@ -3552,8 +3571,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         require(fixture.unboundSockets == 0, "the provider opened an event socket Emby could not pair with a session");
         require(fixture.connectionsAhead <= fixture.playbackNegotiations,
             "the player connected to the server ahead of a play that was never resolved");
-        fixturePhase = QStringLiteral("quit");
-        journey.quitDuringPlayback(itemId);
+        quitDuringPlayback();
         fixturePhase = QStringLiteral("complete");
         std::cout << (emby ? "app-journey-emby" : "app-journey")
                   << ": real login/filter/retained-details/settings/download/offline/online/repeat/sleep "
