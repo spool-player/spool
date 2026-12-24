@@ -1320,7 +1320,8 @@ FocusScope {
         if (!showContextPlaybackActions)
             return
         App.playModel(Content.detailSeasons, shuffled === true)
-        overflowOpen = false
+        if (overflowOpen)
+            closeOverflow()
     }
 
     function toggleFavorite() {
@@ -1389,7 +1390,8 @@ FocusScope {
         if (overflowOpen) {
             updateOverflowAnchor()
             Qt.callLater(function () {
-                focusOverflow(0)
+                if (overflowOpen)
+                    focusOverflow(0)
             })
         } else {
             closeOverflow()
@@ -1404,24 +1406,24 @@ FocusScope {
     }
 
     function runProviderAction(actionId) {
-        overflowOpen = false
+        closeOverflow()
         Sources.runItemAction(actionId, String(item.movieId || ""), typeText, actionContainerId, actionEntryId)
     }
 
     function openCollectionEditor() {
-        overflowOpen = false
+        closeOverflow()
         if (shell)
             shell.openCollectionEditor(String(item.movieId || ""), titleText)
     }
 
     function openMediaInfo() {
-        overflowOpen = false
+        closeOverflow()
         if (shell)
             shell.openMediaInfo(item)
     }
 
     function openExternalUrl(url) {
-        overflowOpen = false
+        closeOverflow()
         const target = String(url || "").trim()
         if (!Platform.isTV && target.toLowerCase().indexOf("https://") === 0)
             Qt.openUrlExternally(target)
@@ -1590,7 +1592,7 @@ FocusScope {
         } else if (focusZone === "similar") {
             similarRow.activate()
         } else if (focusZone === "overflow") {
-            const option = overflowOptions()[overflowIndex]
+            const option = overflowOpen ? overflowOptions()[overflowIndex] : null
             if (option === playAllOption)
                 playDetailContext(false)
             else if (option === shuffleOption)

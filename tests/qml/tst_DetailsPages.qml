@@ -850,6 +850,18 @@ TestCase {
         panel.sheetDismissed()
         compare(page.overflowOpen, false)
         compare(page.focusZone, "actions")
+
+        // Choosing puts it away as much as dismissing does, and Enter is then
+        // the button's again.
+        page.toggleOverflow()
+        tryCompare(page, "focusZone", "overflow")
+        page.overflowOptions().find(option => option.label === "Media info").activated()
+        compare(page.overflowOpen, false)
+        compare(page.focusZone, "actions")
+        page.toggleOverflow()
+        page.closeOverflow()
+        wait(0)
+        compare(page.focusZone, "actions", "opening it a moment ago changes nothing later")
     }
 
     function detailsFlickable(rootPage) {
