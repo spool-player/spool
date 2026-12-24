@@ -267,6 +267,12 @@ void UserItemStateController::refreshAccount(const QString& accountId)
         startAccountRefresh();
 }
 
+void UserItemStateController::notePlaybackRowsChanged()
+{
+    m_rowsChanged = true;
+    scheduleRefresh();
+}
+
 void UserItemStateController::startAccountRefresh()
 {
     if (m_staleAccounts.isEmpty())
@@ -352,7 +358,7 @@ bool UserItemStateController::unsaved(const QString& itemId, quint64 acceptedSto
 void UserItemStateController::scheduleRefresh()
 {
     if (!m_refreshHeld && !m_refreshTimer.isActive()
-        && (m_allChanged || !m_changedAccounts.isEmpty() || !m_waitingChanges.isEmpty()))
+        && (m_allChanged || m_rowsChanged || !m_changedAccounts.isEmpty() || !m_waitingChanges.isEmpty()))
         m_refreshTimer.start();
 }
 
@@ -361,6 +367,7 @@ void UserItemStateController::refreshChanged()
     if (m_refreshHeld)
         return;
     const bool all = std::exchange(m_allChanged, false);
+    const bool rows = std::exchange(m_rowsChanged, false);
     const auto accounts = std::exchange(m_changedAccounts, {});
     auto changed = std::exchange(m_waitingChanges, {});
     for (const QString& id : m_ledger->keptItems()) {
@@ -375,8 +382,11 @@ void UserItemStateController::refreshChanged()
         else
             questions[account].append(id);
     }
-    if (!all && accounts.isEmpty() && questions.isEmpty())
+    if (!all && accounts.isEmpty() && questions.isEmpty()) {
+        if (rows)
+            emit playbackRowsStale();
         return;
+    }
     // The items come first. A row fetched while something is still kept for it
     // would show that instead of what its source says.
     const auto left = std::make_shared<qsizetype>(m_catalog ? questions.size() : 0);
