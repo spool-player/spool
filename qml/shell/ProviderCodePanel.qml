@@ -13,13 +13,32 @@ ColumnLayout {
     property string linkUrl: ""
     property bool copied: false
     readonly property string linkText: linkUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
-    // A television has neither a browser worth sending someone to nor a
-    // clipboard; it only needs the address spelled out.
     readonly property bool interactive: !Platform.isTV
 
-    onCodeChanged: copied = false
+    property bool hadCode: false
+    onCodeChanged: {
+        copied = false
+        if (!code)
+            return
+        if (hadCode) {
+            renewed.visible = true
+            Qt.callLater(() => {
+                if (renewed.visible)
+                    renewed.Accessible.announce(renewed.text, Accessible.Polite)
+            })
+        }
+        hadCode = true
+    }
     spacing: Metrics.scaled(14)
 
+    AppText {
+        id: renewed
+        Layout.fillWidth: true
+        visible: false
+        text: qsTr("New code")
+        font.weight: Font.DemiBold
+        font.pixelSize: Metrics.bodySizePx
+    }
     AppText {
         Layout.fillWidth: true
         visible: !!root.linkUrl
@@ -45,6 +64,19 @@ ColumnLayout {
         Layout.topMargin: Metrics.scaled(6)
         spacing: Metrics.scaled(12)
 
+        Loader {
+            active: Platform.isTV && !!root.linkUrl && !!root.code
+            visible: active
+            Layout.preferredWidth: Math.round(Math.min(root.width * 0.47, Metrics.viewportHeight * 0.34))
+            Layout.preferredHeight: Layout.preferredWidth
+            sourceComponent: Image {
+                objectName: "signInQr"
+                source: SignIn.qrCode(root.linkUrl)
+                sourceSize: Qt.size(width, height)
+                smooth: false
+                Accessible.ignored: true
+            }
+        }
         Surface {
             Layout.fillWidth: true
             implicitHeight: codeText.implicitHeight + Metrics.scaled(36)
@@ -52,10 +84,15 @@ ColumnLayout {
             AppText {
                 id: codeText
                 anchors.centerIn: parent
+                width: parent.width - Metrics.scaled(12)
+                horizontalAlignment: Text.AlignHCenter
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: Metrics.scaled(20)
                 text: root.code
                 font.pixelSize: Metrics.scaled(56)
                 font.weight: Font.Bold
-                font.letterSpacing: Metrics.scaled(14)
+                font.letterSpacing: Math.min(Metrics.scaled(14), Math.max(0, width / (root.code.length || 1) - Metrics.scaled(
+                                                                              39)))
             }
         }
 

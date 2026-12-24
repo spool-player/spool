@@ -88,7 +88,9 @@ FocusScope {
             Layout.fillWidth: true
             visible: !!root.code
             code: root.code
-            instructions: root.linkUrl ? (root.instructions || "On your phone or computer, go to") : root.instructions
+            instructions: root.instructions || (root.linkUrl ? qsTr(
+                                                                   "Open the link on your phone or computer and enter this code.") :
+                                                               "")
             linkUrl: root.linkUrl
         }
         RowLayout {

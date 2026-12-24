@@ -17,11 +17,18 @@ TestCase {
 
     QtObject {
         id: provider
+        property string moduleId: "fixture.signin"
         property bool closed: false
         property var capabilities: ({})
         property var pending: null
         property var completions: []
         property int attempts: 0
+        property int starts: 0
+        property int polls: 0
+        property string pollError: ""
+        property var pollResult: ({
+                                      authenticated: false
+                                  })
 
         function request(operation, args) {
             if (operation === "serverCandidates")
@@ -34,6 +41,15 @@ TestCase {
                                            server: "https://fixture.invalid",
                                            users: []
                                        })
+            if (operation === "start")
+                return Promise.resolve({
+                                           code: String(++starts).padStart(6, "0"),
+                                           secret: "fixture-" + starts
+                                       })
+            if (operation === "poll") {
+                ++polls
+                return pollError ? Promise.reject(pollError) : Promise.resolve(pollResult)
+            }
             if (operation === "authenticate") {
                 ++attempts
                 return new Promise((resolve, reject) => pending = {
@@ -55,6 +71,8 @@ TestCase {
         id: loginComponent
         ServerLogin {
             provider: testCase.providerContext
+            codeStartOperation: "start"
+            codePollOperation: "poll"
             errorMessages: ({
                                 invalid_credentials: testCase.rejection
                             })
@@ -79,6 +97,12 @@ TestCase {
     function init() {
         provider.pending = null
         provider.attempts = 0
+        provider.starts = 0
+        provider.polls = 0
+        provider.pollError = ""
+        provider.pollResult = ({
+                                   authenticated: false
+                               })
         provider.completions = []
         announcements.clear()
         Metrics.viewportWidth = 1920
@@ -287,7 +311,9 @@ TestCase {
         const view = form()
         const items = rejectPassword(view)
         tryCompare(announcements, "count", 1)
-        compare(items.password.text, "", "submitted password is cleared")
+        compare(items.password.text, "incorrect-password")
+        compare(items.password.selectionStart, 0)
+        compare(items.password.selectionEnd, items.password.length)
         items.password.text = "corrected-password"
         keyClick(Qt.Key_Return)
         compare(provider.attempts, 2)
@@ -305,6 +331,7 @@ TestCase {
                        }
                    ])
         compare(view.error, "")
+        compare(items.password.text, "", "successful sign-in clears the password")
         compare(items.error.visible, false)
         compare(announcements.count, 1)
     }
@@ -373,5 +400,262 @@ TestCase {
         view.fail("invalid_server")
         wait(20)
         compare(announcements.count, 0, "server errors must not announce a hidden account alert")
+    }
+
+    TestScreenshot {
+        id: screenshots
+    }
+
+    Component {
+        id: linkComponent
+        ProviderLinkScreen {
+            provider: testCase.providerContext
+            title: "Link your account"
+        }
+    }
+
+    function test_failure_data() {
+        return [
+                    {
+                        tag: "credentials",
+                        reason: "http_401",
+                        message: "Wrong user name or password."
+                    },
+                    {
+                        tag: "timeout",
+                        reason: "operation_timeout",
+                        message: "The server took too long to respond. Check your connection and try again."
+                    },
+                    {
+                        tag: "tls",
+                        reason: "tls_error",
+                        message: "Spool could not verify the server's certificate. Check the server's security settings."
+                    },
+                    {
+                        tag: "dns",
+                        reason: "host_not_found",
+                        message: "Server not found. Check the server address and try again."
+                    }
+                ]
+    }
+
+    function test_failure(data) {
+        const view = form()
+        const submit = accessibleItem(view, "Sign in")
+        const password = field(view, "Password")
+        field(view, "Username").text = "viewer"
+        verify(!submit.enabled)
+        password.text = "sample"
+        verify(submit.enabled)
+        submit.forceActiveFocus()
+        submit.clicked()
+        compare(password.text, "sample")
+        provider.pending.reject(data.reason)
+        tryCompare(view, "error", data.message)
+        tryCompare(password, "activeFocus", true)
+        compare(password.text, "sample")
+        compare(password.selectionStart, 0)
+        compare(password.selectionEnd, password.length)
+        const change = accessibleItem(view, "Change")
+        compare(change.kind, "secondary")
+        change.clicked()
+        compare(password.text, "")
+    }
+
+    function test_profileAndPasswordLayout() {
+        const view = form()
+        view.server = {
+            name: "Test server",
+            server: "https://fixture.invalid",
+            users: [
+                {
+                    name: "Audit Viewer",
+                    hasPassword: true
+                }
+            ]
+        }
+        const label = findItem(view, item => item.text === "Audit Viewer")
+        verify(label)
+        tryCompare(label, "lineCount", 2)
+        verify(!label.truncated)
+        compare(field(view, "Username").parent.label, "Username")
+        compare(field(view, "Password").parent.label, "Password")
+    }
+
+    function test_codeRenewal_data() {
+        return [
+                    {
+                        tag: "unknown",
+                        reason: "http_404"
+                    },
+                    {
+                        tag: "gone",
+                        reason: "http_410"
+                    },
+                    {
+                        tag: "expired",
+                        reason: ""
+                    }
+                ]
+    }
+
+    function test_codeRenewal(data) {
+        const view = form()
+        view.startCode()
+        tryCompare(view, "code", "000001")
+        provider.pollError = data.reason
+        provider.pollResult = {
+            expired: true
+        }
+        view.pollCode()
+        tryCompare(view, "code", "000002", 1000)
+        tryCompare(announcements, "count", 1)
+        compare(announcements.signalArguments[0][1], "New code")
+        verify(findItem(view, item => item.visible && item.text === "New code"))
+        view.back()
+        compare(view.secret, "")
+    }
+
+    function test_pollPausesAndBacksOff() {
+        const view = form()
+        view.startCode()
+        tryCompare(view, "code", "000001")
+        view.visible = false
+        wait(2150)
+        compare(provider.polls, 0)
+        provider.pollError = "network_error"
+        view.visible = true
+        tryCompare(provider, "polls", 1, 3000)
+        const timer = findChild(view, "signInCodePoll")
+        verify(timer)
+        tryCompare(timer, "interval", 4000)
+        view.pollCode()
+        tryCompare(timer, "interval", 8000)
+        provider.pollError = ""
+        view.pollCode()
+        tryCompare(timer, "interval", 2000)
+    }
+
+    function test_remoteSecret_data() {
+        return [
+                    {
+                        tag: "password",
+                        label: "Password"
+                    },
+                    {
+                        tag: "pin",
+                        label: "PIN"
+                    }
+                ]
+    }
+
+    function test_remoteSecret(data) {
+        Theme.textEntryFollowsFocus = false
+        const view = data.label === "PIN" ? createTemporaryObject(linkComponent, testCase, {
+                                                                      width: 900,
+                                                                      height: 700,
+                                                                      pinRequired: true
+                                                                  }) : form()
+        const editor = field(view, data.label)
+        editor.text = "1234"
+        editor.parent.focusRow()
+        const eye = accessibleItem(view, "Show " + data.label)
+        verify(!eye.activeFocus)
+        keyClick(Qt.Key_Right)
+        verify(eye.activeFocus)
+        keyClick(Qt.Key_Return)
+        compare(editor.echoMode, TextInput.Normal)
+        keyClick(Qt.Key_Return)
+        compare(editor.echoMode, TextInput.Password)
+        keyClick(Qt.Key_Left)
+        verify(editor.parent.activeFocus)
+    }
+
+    function test_linkLayout_data() {
+        return [
+                    {
+                        tag: "tv",
+                        tv: true,
+                        zoom: 100
+                    },
+                    {
+                        tag: "tv-large",
+                        tv: true,
+                        zoom: 150
+                    },
+                    {
+                        tag: "phone",
+                        tv: false,
+                        zoom: 100
+                    }
+                ]
+    }
+
+    function test_signInLayout_data() {
+        return test_linkLayout_data()
+    }
+
+    function test_signInLayout(data) {
+        Metrics.mobileLayout = !data.tv
+        Metrics.viewportWidth = data.tv ? 1920 : 412
+        Metrics.viewportHeight = data.tv ? 1080 : 915
+        Metrics.baselinePx = data.tv ? 1440 : 720
+        Metrics.zoomPercent = data.zoom
+        Theme.textEntryFollowsFocus = !data.tv
+        const view = form(Metrics.viewportWidth, Metrics.viewportHeight)
+        field(view, "Username").text = "Viewer"
+        const password = field(view, "Password")
+        password.text = "example"
+        const signIn = accessibleItem(view, "Sign in")
+        signIn.forceActiveFocus()
+        signIn.clicked()
+        provider.pending.reject("http_401")
+        tryCompare(view, "error", "Wrong user name or password.")
+        tryVerify(() => password.activeFocus || password.parent.activeFocus)
+        verify(waitForRendering(view))
+        screenshots.save(testCase, view, "sign-in-" + data.tag)
+    }
+
+    function test_linkLayout(data) {
+        const wasTv = Platform.isTV
+        const wasAndroid = Platform.isAndroid
+        try {
+            Platform.isTV = data.tv
+            Platform.isAndroid = !data.tv
+            Metrics.mobileLayout = !data.tv
+            Metrics.viewportWidth = data.tv ? 1920 : 412
+            Metrics.viewportHeight = data.tv ? 1080 : 915
+            Metrics.baselinePx = data.tv ? 1440 : 720
+            Metrics.zoomPercent = data.zoom
+            const view = createTemporaryObject(linkComponent, testCase, {
+                                                   width: Metrics.viewportWidth,
+                                                   height: Metrics.viewportHeight,
+                                                   linkUrl: "https://fixture.invalid/pin"
+                                               })
+            view.code = "123456"
+            verify(waitForRendering(view))
+            const retry = accessibleItem(view, "Get a new code")
+            verify(retry && retry.visible && retry.enabled && fullyVisible(retry, view))
+            const qr = findChild(view, "signInQr")
+            if (data.tv) {
+                verify(qr && qr.visible)
+                tryCompare(qr, "status", Image.Ready)
+                compare(String(qr.source), SignIn.qrCode(view.linkUrl))
+                verify(qr.width >= 300 && fullyVisible(qr, view))
+            } else {
+                verify(!qr)
+            }
+            screenshots.save(testCase, view, "link-" + data.tag)
+            view.code = ""
+            view.error = "This code has expired."
+            verify(retry.visible && retry.enabled)
+            view.error = ""
+            view.code = "345678"
+            tryCompare(announcements, "count", 1)
+            compare(announcements.signalArguments[0][1], "New code")
+        } finally {
+            Platform.isTV = wasTv
+            Platform.isAndroid = wasAndroid
+        }
     }
 }

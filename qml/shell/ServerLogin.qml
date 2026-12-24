@@ -38,6 +38,14 @@ FocusScope {
     property int validationGeneration: 0
     property int discoveryGeneration: 0
     property int codeGeneration: 0
+    property bool polling: false
+    property int pollDelay: 2000
+    readonly property bool codeActive: visible && !alternateActive && !closed && step === "account"
+                                       && Qt.application.state === Qt.ApplicationActive
+    onClosedChanged: if (closed) {
+                         password.text = ""
+                         cancelCode()
+                     }
     readonly property bool closed: !provider || provider.closed
     readonly property real keyboardInset: {
         if (!Qt.inputMethod.visible)
@@ -207,12 +215,7 @@ FocusScope {
     }
     function fail(value) {
         busy = false
-        error = errorMessages[value] || ({
-                                             http_401: "Wrong username or password",
-                                             invalid_credentials: "Wrong username or password",
-                                             invalid_server: "Enter a valid server address",
-                                             origin_denied: "This server address was not allowed"
-                                         })[value] || "Couldn't reach the server. Try again."
+        error = errorMessages[value] || SignIn.errorMessage(value)
     }
     function connect(input) {
         if (busy || closed || !String(input).trim())
@@ -271,22 +274,34 @@ FocusScope {
         const stamp = generation
         busy = true
         error = ""
-        password.text = ""
+        cancelCode()
+        password.secretVisible = false
         provider.request("authenticate", {
                              server: server.server,
                              username: name,
                              password: value
                          }).then(account => {
-                             if (stamp === generation && !closed)
+                             if (stamp === generation && !closed) {
+                                 password.text = ""
                                  provider.complete(account)
+                             }
                          }, reason => {
-                             if (stamp === generation && !closed)
-                                 fail(reason)
+                             if (stamp !== generation || closed)
+                                 return
+                             fail(reason)
+                             // Respect someone already correcting the name during the request.
+                             if (visible && step === "account" && !alternateActive) {
+                                 if (!usernameField.text.trim())
+                                     usernameField.focusForCorrection()
+                                 else if (!usernameField.editing)
+                                     password.focusForCorrection()
+                             }
                          })
     }
     function cancelCode() {
         ++codeGeneration
-        codePoll.stop()
+        polling = false
+        pollDelay = 2000
         code = ""
         secret = ""
     }
@@ -305,13 +320,15 @@ FocusScope {
                              code = result.code
                              secret = result.secret
                              busy = false
-                             codePoll.start()
                          }, reason => {
                              if (stamp === codeGeneration && !closed)
                                  fail(reason)
                          })
     }
     function pollCode() {
+        if (!codeActive || polling || !secret)
+            return
+        polling = true
         const stamp = codeGeneration
         provider.request(codePollOperation, {
                              server: server.server,
@@ -321,12 +338,23 @@ FocusScope {
                                  return
                              if (result.authenticated) {
                                  cancelCode()
+                                 password.text = ""
                                  provider.complete(result.account)
-                             } else
-                                 codePoll.start()
-                         }, () => {
-                             if (stamp === codeGeneration && !closed)
-                                 codePoll.start()
+                             } else if (result.expired) {
+                                 startCode()
+                             } else {
+                                 pollDelay = 2000
+                                 polling = false
+                             }
+                         }, reason => {
+                             if (stamp !== codeGeneration || closed)
+                                 return
+                             if (reason === "http_404" || reason === "http_410") {
+                                 startCode()
+                             } else {
+                                 pollDelay = Math.min(30000, pollDelay * 2)
+                                 polling = false
+                             }
                          })
     }
     function retryAvailability() {
@@ -413,7 +441,9 @@ FocusScope {
     }
     Timer {
         id: codePoll
-        interval: 2000
+        objectName: "signInCodePoll"
+        running: root.codeActive && !!root.secret && !root.polling
+        interval: root.pollDelay
         onTriggered: root.pollCode()
     }
 
@@ -555,41 +585,38 @@ FocusScope {
                     }
                 }
             }
-            AppText {
-                visible: root.step === "account"
-                text: "Username"
-                font.weight: Font.Medium
-            }
             TextFieldRow {
                 id: usernameField
                 Layout.fillWidth: true
                 visible: root.step === "account"
-                accessibleName: "Username"
+                label: "Username"
                 inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 enterKeyType: Qt.EnterKeyNext
                 onAccepted: password.focusRow()
-            }
-            AppText {
-                visible: root.step === "account"
-                text: "Password"
-                font.weight: Font.Medium
             }
             TextFieldRow {
                 id: password
                 objectName: "signInPassword"
                 Layout.fillWidth: true
                 visible: root.step === "account"
-                accessibleName: "Password"
+                label: "Password"
                 echoMode: TextInput.Password
                 inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                 enterKeyType: Qt.EnterKeyGo
-                onAccepted: root.signIn(usernameField.text, text)
+                onAccepted: {
+                    if (!usernameField.text.trim())
+                        usernameField.focusRow()
+                    else if (submit.enabled)
+                        submit.clicked()
+                }
             }
-            RowLayout {
+            Rectangle {
                 id: accountError
                 Layout.fillWidth: true
                 visible: root.step === "account" && root.error.length > 0
-                spacing: Metrics.scaled(8)
+                color: Theme.errorPanel
+                radius: Theme.radiusMedium
+                implicitHeight: Math.max(errorIcon.height, errorCaption.implicitHeight) + Metrics.scaled(16)
                 Accessible.role: Accessible.AlertMessage
                 Accessible.name: root.error
                 Accessible.description: "Sign-in failed. Review the message and try again."
@@ -598,16 +625,21 @@ FocusScope {
                 onHeightChanged: Qt.callLater(root.revealAccountError)
                 onYChanged: Qt.callLater(root.revealAccountError)
                 MaterialIcon {
-                    Layout.alignment: Qt.AlignTop
-                    Layout.preferredWidth: iconSize
-                    Layout.preferredHeight: iconSize
+                    id: errorIcon
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.margins: Metrics.scaled(8)
                     name: "error_outline"
                     iconSize: Metrics.scaled(24)
                     iconColor: Theme.errorText
                     Accessible.ignored: true
                 }
                 SecondaryText {
-                    Layout.fillWidth: true
+                    id: errorCaption
+                    anchors.left: errorIcon.right
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: Metrics.scaled(8)
                     font.pixelSize: Metrics.bodySizePx
                     text: root.error
                     color: Theme.errorText
@@ -616,13 +648,14 @@ FocusScope {
                 }
             }
             ActionButton {
+                id: submit
                 Layout.fillWidth: true
                 Layout.preferredHeight: Metrics.scaled(56)
                 visible: root.step === "account"
                 text: root.busy ? "Signing in…" : "Sign in"
                 iconName: "login"
                 kind: "primary"
-                enabled: !root.busy && !!usernameField.text.trim()
+                enabled: !root.busy && !!usernameField.text.trim() && !!password.text
                 onClicked: root.signIn(usernameField.text, password.text)
             }
             ActionButton {

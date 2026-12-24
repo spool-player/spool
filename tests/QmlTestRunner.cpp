@@ -3,6 +3,7 @@
 #include "app/PendingRowGuard.h"
 #include "app/SearchController.h"
 #include "app/ShortcutRegistry.h"
+#include "app/SignIn.h"
 #include "app/TrickplayPreviewItem.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "media/MediaTypes.h"
@@ -404,6 +405,8 @@ public slots:
         auto *screenshots = QQmlPropertyMap::create(this);
         screenshots->insert(QStringLiteral("directory"), qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
         qmlRegisterSingletonInstance("Spool", 1, 0, "TestScreenshots", screenshots);
+        qmlRegisterSingletonType<Spool::SignIn>(
+            "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
         qmlRegisterSingletonType<Spool::ShortcutRegistry>(
             "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");

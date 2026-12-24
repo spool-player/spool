@@ -352,6 +352,7 @@ set(SPOOL_SHELL_SOURCES
     src/app/FilterCatalog.h
     src/app/ShortcutRegistry.cpp
     src/app/ShortcutRegistry.h
+    src/app/SignIn.h
     src/app/LaunchParameters.cpp
     src/app/LaunchParameters.h
     src/app/UpdateManifest.cpp

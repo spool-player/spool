@@ -32,7 +32,7 @@ Surface {
         }
         ActionButton {
             text: "Change"
-            kind: "blue"
+            kind: "secondary"
             onClicked: root.changeRequested()
         }
     }

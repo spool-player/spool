@@ -76,6 +76,12 @@ T.Control {
         InputKeys.focus(field)
         Qt.inputMethod.show()
     }
+    function focusForCorrection() {
+        if (!editing)
+            focusRow()
+        if (focusEntersField)
+            field.selectAll()
+    }
     function activate() {
         focusField()
     }
