@@ -460,6 +460,24 @@ void guideJoinsBlockEdges()
         "a channel's row never shows another channel's programmes");
 }
 
+void guideOverlappingProgrammes()
+{
+    FakeLiveTv source;
+    LiveTvGuideModel guide(&source);
+    guide.setChannels(channelIds(1));
+    const qint64 start = 200 * LiveTvGuideModel::kBlockMs;
+    const qint64 next = start + kHour;
+    guide.show(0, 0, start, next + kHour);
+    answer(source.guideCalls[0],
+        { programme("early", "acct:ch0", start, next + 300000), programme("late", "acct:ch0", next, next + kHour) });
+    settle([&] { return !guide.loading(); });
+    const auto id = QStringLiteral("id");
+    require(guide.programmeAt(0, next).value(id) == QStringLiteral("late")
+            && guide.adjacentProgramme(0, start, 1).value(id) == QStringLiteral("late")
+            && guide.adjacentProgramme(0, next, -1).value(id) == QStringLiteral("early"),
+        "the later show owns the overlap and both neighbours are reachable");
+}
+
 void guideKeepsRecentBlocks()
 {
     FakeLiveTv source;
@@ -791,6 +809,7 @@ SPOOL_TEST_MAIN("live-tv-models")
     guideAsksOnlyForTheScreen();
     guideCancelsAndRetriesBlocks();
     guideJoinsBlockEdges();
+    guideOverlappingProgrammes();
     guideKeepsRecentBlocks();
     lineupZappingAndNumbers();
     lineupPagesUntilExhausted();

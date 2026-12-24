@@ -50,6 +50,8 @@ TestCase {
         const start = Math.floor(anchorMs / (30 * 60 * 1000)) * (30 * 60 * 1000)
         for (let i = 0; i < entries.length; ++i) {
             model.append({
+                             "loaded": true,
+                             "failed": false,
                              "programmes": [
                                  {
                                      "id": "p-" + i,
@@ -106,9 +108,13 @@ TestCase {
                 function requestProgramme(id) { requestId = id; ++requests }
                 function cancelProgramme() { ++cancels }
                 function cancelNumber() { pendingNumber = "" }
+                function enterSeparator() { pendingNumber += "." }
                 function enterDigit(digit, focusOnly) {
                     pendingNumber += digit
-                    if (pendingNumber.length === 3) {
+                    if (pendingNumber === "11.1") {
+                        channelSelected(7)
+                        cancelNumber()
+                    } else if (pendingNumber.length === 3) {
                         if (focusOnly)
                             channelSelected(Number(pendingNumber) - 101)
                         else
@@ -277,7 +283,7 @@ TestCase {
                        width: 1440,
                        height: 900,
                        touch: false
-}) {
+}, waitingForLineup = false) {
         failOnWarning(/.*/)
         Screens.applySize(ThemeModule.Metrics, size, testCase)
         const entries = makeChannels(28, ["Horizon", "City News", "Arena", "World", "Cinema", "Explore", "Stage",
@@ -308,10 +314,14 @@ TestCase {
             }
             schedule.push(cells)
             source.guide.append({
+                                    loaded: true,
+                                    failed: false,
                                     programmes: cells
                                 })
         }
         source.guide.schedule = schedule
+        if (waitingForLineup)
+            source.channels.clear()
         SurfaceFixture.install("LiveTv", source)
         SurfaceFixture.install("ProviderCapabilities", makeCapabilitiesMock())
         const comp = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LiveTvPage.qml")
@@ -328,7 +338,8 @@ TestCase {
         grid.nowMs = evening
         page.forceActiveFocus()
         page.focusEntry()
-        tryVerify(() => rows.height > 0 && rows.count === entries.length)
+        if (!waitingForLineup)
+            tryVerify(() => rows.height > 0 && rows.count === entries.length)
         waitForRendering(page)
     }
 
@@ -500,6 +511,212 @@ TestCase {
             verify(list.activeFocus)
             compare(source.plays, 0)
         }
+    }
+
+    // Run these cases under America/Santiago, Atlantic/Azores and Australia/Sydney.
+    // Check the step first, so the original non-advancing day loop cannot hang this test.
+    function test_clockChanges_data() {
+        return [
+                    {
+                        tag: "Santiago skips midnight",
+                        month: 8,
+                        day: 5
+                    },
+                    {
+                        tag: "Azores repeats midnight",
+                        month: 9,
+                        day: 31
+                    },
+                    {
+                        tag: "Sydney repeats 02",
+                        month: 3,
+                        day: 4
+                    },
+                    {
+                        tag: "Sydney skips 02",
+                        month: 9,
+                        day: 3
+                    }
+                ]
+    }
+
+    function test_clockChanges(data) {
+        openGuide()
+        const before = new Date(2027, data.month, data.day - 1, 19, 30)
+        const after = new Date(2027, data.month, data.day + 1, 19, 30)
+        const first = grid.localDay(before.getTime(), 0)
+        const next = grid.localDay(first, 1)
+        verify(next > first)
+        compare(new Date(next).getDate(), data.day)
+        compare(grid.localDay(next, 1), grid.localDay(after.getTime(), 0))
+        const midnight = new Date(2027, data.month, data.day - 1).getTime()
+        grid.nowMs = midnight
+        source.guideEndMs = after.getTime() + grid.spanMs
+        grid.browseTo(midnight)
+        press(Qt.Key_AudioForward)
+        compare(new Date(grid.windowStartMs).getDate(), data.day)
+        grid.nowMs = before.getTime()
+        grid.browseTo(before.getTime())
+        compare(grid.days.length, 4)
+        press(Qt.Key_AudioForward)
+        compare(new Date(grid.windowStartMs).getDate(), data.day)
+        compare(new Date(grid.windowStartMs).getHours(), 19)
+        press(Qt.Key_AudioForward)
+        compare(grid.windowStartMs, after.getTime())
+        press(Qt.Key_AudioRewind)
+        press(Qt.Key_AudioRewind)
+        compare(grid.windowStartMs, before.getTime())
+    }
+
+    function test_rightPastUnloadedFilm() {
+        openGuide()
+        const film = source.guide.schedule[0][0]
+        film.endMs = film.startMs + 13 * slot
+        source.guide.schedule = [[film]]
+        grid.guideRevision++
+        press(Qt.Key_Right)
+        compare(grid.focusTimeMs, film.endMs)
+        verify(grid.windowStartMs <= film.endMs && grid.windowEndMs > film.endMs)
+    }
+
+    function test_tapOverlappingProgramme() {
+        openGuide()
+        const shows = source.guide.schedule[0]
+        shows[0].endMs = shows[1].startMs + 300000
+        source.guide.set(0, {
+                             programmes: shows
+                         })
+        mouseClick(rows, grid.channelColumnWidth + 2.1 * slot * grid.pxPerMs, 25)
+        compare(source.requestId, shows[1].id)
+        verify(!findChild(page, "programmeWatch").visible)
+    }
+
+    function test_navigationCancelsDigits() {
+        openGuide()
+        for (const tab of ["guide", "channels"]) {
+            page.tab = tab
+            page.focusEntry()
+            for (const key of [Qt.Key_Down, Qt.Key_PageDown, Qt.Key_AudioForward]) {
+                press(Qt.Key_1)
+                press(Qt.Key_2)
+                compare(source.pendingNumber, "12")
+                page.routeKey(key, "press", false)
+                compare(source.pendingNumber, "")
+            }
+        }
+    }
+
+    function test_subchannel() {
+        openGuide()
+        for (const tab of ["guide", "channels"]) {
+            page.tab = tab
+            page.focusEntry()
+            press(Qt.Key_1)
+            press(Qt.Key_1)
+            press(Qt.Key_Period)
+            compare(source.pendingNumber, "11.")
+            press(Qt.Key_1)
+            compare(tab === "guide" ? rows.currentIndex : findChild(page, "liveTvChannelList").currentIndex, 7)
+            compare(source.plays, 0)
+        }
+    }
+
+    function test_lastDayAndToday() {
+        openGuide()
+        source.guideEndMs = new Date(2026, 11, 27, 1).getTime()
+        compare(grid.days.length, 4)
+        grid.browseTo(grid.minimumStartMs + slot)
+        press(Qt.Key_Up)
+        page.activate()
+        const list = findChild(page, "optionPickerList")
+        tryVerify(() => list.activeFocus)
+        compare(list.currentIndex, 1)
+        page.activate()
+        compare(grid.windowStartMs, grid.minimumStartMs)
+        compare(grid.focusTimeMs, grid.nowMs)
+        mouseClick(findChild(page, "guideDay"))
+        tryVerify(() => list.activeFocus)
+        compare(list.currentIndex, 1)
+    }
+
+    function test_returnToGuideRefreshesTime() {
+        openGuide()
+        page.visible = false
+        grid.nowMs = Date.now() - 8 * slot
+        grid.browseTo(grid.nowMs)
+        const before = Date.now()
+        page.visible = true
+        tryVerify(() => grid.nowMs >= before, 1000)
+        compare(grid.windowStartMs, grid.minimumStartMs)
+        compare(grid.focusTimeMs, grid.nowMs)
+    }
+
+    function test_firstLineupGetsFocus() {
+        openGuide(Screens.sizes[2], true)
+        const first = source.channels.raw[0]
+        verify(findChild(page, "liveTvGuideTab").activeFocus)
+        source.channels.append({
+                                   item: first
+                               })
+        tryVerify(() => rows.activeFocus, 1000)
+        press(Qt.Key_Up)
+        verify(findChild(page, "guideDay").activeFocus)
+    }
+
+    function test_emptyLoadingAndFailed() {
+        openGuide()
+        const title = findChild(page, "liveTvFocusedTitle")
+        source.guide.schedule = []
+        source.guide.set(0, {
+                             programmes: [],
+                             loaded: false,
+                             failed: false
+                         })
+        tryCompare(title, "text", "Loading guide…", 1000)
+        source.guide.setProperty(0, "failed", true)
+        tryCompare(title, "text", "Couldn't load guide", 1000)
+        source.guide.set(0, {
+                             loaded: true,
+                             failed: false
+                         })
+        tryCompare(title, "text", "No guide data")
+    }
+
+    function test_shortCellsAndProgress() {
+        openGuide(Screens.sizes[0])
+        const shows = source.guide.schedule[0]
+        shows[1].endMs = shows[1].startMs + 300000
+        source.guide.set(0, {
+                             programmes: shows
+                         })
+        const labels = findAllByObjectName(page, "guideCellCopy", [])
+        verify(labels.some(label => !label.visible && label.parent.width > 0))
+        const bars = findAllByObjectName(page, "programmeElapsed", [])
+        verify(bars.some(bar => bar.visible && Math.abs(bar.width - grid.pxPerMs * 600000) < 1))
+        verify(grid.channelColumnWidth <= Math.round(grid.width * 0.32))
+        mouseClick(rows, grid.channelColumnWidth + 2 * slot * grid.pxPerMs + 4, 24)
+        compare(source.requestId, shows[1].id)
+        verify(findChild(page, "programmeSheetHandle").visible)
+        compare(findChild(page, "programmeOverview").lineHeight, 1.25)
+    }
+
+    function test_focusAndLandscape() {
+        openGuide({
+                      width: 915,
+                      height: 412,
+                      touch: true
+                  })
+        verify(!findChild(page, "liveTvFocusedTitle").visible)
+        ThemeModule.Metrics.keyboardFocusActive = true
+        page.focusEntry()
+        verify(findChild(page, "liveTvFocusedTitle").visible)
+        const button = findChild(page, "liveTvGuideTab")
+        compare(button.background.color, ThemeModule.Theme.focusedFill)
+        compare(button.foreground, ThemeModule.Theme.accent)
+        press(Qt.Key_Up)
+        press(Qt.Key_Up)
+        verify(button.activeFocus)
+        compare(button.background.color, ThemeModule.Theme.accent)
     }
 
     function test_guideSizes() {
