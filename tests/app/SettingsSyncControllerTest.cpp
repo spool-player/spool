@@ -436,12 +436,12 @@ void editBeforeOptInIsAnswered()
 void newerAccountChoiceDuringPause()
 {
     Server server;
-    const auto key = QStringLiteral("theme/railLabels");
+    const auto key = QStringLiteral("theme/technicalMetadata");
     const auto account = server.add("newer");
     Replica replica(server, "newer");
     replica.start();
     replica.sync->setSettingEnabled(key, false);
-    replica.edit(key, "Always");
+    replica.edit(key, "Hidden");
     auto entries = records(server.stats(account));
     entries.insert(key, entry("Future choice", "10000"));
     server.configure(account, { { "document", document(entries) } });
@@ -454,34 +454,34 @@ void newerAccountChoiceDuringPause()
     replica.cycle();
     require(replica.sync->settingConflicts().isEmpty()
             && records(server.stats(account)).value(key) == entries.value(key)
-            && replica.settings->value(key) == "Always",
+            && replica.settings->value(key) == "Hidden",
         "keeping an unsupported account choice neither replaces it nor applies it here");
 }
 
 void ownUploadBeforePause()
 {
     Server server;
-    const auto key = QStringLiteral("theme/railLabels");
+    const auto key = QStringLiteral("theme/technicalMetadata");
     const auto account = server.add("own-upload");
     {
         Replica replica(server, "own-upload");
         replica.start();
         server.configure(
             account, { { "options", QVariantMap { { "blockedOperations", QVariantList { "dataWrite" } } } } });
-        replica.edit(key, "Always");
+        replica.edit(key, "Hidden");
         replica.sync->retry();
         waitUntil(
-            [&] { return remoteValue(server.stats(account), key) == "Always"; }, "the upload lands before its reply");
+            [&] { return remoteValue(server.stats(account), key) == "Hidden"; }, "the upload lands before its reply");
         replica.sync->setEnabled(false);
         server.configure(account, { { "options", QVariantMap { { "blockedOperations", QVariantList {} } } } });
-        replica.edit(key, "Never");
+        replica.edit(key, "On details only");
         replica.database.flush();
     }
     Replica resumed(server, "own-upload");
     resumed.load();
     resumed.sync->setEnabled(true);
     resumed.cycle();
-    require(resumed.sync->settingConflicts().isEmpty() && remoteValue(server.stats(account), key) == "Never",
+    require(resumed.sync->settingConflicts().isEmpty() && remoteValue(server.stats(account), key) == "On details only",
         "the last upload from this device is not a competing edit after a pause and restart");
 }
 
@@ -489,21 +489,21 @@ void conflictsAfterSyncPause()
 {
     Server server;
     const auto account = server.add("both");
-    const auto labels = QStringLiteral("theme/railLabels");
+    const auto details = QStringLiteral("theme/technicalMetadata");
     const auto language = QStringLiteral("audio/language");
     const auto french = QLocale::languageToCode(QLocale::French, QLocale::ISO639Part2);
     const auto german = QLocale::languageToCode(QLocale::German, QLocale::ISO639Part2);
     {
         Replica first(server, "paused");
         first.start();
-        first.edit(labels, "Always"); // Still unsent when sync stops.
+        first.edit(details, "Hidden"); // Still unsent when sync stops.
         first.sync->setEnabled(false);
         first.edit(language, french);
         first.database.flush();
     }
     Replica other(server, "other");
     other.start();
-    other.edit(labels, "Never");
+    other.edit(details, "On details only");
     other.edit(language, german);
     other.edit("theme/reducedMotion", true);
     other.cycle();
@@ -514,39 +514,41 @@ void conflictsAfterSyncPause()
         resumed.cycle();
         resumed.cycle();
         const auto conflicts = resumed.sync->settingConflicts();
-        require(conflicts.size() == 2 && conflicts.value(labels).toMap().value("device") == "Always"
-                && conflicts.value(labels).toMap().value("account") == "Never"
+        require(conflicts.size() == 2 && conflicts.value(details).toMap().value("device") == "Never"
+                && conflicts.value(details).toMap().value("account") == "Details page only"
                 && conflicts.value(language).toMap().value("device") == "French"
                 && conflicts.value(language).toMap().value("account") == "German",
             "sync resumption asks about both native and document edits after a restart");
-        require(resumed.settings->value("theme/reducedMotion").toBool() && resumed.settings->value(labels) == "Always"
-                && resumed.settings->value(language) == french && remoteValue(server.stats(account), labels) == "Never"
+        require(resumed.settings->value("theme/reducedMotion").toBool() && resumed.settings->value(details) == "Hidden"
+                && resumed.settings->value(language) == french
+                && remoteValue(server.stats(account), details) == "On details only"
                 && server.stats(account).value("native").toMap().value("audioLanguage") == german,
             "unopposed changes flow while conflicts leave both copies untouched");
     }
     Replica restarted(server, "paused");
     restarted.start();
     require(restarted.sync->settingConflicts().size() == 2, "unanswered choices survive a restart");
-    restarted.sync->resolveSettingConflicts({ labels }, false);
+    restarted.sync->resolveSettingConflicts({ details }, false);
     restarted.sync->resolveSettingConflicts({ language }, true);
     restarted.cycle();
-    require(restarted.settings->value(labels) == "Never" && remoteValue(server.stats(account), labels) == "Never"
+    require(restarted.settings->value(details) == "On details only"
+            && remoteValue(server.stats(account), details) == "On details only"
             && server.stats(account).value("native").toMap().value("audioLanguage") == french
             && restarted.sync->settingConflicts().isEmpty(),
         "each answer selects only that setting's winner");
-    restarted.sync->setSettingEnabled(labels, false);
-    restarted.edit(labels, "Always");
-    other.edit(labels, "On focus");
+    restarted.sync->setSettingEnabled(details, false);
+    restarted.edit(details, "Hidden");
+    other.edit(details, "Always");
     other.cycle();
     restarted.sync->resetSettingOverrides();
     restarted.cycle();
-    require(restarted.sync->settingConflicts().contains(labels), "reset asks again on a later conflict");
-    other.edit(labels, "Never");
+    require(restarted.sync->settingConflicts().contains(details), "reset asks again on a later conflict");
+    other.edit(details, "On details only");
     other.cycle();
-    restarted.sync->resolveSettingConflicts({ labels }, true);
+    restarted.sync->resolveSettingConflicts({ details }, true);
     restarted.cycle();
-    require(
-        restarted.sync->settingConflicts().contains(labels) && remoteValue(server.stats(account), labels) == "Never",
+    require(restarted.sync->settingConflicts().contains(details)
+            && remoteValue(server.stats(account), details) == "On details only",
         "a choice cannot overwrite another change made since the prompt");
 }
 
