@@ -2678,7 +2678,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                     .arg(fixture.unexpected.size())
                     .toStdString());
         }
-        journey.expect(byLabel("Wrong username or password"));
+        journey.expect(byLabel("Wrong user name or password."));
         // Go on iOS's keyboard dismisses it, and Qt's plugin drops the field's
         // focus with it. A person taps the field to type again.
         if (deviceKind == "ios")

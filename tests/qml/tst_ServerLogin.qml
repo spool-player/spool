@@ -355,6 +355,9 @@ TestCase {
         const view = form()
         const items = rejectPassword(view)
         const passwordRow = items.password.parent
+        compare(items.password.text, "incorrect-password")
+        compare(items.password.selectionStart, 0)
+        compare(items.password.selectionEnd, items.password.length)
         passwordRow.focusRow()
         verify(passwordRow.activeFocus)
         verify(!items.password.activeFocus)

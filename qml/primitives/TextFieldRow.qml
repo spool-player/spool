@@ -79,8 +79,9 @@ T.Control {
     function focusForCorrection() {
         if (!editing)
             focusRow()
-        if (focusEntersField)
-            field.selectAll()
+        // A keyboard commit replaces the failed attempt, including when
+        // the TV editor is still open. OK can also retry it unchanged.
+        field.selectAll()
     }
     function activate() {
         focusField()
