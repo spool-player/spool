@@ -150,7 +150,9 @@ SPOOL_TEST_MAIN("search-controller")
     controller.search("partial");
     source.complete("partial");
     source.waitForCompletion(7);
-    require(!controller.failed() && controller.warning() == "No answer from Study" && controller.resultCount() == 1,
+    require(!controller.failed()
+            && controller.warning() == "No answer from Study. Showing results from your other sources."
+            && controller.resultCount() == 1,
         "partial search retains results and identifies the missing source");
     controller.retry();
     source.complete("partial");

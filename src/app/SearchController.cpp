@@ -110,6 +110,8 @@ void SearchController::start(bool retry)
             messages.append(QStringLiteral("No answer from %1").arg(missing.join(QStringLiteral(", "))));
         if (!expired.isEmpty())
             messages.append(QStringLiteral("Sign in again to %1").arg(expired.join(QStringLiteral(", "))));
+        if (!messages.isEmpty() && !results.value.empty())
+            messages.append(QStringLiteral("Showing results from your other sources."));
         m_warning = messages.join(QStringLiteral(". "));
         m_needsSignIn = !expired.isEmpty();
         setResults(std::move(results.value));

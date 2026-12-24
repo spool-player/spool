@@ -298,7 +298,7 @@ FocusScope {
             Layout.fillHeight: true
             visible: !root.queryReady && !root.showSuggestions && !Search.suggestionsBusy
             title: "Start typing"
-            detail: "Press Enter to search for one character."
+            detail: "Type a title or a name. One character needs Search on the keyboard."
         }
 
         Loader {
@@ -309,6 +309,7 @@ FocusScope {
             active: visible
 
             sourceComponent: ColumnLayout {
+                id: failure
                 property alias action: retryAction
                 property alias accounts: failureAccounts
                 spacing: Metrics.scaled(14)
@@ -328,39 +329,40 @@ FocusScope {
                     wrapMode: Text.Wrap
                 }
 
-                GridLayout {
+                readonly property bool inlineWarning: root.partial && width >= Metrics.scaled(760)
+                Component.onCompleted: Accessible.announce(reason.text, Accessible.Polite)
+
+                Reason {
+                    id: reason
+                    visible: !failure.inlineWarning
                     Layout.fillWidth: true
-                    columns: root.showSearchFailure || width < Metrics.scaled(760) ? 1 : 2
-                    columnSpacing: Metrics.gapPx
-                    rowSpacing: Metrics.scaled(14)
+                }
 
-                    SecondaryText {
-                        Layout.fillWidth: true
-                        text: Search.warning || "Check your connection to the server, then try again."
-                        textFormat: Text.PlainText
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: text
-                        Component.onCompleted: Accessible.announce(text, Accessible.Polite)
-                        horizontalAlignment: root.showSearchFailure ? Text.AlignHCenter : Text.AlignLeft
-                        wrapMode: Text.Wrap
+                RowLayout {
+                    Layout.alignment: root.showSearchFailure ? Qt.AlignHCenter : Qt.AlignLeft
+                    Layout.fillWidth: false
+                    Layout.maximumWidth: parent.width
+                    spacing: Metrics.gapPx
+
+                    Reason {
+                        visible: failure.inlineWarning
+                        Layout.fillWidth: false
+                        Layout.maximumWidth: Math.max(0, failureLoader.width - retryAction.implicitWidth - Metrics.gapPx
+                                                      - (failureAccounts.visible ? failureAccounts.implicitWidth
+                                                                                   + Metrics.gapPx : 0))
                     }
-
-                    RowLayout {
-                        Layout.alignment: root.showSearchFailure ? Qt.AlignHCenter : Qt.AlignLeft
-                        Layout.maximumWidth: parent.width
-                        ActionButton {
-                            id: retryAction
-                            text: "Try again"
-                            iconName: "refresh"
-                            Accessible.description: Search.warning
-                            onClicked: root.retrySearch()
-                        }
-                        ActionButton {
-                            id: failureAccounts
-                            visible: Search.needsSignIn
-                            text: "Accounts"
-                            onClicked: root.openAccounts()
-                        }
+                    ActionButton {
+                        id: retryAction
+                        text: "Try again"
+                        iconName: "refresh"
+                        Accessible.description: Search.warning
+                        onClicked: root.retrySearch()
+                    }
+                    ActionButton {
+                        id: failureAccounts
+                        visible: Search.needsSignIn
+                        text: "Accounts"
+                        onClicked: root.openAccounts()
                     }
                 }
 
@@ -452,5 +454,15 @@ FocusScope {
                 }
             }
         }
+    }
+
+    component Reason: SecondaryText {
+        text: Search.warning || "Check your connection to the server, then try again."
+        font.pixelSize: Metrics.bodySizePx
+        color: root.partial ? Theme.textPrimary : Theme.textSecondary
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
+        horizontalAlignment: root.showSearchFailure ? Text.AlignHCenter : Text.AlignLeft
+        wrapMode: Text.Wrap
     }
 }

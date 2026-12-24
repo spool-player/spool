@@ -8,8 +8,8 @@ import "ScreenshotUtils.js" as Screenshots
 TestCase {
     id: testCase
     name: "SearchPage"
-    width: 1280
-    height: 900
+    width: testScreenshotDirectory ? 1920 : 1280
+    height: testScreenshotDirectory ? 1080 : 900
     visible: true
     when: windowShown
     property var page
@@ -98,7 +98,7 @@ TestCase {
         compare(requestSpy.count, 0)
         verify(!Search.busy)
         compare(Search.resultCount, 0)
-        verify(Utils.text(page, "Press Enter to search for one character."))
+        verify(Utils.text(page, "Type a title or a name. One character needs Search on the keyboard."))
     }
 
     function test_oneCharacterEnter() {
@@ -145,11 +145,13 @@ TestCase {
     function test_partialFailureRemote() {
         start("partial")
         verify(SurfaceFixture.finishSearch("partial"))
-        tryVerify(() => Utils.text(page, "No answer from Living Room") !== null)
+        tryVerify(() => Utils.text(page, "No answer from Living Room. Showing results from your other sources.")
+                        !== null)
         tryVerify(() => Utils.text(page, "partial Movie") !== null)
         verify(page.routeKey(Qt.Key_Down, "press", false))
         verify(page.retryButton.activeFocus)
-        compare(page.retryButton.Accessible.description, "No answer from Living Room")
+        compare(page.retryButton.Accessible.description,
+                "No answer from Living Room. Showing results from your other sources.")
         verify(page.routeKey(Qt.Key_Down, "press", false))
         tryVerify(() => page.results.activeFocus)
         verify(page.routeKey(Qt.Key_Up, "press", false))
@@ -162,7 +164,8 @@ TestCase {
     function test_signInAction() {
         start("expired")
         verify(SurfaceFixture.finishSearch("expired"))
-        tryVerify(() => Utils.text(page, "Sign in again to Living Room") !== null)
+        tryVerify(() => Utils.text(page, "Sign in again to Living Room. Showing results from your other sources.")
+                        !== null)
         verify(page.routeKey(Qt.Key_Down, "press", false))
         verify(page.routeKey(Qt.Key_Right, "press", false))
         verify(page.accountsButton.activeFocus)
