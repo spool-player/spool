@@ -61,7 +61,6 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QString title READ title NOTIFY playbackStateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY playbackStateChanged)
     Q_PROPERTY(bool buffering READ buffering NOTIFY playbackStateChanged)
-    Q_PROPERTY(int bufferingPercent READ bufferingPercent NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seeking READ seeking NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seekable READ seekable NOTIFY playbackStateChanged)
     Q_PROPERTY(bool live READ live NOTIFY playbackStateChanged)
@@ -157,7 +156,6 @@ public:
     {
         return m_pauseRequestClock.isValid() ? m_pauseRequestClock.elapsed() : -1;
     }
-    int bufferingPercent() const;
     bool seeking() const;
     bool seekable() const
     {
@@ -723,7 +721,6 @@ private:
     QElapsedTimer m_mpvEventClock;
     QElapsedTimer m_pauseRequestClock;
     bool m_buffering = false;
-    int m_bufferingPercent = 0;
     bool m_seeking = false;
     bool m_scrubbing = false;
     bool m_pendingSeek = false;

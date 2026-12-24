@@ -147,7 +147,6 @@ TestCase {
         }
         property bool paused: false
         property bool buffering: false
-        property int bufferingPercent: 0
         property bool seeking: false
         property bool backAllowed: true
         property string mediaKind: "video"
@@ -413,8 +412,6 @@ TestCase {
         player.selectedAudioIndex = 0
         player.selectedSubtitleIndex = 0
         player.debugOsdVisible = false
-        player.paused = false
-        player.buffering = false
         liveTv.targetChannel = ({})
         liveTv.pendingNumber = ""
         playQueue.count = 2
@@ -534,26 +531,6 @@ TestCase {
             }
             overlay.destroy()
         }
-    }
-
-    function test_stalledStreamSaysHowFarItsBufferIs() {
-        const overlay = createTemporaryObject(overlayComponent, testCase)
-        verify(overlay)
-        const badge = findChild(overlay, "playbackBusyBadge")
-        const words = findChild(overlay, "playbackBusyText")
-        player.bufferingPercent = 40
-        player.buffering = true
-        verify(!badge.visible, "a short dip says nothing")
-        tryCompare(badge, "visible", true)
-        compare(words.text, "Buffering 40%")
-        player.bufferingPercent = 80
-        compare(words.text, "Buffering 80%")
-        player.paused = true
-        verify(!badge.visible, "a paused picture is not waiting for anything")
-        player.paused = false
-        tryCompare(badge, "visible", true)
-        player.buffering = false
-        verify(!badge.visible)
     }
 
     function test_chapterFocusDuringRestart() {

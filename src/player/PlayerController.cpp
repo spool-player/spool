@@ -1275,7 +1275,6 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
 {
     mpv_observe_property(handle, 0, "pause", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "paused-for-cache", MPV_FORMAT_FLAG);
-    mpv_observe_property(handle, 0, "cache-buffering-state", MPV_FORMAT_INT64);
     mpv_observe_property(handle, 0, "seeking", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "seekable", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE);
@@ -1443,11 +1442,6 @@ QString PlayerController::errorText() const
 bool PlayerController::buffering() const
 {
     return m_buffering;
-}
-
-int PlayerController::bufferingPercent() const
-{
-    return m_bufferingPercent;
 }
 
 bool PlayerController::seeking() const
@@ -2057,7 +2051,6 @@ void PlayerController::playSession(
     m_seekable = false;
     m_seekDispatchReady = false;
     m_buffering = false;
-    m_bufferingPercent = 0;
     m_seeking = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
@@ -4063,7 +4056,6 @@ void PlayerController::resetPlaybackUiState()
     m_paused = false;
     m_pauseCommandState.clear();
     m_buffering = false;
-    m_bufferingPercent = 0;
     m_seeking = false;
     m_seekable = false;
     m_scrubbing = false;
@@ -4611,14 +4603,6 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const bool buffering = *static_cast<int *>(property->data);
             postMpvEvent(generation, [this, buffering]() {
                 m_buffering = buffering;
-                if (!buffering)
-                    m_bufferingPercent = 0;
-                notifyPlaybackStateChanged();
-            });
-        } else if (strcmp(property->name, "cache-buffering-state") == 0 && property->format == MPV_FORMAT_INT64) {
-            const auto percent = static_cast<int>(*static_cast<int64_t *>(property->data));
-            postMpvEvent(generation, [this, percent]() {
-                m_bufferingPercent = percent;
                 notifyPlaybackStateChanged();
             });
         } else if (strcmp(property->name, "vo-delayed-frame-count") == 0 && property->format == MPV_FORMAT_INT64) {
