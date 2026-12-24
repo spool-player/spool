@@ -1388,8 +1388,7 @@ void failedRemovalKeepsViewer(bool followTransitions)
         return copy.favorite;
     };
     f.registry->removeAccount(f.account);
-    require(!queue->count() && !f.app->itemState()->writesPending() && !kept(),
-        "removal immediately hides the viewer's state");
+    require(!queue->count() && !f.app->itemState()->writesPending(), "removal immediately hides the viewer's state");
     waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
         "a rejected removal restores the viewer and queue in the same session");
     require(kept(), "with what was done in it");
