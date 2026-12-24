@@ -491,6 +491,31 @@ TestCase {
         compare(Boolean(option("download")), data.shown)
     }
 
+    function test_seasonAndSeriesDownload_data() {
+        return [
+                    {
+                        tag: "Season",
+                        label: "Download season…"
+                    },
+                    {
+                        tag: "Series",
+                        label: "Download all episodes…"
+                    }
+                ]
+    }
+    function test_seasonAndSeriesDownload(data) {
+        downloads.supported = true
+        downloads.enabled = true
+        sources.canDownload = true
+        open({
+                 title: "Orbital Watch",
+                 movieId: "fixture-show",
+                 itemType: data.tag
+             })
+        settle()
+        compare(option("download").label, data.label)
+    }
+
     function test_collectionEditingNeedsContainerSupport() {
         open(undefined, {
                  containerId: "fixture-collection"

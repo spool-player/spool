@@ -8,7 +8,7 @@ namespace Spool {
 // Pure boundary policy: no network, QObject, clock, or logging side effects.
 class UserErrorFormatter final {
 public:
-    enum class Context { General, Playback, Update };
+    enum class Context { General, Playback, Update, Download };
     // The class of a problem, as diagnostics count it. Names are stable report values.
     enum class Category {
         Timeout,

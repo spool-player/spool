@@ -12,6 +12,7 @@ function about(item) {
         "title": String(item.title || ""),
         "type": String(item.itemType || ""),
         "year": Number(item.year || 0),
+        "seriesId": String(item.seriesId || ""),
         "seriesName": String(item.seriesName || ""),
         "seasonNumber": Number(item.seasonNumber || 0),
         "episodeNumber": Number(item.episodeNumber || 0),
@@ -26,13 +27,49 @@ function about(item) {
 function phase(job) {
     const state = String(job && job.state || "")
     if (state === "complete")
-        return job.error ? "failed" : "done"
+        return job.missing === "file" ? "failed" : "done"
     return state === "cancelled" ? "" : state
 }
 
 function percent(job) {
     const total = Number(job && job.total)
     return total > 0 ? Math.min(100, Math.floor(Number(job.received) / total * 100)) : -1
+}
+
+// "Wait", "run" and "pause" all still have something to fetch.
+function unfinished(job) {
+    return ["queued", "preparing", "downloading", "paused"].indexOf(String(job.state)) >= 0
+}
+
+function ended(job) {
+    return job.state === "failed" || job.state === "cancelled"
+}
+
+// The list's rows: titles of one series stand together under its name, where
+// its first one is, when there is more than one of them.
+function grouped(jobs) {
+    const bySeries = {}
+    for (const job of jobs) {
+        if (job.series)
+            (bySeries[job.series] = bySeries[job.series] || []).push(job)
+    }
+    const rows = []
+    for (const job of jobs) {
+        const series = bySeries[job.series]
+        if (!series || series.length < 2) {
+            rows.push(job)
+        } else if (series[0] === job) {
+            const done = series.filter(item => phase(item) === "done").length
+            rows.push({
+                          "id": "series:" + job.series,
+                          "section": true,
+                          "title": job.series + " \u00B7 " + done + " of " + series.length,
+                          "spoken": job.series + ", " + done + " of " + series.length + " downloaded"
+                      })
+            rows.push(...series)
+        }
+    }
+    return rows
 }
 
 // The details page's button.

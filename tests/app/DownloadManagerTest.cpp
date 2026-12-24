@@ -28,6 +28,11 @@
 #include <iostream>
 #include <mpv/client.h>
 
+#ifdef Q_OS_LINUX
+#include <sys/inotify.h>
+#include <unistd.h>
+#endif
+
 namespace {
 using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message)
@@ -93,6 +98,49 @@ void decodeOffline(const QString& url)
                                   .toUtf8();
     require(loaded && decoded && ended && endReason == MPV_END_FILE_REASON_EOF && endError == 0, result.constData());
 }
+}
+
+namespace {
+// How often a file in this folder was replaced since the last count.
+class SavesOf {
+public:
+#ifdef Q_OS_LINUX
+    SavesOf(const QString& folder, const QByteArray& name)
+        : m_name(name)
+        , m_descriptor(inotify_init1(IN_NONBLOCK))
+    {
+        require(inotify_add_watch(m_descriptor, QFile::encodeName(folder).constData(), IN_MOVED_TO) >= 0,
+            "the download list folder can be watched");
+    }
+    ~SavesOf()
+    {
+        ::close(m_descriptor);
+    }
+    int count()
+    {
+        int saves = 0;
+        alignas(inotify_event) char buffer[4096];
+        for (ssize_t size = 0; (size = ::read(m_descriptor, buffer, sizeof buffer)) > 0;) {
+            for (ssize_t at = 0; at < size;) {
+                const auto *event = reinterpret_cast<const inotify_event *>(buffer + at);
+                saves += event->len > 0 && m_name == event->name;
+                at += ssize_t(sizeof(inotify_event)) + event->len;
+            }
+        }
+        return saves;
+    }
+
+private:
+    QByteArray m_name;
+    int m_descriptor;
+#else
+    SavesOf(const QString&, const QByteArray&) { }
+    int count()
+    {
+        return 1;
+    }
+#endif
+};
 }
 
 SPOOL_TEST_MAIN("download-manager")
@@ -286,11 +334,35 @@ export function createSource(config, sourceHost) {
                 return {item:{id:args.itemId,title:'Part One / Part Two',type:'Episode',seriesName:'Split Show',season:1,episode:1,episodeEnd:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
             if (args.itemId === 'multi-ep-2')
                 return {item:{id:args.itemId,title:'Part Two',type:'Episode',seriesName:'Split Show',season:1,episode:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
-            return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:'Movie',runtimeTicks:'10000000'}};
+            if (args.itemId === 'queue-episode')
+                return {item:{id:args.itemId,title:'Station Keeping',type:'Episode',seriesName:'Orbital Watch',season:1,episode:2}};
+            if (args.itemId === 'queue-film')
+                return {item:{id:args.itemId,title:'Fallen Garden',type:'Movie',year:2003}};
+            if (args.itemId === 'queue-track')
+                return {item:{id:args.itemId,title:'Prelude for Rain',type:'Audio',albumArtist:'Klara Lin'}};
+            const episode = args.itemId.indexOf('queue-show-') === 0;
+            return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:episode ? 'Episode' : 'Movie',seriesName:episode ? 'Orbital Watch' : '',runtimeTicks:'10000000'}};
+        },
+        episodes: function(args) {
+            // A special, a title without a file and an episode that will be
+            // refused stand among the ordinary ones.
+            const rows = [
+                {id:'queue-show-0',title:'Behind the Scenes',season:0,episode:1},
+                {id:'queue-show-1',title:'Pilot',season:1,episode:1},
+                {id:'queue-show-2',title:'Station Keeping',season:1,episode:2},
+                {id:'queue-show-3',title:'Unaired',season:1,episode:3,playable:false},
+                {id:'refused-download_forbidden',title:'Long Watch',season:1,episode:4},
+                {id:'queue-show-5',title:'Drift',season:2,episode:1}
+            ];
+            return {exhausted:true,items:rows.filter(function(row) { return !args.seasonId || args.seasonId === 'season-' + row.season; }).map(function(row) {
+                return Object.assign({type:'Episode',seriesName:'Orbital Watch',playable:true,variants:[{id:'file-' + row.id,sizeBytes:'1000'}]}, row);
+            })};
         },
         download: function(args, host) {
             if (args.itemId === 'resume-no-space')
                 return {url:config.origin + '/resume-no-space.mp4',container:'mp4',size:'9000000000000000',headers:{Authorization:'Download account-secret'},cleanup:{id:args.itemId}};
+            if (args.itemId.indexOf('refused-') === 0)
+                throw new Error(args.itemId.slice(8));
             if (args.itemId.indexOf('picker-') === 0) {
                 if (!args.variantId)
                     return {pick:{kind:'download',variants:[{id:'edition',label:'Edition'}]}};
@@ -478,7 +550,10 @@ export function createSource(config, sourceHost) {
         downloads->start(noSpaceItem, hub.downloadOptions(noSpaceItem).front().toMap());
         waitUntil([&] { return downloads->statusFor(noSpaceItem).value("state") == "failed"; },
             "known oversized download fails its storage preflight");
-        require(downloads->statusFor(noSpaceItem).value("error").toString().contains("free space")
+        require(downloads->statusFor(noSpaceItem)
+                    .value("error")
+                    .toString()
+                    .startsWith("Not enough space: needs 8185.5 TB, ")
                 && requests["/resume-no-space.mp4"].isEmpty(),
             "storage preflight explains the problem before making a media request");
         downloads->remove(idFor(noSpaceItem));
@@ -591,6 +666,112 @@ export function createSource(config, sourceHost) {
             unsaved.remove(unsaved.statusFor(item).value("id").toString());
             require(QDir(destination).entryList({ "*.mp4" }, QDir::Files).isEmpty(), "the kept file can be removed");
         }
+    }
+    // The list a viewer reads: what each file is, why one failed, and a whole
+    // list called off or tidied in one save.
+    {
+        const QString listFolder = root.filePath("list-ledger");
+        DownloadManager downloads(&hub, listFolder);
+        downloads.setDestination(QUrl::fromLocalFile(destination));
+        const auto begin = [&](const QString& name) {
+            const QString item = hub.scoped(account, name);
+            downloads.start(item, hub.downloadOptions(item).front().toMap());
+            return item;
+        };
+        const QList<std::pair<QString, QString>> labels {
+            { "queue-episode", QString::fromUtf8("Orbital Watch · S01E02 · Station Keeping") },
+            { "queue-film", "Fallen Garden (2003)" },
+            { "queue-track", QString::fromUtf8("Klara Lin · Prelude for Rain") },
+        };
+        for (const auto& [name, label] : labels) {
+            const QString item = begin(name);
+            waitUntil([&] { return downloads.statusFor(item).value("state") == "downloading"; }, "a title starts");
+            require(downloads.statusFor(item).value("title") == label, "a row says what the file is without artwork");
+            downloads.cancel(downloads.statusFor(item).value("id").toString());
+        }
+        const QList<std::pair<QString, QString>> refusals {
+            { "refused-download_forbidden", "This server does not let this account download." },
+            { "refused-http_401", "Sign in again to download this." },
+            { "refused-network_error", "Connection lost. Resume to carry on." },
+        };
+        for (const auto& [name, sentence] : refusals) {
+            const QString item = begin(name);
+            waitUntil([&] { return downloads.statusFor(item).value("state") == "failed"; }, "a refusal fails");
+            require(downloads.statusFor(item).value("error") == sentence, "a refused download says why");
+        }
+        for (int index = 0; index < 4; ++index)
+            begin(QStringLiteral("queue-bulk-%1").arg(index));
+        int changes = 0;
+        QObject::connect(&downloads, &DownloadManager::changed, &downloads, [&] { ++changes; });
+        SavesOf saves(listFolder, "downloads.json");
+        downloads.cancelAll();
+        require(changes == 1 && saves.count() == 1, "cancelling every download saves and redraws once");
+        for (const auto& value : downloads.jobs())
+            require(value.toMap().value("state") == "cancelled" || value.toMap().value("state") == "failed",
+                "Cancel all ends what was unfinished and leaves failures as they are");
+        changes = 0;
+        downloads.clearFinished();
+        require(changes == 1 && saves.count() == 1 && downloads.jobs().isEmpty(),
+            "removing every failed download saves and redraws once");
+    }
+    // A whole series is asked for once and ends with one message.
+    {
+        const QString showLedger = root.filePath("show-ledger");
+        DownloadManager downloads(&hub, showLedger);
+        downloads.setDestination(QUrl::fromLocalFile(destination));
+        QStringList announced;
+        QStringList toasts;
+        QObject::connect(&downloads, &DownloadManager::announced, &downloads,
+            [&](const QString& message) { announced.append(message); });
+        QObject::connect(&downloads, &DownloadManager::toastRequested, &downloads,
+            [&](const QString& message, bool) { toasts.append(message); });
+        const auto item = [&](const char *name) { return hub.scoped(account, QString::fromLatin1(name)); };
+        const auto episodeState = [&](const char *name) { return downloads.statusFor(item(name)).value("state"); };
+        const auto finishEpisode = [&](const QByteArray& path) {
+            waitUntil([&] { return bool(queuedSockets.value(path)); }, "an episode's transfer starts");
+            queuedSockets.value(path)->write(media.mid(64));
+            queuedSockets.value(path)->disconnectFromHost();
+        };
+        const QVariantMap original = hub.downloadOptions(item("show")).front().toMap();
+        queueRequests.clear();
+        downloads.start(item("queue-show-1"), original);
+        finishEpisode("/queue-show-1.mp4");
+        waitUntil([&] { return episodeState("queue-show-1") == "complete"; }, "one episode is already here");
+        announced.clear();
+        toasts.clear();
+
+        const auto counted = [&] { return downloads.selectionEpisodes().value("total").toInt() > 0; };
+        downloads.open(item("season-1"), { { "type", "Season" }, { "seriesId", item("show") } });
+        waitUntil(counted, "a season's episodes are counted");
+        require(downloads.selectionEpisodes()
+                == QVariantMap { { "total", 3 }, { "present", 1 }, { "bytes", qint64(2000) } },
+            "a season says how many episodes it has, how many are here and what the rest needs");
+        downloads.open(item("show"), { { "type", "Series" } });
+        waitUntil([&] { return downloads.selectionEpisodes().value("total").toInt() == 5; }, "a series is counted");
+
+        SavesOf saves(showLedger, "downloads.json");
+        downloads.startEpisodes(original);
+        QStringList order;
+        for (const auto& job : downloads.jobs())
+            order.append(SourceHub::rawId(job.toMap().value("itemId").toString()));
+        require(order
+                == QStringList(
+                    { "queue-show-1", "queue-show-2", "refused-download_forbidden", "queue-show-5", "queue-show-0" }),
+            "a series queues one download per episode in watching order, specials last, without what is here");
+        require(announced == QStringList { "Downloading 4 episodes of Orbital Watch" } && !downloads.opened(),
+            "the viewer is told once and is back on the page");
+        require(saves.count() <= 3, "a series is saved once, not once per episode");
+
+        for (const QByteArray path : { "/queue-show-2.mp4", "/queue-show-5.mp4", "/queue-show-0.mp4" })
+            finishEpisode(path);
+        waitUntil([&] { return announced.size() > 1; }, "the end of a series is announced");
+        require(
+            announced.size() == 2 && announced.back() == "Orbital Watch: 3 downloaded, 1 failed" && toasts.isEmpty(),
+            "a series ends with one message whatever failed in it");
+        require(episodeState("refused-download_forbidden") == "failed" && episodeState("queue-show-0") == "complete",
+            "one refused episode does not stop the others");
+        for (const auto& job : downloads.jobs())
+            downloads.remove(job.toMap().value("id").toString());
     }
     const int resumableReleases = releases;
     const int resumableRequests = authenticated;

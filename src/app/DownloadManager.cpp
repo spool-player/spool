@@ -1,8 +1,10 @@
 #include "DownloadManager.h"
 #include "../common/AsyncTask.h"
+#include "../common/ByteSize.h"
 #include "../common/HttpRequest.h"
 #include "../common/StorageSpace.h"
 #include "../common/TlsTrust.h"
+#include "../common/UserErrorFormatter.h"
 #include "../platform/AndroidDownloadStorage.h"
 #include "../provider/SourceHub.h"
 #include <QByteArrayView>
@@ -50,7 +52,11 @@ struct DownloadManager::Job {
     QString error;
     qint64 received = 0;
     qint64 total = -1;
+    // Downloads asked for together end with one message.
+    QString batch;
     bool unavailable = false;
+    // Unavailable although its folder is there: deleted, not unplugged.
+    bool gone = false;
     bool stopped = false;
     bool checked = false;
     bool headersChecked = false;
@@ -181,6 +187,59 @@ DownloadManager::~DownloadManager()
     m_network->setParent(nullptr);
     m_network->deleteLater();
 }
+namespace {
+    // What a file is called wherever the row stands alone, without artwork.
+    QString labelOf(const QString& title, const QVariantMap& about)
+    {
+        const auto text = [&about](const char *key) { return about.value(QLatin1String(key)).toString(); };
+        const auto number = [&about](const char *key) { return about.value(QLatin1String(key)).toInt(); };
+        MovieItem item;
+        item.itemType = text("type");
+        item.seasonNumber = number("seasonNumber");
+        item.episodeNumber = number("episodeNumber");
+        item.episodeNumberEnd = number("episodeNumberEnd");
+        QStringList parts;
+        if (item.itemType == QStringLiteral("Episode"))
+            parts = { text("seriesName"), itemEpisodeCode(item), title };
+        else if (item.itemType == QStringLiteral("Audio"))
+            parts = { text("artist"), title };
+        else if (item.itemType == QStringLiteral("Movie") && number("year") > 0)
+            parts = { QStringLiteral("%1 (%2)").arg(title).arg(number("year")) };
+        else
+            parts = { title };
+        parts.removeAll(QString());
+        return parts.join(QStringLiteral(" \u00B7 "));
+    }
+
+    QVariantMap metadataOf(const MovieItem& item)
+    {
+        return { { QStringLiteral("title"), item.title }, { QStringLiteral("type"), item.itemType },
+            { QStringLiteral("overview"), item.overview }, { QStringLiteral("year"), item.year },
+            { QStringLiteral("runtimeTicks"), QString::number(item.runtimeTicks) },
+            { QStringLiteral("seriesName"), item.seriesName }, { QStringLiteral("seasonNumber"), item.seasonNumber },
+            { QStringLiteral("episodeNumber"), item.episodeNumber },
+            { QStringLiteral("episodeNumberEnd"), item.episodeNumberEnd },
+            { QStringLiteral("artist"), item.albumArtist }, { QStringLiteral("mediaFileId"), item.mediaFileId },
+            { QStringLiteral("coveredItemIds"), itemCoveredIds(item) },
+            { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) } };
+    }
+
+    // Its folder is there and it is not. An unplugged drive takes the folder too.
+    bool fileIsGone(const QString& path)
+    {
+        const QFileInfo file(path);
+        return !path.startsWith(QStringLiteral("content://")) && !file.exists() && file.dir().exists();
+    }
+}
+
+qint64 DownloadManager::freeBytes() const
+{
+    if (AndroidDownloadStorage::isTree(QUrl(m_destination)))
+        return -1;
+    const qint64 available = StorageSpace::availableBytes(m_destination);
+    return available < 0 ? -1 : std::max<qint64>(0, available - StorageSpace::LowThresholdBytes);
+}
+
 QVariantList DownloadManager::jobs() const
 {
     if (m_jobsSnapshotValid)
@@ -190,8 +249,17 @@ QVariantList DownloadManager::jobs() const
     for (const auto& id : m_order) {
         const auto job = m_jobs.value(id);
         rows.push_back(QVariantMap { { QStringLiteral("id"), id }, { QStringLiteral("itemId"), job->itemId },
-            { QStringLiteral("title"), job->title }, { QStringLiteral("state"), job->state },
-            { QStringLiteral("error"), job->unavailable ? tr("Drive not connected or file unavailable.") : job->error },
+            { QStringLiteral("title"), labelOf(job->title, job->metadata) },
+            { QStringLiteral("series"), job->metadata.value(QStringLiteral("seriesName")).toString() },
+            { QStringLiteral("state"), job->state },
+            { QStringLiteral("missing"),
+                job->gone              ? QStringLiteral("file")
+                    : job->unavailable ? QStringLiteral("drive")
+                                       : QString() },
+            { QStringLiteral("error"),
+                job->gone              ? tr("The file is no longer on this device.")
+                    : job->unavailable ? tr("Drive not connected or file unavailable.")
+                                       : job->error },
             { QStringLiteral("received"), job->received }, { QStringLiteral("total"), job->total },
             { QStringLiteral("quality"), job->option.value(QStringLiteral("label")) } });
     }
@@ -222,12 +290,14 @@ void DownloadManager::setEnabled(bool enabled)
     const QPointer<DownloadManager> guard(this);
     m_enabled = enabled;
     if (!enabled) {
-        const auto ids = m_order;
-        for (const auto& id : ids) {
-            pause(id);
+        bool paused = false;
+        for (const auto& id : QStringList(m_order)) {
+            paused = pauseJob(m_jobs.value(id)) || paused;
             if (!guard)
                 return;
         }
+        if (paused)
+            persist();
     } else
         m_problem.clear();
     if (guard)
@@ -251,11 +321,14 @@ void DownloadManager::open(const QString& itemId, const QVariantMap& about)
     // when Downloads is opened, without polling or restarting a transfer.
     QList<std::shared_ptr<Job>> returned;
     for (const auto& job : m_jobs) {
-        if (job->unavailable && QFile(job->path).open(QIODevice::ReadOnly)) {
-            job->unavailable = false;
+        if (!job->unavailable)
+            continue;
+        job->unavailable = !QFile(job->path).open(QIODevice::ReadOnly);
+        job->gone = job->unavailable && fileIsGone(job->path);
+        if (!job->unavailable)
             returned.append(job);
-        }
     }
+    m_jobsSnapshotValid = false;
     if (!returned.isEmpty()) {
         resolveCanonicalPathsAsync(returned);
         const QPointer<DownloadManager> guard(this);
@@ -270,6 +343,7 @@ void DownloadManager::open(const QString& itemId, const QVariantMap& about)
     m_selectionAbout = itemId.isEmpty() ? QVariantMap {} : about;
     m_opened = true;
     emit openedChanged();
+    loadSelectionEpisodes();
 }
 void DownloadManager::close()
 {
@@ -277,6 +351,7 @@ void DownloadManager::close()
     m_selectionItemId.clear();
     m_selectionAbout.clear();
     emit openedChanged();
+    loadSelectionEpisodes();
 }
 namespace {
 
@@ -348,25 +423,44 @@ void DownloadManager::mergeFile(Job& job, const QStringList& itemIds, const QStr
     if (job.metadata.value(QStringLiteral("mediaFileId")).toString().isEmpty() && !mediaFileId.isEmpty())
         job.metadata.insert(QStringLiteral("mediaFileId"), mediaFileId);
 }
-void DownloadManager::start(const QString& itemId, const QVariantMap& option, const QVariantMap& about)
+bool DownloadManager::refuseStart()
 {
-    if (!supported() || itemId.isEmpty())
-        return;
     const QPointer<DownloadManager> guard(this);
     if (!m_enabled) {
         m_problem = tr("Enable Allow downloads in Settings → Downloads first.");
         emit changed();
         if (guard)
             emit toastRequested(m_problem, true);
-        return;
+        return true;
     }
     if (const QString notice = lockedNotice(); !notice.isEmpty()) {
         m_problem = notice;
         emit changed();
         if (guard)
             emit toastRequested(notice, true);
-        return;
+        return true;
     }
+    return false;
+}
+std::shared_ptr<DownloadManager::Job> DownloadManager::addJob(
+    const QString& itemId, const QVariantMap& option, const QVariantMap& about)
+{
+    auto job = std::make_shared<Job>();
+    job->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    job->itemId = itemId;
+    job->title = about.value(QStringLiteral("title"), tr("Preparing download…")).toString();
+    job->destination = m_destination;
+    job->option = option;
+    job->metadata = about;
+    m_jobs.insert(job->id, job);
+    m_order.push_back(job->id);
+    return job;
+}
+void DownloadManager::start(const QString& itemId, const QVariantMap& option, const QVariantMap& about)
+{
+    if (!supported() || itemId.isEmpty() || refuseStart())
+        return;
+    const QPointer<DownloadManager> guard(this);
     const QVariantMap known = itemId == m_selectionItemId ? m_selectionAbout : about;
     const QStringList itemIds = withItem(itemId, known.value(QStringLiteral("coveredItemIds")).toStringList());
     const QString mediaFileId = known.value(QStringLiteral("mediaFileId")).toString();
@@ -384,15 +478,7 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option, co
         emit changed();
         return;
     }
-    auto job = std::make_shared<Job>();
-    job->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    job->itemId = itemId;
-    job->title = known.value(QStringLiteral("title"), tr("Preparing download…")).toString();
-    job->destination = m_destination;
-    job->option = option;
-    job->metadata = known;
-    m_jobs.insert(job->id, job);
-    m_order.push_back(job->id);
+    const auto job = addJob(itemId, option, known);
     m_selectionItemId.clear();
     const int generation = job->generation;
     emit openedChanged();
@@ -404,8 +490,113 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option, co
     }
     m_queue.push_back(job->id);
     emit changed();
+    if (guard && !m_opened)
+        emit announced(tr("Downloading %1").arg(labelOf(job->title, job->metadata)));
     if (guard)
         startQueued();
+}
+void DownloadManager::startEpisodes(const QVariantMap& option)
+{
+    if (!supported() || refuseStart() || !m_sources
+        || !m_sources->downloadOptions(m_selectionItemId).contains(QVariant(option)))
+        return;
+    const QString batch = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QString series;
+    int added = 0;
+    for (const auto& item : m_episodes) {
+        if (liveJobFor(withItem(item.id, itemCoveredIds(item)), item.mediaFileId, {}))
+            continue;
+        const auto job = addJob(item.id, option, metadataOf(item));
+        job->batch = batch;
+        m_queue.push_back(job->id);
+        series = item.seriesName;
+        ++added;
+    }
+    const QPointer<DownloadManager> guard(this);
+    close();
+    if (!guard || added == 0)
+        return;
+    persist();
+    emit changed();
+    if (guard)
+        emit announced(added == 1 ? tr("Downloading 1 episode of %1").arg(series)
+                                  : tr("Downloading %1 episodes of %2").arg(added).arg(series));
+    if (guard)
+        startQueued();
+}
+void DownloadManager::loadSelectionEpisodes()
+{
+    m_episodes.clear();
+    m_selectionEpisodes.clear();
+    const int request = ++m_episodesRequest;
+    const QString type = m_selectionAbout.value(QStringLiteral("type")).toString();
+    const bool season = type == QStringLiteral("Season");
+    if (m_sources && !m_selectionItemId.isEmpty() && (season || type == QStringLiteral("Series"))) {
+        m_selectionEpisodes = { { QStringLiteral("loading"), true } };
+        const QString series
+            = season ? m_selectionAbout.value(QStringLiteral("seriesId")).toString() : m_selectionItemId;
+        Async::runScoped(
+            this,
+            m_sources->fetchEpisodes(
+                series, season ? m_selectionItemId : QString(), QStringLiteral("download-episodes")),
+            [this, request](std::vector<MovieItem> items) {
+                if (request != m_episodesRequest)
+                    return;
+                // Not aired yet, or a source that can only describe it.
+                std::erase_if(items,
+                    [](const MovieItem& item) { return item.isVirtualItem || !item.playable || !item.isPlayable(); });
+                // Specials come after the seasons they stand beside.
+                std::stable_partition(
+                    items.begin(), items.end(), [](const MovieItem& item) { return item.seasonNumber != 0; });
+                m_episodes = std::move(items);
+                countSelectionEpisodes();
+            },
+            [this, request](const std::exception_ptr&) {
+                if (request != m_episodesRequest)
+                    return;
+                m_selectionEpisodes = { { QStringLiteral("failed"), true } };
+                emit selectionEpisodesChanged();
+            },
+            "download episodes");
+    }
+    emit selectionEpisodesChanged();
+}
+void DownloadManager::countSelectionEpisodes()
+{
+    int present = 0;
+    qint64 bytes = 0;
+    bool sized = true;
+    for (const auto& item : m_episodes) {
+        if (liveJobFor(withItem(item.id, itemCoveredIds(item)), item.mediaFileId, {})) {
+            ++present;
+            continue;
+        }
+        const qint64 size = item.mediaSources.isEmpty() ? 0 : item.mediaSources.front().size;
+        sized = sized && size > 0;
+        bytes += size;
+    }
+    m_selectionEpisodes = { { QStringLiteral("total"), int(m_episodes.size()) }, { QStringLiteral("present"), present },
+        { QStringLiteral("bytes"), sized ? bytes : 0 } };
+    emit selectionEpisodesChanged();
+}
+void DownloadManager::announceBatch(const Job& ended)
+{
+    int done = 0;
+    int failed = 0;
+    for (const auto& job : m_jobs) {
+        if (job->batch != ended.batch)
+            continue;
+        if (!job->stopped)
+            return;
+        done += job->state == QStringLiteral("complete");
+        failed += job->state == QStringLiteral("failed");
+    }
+    const QString series = ended.metadata.value(QStringLiteral("seriesName")).toString();
+    if (failed > 0)
+        emit announced(tr("%1: %2 downloaded, %3 failed").arg(series).arg(done).arg(failed));
+    else
+        emit announced(done == 1 ? tr("%1: 1 episode downloaded").arg(series)
+                                 : tr("%1: %2 episodes downloaded").arg(series).arg(done));
 }
 void DownloadManager::startQueued()
 {
@@ -438,7 +629,9 @@ void DownloadManager::startQueued()
                         guard->cancel(job->id);
                     else
                         guard->finish(job,
-                            guard->tr("Could not prepare download. Check the account and server, then retry."), true);
+                            UserErrorFormatter::format(
+                                QString::fromUtf8(error.what()), UserErrorFormatter::Context::Download),
+                            true);
                 });
         if (!guard)
             return;
@@ -464,14 +657,9 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         job->itemId, job->metadata.value(QStringLiteral("coveredItemIds")).toStringList() + itemCoveredIds(item));
     const QString mediaFileId
         = item.mediaFileId.isEmpty() ? job->metadata.value(QStringLiteral("mediaFileId")).toString() : item.mediaFileId;
-    job->metadata = { { QStringLiteral("title"), item.title }, { QStringLiteral("type"), item.itemType },
-        { QStringLiteral("overview"), item.overview }, { QStringLiteral("year"), item.year },
-        { QStringLiteral("runtimeTicks"), QString::number(item.runtimeTicks) },
-        { QStringLiteral("seriesName"), item.seriesName }, { QStringLiteral("seasonNumber"), item.seasonNumber },
-        { QStringLiteral("episodeNumber"), item.episodeNumber },
-        { QStringLiteral("episodeNumberEnd"), item.episodeNumberEnd }, { QStringLiteral("mediaFileId"), mediaFileId },
-        { QStringLiteral("coveredItemIds"), coveredIds },
-        { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) } };
+    job->metadata = metadataOf(item);
+    job->metadata.insert(QStringLiteral("mediaFileId"), mediaFileId);
+    job->metadata.insert(QStringLiteral("coveredItemIds"), coveredIds);
     job->metadata.insert(QStringLiteral("container"), previousContainer);
     // Only the details name the file when the item arrived alone, as from
     // search. Fold this job into one already holding that file.
@@ -484,7 +672,9 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         m_order.removeAll(job->id);
         persist();
         emit changed();
-        if (guard)
+        if (guard && !job->batch.isEmpty())
+            announceBatch(*job);
+        else if (guard)
             emit toastRequested(tr("This file is already in Downloads."), false);
         if (guard)
             startQueued();
@@ -504,6 +694,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         job->option.value(QStringLiteral("maxHeight")).toInt(), {} };
     if (item.mediaSources.size() == 1)
         request.variantId = item.mediaSources.front().id;
+    request.firstVariant = !job->batch.isEmpty();
     DownloadPlan plan = co_await sources->negotiateDownload(request, job->id);
     if (!guard || job->stopped || job->generation != generation) {
         co_await release(sources, std::move(plan));
@@ -576,12 +767,12 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
     if (!job->temporary.startsWith(QStringLiteral("content://"))
         && !QDir().mkpath(QFileInfo(job->path).absolutePath())) {
         // A removable folder may only be unmounted: keep the part for a later resume.
-        finish(job, tr("Could not create the download folder."), true);
+        finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
         return;
     }
     job->file.setFileName(job->temporary);
     if (!job->file.open(QIODevice::ReadWrite)) {
-        finish(job, tr("Could not write to the download folder."), true);
+        finish(job, tr("Spool can no longer write to the download folder. Choose it again."), true);
         return;
     }
     job->received = job->file.size();
@@ -712,11 +903,14 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
             return;
         }
         if (status == 401 || status == 403)
-            finish(job, tr("Sign in again to download this item."), job->received > 0);
+            finish(job,
+                UserErrorFormatter::format(
+                    QStringLiteral("http_%1").arg(status), UserErrorFormatter::Context::Download),
+                job->received > 0);
         else if (status != 0 && status != 200 && status != 206)
             finish(job, tr("The server did not return a complete media file."), job->received > 0);
         else if (reply->error() != QNetworkReply::NoError)
-            finish(job, tr("Transfer interrupted. Check the network and resume the download."), job->received > 0);
+            finish(job, tr("Connection lost. Resume to carry on."), job->received > 0);
         else if (!job->headersChecked || job->received <= 0 || (job->total >= 0 && job->received != job->total)
             || (job->plan.size > 0 && job->received != job->plan.size)
             || (job->responseEnd >= 0 && job->received != job->responseEnd + 1))
@@ -833,11 +1027,14 @@ bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
         return true;
     // Leave the low-storage reserve free: on webOS and Android the download
     // folder shares a volume with accounts and settings.
-    const QStorageInfo storage(QFileInfo(job->temporary).absolutePath());
-    if (storage.isValid() && storage.isReady() && storage.bytesAvailable() >= 0
-        && storage.bytesAvailable()
-            < std::max<qint64>(0, job->total - job->received) + StorageSpace::LowThresholdBytes) {
-        finish(job, tr("Not enough free space in the download folder. Free up space or choose another folder."), true);
+    const qint64 needed = std::max<qint64>(0, job->total - job->received);
+    const qint64 available = StorageSpace::availableBytes(QFileInfo(job->temporary).absolutePath());
+    if (available >= 0 && available < needed + StorageSpace::LowThresholdBytes) {
+        finish(job,
+            tr("Not enough space: needs %1, %2 free.")
+                .arg(byteSizeLabel(needed),
+                    byteSizeLabel(std::max<qint64>(0, available - StorageSpace::LowThresholdBytes))),
+            true);
         return false;
     }
     return true;
@@ -924,37 +1121,48 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
     if (!guard)
         return;
     const QString state = job->state;
+    const QString label = labelOf(job->title, job->metadata);
     if (state == QStringLiteral("complete")) {
         resolveCanonicalPathsAsync({ job });
         emit libraryChanged();
-        if (guard)
-            emit toastRequested(listed ? tr("%1 downloaded. Available in Downloads offline.").arg(job->title)
-                                       : tr("%1 downloaded, but the download list could not be saved.").arg(job->title),
+        if (guard && (job->batch.isEmpty() || !listed))
+            emit toastRequested(listed ? tr("%1 downloaded. Available in Downloads offline.").arg(label)
+                                       : tr("%1 downloaded, but the download list could not be saved.").arg(label),
                 !listed);
-    } else if (state == QStringLiteral("failed")) {
-        emit toastRequested(tr("Download failed: %1").arg(job->title), true);
+    } else if (state == QStringLiteral("failed") && job->batch.isEmpty()) {
+        emit toastRequested(tr("Download failed: %1").arg(label), true);
     }
+    if (guard && !job->batch.isEmpty())
+        announceBatch(*job);
+    if (guard)
+        startQueued();
+}
+bool DownloadManager::pauseJob(const std::shared_ptr<Job>& job)
+{
+    if (!job || job->stopped)
+        return false;
+    const QPointer<DownloadManager> guard(this);
+    stop(job);
+    if (!guard)
+        return false;
+    job->file.close();
+    job->state = QStringLiteral("paused");
+    job->error.clear();
+    release(m_sources, std::move(job->plan)).then([] { });
+    return guard;
+}
+void DownloadManager::settle()
+{
+    const QPointer<DownloadManager> guard(this);
+    persist();
+    emit changed();
     if (guard)
         startQueued();
 }
 void DownloadManager::pause(const QString& id)
 {
-    const auto job = m_jobs.value(id);
-    if (!job || job->stopped)
-        return;
-    const QPointer<DownloadManager> guard(this);
-    stop(job);
-    if (!guard)
-        return;
-    job->file.close();
-    job->state = QStringLiteral("paused");
-    job->error.clear();
-    persist();
-    release(m_sources, std::move(job->plan)).then([] { });
-    if (guard)
-        emit changed();
-    if (guard)
-        startQueued();
+    if (pauseJob(m_jobs.value(id)))
+        settle();
 }
 void DownloadManager::resume(const QString& id)
 {
@@ -975,39 +1183,44 @@ void DownloadManager::resume(const QString& id)
     if (guard)
         startQueued();
 }
-void DownloadManager::cancel(const QString& id)
+bool DownloadManager::cancelJob(const std::shared_ptr<Job>& job)
 {
-    const auto job = m_jobs.value(id);
     if (!job || job->state == QStringLiteral("complete") || job->state == QStringLiteral("cancelled"))
-        return;
+        return false;
     const QPointer<DownloadManager> guard(this);
     stop(job);
     if (!guard)
-        return;
+        return false;
     discardPartial(job);
     job->state = QStringLiteral("cancelled");
     job->error.clear();
-    persist();
     release(m_sources, std::move(job->plan)).then([] { });
-    if (guard)
-        emit changed();
-    if (guard)
-        startQueued();
+    return guard;
+}
+void DownloadManager::cancel(const QString& id)
+{
+    if (cancelJob(m_jobs.value(id)))
+        settle();
 }
 void DownloadManager::retry(const QString& id)
 {
     const auto job = m_jobs.value(id);
-    if (!m_enabled || !job || !job->stopped || job->state == QStringLiteral("complete"))
+    if (!m_enabled || !job || !job->stopped || (job->state == QStringLiteral("complete") && !job->gone))
         return;
+    if (job->gone) {
+        job->unavailable = job->gone = false;
+        job->state = QStringLiteral("failed");
+        job->path.clear();
+        job->received = 0;
+    }
     if (job->state == QStringLiteral("cancelled"))
         job->state = QStringLiteral("failed");
     resume(id);
 }
-void DownloadManager::remove(const QString& id)
+bool DownloadManager::removeJob(const std::shared_ptr<Job>& job)
 {
-    const auto job = m_jobs.value(id);
     if (!job || !job->stopped)
-        return;
+        return false;
     const bool content = job->path.startsWith(QStringLiteral("content://"));
     // The drive or document may have returned since Downloads was opened, and
     // a drive can return read-only. Keep the row while its file is there. A
@@ -1017,13 +1230,19 @@ void DownloadManager::remove(const QString& id)
         && (content ? !job->unavailable : QFileInfo::exists(job->path))) {
         m_problem = tr("Could not remove the downloaded file.");
         emit changed();
-        return;
+        return false;
     }
     discardPartial(job);
     if (!job->path.isEmpty() && !content)
         QFile::remove(job->path + QStringLiteral(".spool.json"));
-    m_jobs.remove(id);
-    m_order.removeAll(id);
+    m_jobs.remove(job->id);
+    m_order.removeAll(job->id);
+    return true;
+}
+void DownloadManager::remove(const QString& id)
+{
+    if (!removeJob(m_jobs.value(id)))
+        return;
     persist();
     const QPointer<DownloadManager> guard(this);
     emit changed();
@@ -1032,29 +1251,29 @@ void DownloadManager::remove(const QString& id)
 }
 void DownloadManager::cancelAll()
 {
-    const bool startingQueued = m_startingQueued;
-    m_startingQueued = true;
     const QPointer<DownloadManager> guard(this);
-    const auto ids = m_order;
-    for (const auto& id : ids) {
-        cancel(id);
+    bool cancelled = false;
+    for (const auto& id : QStringList(m_order)) {
+        const auto job = m_jobs.value(id);
+        // A failed download has ended; "Remove failed" is for those.
+        if (job && job->state != QStringLiteral("failed"))
+            cancelled = cancelJob(job) || cancelled;
         if (!guard)
             return;
     }
-    m_startingQueued = startingQueued;
+    if (cancelled)
+        settle();
 }
 void DownloadManager::clearFinished()
 {
-    const QPointer<DownloadManager> guard(this);
-    const auto ids = m_order;
-    for (const auto& id : ids) {
+    bool removed = false;
+    for (const auto& id : QStringList(m_order)) {
         const auto job = m_jobs.value(id);
-        if (job && job->stopped
-            && (job->state == QStringLiteral("failed") || job->state == QStringLiteral("cancelled")))
-            remove(id);
-        if (!guard)
-            return;
+        if (job && (job->state == QStringLiteral("failed") || job->state == QStringLiteral("cancelled")))
+            removed = removeJob(job) || removed;
     }
+    if (removed)
+        settle();
 }
 namespace {
     QString canonicalOfflinePath(const QString& path)
@@ -1194,8 +1413,9 @@ bool DownloadManager::persist()
             { QStringLiteral("etag"), QString::fromLatin1(job->etag) },
             { QStringLiteral("lastModified"), QString::fromLatin1(job->lastModified) },
             { QStringLiteral("path"), job->path }, { QStringLiteral("temporary"), job->temporary },
-            { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("state"), job->state },
-            { QStringLiteral("error"), job->error }, { QStringLiteral("received"), QString::number(job->received) },
+            { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("batch"), job->batch },
+            { QStringLiteral("state"), job->state }, { QStringLiteral("error"), job->error },
+            { QStringLiteral("received"), QString::number(job->received) },
             { QStringLiteral("total"), QString::number(job->total) } }));
     }
     const QByteArray data = QJsonDocument(
@@ -1234,6 +1454,7 @@ void DownloadManager::restore()
         job->path = row.value(QStringLiteral("path")).toString();
         job->temporary = row.value(QStringLiteral("temporary")).toString();
         job->metadata = row.value(QStringLiteral("metadata")).toObject().toVariantMap();
+        job->batch = row.value(QStringLiteral("batch")).toString();
         job->state = row.value(QStringLiteral("state")).toString();
         job->error = row.value(QStringLiteral("error")).toString();
         job->received = row.value(QStringLiteral("received")).toString().toLongLong();
@@ -1250,6 +1471,7 @@ void DownloadManager::restore()
         }
         if (job->state == QStringLiteral("complete")) {
             job->unavailable = !QFile(job->path).open(QIODevice::ReadOnly);
+            job->gone = job->unavailable && fileIsGone(job->path);
             if (!job->unavailable)
                 complete.push_back(job);
         } else if (job->state == QStringLiteral("preparing") || job->state == QStringLiteral("downloading")

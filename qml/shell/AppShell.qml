@@ -1076,6 +1076,9 @@ KeyRouter {
 
     Connections {
         target: Downloads
+        function onAnnounced(message) {
+            toast.showAction(message, "View", () => root.openDownloads(""), toast.actionDurationMs, true)
+        }
         function onOpenedChanged() {
             if (Downloads.opened) {
                 if (!root.downloadsReturnFocus)
@@ -1318,6 +1321,9 @@ KeyRouter {
             TopBar {
                 id: navBar
                 openFilesAvailable: openMenu.available && !root.playerHoldsScreen
+                downloadsAvailable: Downloads.jobs.some(job => DownloadStatus.unfinished(job) || DownloadStatus.phase(
+                                                                   job) === "done")
+                onDownloadsRequested: root.openDownloads("", navBar)
                 openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left

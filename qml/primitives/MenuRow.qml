@@ -11,6 +11,8 @@ Item {
     property string label: ""
     property string detailObjectName: ""
     property string detail: ""
+    // A sentence worth reading whole may take more lines, and the row grows.
+    property int detailLines: 1
     property string iconName: ""
     property bool checked: false
     property bool section: false
@@ -34,12 +36,16 @@ Item {
     property bool stepperInvalid: false
 
     signal activated
+    signal held
     signal hovered
     signal decreaseRequested
     signal increaseRequested
     signal stepperAccepted(string text)
 
-    readonly property real baseRowHeight: section ? Metrics.scaled(34) : Math.max(minimumRowHeight, rowHeight)
+    readonly property real baseRowHeight: section ? Metrics.scaled(34) : Math.max(minimumRowHeight, rowHeight,
+                                                                                  detailLines > 1
+                                                                                  ? textColumn.implicitHeight
+                                                                                    + Metrics.scaled(20) : 0)
     readonly property real stepperButtonWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(root.compact ? 34 : 44))
     readonly property real stepperControlHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(root.compact ? 34 : 44))
     readonly property real stepperValueWidth: Math.max(root.stepperEditable ? Metrics.touchTargetPx : 0, Metrics.scaled(
@@ -113,6 +119,7 @@ Item {
             }
 
             ColumnLayout {
+                id: textColumn
                 Layout.fillWidth: true
                 spacing: Metrics.scaled(1)
 
@@ -132,7 +139,8 @@ Item {
                     text: root.detail
                     color: root.actionable ? Theme.textSecondary : Theme.textMuted
                     font.pixelSize: root.compact ? Metrics.metaSizePx + 1 : Metrics.metaSizePx + Metrics.scaled(1)
-                    maximumLineCount: 1
+                    maximumLineCount: root.detailLines
+                    wrapMode: root.detailLines > 1 ? Text.Wrap : Text.NoWrap
                     elide: Text.ElideRight
                 }
             }
@@ -308,5 +316,6 @@ Item {
         enabled: root.pointerActivationEnabled && root.actionable && !root.section && !root.stepperVisible
         gesturePolicy: TapHandler.DragThreshold
         onTapped: root.activated()
+        onLongPressed: root.held()
     }
 }

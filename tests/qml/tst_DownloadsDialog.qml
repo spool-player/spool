@@ -18,11 +18,15 @@ TestCase {
         id: downloads
         property var jobs: []
         property string selectionItemId: ""
+        property var selectionCoveredItemIds: []
+        property var selectionAbout: ({})
+        property var selectionEpisodes: ({})
         property bool enabled: true
         property bool mobile: false
         property bool canChooseFolder: true
         property string destination: "/downloads"
         property string problem: ""
+        property real freeBytes: -1
         property var calls: []
         function statusFor(id) {
             return jobs.find(job => job.itemId === id) || ({})
@@ -42,14 +46,33 @@ TestCase {
         function cancel(id) {
             calls = calls.concat(["cancel:" + id])
         }
+        function retry(id) {
+            calls = calls.concat(["retry:" + id])
+        }
+        function start(id, option) {
+            calls = calls.concat(["start:" + id + ":" + option.label])
+        }
+        function startEpisodes(option) {
+            calls = calls.concat(["startEpisodes:" + option.label])
+        }
+        function cancelAll() {
+            calls = calls.concat(["cancelAll"])
+        }
+        function clearFinished() {
+            calls = calls.concat(["clearFinished"])
+        }
+        function offlineItemId(id) {
+            return "offline:" + id
+        }
         function close() {
             calls = calls.concat(["close"])
         }
     }
     QtObject {
         id: sources
+        property var versions: []
         function downloadOptions(id) {
-            return []
+            return versions
         }
     }
     Component {
@@ -57,7 +80,11 @@ TestCase {
         Shell.DownloadsDialog {
             downloads: testCase.downloadController
             sources: testCase.sourceController
-            app: null
+            app: QtObject {
+                function playItemId(id) {
+                    downloads.calls = downloads.calls.concat(["play:" + id])
+                }
+            }
         }
     }
 
@@ -80,6 +107,11 @@ TestCase {
 
     function init() {
         downloads.calls = []
+        downloads.freeBytes = -1
+        downloads.selectionItemId = ""
+        downloads.selectionAbout = {}
+        downloads.selectionEpisodes = {}
+        sources.versions = []
         downloads.enabled = true
         downloads.jobs = [
                     {
@@ -116,7 +148,7 @@ TestCase {
         compare(downloads.calls, ["pause:job", "resume:job"])
         tryCompare(dialog, "selectedState", "queued")
         tryCompare(pause, "activeFocus", true)
-        verify(dialog.statusText(dialog.selectedJob).startsWith("Queued"))
+        verify(dialog.statusText(dialog.selectedJob).startsWith("Waiting"))
         verify(dialog.routeKey(Qt.Key_Right, "press", false))
         tryCompare(cancel, "activeFocus", true)
         verify(dialog.routeKey(Qt.Key_Left, "press", false))
@@ -143,6 +175,215 @@ TestCase {
         compare(list.count, 2)
         dialog.destroy()
         wait(0)
+    }
+
+    function job(id, state, more) {
+        return Object.assign({
+                                 id: id,
+                                 itemId: "item-" + id,
+                                 title: id,
+                                 state: state,
+                                 received: 0,
+                                 total: 0
+                             }, more || {})
+    }
+
+    function test_statusAndTap_data() {
+        return [
+                    {
+                        tag: "waiting",
+                        job: job("a", "queued"),
+                        status: "Waiting",
+                        calls: []
+                    },
+                    {
+                        tag: "preparing",
+                        job: job("a", "preparing"),
+                        status: "Preparing…",
+                        calls: []
+                    },
+                    {
+                        tag: "running",
+                        job: job("a", "downloading", {
+                                     received: 420,
+                                     total: 1000
+                                 }),
+                        status: "42% · 420 B of 1000 B",
+                        calls: []
+                    },
+                    {
+                        tag: "paused",
+                        job: job("a", "paused", {
+                                     received: 420,
+                                     total: 1000
+                                 }),
+                        status: "Paused · 420 B of 1000 B",
+                        calls: ["resume:a"]
+                    },
+                    {
+                        tag: "failed",
+                        job: job("a", "failed", {
+                                     error: "Sign in again to download this."
+                                 }),
+                        status: "Failed · Sign in again to download this.",
+                        calls: ["retry:a"]
+                    },
+                    {
+                        tag: "finished",
+                        job: job("a", "complete", {
+                                     received: 1000
+                                 }),
+                        status: "Downloaded · 1000 B",
+                        calls: ["close", "play:offline:a"]
+                    },
+                    {
+                        tag: "file gone",
+                        job: job("a", "complete", {
+                                     missing: "file",
+                                     error: "The file is no longer on this device."
+                                 }),
+                        status: "Failed · The file is no longer on this device.",
+                        calls: ["retry:a"]
+                    },
+                    {
+                        tag: "drive away",
+                        job: job("a", "complete", {
+                                     missing: "drive",
+                                     error: "Drive not connected or file unavailable."
+                                 }),
+                        status: "Drive not connected or file unavailable.",
+                        calls: []
+                    }
+                ]
+    }
+    function test_statusAndTap(data) {
+        downloads.jobs = [data.job]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(0))
+        const row = list.itemAtIndex(0)
+        compare(row.detail, data.status)
+        waitForRendering(dialog)
+        mouseClick(row)
+        compare(downloads.calls, data.calls)
+    }
+
+    // A tap plays a finished file, so deleting it needs another way to choose
+    // its row.
+    function test_holdingARowOnlySelectsIt() {
+        downloads.jobs = [job("a", "complete"), job("b", "complete")]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const list = findChild(dialog, "downloadsList")
+        tryVerify(() => list.itemAtIndex(1))
+        waitForRendering(dialog)
+        mousePress(list.itemAtIndex(1))
+        tryCompare(dialog, "selectedJobId", "b")
+        mouseRelease(list.itemAtIndex(1))
+        compare(downloads.calls, [])
+        verify(findChild(dialog, "removeDownloadButton").visible)
+    }
+
+    function test_seriesStandTogetherUnderOneHeading() {
+        const watch = {
+            series: "Orbital Watch"
+        }
+        downloads.jobs = [job("one", "complete", watch), job("film", "queued"), job("two", "queued", watch), job("alone",
+                                                                                                                 "queued", {
+                                                                                                                     series: "Tidal"
+                                                                                                                 })]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const list = findChild(dialog, "downloadsList")
+        tryCompare(list, "count", 5)
+        const rows = dialog.rows.map(row => row.title)
+        compare(rows, ["Orbital Watch · 1 of 2", "one", "two", "film", "alone"])
+        tryVerify(() => list.itemAtIndex(0))
+        verify(list.itemAtIndex(0).section)
+        compare(list.itemAtIndex(0).Accessible.name, "Orbital Watch, 1 of 2 downloaded")
+        compare(dialog.selectedJobId, "one", "a heading is never the selected row")
+        dialog.focusEntry()
+        dialog.routeKey(Qt.Key_Down, "press", false)
+        dialog.routeKey(Qt.Key_Down, "press", false)
+        compare(dialog.selectedJobId, "film")
+        for (let step = 0; step < 4; ++step)
+            dialog.routeKey(Qt.Key_Up, "press", false)
+        compare(dialog.selectedJobId, "one")
+    }
+
+    function test_summaryAndWholeListActions() {
+        const gigabyte = 1024 * 1024 * 1024
+        downloads.freeBytes = 31 * gigabyte
+        downloads.jobs = [job("a", "downloading", {
+                                  received: gigabyte,
+                                  total: 2 * gigabyte
+                              }), job("b", "queued"), job("c", "complete", {
+                                                              received: 14 * gigabyte
+                                                          }), job("d", "failed"), job("e", "cancelled")]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        compare(findChild(dialog, "downloadsSummary").text,
+                "1 downloading · 1 waiting · 14.0 GB on this device · 31.0 GB free")
+        const cancelAll = findChild(dialog, "cancelAllDownloadsButton")
+        const removeFailed = findChild(dialog, "removeFailedDownloadsButton")
+        verify(cancelAll.visible && removeFailed.visible)
+        cancelAll.clicked()
+        compare(downloads.calls, [], "the whole list is asked about first")
+        const question = () => findChild(dialog, "downloadsQuestion").item
+        tryVerify(question)
+        compare(question().title, "Cancel 2 downloads?")
+        compare(question().message, "1.0 GB downloaded so far will be discarded.")
+        question().accepted()
+        compare(downloads.calls, ["cancelAll"])
+        removeFailed.clicked()
+        tryVerify(question)
+        compare(question().title, "Remove 2 failed downloads from the list?")
+        question().accepted()
+        compare(downloads.calls, ["cancelAll", "clearFinished"])
+
+        downloads.jobs = [job("a", "queued"), job("c", "complete")]
+        verify(!cancelAll.visible, "one download has its own Cancel")
+        verify(!removeFailed.visible)
+    }
+
+    function test_wholeSeasonIsAskedAboutOnce() {
+        const gigabyte = 1024 * 1024 * 1024
+        downloads.freeBytes = 31 * gigabyte
+        downloads.selectionItemId = "season"
+        downloads.selectionAbout = {
+            title: "Season 1"
+        }
+        downloads.selectionEpisodes = {
+            loading: true
+        }
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const summary = findChild(dialog, "downloadsSummary")
+        const start = findChild(dialog, "startDownloadButton")
+        verify(!start.visible, "nothing to start before the episodes are known")
+        downloads.selectionEpisodes = {
+            total: 12,
+            present: 2,
+            bytes: 14 * gigabyte
+        }
+        tryVerify(() => start.visible)
+        compare(findChild(dialog, "downloadsTitle").text, "Download Season 1")
+        compare(summary.text, "12 episodes · 2 already in Downloads · about 14.0 GB · 31.0 GB free")
+        compare(start.text, "Download 10 episodes")
+
+        downloads.freeBytes = 9 * gigabyte
+        compare(summary.text, "Needs about 14.0 GB. 9.0 GB free.")
+        verify(start.visible, "the viewer may still try")
+        start.clicked()
+        compare(downloads.calls, ["startEpisodes:Original"])
+
+        downloads.selectionEpisodes = {
+            total: 12,
+            present: 12,
+            bytes: 0
+        }
+        verify(!start.visible)
     }
 
     function test_disabledDownloadsCannotResume() {

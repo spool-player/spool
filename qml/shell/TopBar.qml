@@ -21,6 +21,9 @@ FocusScope {
     property var shell
     property bool remoteMenuOpen: false
     property bool moreMenuOpen: false
+    // Something is on this device or on its way here.
+    property bool downloadsAvailable: false
+    signal downloadsRequested
     property bool openFilesAvailable: false
     property bool openFilesEnabled: true
     signal openFilesRequested
@@ -53,8 +56,8 @@ FocusScope {
     readonly property int railCellWidth: Math.max(Metrics.scaled(50), Metrics.touchTargetPx)
     readonly property int sideMargin: Metrics.scaled(14)
     readonly property real availableBarWidth: Math.max(0, width - sideMargin * 2)
-    readonly property int secondaryCount: (remoteVisible ? 1 : 0) + (groupVisible ? 1 : 0) + (openFilesAvailable ? 1 :
-                                                                                                                   0)
+    readonly property int secondaryCount: [remoteVisible, groupVisible, downloadsAvailable, openFilesAvailable].filter(
+        Boolean).length
     readonly property int allCellCount: railRepeater.count + secondaryCount
     readonly property int minCellWidth: Math.max(44, Metrics.touchTargetPx)
     readonly property bool overflowToMore: secondaryCount > 1 && availableBarWidth > 0 && availableBarWidth
@@ -83,6 +86,13 @@ FocusScope {
                           "detail": Group.enabled ? qsTr("Active") : "",
                           "enabled": true
                       })
+        if (downloadsAvailable)
+            list.push({
+                          "id": "downloads",
+                          "label": qsTr("Downloads"),
+                          "detail": "",
+                          "enabled": true
+                      })
         if (openFilesAvailable)
             list.push({
                           "id": "openFiles",
@@ -104,6 +114,8 @@ FocusScope {
             controls.push(remoteButton)
         if (groupVisible)
             controls.push(groupButton)
+        if (downloadsAvailable)
+            controls.push(downloadsButton)
         if (openFilesAvailable)
             controls.push(openFilesButton)
         return controls
@@ -183,6 +195,8 @@ FocusScope {
             openRemoteMenu()
         else if (entry.id === "group")
             openGroupMenu()
+        else if (entry.id === "downloads")
+            downloadsRequested()
         else if (entry.id === "openFiles")
             openFilesRequested()
     }
@@ -253,6 +267,8 @@ FocusScope {
             openRemoteMenu()
         else if (target === groupButton)
             openGroupMenu()
+        else if (target === downloadsButton)
+            downloadsRequested()
         else if (target === openFilesButton && openFilesEnabled)
             openFilesRequested()
     }
@@ -474,6 +490,26 @@ FocusScope {
                     border.width: Theme.focusBorderWidth
                     border.color: Theme.bgRaised
                 }
+            }
+        }
+
+        Item {
+            visible: !root.overflowToMore && root.downloadsAvailable
+            Layout.preferredWidth: visible ? root.cellWidth : 0
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            Layout.maximumHeight: root.height
+
+            IconButton {
+                id: downloadsButton
+                objectName: "shellDownloads"
+                anchors.centerIn: parent
+                width: root.buttonSize
+                height: Math.min(parent.height, root.buttonSize)
+                iconName: "download"
+                accessibleName: qsTr("Downloads")
+                railStyle: true
+                onClicked: root.downloadsRequested()
             }
         }
 

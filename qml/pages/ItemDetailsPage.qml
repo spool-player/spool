@@ -117,13 +117,15 @@ FocusScope {
                                                                          || []) : ({})
     }
     property int downloadSupportRevision: 0
+    readonly property bool downloadsEpisodes: item.itemType === "Season" || item.itemType === "Series"
     readonly property var downloadOptions: {
         void downloadSupportRevision
-        return Downloads.supported && Downloads.enabled && item.movieId && ItemTypes.isPlayable(item) ? Sources.downloadOptions(
-                                                                                                            String(item.movieId)) :
-                                                                                                        []
+        return Downloads.supported && Downloads.enabled && item.movieId && (ItemTypes.isPlayable(item)
+                                                                            || downloadsEpisodes)
+                ? Sources.downloadOptions(String(item.movieId)) : []
     }
-    readonly property bool showDownload: DownloadStatus.phase(downloadJob) !== "" || downloadOptions.length > 0
+    readonly property bool showDownload: item.itemType !== "Series" && (DownloadStatus.phase(downloadJob) !== ""
+                                                                        || downloadOptions.length > 0)
 
     readonly property bool hasProgress: Number(item.resumeTicks || 0) > 0 && Number(item.runtimeTicks || 0) > 0
     readonly property string lane: Metrics.lane(width)
@@ -1384,10 +1386,10 @@ FocusScope {
         ItemState.setFavorite(item.movieId, !favoriteState)
     }
 
-    // One version needs no question; anything already under way opens where it
+    // One version of one title needs no question; anything already under way opens where it
     // can be paused, played or deleted.
     function activateDownload() {
-        if (DownloadStatus.phase(downloadJob) === "" && downloadOptions.length === 1)
+        if (DownloadStatus.phase(downloadJob) === "" && downloadOptions.length === 1 && !downloadsEpisodes)
             Downloads.start(String(item.movieId), downloadOptions[0], DownloadStatus.about(item))
         else if (shell)
             shell.openDownloads(String(item.movieId), downloadAction, false, item)
@@ -1409,6 +1411,8 @@ FocusScope {
             options.push(playAllOption, shuffleOption)
         if (canEditCollection)
             options.push(collectionEditorOption)
+        if (downloadAllOption.visible)
+            options.push(downloadAllOption)
         for (let index = 0; index < providerActionOptions.count; ++index) {
             const option = providerActionOptions.itemAt(index)
             if (option)
@@ -1644,6 +1648,8 @@ FocusScope {
                 playDetailContext(true)
             else if (option === collectionEditorOption)
                 openCollectionEditor()
+            else if (option === downloadAllOption)
+                downloadAllOption.activated()
             else if (option === mediaInfoOption)
                 openMediaInfo()
             else if (option === letterboxdOption)
@@ -2264,7 +2270,8 @@ FocusScope {
                             id: downloadAction
                             objectName: "detailDownloadAction"
                             iconName: DownloadStatus.icon(root.downloadJob)
-                            label: DownloadStatus.label(root.downloadJob)
+                            label: root.item.itemType === "Season" ? "Download season" : DownloadStatus.label(
+                                                                         root.downloadJob)
                             checked: DownloadStatus.phase(root.downloadJob) === "done"
                             Binding on iconColor {
                                 when: DownloadStatus.phase(root.downloadJob) === "failed"
@@ -2899,6 +2906,18 @@ FocusScope {
                 iconName: "edit"
                 label: "Manage entries"
                 onActivated: root.openCollectionEditor()
+            }
+            MenuOption {
+                id: downloadAllOption
+                objectName: "detailDownloadAllAction"
+                enabled: visible
+                visible: root.item.itemType === "Series" && root.downloadOptions.length > 0
+                iconName: "download"
+                label: "Download all episodes…"
+                onActivated: {
+                    root.overflowOpen = false
+                    root.activateDownload()
+                }
             }
             AppText {
                 width: parent.width

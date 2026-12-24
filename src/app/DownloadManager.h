@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../common/StateFile.h"
+#include "../media/MediaTypes.h"
 #include "../provider/DownloadSource.h"
 #include <QHash>
 #include <QObject>
@@ -27,7 +28,14 @@ class DownloadManager final : public QObject {
     Q_PROPERTY(bool opened READ opened NOTIFY openedChanged)
     Q_PROPERTY(QString selectionItemId READ selectionItemId NOTIFY openedChanged)
     Q_PROPERTY(QStringList selectionCoveredItemIds READ selectionCoveredItemIds NOTIFY openedChanged)
+    Q_PROPERTY(QVariantMap selectionAbout READ selectionAbout NOTIFY openedChanged)
+    // For a season or a series being asked about: its episodes, or empty.
+    // loading, failed, total, present (already here or on their way),
+    // bytes (what the rest needs, 0 when the server does not say).
+    Q_PROPERTY(QVariantMap selectionEpisodes READ selectionEpisodes NOTIFY selectionEpisodesChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
+    // What a download can still use in the download folder, or -1 if unknown.
+    Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY changed)
 public:
     DownloadManager(
         SourceHub *sources, QString dataRoot, TlsTrustController *trust = nullptr, QObject *parent = nullptr);
@@ -65,6 +73,15 @@ public:
     {
         return m_problem.isEmpty() ? lockedNotice() : m_problem;
     }
+    qint64 freeBytes() const;
+    QVariantMap selectionAbout() const
+    {
+        return m_selectionAbout;
+    }
+    QVariantMap selectionEpisodes() const
+    {
+        return m_selectionEpisodes;
+    }
     // `about` is what the screen already knows of the item, by the names
     // DownloadStatus.js gives it. A multi-episode row names the other items of
     // its file and the file, so a download of any of them counts as this one's.
@@ -72,6 +89,9 @@ public:
     Q_INVOKABLE QVariantList folderEntries(const QString& path) const;
     Q_INVOKABLE void close();
     Q_INVOKABLE void start(const QString& itemId, const QVariantMap& option, const QVariantMap& about = {});
+    // Every episode of the season or series being asked about that is not here
+    // yet, in the order they are watched.
+    Q_INVOKABLE void startEpisodes(const QVariantMap& option);
     Q_INVOKABLE void pause(const QString& id);
     Q_INVOKABLE void resume(const QString& id);
     Q_INVOKABLE void cancel(const QString& id);
@@ -90,12 +110,28 @@ signals:
     void openedChanged();
     void libraryChanged();
     void toastRequested(const QString& message, bool isError);
+    // News of downloads the viewer may want to look at.
+    void announced(const QString& message);
+    void selectionEpisodesChanged();
 
 private:
     struct Job;
     QCoro::Task<void> prepare(std::shared_ptr<Job> job, int generation);
     void startQueued();
     void stop(const std::shared_ptr<Job>& job);
+    // Says why nothing may start, or false.
+    bool refuseStart();
+    std::shared_ptr<Job> addJob(const QString& itemId, const QVariantMap& option, const QVariantMap& about);
+    void loadSelectionEpisodes();
+    void countSelectionEpisodes();
+    void announceBatch(const Job& ended);
+    // The parts of pause, cancel and remove without the save, the signals and
+    // the next start, so a bulk action does each of those once.
+    bool pauseJob(const std::shared_ptr<Job>& job);
+    bool cancelJob(const std::shared_ptr<Job>& job);
+    bool removeJob(const std::shared_ptr<Job>& job);
+    // Saves and announces what the calls above changed, then starts what may.
+    void settle();
     static void discardPartial(const std::shared_ptr<Job>& job);
     bool checkSpace(const std::shared_ptr<Job>& job);
     // Releasing an acquired plan must not depend on the manager's lifetime:
@@ -143,5 +179,8 @@ private:
     bool m_opened = false;
     QString m_selectionItemId;
     QVariantMap m_selectionAbout;
+    QVariantMap m_selectionEpisodes;
+    std::vector<MovieItem> m_episodes;
+    int m_episodesRequest = 0;
 };
 } // namespace Spool

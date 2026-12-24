@@ -766,6 +766,43 @@ TestCase {
         verify(!button.visible, "downloads turned off")
     }
 
+    function test_downloadSeasonAndSeries() {
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        openDetails({
+                        "movieId": "01234567:season",
+                        "itemType": "Season",
+                        "title": "Season 1",
+                        "seriesId": "01234567:show",
+                        "playable": false
+                    })
+        const button = findChild(page, "detailDownloadAction")
+        verify(button.visible)
+        compare(button.accessibleName, "Download season")
+        mouseClick(button)
+        compare(plays, [["openDownloads", "01234567:season"]], "a season is counted before it starts")
+
+        plays = []
+        page.destroy()
+        openDetails({
+                        "movieId": "01234567:show",
+                        "itemType": "Series",
+                        "title": "Orbital Watch",
+                        "playable": false
+                    })
+        verify(!findChild(page, "detailDownloadAction").visible)
+        page.toggleOverflow()
+        const all = findChild(page, "detailDownloadAllAction")
+        verify(all.visible)
+        page.focusOverflow(page.overflowOptions().indexOf(all))
+        page.activate()
+        compare(plays, [["openDownloads", "01234567:show"]])
+        verify(!page.overflowOpen)
+    }
+
     function test_downloadButtonStates_data() {
         return [
                     {
