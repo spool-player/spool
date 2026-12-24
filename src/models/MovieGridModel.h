@@ -67,18 +67,6 @@ public:
         return isSparse() ? m_rows[static_cast<size_t>(slot)] : slot;
     }
     void applyUserState(const QString& itemId, const UserState& state) override;
-    void updateResumeTicks(const QString& itemId, qint64 resumeTicks)
-    {
-        applyUserState(itemId, { .resumeTicks = resumeTicks });
-    }
-    void updateFavorite(const QString& itemId, bool favorite)
-    {
-        applyUserState(itemId, { .favorite = favorite });
-    }
-    void updatePlayed(const QString& itemId, bool played)
-    {
-        applyUserState(itemId, { .played = played });
-    }
     bool removeUnresumable();
 
 signals:

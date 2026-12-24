@@ -192,14 +192,6 @@ public:
     void cancelEpisodeSuccessors();
     MovieItem nextUnplayedEpisode(const MovieItem& episode) const;
     void applyUserState(const QString& itemId, const UserState& state) override;
-    void updateResumeTicks(const QString& itemId, qint64 resumeTicks)
-    {
-        applyUserState(itemId, { .resumeTicks = resumeTicks });
-    }
-    void updatePlayed(const QString& itemId, bool played)
-    {
-        applyUserState(itemId, { .played = played });
-    }
     bool updatePeople(const QString& itemId, const QList<PersonItem>& people);
     // Another copy of the playing title takes its place in the queue.
     bool replaceCurrent(const MovieItem& item);

@@ -1083,7 +1083,7 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     const MovieItem item = items.front();
     const auto details = [&] { return QCoro::waitFor(provider.fetchItemDetails(item.id)); };
     ItemStateLedger ledger;
-    UserItemStateController itemState(&provider, &ledger, nullptr, nullptr, nullptr, nullptr);
+    UserItemStateController itemState(&provider, &ledger);
     PlayerController player(&window, provider.playback(), nullptr, {});
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     bool watched = false;

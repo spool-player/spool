@@ -789,21 +789,6 @@ void BrowseSessionController::prefetchNextPage()
         emit moreItemsRequested();
 }
 
-void BrowseSessionController::updateResumeTicks(const QString& itemId, qint64 positionTicks)
-{
-    m_items.updateResumeTicks(itemId, positionTicks);
-}
-
-void BrowseSessionController::updateFavorite(const QString& itemId, bool favorite)
-{
-    m_items.updateFavorite(itemId, favorite);
-}
-
-void BrowseSessionController::updatePlayed(const QString& itemId, bool played)
-{
-    m_items.updatePlayed(itemId, played);
-}
-
 void BrowseSessionController::enterLibrary(
     const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery)
 {

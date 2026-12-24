@@ -2,6 +2,7 @@
 
 #include "../common/RequestGeneration.h"
 #include "../provider/UserItemStateSink.h"
+#include "ItemStateLedger.h"
 
 #include <QHash>
 #include <QObject>
@@ -18,22 +19,19 @@ namespace Spool {
 
 class Catalog;
 class PlaybackReporter;
-class ContentModelController;
-class BrowseSessionController;
-class HomeModelController;
-class ItemStateLedger;
-class SearchController;
 struct MovieItem;
-struct UserState;
 
+// Decides whether the viewer's word or the source's counts for an item, and
+// publishes it to the ledger.
 class UserItemStateController final : public QObject {
     Q_OBJECT
 
 public:
+    using Received = std::function<void(const ItemFilter& items)>;
+
     // `episodes` finds the other items of a played file that arrived alone.
-    UserItemStateController(UserItemStateSink *sink, ItemStateLedger *ledger, BrowseSessionController *currentItems,
-        HomeModelController *home, ContentModelController *content, SearchController *search,
-        Catalog *episodes = nullptr, QObject *parent = nullptr, PlaybackReporter *reporter = nullptr);
+    UserItemStateController(UserItemStateSink *sink, ItemStateLedger *ledger, Catalog *episodes = nullptr,
+        QObject *parent = nullptr, PlaybackReporter *reporter = nullptr);
 
     void applyResumeTicks(const QString& itemId, qint64 positionTicks);
     void applyFavorite(const QString& itemId, bool favorite);
@@ -53,10 +51,10 @@ public:
     // This account's changes may have gone unannounced. A source that says so
     // in a row is asked once per few seconds.
     void refreshAccount(const QString& accountId);
-    // The source changed this item and says what it holds now. False when
-    // Continue Watching and Next Up, which it may join or leave, have to be
-    // fetched again.
-    bool noteSourceState(const QString& itemId, const UserState& state);
+    // The source says what it holds for this item now. False when a change of
+    // the viewer's own is still on its way there. `acceptedStop`: a stop
+    // report the source has answered.
+    bool applySourceState(const QString& itemId, const UserState& state, quint64 acceptedStop = 0);
     // The player covers the pages: fetch what changed when it is gone.
     void setRefreshHeld(bool held);
     void playbackStopAccepted(quint64 reportId);
@@ -68,6 +66,14 @@ public:
 signals:
     void favoriteChanged(const QString& itemId, bool favorite);
     void playedChanged(const QString& itemId, bool played);
+    // The item on screen ended here. What is published for it follows.
+    void playbackStopped(
+        const Spool::MovieItem& item, qint64 positionTicks, bool watched, const Spool::MovieItem& successor);
+    // Continue Watching and Next Up have to be fetched again. `received`, if
+    // set, is told which items the answer covers, before the rows show it.
+    void playbackRowsStale(const Spool::UserItemStateController::Received& received);
+    // What is on screen of these items has to be fetched again.
+    void itemsStale(const Spool::ItemFilter& items);
     void errorOccurred(const QString& message);
 
 private:
@@ -90,11 +96,8 @@ private:
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
         const std::exception_ptr& error = {});
     void resolveCoveredIds(const MovieItem& item, quint64 reportId);
-    // `acceptedStop`: a stop report the source has answered.
     bool unsaved(const QString& itemId, quint64 acceptedStop = 0) const;
-    bool applySourceState(const QString& itemId, const UserState& state, quint64 acceptedStop = 0);
     void startAccountRefresh();
-    void release(const std::function<bool(const QString&)>& released);
     void scheduleRefresh();
     void settle(const QStringList& ids);
     void refreshChanged();
@@ -102,10 +105,6 @@ private:
     PlaybackReporter *m_reporter = nullptr;
     UserItemStateSink *m_api = nullptr;
     ItemStateLedger *m_ledger = nullptr;
-    BrowseSessionController *m_browse = nullptr;
-    HomeModelController *m_home = nullptr;
-    ContentModelController *m_content = nullptr;
-    SearchController *m_search = nullptr;
     Catalog *m_episodes = nullptr;
     struct PendingPlaybackWatched {
         quint64 reportId = 0;

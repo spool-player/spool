@@ -31,6 +31,7 @@ ContentModelController::ContentModelController(
     , m_detailExtras(ledger)
     , m_linkedItems(ledger)
 {
+    connect(m_ledger, &ItemStateLedger::changed, this, &ContentModelController::applyChange);
     const auto retry = [this] {
         if (!m_detailItemBusy && !m_detailRowsBusy && std::exchange(m_refreshAfterLoad, false))
             refreshItems([](const QString&) { return true; });
@@ -479,64 +480,15 @@ void ContentModelController::prepareLinkedItem(const QString& itemId, const QStr
     m_linkedItems.setMovies({ std::move(item) });
 }
 
-void ContentModelController::updateResumeTicks(const QString& itemId, qint64 positionTicks)
+void ContentModelController::applyChange(const QString& itemId, const UserState& state)
 {
-    if (itemId.isEmpty() || positionTicks < 0)
-        return;
-    m_ledger->publish(itemId, { .resumeTicks = positionTicks }, true);
-    if (itemCoversId(m_detailItem, itemId)) {
-        const qint64 ticks = normalizedResumeTicks(positionTicks, m_detailItem.runtimeTicks);
-        if (m_detailItem.resumeTicks != ticks) {
-            m_detailItem.resumeTicks = ticks;
-            emit detailItemChanged();
-        }
-    }
-    m_linkedItems.updateResumeTicks(itemId, positionTicks);
-    m_detailSeasons.updateResumeTicks(itemId, positionTicks);
-    m_detailSeasonOptions.updateResumeTicks(itemId, positionTicks);
-    m_detailSimilarItems.updateResumeTicks(itemId, positionTicks);
-    m_detailTrailers.updateResumeTicks(itemId, positionTicks);
-    m_detailExtras.updateResumeTicks(itemId, positionTicks);
-    for (PersonItemSection& section : m_personItemSections)
-        section.model->updateResumeTicks(itemId, positionTicks);
-}
-
-void ContentModelController::updateFavorite(const QString& itemId, bool favorite)
-{
-    if (!itemId.isEmpty() && itemCoversId(m_detailItem, itemId) && m_detailItem.favorite != favorite) {
-        m_detailItem.favorite = favorite;
-        emit detailItemChanged();
-    }
     if (const auto cached = m_detailCache.find(itemId); cached != m_detailCache.end())
-        cached->favorite = favorite;
-    m_linkedItems.updateFavorite(itemId, favorite);
-    m_detailSeasons.updateFavorite(itemId, favorite);
-    m_detailSeasonOptions.updateFavorite(itemId, favorite);
-    m_detailSimilarItems.updateFavorite(itemId, favorite);
-    m_detailTrailers.updateFavorite(itemId, favorite);
-    m_detailExtras.updateFavorite(itemId, favorite);
-    for (PersonItemSection& section : m_personItemSections)
-        section.model->updateFavorite(itemId, favorite);
-}
-
-void ContentModelController::updatePlayed(const QString& itemId, bool played)
-{
-    if (itemId.isEmpty())
-        return;
-    m_ledger->publish(itemId, { .played = played }, true);
-    if (setItemPlayedState(m_detailItem, itemId, played))
+        setItemUserState(*cached, itemId, state);
+    if (setItemUserState(m_detailItem, itemId, state))
         emit detailItemChanged();
-    m_linkedItems.updatePlayed(itemId, played);
-    m_detailSeasons.updatePlayed(itemId, played);
-    m_detailSeasonOptions.updatePlayed(itemId, played);
-    m_detailSimilarItems.updatePlayed(itemId, played);
-    m_detailTrailers.updatePlayed(itemId, played);
-    m_detailExtras.updatePlayed(itemId, played);
-    for (PersonItemSection& section : m_personItemSections)
-        section.model->updatePlayed(itemId, played);
 }
 
-void ContentModelController::refreshItems(const std::function<bool(const QString&)>& changed)
+void ContentModelController::refreshItems(const ItemFilter& changed)
 {
     m_detailCache.removeIf([&changed](const auto& entry) { return changed(entry.key()); });
     if (!m_api || !m_api->signedIn())
@@ -566,7 +518,8 @@ void ContentModelController::refreshItems(const std::function<bool(const QString
                 m_ledger->overlay(item);
             for (const auto& item : collapseMultiEpisodeItems(std::move(items))) {
                 for (const auto& id : itemCoveredIds(item))
-                    m_detailSeasons.updatePlayed(id, item.played || item.playedCoveredItemIds.contains(id));
+                    m_detailSeasons.applyUserState(
+                        id, { .played = item.played || item.playedCoveredItemIds.contains(id) });
                 if (item.coveredItemIds.size() > 1 && itemCoversId(item, m_detailItem.id)) {
                     m_detailItem.played = item.played;
                     m_detailItem.playedCoveredItemIds = item.playedCoveredItemIds;
@@ -575,8 +528,7 @@ void ContentModelController::refreshItems(const std::function<bool(const QString
                     m_detailCache.insert(m_detailItem.id, m_detailItem);
                     emit detailItemChanged();
                 }
-                m_detailSeasons.updateResumeTicks(item.id, item.resumeTicks);
-                m_detailSeasons.updateFavorite(item.id, item.favorite);
+                m_detailSeasons.applyUserState(item.id, { .favorite = item.favorite, .resumeTicks = item.resumeTicks });
             }
         },
         [](const std::exception_ptr&) { qWarning("detail rows: changed items fetch failed"); });
@@ -615,7 +567,6 @@ void ContentModelController::reset()
     clearDetailRows();
     clearPersonItems();
     m_linkedItems.clear();
-    m_ledger->clear();
     m_detailItem = {};
     m_detailCache.clear();
     m_detailItemBusy = false;

@@ -159,33 +159,6 @@ void SearchController::loadSuggestions()
         });
 }
 
-void SearchController::updateResumeTicks(const QString& itemId, qint64 positionTicks)
-{
-    m_movieResults.updateResumeTicks(itemId, positionTicks);
-    m_seriesResults.updateResumeTicks(itemId, positionTicks);
-    m_episodeResults.updateResumeTicks(itemId, positionTicks);
-    m_otherResults.updateResumeTicks(itemId, positionTicks);
-    m_suggestions.updateResumeTicks(itemId, positionTicks);
-}
-
-void SearchController::updateFavorite(const QString& itemId, bool favorite)
-{
-    m_movieResults.updateFavorite(itemId, favorite);
-    m_seriesResults.updateFavorite(itemId, favorite);
-    m_episodeResults.updateFavorite(itemId, favorite);
-    m_otherResults.updateFavorite(itemId, favorite);
-    m_suggestions.updateFavorite(itemId, favorite);
-}
-
-void SearchController::updatePlayed(const QString& itemId, bool played)
-{
-    m_movieResults.updatePlayed(itemId, played);
-    m_seriesResults.updatePlayed(itemId, played);
-    m_episodeResults.updatePlayed(itemId, played);
-    m_otherResults.updatePlayed(itemId, played);
-    m_suggestions.updatePlayed(itemId, played);
-}
-
 void SearchController::reset()
 {
     m_debounceTimer.stop();

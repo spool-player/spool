@@ -100,11 +100,8 @@ public:
     Q_INVOKABLE QVariantMap mediaInfoForItem(const Spool::MovieItem& item, const QString& preferredAudioLanguage) const;
     Q_INVOKABLE void prepareLinkedItem(const QString& itemId, const QString& title, const QString& itemType,
         const QString& seriesId = {}, const QString& seriesName = {}, const QString& seasonId = {});
-    void updateResumeTicks(const QString& itemId, qint64 positionTicks);
-    void updateFavorite(const QString& itemId, bool favorite);
-    void updatePlayed(const QString& itemId, bool played);
     // Fetches these items again where the open details page shows them.
-    void refreshItems(const std::function<bool(const QString&)>& changed);
+    void refreshItems(const ItemFilter& changed);
     void reset();
 
 signals:
@@ -114,6 +111,8 @@ signals:
     void errorOccurred(const QString& message);
 
 private:
+    // The open item and its cached copies; the lists follow the ledger themselves.
+    void applyChange(const QString& itemId, const UserState& state);
     // A quiet refresh keeps what is on screen and says nothing when it fails.
     void fetchDetailItem(const QString& itemId, bool quiet);
     struct PersonItemSection {

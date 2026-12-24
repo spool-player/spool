@@ -206,9 +206,6 @@ public:
     Q_INVOKABLE void prefetchPageForIndex(int lastIndex);
     Q_INVOKABLE void prefetchNextPage();
     Q_INVOKABLE QVariantMap mediaInfoFor(int index, const QString& preferredAudioLanguage) const;
-    void updateResumeTicks(const QString& itemId, qint64 positionTicks);
-    void updateFavorite(const QString& itemId, bool favorite);
-    void updatePlayed(const QString& itemId, bool played);
 
     void enterLibrary(const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery = {});
     bool enterItem(const MovieItem& item);

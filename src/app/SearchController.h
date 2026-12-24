@@ -79,9 +79,6 @@ public:
     Q_INVOKABLE void clear();
     Q_INVOKABLE void loadSuggestions();
 
-    void updateResumeTicks(const QString& itemId, qint64 positionTicks);
-    void updateFavorite(const QString& itemId, bool favorite);
-    void updatePlayed(const QString& itemId, bool played);
     void reset();
 
 signals:

@@ -433,7 +433,6 @@ void testCacheAndFailures()
 
     // Cache rows arrive out of order, with local playback state newer than disk.
     ledger.publish(warm.id, { .played = true }, true);
-    home.updatePlayed(warm.id, true);
     auto cached = payload(shelf, warm);
     auto rows = cached["latestRows"].toArray();
     auto later = rows[0].toObject();
@@ -450,11 +449,16 @@ void testCacheAndFailures()
         "cache row ordering and local watched state survive latest hydration");
     ledger.publish(warm.id, { .played = false }, true);
     ledger.publish(warm.id, { .resumeTicks = 120 * 10'000'000LL }, true);
-    home.updatePlayed(warm.id, false);
     home.applyCachedPayload(payload(shelf, warm));
     require(home.resumeItems()->get(0).resumeTicks == 120 * 10'000'000LL
             && rowModel(home.latestLibraryRows()[0])->get(0).resumeTicks == 120 * 10'000'000LL,
         "cached shelves use locally recorded resume ticks");
+    ledger.publish(warm.id, { .favorite = true }, true);
+    require(
+        home.resumeItems()->count() == 1 && home.resumeItems()->get(0).favorite, "a favourite leaves the rows alone");
+    ledger.publish(warm.id, { .played = true, .resumeTicks = 120 * 10'000'000LL }, false);
+    require(home.resumeItems()->count() == 0,
+        "an item its source calls watched leaves Continue Watching, whatever position it holds");
 }
 
 void testSupersededRequests()
@@ -564,9 +568,8 @@ void testPlaybackReconciliation()
     const auto beforeWatched = gate();
     catalog.pendingResume = beforeWatched;
     home.refreshPlaybackRows();
-    ledger.publish(completed.id, { .played = true }, true);
     home.advanceNextUp(completed, successor);
-    home.updatePlayed(completed.id, true);
+    ledger.publish(completed.id, { .played = true }, true);
     release(catalog, beforeWatched, { completed });
     require(home.resumeItems()->count() == 0 && home.nextUpItems()->count() == 1
             && home.nextUpItems()->get(0).id == successor.id,

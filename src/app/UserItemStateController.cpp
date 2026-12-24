@@ -5,25 +5,14 @@
 #include "../provider/Catalog.h"
 #include "../provider/SourceHub.h"
 
-#include "BrowseSessionController.h"
-#include "ContentModelController.h"
-#include "HomeModelController.h"
-#include "ItemStateLedger.h"
-#include "SearchController.h"
-
 namespace Spool {
 
-UserItemStateController::UserItemStateController(UserItemStateSink *sink, ItemStateLedger *ledger,
-    BrowseSessionController *currentItems, HomeModelController *home, ContentModelController *content,
-    SearchController *search, Catalog *episodes, QObject *parent, PlaybackReporter *reporter)
+UserItemStateController::UserItemStateController(
+    UserItemStateSink *sink, ItemStateLedger *ledger, Catalog *episodes, QObject *parent, PlaybackReporter *reporter)
     : QObject(parent)
     , m_reporter(reporter)
     , m_api(sink)
     , m_ledger(ledger)
-    , m_browse(currentItems)
-    , m_home(home)
-    , m_content(content)
-    , m_search(search)
     , m_episodes(episodes)
 {
     // Sources report a change once per item; one refresh covers a burst.
@@ -42,14 +31,7 @@ void UserItemStateController::applyResumeTicks(const QString& itemId, qint64 pos
     if (itemId.isEmpty() || positionTicks < 0)
         return;
 
-    if (m_content)
-        m_content->updateResumeTicks(itemId, positionTicks);
-    if (m_browse)
-        m_browse->updateResumeTicks(itemId, positionTicks);
-    if (m_home)
-        m_home->updateResumeTicks(itemId, positionTicks);
-    if (m_search)
-        m_search->updateResumeTicks(itemId, positionTicks);
+    m_ledger->publish(itemId, { .resumeTicks = positionTicks }, true);
 }
 
 void UserItemStateController::applyFavorite(const QString& itemId, bool favorite)
@@ -57,14 +39,7 @@ void UserItemStateController::applyFavorite(const QString& itemId, bool favorite
     if (itemId.isEmpty())
         return;
 
-    if (m_browse)
-        m_browse->updateFavorite(itemId, favorite);
-    if (m_home)
-        m_home->updateFavorite(itemId, favorite);
-    if (m_content)
-        m_content->updateFavorite(itemId, favorite);
-    if (m_search)
-        m_search->updateFavorite(itemId, favorite);
+    m_ledger->publish(itemId, { .favorite = favorite }, true);
     emit favoriteChanged(itemId, favorite);
 }
 
@@ -73,14 +48,7 @@ void UserItemStateController::applyPlayed(const QString& itemId, bool played)
     if (itemId.isEmpty())
         return;
 
-    if (m_content)
-        m_content->updatePlayed(itemId, played);
-    if (m_browse)
-        m_browse->updatePlayed(itemId, played);
-    if (m_home)
-        m_home->updatePlayed(itemId, played);
-    if (m_search)
-        m_search->updatePlayed(itemId, played);
+    m_ledger->publish(itemId, { .played = played }, true);
     emit playedChanged(itemId, played);
 }
 
@@ -118,19 +86,17 @@ void UserItemStateController::recordPlaybackStopped(const MovieItem& item, const
         if (reportId != 0)
             m_unacceptedStops.insert(id, reportId);
     }
+    if (item.id == itemId)
+        emit playbackStopped(item, positionTicks, watched, successor);
     if (!watched) {
         for (const QString& id : coveredIds)
             applyResumeTicks(id, positionTicks);
-        if (m_home && item.id == itemId)
-            m_home->upsertResumeItem(item, positionTicks);
         return;
     }
     if (itemId.isEmpty())
         return;
     if (reportId != 0)
         m_pendingPlaybackWatched.insert(itemId, { reportId, coveredIds });
-    if (m_home && item.id == itemId)
-        m_home->advanceNextUp(item, successor);
     for (const QString& id : coveredIds)
         applyPlayed(id, true);
     if (reportId != 0 && item.id == itemId && coveredIds.size() == 1)
@@ -238,6 +204,7 @@ void UserItemStateController::forgetAccount(const QString& accountId)
     m_changedAccounts.remove(accountId);
     m_staleAccounts.remove(accountId);
     m_refreshGeneration.invalidate();
+    m_ledger->forgetAccount(accountId);
 }
 
 void UserItemStateController::noteSourceChange(const QString& itemId)
@@ -275,37 +242,23 @@ bool UserItemStateController::applySourceState(const QString& itemId, const User
     if (itemId.isEmpty() || unsaved(itemId, acceptedStop))
         return false;
     const QPointer<UserItemStateController> guard(this);
-    if (state.favorite)
-        applyFavorite(itemId, *state.favorite);
     // Marking either way clears the position and takes the item out of
     // Continue Watching, so "not watched, at 12:00" is only the position.
-    const bool partway = !state.played.value_or(false) && state.resumeTicks.value_or(0) > 0;
-    if (guard && state.played && !partway)
-        applyPlayed(itemId, *state.played);
-    if (guard && state.resumeTicks)
-        applyResumeTicks(itemId, *state.resumeTicks);
+    UserState shown = state;
+    if (!state.played.value_or(false) && state.resumeTicks.value_or(0) > 0)
+        shown.played.reset();
+    // The source's word, not this session's: a later listing may correct it.
+    m_ledger->publish(itemId, shown, false);
+    if (guard && shown.favorite)
+        emit favoriteChanged(itemId, *shown.favorite);
+    if (guard && shown.played)
+        emit playedChanged(itemId, *shown.played);
     if (!guard)
         return false;
-    // The source's word, not this session's: a later listing may correct it.
-    release([&itemId](const QString& id) { return id == itemId; });
+    m_ledger->release([&itemId](const QString& id) { return id == itemId; });
     // Applying it retired a refresh already on its way.
     scheduleRefresh();
     return true;
-}
-
-bool UserItemStateController::noteSourceState(const QString& itemId, const UserState& state)
-{
-    const QPointer<UserItemStateController> guard(this);
-    const bool applied = applySourceState(itemId, state);
-    if (!guard)
-        return false;
-    const bool rowsKept = (!state.played && !state.resumeTicks)
-        || (!state.played.value_or(false) && state.resumeTicks.value_or(0) > 0 && m_home
-            && m_home->showsResumeItem(itemId));
-    if (applied && rowsKept)
-        return true;
-    noteSourceChange(itemId);
-    return false;
 }
 
 void UserItemStateController::setRefreshHeld(bool held)
@@ -353,13 +306,6 @@ bool UserItemStateController::unsaved(const QString& itemId, quint64 acceptedSto
         || m_unacceptedStops.value(itemId, acceptedStop) != acceptedStop;
 }
 
-void UserItemStateController::release(const std::function<bool(const QString&)>& released)
-{
-    m_ledger->release(released);
-    if (m_home)
-        m_home->releaseLocalState(released);
-}
-
 void UserItemStateController::scheduleRefresh()
 {
     if (!m_refreshHeld && !m_refreshTimer.isActive()
@@ -387,15 +333,11 @@ void UserItemStateController::refreshChanged()
                            accounts, [&](const QString& account) { return SourceHub::belongsTo(id, account); }))
                 && received(id) && !guard->unsaved(id);
         };
-        guard->release(ready);
+        guard->m_ledger->release(ready);
         guard->m_waitingChanges.removeIf(ready);
-        if (guard->m_content)
-            guard->m_content->refreshItems(ready);
+        emit guard->itemsStale(ready);
     };
-    if (m_home)
-        m_home->refreshPlaybackRows(refresh);
-    else
-        refresh([](const QString&) { return true; });
+    emit playbackRowsStale(refresh);
 }
 
 void UserItemStateController::setFavorite(const QString& itemId, bool favorite)
@@ -491,8 +433,8 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
             applyPlayed(itemId, write.value);
         }
     }
-    if (!error && m_home && write.kind != WriteKind::Favorite)
-        m_home->refreshPlaybackRows();
+    if (!error && write.kind != WriteKind::Favorite)
+        emit playbackRowsStale({});
     // Model and error signals can reset the account or destroy the controller.
     if (!guard || (more && m_pendingWrites.value(itemId).attempt != generation))
         return;

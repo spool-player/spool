@@ -15,6 +15,8 @@ namespace Spool {
 
 class ItemStateLedger;
 
+using ItemFilter = std::function<bool(const QString& itemId)>;
+
 // Holds copies of items and is told of every change to one, for as long as it
 // lives. A list that is built without a follower goes stale.
 class ItemStateFollower {
@@ -45,8 +47,6 @@ class ItemStateLedger final : public QObject {
     Q_OBJECT
 
 public:
-    using ItemFilter = std::function<bool(const QString& itemId)>;
-
     using QObject::QObject;
 
     // Tells every follower, then `changed`. `local`: this session did it, so
@@ -55,8 +55,10 @@ public:
     // Gives an item from a source, or from a copy made earlier, what is kept
     // for it. False when nothing is.
     bool overlay(MovieItem& item) const;
+    // Watched to the end here, and not begun again since.
+    bool finished(const MovieItem& item) const;
     // The source's own state counts again for these items.
-    void release(const ItemFilter& released);
+    void release(const ItemFilter& items);
     void clear();
 
     // What is kept for an account whose data goes.
@@ -68,6 +70,7 @@ public:
 signals:
     // Every follower already shows it.
     void changed(const QString& itemId, const Spool::UserState& state);
+    void released(const Spool::ItemFilter& items);
 
 private:
     friend class ItemStateFollower;

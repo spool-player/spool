@@ -115,15 +115,14 @@ public:
     void publishLibraries(const std::vector<LibraryItem>& libraries, const QSet<QString>& unansweredAccounts);
     void recordLibraryUse(const LibraryItem& library);
     void upsertResumeItem(MovieItem item, qint64 positionTicks);
-    bool showsResumeItem(const QString& itemId) const;
-    void updateResumeTicks(const QString& itemId, qint64 positionTicks);
-    void updateFavorite(const QString& itemId, bool favorite);
-    void updatePlayed(const QString& itemId, bool played);
+    // Whether a state the source announced leaves Continue Watching and Next Up
+    // as they are, so that they need not be fetched again.
+    bool keepsPlaybackRows(const QString& itemId, const UserState& state) const;
+    // Playback of an item ended here; its new state is about to be published.
+    void notePlaybackStopped(const MovieItem& item, qint64 positionTicks, bool watched, const MovieItem& successor);
     void advanceNextUp(const MovieItem& completed, const MovieItem& successor);
-    using Release = std::function<void(const std::function<bool(const QString&)>&)>;
+    using Release = std::function<void(const ItemFilter& received)>;
     void refreshPlaybackRows(Release release = {});
-    // Stops holding these items to what this session last did with them.
-    void releaseLocalState(const std::function<bool(const QString&)>& released);
     void invalidate(const std::function<bool(const QString&)>& isAvailable = {});
     void reset();
 
@@ -133,6 +132,8 @@ signals:
     void providerScopeChanged();
 
 private:
+    // Which rows list the item; what the rows show follows the ledger itself.
+    void applyChange(const QString& itemId, const UserState& state);
     struct LatestLibrarySection {
         int order = 0;
         LibraryItem library;
@@ -183,7 +184,6 @@ private:
     RequestGeneration m_generation;
     RequestGeneration m_playbackRowsGeneration;
     RequestGeneration m_cacheGeneration;
-    QSet<QString> m_locallyPlayed;
     QHash<QString, MovieItem> m_optimisticNextUp;
     bool m_refreshInFlight = false;
     bool m_librariesLoading = false;

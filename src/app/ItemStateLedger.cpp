@@ -95,14 +95,21 @@ bool ItemStateLedger::overlay(MovieItem& item) const
     return true;
 }
 
-void ItemStateLedger::release(const ItemFilter& released)
+bool ItemStateLedger::finished(const MovieItem& item) const
 {
-    m_local.removeIf([&released](const auto& entry) { return released(entry.key()); });
+    const UserState kept = m_local.value(item.id);
+    return kept.played.value_or(false) && !isMeaningfulResumePosition(kept.resumeTicks.value_or(0), item.runtimeTicks);
+}
+
+void ItemStateLedger::release(const ItemFilter& items)
+{
+    m_local.removeIf([&items](const auto& entry) { return items(entry.key()); });
+    emit released(items);
 }
 
 void ItemStateLedger::clear()
 {
-    m_local.clear();
+    release([](const QString&) { return true; });
 }
 
 void ItemStateLedger::forgetAccount(const QString& accountId)

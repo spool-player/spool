@@ -223,8 +223,11 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);
-    m_itemState = new UserItemStateController(
-        provider->itemState(), m_ledger, m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
+    m_itemState = new UserItemStateController(provider->itemState(), m_ledger, m_catalog, this, player->reporter());
+    connect(m_itemState, &UserItemStateController::playbackStopped, m_home, &HomeModelController::notePlaybackStopped);
+    connect(
+        m_itemState, &UserItemStateController::playbackRowsStale, m_home, &HomeModelController::refreshPlaybackRows);
+    connect(m_itemState, &UserItemStateController::itemsStale, m_content, &ContentModelController::refreshItems);
     connect(provider, &SourceHub::accountRemovalStarted, this,
         [this](const QString& id) { revokeAccountIdentity(id, true); });
     connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
@@ -291,7 +294,6 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
             }
         });
     }
-    connect(m_itemState, &UserItemStateController::playedChanged, m_playQueue, &PlayQueueController::updatePlayed);
     m_group = new GroupPlaybackController(provider, player, m_playQueue, this);
     connect(m_player, &PlayerController::positionChanged, this, &AppController::scheduleUpNextUpdate);
     connect(m_player, &PlayerController::playbackStateChanged, this, &AppController::scheduleUpNextUpdate);
@@ -451,7 +453,9 @@ AppController::AppController(DatabaseManager *database, SourceHub *provider, Ite
         // The cards show it already; only rows it may join or leave are asked
         // for. A grid may list favourites through a filter or because its
         // source says so.
-        const bool rowsKept = m_itemState->noteSourceState(itemId, state);
+        const bool rowsKept = m_itemState->applySourceState(itemId, state) && m_home->keepsPlaybackRows(itemId, state);
+        if (!rowsKept)
+            m_itemState->noteSourceChange(itemId);
         if (!rowsKept || state.favorite || libraryQueryFollowsPlays(m_browse->query()))
             m_browse->noteContentChanged();
     });
@@ -722,6 +726,7 @@ void AppController::resetVisibleModels()
     m_browse->clear();
     m_home->reset();
     m_content->reset();
+    m_ledger->clear();
     m_search->reset();
     m_staleQueueItems.clear();
     m_libraryLoadGeneration.invalidate();
@@ -1891,7 +1896,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 playItem.resumeTicks = normalizedResumeTicks(fresh.resumeTicks, playItem.runtimeTicks);
                 m_activePlaybackItem.resumeTicks = playItem.resumeTicks;
                 m_staleQueueItems.remove(playItem.id);
-                m_playQueue->updateResumeTicks(playItem.id, playItem.resumeTicks);
+                m_playQueue->applyUserState(playItem.id, { .resumeTicks = playItem.resumeTicks });
             }
             session = co_await m_playback->resolvePlayback(playItem, forceTranscode, autoAdvance);
         }
@@ -2545,7 +2550,10 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
         ? m_playQueue->nextUnplayedEpisode(m_activePlaybackItem)
         : MovieItem {};
     m_itemState->recordPlaybackStopped(m_activePlaybackItem, itemId, positionTicks, watched, successor, reportId);
-    m_playQueue->updateResumeTicks(itemId, watched ? 0 : positionTicks);
+    // A file that covers several episodes starts over once it is finished, also
+    // when only this one of them is known here.
+    if (watched)
+        m_playQueue->applyUserState(itemId, { .resumeTicks = 0 });
     if (!reachedEnd || m_activePlaybackItem.id != itemId || m_playbackLookupPending || inGroup()) {
         setPlaybackTransition(false);
         return;

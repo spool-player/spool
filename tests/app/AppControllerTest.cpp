@@ -130,6 +130,8 @@ export function createSource(configuration, sourceHost) {
             return {items: Object.values(items).filter(item => Number(item.resumeTicks) > 0), exhausted: true};
         },
         nextUp() { return {items: [], exhausted: true}; },
+        latest() { return {items: [items.m1], exhausted: true}; },
+        personItems() { return {items: [items.m1], exhausted: true}; },
         report(args) {
             return gated(args.event + ':' + args.itemId, () => {
                 reports.push(args.event);
@@ -679,6 +681,73 @@ void sourceStatesRefreshTheGridTheyDecide()
     f.app->browse()->setSort("SortName", "Ascending");
 }
 
+// However a change to an item gets here, every copy of it the app holds shows it.
+void stateReachesEveryCopy()
+{
+    constexpr qint64 position = 200'000'000;
+    Fixture f;
+    const QString id = f.scoped("m1");
+    auto *home = f.app->home();
+    auto *content = f.app->content();
+    auto *search = f.app->search();
+    auto *queue = f.app->playQueue();
+    f.openLibrary();
+    waitUntil([&] { return !home->loading() && home->latestLibraryRows().size() == 1; }, "the library's row loads");
+    content->loadItemDetail(id);
+    content->loadPersonItems(f.scoped("somebody"));
+    waitUntil([&] { return !content->detailItemBusy() && content->personItemRows().size() == 1; }, "the details load");
+
+    const MovieItem item = content->detailItem();
+    const auto row = [](const QVariant& section) {
+        return qobject_cast<MovieGridModel *>(section.toMap().value(QStringLiteral("model")).value<QObject *>());
+    };
+    std::vector<MovieGridModel *> lists { f.app->browse()->items(), row(home->latestLibraryRows().front()),
+        row(content->personItemRows().front()) };
+    MovieGridModel anyOther(&f.ledger);
+    for (auto *list :
+        { home->resumeItems(), home->nextUpItems(), content->detailSeasons(), content->detailSeasonOptions(),
+            content->detailSimilarItems(), content->detailTrailers(), content->detailExtras(), content->linkedItems(),
+            search->movieResults(), search->seriesResults(), search->episodeResults(), search->otherResults(),
+            search->suggestions(), f.app->liveTv()->channels(), f.app->liveTv()->onNow(), &anyOther }) {
+        list->setMovies({ item });
+        lists.push_back(list);
+    }
+    require(queue->playNow({ item }, 0), "the item is queued");
+
+    const auto everywhere = [&](const UserState& expected, qsizetype holding) {
+        const auto agrees = [&](const MovieItem& copy) {
+            return copy.played == expected.played && copy.favorite == expected.favorite
+                && copy.resumeTicks == expected.resumeTicks;
+        };
+        return agrees(content->detailItem()) && agrees(queue->itemAt(0))
+            && holding == std::count_if(lists.cbegin(), lists.cend(), [&](const MovieGridModel *list) {
+                   const auto& rows = list->movies();
+                   const auto copy = std::find_if(
+                       rows.cbegin(), rows.cend(), [&](const MovieItem& candidate) { return candidate.id == id; });
+                   return copy != rows.cend() && agrees(*copy);
+               });
+    };
+    const auto all = std::ssize(lists);
+    auto *state = f.app->itemState();
+    state->applyFavorite(id, true);
+    require(everywhere({ .played = false, .favorite = true, .resumeTicks = 0 }, all), "a favourite shows everywhere");
+    home->resumeItems()->setMovies({ content->detailItem() });
+    state->applyResumeTicks(id, position);
+    require(
+        everywhere({ .played = false, .favorite = true, .resumeTicks = position }, all), "a position shows everywhere");
+    state->applyPlayed(id, true);
+    require(everywhere({ .played = true, .favorite = true, .resumeTicks = 0 }, all - 2) && !home->resumeItems()->count()
+            && !home->nextUpItems()->count(),
+        "a watched item shows it everywhere, and leaves Continue Watching and Next Up");
+    state->applyResumeTicks(id, position);
+    require(everywhere({ .played = true, .favorite = true, .resumeTicks = position }, all - 2),
+        "beginning a watched item again leaves it watched everywhere");
+
+    MovieItem probe = item;
+    f.app->revokeAccountIdentity(f.account, true);
+    require(!f.ledger.overlay(probe), "an account that restarts is asked again");
+}
+
 // What a source answers to a report reaches the cards like anything else it
 // says: not over a change of the viewer's own that it does not have yet.
 void reportAnswersReachTheCards()
@@ -1206,6 +1275,7 @@ SPOOL_TEST_MAIN("app-controller")
     itemChangesRefreshOpenDetails();
     sourceStatesReplaceFetches();
     sourceStatesRefreshTheGridTheyDecide();
+    stateReachesEveryCopy();
     reportAnswersReachTheCards();
     staleSourcesAreReadOnceABurst();
     advancingSaysSo();

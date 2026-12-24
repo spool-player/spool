@@ -140,7 +140,7 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
         require(queue.playNow(episodes, 0) && queue.count() == 2 && queue.nextUnplayedEpisode(multi).id == after.id,
             "play queue deduplicates shared-file Plex episodes and advances directly to E03");
         ItemStateLedger ledger;
-        UserItemStateController itemState(&hub, &ledger, nullptr, nullptr, nullptr, nullptr);
+        UserItemStateController itemState(&hub, &ledger);
         itemState.recordPlaybackStopped(multi, multi.id, multi.runtimeTicks, true, after, 1);
         itemState.persistPlaybackWatched(multi.id, 1);
         QElapsedTimer watchTimer;
