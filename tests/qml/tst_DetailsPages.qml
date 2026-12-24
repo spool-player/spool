@@ -70,9 +70,6 @@ TestCase {
         function openNamedCollection(kind, name) {
             testCase.collectionOpens.push([kind, name])
         }
-        function openNamedCollection(kind, name) {
-            testCase.collectionOpens.push([kind, name])
-        }
     }
 
     ListModel {

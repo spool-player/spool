@@ -120,7 +120,7 @@ public:
             const auto pending = m_item.takePendingHandle();
             if (!pending.dirty)
                 return;
-            m_item.m_renderCtxAtomic = pending.handle ? reinterpret_cast<mpv_render_context *>(this) : nullptr;
+            m_link->context = pending.handle ? reinterpret_cast<mpv_render_context *>(this) : nullptr;
             for (const auto& completed : { pending.attachCompleted, pending.releaseCompleted }) {
                 if (completed)
                     *completed = true;
@@ -132,6 +132,8 @@ public:
 
 private:
     MpvVideoItem m_item;
+    // Held as a renderer does, or the item takes it that there is none.
+    const std::shared_ptr<MpvVideoItem::RenderLink> m_link = m_item.m_renderLink;
     QTimer m_frame;
 };
 
@@ -514,6 +516,7 @@ public:
         } else if (verb == QLatin1String("stop")) {
             calledOff();
             last.before.clear();
+            quality = false;
             app.stopPlayback();
         } else if (verb == QLatin1String("quality")) {
             quality = quality || f.player->sessionActive();
@@ -548,6 +551,9 @@ public:
             // A press the group has not been given yet goes on without it.
             const bool grouped = (last.kind == Kind::Press && !PlaySequenceTestAccess::beforeTheGroup(app))
                 || last.kind == Kind::Others;
+            // What the player already has from the group goes on playing.
+            if (grouped && f.player->sessionActive())
+                last.before = SourceHub::rawId(f.player->playbackItemId());
             app.group()->leaveGroup();
             if (grouped)
                 last.kind = Kind::Left;
@@ -616,7 +622,8 @@ private:
         const bool ending = f.app->group()->enabled() && last.kind == Kind::Ended;
         last = { {}, handed(), f.playing(), int(f.messages.size()), int(f.starts.size()), failed, Kind::CalledOff };
         last.next = ending;
-        quality = false;
+        // What still plays may answer about its own quality.
+        quality = quality && f.player->sessionActive();
     }
 
     bool open()
@@ -702,7 +709,9 @@ private:
                 fail(QStringLiteral("rule 2: something started after Back or Stop"));
             if (!playing.isEmpty() && playing != last.before)
                 fail(QStringLiteral("rule 2: something else plays after Back or Stop"));
-            if (!said.isEmpty() && !((last.kind == Kind::Left || last.next || !others.isEmpty()) && said.size() == 1))
+            // A quality asked for since answers for itself.
+            const int allowed = (last.kind == Kind::Left || last.next || !others.isEmpty() ? 1 : 0) + quality;
+            if (said.size() > allowed)
                 fail(QStringLiteral("rule 3: a Play that was called off still speaks"));
             return;
         }
@@ -784,6 +793,10 @@ constexpr const char *kKnown[] {
     "join;film 1;settle;channel 3;someone f1 items=late401;wait 5;settle last",
     "join;channel 4;settle;film 4 resolve=latenone group=late;zap items=401 resolve=late403;settle first",
     "join;film 1;settle;finish send=500;settle;channel 3;someone f1 items=late401;settle last",
+    // An episode that ends while another row is current.
+    "here;file slow;wait 25;episode 3;settle last;release last;wait 15;row 3 episodes=late resolve=late401;wait 20;"
+    "release last;wait 20;film 4 details=late403 episodes=403;wait 5;settle first;finish resolve=late403;wait 15;"
+    "settle last",
 };
 
 // The steps of one seed. Rounds of one to four presses, answers and
