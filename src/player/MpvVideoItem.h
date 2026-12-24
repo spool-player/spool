@@ -94,8 +94,11 @@ public:
         std::shared_ptr<std::atomic_bool> releaseCompleted;
         std::shared_ptr<std::atomic_bool> attachCompleted;
         QByteArray renderBackend;
+        quint64 serial;
     };
     HandleSnapshot takePendingHandle();
+    // Dropped when it is about an attachment that has been replaced since.
+    void reportRenderError(quint64 serial, const QString& message);
 
     // Coalesce libmpv frame wakeups so slow main-thread software renderers
     // (such as mobile simulators) cannot flood the GUI event queue.

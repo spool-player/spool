@@ -137,7 +137,8 @@ namespace {
         void reportError(const QString& message)
         {
             qCritical() << "MpvVideoItem:" << message;
-            m_link->post([message](MpvVideoItem *item) { emit item->renderError(message); });
+            m_link->post(
+                [message, serial = m_pending.serial](MpvVideoItem *item) { item->reportRenderError(serial, message); });
         }
 
         void publishContext(mpv_render_context *context)
@@ -1106,9 +1107,16 @@ QQuickFramebufferObject::Renderer *MpvVideoItem::createRenderer() const
 MpvVideoItem::HandleSnapshot MpvVideoItem::takePendingHandle()
 {
     QMutexLocker locker(&m_handleMutex);
-    HandleSnapshot snap { m_pendingCore, m_handleDirty, m_releaseCompleted, m_attachCompleted, m_pendingRenderBackend };
+    HandleSnapshot snap { m_pendingCore, m_handleDirty, m_releaseCompleted, m_attachCompleted, m_pendingRenderBackend,
+        m_attachSerial };
     m_handleDirty = false;
     return snap;
+}
+
+void MpvVideoItem::reportRenderError(quint64 serial, const QString& message)
+{
+    if (serial == m_attachSerial)
+        emit renderError(message);
 }
 
 } // namespace Spool

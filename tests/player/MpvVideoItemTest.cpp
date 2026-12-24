@@ -578,6 +578,25 @@ SPOOL_TEST_MAIN("mpv-video-item")
         std::memset(storage, 0xbf, sizeof(storage));
         window.grabWindow();
     }
+    // What goes wrong while one film is drawn must not end the next one.
+    {
+        Spool::MpvVideoItem item;
+        int errors = 0;
+        QObject::connect(&item, &Spool::MpvVideoItem::renderError, &item, [&] { ++errors; });
+        const auto attach = [&] {
+            item.setMpvHandle(Spool::MpvCore::own(mpv_create()));
+            return item.takePendingHandle().serial;
+        };
+        const quint64 previous = attach();
+        const quint64 current = attach();
+        item.reportRenderError(previous, QStringLiteral("previous"));
+        const int fromPrevious = errors;
+        item.reportRenderError(current, QStringLiteral("current"));
+        if (fromPrevious != 0 || errors != 1) {
+            std::fprintf(stderr, "render errors: previous film=%d both=%d\n", fromPrevious, errors);
+            return 1;
+        }
+    }
     // A hidden window draws no frame to free the render context in, and mpv
     // aborts when its core goes first. The renderer then keeps the core until
     // the window draws again or, the second time here, goes itself.
