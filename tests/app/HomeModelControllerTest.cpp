@@ -591,6 +591,27 @@ void testPlaybackReconciliation()
         "superseded empty response cannot erase newly recorded local resume progress");
 }
 
+void testFavoriteLeavesPlaybackRows()
+{
+    HomeCatalog catalog;
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+    auto film = movie("film", "Movie");
+    film.resumeTicks = 120 * 10'000'000LL;
+    catalog.resume = { film };
+    home.refresh({});
+    ledger.publish(film.id, { .favorite = true }, true);
+    home.refreshPlaybackRows();
+    require(home.resumeItems()->count() == 1 && home.resumeItems()->get(0).favorite
+            && home.resumeItems()->get(0).resumeTicks == film.resumeTicks,
+        "a favourite set here outlasts a source's older answer, which still places the item");
+    catalog.resume = {};
+    home.refreshPlaybackRows();
+    require(home.resumeItems()->count() == 0, "a favourite does not hold an item in Continue Watching");
+}
+
 void testHomeOnlyLibraries()
 {
     HomeCatalog catalog;
@@ -765,6 +786,7 @@ SPOOL_TEST_MAIN("home-model-controller")
     testSupersededRequests();
     testDiskCache(temporary.filePath("payload.sqlite"));
     testPlaybackReconciliation();
+    testFavoriteLeavesPlaybackRows();
     testHomeOnlyLibraries();
     testHomeOnlyRowFailureAndHiding();
     testLibraryPrefetchBehavior();

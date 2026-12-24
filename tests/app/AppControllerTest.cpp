@@ -748,6 +748,32 @@ void stateReachesEveryCopy()
     require(!f.ledger.overlay(probe), "an account that restarts is asked again");
 }
 
+// An answer asked for before a change arrives with it.
+void answersCarryLaterChanges()
+{
+    Fixture f(true, true);
+    const auto other = [&] {
+        for (Provider *source : f.hub->sources())
+            if (source->id() != f.account)
+                return source->id();
+        return QString();
+    }();
+    const QStringList ids { f.scoped("m1"), SourceHub::scoped(other, "quick") };
+    f.hold("items:m1");
+    auto answer = f.hub->fetchItemsByIds(ids);
+    waitUntil([&] { return f.heldCalls("items:m1") == 1; }, "one account keeps the other waiting");
+    turn(100);
+    for (const QString& id : ids) {
+        f.app->itemState()->applyFavorite(id, true);
+        f.app->itemState()->applyPlayed(id, true);
+    }
+    f.release("items:m1");
+    const auto items = QCoro::waitFor(std::move(answer));
+    require(
+        items.size() == 2 && std::ranges::all_of(items, [](const auto& item) { return item.played && item.favorite; }),
+        "every item carries what was done while the answer was on its way");
+}
+
 // What a source answers to a report reaches the cards like anything else it
 // says: not over a change of the viewer's own that it does not have yet.
 void reportAnswersReachTheCards()
@@ -1276,6 +1302,7 @@ SPOOL_TEST_MAIN("app-controller")
     sourceStatesReplaceFetches();
     sourceStatesRefreshTheGridTheyDecide();
     stateReachesEveryCopy();
+    answersCarryLaterChanges();
     reportAnswersReachTheCards();
     staleSourcesAreReadOnceABurst();
     advancingSaysSo();

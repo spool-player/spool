@@ -1620,8 +1620,6 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
             setBusy(false);
             if (!destinationIsCurrent(destination))
                 return;
-            for (MovieItem& episode : episodes)
-                m_ledger->overlay(episode);
             const int startIndex = episodicPlaybackStartIndex(episodes);
             if (startIndex < 0) {
                 setBusy(false);
@@ -1707,8 +1705,6 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
             setBusy(false);
             if (!destinationIsCurrent(destination) || (explicitPositionTicks && inGroup()))
                 return;
-            for (MovieItem& item : episodes)
-                m_ledger->overlay(item);
             auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
                 return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
             });
@@ -1794,6 +1790,7 @@ void AppController::startQueuedPlayback(
         itemIds.push_back(item.itemId);
 
     MovieItem item = m_playQueue->currentItem();
+    // A page can queue a copy it made before the latest change.
     if (!explicitPositionTicks && !fromStart)
         m_ledger->overlay(item);
     const qint64 startPositionTicks = explicitPositionTicks.value_or(
@@ -1825,6 +1822,7 @@ void AppController::playQueueCurrent(
     if (explicitPositionTicks) {
         item.resumeTicks = std::max<qint64>(0, *explicitPositionTicks);
     } else {
+        // A page can queue a copy it made before the latest change.
         m_ledger->overlay(item);
         if (fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks))
             item.resumeTicks = 0;
@@ -2296,8 +2294,6 @@ QCoro::Task<AppController::BrowsePageResult> AppController::fetchCurrentBrowsePa
                 throw std::runtime_error("invalid_pagination");
             seen.insert(*page.nextCursor);
         }
-        for (MovieItem& item : page.items)
-            m_ledger->overlay(item);
         std::erase_if(
             page.items, [&](const MovieItem& item) { return !matchesLibraryFilters(item, plan.localFilters); });
         if (page.exhausted || !page.items.empty()) {

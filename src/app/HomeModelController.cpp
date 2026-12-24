@@ -826,6 +826,8 @@ void HomeModelController::advanceNextUp(const MovieItem& completed, const MovieI
 
 void HomeModelController::reconcilePlaybackRows(std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp)
 {
+    // Not everything here comes straight from a source: saved rows, a kept
+    // successor, and answers that waited for the other shelves.
     auto kept = resume.begin();
     for (auto it = resume.begin(); it != resume.end(); ++it) {
         if (m_ledger->overlay(*it) && !isMeaningfulResumePosition(it->resumeTicks, it->runtimeTicks))

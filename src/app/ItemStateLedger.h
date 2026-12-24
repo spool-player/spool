@@ -36,8 +36,8 @@ private:
 bool setItemUserState(MovieItem& item, const QString& itemId, const UserState& state);
 
 // The one owner of what the viewer did with an item in this session: whether
-// it is played and where it resumes. A change is published here once and
-// reaches every copy.
+// it is played, where it resumes and whether it is a favourite. A change is
+// published here once and reaches every copy.
 //
 // What the session did itself outranks what sources deliver until the source
 // reports a change to the item, the app returns after a while away, or the
@@ -52,8 +52,9 @@ public:
     // Tells every follower, then `changed`. `local`: this session did it, so
     // it is kept for overlay().
     void publish(const QString& itemId, const UserState& state, bool local);
-    // Gives an item from a source, or from a copy made earlier, what is kept
-    // for it. False when nothing is.
+    // Gives an item what is kept for it. SourceHub does so to everything a
+    // source delivers; anyone else only to a copy that predates the latest
+    // change. False when neither played nor a position is kept.
     bool overlay(MovieItem& item) const;
     // Watched to the end here, and not begun again since.
     bool finished(const MovieItem& item) const;

@@ -49,6 +49,13 @@ void singleItem()
     item = fromSource;
     item.played = true;
     require(ledger.overlay(item) && !item.played && item.resumeTicks == 0, "marking an item clears its position");
+
+    // Continue Watching holds a row to what overlay() says is kept of its playback.
+    ledger.clear();
+    ledger.publish(item.id, { .favorite = true }, true);
+    item = fromSource;
+    require(!ledger.overlay(item) && item.favorite && item.resumeTicks == fromSource.resumeTicks,
+        "a favourite is kept too, and says nothing about playback");
 }
 
 // One file holding two episodes is one row that covers both IDs.
@@ -73,6 +80,12 @@ void multiEpisodeItem()
     item = fromSource;
     require(ledger.overlay(item) && item.played && item.resumeTicks == 0,
         "the file is watched once every episode in it is");
+
+    ledger.clear();
+    ledger.publish("e2", { .favorite = true }, true);
+    item = fromSource;
+    require(!ledger.overlay(item) && item.favorite && item.resumeTicks == 300 * second,
+        "a favourite episode makes its file one, and leaves the position alone");
 }
 
 void release()

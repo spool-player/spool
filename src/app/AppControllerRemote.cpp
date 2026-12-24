@@ -62,6 +62,7 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
         item.id = selected.id;
         item.runtimeTicks = selected.runtimeTicks;
         item.resumeTicks = selected.resumeTicks;
+        // A page can hand over a copy it made before the latest change.
         m_ledger->overlay(item);
         ticks = isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks) ? item.resumeTicks : 0;
     }

@@ -1701,23 +1701,23 @@ template <typename Fetch> QCoro::Task<std::vector<MovieItem>> SourceHub::gather(
             continue;
         pending.emplace_back(provider->id(), fetch(provider));
     }
-    std::vector<std::vector<MovieItem>> lists;
+    std::vector<std::pair<QString, std::vector<MovieItem>>> answers;
     for (auto& [accountId, task] : pending) {
         try {
             auto items = co_await std::move(task);
             if (!guard)
                 co_return {};
-            lists.push_back(scopedItems(std::move(items), accountId));
+            answers.emplace_back(accountId, std::move(items));
         } catch (const std::exception& error) {
             qWarning().noquote() << "hub: merged list unavailable from" << failureSource(guard, accountId, error);
         }
     }
     if (!guard)
         co_return {};
-    if (m_ledger)
-        for (std::vector<MovieItem>& items : lists)
-            for (MovieItem& item : items)
-                m_ledger->overlay(item);
+    // Scoped once all are in: an item can change while a slower account answers.
+    std::vector<std::vector<MovieItem>> lists;
+    for (auto& [accountId, items] : answers)
+        lists.push_back(scopedItems(std::move(items), accountId));
     co_return interleave(std::move(lists), limit);
 }
 
@@ -2147,17 +2147,14 @@ QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemId
     std::vector<std::pair<QString, QCoro::Task<std::vector<MovieItem>>>> pending;
     for (auto it = byAccount.cbegin(); it != byAccount.cend(); ++it)
         pending.emplace_back(it.key(), source(it.key())->catalog()->fetchItemsByIds(it.value()));
-    QHash<QString, MovieItem> found;
+    std::vector<std::pair<QString, std::vector<MovieItem>>> answers;
     for (auto& [accountId, task] : pending) {
         try {
             auto items = co_await std::move(task);
             if (!guard)
                 co_return ItemLookup { {}, {}, {}, {}, true };
             m_transientlyUnavailableAccounts.remove(accountId);
-            for (MovieItem& item : scopedItems(std::move(items), accountId)) {
-                const QString id = item.id;
-                found.insert(id, std::move(item));
-            }
+            answers.emplace_back(accountId, std::move(items));
         } catch (const std::exception& error) {
             const ItemLookupFailure kind = classifyItemLookupFailure(QString::fromUtf8(error.what()));
             if (kind == ItemLookupFailure::Transient) {
@@ -2181,17 +2178,22 @@ QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemId
             }
         }
     }
+    if (!guard)
+        co_return ItemLookup { {}, {}, {}, {}, true };
+    // Scoped once all are in: an item can change while a slower account answers.
+    QHash<QString, MovieItem> found;
+    for (auto& [accountId, items] : answers) {
+        for (MovieItem& item : scopedItems(std::move(items), accountId)) {
+            const QString id = item.id;
+            found.insert(id, std::move(item));
+        }
+    }
     lookup.items.reserve(itemIds.size());
     for (const QString& id : std::as_const(itemIds)) {
         const auto it = found.constFind(id);
         if (it != found.cend())
             lookup.items.push_back(*it);
     }
-    if (!guard)
-        co_return ItemLookup { {}, {}, {}, {}, true };
-    if (m_ledger)
-        for (MovieItem& item : lookup.items)
-            m_ledger->overlay(item);
     co_return lookup;
 }
 
@@ -2235,6 +2237,7 @@ QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, 
     run->update = [guard, update = std::move(update)](std::vector<MovieItem> items) {
         if (!guard)
             return;
+        // An earlier account's answer has waited in `found`.
         if (guard->m_ledger)
             for (MovieItem& item : items)
                 guard->m_ledger->overlay(item);

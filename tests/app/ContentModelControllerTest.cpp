@@ -67,6 +67,9 @@ LibraryItem makeLibrary(const QString& id, const QString& name, const QString& c
 
 class TestCatalog final : public Catalog, public SearchSource {
 public:
+    // Set where an answer is held back while something changes here: what
+    // leaves SourceHub carries that change.
+    ItemStateLedger *ledger = nullptr;
     std::optional<std::vector<MovieItem>> episodeRows;
     bool failContext = false;
     QString scopeKey = QStringLiteral("test-scope");
@@ -129,7 +132,10 @@ public:
         if (pendingDetails) {
             auto future = pendingDetails->future();
             auto awaitable = qCoro(future);
-            co_return co_await awaitable.takeResult();
+            MovieItem item = co_await awaitable.takeResult();
+            if (ledger)
+                ledger->overlay(item);
+            co_return item;
         }
         if (current.contains(itemId))
             co_return current.value(itemId);
@@ -743,6 +749,7 @@ SPOOL_TEST_MAIN("content-model-controller")
     auto replayDetails = std::make_shared<QPromise<MovieItem>>();
     replayDetails->start();
     catalog.pendingDetails = replayDetails;
+    catalog.ledger = &ledger;
     const MovieItem watchedItem = displayedDetail;
     controller.loadItemDetail(watchedItem.id);
     itemState.recordPlaybackStopped(watchedItem, watchedItem.id, 1LL * 10'000'000, false, {}, 0);
@@ -1209,6 +1216,9 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(playbackBrowse.applyCachedPage(progressCacheKey) == 1 && !playbackBrowse.items()->get(0).played
             && playbackBrowse.items()->get(0).resumeTicks == 0,
         "marking an episode unwatched must clear cached progress without marking it played");
+    playbackState.applyFavorite(successor.id, true);
+    require(playbackBrowse.applyCachedPage(progressCacheKey) == 1 && playbackBrowse.items()->get(0).favorite,
+        "a favourite set since a page was fetched shows when that page opens");
     cachedProgress.items.front().resumeTicks = 160'000'000;
     playbackPrefetch.storePage(progressCacheKey, cachedProgress);
     playbackLedger.clear();

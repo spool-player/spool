@@ -140,8 +140,6 @@ void ContentModelController::loadDetailRows(
         Async::runLatest(
             this, m_api->fetchEpisodes(seriesId, seasonId, DetailRowsScope), m_detailRowsGeneration, generation,
             [this, generation, seriesId, itemId, itemType](std::vector<MovieItem> episodes) {
-                for (MovieItem& episode : episodes)
-                    m_ledger->overlay(episode);
                 qInfo() << "detail rows: episodes loaded" << seriesId << episodes.size();
                 int initialIndex = episodicPlaybackStartIndex(episodes);
                 if (initialIndex < 0) {
@@ -291,7 +289,6 @@ void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
     Async::runLatest(
         this, m_api->fetchItemDetails(itemId, DetailItemScope), m_detailItemGeneration, generation,
         [this](MovieItem item) {
-            m_ledger->overlay(item);
             if (item.itemType == QStringLiteral("Episode")) {
                 const auto& seasonEpisodes = m_detailSeasons.movies();
                 const auto collapsed
@@ -514,8 +511,6 @@ void ContentModelController::refreshItems(const ItemFilter& changed)
     Async::runLatest(
         this, m_api->fetchItemsByIds(std::move(rows)), m_detailRowsGeneration, m_detailRowsGeneration.current(),
         [this](std::vector<MovieItem> items) {
-            for (auto& item : items)
-                m_ledger->overlay(item);
             for (const auto& item : collapseMultiEpisodeItems(std::move(items))) {
                 for (const auto& id : itemCoveredIds(item))
                     m_detailSeasons.applyUserState(

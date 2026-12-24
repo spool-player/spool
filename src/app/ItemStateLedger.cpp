@@ -42,7 +42,7 @@ void ItemStateLedger::publish(const QString& itemId, const UserState& state, boo
 {
     if (itemId.isEmpty())
         return;
-    if (local && (state.played || state.resumeTicks)) {
+    if (local) {
         UserState& kept = m_local[itemId];
         // Marking an item either way clears its position.
         if (state.played) {
@@ -51,6 +51,8 @@ void ItemStateLedger::publish(const QString& itemId, const UserState& state, boo
         }
         if (state.resumeTicks)
             kept.resumeTicks = state.resumeTicks;
+        if (state.favorite)
+            kept.favorite = state.favorite;
     }
     // A row that changes can make its page build or drop another list, or end
     // the session.
@@ -70,10 +72,15 @@ bool ItemStateLedger::overlay(MovieItem& item) const
 {
     if (item.coveredItemIds.size() > 1) {
         bool applied = false;
+        std::optional<bool> favorite;
         qint64 maxResume = item.resumeTicks;
         for (const QString& coveredId : itemCoveredIds(item)) {
             const auto kept = m_local.constFind(coveredId);
             if (kept == m_local.cend())
+                continue;
+            if (kept->favorite)
+                favorite = favorite.value_or(false) || *kept->favorite;
+            if (!kept->played && !kept->resumeTicks)
                 continue;
             applied = true;
             if (kept->played)
@@ -84,10 +91,14 @@ bool ItemStateLedger::overlay(MovieItem& item) const
         }
         if (applied && !item.played)
             item.resumeTicks = normalizedResumeTicks(maxResume, item.runtimeTicks);
+        item.favorite = favorite.value_or(item.favorite);
         return applied;
     }
     const auto kept = m_local.constFind(item.id);
     if (kept == m_local.cend())
+        return false;
+    item.favorite = kept->favorite.value_or(item.favorite);
+    if (!kept->played && !kept->resumeTicks)
         return false;
     item.resumeTicks = normalizedResumeTicks(kept->resumeTicks.value_or(0), item.runtimeTicks);
     if (kept->played)
