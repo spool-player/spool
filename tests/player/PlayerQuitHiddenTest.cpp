@@ -22,11 +22,15 @@
 using SpoolTests::require;
 
 std::atomic<int> coresGone = 0;
+std::atomic<bool> slowStart = false;
 
 void countCoresGone(QtMsgType, const QMessageLogContext&, const QString& message)
 {
     std::fprintf(stderr, "%s\n", qPrintable(message));
     coresGone += message.contains(QLatin1String("mpv_terminate_destroy returned"));
+    // Said where the core is made.
+    if (slowStart && message.contains(QLatin1String("initialized mpv mpv-version")))
+        QThread::msleep(1000);
 }
 
 // Quits in the middle of a film whose window shows nothing. No frame can free
@@ -82,6 +86,7 @@ SPOOL_TEST_MAIN("player-quit-hidden")
     player.reset();
 
     // Another player quits while its core is still being made.
+    slowStart = true;
     player = std::make_unique<Spool::PlayerController>(window.get(), nullptr, nullptr, QString());
     player->play(session);
     player->prepareForShutdown();

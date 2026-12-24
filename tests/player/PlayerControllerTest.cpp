@@ -152,9 +152,14 @@ struct PlayerControllerTestAccess {
         player.losePicture();
     }
 
-    static bool awaitsPicture(const PlayerController& player)
+    static QTimer& pictureTimer(PlayerController& player)
     {
-        return player.m_pictureTimer.isActive();
+        return player.m_pictureTimer;
+    }
+
+    static bool pictureAway(const PlayerController& player)
+    {
+        return player.m_pictureAway;
     }
 
     // mpv says it opened an output, or its null output, and nothing after that.
@@ -2825,7 +2830,7 @@ void filmWithoutItsPictureStartsAnewOnce(const QString& directory)
     const auto leaveAndReturn = [&](const char *output) {
         set("vo-image-outdir", settingsPath.toUtf8()); // No directory, so "image" does not open.
         set("vo", "null");
-        processFor(300);
+        waitUntil([&] { return Access::pictureAway(player); }, "the film is without its surface");
         set("vo", output);
     };
     const auto start = [&](bool paused) {
@@ -2836,9 +2841,12 @@ void filmWithoutItsPictureStartsAnewOnce(const QString& directory)
     start(true);
     player.seek(20);
     waitUntil([&] { return qAbs(player.positionSeconds() - 20) < 0.5; }, "the film seeks");
+    QTimer& deadline = Access::pictureTimer(player);
+    int awaited = 0;
+    const auto starts = deadline.bindableActive().addNotifier([&] { awaited += deadline.isActive(); });
     leaveAndReturn("libmpv");
-    waitUntil([&] { return Access::awaitsPicture(player); }, "the film awaits its picture after the return");
-    waitUntil([&] { return !Access::awaitsPicture(player); }, "the picture is back");
+    waitUntil([&] { return awaited > 0; }, "the film awaits its picture after the return");
+    waitUntil([&] { return !deadline.isActive(); }, "the picture is back");
     set("vid", "no");
     processFor(300);
     require(player.sessionActive() && restarts == 0, "a viewer may switch the picture off");
