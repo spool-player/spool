@@ -4,6 +4,7 @@
 #include "app/AppController.h"
 #include "app/ArtworkService.h"
 #include "app/HomeModelController.h"
+#include "app/ItemStateLedger.h"
 #include "app/RouterController.h"
 #include "app/SearchController.h"
 #include "app/SettingsSchema.h"
@@ -892,12 +893,13 @@ SPOOL_TEST_MAIN("local-command-server")
     registry.addNativeModule(fixture, [media](const QString& id, const QVariantMap&, QObject *parent) {
         return new CommandFixtureProvider(id, media, parent);
     });
-    SourceHub sources(&registry);
+    ItemStateLedger ledger;
+    SourceHub sources(&registry, &ledger);
     ArtworkService artwork(QString(), 0, 1024, 1, nullptr);
     artwork.setSource(&sources);
     NativeAppWindow window(QStringLiteral("spool.command.unit"));
     PlayerController player(&window, sources.playback(), nullptr, QString());
-    AppController application(&database, &sources, &artwork, &player);
+    AppController application(&database, &sources, &ledger, &artwork, &player);
     RouterController router(QStringLiteral("home"));
     LocalCommandServer server(&application, &router, &window, nullptr, &sources);
     QString error;

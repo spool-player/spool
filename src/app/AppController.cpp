@@ -17,6 +17,7 @@
 #include "ContentModelController.h"
 #include "GroupPlaybackController.h"
 #include "HomeModelController.h"
+#include "ItemStateLedger.h"
 #include "LibraryPrefetchController.h"
 #include "LibraryQuery.h"
 #include "SearchController.h"
@@ -87,12 +88,13 @@ namespace {
 
 }
 
-AppController::AppController(
-    DatabaseManager *database, SourceHub *provider, ArtworkService *artwork, PlayerController *player, QObject *parent)
+AppController::AppController(DatabaseManager *database, SourceHub *provider, ItemStateLedger *ledger,
+    ArtworkService *artwork, PlayerController *player, QObject *parent)
     : QObject(parent)
     , m_database(database)
     , m_provider(provider)
     , m_catalog(provider->catalog())
+    , m_ledger(ledger)
     , m_playback(provider->playback())
     , m_quality(provider->streamQuality())
     , m_artwork(artwork)
@@ -208,9 +210,9 @@ AppController::AppController(
         if (key == QStringLiteral("playback/watchedThresholdPercent"))
             applyWatchedThreshold();
     });
-    m_prefetch = new LibraryPrefetchController(m_catalog, artwork, this);
+    m_prefetch = new LibraryPrefetchController(m_catalog, m_ledger, artwork, this);
     m_browse = new BrowseSessionController(m_prefetch, this);
-    m_home = new HomeModelController(database, m_catalog, m_prefetch, m_libraries, this);
+    m_home = new HomeModelController(database, m_catalog, m_ledger, m_prefetch, m_libraries, this);
     m_liveTv = new LiveTvController(provider,
         { [provider] { return provider->liveTvAccounts(); },
             [provider](const QString& id) { return provider->accountOf(id); },
@@ -219,10 +221,10 @@ AppController::AppController(
     connect(m_liveTv, &LiveTvController::loadErrorToast, this, &AppController::showPageErrorToast);
     m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
-    m_content = new ContentModelController(m_catalog, m_prefetch, this);
+    m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_prefetch, this);
     m_itemState = new UserItemStateController(
-        provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
+        provider->itemState(), m_ledger, m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
     connect(provider, &SourceHub::accountRemovalStarted, this,
         [this](const QString& id) { revokeAccountIdentity(id, true); });
     connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
@@ -1614,7 +1616,7 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
             if (!destinationIsCurrent(destination))
                 return;
             for (MovieItem& episode : episodes)
-                m_catalog->applyLocalPlaybackState(episode);
+                m_ledger->overlay(episode);
             const int startIndex = episodicPlaybackStartIndex(episodes);
             if (startIndex < 0) {
                 setBusy(false);
@@ -1701,7 +1703,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
             if (!destinationIsCurrent(destination) || (explicitPositionTicks && inGroup()))
                 return;
             for (MovieItem& item : episodes)
-                m_catalog->applyLocalPlaybackState(item);
+                m_ledger->overlay(item);
             auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
                 return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
             });
@@ -1725,7 +1727,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                     current->resumeTicks = episode.resumeTicks;
                 if (current->id == episode.id)
                     current->played = episode.played;
-                m_catalog->applyLocalPlaybackState(*current);
+                m_ledger->overlay(*current);
             }
 
             int targetIndex = static_cast<int>(std::distance(episodes.begin(), current));
@@ -1788,7 +1790,7 @@ void AppController::startQueuedPlayback(
 
     MovieItem item = m_playQueue->currentItem();
     if (!explicitPositionTicks && !fromStart)
-        m_catalog->applyLocalPlaybackState(item);
+        m_ledger->overlay(item);
     const qint64 startPositionTicks = explicitPositionTicks.value_or(
         fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks) ? 0 : item.resumeTicks);
     setBusy(true, QStringLiteral("Updating SyncPlay queue…"));
@@ -1818,7 +1820,7 @@ void AppController::playQueueCurrent(
     if (explicitPositionTicks) {
         item.resumeTicks = std::max<qint64>(0, *explicitPositionTicks);
     } else {
-        m_catalog->applyLocalPlaybackState(item);
+        m_ledger->overlay(item);
         if (fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks))
             item.resumeTicks = 0;
     }
@@ -2290,7 +2292,7 @@ QCoro::Task<AppController::BrowsePageResult> AppController::fetchCurrentBrowsePa
             seen.insert(*page.nextCursor);
         }
         for (MovieItem& item : page.items)
-            m_catalog->applyLocalPlaybackState(item);
+            m_ledger->overlay(item);
         std::erase_if(
             page.items, [&](const MovieItem& item) { return !matchesLibraryFilters(item, plan.localFilters); });
         if (page.exhausted || !page.items.empty()) {

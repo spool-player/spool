@@ -4,12 +4,10 @@
 
 #include <QCoroTask>
 
-#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
 
-#include <functional>
 #include <optional>
 #include <vector>
 
@@ -72,73 +70,6 @@ public:
         BrowseDescriptor descriptor, QVariantMap queryOptions, QString scope = {})
         = 0;
     virtual QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) = 0;
-
-    // Locally observed user state outranks asynchronously hydrated snapshots
-    // until the source reports a change to the item, the app returns after a
-    // while away, or the account is reset. Resume writes do not change
-    // watched state: a short replay of a watched item remains watched.
-    void recordLocalResumeTicks(const QString& itemId, qint64 positionTicks)
-    {
-        if (!itemId.isEmpty() && positionTicks >= 0)
-            m_localPlaybackState[itemId].resumeTicks = positionTicks;
-    }
-    void recordLocalPlayed(const QString& itemId, bool played)
-    {
-        if (!itemId.isEmpty())
-            m_localPlaybackState.insert(itemId, { 0, played });
-    }
-    bool applyLocalPlaybackState(MovieItem& item) const
-    {
-        if (item.coveredItemIds.size() > 1) {
-            bool applied = false;
-            qint64 maxResume = item.resumeTicks;
-            for (const QString& coveredId : itemCoveredIds(item)) {
-                const auto state = m_localPlaybackState.constFind(coveredId);
-                if (state == m_localPlaybackState.cend())
-                    continue;
-                applied = true;
-                if (state->played)
-                    setItemPlayedState(item, coveredId, *state->played);
-                else
-                    maxResume = std::max(maxResume, normalizedResumeTicks(state->resumeTicks, item.runtimeTicks));
-            }
-            if (applied && !item.played)
-                item.resumeTicks = normalizedResumeTicks(maxResume, item.runtimeTicks);
-            return applied;
-        }
-        const auto state = m_localPlaybackState.constFind(item.id);
-        if (state == m_localPlaybackState.cend())
-            return false;
-        item.resumeTicks = normalizedResumeTicks(state->resumeTicks, item.runtimeTicks);
-        if (state->played)
-            item.played = *state->played;
-        return true;
-    }
-    // The source's own state counts again for these items.
-    void releaseLocalPlaybackState(const std::function<bool(const QString&)>& released)
-    {
-        m_localPlaybackState.removeIf([&released](const auto& entry) { return released(entry.key()); });
-    }
-    void clearLocalPlaybackState(const QString& itemIdPrefix = {})
-    {
-        if (itemIdPrefix.isEmpty()) {
-            m_localPlaybackState.clear();
-            return;
-        }
-        for (auto it = m_localPlaybackState.begin(); it != m_localPlaybackState.end();) {
-            if (it.key().startsWith(itemIdPrefix))
-                it = m_localPlaybackState.erase(it);
-            else
-                ++it;
-        }
-    }
-
-private:
-    struct LocalPlaybackState {
-        qint64 resumeTicks = 0;
-        std::optional<bool> played;
-    };
-    QHash<QString, LocalPlaybackState> m_localPlaybackState;
 };
 
 } // namespace Spool

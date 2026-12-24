@@ -2,6 +2,7 @@
 
 #include "../common/AsyncTask.h"
 #include "ArtworkPrefetcher.h"
+#include "ItemStateLedger.h"
 #include "LibraryQuery.h"
 
 #include <QDateTime>
@@ -20,9 +21,11 @@ namespace {
 
 } // namespace
 
-LibraryPrefetchController::LibraryPrefetchController(Catalog *catalog, ArtworkPrefetcher *artwork, QObject *parent)
+LibraryPrefetchController::LibraryPrefetchController(
+    Catalog *catalog, ItemStateLedger *ledger, ArtworkPrefetcher *artwork, QObject *parent)
     : QObject(parent)
     , m_api(catalog)
+    , m_ledger(ledger)
     , m_artwork(artwork)
 {
     m_timer.setSingleShot(true);
@@ -159,9 +162,8 @@ std::optional<PagedMovieItems> LibraryPrefetchController::cachedPage(const QStri
     if (it == m_pages.constEnd())
         return std::nullopt;
     PagedMovieItems page = it.value();
-    if (m_api)
-        for (MovieItem& item : page.items)
-            m_api->applyLocalPlaybackState(item);
+    for (MovieItem& item : page.items)
+        m_ledger->overlay(item);
     return page;
 }
 

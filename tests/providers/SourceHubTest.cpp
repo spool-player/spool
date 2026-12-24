@@ -5,6 +5,7 @@
 #include "TestWait.h"
 #include "app/ArtworkService.h"
 #include "app/HomeModelController.h"
+#include "app/ItemStateLedger.h"
 #include "app/LibraryPrefetchController.h"
 #include "cache/DatabaseManager.h"
 #include "common/AsyncTask.h"
@@ -951,12 +952,13 @@ SPOOL_TEST_MAIN("source-hub")
         ProviderRegistry homeRegistry(&homeDatabase);
         homeRegistry.setInstallDirectory(installs);
         homeRegistry.loadModules();
-        SourceHub homeHub(&homeRegistry);
+        ItemStateLedger ledger;
+        SourceHub homeHub(&homeRegistry, &ledger);
         homeHub.setPlaybackActive(true);
         QCoro::waitFor(homeRegistry.restore());
-        LibraryPrefetchController homePrefetch(&homeHub);
+        LibraryPrefetchController homePrefetch(&homeHub, &ledger);
         LibraryListModel libraries;
-        HomeModelController home(nullptr, &homeHub, &homePrefetch, libraries);
+        HomeModelController home(nullptr, &homeHub, &ledger, &homePrefetch, libraries);
         const auto addHomeAccount = [&](const QString& key, const QString& module = QStringLiteral("fixture.test")) {
             const QString id = homeRegistry.finishSetup({},
                 { { QStringLiteral("module"), module }, { QStringLiteral("account"), key },

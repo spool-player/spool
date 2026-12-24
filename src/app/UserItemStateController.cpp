@@ -8,16 +8,18 @@
 #include "BrowseSessionController.h"
 #include "ContentModelController.h"
 #include "HomeModelController.h"
+#include "ItemStateLedger.h"
 #include "SearchController.h"
 
 namespace Spool {
 
-UserItemStateController::UserItemStateController(UserItemStateSink *sink, BrowseSessionController *currentItems,
-    HomeModelController *home, ContentModelController *content, SearchController *search, Catalog *episodes,
-    QObject *parent, PlaybackReporter *reporter)
+UserItemStateController::UserItemStateController(UserItemStateSink *sink, ItemStateLedger *ledger,
+    BrowseSessionController *currentItems, HomeModelController *home, ContentModelController *content,
+    SearchController *search, Catalog *episodes, QObject *parent, PlaybackReporter *reporter)
     : QObject(parent)
     , m_reporter(reporter)
     , m_api(sink)
+    , m_ledger(ledger)
     , m_browse(currentItems)
     , m_home(home)
     , m_content(content)
@@ -353,8 +355,7 @@ bool UserItemStateController::unsaved(const QString& itemId, quint64 acceptedSto
 
 void UserItemStateController::release(const std::function<bool(const QString&)>& released)
 {
-    if (m_episodes)
-        m_episodes->releaseLocalPlaybackState(released);
+    m_ledger->release(released);
     if (m_home)
         m_home->releaseLocalState(released);
 }

@@ -16,6 +16,7 @@
 namespace Spool {
 
 class ArtworkPrefetcher;
+class ItemStateLedger;
 
 class LibraryPrefetchController final : public QObject {
     Q_OBJECT
@@ -23,7 +24,8 @@ class LibraryPrefetchController final : public QObject {
 public:
     enum class ImageKind { Poster, Landscape };
 
-    LibraryPrefetchController(Catalog *catalog, ArtworkPrefetcher *artwork = nullptr, QObject *parent = nullptr);
+    LibraryPrefetchController(
+        Catalog *catalog, ItemStateLedger *ledger, ArtworkPrefetcher *artwork = nullptr, QObject *parent = nullptr);
 
     void stop();
     void reset();
@@ -53,6 +55,7 @@ private:
     void startNext();
 
     Catalog *m_api = nullptr;
+    ItemStateLedger *m_ledger = nullptr;
     ArtworkPrefetcher *m_artwork = nullptr;
     QTimer m_timer;
     RequestGeneration m_generation;

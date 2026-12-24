@@ -1,5 +1,6 @@
 #include "SourceHub.h"
 
+#include "../app/ItemStateLedger.h"
 #include "../common/AsyncTask.h"
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
@@ -527,11 +528,15 @@ private:
     quint64 m_resolveGeneration = 0;
 };
 
-SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
+SourceHub::SourceHub(ProviderRegistry *registry, ItemStateLedger *ledger, QObject *parent)
     : Provider(parent)
     , m_registry(registry)
+    , m_ledger(ledger)
     , m_playback(new Playback(this))
 {
+    if (m_ledger)
+        m_ledger->setAccountLookup(
+            [hub = QPointer(this)](const QString& itemId) { return hub ? hub->accountOf(itemId) : QString(); });
     m_speedTestTimer.setSingleShot(true);
     m_speedTestTimer.setInterval(5000);
     connect(&m_speedTestTimer, &QTimer::timeout, this, &SourceHub::startNextSpeedTest);
@@ -761,7 +766,8 @@ void SourceHub::removeSource(const QString& accountId)
     m_transientlyUnavailableAccounts.remove(accountId);
     if (m_entries.value(prefixOf(accountId)).accountId != accountId)
         return;
-    clearLocalPlaybackState(prefixOf(accountId) + QLatin1Char(':'));
+    if (m_ledger)
+        m_ledger->forgetAccount(accountId);
     m_playback->clear(accountId);
     const Entry entry = m_entries.take(prefixOf(accountId));
     if (m_speedTestAccount == accountId)
@@ -782,7 +788,8 @@ void SourceHub::replaceSource(const QString& accountId, const std::function<Prov
     const bool hadEntry = m_entries.value(prefix).accountId == accountId;
     bool hadBrowse = false;
     if (hadEntry) {
-        clearLocalPlaybackState(prefix + QLatin1Char(':'));
+        if (m_ledger)
+            m_ledger->forgetAccount(accountId);
         m_playback->clear(accountId);
         const Entry entry = m_entries.take(prefix);
         hadBrowse = entry.browse;
@@ -1672,7 +1679,8 @@ MovieItem SourceHub::scopedItem(MovieItem item, const QString& accountId) const
         Provider *owner = source(accountId);
         item.tunable = owner && owner->liveTv();
     }
-    applyLocalPlaybackState(item);
+    if (m_ledger)
+        m_ledger->overlay(item);
     return item;
 }
 
@@ -1706,9 +1714,10 @@ template <typename Fetch> QCoro::Task<std::vector<MovieItem>> SourceHub::gather(
     }
     if (!guard)
         co_return {};
-    for (std::vector<MovieItem>& items : lists)
-        for (MovieItem& item : items)
-            applyLocalPlaybackState(item);
+    if (m_ledger)
+        for (std::vector<MovieItem>& items : lists)
+            for (MovieItem& item : items)
+                m_ledger->overlay(item);
     co_return interleave(std::move(lists), limit);
 }
 
@@ -2180,8 +2189,9 @@ QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemId
     }
     if (!guard)
         co_return ItemLookup { {}, {}, {}, {}, true };
-    for (MovieItem& item : lookup.items)
-        applyLocalPlaybackState(item);
+    if (m_ledger)
+        for (MovieItem& item : lookup.items)
+            m_ledger->overlay(item);
     co_return lookup;
 }
 
@@ -2225,8 +2235,9 @@ QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, 
     run->update = [guard, update = std::move(update)](std::vector<MovieItem> items) {
         if (!guard)
             return;
-        for (MovieItem& item : items)
-            guard->applyLocalPlaybackState(item);
+        if (guard->m_ledger)
+            for (MovieItem& item : items)
+                guard->m_ledger->overlay(item);
         update(std::move(items));
     };
     if (run->plan.empty()) {

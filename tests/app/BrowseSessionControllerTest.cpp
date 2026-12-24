@@ -1,4 +1,5 @@
 #include "app/BrowseSessionController.h"
+#include "app/ItemStateLedger.h"
 #include "app/LibraryPrefetchController.h"
 #include "app/LibraryQuery.h"
 
@@ -311,7 +312,8 @@ SPOOL_TEST_MAIN("browse-session-controller")
     session.setPage(finalPage, QStringLiteral("sparse"), true);
     require(!session.hasMore() && !session.nextCursor(), "exhaustion overrides stale server totals");
 
-    Spool::LibraryPrefetchController cache(nullptr);
+    Spool::ItemStateLedger ledger;
+    Spool::LibraryPrefetchController cache(nullptr, &ledger);
     cache.storePage(QStringLiteral("cached"), page);
     BrowseSessionController warm(&cache);
     require(

@@ -2,6 +2,7 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "app/AppController.h"
+#include "app/ItemStateLedger.h"
 #include "app/LiveTvController.h"
 #include "cache/DatabaseManager.h"
 #include "platform/NativeAppWindow.h"
@@ -56,6 +57,7 @@ public:
     QTemporaryDir directory;
     DatabaseManager database;
     std::unique_ptr<ProviderRegistry> registry;
+    ItemStateLedger ledger;
     std::unique_ptr<SourceHub> hub;
     std::unique_ptr<NativeAppWindow> window;
     std::unique_ptr<PlayerController> player;
@@ -126,7 +128,7 @@ export function createSource(configuration, host) {
         registry = std::make_unique<ProviderRegistry>(&database);
         registry->setInstallDirectory(installs);
         registry->loadModules();
-        hub = std::make_unique<SourceHub>(registry.get());
+        hub = std::make_unique<SourceHub>(registry.get(), &ledger);
         hub->setPlaybackActive(true);
         QCoro::waitFor(registry->restore());
         const auto add = [&](const char *key, bool offersLiveTv) {
@@ -143,7 +145,7 @@ export function createSource(configuration, host) {
             "both accounts start, one offering Live TV");
         window = std::make_unique<NativeAppWindow>(QStringLiteral("live-tv-app-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
-        app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+        app = std::make_unique<AppController>(&database, hub.get(), &ledger, nullptr, player.get());
         // Phones default to refusing other devices; channel keys arrive as remote commands here.
         app->settings()->setValue(QStringLiteral("remote/acceptCommands"), true);
     }

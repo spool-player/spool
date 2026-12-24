@@ -48,6 +48,7 @@ class PlaybackSource;
 class SourceHub;
 class SettingsSyncController;
 class StreamQualityControl;
+class ItemStateLedger;
 class UserItemStateController;
 class TlsTrustController;
 // The composition root: it owns the source-agnostic controllers, wires them
@@ -85,8 +86,9 @@ class AppController final : public QObject {
     Q_PROPERTY(QVariantMap bufferingPrompt READ bufferingPrompt NOTIFY bufferingPromptChanged)
 
 public:
-    AppController(DatabaseManager *database, SourceHub *provider, ArtworkService *artwork, PlayerController *player,
-        QObject *parent = nullptr);
+    // `ledger` is the one `provider` was given.
+    AppController(DatabaseManager *database, SourceHub *provider, ItemStateLedger *ledger, ArtworkService *artwork,
+        PlayerController *player, QObject *parent = nullptr);
     void attachSettingsSync(SettingsSyncController *sync)
     {
         m_settingsSync = sync;
@@ -419,6 +421,7 @@ private:
     DatabaseManager *m_database = nullptr;
     SourceHub *m_provider = nullptr;
     Catalog *m_catalog = nullptr;
+    ItemStateLedger *m_ledger = nullptr;
     PlaybackSource *m_playback = nullptr;
     // Null when the provider lacks the matching capability.
     StreamQualityControl *m_quality = nullptr;

@@ -3,6 +3,7 @@
 #include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
 #include "../common/MetaJson.h"
+#include "ItemStateLedger.h"
 #include "LibraryPrefetchController.h"
 #include "LibraryQuery.h"
 #include "SettingsController.h"
@@ -225,11 +226,12 @@ bool HomeLibraryModel::filterAcceptsRow(int row, const QModelIndex& parent) cons
     return !parent.isValid() && m_home.includesItem(m_libraries.libraryAt(row).id);
 }
 
-HomeModelController::HomeModelController(DatabaseManager *database, Catalog *catalog,
+HomeModelController::HomeModelController(DatabaseManager *database, Catalog *catalog, ItemStateLedger *ledger,
     LibraryPrefetchController *prefetch, LibraryListModel& libraries, QObject *parent)
     : QObject(parent)
     , m_database(database)
     , m_api(catalog)
+    , m_ledger(ledger)
     , m_prefetch(prefetch)
     , m_sources(dynamic_cast<SourceHub *>(catalog))
     , m_libraries(libraries, *this)
@@ -835,48 +837,45 @@ void HomeModelController::advanceNextUp(const MovieItem& completed, const MovieI
 
 void HomeModelController::reconcilePlaybackRows(std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp)
 {
-    if (m_api) {
-        auto kept = resume.begin();
-        for (auto it = resume.begin(); it != resume.end(); ++it) {
-            if (m_api->applyLocalPlaybackState(*it) && !isMeaningfulResumePosition(it->resumeTicks, it->runtimeTicks))
-                continue;
-            if (kept != it)
-                *kept = std::move(*it);
-            ++kept;
-        }
-        resume.erase(kept, resume.end());
-        // A fresh request can still omit a just-stopped item while the
-        // provider catches up. Reuse only current rows with authoritative,
-        // still-resumable local state; completion/reset cannot resurrect them.
-        std::vector<MovieItem> missingLocal;
-        for (const MovieItem& current : m_resumeItems.movies()) {
-            if (std::any_of(resume.cbegin(), resume.cend(),
-                    [&current](const MovieItem& item) { return item.id == current.id; }))
-                continue;
-            MovieItem state;
-            state.id = current.id;
-            state.runtimeTicks = current.runtimeTicks;
-            state.resumeTicks = current.resumeTicks;
-            state.played = current.played;
-            if (!m_api->applyLocalPlaybackState(state)
-                || !isMeaningfulResumePosition(state.resumeTicks, state.runtimeTicks))
-                continue;
-            if (missingLocal.empty())
-                missingLocal.reserve(24);
-            MovieItem& retained = missingLocal.emplace_back(current);
-            retained.resumeTicks = state.resumeTicks;
-            retained.played = state.played;
+    auto kept = resume.begin();
+    for (auto it = resume.begin(); it != resume.end(); ++it) {
+        if (m_ledger->overlay(*it) && !isMeaningfulResumePosition(it->resumeTicks, it->runtimeTicks))
+            continue;
+        if (kept != it)
+            *kept = std::move(*it);
+        ++kept;
+    }
+    resume.erase(kept, resume.end());
+    // A fresh request can still omit a just-stopped item while the
+    // provider catches up. Reuse only current rows with authoritative,
+    // still-resumable local state; completion/reset cannot resurrect them.
+    std::vector<MovieItem> missingLocal;
+    for (const MovieItem& current : m_resumeItems.movies()) {
+        if (std::any_of(
+                resume.cbegin(), resume.cend(), [&current](const MovieItem& item) { return item.id == current.id; }))
+            continue;
+        MovieItem state;
+        state.id = current.id;
+        state.runtimeTicks = current.runtimeTicks;
+        state.resumeTicks = current.resumeTicks;
+        state.played = current.played;
+        if (!m_ledger->overlay(state) || !isMeaningfulResumePosition(state.resumeTicks, state.runtimeTicks))
+            continue;
+        if (missingLocal.empty())
+            missingLocal.reserve(24);
+        MovieItem& retained = missingLocal.emplace_back(current);
+        retained.resumeTicks = state.resumeTicks;
+        retained.played = state.played;
+        if (missingLocal.size() == 24)
+            break;
+    }
+    if (!missingLocal.empty()) {
+        for (MovieItem& item : resume) {
             if (missingLocal.size() == 24)
                 break;
+            missingLocal.push_back(std::move(item));
         }
-        if (!missingLocal.empty()) {
-            for (MovieItem& item : resume) {
-                if (missingLocal.size() == 24)
-                    break;
-                missingLocal.push_back(std::move(item));
-            }
-            resume = std::move(missingLocal);
-        }
+        resume = std::move(missingLocal);
     }
     const auto playedLocally = [this](const MovieItem& item) { return m_locallyPlayed.contains(item.id); };
     std::erase_if(resume, playedLocally);
@@ -895,9 +894,8 @@ void HomeModelController::reconcilePlaybackRows(std::vector<MovieItem>& resume, 
             ++it;
         }
     }
-    if (m_api)
-        for (MovieItem& item : nextUp)
-            m_api->applyLocalPlaybackState(item);
+    for (MovieItem& item : nextUp)
+        m_ledger->overlay(item);
     std::erase_if(nextUp, playedLocally);
 }
 
@@ -1017,10 +1015,9 @@ void HomeModelController::reset()
 
 bool HomeModelController::updateLatestLibraryRows(std::vector<PendingLatestLibrarySection> sections)
 {
-    if (m_api)
-        for (PendingLatestLibrarySection& section : sections)
-            for (MovieItem& item : section.items)
-                m_api->applyLocalPlaybackState(item);
+    for (PendingLatestLibrarySection& section : sections)
+        for (MovieItem& item : section.items)
+            m_ledger->overlay(item);
     std::sort(sections.begin(), sections.end(),
         [](const PendingLatestLibrarySection& left, const PendingLatestLibrarySection& right) {
             return left.order < right.order;

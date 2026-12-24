@@ -21,6 +21,7 @@ class PlaybackReporter;
 class ContentModelController;
 class BrowseSessionController;
 class HomeModelController;
+class ItemStateLedger;
 class SearchController;
 struct MovieItem;
 struct UserState;
@@ -30,9 +31,9 @@ class UserItemStateController final : public QObject {
 
 public:
     // `episodes` finds the other items of a played file that arrived alone.
-    UserItemStateController(UserItemStateSink *sink, BrowseSessionController *currentItems, HomeModelController *home,
-        ContentModelController *content, SearchController *search, Catalog *episodes = nullptr,
-        QObject *parent = nullptr, PlaybackReporter *reporter = nullptr);
+    UserItemStateController(UserItemStateSink *sink, ItemStateLedger *ledger, BrowseSessionController *currentItems,
+        HomeModelController *home, ContentModelController *content, SearchController *search,
+        Catalog *episodes = nullptr, QObject *parent = nullptr, PlaybackReporter *reporter = nullptr);
 
     void applyResumeTicks(const QString& itemId, qint64 positionTicks);
     void applyFavorite(const QString& itemId, bool favorite);
@@ -100,6 +101,7 @@ private:
 
     PlaybackReporter *m_reporter = nullptr;
     UserItemStateSink *m_api = nullptr;
+    ItemStateLedger *m_ledger = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;
     ContentModelController *m_content = nullptr;

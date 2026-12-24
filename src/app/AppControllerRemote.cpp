@@ -7,6 +7,7 @@
 #include "../player/PlayerController.h"
 #include "../provider/SourceHub.h"
 #include "GroupPlaybackController.h"
+#include "ItemStateLedger.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -61,7 +62,7 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
         item.id = selected.id;
         item.runtimeTicks = selected.runtimeTicks;
         item.resumeTicks = selected.resumeTicks;
-        m_catalog->applyLocalPlaybackState(item);
+        m_ledger->overlay(item);
         ticks = isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks) ? item.resumeTicks : 0;
     }
     const auto selection = *destination;

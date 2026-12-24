@@ -7,6 +7,7 @@
 #include "app/DownloadManager.h"
 #include "app/GraphicsStartup.h"
 #include "app/GroupPlaybackController.h"
+#include "app/ItemStateLedger.h"
 #include "app/LaunchParameters.h"
 #include "app/LocalizationManager.h"
 #include "app/MemoryBudget.h"
@@ -1147,7 +1148,8 @@ int main(int argc, char **argv)
             QUrl(QStringLiteral("qrc:/qt/qml/Spool/qml/pages/")));
     }
 #endif
-    Spool::SourceHub hub(&providers);
+    Spool::ItemStateLedger itemStates;
+    Spool::SourceHub hub(&providers, &itemStates);
     Spool::DownloadManager downloads(&hub, Spool::persistentDataRoot(), &tlsTrust);
     std::unique_ptr<Spool::LocalProvider> offlineLibrary;
     const QString offlineAccountId = QStringLiteral("spool-downloads");
@@ -1215,7 +1217,8 @@ int main(int argc, char **argv)
     QObject::connect(player.get(), &Spool::PlayerController::sessionActiveChanged, &app, updateApplicationIcon);
     updateApplicationIcon();
 #endif
-    auto controller = std::make_unique<Spool::AppController>(&database, &hub, artworkService.get(), player.get());
+    auto controller
+        = std::make_unique<Spool::AppController>(&database, &hub, &itemStates, artworkService.get(), player.get());
     appController = controller.get();
     if (!databaseInitError.isEmpty())
         controller->setStartupError(databaseInitError);

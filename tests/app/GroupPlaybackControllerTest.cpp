@@ -4,6 +4,7 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "app/AppController.h"
+#include "app/ItemStateLedger.h"
 #include "cache/DatabaseManager.h"
 #include "platform/NativeAppWindow.h"
 #include "player/PlayQueueController.h"
@@ -74,6 +75,7 @@ public:
     QTemporaryDir directory;
     DatabaseManager database;
     std::unique_ptr<ProviderRegistry> registry;
+    ItemStateLedger ledger;
     std::unique_ptr<SourceHub> hub;
     std::unique_ptr<NativeAppWindow> window;
     std::unique_ptr<PlayerController> player;
@@ -139,7 +141,7 @@ export function createSource(configuration, host) {
         registry = std::make_unique<ProviderRegistry>(&database);
         registry->setInstallDirectory(installs);
         registry->loadModules();
-        hub = std::make_unique<SourceHub>(registry.get());
+        hub = std::make_unique<SourceHub>(registry.get(), &ledger);
         hub->setPlaybackActive(true);
         QCoro::waitFor(registry->restore());
         account = registry->finishSetup({},
@@ -506,7 +508,7 @@ void removedGroupAccount()
 {
     Fixture f;
     f.group.reset();
-    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    AppController app(&f.database, f.hub.get(), &f.ledger, nullptr, f.player.get());
     auto *group = app.group();
     group->refreshGroups();
     waitUntil([&] { return !group->loadingGroups() && !group->groups().isEmpty(); }, "group names loaded");
@@ -525,7 +527,7 @@ void appRoutesRepeatAndSuppressesSleep()
 {
     Fixture f;
     f.group.reset();
-    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    AppController app(&f.database, f.hub.get(), &f.ledger, nullptr, f.player.get());
     Access::loaded(*f.player);
     app.setRepeatMode(QStringLiteral("RepeatAll"));
     app.setSleepTimerMinutes(5);
@@ -561,7 +563,7 @@ void appRemoteAppendGoesToGroup()
 {
     Fixture f;
     f.group.reset();
-    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    AppController app(&f.database, f.hub.get(), &f.ledger, nullptr, f.player.get());
     app.settings()->setValue(QStringLiteral("remote/acceptCommands"), true); // phones default to off
     app.group()->joinGroup(f.hub->scoped(f.account, QStringLiteral("room")));
     waitUntil([&] { return app.group()->enabled(); }, "app group joins");

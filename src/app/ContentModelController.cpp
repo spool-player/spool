@@ -1,6 +1,7 @@
 #include "ContentModelController.h"
 
 #include "../common/AsyncTask.h"
+#include "ItemStateLedger.h"
 #include "LibraryPrefetchController.h"
 
 #include <QDebug>
@@ -17,9 +18,11 @@ namespace {
     const QString PersonScope = QStringLiteral("content-person");
 }
 
-ContentModelController::ContentModelController(Catalog *catalog, LibraryPrefetchController *prefetch, QObject *parent)
+ContentModelController::ContentModelController(
+    Catalog *catalog, ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent)
     : QObject(parent)
     , m_api(catalog)
+    , m_ledger(ledger)
     , m_prefetch(prefetch)
 {
     const auto retry = [this] {
@@ -131,7 +134,7 @@ void ContentModelController::loadDetailRows(
             this, m_api->fetchEpisodes(seriesId, seasonId, DetailRowsScope), m_detailRowsGeneration, generation,
             [this, generation, seriesId, itemId, itemType](std::vector<MovieItem> episodes) {
                 for (MovieItem& episode : episodes)
-                    m_api->applyLocalPlaybackState(episode);
+                    m_ledger->overlay(episode);
                 qInfo() << "detail rows: episodes loaded" << seriesId << episodes.size();
                 int initialIndex = episodicPlaybackStartIndex(episodes);
                 if (initialIndex < 0) {
@@ -273,7 +276,7 @@ void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
     if (m_detailItem.id != itemId) {
         m_detailItem = m_detailCache.value(itemId);
         if (!m_detailItem.id.isEmpty())
-            m_api->applyLocalPlaybackState(m_detailItem);
+            m_ledger->overlay(m_detailItem);
     }
     m_detailItemBusy = true;
     emit detailItemChanged();
@@ -281,7 +284,7 @@ void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
     Async::runLatest(
         this, m_api->fetchItemDetails(itemId, DetailItemScope), m_detailItemGeneration, generation,
         [this](MovieItem item) {
-            m_api->applyLocalPlaybackState(item);
+            m_ledger->overlay(item);
             if (item.itemType == QStringLiteral("Episode")) {
                 const auto& seasonEpisodes = m_detailSeasons.movies();
                 const auto collapsed
@@ -474,8 +477,7 @@ void ContentModelController::updateResumeTicks(const QString& itemId, qint64 pos
 {
     if (itemId.isEmpty() || positionTicks < 0)
         return;
-    if (m_api)
-        m_api->recordLocalResumeTicks(itemId, positionTicks);
+    m_ledger->publish(itemId, { .resumeTicks = positionTicks }, true);
     if (itemCoversId(m_detailItem, itemId)) {
         const qint64 ticks = normalizedResumeTicks(positionTicks, m_detailItem.runtimeTicks);
         if (m_detailItem.resumeTicks != ticks) {
@@ -515,8 +517,7 @@ void ContentModelController::updatePlayed(const QString& itemId, bool played)
 {
     if (itemId.isEmpty())
         return;
-    if (m_api)
-        m_api->recordLocalPlayed(itemId, played);
+    m_ledger->publish(itemId, { .played = played }, true);
     if (setItemPlayedState(m_detailItem, itemId, played))
         emit detailItemChanged();
     m_linkedItems.updatePlayed(itemId, played);
@@ -556,7 +557,7 @@ void ContentModelController::refreshItems(const std::function<bool(const QString
         this, m_api->fetchItemsByIds(std::move(rows)), m_detailRowsGeneration, m_detailRowsGeneration.current(),
         [this](std::vector<MovieItem> items) {
             for (auto& item : items)
-                m_api->applyLocalPlaybackState(item);
+                m_ledger->overlay(item);
             for (const auto& item : collapseMultiEpisodeItems(std::move(items))) {
                 for (const auto& id : itemCoveredIds(item))
                     m_detailSeasons.updatePlayed(id, item.played || item.playedCoveredItemIds.contains(id));
@@ -608,8 +609,7 @@ void ContentModelController::reset()
     clearDetailRows();
     clearPersonItems();
     m_linkedItems.clear();
-    if (m_api)
-        m_api->clearLocalPlaybackState();
+    m_ledger->clear();
     m_detailItem = {};
     m_detailCache.clear();
     m_detailItemBusy = false;

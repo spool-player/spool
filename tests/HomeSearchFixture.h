@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/HomeModelController.h"
+#include "app/ItemStateLedger.h"
 #include "app/SearchController.h"
 #include "models/LibraryListModel.h"
 #include "models/MovieGridModel.h"
@@ -160,7 +161,8 @@ private:
     bool m_hasSuggestions = false;
     bool m_failOnce = true;
     Spool::LibraryListModel m_libraries;
-    Spool::HomeModelController m_home { nullptr, nullptr, nullptr, m_libraries };
+    Spool::ItemStateLedger m_itemStates;
+    Spool::HomeModelController m_home { nullptr, nullptr, &m_itemStates, nullptr, m_libraries };
     Spool::SearchController m_search { this, nullptr };
     HomeLiveTvFixture m_liveTv;
 };

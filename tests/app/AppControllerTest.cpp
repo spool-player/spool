@@ -9,6 +9,7 @@
 #include "app/BrowseSessionController.h"
 #include "app/ContentModelController.h"
 #include "app/HomeModelController.h"
+#include "app/ItemStateLedger.h"
 #include "app/RemoteTargetsController.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
@@ -44,6 +45,7 @@ public:
     QTemporaryDir directory;
     DatabaseManager database;
     std::unique_ptr<ProviderRegistry> registry;
+    ItemStateLedger ledger;
     std::unique_ptr<SourceHub> hub;
     std::unique_ptr<NativeAppWindow> window;
     std::unique_ptr<PlayerController> player;
@@ -192,7 +194,7 @@ export function createSource(configuration, sourceHost) {
         registry = std::make_unique<ProviderRegistry>(&database);
         registry->setInstallDirectory(installs);
         registry->loadModules();
-        hub = std::make_unique<SourceHub>(registry.get());
+        hub = std::make_unique<SourceHub>(registry.get(), &ledger);
         hub->setPlaybackActive(true);
         QCoro::waitFor(registry->restore());
         account = registry->finishSetup({},
@@ -209,7 +211,7 @@ export function createSource(configuration, sourceHost) {
         }
         window = std::make_unique<NativeAppWindow>(QStringLiteral("app-controller-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
-        app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+        app = std::make_unique<AppController>(&database, hub.get(), &ledger, nullptr, player.get());
         QObject::connect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(),
             &AppController::revokeAccountIdentity);
         // Phones default to refusing other devices; these tests are about what they send.
@@ -1075,12 +1077,12 @@ void failedFeedPreservesState()
     f.app->itemState()->refreshFromSource();
     waitUntil([&] { return f.stats().value("reads").toInt() > before; }, "offline refresh attempted");
     turn(200);
-    require(rows->count() == 1 && f.hub->applyLocalPlaybackState(item) && item.resumeTicks == 200'000'000,
+    require(rows->count() == 1 && f.ledger.overlay(item) && item.resumeTicks == 200'000'000,
         "a failed feed retains its rows and local override");
     f.position(0);
     f.app->itemState()->refreshFromSource();
     waitUntil([&] { return !rows->count(); }, "a successful empty feed clears the old row");
-    require(!f.hub->applyLocalPlaybackState(item), "successful feed releases local state");
+    require(!f.ledger.overlay(item), "successful feed releases local state");
 }
 
 void sourceHiddenFromHomeStillReconciles()
@@ -1093,8 +1095,7 @@ void sourceHiddenFromHomeStillReconciles()
     require(!f.app->home()->includesItem(item.id), "the account is hidden from Home");
     f.app->itemState()->applyResumeTicks(item.id, 200'000'000);
     f.changeItems({ "m1" });
-    waitUntil([&] { return !f.hub->applyLocalPlaybackState(item); },
-        "a change elsewhere reaches an account that Home does not show");
+    waitUntil([&] { return !f.ledger.overlay(item); }, "a change elsewhere reaches an account that Home does not show");
 }
 
 void stopAndEdit()
@@ -1128,9 +1129,9 @@ void editAfterFailedStop()
     turn(3200);
     MovieItem probe;
     probe.id = item.id;
-    require(!f.hub->applyLocalPlaybackState(probe), "a successful edit supersedes a failed stop for that item");
+    require(!f.ledger.overlay(probe), "a successful edit supersedes a failed stop for that item");
     probe.id = other;
-    require(f.hub->applyLocalPlaybackState(probe), "the other covered item remains protected");
+    require(f.ledger.overlay(probe), "the other covered item remains protected");
 }
 
 void stopAcceptance(bool reporting)
@@ -1140,19 +1141,19 @@ void stopAcceptance(bool reporting)
     f.play();
     f.hold("stop:m1");
     f.player->stop();
-    require(f.hub->applyLocalPlaybackState(item) && item.resumeTicks > 0, "the stop protects a local resume point");
+    require(f.ledger.overlay(item) && item.resumeTicks > 0, "the stop protects a local resume point");
     if (reporting) {
         waitUntil([&] { return f.heldCalls("stop:m1") == 1; }, "stop held for acceptance");
         f.changeItems({ "m1" });
         turn(700);
-        require(f.hub->applyLocalPlaybackState(item), "an echo cannot release an in-flight stop");
+        require(f.ledger.overlay(item), "an echo cannot release an in-flight stop");
         f.release("stop:m1");
-        waitUntil([&] { return !f.hub->applyLocalPlaybackState(item); }, "a real accepted stop releases the override");
+        waitUntil([&] { return !f.ledger.overlay(item); }, "a real accepted stop releases the override");
     } else {
         turn(2700);
         f.app->itemState()->refreshFromSource();
         turn(800);
-        require(f.hub->applyLocalPlaybackState(item), "a non-reporting account keeps its local resume point");
+        require(f.ledger.overlay(item), "a non-reporting account keeps its local resume point");
     }
 }
 

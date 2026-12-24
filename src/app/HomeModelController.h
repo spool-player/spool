@@ -24,6 +24,7 @@
 namespace Spool {
 
 class DatabaseManager;
+class ItemStateLedger;
 class LibraryPrefetchController;
 
 class SettingsController;
@@ -68,8 +69,8 @@ class HomeModelController final : public QObject {
     Q_PROPERTY(QVariantList providerChoices READ providerChoices NOTIFY providerScopeChanged)
 
 public:
-    HomeModelController(DatabaseManager *database, Catalog *catalog, LibraryPrefetchController *prefetch,
-        LibraryListModel& libraries, QObject *parent = nullptr);
+    HomeModelController(DatabaseManager *database, Catalog *catalog, ItemStateLedger *ledger,
+        LibraryPrefetchController *prefetch, LibraryListModel& libraries, QObject *parent = nullptr);
 
     MovieGridModel *resumeItems()
     {
@@ -162,6 +163,7 @@ private:
     QCoro::Task<std::vector<MovieItem>> fetchNextUpEpisodes(std::shared_ptr<QSet<QString>> failed);
     DatabaseManager *m_database = nullptr;
     Catalog *m_api = nullptr;
+    ItemStateLedger *m_ledger = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     SourceHub *m_sources = nullptr;
     SettingsController *m_settings = nullptr;

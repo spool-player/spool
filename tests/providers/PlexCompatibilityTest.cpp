@@ -2,6 +2,7 @@
 #include "TestAwait.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "app/ItemStateLedger.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "player/PlayQueueController.h"
@@ -138,7 +139,8 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
         PlayQueueController queue;
         require(queue.playNow(episodes, 0) && queue.count() == 2 && queue.nextUnplayedEpisode(multi).id == after.id,
             "play queue deduplicates shared-file Plex episodes and advances directly to E03");
-        UserItemStateController itemState(&hub, nullptr, nullptr, nullptr, nullptr);
+        ItemStateLedger ledger;
+        UserItemStateController itemState(&hub, &ledger, nullptr, nullptr, nullptr, nullptr);
         itemState.recordPlaybackStopped(multi, multi.id, multi.runtimeTicks, true, after, 1);
         itemState.persistPlaybackWatched(multi.id, 1);
         QElapsedTimer watchTimer;

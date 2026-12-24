@@ -18,6 +18,7 @@
 
 namespace Spool {
 
+class ItemStateLedger;
 class LibraryPrefetchController;
 
 class ContentModelController final : public QObject {
@@ -36,7 +37,8 @@ class ContentModelController final : public QObject {
     Q_PROPERTY(bool personItemsBusy READ personItemsBusy NOTIFY personItemsChanged)
 
 public:
-    ContentModelController(Catalog *catalog, LibraryPrefetchController *prefetch, QObject *parent = nullptr);
+    ContentModelController(
+        Catalog *catalog, ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent = nullptr);
 
     MovieGridModel *detailSeasons()
     {
@@ -126,6 +128,7 @@ private:
     void clearPersonItems();
 
     Catalog *m_api = nullptr;
+    ItemStateLedger *m_ledger = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     MovieGridModel m_detailSeasons;
     MovieGridModel m_detailSeasonOptions;

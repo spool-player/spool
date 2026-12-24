@@ -2,6 +2,7 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "app/AppController.h"
+#include "app/ItemStateLedger.h"
 #include "cache/DatabaseManager.h"
 #include "platform/NativeAppWindow.h"
 #include "player/PlayerController.h"
@@ -74,6 +75,7 @@ public:
     QTemporaryDir directory;
     DatabaseManager database;
     std::unique_ptr<ProviderRegistry> registry;
+    ItemStateLedger ledger;
     std::unique_ptr<SourceHub> hub;
     std::unique_ptr<NativeAppWindow> window;
     std::unique_ptr<PlayerController> player;
@@ -122,7 +124,7 @@ export function createSource(configuration, host) {
         registry = std::make_unique<ProviderRegistry>(&database);
         registry->setInstallDirectory(installs);
         registry->loadModules();
-        hub = std::make_unique<SourceHub>(registry.get());
+        hub = std::make_unique<SourceHub>(registry.get(), &ledger);
         QCoro::waitFor(registry->restore());
         const auto add = [&](const char *key, const char *copy, const char *codec) {
             // Relative to the working directory: a Windows drive letter
@@ -149,7 +151,7 @@ export function createSource(configuration, host) {
             "silent mpv config writes");
         config.close();
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
-        app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+        app = std::make_unique<AppController>(&database, hub.get(), &ledger, nullptr, player.get());
     }
 
     void configure(const QString& account, const char *method, const QVariantMap& arguments)

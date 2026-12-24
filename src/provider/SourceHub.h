@@ -24,6 +24,7 @@
 
 namespace Spool {
 
+class ItemStateLedger;
 class ProviderRegistry;
 
 // The one Provider the app sees: every enabled account behind it at once.
@@ -49,7 +50,8 @@ class SourceHub final : public Provider,
     Q_PROPERTY(bool multipleSources READ multipleSources NOTIFY browseSourcesChanged)
 
 public:
-    explicit SourceHub(ProviderRegistry *registry, QObject *parent = nullptr);
+    // `ledger`: what this session did with items; they leave the hub with it applied.
+    explicit SourceHub(ProviderRegistry *registry, ItemStateLedger *ledger = nullptr, QObject *parent = nullptr);
     ~SourceHub() override;
 
     QString id() const override
@@ -378,6 +380,7 @@ private:
     void updateHomeAccounts();
     template <typename Fetch> QCoro::Task<std::vector<MovieItem>> gatherHome(HomeQuery query, Fetch fetch, int limit);
     ProviderRegistry *m_registry;
+    ItemStateLedger *m_ledger;
     QHash<QString, Entry> m_entries; // by prefix
     QHash<QString, QString> m_homeAccountModules; // every account's module ID, by account ID
     QSet<QString> m_homeUnavailableAccounts;
