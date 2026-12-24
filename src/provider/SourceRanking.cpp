@@ -1,5 +1,6 @@
 #include "SourceRanking.h"
 
+#include "../common/ByteSize.h"
 #include "StreamQualityControl.h"
 
 #include <algorithm>
@@ -22,16 +23,6 @@ namespace {
         if (codec == QStringLiteral("mpeg2video"))
             return QStringLiteral("MPEG-2");
         return codec.toUpper();
-    }
-
-    QString sizeLabel(qint64 bytes)
-    {
-        const double gb = double(bytes) / 1e9;
-        if (gb >= 10)
-            return QString::number(std::llround(gb)) + QStringLiteral(" GB");
-        if (gb >= 1)
-            return QString::number(gb, 'f', 1) + QStringLiteral(" GB");
-        return QString::number(std::max<qint64>(1, std::llround(double(bytes) / 1e6))) + QStringLiteral(" MB");
     }
 
     // Worse problems sort later among the sources that probably won't play.
@@ -121,7 +112,7 @@ QString qualityLabel(const SourceCandidate& candidate)
     if (!candidate.videoCodec.isEmpty())
         parts.append(codecName(candidate.videoCodec));
     if (candidate.sizeBytes > 0)
-        parts.append(sizeLabel(candidate.sizeBytes));
+        parts.append(byteSizeLabel(candidate.sizeBytes));
     else if (candidate.bitrate > 0)
         parts.append(StreamQualityControl::formatBitrate(candidate.bitrate));
     return parts.join(QStringLiteral(" · "));

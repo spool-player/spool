@@ -569,8 +569,12 @@ require the matching Spool build; there is no duplicate runtime-QML fallback.
 `ServerLogin` keeps discovery, origin approval and asynchronous sign-in generations
 separate; cancellation invalidates pending password/code results. Its selected
 server name and address stay together above the account fields.
-Login action buttons use a blue fill, including a darker blue disabled state,
-so actions remain visually distinct from charcoal username/password fields.
+A failed password attempt keeps the masked field available for correction until
+the viewer leaves the step. Selecting a passwordless profile signs in directly.
+Code polling pauses in the background and backs off on transport failures.
+A provider supplying a link should use the address where a viewer enters the code.
+On TVs the shared panel encodes that address as a QR code and keeps it in plain
+text too. A service with no web entry point can give instructions alone.
 
 
 Every packaged `*.qml` file from the registry's selected packages (including installed overrides)
@@ -695,10 +699,17 @@ or a durability guarantee for a permanently disconnected client. Real CAS stores
 use their revisions; unsupported conditions are never simulated.
 
 Local values and intent commit transactionally. Edits during bootstrap remain
-provisional until a remote read establishes the counter baseline. Opt-outs keep
-local values and discard unsent intent without deleting remote data. Offline
-intent remains durable; malformed/future documents stop writes rather than reset
-cloud data. Locale/latency retain their canonical stores and recover only unfinished
+provisional until a remote read establishes the counter baseline. Excluding a
+setting or pausing sync preserves local edits and the last observed account
+stamp (the last value for native preferences). When you turn sync back on or
+stop excluding a setting, a change on one side applies automatically. Spool
+asks which value to keep if both sides changed and now differ, or if a local
+edit conflicts with an account value this device has never seen. You can
+answer for one setting or all remaining settings. Deferring the choice leaves
+both copies untouched and other settings continue syncing. Rejoining the
+audio library uses the account, device or merge choice when the libraries differ. Offline intent
+remains durable. Malformed or future documents stop writes and preserve cloud
+data. Locale/latency retain their canonical stores and recover only unfinished
 application journals, never old replicas merely because local values differ.
 
 Changes debounce for 500 ms; one cycle runs at a time. Foreground refresh is
@@ -719,7 +730,7 @@ The **Recommended** preset includes portable preferences. Streaming limits, like
 other device-specific settings, require opt-in. **What syncs** discloses category
 toggles only on request; category updates invalidate and persist once, retaining
 per-account consent. **Use recommended settings** clears that account's overrides
-and performs a fresh remote-first bootstrap for affected keys. Hidden/playback
+and follows the same rules when settings resume syncing. Hidden/playback
 preferences are included by category without duplicate value editors.
 
 Normal settings and subtitle appearance retain one vertical navigation stop per

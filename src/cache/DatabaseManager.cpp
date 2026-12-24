@@ -16,6 +16,7 @@
 #include <QMutexLocker>
 #include <QPointer>
 #include <QPromise>
+#include <QRegularExpression>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -71,6 +72,44 @@ namespace {
     QJsonArray accountRows(const QString& accountsJson)
     {
         return QJsonDocument::fromJson(accountsJson.toUtf8()).object().value(QStringLiteral("accounts")).toArray();
+    }
+
+    const QString BackupPattern = QString(ProviderAccountsKey) + QStringLiteral("/invalid/*");
+
+    // A truncated list can still name viewers. Only the IDs protect sync
+    // data. Never authenticate anyone from the contents of a damaged copy.
+    const QRegularExpression BackupId(QStringLiteral("\"id\"\\s*:\\s*\"([^\"]+)\""));
+
+    QJsonArray backupRows(const QString& backup)
+    {
+        // Complete rows retain their metadata. A truncated row can still
+        // identify a returning viewer if it got as far as "module".
+        static const QRegularExpression moduleField(QStringLiteral("\"module\"\\s*:\\s*\"[^\"]+\""));
+        QJsonArray rows;
+        auto fields = BackupId.globalMatch(backup);
+        while (fields.hasNext()) {
+            const auto match = fields.next();
+            const auto id = match.captured(1);
+            const auto first = backup.lastIndexOf('{', match.capturedStart());
+            const auto last = backup.indexOf('}', match.capturedEnd());
+            QJsonObject row;
+            if (first >= 0 && last >= 0)
+                row = QJsonDocument::fromJson(backup.mid(first, last - first + 1).toUtf8()).object();
+            if (row.value(QStringLiteral("id")).toString() != id) {
+                row = { { QStringLiteral("id"), id } };
+                const auto module = moduleField.match(backup, match.capturedEnd());
+                if (module.hasMatch()) {
+                    const auto start = match.capturedStart();
+                    const auto prefix = backup.mid(start, module.capturedEnd() - start);
+                    const auto fields = QJsonDocument::fromJson('{' + prefix.toUtf8() + '}').object();
+                    for (const auto name : { QLatin1String("module"), QLatin1String("key") })
+                        if (fields.value(name).isString())
+                            row.insert(name, fields.value(name));
+                }
+            }
+            rows.append(row);
+        }
+        return rows;
     }
 
     bool holdsAccounts(const QString& accountsJson)
@@ -221,36 +260,28 @@ public:
         return result;
     }
 
-    std::optional<QStringList> accountListBackups()
+    std::optional<QSet<QString>> backedUpAccountIds()
     {
         QSqlQuery query(m_database);
         query.prepare(QStringLiteral("SELECT value FROM kv WHERE key GLOB ?"));
-        query.addBindValue(QString(ProviderAccountsKey) + QStringLiteral("/invalid/*"));
+        query.addBindValue(BackupPattern);
         if (!query.exec())
             return std::nullopt;
-        QStringList result;
-        while (query.next())
-            result.append(query.value(0).toString());
+        QSet<QString> result;
+        while (query.next()) {
+            auto fields = BackupId.globalMatch(query.value(0).toString());
+            while (fields.hasNext())
+                result.insert(fields.next().captured(1));
+        }
         if (query.lastError().isValid())
             return std::nullopt;
         return result;
     }
 
-    void clearAccountListBackups()
-    {
-        if (!m_unsavedReason.isEmpty())
-            return;
-        QSqlQuery query(m_database);
-        query.prepare(QStringLiteral("DELETE FROM kv WHERE key GLOB ?"));
-        query.addBindValue(QString(ProviderAccountsKey) + QStringLiteral("/invalid/*"));
-        if (!query.exec())
-            stopSavingAfter(query.lastError());
-    }
-
     // Whether the value reached durable state.
-    bool setValue(const QString& key, const QVariant& value)
+    bool setValue(const QString& key, const QVariant& value, AccountRemoval *removal = nullptr)
     {
-        return writeValues({ { key, value } });
+        return writeValues({ { key, value } }, removal);
     }
 
     void setValues(const QVariantMap& values)
@@ -425,23 +456,107 @@ private:
         return query.exec(sql) ? QSqlError() : query.lastError();
     }
 
+    // Run on the database thread, after earlier sync writes and before
+    // publishing the removal. A failure must roll back the account list too.
+    QSqlError retireAccounts(QVariantMap& values, AccountRemoval& removal)
+    {
+        QSet<QString> live;
+        for (const auto& row : accountRows(values.value(QString(ProviderAccountsKey)).toString()))
+            live.insert(row.toObject().value(QStringLiteral("id")).toString());
+
+        QSqlQuery query(m_database);
+        query.prepare(QStringLiteral("SELECT key, value FROM kv WHERE key GLOB ? "
+                                     "OR key IN ('settingsSync/overrides', 'settingsSync/audioFilterRecovery')"));
+        query.addBindValue(BackupPattern);
+        if (!query.exec())
+            return query.lastError();
+        // A sign-in after damage gets a fresh local ID. Find all old IDs
+        // before scrubbing any copy or control, independent of SQLite row order.
+        QMap<QString, QJsonArray> backups;
+        QMap<QString, QString> controls;
+        while (query.next()) {
+            const auto key = query.value(0).toString();
+            const auto stored = query.value(1).toString();
+            if (!key.startsWith(ProviderAccountsKey)) {
+                controls.insert(key, stored);
+                continue;
+            }
+            const auto rows = backupRows(stored);
+            backups.insert(key, rows);
+            for (const auto& value : rows) {
+                const auto row = value.toObject();
+                const auto id = row.value(QStringLiteral("id")).toString();
+                const auto identity = std::pair { row.value(QStringLiteral("module")).toString(),
+                    row.value(QStringLiteral("key")).toString() };
+                if ((live.isEmpty() || removal.identities.contains(identity)) && !live.contains(id)
+                    && !removal.ids.contains(id))
+                    removal.ids.append(id);
+            }
+        }
+        if (query.lastError().isValid())
+            return query.lastError();
+        if (live.isEmpty()) {
+            query.prepare(QStringLiteral("DELETE FROM kv WHERE key GLOB ?"));
+            query.addBindValue(BackupPattern);
+            if (!query.exec())
+                return query.lastError();
+        } else {
+            for (auto it = backups.cbegin(); it != backups.cend(); ++it) {
+                QJsonArray kept;
+                for (const auto& row : it.value()) {
+                    const auto id = row.toObject().value(QStringLiteral("id")).toString();
+                    if (removal.ids.contains(id))
+                        continue;
+                    kept.append(row);
+                    removal.backedUp.insert(id);
+                }
+                values.insert(it.key(),
+                    QString::fromUtf8(QJsonDocument(QJsonObject { { QStringLiteral("accounts"), kept } })
+                            .toJson(QJsonDocument::Compact)));
+            }
+        }
+        for (auto it = controls.cbegin(); it != controls.cend(); ++it) {
+            const auto document = QJsonDocument::fromJson(it.value().toUtf8());
+            auto rows = document.object();
+            for (const auto& id : removal.ids)
+                rows.remove(id);
+            // A damaged row naming a removed viewer cannot be salvaged.
+            // Unrelated unreadable data must still be left alone.
+            if (rows.size() != document.object().size()
+                || (!document.isObject()
+                    && std::ranges::any_of(removal.ids, [&](const auto& id) { return it.value().contains(id); })))
+                values.insert(it.key(), QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact)));
+        }
+        query.prepare(QStringLiteral("DELETE FROM kv WHERE key = ?"));
+        for (const auto& id : removal.ids) {
+            query.bindValue(0, QStringLiteral("settingsSync/state/") + id);
+            if (!query.exec())
+                return query.lastError();
+        }
+        return {};
+    }
+
     // Writes values in one transaction, with the account marker when they
     // save a sign-in, so neither lands without the other. False when they did
     // not reach durable state.
-    bool writeValues(QVariantMap values)
+    bool writeValues(QVariantMap values, AccountRemoval *removal = nullptr)
     {
         if (!m_unsavedReason.isEmpty())
             return false;
         if (const auto accounts = values.constFind(QString(ProviderAccountsKey));
             accounts != values.cend() && holdsAccounts(accounts.value().toString()))
             values.insert(QString(AccountSavedKey), QStringLiteral("1"));
-        QSqlError error = runStatement(m_database, QStringLiteral("BEGIN"));
+        // Reserve the writer before reading recovery data. SQLite cannot
+        // wait for a competing writer when upgrading a read transaction.
+        QSqlError error = runStatement(m_database, QStringLiteral("BEGIN IMMEDIATE"));
         if (error.isValid()) {
             qWarning() << "database: setting write failed" << error.text();
             stopSavingAfter(error);
             return false;
         }
-        {
+        if (removal && values.contains(QString(ProviderAccountsKey)))
+            error = retireAccounts(values, *removal);
+        if (!error.isValid()) {
             QSqlQuery query(m_database);
             bool ok = query.prepare(QStringLiteral("INSERT INTO kv(key, value) VALUES(?, ?) "
                                                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value"));
@@ -1038,13 +1153,24 @@ public:
         return {};
     }
 
-    void clearHomePayloads(const QString& prefix)
+    void retainHomePayloads(const QSet<QString>& owners)
     {
         // A merged Home contains titles from every member. Its exact scope
         // cannot be used again after removal. Other scopes are still valid.
         QSqlQuery query(m_cacheDatabase);
-        runCacheQuery(query, QStringLiteral("DELETE FROM home_payload WHERE instr('+' || key || '+', '+' || ? || '+')"),
-            { prefix });
+        if (!runCacheQuery(query, QStringLiteral("SELECT key FROM home_payload")))
+            return;
+        QStringList gone;
+        while (nextCacheRow(query)) {
+            const auto key = query.value(0).toString();
+            if (!std::ranges::all_of(key.split(QLatin1Char('+')), [&](const auto& id) { return owners.contains(id); }))
+                gone.append(key);
+        }
+        // What a locked cache keeps now goes on the next call.
+        QSqlQuery remove(m_cacheDatabase);
+        for (const auto& key : std::as_const(gone))
+            if (!runCacheQuery(remove, QStringLiteral("DELETE FROM home_payload WHERE key = ?"), { key }))
+                return;
     }
 
     void setHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload)
@@ -1279,9 +1405,9 @@ QCoro::Task<QJsonObject> DatabaseManager::loadHomePayloadAsync(QString key, int 
         [worker, key, schemaVersion]() { return worker ? worker->homePayload(key, schemaVersion) : QJsonObject(); });
 }
 
-void DatabaseManager::clearHomePayloads(const QString& accountPrefix)
+void DatabaseManager::retainHomePayloads(const QSet<QString>& owners)
 {
-    invokeOnWorkerAsync([this, accountPrefix] { m_worker->clearHomePayloads(accountPrefix); });
+    invokeOnWorkerAsync([this, owners] { m_worker->retainHomePayloads(owners); });
 }
 
 void DatabaseManager::saveHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload)
@@ -1309,17 +1435,12 @@ QCoro::Task<QVariantMap> DatabaseManager::loadValuesAsync(QStringList keys)
     co_return co_await workerTask(worker, [worker, keys]() { return worker ? worker->values(keys) : QVariantMap(); });
 }
 
-QCoro::Task<std::optional<QStringList>> DatabaseManager::accountListBackups()
+QCoro::Task<std::optional<QSet<QString>>> DatabaseManager::backedUpAccountIds()
 {
     if (!co_await awaitInitialization())
         co_return std::nullopt;
     auto *worker = m_worker;
-    co_return co_await workerTask(worker, [worker] { return worker->accountListBackups(); });
-}
-
-void DatabaseManager::clearAccountListBackups()
-{
-    invokeOnWorkerAsync([worker = m_worker] { worker->clearAccountListBackups(); });
+    co_return co_await workerTask(worker, [worker] { return worker->backedUpAccountIds(); });
 }
 
 QCoro::Task<StartupState> DatabaseManager::loadStartupStateAsync(QStringList keys)
@@ -1335,7 +1456,10 @@ QCoro::Task<StartupState> DatabaseManager::loadStartupStateAsync(QStringList key
     co_return co_await workerTask(worker, [worker, keys, initialization]() {
         if (!worker || !initialization.result())
             return StartupState {};
-        return StartupState { worker->value(QStringLiteral("client/deviceId")).toString(), worker->values(keys) };
+        const auto deviceKey = QStringLiteral("client/deviceId");
+        auto values = worker->values(keys + QStringList { deviceKey });
+        const auto deviceId = values.take(deviceKey).toString();
+        return StartupState { deviceId, std::move(values) };
     });
 }
 
@@ -1354,14 +1478,15 @@ void DatabaseManager::updateSetting(const QString& key, std::function<QString(co
     });
 }
 
-QFuture<bool> DatabaseManager::commitSetting(const QString& key, const QString& value)
+QFuture<bool> DatabaseManager::commitSetting(
+    const QString& key, const QString& value, std::shared_ptr<AccountRemoval> removal)
 {
     auto promise = std::make_shared<QPromise<bool>>();
     promise->start();
     QFuture<bool> future = promise->future();
     DatabaseWorker *worker = m_worker;
-    auto save = [worker, key, value, promise] {
-        promise->addResult(worker && worker->setValue(key, value));
+    auto save = [worker, key, value, promise, removal] {
+        promise->addResult(worker && worker->setValue(key, value, removal.get()));
         promise->finish();
     };
     if (!worker || !QMetaObject::invokeMethod(worker, save, Qt::QueuedConnection))

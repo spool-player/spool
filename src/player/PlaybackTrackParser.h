@@ -33,6 +33,8 @@ struct ParsedPlaybackTracks {
     int selectedAudioIndex = -1;
     // Whether the server may have drawn a subtitle into the picture unsaid.
     bool pictureUnknown = false;
+    // A moving picture: neither a cover nor a still image.
+    bool hasVideo = false;
 };
 
 class PlaybackTrackParser final {

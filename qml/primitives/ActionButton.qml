@@ -6,16 +6,20 @@ T.Control {
     id: root
     property string kind: "secondary"
     property string iconName: ""
+    property bool trailingIcon: false
     property bool pointerHovered: hover.hovered
     property string text: ""
     property string captionObjectName: ""
     property int minimumWidth: Metrics.scaled(132)
     signal clicked
-    readonly property color foreground: !enabled ? Theme.textMuted : kind === "primary" || kind === "blue"
-                                                   ? Theme.accentText : kind === "danger" ? Theme.errorText :
-                                                                                            Theme.textPrimary
+    readonly property color foreground: !enabled ? Theme.textMuted : kind === "current" ? Theme.accent : kind
+                                                                                          === "primary" || kind
+                                                                                          === "blue" ? Theme.accentText :
+                                                                                                       kind === "danger"
+                                                                                                       ? Theme.errorText :
+                                                                                                         Theme.textPrimary
 
-    implicitWidth: Math.max(minimumWidth, buttonContent.implicitWidth + Metrics.scaled(34))
+    implicitWidth: Math.max(minimumWidth, buttonContent.implicitWidth + Metrics.scaled(trailingIcon ? 8 : 34))
     implicitHeight: Metrics.controlHeightPx
     focusPolicy: Metrics.keyboardFocusActive ? Qt.StrongFocus : Qt.NoFocus
     Accessible.role: Accessible.Button
@@ -29,19 +33,24 @@ T.Control {
     background: Rectangle {
         radius: Theme.radiusMedium
         color: root.kind === "blue" ? Qt.darker(Theme.paletteBlue, !root.enabled ? 2.8 : tap.pressed ? 1.25 : 1) :
-                                      !root.enabled ? Theme.bgPanel : root.kind === "primary" ? Theme.accent :
-                                                                                                root.kind === "danger"
-                                                                                                ? Theme.errorPanel :
-                                                                                                  tap.pressed
-                                                                                                  ? Theme.bgRaised :
-                                                                                                    root.kind
-                                                                                                    === "flat"
-                                                                                                    ? "transparent" :
-                                                                                                      Theme.bgPanel
-        border.width: Metrics.keyboardFocusActive && root.activeFocus ? Theme.focusBorderWidth : root.pointerHovered ? Theme.hoverBorderWidth :
-                                                                                                                       root.kind
-                                                                                                                       === "flat"
-                                                                                                                       ? 0 : Theme.hoverBorderWidth
+                                      !root.enabled ? Theme.bgPanel : root.kind === "current" ? Theme.focusedFill :
+                                                                                                root.kind === "primary"
+                                                                                                ? Theme.accent :
+                                                                                                  root.kind
+                                                                                                  === "danger"
+                                                                                                  ? Theme.errorPanel :
+                                                                                                    tap.pressed
+                                                                                                    ? Theme.bgRaised :
+                                                                                                      root.kind
+                                                                                                      === "flat"
+                                                                                                      ? "transparent" :
+                                                                                                        Theme.bgPanel
+        border.width: root.kind === "current" ? 0 : Metrics.keyboardFocusActive && root.activeFocus ? Theme.focusBorderWidth :
+                                                                                                      root.pointerHovered
+                                                                                                      ? Theme.hoverBorderWidth :
+                                                                                                        root.kind
+                                                                                                        === "flat" ? 0 :
+                                                                                                                     Theme.hoverBorderWidth
         border.color: root.kind === "blue" ? (Metrics.keyboardFocusActive && root.activeFocus ? Theme.textPrimary : Qt.darker(Theme.paletteBlue,
                                                                                                                               1.4)) : !root.enabled
                                              ? Theme.border : Metrics.keyboardFocusActive && root.activeFocus
@@ -60,6 +69,8 @@ T.Control {
         clip: true
         Item {
             id: buttonContent
+            LayoutMirroring.enabled: root.trailingIcon
+            LayoutMirroring.childrenInherit: true
             anchors.centerIn: parent
             // Measure unelided text with an unconstrained AppText using the exact
             // same variable font shaping path without feeding buttonLabel's elided
@@ -74,7 +85,8 @@ T.Control {
                 maximumLineCount: 1
                 Accessible.ignored: true
             }
-            readonly property real maxContentWidth: Math.max(0, parent.width - Metrics.scaled(34))
+            readonly property real maxContentWidth: Math.max(0, parent.width - Metrics.scaled(root.trailingIcon ? 8 :
+                                                                                                                  34))
             readonly property bool needsElide: implicitWidth > maxContentWidth
             implicitWidth: Math.ceil(labelMeasure.implicitWidth) + 8 + (buttonIcon.visible ? buttonIcon.width
                                                                                              + Metrics.scaled(8) : 0)

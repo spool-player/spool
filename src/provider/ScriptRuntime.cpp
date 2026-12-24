@@ -209,9 +209,12 @@ namespace {
             m_promise->addResult(std::move(*m_result));
             m_promise->finish();
         }
-        void reject(const char *code) override
+        void reject(const char *code, const char *networkCause) override
         {
-            fail(m_promise, code);
+            if (!networkCause)
+                return fail(m_promise, code);
+            m_promise->setException(std::make_exception_ptr(LoginNetworkError(networkCause)));
+            m_promise->finish();
         }
 
     private:

@@ -34,6 +34,7 @@ public:
         ChannelIdRole = Qt::UserRole + 1,
         ProgrammesRole,
         LoadedRole,
+        FailedRole,
     };
 
     static constexpr int kBlockChannels = 50;

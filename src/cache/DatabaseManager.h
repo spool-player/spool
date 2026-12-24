@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QThread>
@@ -15,6 +16,7 @@
 #include "../media/MediaTypes.h"
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -27,6 +29,15 @@ class DatabaseWorker;
 // that never stored it (nor a legacy profile) never had a sign-in, which is
 // how startup tells a wrongly reset database from one the user emptied.
 inline constexpr QLatin1StringView ProviderAccountsKey("providers/accounts/2");
+
+// The registry supplies the saved IDs and provider identities. The database
+// adds matching IDs from damaged copies before the commit future completes.
+struct AccountRemoval {
+    QStringList ids;
+    QSet<std::pair<QString, QString>> identities;
+    // Viewers still named in a damaged copy once the removal commits.
+    QSet<QString> backedUp;
+};
 
 struct StartupState {
     QString deviceId;
@@ -61,14 +72,14 @@ public:
     void saveDeviceId(const QString& deviceId);
 
     QCoro::Task<QJsonObject> loadHomePayloadAsync(QString key, int schemaVersion);
-    void clearHomePayloads(const QString& accountPrefix);
+    // Deletes each saved Home whose key, account IDs joined by '+', names one not in owners.
+    void retainHomePayloads(const QSet<QString>& owners);
     void saveHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload);
 
     QCoro::Task<QString> loadSettingAsync(QString key, QString defaultValue = {});
     // Every key asked for, null when never saved; empty when the read failed.
     QCoro::Task<QVariantMap> loadValuesAsync(QStringList keys);
-    QCoro::Task<std::optional<QStringList>> accountListBackups();
-    void clearAccountListBackups();
+    QCoro::Task<std::optional<QSet<QString>>> backedUpAccountIds();
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);
     // Serialize a read-modify-write with the other saves. The transform runs on the database thread.
@@ -76,7 +87,8 @@ public:
     // saveSetting, saying whether the value reached durable state. The future
     // finishes on the database thread, after every write queued before it;
     // false once the session saves nothing.
-    QFuture<bool> commitSetting(const QString& key, const QString& value);
+    // For the account list, retire removed viewers' private data in the same transaction.
+    QFuture<bool> commitSetting(const QString& key, const QString& value, std::shared_ptr<AccountRemoval> removal = {});
     QCoro::Task<void> saveSettings(QVariantMap serializedValues);
     // Returns once every write queued so far has run.
     void flush();

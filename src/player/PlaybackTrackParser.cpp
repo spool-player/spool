@@ -361,7 +361,9 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
             continue;
         const int id = static_cast<int>(rawId);
 
-        if (type == QStringLiteral("sub")) {
+        if (type == QStringLiteral("video")) {
+            result.hasVideo |= !nodeFlag(mapValue(track, "albumart")) && !nodeFlag(mapValue(track, "image"));
+        } else if (type == QStringLiteral("sub")) {
             const QString language = prettyLanguage(nodeString(mapValue(track, "lang")));
             const QString title = cleanTrackTitle(nodeString(mapValue(track, "title")));
             const bool forced = nodeFlag(mapValue(track, "forced"));

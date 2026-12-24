@@ -11,11 +11,23 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 
 class QNetworkAccessManager;
 class QWebSocket;
 
 namespace Spool {
+
+// Preserve the stable rejection string for scripts and provider pages. The
+// optional detail is one of the host's fixed codes, never a reply or URL.
+struct LoginNetworkError final : std::runtime_error {
+    explicit LoginNetworkError(const char *detail)
+        : std::runtime_error("network_error")
+        , cause(QString::fromLatin1(detail))
+    {
+    }
+    QString cause;
+};
 
 // One provider module on its own worker thread and QJSEngine. JS
 // values never leave the worker; results are converted to native values
