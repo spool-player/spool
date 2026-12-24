@@ -467,17 +467,19 @@ class AndroidLanes(unittest.TestCase):
                 build_qcoro() {{ :; }}; stage_universal_inputs() {{ :; }}
                 build_app() {{
                   echo "$1 $QT_ANDROID_KEYSTORE_PATH $QT_ANDROID_KEYSTORE_ALIAS" \\
-                    "$QT_ANDROID_KEYSTORE_STORE_PASS $QT_ANDROID_KEYSTORE_KEY_PASS $(env | grep -c secret)" || :
+                    "$QT_ANDROID_KEYSTORE_STORE_PASS $QT_ANDROID_KEYSTORE_KEY_PASS $(env | grep -c SpoolTestKey)" || :
                 }}
                 QCORO_FROM_STORE=0 ANDROID_BUILD_TESTS=ON
                 {order}"""], capture_output=True, text=True, check=True,
-                env=dict(os.environ, ROOT=directory, SPOOL_ANDROID_KEYSTORE_PATH=str(key),
-                         SPOOL_ANDROID_KEYSTORE_ALIAS="secret-alias", SPOOL_ANDROID_KEYSTORE_STORE_PASS="secret-store",
-                         SPOOL_ANDROID_KEYSTORE_KEY_PASS="secret-key"))
+                # Not the caller's environment: a runner has secrets of its own.
+                env=dict(PATH=os.environ["PATH"], HOME=directory, ROOT=directory,
+                         SPOOL_ANDROID_KEYSTORE_PATH=str(key), SPOOL_ANDROID_KEYSTORE_ALIAS="SpoolTestKey-alias",
+                         SPOOL_ANDROID_KEYSTORE_STORE_PASS="SpoolTestKey-store",
+                         SPOOL_ANDROID_KEYSTORE_KEY_PASS="SpoolTestKey-key"))
         release, tests = result.stdout.splitlines()
-        self.assertTrue(release.startswith(f"OFF {key} secret-alias secret-store secret-key "), release)
+        self.assertRegex(release, rf"^OFF {re.escape(str(key))} SpoolTestKey-alias SpoolTestKey-store SpoolTestKey-key ")
         self.assertEqual(tests, f"ON {directory}/build/android/debug.keystore spooldebug spooldebug spooldebug 0")
-        self.assertNotIn("secret", result.stderr)
+        self.assertNotIn("SpoolTestKey", result.stderr)
 
 
 class GradleDependencyCache(unittest.TestCase):
