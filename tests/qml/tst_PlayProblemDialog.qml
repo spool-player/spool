@@ -637,6 +637,52 @@ TestCase {
         tryVerify(() => dialog() === null)
     }
 
+    // The copy on offer can drop out, or change, while the viewer reads.
+    function test_theOfferedCopyChangesUnderTheRemote() {
+        useProfile("tv")
+        openPage(film())
+        openDialog(torrents())
+        compare(focusedButton(), "playProblemOtherSource")
+        app.playProblem = torrents({
+                                       "otherSource": {
+                                           "itemId": "attic:film",
+                                           "name": "Attic"
+                                       }
+                                   })
+        compare(button("playProblemOtherSource").text, "Play from Attic")
+        verify(dialog().acceptHeld, "OK meant for the old words does not start the new copy")
+        keyClick(Qt.Key_Return)
+        compare(called("other"), [])
+        app.playProblem = torrents({
+                                       "otherSource": {}
+                                   })
+        tryVerify(() => focusedButton() === "playProblemAction", 2000, "focus moves to a button that is there")
+        tryVerify(() => !dialog().acceptHeld)
+        keyClick(Qt.Key_Return)
+        compare(called("issueAction"), [["settings", "den"]], "OK works after the change")
+    }
+
+    // Every copy has been asked: no source is named, and nothing leads back.
+    function test_everyCopyRefused() {
+        useProfile("tv")
+        openPage(film())
+        openDialog(torrents({
+                                "sourceName": "",
+                                "retry": true,
+                                "otherSource": {},
+                                "issue": {
+                                    "code": "no_copy_plays",
+                                    "severity": "error",
+                                    "summary": "Den Plex and Loft couldn't play this title.",
+                                    "details": ["Den Plex took too long to respond."],
+                                    "action": "",
+                                    "actionLabel": ""
+                                }
+                            }))
+        compare(control(dialog(), "playProblemTitle").text, "Can’t play this title")
+        compare(visibleButtons(), ["playProblemRetry", "playProblemClose"])
+    }
+
     function test_playFromOnlyWithAnotherPlayableCopy() {
         useProfile("tv")
         openPage(film())

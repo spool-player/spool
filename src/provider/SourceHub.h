@@ -275,10 +275,12 @@ public:
     void noteHeavyBuffering(const QString& scopedId);
     // When Play can't start: the copy's name as the source menu shows it;
     // the first other copy ranked playable as {itemId, name}, empty without
-    // one; and its account's health as Providers lists it, {issues,
+    // one, never one of `refused`, and `preferred` for as long as it can play;
+    // and its account's health as Providers lists it, {issues,
     // hasSettings}.
     QString sourceNameOf(const QString& scopedId) const;
-    Q_INVOKABLE QVariantMap otherPlayableSource(const QString& scopedId) const;
+    Q_INVOKABLE QVariantMap otherPlayableSource(
+        const QString& scopedId, const QStringList& refused = {}, const QString& preferred = {}) const;
     QVariantMap accountHealth(const QString& accountId) const;
 
     // SearchSource: the selected viewer on every independent server, ranked
@@ -334,6 +336,9 @@ signals:
     void accountRemovalFailed(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
+    // An account answered again or stopped answering: which copies can play
+    // may have changed.
+    void sourceRanksChanged();
     // Every account a saved Home may still name.
     void homeOwnersChanged(const QSet<QString>& owners);
     void accountEvent(const QString& accountId, const QString& type, const QVariantMap& payload);
@@ -363,6 +368,8 @@ private:
     struct SearchRun;
 
     void refresh();
+    // Whether the account's last answer was a failure that may pass.
+    bool setTransientlyUnavailable(const QString& accountId, bool unavailable);
     void pushPlaybackContext();
     void startNextSpeedTest();
     void cancelSpeedTest();

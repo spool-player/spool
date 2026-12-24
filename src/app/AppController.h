@@ -87,7 +87,8 @@ class AppController final : public QObject {
     Q_PROPERTY(QVariantMap bufferingPrompt READ bufferingPrompt NOTIFY bufferingPromptChanged)
     // AppControllerPlayProblem.cpp. Why a Play the viewer asked for could not
     // start, while its dialog is up: {itemId, accountId, sourceName, issue,
-    // retry, otherSource}; empty otherwise.
+    // retry, otherSource}; empty otherwise. Once every copy has refused it
+    // names no source and offers only trying again.
     Q_PROPERTY(QVariantMap playProblem READ playProblem NOTIFY playProblemChanged)
     // The last such problem of each title, by item ID, until a Play of it
     // starts, its account's issues change or the account restarts.
@@ -313,10 +314,15 @@ public:
     }
     // Closes the dialog; the title's page keeps the problem.
     Q_INVOKABLE void dismissPlayProblem();
-    // Plays the title again, or the dialog's title when none is named.
+    // Makes a title's failed request again, or the dialog's when none is named.
     Q_INVOKABLE void retryPlay(const QString& itemId = {});
-    // Plays the first other copy ranked playable, if there is one.
-    Q_INVOKABLE void playOtherSource(const QString& itemId = {});
+    // Plays the copy the dialog offers, as the viewer asked for the first one.
+    Q_INVOKABLE void playOtherSource();
+    // Signing in again is part of the same request: it is kept while the
+    // viewer signs in, and goes on once that account is back.
+    Q_INVOKABLE void keepPlayForSignIn();
+    Q_INVOKABLE void playAfterSignIn(const QString& accountId);
+    Q_INVOKABLE void forgetPlayForSignIn();
 
 signals:
     void busyChanged();
@@ -378,6 +384,8 @@ private:
     using PlayDestination = std::optional<RemoteTargetsController::Selection>;
     PlayDestination userPlayDestination() const;
     bool destinationIsCurrent(const PlayDestination& destination) const;
+    // A Play whose destination changed while it was being looked up is over.
+    bool destinationGone(const PlayDestination& destination);
     bool dispatchRemotePlay(const PlayDestination& destination, std::span<const MovieItem> items, int startIndex,
         bool fromStart, const QString& mode = QStringLiteral("now"),
         std::optional<qint64> positionTicks = std::nullopt);
@@ -398,6 +406,9 @@ private:
     void scheduleUpNextUpdate();
     void updateUpNext();
     void chooseUpNext(UpNextPolicy::Choice choice);
+    QString containerOf(const MovieGridModel *model) const;
+    void playList(const QString& containerId, const std::shared_ptr<const std::vector<MovieItem>>& items,
+        int startIndex, bool shuffled);
     void playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool fromStart,
         PlayDestination destination, std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
     bool modelIsOrderedList(MovieGridModel *model) const;
@@ -453,17 +464,42 @@ private:
     void offerBetterSource(const QString& itemId);
     void setBufferingPrompt(const QVariantMap& prompt);
 
-    // AppControllerPlayProblem.cpp. A Play the viewer asked for, of one title.
-    // Its failure opens a dialog instead of a toast; any other play's failure
-    // (queue steps, remote commands, launches) still toasts.
-    // `replay` makes exactly this request again, for Try again; a position
-    // carried from another copy goes on to the copy "Play from" picks.
-    void beginViewerPlay(const QString& itemId, bool fromStart, std::function<void()> replay,
-        std::optional<CarriedPosition> carried = {});
+    // AppControllerPlayProblem.cpp. A copy that would not start.
+    struct Refusal {
+        QString itemId;
+        QString sourceName;
+        QString summary;
+        bool retry = false;
+    };
+    // What the viewer asked to play: one title or list, from one place, in
+    // one choice of languages. "Play from", "Try again" and "Sign in again"
+    // all hand this on as it is. playbackStartFailed says who answers when it
+    // can't start.
+    struct ViewerPlay {
+        QString itemId = {};
+        QString playedId = {}; // the item that plays for it, usually the same
+        bool fromStart = false;
+        bool container = false; // an album, a show or a season
+        bool local = false; // never sent to a selected device
+        std::optional<CarriedPosition> position = {}; // where it resumes, once known
+        std::optional<SeriesTrackPreferences> tracks = {}; // picked on another copy
+        SeriesTrackScope series = {}; // whose remembered tracks count otherwise
+        std::vector<Refusal> refusals = {}; // the copies that refused in this attempt
+        std::function<void()> replay = {}; // exactly this request again
+    };
+    void beginViewerPlay(ViewerPlay play);
     // The title asked for plays as another item: a programme as its channel,
-    // an episode as the file that holds it.
+    // an episode as the file that holds it, a show as its next episode.
     void viewerPlayRuns(const QString& itemId, const QString& playedId);
+    // `item` is about to be asked for, with the position it will resume at.
+    void noteViewerPlayItem(const MovieItem& item);
+    std::optional<CarriedPosition> knownPosition(MovieItem item) const;
     void endViewerPlay();
+    // The same Play is already on its way; another press adds nothing.
+    bool viewerPlayPending(const QString& itemId, bool fromStart) const;
+    // `itemId`, played as `asked` was.
+    void playCopy(const QString& itemId, const ViewerPlay& asked);
+    void offerOtherSource();
     // True when the failure was the viewer's Play, so it needs no toast: it is
     // now a problem, or the viewer called the Play off.
     bool viewerPlayFailed(const QString& playedId, const std::exception_ptr& error);
@@ -529,19 +565,17 @@ private:
     QVariantMap m_bufferingPrompt;
     QTimer m_bufferingPromptExpiry;
     QSet<QString> m_dismissedSourcePrompts; // by the title's first copy
-    struct ViewerPlay {
-        QString itemId;
-        QString playedId; // the item that plays for it, usually the same
-        bool fromStart = false;
-        std::optional<CarriedPosition> carried;
-        std::function<void()> replay;
-    };
     ViewerPlay m_viewerPlay;
+    std::vector<Refusal> m_carriedRefusals; // for the next viewer Play, which the dialog starts
+    std::optional<ViewerPlay> m_playForSignIn;
+    // The tracks each title last played with, for its other copies.
+    QHash<QString, SeriesTrackPreferences> m_playedTracks;
     struct RememberedProblem {
         QVariantMap problem;
         // When it failed, or when the dialog last saw them change.
         QVariantList accountIssues;
         ViewerPlay play;
+        bool outdated = false; // no longer holds; goes when its dialog does
     };
     QHash<QString, RememberedProblem> m_playProblems; // by item ID
     QString m_playProblemItem; // the one the dialog shows

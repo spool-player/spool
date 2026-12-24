@@ -37,6 +37,11 @@ public:
     {
     }
     Q_INVOKABLE void setImmersive(bool) { }
+    // Closing the dialog, as AppController does; the test opens it.
+    Q_INVOKABLE void dismissPlayProblem()
+    {
+        insert(QStringLiteral("playProblem"), QVariantMap {});
+    }
 signals:
     void pointerBackRequested();
     void pointerForwardRequested();
@@ -178,6 +183,7 @@ public:
         placeholders->insert("busyText", QString());
         placeholders->insert("initialized", false);
         placeholders->insert("playbackTransition", false);
+        placeholders->insert("playProblem", QVariantMap {});
         placeholders->insert("visible", false);
         placeholders->insert("busy", false);
         placeholders->insert("pending", false);

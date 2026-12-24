@@ -18,6 +18,19 @@ FocusScope {
     readonly property var issue: problem.issue || ({})
     readonly property string action: String(issue.action || "")
     readonly property var otherSource: problem.otherSource || ({})
+    readonly property string otherId: String(otherSource.itemId || "")
+    // The copy on offer dropped out or changed: OK meant for the old words
+    // must not start the new ones, and focus needs a button that is there.
+    onOtherIdChanged: {
+        if (!opened)
+            return
+        acceptGuard.restart()
+        Qt.callLater(function () {
+            if (!root.buttons.some(button => button.activeFocus))
+                InputKeys.focus(root.buttons[0])
+        })
+    }
+    property bool opened: false
     // Someone who only wants to watch comes first: another copy, then the fix.
     readonly property var buttons: [otherButton, actionButton, retryButton, closeButton].filter(button
                                                                                                 => button.visible)
@@ -82,6 +95,7 @@ FocusScope {
     }
 
     Component.onCompleted: {
+        opened = true
         acceptGuard.start()
         Qt.callLater(function () {
             InputKeys.focus(root.buttons[0])
@@ -125,7 +139,10 @@ FocusScope {
             AppText {
                 objectName: "playProblemTitle"
                 Layout.fillWidth: true
-                text: "Can’t play from " + String(root.problem.sourceName || "this source")
+                // No source is named once every copy has been asked.
+                text: String(root.problem.sourceName || "").length > 0 ? "Can’t play from " + root.problem.sourceName :
+                                                                         "Can’t play this title"
+
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
@@ -149,7 +166,7 @@ FocusScope {
                     id: otherButton
                     objectName: "playProblemOtherSource"
                     Layout.fillWidth: true
-                    visible: String(root.otherSource.itemId || "").length > 0
+                    visible: root.otherId.length > 0
                     kind: "primary"
                     text: "Play from " + String(root.otherSource.name || "")
                     onClicked: root.press(() => App.playOtherSource())

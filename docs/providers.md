@@ -183,8 +183,8 @@ in plain words; forgotten on that operation's next success, on restart and on
 **Try again**, `retryAccount`). Then the provider's, from its `status` event:
 no capability needed, accepted while the account starts, at most 4 issues with
 a `^[a-z][a-z0-9_]{0,47}$` code, a single-line summary of at most 120
-characters and up to 8 detail lines of at most 80 (text containing `://` is
-dropped), cleared when the account stops. An `info` issue never asks for
+characters and up to 8 detail lines of at most 80 (text naming a URL,
+host, IP address, path or query is dropped), cleared when the account stops. An `info` issue never asks for
 anything; `error` and `warning` issues with an action become the card's action
 and light the Accounts dot in the nav bar.
 
@@ -196,17 +196,21 @@ invalid one is the code `nothing_to_play`), the account's standing issue with
 the thrown code, or Spool's words for the shared codes (`nothing_to_play`,
 `setup_required`, then the families `UserErrorFormatter::classify` recognises
 in any wording: sign-in, permission, refused origin, not found, certificate,
-timeout, unreachable; else the code itself, or the server's own sentence when
+timeout, unreachable, refused request, unplayable file; else the code itself, or the server's own sentence when
 it is safe to show). `otherSource` is the first other copy `SourceHub` ranks as
-playable. The shell's `PlayProblemDialog` shows it; the title page keeps it
-under Play (`playProblems`) until a Play of the title starts, the account's
-issues change while the dialog is closed, or it restarts. Try again repeats the
-request that failed (its list row, position or history account). The problem
+playable that has not refused in this attempt; it follows the servers while the
+dialog is open. When every copy has refused, one issue (`no_copy_plays`) names
+them all and only Try again and Close are left. The shell's `PlayProblemDialog`
+shows the problem until it is answered, something else plays or the page is
+left; the title page keeps it under Play (`playProblems`) until a Play of the
+title starts, the account's issues change while the dialog is closed, or it
+restarts. Play from, Try again and Sign in again all go on with one request
+(`AppController::ViewerPlay`): the title or list, its position, its audio and
+subtitle choice, and whether it must stay on this device. The problem
 belongs to the title that was pressed, also when another item plays for it: a
 programme's channel, or the file that holds a double episode. A Play the viewer
-calls off says nothing. Queue steps, channel zapping, group plays, remote
-commands, launches from outside, whole-show or list plays and a stream that
-resolves but fails to load in the player still toast.
+calls off says nothing. Queue steps, channel zapping, remote commands and
+launches from outside still toast.
 A playable kind of item whose source sends `playable: false`
 (`MovieItem.lookupOnly`) shows "{source} lists this title but has nothing to
 play for it." in place of Play and Restart, then the account's first warning or

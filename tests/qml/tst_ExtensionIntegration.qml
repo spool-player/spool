@@ -159,6 +159,59 @@ TestCase {
         cycle()
     }
 
+    // The dialog owns the keys while it is up, and goes with its page.
+    function test_playProblemInShell() {
+        const wasTV = Spool.Platform.isTV
+        Spool.Platform.isTV = true
+        shellLoader.active = true
+        const shell = shellLoader.item
+        verify(shell)
+        const stack = findChild(shell, "shellRouteStack")
+        stack.startupSettled = true
+        tryCompare(shell, "otherOverlayInputOwned", false)
+        const route = shell.route
+        const start = Router.route
+        function fail() {
+            App.playProblem = {
+                "itemId": "den:film",
+                "accountId": "den",
+                "sourceName": "Den",
+                "issue": {
+                    "code": "http_403",
+                    "severity": "error",
+                    "summary": "Den doesn't allow this account to play this title.",
+                    "details": [],
+                    "action": "",
+                    "actionLabel": ""
+                },
+                "retry": false,
+                "otherSource": {}
+            }
+            tryVerify(() => shell.activeTarget && shell.activeTarget.objectName === "playProblemDialog")
+        }
+        fail()
+        for (const key of [Qt.Key_Comma, Qt.Key_K, Qt.Key_F]) {
+            keyClick(key, Qt.ControlModifier)
+            compare(shell.route, route, "no shortcut opens a page behind the dialog")
+        }
+        // A question drawn under the dialog waits for its turn.
+        shell.providerOverlay = {
+            "moduleId": "",
+            "component": "",
+            "close": function () {}
+        }
+        compare(shell.activeTarget.objectName, "playProblemDialog")
+        verify(shell.back())
+        verify(!App.playProblem.itemId && shell.providerOverlay !== null, "Back answers what is on top")
+        shell.providerOverlay = null
+        fail()
+        Router.push("settings")
+        tryVerify(() => !App.playProblem.itemId, 2000, "leaving the page closes the dialog")
+        Router.reset(start)
+        shellLoader.active = false
+        Spool.Platform.isTV = wasTV
+    }
+
     function test_conflictsTogether() {
         tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
         const keys = ["subtitles/textColor", "theme/accent", "theme/technicalMetadata"]

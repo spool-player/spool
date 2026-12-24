@@ -3,6 +3,7 @@
 #include "TestWait.h"
 #include "app/AppController.h"
 #include "app/ContentModelController.h"
+#include "app/RemoteTargetsController.h"
 #include "cache/DatabaseManager.h"
 #include "models/MovieGridModel.h"
 #include "models/WatchHistoryModel.h"
@@ -17,6 +18,9 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
 
 #include <clocale>
@@ -59,8 +63,9 @@ void turn(int milliseconds)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 }
 
-// Two accounts with the same film. `mode` decides how resolve answers: play,
-// throw a code, or answer `unavailable` with a valid or an invalid issue.
+// Two accounts with the same film, or three. `mode` decides how resolve
+// answers: play, throw a code, or answer `unavailable` with a valid or an
+// invalid issue; `holdNext` keeps the next answer back until `release`.
 class Fixture {
 public:
     QTemporaryDir directory;
@@ -72,52 +77,99 @@ public:
     std::unique_ptr<AppController> app;
     QString den;
     QString loft;
+    QString attic;
     QStringList toasts;
 
-    Fixture()
+    // `languages`: each copy has English and French sound and English subtitles.
+    explicit Fixture(bool third = false, bool languages = false)
     {
         require(directory.isValid(), "play problem fixture directory");
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
         require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "fixture database");
         require(QDir::setCurrent(directory.path()), "the fixture directory is the working directory");
         auto package = ProviderFixture::package(QStringLiteral("fixture.play-problem"));
+        auto manifest = QJsonDocument::fromJson(package.files.value(QStringLiteral("manifest.json"))).object();
+        auto capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
+        capabilities.append(QStringLiteral("remoteTargets"));
+        manifest.insert(QStringLiteral("capabilities"), capabilities);
+        package.files[QStringLiteral("manifest.json")] = QJsonDocument(manifest).toJson();
+        package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
 export function createSource(configuration, host) {
     const log = [];
     let mode = configuration.mode;
     let lookup = false;
+    let resume = configuration.resume;
+    let listing = true;
+    let release = null;
+    let holding = false;
+    const remoteCommands = [];
+    const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
-        runtimeTicks: '1000000000', resumeTicks: configuration.resume, playable: !lookup,
+        runtimeTicks: '1000000000', resumeTicks: resume, playable: !lookup,
         variants: [{id: 'file', streams: [{index: 0, type: 'Video', codec: 'h264', height: 1080}]}]});
+    const pilot = () => ({id: 'pilot-' + configuration.copy, title: 'The Pilot', type: 'Episode', seriesId: 'show',
+        season: 1, episode: 1, runtimeTicks: '1000000000', resumeTicks: '200000000',
+        externalIds: {tvdb: '77'}});
     // One file holds both episodes; a listing shows it once, as the first.
     const episode = (number) => ({id: 'e' + number, title: 'Part ' + number, type: 'Episode', seriesId: 'show',
         season: 1, episode: number, mediaFileId: 'double', runtimeTicks: '1000000000'});
     return {
-        episodes() { return {items: [episode(1), episode(2)], exhausted: true}; },
+        episodes() {
+            if (!listing) throw new Error(mode);
+            return {items: configuration.languages ? [pilot()] : [episode(1), episode(2)], exhausted: true};
+        },
         resume() { return {items: [episode(2)], exhausted: true}; },
-        describe() { return {capabilities: {search: true, reporting: true}}; },
-        libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
-        search() { return {items: [film()], exhausted: true}; },
-        details() { return {item: film()}; },
+        describe() { return {capabilities: {search: true, reporting: true, remoteTargets: true}}; },
+        libraries() {
+            if (!listing) throw new Error('http_500');
+            return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]};
+        },
+        search(args) { return {items: [args.query.includes('pilot') ? pilot() : film()], exhausted: true}; },
+        items(args) { return {items: args.ids.map(() => film()), exhausted: true}; },
+        details(args) { return {item: String(args.itemId).startsWith('pilot') ? pilot() : film()}; },
+        setListing(args) { listing = Boolean(args.listing); return {}; },
+        setResume(args) { resume = args.resume; return {}; },
+        holdNext() { holding = true; return {}; },
+        release() { if (release) release(); release = null; return {}; },
+        remoteTargets() {
+            return {targets: [{id: 'tv', name: 'TV', detail: 'Fixture target', commands: ['play', 'stop'],
+                origins: [], queueEditing: 'none', customControls: false}]};
+        },
+        remoteConnect() { return remoteState; },
+        remoteState() { return remoteState; },
+        remoteCommand(args) { remoteCommands.push(args.command); return {}; },
         setMode(args) { mode = args.mode; return {}; },
         setLookup(args) { lookup = Boolean(args.lookup); return {}; },
         setIssues(args) { host.emit('status', {issues: args.issues}); return {}; },
         resolve() {
             log.push(mode);
-            if (mode === 'unavailable')
-                return {unavailable: {code: 'streaming_server_required', severity: 'warning',
-                    summary: 'These streams are torrents, which need a streaming server.',
-                    details: ['Example Add-on'], action: 'settings', actionLabel: 'Set a streaming server'}};
-            if (mode === 'invalid')
-                return {unavailable: {code: 'Not A Code', severity: 'warning', summary: 'Shown nowhere.'}};
-            if (mode !== 'play')
-                throw new Error(mode);
-            return {url: configuration.media, playMethod: 'DirectPlay',
-                streams: [{index: 0, type: 'Audio', codec: 'pcm_s16le', default: true}]};
+            if (holding) {
+                holding = false;
+                return new Promise(resolve => { release = resolve; }).then(() => answer());
+            }
+            return answer();
         },
         report() { return {}; },
-        stats() { return {log: log}; }
+        stats() { return {log: log, remoteCommands: remoteCommands}; }
     };
+    function answer() {
+        if (mode === 'unavailable')
+            return {unavailable: {code: 'streaming_server_required', severity: 'warning',
+                summary: 'These streams are torrents, which need a streaming server.',
+                details: ['Example Add-on'], action: 'settings', actionLabel: 'Set a streaming server'}};
+        if (mode === 'invalid')
+            return {unavailable: {code: 'Not A Code', severity: 'warning', summary: 'Shown nowhere.'}};
+        if (mode !== 'play')
+            throw new Error(mode);
+        if (configuration.languages)
+            return {url: configuration.media, playMethod: 'DirectPlay', streams: [
+                {index: 0, type: 'Audio', codec: 'flac', language: 'eng', default: true},
+                {index: 1, type: 'Audio', codec: 'flac', language: 'fra'},
+                {index: 2, type: 'Subtitle', codec: 'subrip', language: 'eng'}]};
+        return {url: configuration.media, playMethod: 'DirectPlay',
+            streams: [{index: 0, type: 'Audio', codec: 'pcm_s16le', default: true}]};
+    }
 }
 )JS");
         const QString installs = directory.filePath(QStringLiteral("providers"));
@@ -129,8 +181,11 @@ export function createSource(configuration, host) {
         QCoro::waitFor(registry->restore());
         const auto add = [&](const char *key, const char *name, const char *copy, const char *mode,
                              const char *resume) {
-            const QString media = QLatin1String(key) + QStringLiteral(".wav");
-            require(writeSilentWav(directory.filePath(media), 120), "silent media writes");
+            const QString media = QLatin1String(key) + (languages ? QStringLiteral(".mka") : QStringLiteral(".wav"));
+            require(languages ? QFile::copy(SpoolTests::fixturePath("tests/media/fixtures/two-languages.mka"),
+                                    directory.filePath(media))
+                              : writeSilentWav(directory.filePath(media), 120),
+                "silent media writes");
             const QString id = registry->finishSetup({},
                 { { QStringLiteral("module"), package.manifest.id }, { QStringLiteral("account"), QLatin1String(key) },
                     { QStringLiteral("group"), QLatin1String(key) }, { QStringLiteral("label"), QLatin1String(key) },
@@ -138,6 +193,7 @@ export function createSource(configuration, host) {
                     { QStringLiteral("configuration"),
                         QVariantMap { { QStringLiteral("copy"), QLatin1String(copy) },
                             { QStringLiteral("mode"), QLatin1String(mode) }, { QStringLiteral("media"), media },
+                            { QStringLiteral("languages"), languages },
                             { QStringLiteral("resume"), QLatin1String(resume) } } } });
             registry->useAccount(id);
             return id;
@@ -145,7 +201,9 @@ export function createSource(configuration, host) {
         // The Loft copy was left 40 seconds in, so a plain Play of it resumes.
         den = add("den", "Den Plex", "a", "nothing_to_play", "0");
         loft = add("loft", "Loft", "b", "play", "400000000");
-        waitUntil([&] { return hub->sources().size() == 2; }, "both accounts start");
+        if (third)
+            attic = add("attic", "Attic", "c", "play", "0");
+        waitUntil([&] { return hub->sources().size() == (third ? 3 : 2); }, "the accounts start");
         window = std::make_unique<NativeAppWindow>(QStringLiteral("play-problem-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
         QFile config(directory.filePath(QStringLiteral("mpv.conf")));
@@ -202,6 +260,23 @@ export function createSource(configuration, host) {
         turn(50);
     }
 
+    void mode(const QString& account, const char *value)
+    {
+        configure(account, "setMode", { { QStringLiteral("mode"), QLatin1String(value) } });
+    }
+
+    // Search is what tells the hub which copies are the same title.
+    void findCopies(const char *term, const QString& copy, qsizetype copies)
+    {
+        QCoro::waitFor(hub->searchItems(QLatin1String(term), 10));
+        require(hub->alternatesOf(copy).size() == copies, "search merges every copy");
+    }
+
+    QVariantMap otherSource() const
+    {
+        return problem().value(QStringLiteral("otherSource")).toMap();
+    }
+
     QVariantMap problem() const
     {
         return app->property("playProblem").toMap();
@@ -216,15 +291,8 @@ export function createSource(configuration, host) {
     }
 };
 
-} // namespace
-
-SPOOL_TEST_MAIN("play-problem")
+void onePressIsOneAnswer()
 {
-#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
-    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
-#endif
-    QGuiApplication application(argc, argv);
-    std::setlocale(LC_NUMERIC, "C");
     Fixture f;
     const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
     const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
@@ -311,6 +379,7 @@ SPOOL_TEST_MAIN("play-problem")
     // A restart of the account forgets it too.
     f.press([&] { f.app->playItemId(a); }, f.den, "a press before the restart");
     require(!f.remembered(a).isEmpty(), "the problem is remembered before the restart");
+    f.app->dismissPlayProblem();
     f.registry->retryAccount(f.den);
     waitUntil([&] { return f.remembered(a).isEmpty(); }, "restarting the account forgets the problem");
     waitUntil([&] { return f.hub->source(f.den) != nullptr; }, "the account is back");
@@ -501,6 +570,329 @@ SPOOL_TEST_MAIN("play-problem")
     shelf.setMovies({ folder });
     f.app->playFromModel(&shelf, 0);
     require(f.app->property("startingPlayItemId").toString().isEmpty(), "opening a folder starts no Play");
+}
+
+// A Play from this device's history stays on this device, at the place the
+// history kept, whichever copy plays it.
+void historyStaysOnThisDevice()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+    f.findCopies("same film", a, 2);
+    const MovieItem aItem = QCoro::waitFor(f.hub->fetchItemDetails(a));
+    f.app->watchHistory()->setAccounts({ f.den, f.loft }, { f.den, f.loft });
+    f.app->watchHistory()->record(f.den, aItem, 700000000, 1000000000, false);
+
+    RemoteTargetsController remote(f.hub.get(), f.registry.get(), nullptr);
+    // An offscreen application never becomes active.
+    remote.setForeground(true);
+    remote.setChooserVisible(true);
+    waitUntil([&] { return remote.targets().size() > 1 && !remote.busy(); }, "the remote target is listed");
+    remote.setChooserVisible(false);
+    remote.selectTarget(f.hub->scoped(f.loft, QStringLiteral("tv")));
+    waitUntil([&] { return !remote.busy() && !remote.selectedTargetId().isEmpty(); }, "the remote target connects");
+    f.app->attachRemoteTargets(&remote);
+
+    f.press([&] { f.app->playFromHistory(f.den, a); }, f.den, "a play from history fails");
+    require(f.otherSource().value(QStringLiteral("itemId")).toString() == b, "the other copy is offered");
+    f.app->playOtherSource();
+    turn(400);
+    const auto commands = [&](const QString& account) {
+        return QCoro::waitFor(f.hub->call(account, QStringLiteral("stats")))
+            .value(QStringLiteral("remoteCommands"))
+            .toList()
+            .size();
+    };
+    require(commands(f.loft) == 0 && commands(f.den) == 0, "nothing from the history goes to the other device");
+    f.playsAt(b, 69, 80, "the other copy plays here, from the place the history kept");
+    f.app->attachRemoteTargets(nullptr);
+}
+
+// The button plays the copy it names, for as long as it names it.
+void theButtonPlaysTheCopyItNames()
+{
+    Fixture f(true);
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+    const QString c = f.hub->scoped(f.attic, QStringLiteral("c"));
+    f.findCopies("same film", a, 3);
+    const auto offered = [&] { return f.otherSource().value(QStringLiteral("itemId")).toString(); };
+    f.press([&] { f.app->playItemId(a); }, f.den, "a Play fails with two other copies");
+    const QString first = offered();
+    require(first == b || first == c, "another copy is offered");
+    // Ranking may move behind the dialog; the button's words have not.
+    f.hub->noteHeavyBuffering(first);
+    f.app->playOtherSource();
+    waitUntil([&] { return f.player->fileLoaded() && f.app->playingItemId() != a; }, "a copy plays");
+    require(f.app->playingItemId() == first, "the copy the button named is the one that plays");
+    f.app->stopPlayback();
+
+    // A copy whose server drops out is no longer offered, and comes back.
+    f.app->dismissPlayProblem();
+    f.configure(f.attic, "setLookup", { { QStringLiteral("lookup"), true } });
+    f.findCopies("same film", a, 3);
+    f.press([&] { f.app->playItemId(a); }, f.den, "a Play fails with one other copy that plays");
+    require(offered() == b, "the copy that plays is offered");
+    f.configure(f.loft, "setListing", { { QStringLiteral("listing"), false } });
+    QCoro::waitFor(f.hub->fetchLibraries());
+    waitUntil([&] { return offered().isEmpty(); }, "a copy whose server dropped out leaves the dialog");
+    require(!f.problem().isEmpty(), "the dialog stays");
+    f.configure(f.loft, "setListing", { { QStringLiteral("listing"), true } });
+    QCoro::waitFor(f.hub->fetchLibraries());
+    waitUntil([&] { return offered() == b; }, "the copy is offered again once its server answers");
+    f.app->playOtherSource();
+    waitUntil([&] { return f.player->fileLoaded() && f.app->playingItemId() == b; }, "and the button plays it");
+}
+
+// "Play from" goes on where the viewer was, in the languages they had.
+void theOtherCopyResumesWhereTheViewerWas()
+{
+    Fixture f(false, true);
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+    f.findCopies("same film", a, 2);
+    f.mode(f.den, "play");
+    f.app->playItemIdFrom(a, 750000000, 1000000000);
+    f.playsAt(a, 74, 90, "the first copy plays");
+    waitUntil([&] { return f.player->audioTracks().size() == 2 && f.player->subtitleTracks().size() == 2; },
+        "its languages are known");
+    f.player->selectAudio(1);
+    f.player->selectSubtitle(1);
+    waitUntil([&] { return f.player->selectedAudioIndex() == 1 && f.player->selectedSubtitleIndex() == 1; },
+        "the viewer picks French with English subtitles");
+    f.app->stopPlayback();
+    waitUntil([&] { return !f.player->sessionActive(); }, "the first copy stops");
+
+    f.mode(f.den, "http_403");
+    f.press([&] { f.app->playItemId(a); }, f.den, "its server refuses to resume it");
+    f.app->playOtherSource();
+    f.playsAt(b, 74, 95, "the other copy goes on where the viewer was, not at its own old place");
+    waitUntil([&] { return f.player->selectedAudioIndex() == 1 && f.player->selectedSubtitleIndex() == 1; },
+        "in French with English subtitles");
+    f.app->stopPlayback();
+
+    // An episode's languages are kept for its series, across restarts.
+    const QString pilotA = f.hub->scoped(f.den, QStringLiteral("pilot-a"));
+    const QString pilotB = f.hub->scoped(f.loft, QStringLiteral("pilot-b"));
+    f.findCopies("the pilot", pilotA, 2);
+    f.database.saveSeriesTrackPreference({ f.den, f.hub->scoped(f.den, QStringLiteral("show")) }, TrackKind::Subtitle,
+        SeriesTrackPreference { QStringLiteral("lang:en"), 1, false });
+    f.press([&] { f.app->playItemId(pilotA); }, f.den, "its server refuses an episode");
+    f.app->playOtherSource();
+    f.playsAt(pilotB, 19, 40, "the other server's episode plays from the same place");
+    waitUntil([&] { return f.player->selectedSubtitleIndex() == 1; }, "with the subtitles the series is watched with");
+}
+
+// A copy that refused is not the way out of the next refusal.
+void everyCopyRefusesOnce()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+    f.findCopies("same film", a, 2);
+    f.mode(f.den, "http_403");
+    f.mode(f.loft, "http_403");
+    f.press([&] { f.app->playItemId(a); }, f.den, "the first copy refuses");
+    require(f.otherSource().value(QStringLiteral("itemId")).toString() == b, "the other copy is offered");
+    f.press([&] { f.app->playOtherSource(); }, f.loft, "the other copy refuses");
+    require(f.otherSource().isEmpty(), "a copy that has refused is not offered again");
+    const auto allRefused = [&] {
+        return f.issue().value(QStringLiteral("summary")).toString()
+            == QStringLiteral("Den Plex and Loft couldn't play this title.")
+            && f.issue().value(QStringLiteral("action")).toString().isEmpty()
+            && f.problem().value(QStringLiteral("retry")).toBool() && f.otherSource().isEmpty();
+    };
+    require(allRefused(), "one sentence says no copy plays, with nothing but Try again and Close");
+    require(f.issue().value(QStringLiteral("details")).toStringList().size() == 2, "each copy's reason is under it");
+    require(f.remembered(b).value(QStringLiteral("issue")).toMap().value(QStringLiteral("summary")).toString()
+            == QStringLiteral("Loft doesn't allow this account to play this title."),
+        "the copy's own page keeps its own reason");
+    f.press([&] { f.app->retryPlay(); }, f.loft, "trying again asks once more");
+    require(allRefused(), "and is answered the same way");
+    f.app->dismissPlayProblem();
+
+    // Trying again asks the copy it can help, and never starts the round over.
+    f.mode(f.den, "http_500");
+    f.press([&] { f.app->playItemId(a); }, f.den, "the first copy's server is in trouble");
+    f.press([&] { f.app->playOtherSource(); }, f.loft, "the other copy still refuses");
+    require(allRefused(), "one answer for both again");
+    const qsizetype loft = f.resolves(f.loft);
+    for (int i = 0; i < 2; ++i) {
+        f.press([&] { f.app->retryPlay(); }, f.den, "trying again asks the copy that may have recovered");
+        require(allRefused() && f.resolves(f.loft) == loft, "still one answer for every copy");
+    }
+    f.app->dismissPlayProblem();
+    // A new press is a new attempt.
+    f.press([&] { f.app->playItemId(a); }, f.den, "a new press of Play");
+    require(f.otherSource().value(QStringLiteral("itemId")).toString() == b, "offers the other copy again");
+    require(f.toasts.isEmpty(), "none of it toasts");
+}
+
+// The dialog is about one attempt: whatever plays next takes it away.
+void theDialogGoesWhenSomethingElsePlays()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+    f.press([&] { f.app->playItemId(a); }, f.den, "a Play fails");
+    f.app->playLocalItemId(b);
+    waitUntil([&] { return f.player->fileLoaded() && f.app->playingItemId() == b; }, "another title plays");
+    require(f.problem().isEmpty(), "a title played from elsewhere takes the dialog away");
+    require(!f.remembered(a).isEmpty(), "the title's page keeps the reason");
+    f.app->stopPlayback();
+    f.press([&] { f.app->playItemId(a); }, f.den, "the Play fails again");
+    f.app->playLocalFiles({ QUrl::fromLocalFile(f.directory.filePath(QStringLiteral("den.wav"))) });
+    require(f.problem().isEmpty() && !f.remembered(a).isEmpty(), "so does a file opened from outside");
+}
+
+// Play on an album, a show or a season is a press of Play like any other.
+void containersExplainThemselves()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    const QString show = f.hub->scoped(f.den, QStringLiteral("show"));
+    const QString season = f.hub->scoped(f.den, QStringLiteral("season"));
+    MovieGridModel *tracks = f.app->content()->detailSeasons();
+    tracks->setMovies({ QCoro::waitFor(f.hub->fetchItemDetails(a)) });
+    f.press([&] { f.app->playModel(tracks, false); }, f.den, "an album fails");
+    require(f.problem().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty(),
+        "an album that can't start explains itself");
+    f.press([&] { f.app->retryPlay(); }, f.den, "trying the album again");
+    require(!f.problem().isEmpty() && f.toasts.isEmpty() && f.app->playQueue()->count() == 1,
+        "trying again plays the album again");
+    const struct {
+        QString seriesId;
+        QString seasonId;
+        const QString& pressed;
+    } presses[] { { show, {}, show }, { show, season, season } };
+    for (const auto& press : presses) {
+        f.app->dismissPlayProblem();
+        f.press([&] { f.app->playEpisodicContainer(press.seriesId, press.seasonId); }, f.den, "a show fails");
+        require(f.problem().value(QStringLiteral("itemId")).toString() == press.pressed && f.toasts.isEmpty(),
+            "a show or season whose episode can't start explains itself, under what was pressed");
+        f.press([&] { f.app->retryPlay(); }, f.den, "trying the show again");
+        require(f.problem().value(QStringLiteral("itemId")).toString() == press.pressed && f.toasts.isEmpty(),
+            "trying again is the same request");
+        // The listing itself can be what fails.
+        f.app->dismissPlayProblem();
+        f.configure(f.den, "setListing", { { QStringLiteral("listing"), false } });
+        f.app->playEpisodicContainer(press.seriesId, press.seasonId);
+        waitUntil([&] { return !f.app->property("busy").toBool(); }, "the listing answers");
+        require(f.problem().value(QStringLiteral("itemId")).toString() == press.pressed && f.toasts.isEmpty(),
+            "a listing that can't be read explains itself too");
+        f.configure(f.den, "setListing", { { QStringLiteral("listing"), true } });
+    }
+    f.app->dismissPlayProblem();
+    f.mode(f.den, "play");
+    f.app->playEpisodicContainer(show, {});
+    waitUntil([&] { return f.player->fileLoaded() && f.remembered(show).isEmpty(); },
+        "a show that starts forgets its problem");
+}
+
+// Presses that land while a Play is on its way belong to it.
+void onePlayAtATime()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    f.mode(f.den, "http_500");
+    MovieGridModel watching;
+    watching.setMovies({ QCoro::waitFor(f.hub->fetchItemDetails(a)) });
+    const auto settle = [&](const char *what) {
+        f.configure(f.den, "release", {});
+        waitUntil([&] { return !f.app->property("busy").toBool(); }, what);
+        turn(100);
+    };
+    f.configure(f.den, "holdNext", {});
+    f.app->playFromModel(&watching, 0);
+    waitUntil([&] { return f.resolves(f.den) == 1; }, "the server is asked");
+    f.app->playFromModel(&watching, 0);
+    f.app->playItemId(a);
+    turn(100);
+    settle("the server answers");
+    require(f.resolves(f.den) == 1, "a second tap on a title that is starting asks nothing");
+    require(f.problem().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty(),
+        "and the first tap is still answered");
+
+    // Something another device adds to the queue is not a Play.
+    f.app->dismissPlayProblem();
+    f.app->settings()->setValue(QStringLiteral("remote/acceptCommands"), true);
+    f.configure(f.den, "holdNext", {});
+    f.app->playItemId(a);
+    waitUntil([&] { return f.resolves(f.den) == 2; }, "the server is asked again");
+    emit f.hub->accountEvent(f.loft, QStringLiteral("remote"),
+        { { QStringLiteral("command"), QStringLiteral("play") },
+            { QStringLiteral("itemIds"), QVariantList { QStringLiteral("b") } },
+            { QStringLiteral("mode"), QStringLiteral("last") } });
+    turn(100);
+    settle("the server answers again");
+    require(f.problem().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty(),
+        "adding to the queue meanwhile leaves the Play its answer");
+}
+
+// A server that answers again is no reason to pull the dialog from under OK.
+void recoveryWaitsForTheDialog()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    f.configure(f.den, "setListing", { { QStringLiteral("listing"), false } });
+    QCoro::waitFor(f.hub->fetchLibraries());
+    f.press([&] { f.app->playItemId(a); }, f.den, "a Play fails on a server in trouble");
+    f.configure(f.den, "setListing", { { QStringLiteral("listing"), true } });
+    QCoro::waitFor(f.hub->fetchLibraries());
+    turn(50);
+    require(f.problem().value(QStringLiteral("itemId")).toString() == a, "the dialog stays when the server answers");
+    f.app->dismissPlayProblem();
+    require(f.remembered(a).isEmpty(), "once closed, the reason no longer holds");
+}
+
+// Signing in again goes on with what the viewer asked to play.
+void signingInGoesOnWithThePlay()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    const auto signIn = [&] {
+        const QPointer<Provider> before(f.hub->source(f.den));
+        f.registry->retryAccount(f.den);
+        waitUntil([&] { return f.hub->source(f.den) && f.hub->source(f.den) != before; }, "the account is back");
+        f.mode(f.den, "play");
+        f.app->playAfterSignIn(f.den);
+    };
+    f.mode(f.den, "http_401");
+    f.press([&] { f.app->playItemIdFrom(a, 600000000, 1000000000); }, f.den, "the sign-in has expired");
+    f.app->keepPlayForSignIn();
+    f.app->dismissPlayProblem();
+    signIn();
+    f.playsAt(a, 59, 75, "after signing in, the title goes on where it was asked to");
+    f.app->stopPlayback();
+
+    // Anything played meanwhile is what the viewer wants now.
+    f.mode(f.den, "http_401");
+    f.press([&] { f.app->playItemId(a); }, f.den, "the sign-in expires again");
+    f.app->keepPlayForSignIn();
+    f.app->playLocalItemId(f.hub->scoped(f.loft, QStringLiteral("b")));
+    waitUntil([&] { return f.player->fileLoaded(); }, "another title plays instead");
+    const qsizetype before = f.resolves(f.den);
+    f.mode(f.den, "play");
+    f.app->playAfterSignIn(f.den);
+    turn(200);
+    require(f.resolves(f.den) == before, "a sign-in finished later does not take the player over");
+}
+
+} // namespace
+
+SPOOL_TEST_MAIN("play-problem")
+{
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+#endif
+    QGuiApplication application(argc, argv);
+    std::setlocale(LC_NUMERIC, "C");
+    void (*const cases[])() { onePressIsOneAnswer, historyStaysOnThisDevice, theButtonPlaysTheCopyItNames,
+        theOtherCopyResumesWhereTheViewerWas, everyCopyRefusesOnce, theDialogGoesWhenSomethingElsePlays,
+        containersExplainThemselves, onePlayAtATime, recoveryWaitsForTheDialog, signingInGoesOnWithThePlay };
+    for (const auto run : cases)
+        run();
     std::cout << "play-problem: one explained answer per failed Play, kept until it no longer holds\n";
     return 0;
 }

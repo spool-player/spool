@@ -28,15 +28,26 @@ bool AppController::destinationIsCurrent(const PlayDestination& destination) con
     return !destination || (m_remoteTargets && m_remoteTargets->isCurrent(*destination));
 }
 
+bool AppController::destinationGone(const PlayDestination& destination)
+{
+    if (destinationIsCurrent(destination))
+        return false;
+    endViewerPlay();
+    return true;
+}
+
 // Returns true when the operation belongs to a remote (including failure), or
 // its captured destination expired. Neither case may fall through to local play.
 bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::span<const MovieItem> items,
     int startIndex, bool fromStart, const QString& mode, std::optional<qint64> positionTicks)
 {
-    if (!destinationIsCurrent(destination))
+    if (destinationGone(destination))
         return true;
     if (!destination || destination->targetId.isEmpty())
         return false;
+    // The other device answers for a play from here on.
+    if (mode == QStringLiteral("now") || mode == QStringLiteral("shuffle"))
+        endViewerPlay();
     if (startIndex < 0 || startIndex >= static_cast<int>(items.size()) || items[size_t(startIndex)].id.isEmpty()
         || !isPlayableItem(items[size_t(startIndex)])) {
         setBusy(false);
@@ -291,7 +302,6 @@ namespace {
 
 void AppController::playRemoteItems(const QString& accountId, const QVariantMap& command)
 {
-    endViewerPlay();
     QStringList itemIds;
     for (const QVariant& id : command.value(QStringLiteral("itemIds")).toList())
         itemIds.append(m_provider->scoped(accountId, id.toString()));
@@ -303,6 +313,8 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
         queueRemoteItems(itemIds, mode == QStringLiteral("next"));
         return;
     }
+    dismissPlayProblem();
+    endViewerPlay();
     const int requestedIndex = command.value(QStringLiteral("index")).toInt();
     const qint64 startTicks = std::max<qint64>(0, command.value(QStringLiteral("positionTicks")).toLongLong());
     cancelPendingPlaybackRequests();
