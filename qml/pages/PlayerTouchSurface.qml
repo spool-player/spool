@@ -160,19 +160,19 @@ MultiPointTouchArea {
         }
     }
 
+    // A quick finger is reported a little further on than it is, and then put
+    // right: a little past either end counts, or full would never stay full.
     function setLevel(value) {
-        level = Math.max(0, Math.min(1, value))
+        level = Math.max(-0.05, Math.min(1.05, value))
+        const shown = Math.max(0, Math.min(1, level))
         if (gesture === "brightness") {
-            levels.setScreenBrightness(level)
-        } else {
-            setPlayerLevels(Math.round(level * 100), false)
-        }
-        if (gesture === "brightness") {
-            feedback.show("brightness_6", "", level, 0)
+            levels.setScreenBrightness(shown)
+            feedback.show("brightness_6", "", shown, 0)
             return
         }
-        const hint = level >= 1 ? qsTr("Use the volume keys to go louder") : ""
-        feedback.show(level > 0 ? "volume_up" : "volume_off", qsTr("Player volume"), level, 0, hint)
+        setPlayerLevels(Math.round(shown * 100), false)
+        const hint = shown >= 1 ? qsTr("Use the volume keys to go louder") : ""
+        feedback.show(shown > 0 ? "volume_up" : "volume_off", qsTr("Player volume"), shown, 0, hint)
     }
 
     function setPlayerLevels(volume, muted) {
@@ -442,6 +442,7 @@ MultiPointTouchArea {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: text.length > 0
                 text: feedback.hint
+                font.pixelSize: Metrics.metaSizePx
             }
         }
     }

@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../qml/pages" as Pages
+import "../../qml/theme" as ThemeModule
 
 // What each touch on the picture means, through the real touch path.
 TestCase {
@@ -366,6 +367,20 @@ TestCase {
         compare(label.label, "5 seconds", "there is no more to skip")
     }
 
+    // A quick finger is reported a little further on than it is, and then put
+    // right. At the end of the scale that must not take anything back.
+    function test_fullStaysFullWhenTheFingerSettles() {
+        const touch = drag(700, 330, 700, 40, false)
+        tryCompare(speaker, "volume", 100)
+        touch.move(0, glass, 700, 45).commit()
+        wait(20)
+        touch.release(0, glass, 700, 48).commit()
+        compare(speaker.volume, 100)
+        const back = drag(700, 100, 700, 330, false)
+        tryVerify(() => speaker.volume < 50, 1000, "coming back down still lowers it")
+        back.release(0, glass, 700, 330).commit()
+    }
+
     function test_volumeSaysWhoseItIs() {
         const label = findChild(surface, "playerTouchFeedback")
         const hint = findChild(surface, "playerTouchHint")
@@ -375,6 +390,7 @@ TestCase {
         touch.move(0, glass, 700, 40).commit()
         tryCompare(speaker, "volume", 100)
         compare(hint.visible, true, "the phone's own keys go louder")
+        verify(hint.font.pixelSize < ThemeModule.Metrics.bodySizePx, "smaller than what it is a hint to")
         verify(label.width <= 344, "it fits a folded phone")
         touch.release(0, glass, 700, 40).commit()
         compare(speaker.volume, 100)
