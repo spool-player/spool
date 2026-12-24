@@ -123,6 +123,7 @@ public:
     Q_INVOKABLE bool lastChannel();
     // Channel number entry: digits gather until a pause or a unique match.
     Q_INVOKABLE void enterDigit(int digit, bool focusOnly = false);
+    Q_INVOKABLE void enterSeparator();
     Q_INVOKABLE void cancelNumber();
     Q_INVOKABLE bool commitNumber();
     Q_INVOKABLE int rowOfChannel(const QString& channelId) const;

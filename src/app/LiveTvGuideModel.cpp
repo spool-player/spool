@@ -49,7 +49,8 @@ int LiveTvGuideModel::rowCount(const QModelIndex& parent) const
 
 QHash<int, QByteArray> LiveTvGuideModel::roleNames() const
 {
-    return { { ChannelIdRole, "channelId" }, { ProgrammesRole, "programmes" }, { LoadedRole, "loaded" } };
+    return { { ChannelIdRole, "channelId" }, { ProgrammesRole, "programmes" }, { LoadedRole, "loaded" },
+        { FailedRole, "failed" } };
 }
 
 QVariant LiveTvGuideModel::data(const QModelIndex& index, int role) const
@@ -65,14 +66,18 @@ QVariant LiveTvGuideModel::data(const QModelIndex& index, int role) const
             cells.append(cell(*programme));
         return cells;
     }
+    case FailedRole:
     case LoadedRole: {
         const int block = index.row() / kBlockChannels;
         for (qint64 slot = floorSlot(m_windowStartMs); slot * kBlockMs < m_windowEndMs; ++slot) {
             const auto found = m_blocks.constFind({ block, slot });
-            if (found == m_blocks.cend() || !found->loaded)
+            if (role == FailedRole) {
+                if (found != m_blocks.cend() && !found->loaded && found->retryMs > 0)
+                    return true;
+            } else if (found == m_blocks.cend() || !found->loaded)
                 return false;
         }
-        return m_windowEndMs > m_windowStartMs;
+        return role == LoadedRole && m_windowEndMs > m_windowStartMs;
     }
     default:
         return {};
@@ -114,7 +119,8 @@ void LiveTvGuideModel::show(int firstRow, int lastRow, qint64 startMs, qint64 en
         m_windowEndMs = std::max(startMs, endMs);
         emit windowChanged();
         if (!m_channels.isEmpty())
-            emit dataChanged(index(0), index(static_cast<int>(m_channels.size()) - 1), { ProgrammesRole, LoadedRole });
+            emit dataChanged(
+                index(0), index(static_cast<int>(m_channels.size()) - 1), { ProgrammesRole, LoadedRole, FailedRole });
     }
     request();
 }
@@ -179,25 +185,30 @@ std::vector<const LiveProgramme *> LiveTvGuideModel::rowProgrammes(int row, qint
 
 QVariantMap LiveTvGuideModel::programmeAt(int row, qint64 timeMs) const
 {
-    for (const LiveProgramme *programme : rowProgrammes(row, timeMs, timeMs + 1))
-        return cell(*programme);
-    return {};
+    // Later listings are drawn over earlier ones when their times overlap.
+    const auto matches = rowProgrammes(row, timeMs, timeMs + 1);
+    return matches.empty() ? QVariantMap {} : cell(*matches.back());
 }
 
 QVariantMap LiveTvGuideModel::adjacentProgramme(int row, qint64 timeMs, int direction) const
 {
     // Look one block either way: the grid steps a programme at a time.
     const auto programmes = rowProgrammes(row, timeMs - kBlockMs, timeMs + kBlockMs);
-    const LiveProgramme *best = nullptr;
-    for (const LiveProgramme *programme : programmes) {
-        if (direction > 0 && programme->startMs > timeMs) {
-            best = programme;
-            break;
+    qint64 start = timeMs;
+    if (direction < 0) {
+        for (const auto *programme : programmes) {
+            if (programme->startMs <= timeMs && timeMs < programme->endMs)
+                start = programme->startMs;
         }
-        if (direction < 0 && programme->endMs <= timeMs)
-            best = programme;
     }
-    return best ? cell(*best) : QVariantMap {};
+    const LiveProgramme *previous = nullptr;
+    for (const auto *programme : programmes) {
+        if (direction > 0 && programme->startMs > timeMs)
+            return cell(*programme);
+        if (direction < 0 && programme->startMs < start)
+            previous = programme;
+    }
+    return previous ? cell(*previous) : QVariantMap {};
 }
 
 void LiveTvGuideModel::request()
@@ -338,7 +349,7 @@ void LiveTvGuideModel::notifyBlock(const BlockKey& key)
     const int first = key.block * kBlockChannels;
     const int last = std::min(first + kBlockChannels, static_cast<int>(m_channels.size())) - 1;
     if (first <= last)
-        emit dataChanged(index(first), index(last), { ProgrammesRole, LoadedRole });
+        emit dataChanged(index(first), index(last), { ProgrammesRole, LoadedRole, FailedRole });
 }
 
 } // namespace Spool

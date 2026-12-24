@@ -339,7 +339,7 @@ void LiveTvController::enterDigit(int digit, bool focusOnly)
     if (focusOnly != m_focusOnly)
         cancelNumber();
     m_focusOnly = focusOnly;
-    if (digit < 0 || digit > 9 || m_pendingNumber.size() >= 5)
+    if (digit < 0 || digit > 9 || m_pendingNumber.size() - m_pendingNumber.count(u'.') >= 5)
         return;
     m_pendingNumber.append(QChar(u'0' + digit));
     emit pendingNumberChanged();
@@ -356,6 +356,15 @@ void LiveTvController::enterDigit(int digit, bool focusOnly)
         commitNumber();
     else
         m_numberTimer.start();
+}
+
+void LiveTvController::enterSeparator()
+{
+    if (m_pendingNumber.isEmpty() || m_pendingNumber.contains(u'.') || m_pendingNumber.size() >= 5)
+        return;
+    m_pendingNumber.append(u'.');
+    emit pendingNumberChanged();
+    m_numberTimer.start();
 }
 
 bool LiveTvController::commitNumber()
