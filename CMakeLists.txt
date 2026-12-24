@@ -355,6 +355,7 @@ set(SPOOL_SHELL_SOURCES
     src/app/DisplayFormat.h
     src/app/ShortcutRegistry.cpp
     src/app/ShortcutRegistry.h
+    src/app/SignIn.h
     src/app/LaunchParameters.cpp
     src/app/LaunchParameters.h
     src/app/OpenRequests.cpp
@@ -713,6 +714,7 @@ qt_add_qml_module(spool
         qml/pages/LibraryNavigation.js
         qml/pages/SourceChoices.js
         qml/pages/LiveTvGuide.qml
+        qml/pages/LiveTvProgrammeSheet.qml
         qml/pages/LiveTvPage.qml
         qml/shell/ItemActivation.js
         qml/primitives/Artwork.js

@@ -708,7 +708,11 @@ export interface ScreenContext {
     readonly capabilities: Capabilities;
     /** Notifying, device-local boolean options for this activation family; no credentials/grants. */
     readonly activationConfiguration?: Readonly<Record<string, boolean>>;
-    request(operation: string, args?: Record<string, Value>): Promise<Record<string, Value>>;
+    /** Login requests still reject with the string "network_error". When known,
+     * the host sets the cause on this request before delivering that rejection. */
+    request(operation: string, args?: Record<string, Value>): Promise<Record<string, Value>> & {
+        readonly networkCause?: 'operation_timeout' | 'host_not_found' | 'tls_error';
+    };
     /** Moves `items` into `rows` (a list model with `record` and `title` roles, up to 10,000 rows). */
     requestList(operation: string, args?: Record<string, Value>, append?: boolean): Promise<Record<string, Value>>;
     rows: unknown;

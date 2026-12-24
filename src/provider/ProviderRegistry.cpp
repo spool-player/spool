@@ -730,7 +730,7 @@ QVariantList ProviderRegistry::waitingAccounts() const
         const auto entry = fromJson(row);
         const auto name = entry.label.isEmpty() ? entry.module : entry.label;
         const auto source = entry.detail.isEmpty() ? entry.module : entry.detail;
-        rows.append(QVariantMap { { QStringLiteral("id"), entry.id },
+        rows.append(QVariantMap { { QStringLiteral("id"), entry.id }, { QStringLiteral("viewer"), plainLine(name) },
             { QStringLiteral("label"), plainLine(name == source ? name : tr("%1 on %2").arg(name, source)) } });
     }
     return rows;

@@ -949,7 +949,6 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
             if (m_mpvPreparationContinuation) {
                 m_mpvPreparationContinuation = {};
                 m_errorText = QStringLiteral("Failed to initialize libmpv.");
-                m_statusText = QStringLiteral("Playback unavailable");
                 stopProgressReporting(true);
             }
             return;
@@ -1286,7 +1285,6 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
 {
     mpv_observe_property(handle, 0, "pause", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "paused-for-cache", MPV_FORMAT_FLAG);
-    mpv_observe_property(handle, 0, "cache-buffering-state", MPV_FORMAT_INT64);
     mpv_observe_property(handle, 0, "seeking", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "seekable", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE);
@@ -1438,11 +1436,6 @@ QString PlayerController::title() const
     return m_title;
 }
 
-QString PlayerController::statusText() const
-{
-    return m_statusText;
-}
-
 QString PlayerController::errorText() const
 {
     return m_errorText;
@@ -1451,11 +1444,6 @@ QString PlayerController::errorText() const
 bool PlayerController::buffering() const
 {
     return m_buffering;
-}
-
-int PlayerController::bufferingPercent() const
-{
-    return m_bufferingPercent;
 }
 
 bool PlayerController::seeking() const
@@ -1481,11 +1469,6 @@ qint64 PlayerController::decoderDroppedFrames() const
 qint64 PlayerController::outputDroppedFrames() const
 {
     return m_outputDroppedFrames;
-}
-
-bool PlayerController::subtitlesEnabled() const
-{
-    return m_tracks.subtitlesEnabled();
 }
 
 QStringList PlayerController::subtitleTracks() const
@@ -1807,7 +1790,6 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
                     message.isEmpty() ? checkPicture() : losePicture();
             },
             attachmentError)) {
-        m_statusText = QStringLiteral("Playback unavailable");
         return fail(attachmentError);
     }
 
@@ -1847,7 +1829,6 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
 void PlayerController::handleVideoRenderError(const QString& message)
 {
     m_errorText = message;
-    m_statusText = QStringLiteral("Playback unavailable");
     emit playbackStateChanged();
 }
 
@@ -2106,7 +2087,6 @@ void PlayerController::playSession(
     m_timeline.setSession(session);
     m_title = session.title;
     m_mediaKind = nextMediaKind;
-    m_statusText = platformPreparingStatus(needsVideoSurface, embeddedVideo);
     m_errorText.clear();
     m_mpvEndReason = -1;
     m_mpvEndError = 0;
@@ -2125,7 +2105,6 @@ void PlayerController::playSession(
     m_seekable = false;
     m_seekDispatchReady = false;
     m_buffering = false;
-    m_bufferingPercent = 0;
     m_seeking = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
@@ -2191,7 +2170,6 @@ void PlayerController::finishPlaySession(
                 return;
             if (!surfaceReady) {
                 m_errorText = surfaceReadyError;
-                m_statusText = QStringLiteral("Playback unavailable");
                 teardownMpv();
                 if (generation == m_playGeneration)
                     stopProgressReporting(true);
@@ -4132,7 +4110,6 @@ void PlayerController::resetPlaybackUiState()
     m_paused = false;
     m_pauseCommandState.clear();
     m_buffering = false;
-    m_bufferingPercent = 0;
     m_seeking = false;
     m_seekable = false;
     m_scrubbing = false;
@@ -4145,7 +4122,6 @@ void PlayerController::resetPlaybackUiState()
     m_segmentTracker.reset();
     m_segmentPrompt.reset();
     m_segmentSeekFrom.reset();
-    m_statusText = QStringLiteral("Ready");
     m_mediaKind = QStringLiteral("none");
     if (m_tracks.clearChapters()) {
         emit chaptersChanged();
@@ -4694,14 +4670,6 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const bool buffering = *static_cast<int *>(property->data);
             postMpvEvent(generation, [this, buffering]() {
                 m_buffering = buffering;
-                if (!buffering)
-                    m_bufferingPercent = 0;
-                notifyPlaybackStateChanged();
-            });
-        } else if (strcmp(property->name, "cache-buffering-state") == 0 && property->format == MPV_FORMAT_INT64) {
-            const auto percent = static_cast<int>(*static_cast<int64_t *>(property->data));
-            postMpvEvent(generation, [this, percent]() {
-                m_bufferingPercent = percent;
                 notifyPlaybackStateChanged();
             });
         } else if (strcmp(property->name, "vo-delayed-frame-count") == 0 && property->format == MPV_FORMAT_INT64) {
@@ -5032,24 +5000,6 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
     }
 }
 
-void PlayerController::updatePlaybackStatusText()
-{
-    if (m_seeking) {
-        m_statusText = QStringLiteral("Seeking…");
-        return;
-    }
-
-    if (m_buffering) {
-        if (m_bufferingPercent > 0)
-            m_statusText = QStringLiteral("Buffering %1%").arg(m_bufferingPercent);
-        else
-            m_statusText = QStringLiteral("Buffering…");
-        return;
-    }
-
-    m_statusText = m_paused ? QStringLiteral("Paused") : QStringLiteral("Playing");
-}
-
 void PlayerController::notifyPlaybackStateChanged()
 {
     const bool wasAdvancing = m_uiPositionTimer.isActive();
@@ -5058,7 +5008,6 @@ void PlayerController::notifyPlaybackStateChanged()
     // sample. Seek gestures already publish their optimistic target directly.
     if (wasAdvancing && !m_uiPositionTimer.isActive() && !m_positionTracker.seekInFlight())
         notifyPositionChanged();
-    updatePlaybackStatusText();
     emit playbackStateChanged();
 }
 

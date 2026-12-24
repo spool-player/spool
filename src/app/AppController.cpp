@@ -218,7 +218,7 @@ AppController::AppController(
         { [provider] { return provider->liveTvAccounts(); },
             [provider](const QString& id) { return provider->accountOf(id); },
             [this](const MovieItem& channel) { playQueuedItem(channel, true, userPlayDestination()); } },
-        this);
+        m_catalog, this);
     connect(m_liveTv, &LiveTvController::loadErrorToast, this, &AppController::showPageErrorToast);
     m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
@@ -1342,7 +1342,7 @@ void AppController::updateUpNext()
         emit upNextItemChanged();
     }
     const bool countdownChanged = m_upNextCountdown.remainingSeconds != countdown.remainingSeconds
-        || m_upNextCountdown.progress != countdown.progress;
+        || m_upNextCountdown.progress != countdown.progress || m_upNextCountdown.hasCredits != countdown.hasCredits;
     m_upNextCountdown = countdown;
     if (countdownChanged)
         emit upNextCountdownChanged();

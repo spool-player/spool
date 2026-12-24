@@ -398,7 +398,7 @@ carry ids, versions and codes only, never an address.
 
 
 `Store.inspectFile(fileUrl)` returns a request ID and asynchronously reports
-`fileInspectionFinished(requestId, preview, error)`, also publishing `inspectedPackage`.
+`fileInspectionFinished(requestId, preview, error)`.
 The preview's opaque token binds exact validated contents and the installed-provider revision.
 `installInspected(token)` consumes that approval without rereading the pathname, and reports
 `fileInstallationFinished(token, moduleId, error)`. A changed pathname cannot swap approved bytes.
@@ -560,8 +560,12 @@ require the matching Spool build; there is no duplicate runtime-QML fallback.
 `ServerLogin` keeps discovery, origin approval and asynchronous sign-in generations
 separate; cancellation invalidates pending password/code results. Its selected
 server name and address stay together above the account fields.
-Login action buttons use a blue fill, including a darker blue disabled state,
-so actions remain visually distinct from charcoal username/password fields.
+A failed password attempt keeps the masked field available for correction until
+the viewer leaves the step. Selecting a passwordless profile signs in directly.
+Code polling pauses in the background and backs off on transport failures.
+A provider supplying a link should use the address where a viewer enters the code.
+On TVs the shared panel encodes that address as a QR code and keeps it in plain
+text too. A service with no web entry point can give instructions alone.
 
 
 Every packaged `*.qml` file from the registry's selected packages (including installed overrides)

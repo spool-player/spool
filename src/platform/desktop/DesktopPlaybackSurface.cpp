@@ -88,11 +88,6 @@ bool platformVideoSurfaceThere()
     return true;
 }
 
-QString platformPreparingStatus(bool needsVideoSurface, bool)
-{
-    return needsVideoSurface ? QStringLiteral("Preparing libmpv...") : QStringLiteral("Preparing audio...");
-}
-
 bool applyPlatformSubtitlePreload(mpv_handle *, const PlaybackSession&, const QString&, QString&)
 {
     return true;

@@ -26,6 +26,7 @@ void watchDownloadStall(QNetworkReply *reply, int milliseconds);
 void discardErrorBody(QNetworkReply *reply, qint64& discarded);
 int status(const QNetworkReply *reply);
 bool httpErrorResponse(const QNetworkReply *reply);
+bool timedOut(const QNetworkReply *reply);
 QString failure(const QNetworkReply *reply);
 // Use only for replayable requests. attempt is the zero-based failed attempt.
 std::optional<int> retryDelay(const QNetworkReply *reply, int attempt);

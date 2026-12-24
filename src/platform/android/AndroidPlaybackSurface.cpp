@@ -381,13 +381,6 @@ bool platformVideoSurfaceThere()
     return !state.playing || state.surfaceThere;
 }
 
-QString platformPreparingStatus(bool needsVideoSurface, bool embeddedVideo)
-{
-    if (!needsVideoSurface)
-        return QStringLiteral("Preparing audio...");
-    return embeddedVideo ? QStringLiteral("Preparing libmpv...") : QStringLiteral("Preparing direct playback...");
-}
-
 bool applyPlatformSubtitlePreload(mpv_handle *, const PlaybackSession&, const QString&, QString&)
 {
     return true;

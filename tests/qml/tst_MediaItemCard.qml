@@ -32,6 +32,15 @@ TestCase {
     }
 
     Component {
+        id: imageComponent
+
+        Primitives.ImageCard {
+            width: 200
+            height: 300
+        }
+    }
+
+    Component {
         id: rowComponent
 
         Primitives.MediaListRow {
@@ -346,6 +355,84 @@ TestCase {
                 return match
         }
         return null
+    }
+
+    function textItem(parent, text) {
+        if (parent.text === text && parent.verticalAlignment !== undefined)
+            return parent
+        for (const child of parent.children) {
+            const found = textItem(child, text)
+            if (found)
+                return found
+        }
+        return null
+    }
+
+    function test_missingArtworkTextIsCentred_data() {
+        return [
+                    {
+                        "tag": "short",
+                        "text": "1999"
+                    },
+                    {
+                        "tag": "wrapped",
+                        "text": "A title long enough to need more than one line"
+                    }
+                ]
+    }
+
+    function test_missingArtworkTextIsCentred(data) {
+        const card = createTemporaryObject(imageComponent, testCase, {
+                                               "fallbackText": data.text
+                                           })
+        const label = textItem(card, data.text)
+        verify(label)
+        // Where the words are, not the item holding them.
+        const inset = label.verticalAlignment === Text.AlignVCenter ? (label.height - label.contentHeight) / 2 : 0
+        const middle = label.mapToItem(card, 0, inset + label.contentHeight / 2).y
+        fuzzyCompare(middle, card.height / 2, 1)
+        verify(label.contentHeight > 0)
+    }
+
+    function test_missingArtworkIcon_data() {
+        return [
+                    {
+                        "tag": "album",
+                        "kind": "square",
+                        "type": "MusicAlbum",
+                        "icon": "music_note"
+                    },
+                    {
+                        "tag": "artist",
+                        "kind": "square",
+                        "type": "MusicArtist",
+                        "icon": "person"
+                    },
+                    {
+                        "tag": "series",
+                        "kind": "poster",
+                        "type": "Series",
+                        "icon": "tv"
+                    },
+                    {
+                        "tag": "film",
+                        "kind": "poster",
+                        "type": "Movie",
+                        "icon": "movie"
+                    }
+                ]
+    }
+
+    function test_missingArtworkIcon(data) {
+        const card = createTemporaryObject(cardComponent, testCase, {
+                                               "kind": data.kind,
+                                               "item": {
+                                                   "title": "Harbor",
+                                                   "itemType": data.type,
+                                                   "year": 1999
+                                               }
+                                           })
+        compare(findChild(card, "mediaCardArtwork").fallbackIcon, data.icon)
     }
 
     function test_playedFilmShowsTickOnEveryShape() {

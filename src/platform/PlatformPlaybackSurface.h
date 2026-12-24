@@ -36,7 +36,6 @@ void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QOb
 void releasePlatformMpvSurface(bool embeddedVideo);
 // False while the system has taken away what direct output draws on.
 bool platformVideoSurfaceThere();
-QString platformPreparingStatus(bool needsVideoSurface, bool embeddedVideo);
 bool applyPlatformSubtitlePreload(
     mpv_handle *handle, const PlaybackSession& session, const QString& preferredLanguage, QString& errorMessage);
 

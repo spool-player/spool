@@ -117,14 +117,6 @@ bool platformVideoSurfaceThere()
     return true;
 }
 
-QString platformPreparingStatus(bool needsVideoSurface, bool embeddedVideo)
-{
-    if (!needsVideoSurface)
-        return QStringLiteral("Preparing audio...");
-    return embeddedVideo ? QStringLiteral("Preparing software video...")
-                         : QStringLiteral("Preparing libmpv + Starfish...");
-}
-
 bool applyPlatformSubtitlePreload(
     mpv_handle *handle, const PlaybackSession& session, const QString& preferredLanguage, QString& errorMessage)
 {
