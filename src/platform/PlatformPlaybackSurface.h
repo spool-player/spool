@@ -5,12 +5,14 @@
 #include <QString>
 
 #include <functional>
+#include <memory>
 
 class QObject;
 struct mpv_handle;
 
 namespace Spool {
 
+class MpvCore;
 class NativeAppWindow;
 struct PlaybackSession;
 
@@ -24,11 +26,11 @@ QString platformPlaybackBackendName(bool embeddedVideo);
 
 bool configurePlatformMpvSurface(
     mpv_handle *handle, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage);
-bool attachPlatformMpvSurface(mpv_handle *handle, bool needsVideoSurface, bool embeddedVideo, QObject& context,
-    std::function<void(const QString&)> errorHandler, QString& errorMessage);
+bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVideoSurface, bool embeddedVideo,
+    QObject& context, std::function<void(const QString&)> errorHandler, QString& errorMessage);
 void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QObject *context,
     std::function<void(bool ready, const QString& errorMessage)> callback);
-bool releasePlatformMpvSurface(bool embeddedVideo);
+void releasePlatformMpvSurface(bool embeddedVideo);
 QString platformPreparingStatus(bool needsVideoSurface, bool embeddedVideo);
 bool applyPlatformSubtitlePreload(
     mpv_handle *handle, const PlaybackSession& session, const QString& preferredLanguage, QString& errorMessage);

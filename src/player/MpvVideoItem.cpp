@@ -1,4 +1,5 @@
 #include "MpvVideoItem.h"
+#include "MpvCore.h"
 #if defined(SPOOL_APPLE_MOBILE)
 #include "platform/apple/AppleMobileRuntime.h"
 #endif
@@ -58,16 +59,6 @@ namespace Spool {
 
 namespace {
 
-    // iOS and tvOS end an app that uses the GPU in the background.
-    bool renderingAllowed()
-    {
-#if defined(SPOOL_APPLE_MOBILE)
-        return appleMobileRenderingAllowed();
-#else
-        return true;
-#endif
-    }
-
     void *getProcAddressGl(void *, const char *name)
     {
         QOpenGLContext *gl = QOpenGLContext::currentContext();
@@ -118,7 +109,7 @@ namespace {
         }
         mpv_handle *nextHandle() const
         {
-            return m_pending.handle;
+            return m_pending.core ? m_pending.core->handle() : nullptr;
         }
         const QByteArray& nextRenderBackend() const
         {
@@ -129,7 +120,7 @@ namespace {
         // Publishing completion there keeps stack waiters out of renderer state.
         void completeHandoff()
         {
-            m_pending.handle = nullptr;
+            m_pending.core.reset();
             m_pending.dirty = false;
             if (m_pending.releaseCompleted || m_pending.attachCompleted) {
                 m_link->post([released = std::move(m_pending.releaseCompleted),
@@ -153,6 +144,7 @@ namespace {
         {
             mpv_render_context_set_update_callback(context, &RenderLifecycle::onMpvUpdate, m_link.get());
             m_link->context.store(context);
+            m_core = m_pending.core;
         }
 
         void releaseContext()
@@ -162,6 +154,11 @@ namespace {
                 mpv_render_context_set_update_callback(context, nullptr, nullptr);
                 mpv_render_context_free(context);
             }
+            // The player may have let go of the core already. Destroying it
+            // must not hold up a window that goes on drawing.
+            if (m_core.use_count() == 1 && m_link->itemExists())
+                MpvCore::letGoOffThread(std::move(m_core));
+            m_core.reset();
         }
 
         void invalidateFrame()
@@ -241,6 +238,8 @@ namespace {
         const std::shared_ptr<MpvVideoItem::RenderLink> m_link;
         QQuickWindow *m_window = nullptr;
         MpvVideoItem::HandleSnapshot m_pending {};
+        // The core the render context belongs to.
+        std::shared_ptr<MpvCore> m_core;
         bool m_hasRenderedFrame = false;
         bool m_hasRenderedVideoFrame = false;
         bool m_swapPending = false;
@@ -271,8 +270,10 @@ namespace {
 
         void render() override
         {
-            if (!renderingAllowed())
+#if defined(SPOOL_APPLE_MOBILE)
+            if (!appleMobileRenderingAllowed())
                 return;
+#endif
             // Qt owns the external-command bracket and binds this item's FBO.
             // Nested begin/end calls enqueue RHI state inside that bracket.
             if (m_lifecycle.hasPendingHandle()) {
@@ -896,13 +897,13 @@ MpvVideoItem *MpvVideoItem::instance()
     return s_instance;
 }
 
-void MpvVideoItem::setMpvHandle(mpv_handle *handle)
+void MpvVideoItem::setMpvHandle(std::shared_ptr<MpvCore> core)
 {
-    Q_ASSERT(handle);
+    Q_ASSERT(core && core->handle());
     {
         QMutexLocker locker(&m_handleMutex);
         ++m_attachSerial;
-        m_pendingHandle = handle;
+        m_pendingCore = std::move(core);
         m_pendingRenderBackend = m_renderBackend;
         m_handleDirty = true;
         m_releaseCompleted.reset();
@@ -1059,7 +1060,6 @@ bool MpvVideoItem::waitForRenderContext(int timeoutMs)
 bool MpvVideoItem::releaseMpvHandle(int timeoutMs)
 {
     std::shared_ptr<std::atomic_bool> completed;
-    std::shared_ptr<std::atomic_bool> attached;
     QEventLoop releaseLoop;
     {
         QMutexLocker locker(&m_handleMutex);
@@ -1067,32 +1067,17 @@ bool MpvVideoItem::releaseMpvHandle(int timeoutMs)
         // A nested teardown can arrive while the render thread is freeing
         // the context. The null context pointer alone cannot acknowledge it.
         if (!m_releaseCompleted) {
-            if (!m_renderLink->context.load() && !m_pendingHandle)
+            if (!m_renderLink->context.load() && !m_pendingCore)
                 return true;
             m_releaseCompleted = std::make_shared<std::atomic_bool>(false);
-            m_pendingHandle = nullptr;
+            m_pendingCore.reset();
             m_handleDirty = true;
         }
         completed = m_releaseCompleted;
-        attached = m_attachCompleted;
     }
-
-    // A window that shows nothing draws no frame to free the context in. Take
-    // its scene graph down instead; Qt builds a new one when it shows again.
-    if (auto *hidden = window(); hidden && !hidden->isExposed() && renderingAllowed()) {
-        const bool persistent = hidden->isPersistentSceneGraph();
-        hidden->setPersistentSceneGraph(false);
-        hidden->releaseResources();
-        hidden->setPersistentSceneGraph(persistent);
-    }
-    // Only a renderer shares the link. Without one there is no context left.
-    if (m_renderLink.use_count() == 1) {
-        completed->store(true);
-        if (attached)
-            attached->store(true);
-        emit renderContextHandoffCompleted();
-        return true;
-    }
+    update();
+    if (!window() || !window()->isExposed())
+        return false;
 
     QTimer timeout;
     timeout.setSingleShot(true);
@@ -1102,7 +1087,6 @@ bool MpvVideoItem::releaseMpvHandle(int timeoutMs)
             releaseLoop.quit();
     });
     timeout.start(timeoutMs);
-    update();
     if (!completed->load())
         releaseLoop.exec(QEventLoop::ExcludeUserInputEvents);
     return completed->load();
@@ -1123,8 +1107,7 @@ QQuickFramebufferObject::Renderer *MpvVideoItem::createRenderer() const
 MpvVideoItem::HandleSnapshot MpvVideoItem::takePendingHandle()
 {
     QMutexLocker locker(&m_handleMutex);
-    HandleSnapshot snap { m_pendingHandle, m_handleDirty, m_releaseCompleted, m_attachCompleted,
-        m_pendingRenderBackend };
+    HandleSnapshot snap { m_pendingCore, m_handleDirty, m_releaseCompleted, m_attachCompleted, m_pendingRenderBackend };
     m_handleDirty = false;
     return snap;
 }

@@ -211,7 +211,7 @@ struct PlayerControllerTestAccess {
         require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0,
             "EOF replay fixture initializes an idle core");
         const quint64 generation = player.m_mpvEventGeneration;
-        require(player.m_mpvLifecycle.adopt(handle,
+        require(player.m_mpvLifecycle.adopt(std::make_shared<MpvCore>(handle),
                     [&player, &positionReply, generation, handle](mpv_event *event) {
                         player.handleMpvEvent(event, generation, handle);
                         if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY) {
@@ -271,7 +271,7 @@ struct PlayerControllerTestAccess {
             require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0,
                 "live EOF fixture initializes an idle core");
             const quint64 generation = player.m_mpvEventGeneration;
-            require(player.m_mpvLifecycle.adopt(handle,
+            require(player.m_mpvLifecycle.adopt(std::make_shared<MpvCore>(handle),
                         [&player, generation, handle](
                             mpv_event *event) { player.handleMpvEvent(event, generation, handle); }),
                 "live EOF fixture adopts the idle core");
@@ -425,7 +425,7 @@ struct PlayerControllerTestAccess {
                 && mpv_set_option_string(handle, "pause", "yes") >= 0 && mpv_initialize(handle) >= 0,
             "unconfirmed start fixture initializes a paused core");
         const quint64 generation = player.m_mpvEventGeneration;
-        require(player.m_mpvLifecycle.adopt(handle,
+        require(player.m_mpvLifecycle.adopt(std::make_shared<MpvCore>(handle),
                     [&player, generation, handle](mpv_event *event) {
                         if (event->event_id != MPV_EVENT_FILE_LOADED && event->event_id != MPV_EVENT_PLAYBACK_RESTART)
                             player.handleMpvEvent(event, generation, handle);
@@ -571,7 +571,8 @@ struct PlayerControllerTestAccess {
                 && mpv_get_property(handle, "demuxer-max-back-bytes", MPV_FORMAT_INT64, &back) >= 0
                 && forward == 32 * mib && back == 16 * mib,
             "the adopted core reports the current pair without a later memory sample");
-        require(player.m_mpvLifecycle.adopt(handle, [](mpv_event *) { }), "test adopts cache core");
+        require(player.m_mpvLifecycle.adopt(std::make_shared<MpvCore>(handle), [](mpv_event *) { }),
+            "test adopts cache core");
         int writes = 0;
         bool rejectBack = true;
         player.m_cachePropertyWriter = [&](mpv_handle *, quint64, const char *name, qint64, bool async) {
@@ -1477,7 +1478,7 @@ void Spool::PlayerControllerTestAccess::runAudioLayoutContract(NativeAppWindow& 
         "initialize a silent mpv output limited to stereo");
     player.observeMpvProperties(handle);
     const quint64 generation = player.m_mpvEventGeneration;
-    require(player.m_mpvLifecycle.adopt(handle,
+    require(player.m_mpvLifecycle.adopt(std::make_shared<MpvCore>(handle),
                 [&player, generation, handle](mpv_event *event) { player.handleMpvEvent(event, generation, handle); }),
         "connect real mpv output events to the player");
     player.m_sessionActive = true;
@@ -1516,7 +1517,8 @@ void Spool::PlayerControllerTestAccess::runMixerLayoutContract(NativeAppWindow& 
             && mpv_set_option_string(handle, "loop-file", "inf") >= 0
             && mpv_set_option_string(handle, "pause", "yes") >= 0 && mpv_initialize(handle) >= 0,
         "initialize a silent output that accepts any layout");
-    require(player.m_mpvLifecycle.adopt(handle, [](mpv_event *) { }), "adopt the silent mixer fixture");
+    require(player.m_mpvLifecycle.adopt(std::make_shared<MpvCore>(handle), [](mpv_event *) { }),
+        "adopt the silent mixer fixture");
     player.m_mpvAudioDriver = QStringLiteral("pipewire");
     player.m_audioFilterOutputLayout = QStringLiteral("5.1");
     player.setAudioFilterChain({ QStringLiteral("volume=0.5"), {} });
@@ -1689,7 +1691,7 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
     mpv_request_log_messages(handle, "warn");
     player.observeMpvProperties(handle);
     const quint64 generation = player.m_mpvEventGeneration;
-    require(player.m_mpvLifecycle.adopt(handle,
+    require(player.m_mpvLifecycle.adopt(std::make_shared<MpvCore>(handle),
                 [&player, generation, handle](mpv_event *event) { player.handleMpvEvent(event, generation, handle); }),
         "adopt mpv handle for audio filter fallback test");
     player.m_sessionActive = true;
@@ -1785,7 +1787,7 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
         quietPlayer.observeMpvProperties(quietHandle);
         const quint64 quietGeneration = quietPlayer.m_mpvEventGeneration;
         std::atomic<int> starts { 0 };
-        require(quietPlayer.m_mpvLifecycle.adopt(quietHandle,
+        require(quietPlayer.m_mpvLifecycle.adopt(std::make_shared<MpvCore>(quietHandle),
                     [&quietPlayer, quietGeneration, quietHandle, &starts](mpv_event *event) {
                         if (event->event_id == MPV_EVENT_START_FILE)
                             ++starts;
@@ -2131,7 +2133,7 @@ void Spool::PlayerControllerTestAccess::runAudioOutputObservationContract(
     std::mutex observersMutex;
     std::set<uint64_t> observers;
     const quint64 generation = player.m_mpvEventGeneration;
-    require(player.m_mpvLifecycle.adopt(handle,
+    require(player.m_mpvLifecycle.adopt(std::make_shared<MpvCore>(handle),
                 [&](mpv_event *event) {
                     if (event->event_id == MPV_EVENT_PROPERTY_CHANGE
                         && qstrcmp(static_cast<mpv_event_property *>(event->data)->name, "current-ao") == 0) {

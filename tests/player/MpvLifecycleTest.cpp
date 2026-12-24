@@ -10,12 +10,13 @@
 #include <future>
 #include <iostream>
 #include <mutex>
+#include <string>
 #include <thread>
 
 using namespace Spool;
 using namespace std::chrono_literals;
 
-// This target links the real MpvLifecycle with these three fake client API
+// This target links the real MpvLifecycle with these fake client API
 // functions, not libmpv. The fake exposes the races a real idle core cannot
 // reliably schedule for a test: wakeup just before waiting, a busy callback,
 // and asynchronous teardown overlapping another adoption.
@@ -32,6 +33,7 @@ struct mpv_handle {
     int timedWaits = 0;
     int wakeups = 0;
     int destroyed = 0;
+    std::string command;
 };
 
 mpv_event *mpv_wait_event(mpv_handle *handle, double timeout)
@@ -76,6 +78,13 @@ void mpv_wakeup(mpv_handle *handle)
     handle->changed.notify_all();
 }
 
+int mpv_command_async(mpv_handle *handle, uint64_t, const char **args)
+{
+    std::lock_guard lock(handle->mutex);
+    handle->command = args[0];
+    return 0;
+}
+
 void mpv_terminate_destroy(mpv_handle *handle)
 {
     std::unique_lock lock(handle->mutex);
@@ -112,9 +121,9 @@ void idleWaitAndSynchronousDestroy()
     mpv_handle handle;
     MpvLifecycle lifecycle;
     std::atomic_int events { 0 };
-    require(!lifecycle.adopt(nullptr, {}), "a null handle must be rejected");
-    require(lifecycle.adopt(&handle, [&](mpv_event *) { ++events; }), "adoption failed");
-    require(!lifecycle.adopt(&handle, {}), "an active lifecycle must reject a second adoption");
+    require(!lifecycle.adopt(nullptr, {}), "no core must be rejected");
+    require(lifecycle.adopt(std::make_shared<MpvCore>(&handle), [&](mpv_event *) { ++events; }), "adoption failed");
+    require(!lifecycle.adopt(lifecycle.core(), {}), "an active lifecycle must reject a second adoption");
     waitFor(handle, [&] { return handle.waitCalls == 1; }, "event loop did not start");
     {
         std::unique_lock lock(handle.mutex);
@@ -130,12 +139,8 @@ void idleWaitAndSynchronousDestroy()
     mpv_wakeup(&handle);
     waitFor(handle, [&] { return handle.waitCalls >= 4; }, "a spurious wakeup stalled the event loop");
     require(events == 2, "a wakeup without an event must not reach the handler");
-    int detachCalls = 0;
-    lifecycle.destroy([&](mpv_handle *detached) {
-        require(detached == &handle && !lifecycle.handle(), "detach must receive the withdrawn handle");
-        ++detachCalls;
-    });
-    require(!lifecycle.handle() && handle.destroyed == 1 && detachCalls == 1, "synchronous teardown failed");
+    lifecycle.destroy();
+    require(!lifecycle.handle() && handle.destroyed == 1, "synchronous teardown failed");
     require(events == 2, "shutdown wakeup must not dispatch a callback");
     lifecycle.destroy();
     require(handle.destroyed == 1, "repeated teardown must not destroy the core again");
@@ -147,7 +152,7 @@ void wakeBeforeWait()
     handle.holdWaitEntry = true;
     MpvLifecycle lifecycle;
     std::atomic_int events { 0 };
-    require(lifecycle.adopt(&handle, [&](mpv_event *) { ++events; }), "adoption failed");
+    require(lifecycle.adopt(std::make_shared<MpvCore>(&handle), [&](mpv_event *) { ++events; }), "adoption failed");
     waitFor(handle, [&] { return handle.waitCalls == 1; }, "event loop did not enter the wait");
     std::thread destroyer([&] { lifecycle.destroy(); });
     waitFor(handle, [&] { return handle.wakeups == 1; }, "teardown did not wake the event loop");
@@ -166,7 +171,7 @@ void shutdownEventStopsItsOwnLoop()
     mpv_handle handle;
     std::atomic_int events { 0 };
     MpvLifecycle lifecycle;
-    require(lifecycle.adopt(&handle,
+    require(lifecycle.adopt(std::make_shared<MpvCore>(&handle),
                 [&](mpv_event *event) {
                     require(event->event_id == MPV_EVENT_SHUTDOWN, "unexpected shutdown event");
                     std::lock_guard lock(handle.mutex);
@@ -193,7 +198,7 @@ void asynchronousDestroyJoinsCallbacksThenAllowsReuse()
     bool releaseCallback = false;
     {
         MpvLifecycle lifecycle;
-        require(lifecycle.adopt(&oldHandle,
+        require(lifecycle.adopt(std::make_shared<MpvCore>(&oldHandle),
                     [&](mpv_event *) {
                         std::unique_lock lock(callbackMutex);
                         callbackStarted = true;
@@ -220,7 +225,7 @@ void asynchronousDestroyJoinsCallbacksThenAllowsReuse()
         // destruction is handed to a worker; destroyAsync returns with them.
         destroyer.join();
         require(!lifecycle.handle(), "async teardown kept its handle");
-        require(lifecycle.adopt(&newHandle, {}), "reuse after joined async teardown");
+        require(lifecycle.adopt(std::make_shared<MpvCore>(&newHandle), {}), "reuse after joined async teardown");
         waitFor(newHandle, [&] { return newHandle.waitCalls == 1; }, "new event loop did not start");
         // Destructor joins and destroys the new core while the old worker
         // may still own the detached terminate_destroy of the old core.
@@ -236,7 +241,7 @@ void asynchronousDestroyReportsRetirement()
     handle.holdDestroy = true;
     MpvLifecycle lifecycle;
     require(!lifecycle.destroyAsync().valid(), "no core leaves no retirement to wait for");
-    require(lifecycle.adopt(&handle, {}), "retirement adoption failed");
+    require(lifecycle.adopt(std::make_shared<MpvCore>(&handle), {}), "retirement adoption failed");
     waitFor(handle, [&] { return handle.waitCalls == 1; }, "retirement event loop did not start");
     // A stalled terminate_destroy stands in for a network core slow to exit.
     const std::shared_future<void> retirement = lifecycle.destroyAsync();
@@ -253,6 +258,27 @@ void asynchronousDestroyReportsRetirement()
     require(handle.destroyed == 1, "the retired core is destroyed exactly once");
 }
 
+// Stands in for a renderer whose render context the core must not go before.
+void rendererDestroysTheCoreItStillHolds()
+{
+    for (const bool async : { false, true }) {
+        mpv_handle handle;
+        MpvLifecycle lifecycle;
+        auto renderer = std::make_shared<MpvCore>(&handle);
+        require(lifecycle.adopt(renderer, {}), "shared adoption failed");
+        if (async)
+            require(lifecycle.destroyAsync().wait_for(2s) == std::future_status::ready,
+                "a successor must not wait for a core its renderer keeps");
+        else
+            lifecycle.destroy();
+        require(!lifecycle.handle() && !lifecycle.core(), "teardown must withdraw a core its renderer keeps");
+        require(handle.destroyed == 0, "a core must not go before its renderer");
+        require(handle.command == "stop", "a core its renderer keeps must not play on");
+        renderer.reset();
+        require(handle.destroyed == 1, "the renderer must destroy the core it held last");
+    }
+}
+
 } // namespace
 
 int main()
@@ -262,5 +288,6 @@ int main()
     shutdownEventStopsItsOwnLoop();
     asynchronousDestroyJoinsCallbacksThenAllowsReuse();
     asynchronousDestroyReportsRetirement();
+    rendererDestroysTheCoreItStillHolds();
     return EXIT_SUCCESS;
 }

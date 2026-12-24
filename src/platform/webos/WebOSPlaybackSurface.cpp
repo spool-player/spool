@@ -62,8 +62,8 @@ bool configurePlatformMpvSurface(
     return false;
 }
 
-bool attachPlatformMpvSurface(mpv_handle *handle, bool needsVideoSurface, bool embeddedVideo, QObject& context,
-    std::function<void(const QString&)> errorHandler, QString& errorMessage)
+bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVideoSurface, bool embeddedVideo,
+    QObject& context, std::function<void(const QString&)> errorHandler, QString& errorMessage)
 {
     if (!needsVideoSurface || !embeddedVideo)
         return true;
@@ -77,7 +77,7 @@ bool attachPlatformMpvSurface(mpv_handle *handle, bool needsVideoSurface, bool e
     QObject::disconnect(g_renderErrorConnection);
     g_renderErrorConnection = QObject::connect(videoItem, &MpvVideoItem::renderError, &context,
         [errorHandler = std::move(errorHandler)](const QString& message) { errorHandler(message); });
-    videoItem->setMpvHandle(handle);
+    videoItem->setMpvHandle(core);
     return true;
 }
 
@@ -102,12 +102,12 @@ void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QOb
     });
 }
 
-bool releasePlatformMpvSurface(bool embeddedVideo)
+void releasePlatformMpvSurface(bool embeddedVideo)
 {
     if (!embeddedVideo)
-        return true;
-    auto *videoItem = MpvVideoItem::instance();
-    return !videoItem || videoItem->releaseMpvHandle();
+        return;
+    if (auto *videoItem = MpvVideoItem::instance())
+        videoItem->releaseMpvHandle();
 }
 
 QString platformPreparingStatus(bool needsVideoSurface, bool embeddedVideo)

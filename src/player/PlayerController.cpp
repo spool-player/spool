@@ -693,16 +693,11 @@ void PlayerController::teardownMpv(bool async)
     m_idleMpvPreparationScheduled = false;
     m_mpvPreparationContinuation = {};
     destroyIdleMpv("teardown");
-    // Platform render resources must detach before the mpv core is destroyed.
-    const bool released = releasePlatformMpvSurface(m_embeddedVideoOutput);
+    // A renderer that lets go here leaves the core to the player, which can
+    // then tell when it is gone. One that cannot destroys the core itself.
+    releasePlatformMpvSurface(m_embeddedVideoOutput);
     if (generation != m_mpvTeardownGeneration)
         return;
-    if (!released) {
-        qCritical() << "player: timed out releasing the mpv render context; preserving the mpv core";
-        return;
-    }
-    // A failed handoff leaves the current player in service. Retire its
-    // callbacks only once the platform has released the surface.
     ++m_mpvEventGeneration;
     ++m_demuxerCacheSerial;
     m_demuxerCacheReplies = 0;
@@ -717,19 +712,11 @@ void PlayerController::teardownMpv(bool async)
     // destroyed on a worker, and the next core's preparation waits there for
     // it (m_retiringMpv), so a new pipeline never races the old core for
     // media resources and the GUI thread never waits on a stalled core.
-#ifdef Q_OS_ANDROID
-    // fd:// borrows QFile's descriptor. Keep it open until mpv has actually
-    // finished destroying the stream, not merely dispatched destroyAsync().
-    async = async && !m_contentPlaybackFile.isOpen();
-#endif
     if (!async) {
         m_mpvLifecycle.destroy();
     } else if (auto retirement = m_mpvLifecycle.destroyAsync(); retirement.valid()) {
         m_retiringMpv = std::move(retirement);
     }
-#ifdef Q_OS_ANDROID
-    m_contentPlaybackFile.close();
-#endif
     m_adoptedMpvMetadata.reset();
     m_appliedRequestHeaders.clear();
     m_appliedAudioFilter.clear();
@@ -1708,9 +1695,10 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     mpv_handle *handle = takeIdleMpvHandle();
     if (!handle)
         return false;
+    auto core = std::make_shared<MpvCore>(handle);
     const bool idlePrepared = true;
-    const auto fail = [this, handle](const QString& message) {
-        destroyMpvOffThread(handle);
+    const auto fail = [this, &core](const QString& message) {
+        MpvCore::letGoOffThread(std::move(core));
         m_adoptedMpvMetadata.reset();
         m_appliedRequestHeaders.clear();
         m_errorText = message;
@@ -1764,7 +1752,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
 
     QString attachmentError;
     if (!attachPlatformMpvSurface(
-            handle, needsVideoSurface, embeddedVideo, *this,
+            core, needsVideoSurface, embeddedVideo, *this,
             [this](const QString& message) { handleVideoRenderError(message); }, attachmentError)) {
         m_statusText = QStringLiteral("Playback unavailable");
         return fail(attachmentError);
@@ -1776,7 +1764,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     m_appliedRequestHeaders.clear();
     const quint64 generation = ++m_mpvEventGeneration;
     if (!m_mpvLifecycle.adopt(
-            handle, [this, generation, handle](mpv_event *event) { handleMpvEvent(event, generation, handle); })) {
+            core, [this, generation, handle](mpv_event *event) { handleMpvEvent(event, generation, handle); })) {
         if (needsVideoSurface)
             releasePlatformMpvSurface(m_embeddedVideoOutput);
         m_embeddedVideoOutput = false;
@@ -1878,14 +1866,6 @@ void PlayerController::playSession(
         teardownMpv(true);
         if (generation != m_playGeneration)
             return;
-        if (m_mpvLifecycle.handle()) {
-            // A timed-out render-context release preserves the old core.
-            // Never load a different media kind into its output profile.
-            m_errorText = QStringLiteral("Failed to release the previous playback surface.");
-            m_statusText = QStringLiteral("Playback unavailable");
-            emit playbackStateChanged();
-            return;
-        }
     }
     const bool restartingSession = restartActive && m_sessionActive && m_session.itemId == session.itemId;
     if (!restartingSession)
@@ -2174,12 +2154,14 @@ void PlayerController::completePlaySessionLoad(
 #ifdef Q_OS_ANDROID
     const QUrl contentUrl(session.url);
     if (contentUrl.scheme() == QLatin1String("content")) {
-        m_contentPlaybackFile.setFileName(contentUrl.toString(QUrl::FullyEncoded));
-        if (!m_contentPlaybackFile.open(QIODevice::ReadOnly) || m_contentPlaybackFile.handle() < 0
-            || lseek(m_contentPlaybackFile.handle(), 0, SEEK_SET) == static_cast<off_t>(-1))
+        // fd:// borrows the descriptor, so the file stays open as long as the core.
+        const auto file = std::make_shared<QFile>(contentUrl.toString(QUrl::FullyEncoded));
+        if (!file->open(QIODevice::ReadOnly) || file->handle() < 0
+            || lseek(file->handle(), 0, SEEK_SET) == static_cast<off_t>(-1))
             return failLoad(
                 QStringLiteral("The downloaded file could not be opened for seekable playback. Check folder access."));
-        urlBytes = QByteArrayLiteral("fd://") + QByteArray::number(m_contentPlaybackFile.handle());
+        m_mpvLifecycle.core()->keep(file);
+        urlBytes = QByteArrayLiteral("fd://") + QByteArray::number(file->handle());
     }
 #endif
     if (m_localPlaylist) {
@@ -2260,12 +2242,6 @@ void PlayerController::failLoad(const QString& message)
 {
     m_mpvLifecycle.cancelFileLoad();
     m_errorText = message;
-#ifdef Q_OS_ANDROID
-    // mpv never opened fd:// for a load that failed before or at loadfile, so
-    // the descriptor can close now and the core can still retire off the GUI
-    // thread: teardownMpv destroys it synchronously while the file is open.
-    m_contentPlaybackFile.close();
-#endif
     // The END_FILE order: the stop report may synchronously start a successor,
     // so the teardown is scheduled against this core before it goes out. A
     // successor retires the core itself, and the timer then finds it gone.
