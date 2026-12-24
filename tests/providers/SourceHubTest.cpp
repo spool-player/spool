@@ -416,6 +416,11 @@ SPOOL_TEST_MAIN("source-hub")
 
     registry.setAccountEnabled(b, false);
     require(hub.sources().size() == 3 && !hub.source(b), "a disabled account leaves the hub");
+    const auto disabled = QCoro::waitFor(hub.fetchItemLookup({ hub.scoped(b, "saved"), remoteItem }));
+    require(disabled.hadTransientFailures && disabled.transientFailedAccounts == QStringList { b }
+            && disabled.authoritativeFailedAccounts.isEmpty() && disabled.accountFailedAccounts.isEmpty()
+            && disabled.items.size() == 1 && disabled.items.front().id == remoteItem,
+        "a disabled viewer's queue rows wait without revealing titles or dropping the active viewer's rows");
     const auto remaining = QCoro::waitFor(hub.fetchLibraries());
     require(remaining.size() == 2, "and its libraries go with it");
     for (const LibraryItem& library : remaining)

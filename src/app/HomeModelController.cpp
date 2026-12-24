@@ -236,7 +236,7 @@ HomeModelController::HomeModelController(DatabaseManager *database, Catalog *cat
 {
     if (m_sources) {
         if (m_database)
-            connect(m_sources, &SourceHub::homeAccountRemoved, m_database, &DatabaseManager::clearHomePayloads,
+            connect(m_sources, &SourceHub::homeOwnersChanged, m_database, &DatabaseManager::retainHomePayloads,
                 Qt::UniqueConnection);
         m_providerAccountScopeKey = m_sources->homeScopeKey(m_homeQuery);
         connect(m_sources, &SourceHub::homeProvidersChanged, this, &HomeModelController::updateProviderScope);
@@ -466,7 +466,7 @@ QCoro::Task<void> HomeModelController::loadCachedPayloadAsync()
         || m_loaded)
         co_return;
     if (applyCachedPayload(payload))
-        qInfo() << "home: warm payload cache applied" << key;
+        qInfo("home: warm payload cache applied");
 }
 
 QString HomeModelController::payloadCacheKey() const

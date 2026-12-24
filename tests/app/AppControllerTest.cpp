@@ -981,12 +981,16 @@ void failedRemovalKeepsViewer()
     };
     execute("CREATE TRIGGER fail_removal BEFORE UPDATE ON kv WHEN new.key = 'providers/accounts/2' "
             "BEGIN SELECT RAISE(ABORT, 'refuse removal'); END");
+    f.play();
+    f.app->setSleepTimerMinutes(5);
     int removed = 0;
     QObject::connect(f.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
     f.registry->removeAccount(f.account);
     require(!queue->count() && !f.app->itemState()->writesPending(), "removal immediately hides the viewer's state");
     waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
         "a rejected removal restores the viewer and queue in the same session");
+    require(f.player->sessionActive() && f.app->sleepTimerMode() == "timed",
+        "a rejected removal leaves playback and its sleep timer running");
     require(!removed && queue->currentIndex() == 1 && f.registry->accountSaved(f.account)
             && QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle == off
             && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
@@ -994,11 +998,27 @@ void failedRemovalKeepsViewer()
     f.release("played:m1");
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the original mark is acknowledged");
     require(f.stats().value("played").toStringList().contains("m1"), "a failed removal keeps the watched write");
+    // No source becomes available when a disabled viewer's removal fails.
+    // A later sign-in during playback is a normal deferred restore.
+    f.player->stop();
+    f.registry->setAccountEnabled(f.account, false);
+    f.registry->removeAccount(f.account);
+    waitUntil([&] { return !f.registry->removingAccount(f.account); }, "the disabled viewer's removal fails");
+    f.play();
+    f.registry->setAccountEnabled(f.account, true);
+    waitUntil([&] { return f.registry->sourceRunning(f.account); }, "the viewer signs back in");
+    turn(100);
+    require(!queue->count(), "a later sign-in cannot restore a failed removal's queue over ongoing playback");
+    f.player->stop();
+    waitUntil([&] { return queue->count() == 2; }, "stopping playback restores the queue after sign-in");
+    f.play();
+    f.app->setSleepTimerMinutes(5);
     execute("DROP TRIGGER fail_removal");
     db = {};
     QSqlDatabase::removeDatabase("fail-removal");
     f.registry->removeAccount(f.account);
     waitUntil([&] { return removed == 1; }, "the same removal can be retried");
+    require(!f.player->sessionActive() && f.app->sleepTimerMode() == "off", "the saved removal stops playback");
     require(!queue->count() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty()
             && !QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle,
         "a saved retry removes the queue and track choice");
@@ -1203,6 +1223,19 @@ SPOOL_TEST_MAIN("app-controller")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    {
+        Fixture f;
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "startup-read");
+        db.setDatabaseName(f.directory.filePath("state.sqlite"));
+        require(db.open() && QSqlQuery(db).exec("ALTER TABLE kv RENAME TO unavailable"), "fail startup snapshot");
+        f.app->initialize();
+        waitUntil([&] { return f.app->initialized() || !f.app->startupError().isEmpty(); }, "startup settles");
+        require(!f.app->initialized() && !f.app->startupError().isEmpty(),
+            "a failed settings read stops startup before creating a new identity");
+        require(QSqlQuery(db).exec("ALTER TABLE unavailable RENAME TO kv"), "restore settings");
+        db = {};
+        QSqlDatabase::removeDatabase("startup-read");
+    }
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();

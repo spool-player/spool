@@ -145,16 +145,21 @@ void LibraryListModel::saveOrder() const
     // libraries, so reconnecting cannot lose their order.
     QSettings settings;
     QStringList order = settings.value(QLatin1String(libraryOrderKey)).toStringList();
-    QSet<QString> connected;
-    for (const auto& library : m_libraries)
-        connected.insert(library.id);
+    const QSet<QString> saved(order.cbegin(), order.cend());
+    for (const auto& library : m_libraries) {
+        if (!saved.contains(library.id))
+            order.append(library.id);
+    }
+    // Another instance may have changed the order since this list loaded.
+    // Fill only visible slots in the latest saved order.
+    QSet<QString> visible;
+    for (const auto index : m_visibleIndices)
+        visible.insert(m_libraries[index].id);
     size_t next = 0;
     for (QString& id : order) {
-        if (connected.contains(id))
-            id = m_libraries[next++].id;
+        if (visible.remove(id))
+            id = m_libraries[m_visibleIndices[next++]].id;
     }
-    while (next < m_libraries.size())
-        order.append(m_libraries[next++].id);
     settings.setValue(QLatin1String(libraryOrderKey), order);
 }
 

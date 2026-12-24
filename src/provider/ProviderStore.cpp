@@ -291,11 +291,23 @@ QCoro::Task<void> ProviderStore::loadOrigins()
     if (m_originsLoaded)
         co_return;
     QPointer<ProviderStore> guard(this);
-    const QString stored = co_await m_database->loadSettingAsync(kOriginsKey);
+    const auto values = co_await m_database->loadValuesAsync(QStringList { kOriginsKey });
     // Two callers may race here; the first one to finish wins.
     if (!guard || m_originsLoaded)
         co_return;
-    const QJsonObject root = QJsonDocument::fromJson(stored.toUtf8()).object();
+    const auto stored = values.value(kOriginsKey).toByteArray();
+    const auto document = QJsonDocument::fromJson(stored);
+    if (values.isEmpty() || (!stored.isEmpty() && !document.isObject())) {
+        // Queued: the first read starts in the constructor and can finish
+        // there, before anything listens.
+        if (!std::exchange(m_originsReadReported, true))
+            QMetaObject::invokeMethod(
+                this,
+                [this] { reportProblem(tr("Spool couldn't read your sources' update settings. Try again later.")); },
+                Qt::QueuedConnection);
+        co_return;
+    }
+    const auto root = document.object();
     for (auto it = root.begin(); it != root.end(); ++it) {
         const QJsonObject origin = it.value().toObject();
         const QString channel = origin.value(QStringLiteral("channel")).toString();
@@ -965,8 +977,10 @@ void ProviderStore::uninstall(const QString& id)
         co_await self->loadOrigins();
         if (!guard || !self->m_registry)
             co_return;
-        self->m_origins.remove(id);
-        self->m_records.remove(id);
+        if (self->m_originsLoaded) {
+            self->m_origins.remove(id);
+            self->m_records.remove(id);
+        }
         self->m_reviews.remove(id);
         self->m_approved.remove(id);
         self->m_lastInstalls.remove(id);
@@ -1194,10 +1208,13 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
     co_await loadOrigins();
     if (!guard)
         co_return;
-    if (generation != m_inspectionGeneration) {
+    if (!m_originsLoaded || generation != m_inspectionGeneration) {
         m_inspecting = false;
         setBusy(QStringLiteral("file"), {});
-        emit fileInspectionFinished(requestId, {}, QStringLiteral("Provider inspection cancelled"));
+        if (generation == m_inspectionGeneration)
+            failInspection(requestId, tr("Can't install this source because its update settings couldn't be read."));
+        else
+            emit fileInspectionFinished(requestId, {}, QStringLiteral("Provider inspection cancelled"));
         co_return;
     }
     const quint64 revision = m_registryRevision;
@@ -1291,6 +1308,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         { QStringLiteral("warning"),
             old ? QStringLiteral("This local-file update is unverified and requires renewed trust. "
                                  "Its code can access saved account credentials and active accounts may restart. "
+                                 "Your update channel and any dismissed version will stay the same. "
                                  "The claimed publisher and file hash do not authenticate the publisher.")
                 : QStringLiteral("This local file is unverified. Installing trusts its JavaScript and QML code "
                                  "with credentials supplied to its accounts. The claimed publisher and file hash "
@@ -1382,8 +1400,11 @@ QCoro::Task<void> ProviderStore::installInspectedAsync(std::unique_ptr<Inspectio
             m_transferProgress.insert(id, row);
             emit busyChanged();
         }
-        m_origins.insert(id, { QStringLiteral("file"), {} });
-        m_records.insert(id, { now(), previousVersion, {} });
+        if (!m_origins.contains(id))
+            m_origins.insert(id, { QStringLiteral("file"), {} });
+        auto& record = m_records[id];
+        record.installedAt = now();
+        record.previousVersion = previousVersion;
         saveOrigins();
         m_fileInstalling = false;
         setBusy(id, {});
@@ -1447,6 +1468,10 @@ QCoro::Task<void> ProviderStore::installEntry(
     co_await loadOrigins();
     if (!guard)
         co_return;
+    if (!m_originsLoaded) {
+        reportProblem(tr("Can't install this source because its update settings couldn't be read."), background);
+        co_return;
+    }
     const auto refused = [background, &id](const char *code) {
         if (background)
             qWarning("providers: %s: background install refused: %s", qPrintable(id), code);
@@ -2001,6 +2026,8 @@ QCoro::Task<void> ProviderStore::checkAsync(QString trigger)
 
 void ProviderStore::saveOrigins()
 {
+    if (!m_originsLoaded)
+        return;
     QJsonObject root;
     for (auto it = m_origins.cbegin(); it != m_origins.cend(); ++it)
         root.insert(it.key(),
