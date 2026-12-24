@@ -257,9 +257,7 @@ void lifecycleAndAccountIsolation()
                 { QStringLiteral("name"), QStringLiteral("Movie night") },
                 { QStringLiteral("participants"), QStringList { QStringLiteral("Alice") } } } } } }));
     f.join();
-    require(f.group->currentGroupId() == QStringLiteral("room")
-            && f.group->currentGroupName() == QStringLiteral("Movie night"),
-        "joined metadata");
+    require(f.group->currentGroupName() == QStringLiteral("Movie night"), "joined metadata");
     f.event({ { QStringLiteral("type"), QStringLiteral("participantJoined") },
         { QStringLiteral("name"), QStringLiteral("Alice") } });
     f.event({ { QStringLiteral("type"), QStringLiteral("participantJoined") },

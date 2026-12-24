@@ -724,6 +724,9 @@ void editedPlaylistRefreshesInPlace()
 {
     Fixture f;
     f.app->browse()->setShowing(true);
+    // An account that joined is announced once, which refreshes the open grid
+    // and loads the libraries. Only refreshes after that belong to the edit.
+    waitUntil([&] { return f.app->libraries()->rowCount() == 1; }, "the account's own announcement is over");
     openPlaylist(f);
     waitUntil([&] { return f.gridShows(QStringLiteral("m5")); }, "the playlist shows");
     int fewest = f.app->browse()->rowCount();
@@ -733,7 +736,11 @@ void editedPlaylistRefreshesInPlace()
     const auto before = f.browses();
     f.hub->collectionChanged(f.scoped(QStringLiteral("list")));
     waitUntil([&] { return !f.gridShows(QStringLiteral("m5")); }, "the playlist on screen drops the removed entry");
-    require(f.browses() == before + 1 && fewest == 19, "one fetch replaces the rows without blanking the grid");
+    turn(800);
+    std::cout << "browse fetches for one playlist edit: " << f.browses() - before << ", fewest rows: " << fewest
+              << "\n";
+    require(f.browses() == before + 1, "one playlist edit fetches the grid once");
+    require(fewest == 19, "the rows are replaced without blanking the grid");
 }
 
 // One grid serves every listing. Back to a grid another visit replaced shows
@@ -1799,10 +1806,9 @@ void editAfterFailedStop()
     f.app->itemState()->clearProgress(item.id);
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "clear succeeds after failed stop");
     f.changeItems({ "m1", "m0" });
-    turn(3200);
     MovieItem probe;
     probe.id = item.id;
-    require(!f.ledger->overlay(probe), "a successful edit supersedes a failed stop for that item");
+    waitUntil([&] { return !f.ledger->overlay(probe); }, "a successful edit supersedes a failed stop for that item");
     probe.id = other;
     require(f.ledger->overlay(probe), "the other covered item remains protected");
 }

@@ -102,7 +102,7 @@ void LiveTvController::dropAccount(const QString& accountId)
         m_previous = {};
     if (owned(m_current)) {
         m_current = {};
-        emit currentChannelChanged();
+        emit targetChannelChanged();
     }
     if (m_accountId == accountId)
         loadAccount({});
@@ -189,7 +189,6 @@ void LiveTvController::loadLineup()
             m_channels.setMovies(std::move(channels));
             m_guide.setChannels(std::move(ids));
             setLoading(false);
-            emit lineupLoaded();
             if (const int step = std::exchange(m_pendingZap, 0))
                 zap(step);
         },
@@ -305,7 +304,6 @@ void LiveTvController::notePlaying(const MovieItem& item)
     if (!m_current.id.isEmpty())
         m_previous = m_current;
     m_current = item;
-    emit currentChannelChanged();
     // Zapping walks the playing channel's own lineup.
     const QString account = m_hooks.accountOf ? m_hooks.accountOf(item.id) : QString();
     if (!account.isEmpty() && account != m_accountId) {

@@ -57,14 +57,16 @@ Item {
 
         Loader {
             anchors.fill: parent
+            anchors.margins: Metrics.scaled(10)
             active: root.showingFallback && root.fallbackIcon.length === 0
+            // The loader sizes its text, so the text does the centring itself.
             sourceComponent: SecondaryText {
-                anchors.centerIn: parent
-                width: parent.width - Metrics.scaled(20)
                 text: root.fallbackText.length > 0 ? root.fallbackText : "..."
                 color: Theme.textMuted
                 horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
                 wrapMode: Text.Wrap
+                elide: Text.ElideRight
                 font.pixelSize: Metrics.scaled(13)
             }
         }

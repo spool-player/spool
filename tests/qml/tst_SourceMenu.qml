@@ -66,6 +66,7 @@ TestCase {
                                   })
         property string upNextEpisodeCode: ""
         property real upNextProgress: 0
+        property bool upNextHasCredits: false
         property string playingItemId: "den:film"
         property var bufferingPrompt: ({})
         property real upNextRemainingSeconds: 0

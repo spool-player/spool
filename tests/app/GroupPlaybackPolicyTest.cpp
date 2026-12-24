@@ -99,7 +99,7 @@ export function createSource(configuration, host) {
     offer(otherAccount, true);
     offer(joinedAccount, false);
     require(group.available(), "another account keeps aggregate group availability true");
-    require(!group.enabled() && group.currentGroupId().isEmpty() && !group.waitingForPlayback(),
+    require(!group.enabled() && group.currentGroupName().isEmpty() && !group.waitingForPlayback(),
         "current-account capability withdrawal releases active group and pending playback ownership");
 }
 

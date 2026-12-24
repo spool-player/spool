@@ -169,8 +169,8 @@ QVariantList BrowseSessionController::alphabet() const
         // A letter known to be empty has nowhere to jump to.
         if (end <= letter.row && letter.exact)
             continue;
-        result.push_back(QVariantMap { { QStringLiteral("label"), letter.label }, { QStringLiteral("row"), letter.row },
-            { QStringLiteral("exact"), letter.exact } });
+        result.push_back(
+            QVariantMap { { QStringLiteral("label"), letter.label }, { QStringLiteral("row"), letter.row } });
     }
     return result;
 }

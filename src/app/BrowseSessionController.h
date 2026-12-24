@@ -44,7 +44,6 @@ class BrowseSessionController final : public QObject {
     Q_PROPERTY(bool alphabetical READ alphabetical NOTIFY changed)
     // [{label, row, exact}] in listing order, for the letter rail.
     Q_PROPERTY(QVariantList alphabet READ alphabet NOTIFY alphabetChanged)
-    Q_PROPERTY(bool alphabetExact READ alphabetExact NOTIFY alphabetChanged)
     // Bumps whenever letter positions may have moved; cheap to bind to.
     Q_PROPERTY(int alphabetRevision READ alphabetRevision NOTIFY alphabetChanged)
     Q_PROPERTY(bool seeking READ seeking NOTIFY seekingChanged)
@@ -140,10 +139,6 @@ public:
     }
     bool alphabetical() const;
     QVariantList alphabet() const;
-    bool alphabetExact() const
-    {
-        return m_index.exact();
-    }
     int alphabetRevision() const
     {
         return m_alphabetRevision;
