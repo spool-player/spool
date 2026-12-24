@@ -3,12 +3,13 @@ import QtTest
 import "../../qml/pages" as Pages
 import "../../qml/theme" as ThemeModule
 import "SurfaceTestUtils.js" as Utils
+import "ScreenshotUtils.js" as Screenshots
 
 TestCase {
     id: testCase
     name: "SearchPage"
-    width: 1280
-    height: 900
+    width: testScreenshotDirectory ? 1920 : 1280
+    height: testScreenshotDirectory ? 1080 : 900
     visible: true
     when: windowShown
     property var page
@@ -26,6 +27,10 @@ TestCase {
     }
     QtObject {
         id: shellFixture
+        property string route: ""
+        function pushRoute(value) {
+            route = value
+        }
         signal navFocused
         function focusNavBar() {
             navFocused()
@@ -37,6 +42,11 @@ TestCase {
             width: testCase.width
             height: testCase.height
             shell: shellFixture
+            Rectangle {
+                anchors.fill: parent
+                z: -1
+                color: ThemeModule.Theme.bg
+            }
         }
     }
     SignalSpy {
@@ -88,7 +98,15 @@ TestCase {
         compare(requestSpy.count, 0)
         verify(!Search.busy)
         compare(Search.resultCount, 0)
-        verify(Utils.text(page, "Enter at least two characters."))
+        verify(Utils.text(page, "Type a title or a name. One character needs Search on the keyboard."))
+    }
+
+    function test_oneCharacterEnter() {
+        typeQuery("9")
+        keyClick(Qt.Key_Return)
+        tryCompare(requestSpy, "count", 1)
+        verify(SurfaceFixture.finishSearch("9"))
+        tryVerify(() => Utils.text(page, "9 Movie") !== null)
     }
 
     function test_typingDebouncesToOneLatestRequest() {
@@ -121,7 +139,88 @@ TestCase {
         compare(Search.movieResults.get(0).title, "film Movie")
         compare(Search.seriesResults.get(0).title, "film Series")
         compare(Search.episodeResults.get(0).title, "film Episode")
-        compare(Search.otherResults.get(0).title, "film Audio")
+        compare(Search.musicResults.get(0).title, "film Audio")
+    }
+
+    function test_partialFailureRemote() {
+        start("partial")
+        verify(SurfaceFixture.finishSearch("partial"))
+        tryVerify(() => Utils.text(page, "No answer from Living Room. Showing results from your other sources.")
+                        !== null)
+        tryVerify(() => Utils.text(page, "partial Movie") !== null)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        verify(page.retryButton.activeFocus)
+        compare(page.retryButton.Accessible.description,
+                "No answer from Living Room. Showing results from your other sources.")
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        tryVerify(() => page.results.activeFocus)
+        verify(page.routeKey(Qt.Key_Up, "press", false))
+        tryVerify(() => page.retryButton.activeFocus)
+        page.activate()
+        tryCompare(requestSpy, "count", 2)
+        verify(SurfaceFixture.finishSearch("partial"))
+    }
+
+    function test_stoppedAccountAction() {
+        SurfaceFixture.useSearchHub("stopped")
+        Search.search("Film")
+        tryVerify(() => page.showSearchFailure)
+        verify(Utils.text(page, "Accounts"))
+        verify(!Utils.text(page, "Try again"))
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        verify(page.accountsButton.activeFocus)
+    }
+
+    function test_signInAction() {
+        ThemeModule.Theme.textEntryFollowsFocus = false
+        start("expired")
+        verify(SurfaceFixture.finishSearch("expired"))
+        tryVerify(() => Utils.text(page, "Sign in again to Living Room. Showing results from your other sources.")
+                        !== null)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        verify(page.routeKey(Qt.Key_Right, "press", false))
+        verify(page.accountsButton.activeFocus)
+        page.activate()
+        compare(shellFixture.route, "accounts")
+        page.visible = false
+        page.visible = true
+        page.forceActiveFocus()
+        tryVerify(() => field.activeFocus && !field.editing)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        verify(page.accountsButton.activeFocus)
+        verify(!Utils.text(page, "Try again"))
+    }
+
+    function test_cutNotice() {
+        SurfaceFixture.useSearchHub("clipped")
+        Search.search("Pilot")
+        tryVerify(() => !Search.busy)
+        const badge = page.rowBadge("episodes", Search.episodeResults)
+        verify(badge)
+        compare(badge.iconUrl, "")
+        compare(badge.text, "Showing the first 80")
+        SurfaceFixture.useSearchHub("limit")
+        Search.search("Pilot")
+        tryVerify(() => !Search.busy)
+        tryVerify(() => Utils.text(page, "Some films, series or people from Study may be missing.") !== null)
+    }
+
+    function test_pictures() {
+        if (!testScreenshotDirectory)
+            return
+        for (const size of [Screenshots.sizes[0], Screenshots.sizes[2]]) {
+            Screenshots.applySize(ThemeModule.Metrics, size, testCase)
+            page.width = size.width
+            page.height = size.height
+            for (const state of ["broken", "partial", "limit"]) {
+                SurfaceFixture.useSearchHub(state)
+                Search.search(state === "limit" ? "Pilot" : "Film")
+                tryVerify(() => !Search.busy)
+                wait(100)
+                Screenshots.save(testCase, page, state + "-" + size.name)
+            }
+        }
+        Screenshots.resetMetrics(ThemeModule.Metrics, testCase)
     }
 
     function test_failureRetryAndBackToInput() {
