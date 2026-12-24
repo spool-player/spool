@@ -17,7 +17,9 @@ TestCase {
     property var menu
     property var calls: []
     Rectangle {
-        anchors.fill: parent
+        id: host
+        width: 1280
+        height: 900
         color: ThemeModule.Theme.bg
     }
     Item {
@@ -120,8 +122,7 @@ TestCase {
     Component {
         id: menuComponent
         Shell.ItemContextMenu {
-            width: testCase.width
-            height: testCase.height
+            anchors.fill: parent
             onClosed: returnFocus.forceActiveFocus()
         }
     }
@@ -170,13 +171,13 @@ TestCase {
         providerSpy.clear()
         favoriteSpy.clear()
         playedSpy.clear()
-        menu = createTemporaryObject(menuComponent, testCase)
+        menu = createTemporaryObject(menuComponent, host)
         verify(menu)
         closedSpy.target = menu
     }
     function cleanup() {
-        testCase.width = 1280
-        testCase.height = 900
+        host.width = 1280
+        host.height = 900
         ScreenshotUtils.resetMetrics(ThemeModule.Metrics, returnFocus)
     }
     function open(item, context) {
@@ -405,9 +406,10 @@ TestCase {
                 ]
     }
     function test_menuAtReviewSizes(data) {
-        testCase.width = data.width
-        testCase.height = data.height
-        tryCompare(testCase.Window.window, "width", data.width)
+        host.width = data.width
+        host.height = data.height
+        tryCompare(menu, "width", data.width)
+        tryCompare(menu, "height", data.height)
         ScreenshotUtils.applySize(ThemeModule.Metrics, data, returnFocus)
         sources.canEdit = true
         sources.canDownload = true
@@ -429,10 +431,10 @@ TestCase {
                ])
         const panel = findChild(menu, "itemContextMenuPanel")
         tryVerify(() => panel.height === menu.menuPanelHeight)
-        verify(panel.x >= 0 && panel.x + panel.width <= testCase.width)
-        verify(panel.y >= 0 && panel.y + panel.height <= testCase.height)
+        verify(panel.x >= 0 && panel.x + panel.width <= host.width)
+        verify(panel.y >= 0 && panel.y + panel.height <= host.height)
         compare(rows.contentHeight <= rows.height + 1, true, "every action fits without scrolling")
-        ScreenshotUtils.save(testCase, testCase, "item-menu-" + data.tag)
+        ScreenshotUtils.save(testCase, host, "item-menu-" + data.tag)
     }
 
     function test_downloadCapabilityMatrix_data() {
