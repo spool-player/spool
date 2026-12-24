@@ -386,6 +386,23 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
             "rows that were on their way are fetched again as well");
     }
 
+    // A refresh gives up on what is on its way, and asks for the rows on screen
+    // again.
+    {
+        Spool::ItemStateLedger sessionLedger;
+        BrowseSessionController session(&sessionLedger, nullptr);
+        const auto titles = libraryTitles(false);
+        FakeServer server(session, titles);
+        openLibrary(session, titles, false);
+        session.prefetchVisibleRange(610, 645);
+        server.awaitRequest();
+        server.requests.clear();
+        session.beginRefresh();
+        session.setPage(serverPage(titles, 0), session.cacheKey(), false);
+        server.deliverAll();
+        require(server.rangeLoaded(610, 645), "rows on screen that were on their way arrive after a refresh");
+    }
+
     // The server's counts place every letter, ascending or descending.
     for (const bool descending : { false, true }) {
         Spool::ItemStateLedger sessionLedger;

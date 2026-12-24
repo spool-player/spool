@@ -360,7 +360,11 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
         if (m_prefetch)
             m_prefetch->prefetchPosters(page.items);
         emit pagingChanged();
-        if (!m_staleBlocks.empty())
+        // The refresh gave up on what was on its way to the screen.
+        bool missing = !m_staleBlocks.empty();
+        for (int start = m_viewFirst / m_blockSize * m_blockSize; start <= m_viewLast; start += m_blockSize)
+            missing |= !m_loadedBlocks.contains(start);
+        if (missing)
             scheduleBlocks();
         return;
     }
