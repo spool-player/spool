@@ -79,7 +79,7 @@ namespace {
         {
             return true;
         }
-        QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool) override
+        QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool, StreamChoice) override
         {
             co_return {};
         }
@@ -119,6 +119,7 @@ struct PlayerControllerTestAccess {
     static void runRuntimeOptionsKeepPreparedCoreContract(NativeAppWindow& window, const QString& configDirectory);
     static void runPlayerOptionsContract(NativeAppWindow& window, const QString& directory);
     static void runRestartDelaysContract(NativeAppWindow& window, const QString& directory);
+    static void runConvertedTrackContract(NativeAppWindow& window, const QString& directory);
     static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
     static void runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory);
 
@@ -793,9 +794,10 @@ public:
     {
         return m_source->signedIn();
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool force, bool advance) override
+    QCoro::Task<PlaybackSession> resolvePlayback(
+        MovieItem item, bool force, bool advance, StreamChoice streams) override
     {
-        co_return co_await m_source->resolvePlayback(std::move(item), force, advance);
+        co_return co_await m_source->resolvePlayback(std::move(item), force, advance, streams);
     }
     QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString id) override
     {
@@ -870,7 +872,7 @@ public:
     {
         return true;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool, StreamChoice) override
     {
         co_return {};
     }
@@ -2018,8 +2020,7 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
             && config.write("sub-files-append=\"" + primary.deliveryUrl.toUtf8() + "\"\n") > 0,
         "load the primary before adding the translation");
     config.close();
-    restart.restoreStreamSelection = true;
-    restart.subtitleStreamIndex = primary.index;
+    restart.restore({ {}, primary.index });
     player.play(restart, true, true);
     waitUntil(
         [&] {
@@ -2028,7 +2029,7 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
         },
         "same-title restart matches the translation by title after reordering");
     restart.itemId = QStringLiteral("alternate");
-    restart.restoreStreamSelection = false;
+    restart.restore({});
     restart.switchingSource = true;
     restart.seriesTrackPreferences = player.selectedTrackPreferences();
     player.play(restart, true);
@@ -2052,7 +2053,7 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     player.m_subtitlePreferences.mode = QStringLiteral("Default");
     restart.mediaStreams.removeLast();
     restart.switchingSource = false;
-    restart.restoreStreamSelection = true;
+    restart.restore({ {}, primary.index });
     player.play(restart, true, true);
     waitUntil(
         [&] {
@@ -2101,6 +2102,55 @@ void Spool::PlayerControllerTestAccess::runRestartDelaysContract(NativeAppWindow
     waitUntil([&] { return delayIs("audio-delay", 0.25) && delayIs("sub-delay", -0.3); },
         "the restarted item plays with both of the file's delays");
     builds.clear();
+    player.stop();
+    player.teardownMpv();
+}
+
+// A converted stream holds one of the source's audio tracks. Choosing another
+// asks for a new stream once; the player goes on with the old one until then.
+void Spool::PlayerControllerTestAccess::runConvertedTrackContract(NativeAppWindow& window, const QString& directory)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.m_idleStreamingMemoryTimer.stop();
+    player.m_idleMpvPreparationEnabled = false;
+    player.m_audioOutputMode = QStringLiteral("null");
+    PlaybackSession session = audioSession(directory, QStringLiteral("converted-tracks"), 8);
+    session.playMethod = QStringLiteral("Transcode");
+    session.mediaStreams.clear();
+    for (const char *language : { "eng", "fre" }) {
+        MediaStreamInfo audio;
+        audio.index = int(session.mediaStreams.size()) + 1;
+        audio.type = QStringLiteral("Audio");
+        audio.language = QLatin1String(language);
+        session.mediaStreams.append(audio);
+    }
+    session.requestedStreams = { 1, -1 };
+    session.restore(session.requestedStreams);
+    std::vector<StreamChoice> wanted;
+    QObject::connect(
+        &player, &PlayerController::otherStreamsWanted, &player, [&](TrackKind kind, const StreamChoice& streams) {
+            require(kind == TrackKind::Audio, "the choice is one of audio");
+            wanted.push_back(streams);
+        });
+    player.play(session);
+    waitUntil([&] { return player.fileLoaded() && player.audioTracks().size() == 2; }, "both source tracks are listed");
+    require(player.selectedAudioIndex() == 0, "the one asked for is selected");
+    player.selectAudio(0);
+    require(wanted.empty(), "the playing track needs no new stream");
+    player.selectAudio(1);
+    require(wanted == std::vector { StreamChoice { 2, -1 } } && player.selectedAudioIndex() == 0
+            && mpvProperty(player, "aid") == "1",
+        "the other track is asked for once, and the old one plays on");
+
+    player.setPaused(true);
+    waitUntil([&] { return mpvProperty(player, "pause") == "yes"; }, "the viewer pauses while the server answers");
+    session.requestedStreams = wanted.front();
+    session.restore(session.requestedStreams);
+    player.play(session, false, true);
+    waitUntil([&] { return player.fileLoaded() && player.selectedAudioIndex() == 1; }, "the new stream's track shows");
+    require(player.paused() && mpvProperty(player, "aid") == "1", "it stays paused on the stream's only track");
+    player.selectAudio(1);
+    require(wanted.size() == 1, "the same track is not asked for again");
     player.stop();
     player.teardownMpv();
 }
@@ -2425,6 +2475,7 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(window, directory.path());
     PlayerControllerTestAccess::runPlayerOptionsContract(window, directory.path());
     PlayerControllerTestAccess::runRestartDelaysContract(window, directory.path());
+    PlayerControllerTestAccess::runConvertedTrackContract(window, directory.path());
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     offlineVideoPlayDoesNotBlockGuiThread(directory.path());
     window.resize(320, 180);

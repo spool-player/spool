@@ -334,9 +334,11 @@ private:
     // Lets the playing live channel go and waits for its stream to close.
     QCoro::Task<void> releaseLiveStream();
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
-        int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
-        std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {},
-        bool resumeQueueItem = false, bool autoAdvance = false);
+        StreamChoice streams = {}, bool restartActive = false, std::optional<bool> initialMute = {},
+        std::optional<SeriesTrackPreferences> carriedTracks = {}, bool resumeQueueItem = false,
+        bool autoAdvance = false);
+    QCoro::Task<SeriesTrackPreferences> rememberedTracks(SeriesTrackScope scope);
+    void restartForStreams(TrackKind kind, const StreamChoice& streams);
     // nullopt is an explicitly local internal operation. A user operation captures
     // even the local selection, so a later target change invalidates its lookup.
     using PlayDestination = std::optional<RemoteTargetsController::Selection>;
@@ -465,8 +467,8 @@ private:
     QString m_activePlayMethod;
     QString m_playingAccountId;
     bool m_retryQueueWhenStopped = false;
-    int m_activeAudioStreamIndex = -1;
-    int m_activeSubtitleStreamIndex = -1;
+    // The tracks playing, or those a restart under way is to bring.
+    StreamChoice m_activeStreams;
     RebufferMonitor m_rebuffer;
     QElapsedTimer m_rebufferClock;
     QTimer m_rebufferTick;

@@ -122,6 +122,8 @@ public:
         return !id.isEmpty() && id == scoped(accountId, rawId(id));
     }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
+    // Whose remembered tracks an episode uses; invalid for anything else.
+    SeriesTrackScope seriesTrackScope(const MovieItem& item) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
     bool accountEnabled(const QString& accountId) const;

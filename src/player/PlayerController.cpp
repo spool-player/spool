@@ -2021,7 +2021,8 @@ void PlayerController::playSession(
     m_pendingSeekFlags.clear();
     m_initialSubtitleAdds = 0;
     const bool carrySecondary = (restartingSession || session.switchingSource) && secondarySubtitleIndex() > 0;
-    m_initialTrackSelectionPending = session.restoreStreamSelection || session.seriesTrackPreferences.audio
+    m_playingStreams = session.restoreStreams;
+    m_initialTrackSelectionPending = session.restoreStreams.any() || session.seriesTrackPreferences.audio
         || session.seriesTrackPreferences.subtitle || carrySecondary;
     m_tracks.resetForPlayback(session.seriesTrackPreferences, carrySecondary, restartingSession);
     m_savedSubtitleLayout.clear();
@@ -2804,7 +2805,7 @@ void PlayerController::selectSubtitle(int index)
 
 void PlayerController::selectSubtitleStreamIndex(int streamIndex)
 {
-    const int uiIndex = streamIndex < 0 ? 0 : uiTrackIndexForStream(QStringLiteral("Subtitle"), streamIndex, 1);
+    const int uiIndex = m_tracks.rowForStream(TrackKind::Subtitle, streamIndex);
     if (uiIndex < 0) {
         qWarning() << "player: source subtitle stream index not found" << streamIndex;
         return;
@@ -2820,7 +2821,7 @@ void PlayerController::selectAudio(int index)
 
 void PlayerController::selectAudioStreamIndex(int streamIndex)
 {
-    const int uiIndex = uiTrackIndexForStream(QStringLiteral("Audio"), streamIndex, 0);
+    const int uiIndex = m_tracks.rowForStream(TrackKind::Audio, streamIndex);
     if (uiIndex < 0) {
         qWarning() << "player: source audio stream index not found" << streamIndex;
         return;
@@ -2837,11 +2838,19 @@ bool PlayerController::hasSeriesTrackContext() const
 
 void PlayerController::selectTrack(TrackKind kind, int index, bool remember)
 {
-    if (!applyTrackSelection(kind, index, true))
+    const bool needsNewStream = m_sessionActive && m_tracks.needsNewStream(kind, index);
+    if (!needsNewStream && !applyTrackSelection(kind, index, true))
         return;
     const auto preference = m_tracks.explicitTrackPreference(kind, index);
     if (remember && m_sessionActive && hasSeriesTrackContext())
         emit seriesTrackPreferenceChanged(m_session.seriesTrackScope, kind, preference);
+    if (needsNewStream) {
+        StreamChoice wanted = m_playingStreams;
+        (kind == TrackKind::Audio ? wanted.audio : wanted.subtitle) = m_tracks.streamIndex(kind, index);
+        qInfo() << "player: the chosen track needs another stream" << m_tracks.streamIndex(kind, index);
+        emit otherStreamsWanted(kind, wanted);
+        return;
+    }
     if (!m_initialTrackSelectionPending)
         updateReportedStreamSelection(true);
     emit tracksChanged();
@@ -2882,8 +2891,9 @@ void PlayerController::requestInitialTrackList()
     }
 }
 
-void PlayerController::applyParsedTracks(const ParsedPlaybackTracks& tracks)
+void PlayerController::applyParsedTracks(ParsedPlaybackTracks tracks)
 {
+    PlaybackTrackParser::addSourceStreams(tracks, m_session);
     m_tracks.applyParsedTracks(tracks);
     if (selectedSubtitleIndex() == 0 && secondarySubtitleIndex() > 0)
         selectSecondarySubtitle(0);
@@ -2897,66 +2907,39 @@ void PlayerController::restoreInitialTrackSelection()
     const bool restoreByIdentity = m_session.switchingSource || hasSeriesTrackContext();
     const auto rememberedSubtitle
         = restoreByIdentity ? m_tracks.takeRememberedTrackTarget(TrackKind::Subtitle) : std::nullopt;
-    if (m_session.restoreStreamSelection) {
-        const int audio = uiTrackIndexForStream(QStringLiteral("Audio"), m_session.audioStreamIndex, 0);
-        const int subtitle = m_session.subtitleStreamIndex < 0
-            ? 0
-            : uiTrackIndexForStream(QStringLiteral("Subtitle"), m_session.subtitleStreamIndex, 1);
+    const auto [restoreAudio, restoreSubtitle] = m_session.restoreStreams;
+    if (restoreAudio) {
         if (!m_tracks.explicitlySelected(TrackKind::Audio))
-            applyTrackSelection(TrackKind::Audio, audio, false);
-        if (!m_tracks.explicitlySelected(TrackKind::Subtitle))
-            applyTrackSelection(TrackKind::Subtitle, subtitle, rememberedSubtitle == subtitle);
+            applyTrackSelection(TrackKind::Audio, m_tracks.rowForStream(TrackKind::Audio, *restoreAudio), false);
     } else if (restoreByIdentity) {
         if (const auto audio = m_tracks.takeRememberedTrackTarget(TrackKind::Audio))
             applyTrackSelection(TrackKind::Audio, *audio, false);
-        if (rememberedSubtitle)
-            applyTrackSelection(TrackKind::Subtitle, *rememberedSubtitle, true);
+    }
+    if (restoreSubtitle) {
+        const int subtitle = m_tracks.rowForStream(TrackKind::Subtitle, *restoreSubtitle);
+        if (!m_tracks.explicitlySelected(TrackKind::Subtitle))
+            applyTrackSelection(TrackKind::Subtitle, subtitle, rememberedSubtitle == subtitle);
+    } else if (rememberedSubtitle) {
+        applyTrackSelection(TrackKind::Subtitle, *rememberedSubtitle, true);
     }
     const int secondary = m_tracks.takeSecondarySubtitleTarget();
     if (secondary > 0)
         selectSecondarySubtitle(secondary);
 }
 
-int PlayerController::uiTrackIndexForStream(const QString& type, int streamIndex, int firstUiIndex) const
-{
-    int uiIndex = firstUiIndex;
-    for (const MediaStreamInfo& stream : m_session.mediaStreams) {
-        if (stream.type.compare(type, Qt::CaseInsensitive) != 0)
-            continue;
-        if (stream.index == streamIndex)
-            return uiIndex;
-        ++uiIndex;
-    }
-    return -1;
-}
-
-int PlayerController::streamIndexForUiTrack(const QString& type, int uiIndex, int firstUiIndex) const
-{
-    if (uiIndex < firstUiIndex)
-        return -1;
-    int candidateUiIndex = firstUiIndex;
-    for (const MediaStreamInfo& stream : m_session.mediaStreams) {
-        if (stream.type.compare(type, Qt::CaseInsensitive) != 0)
-            continue;
-        if (candidateUiIndex == uiIndex)
-            return stream.index;
-        ++candidateUiIndex;
-    }
-    return -1;
-}
-
 void PlayerController::updateReportedStreamSelection(bool sendProgress)
 {
     if (m_localPlaylist)
         return;
-    const int previousAudio = m_session.audioStreamIndex;
-    const int previousSubtitle = m_session.subtitleStreamIndex;
-    m_session.audioStreamIndex = streamIndexForUiTrack(QStringLiteral("Audio"), m_tracks.selectedAudioIndex(), 0);
-    m_session.subtitleStreamIndex = m_tracks.subtitlesEnabled()
-        ? streamIndexForUiTrack(QStringLiteral("Subtitle"), m_tracks.selectedSubtitleIndex(), 1)
-        : -1;
-    if (previousAudio != m_session.audioStreamIndex || previousSubtitle != m_session.subtitleStreamIndex)
-        emit streamSelectionChanged(m_session.audioStreamIndex, m_session.subtitleStreamIndex);
+    const StreamChoice playing = m_tracks.playingStreams();
+    m_session.audioStreamIndex = playing.audio.value_or(-1);
+    m_session.subtitleStreamIndex = playing.subtitle.value_or(-1);
+    // Before a file loads and after it ends there are no tracks to go by.
+    const bool known = !m_tracks.audioTracks().isEmpty() || m_tracks.subtitleTracks().size() > 1;
+    if (known && m_playingStreams != playing) {
+        m_playingStreams = playing;
+        emit streamSelectionChanged(playing);
+    }
     const bool reportChanged = m_reporter.setStreamIndexes(m_session.audioStreamIndex, m_session.subtitleStreamIndex);
     if (reportChanged && sendProgress && m_sessionActive)
         sendProgressReport(m_paused, QStringLiteral("track"));
@@ -4795,8 +4778,6 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const QString failedItemId = m_session.itemId;
             const qint64 failedPositionTicks = playbackPositionTicks(m_positionTracker.confirmedPosition());
             const QString failureMessage = m_errorText;
-            const int audioStreamIndex = m_session.audioStreamIndex;
-            const int subtitleStreamIndex = m_session.subtitleStreamIndex;
             const bool retryableCodecFailure
                 = PlaybackFailurePolicy::isRetryableCodecFailure(m_session.playMethod, failedBeforeLoad, endFileError);
             const double startSeconds = static_cast<double>(m_session.startTimeTicks) / 10000000.0;
@@ -4813,8 +4794,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute);
             }
             if (failedBeforeLoad) {
-                emit playbackLoadFailed(failedItemId, failedPositionTicks, failureMessage, retryableCodecFailure,
-                    audioStreamIndex, subtitleStreamIndex, retryMute);
+                emit playbackLoadFailed(
+                    failedItemId, failedPositionTicks, failureMessage, retryableCodecFailure, retryMute);
             }
         });
         if (playlistHook)

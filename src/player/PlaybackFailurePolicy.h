@@ -27,8 +27,8 @@ public:
     static bool isRetryableCodecFailure(const QString& playMethod, bool failedBeforeLoad, int mpvError);
     static bool shouldStartCodecFallback(bool retryableCodecFailure, bool alreadyAttempted, bool syncPlayActive);
     static MovieItem retryItem(const MovieItem& item, qint64 positionTicks);
-    static void prepareFallbackSession(PlaybackSession& session, const std::vector<PlaybackQueueItem>& queue,
-        int audioStreamIndex, int subtitleStreamIndex);
+    static void prepareFallbackSession(
+        PlaybackSession& session, const std::vector<PlaybackQueueItem>& queue, const StreamChoice& streams);
 };
 
 } // namespace Spool

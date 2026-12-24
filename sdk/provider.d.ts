@@ -318,6 +318,8 @@ export interface Resolved {
     /** The representation actually resolved (not a quality ceiling). DirectPlay may repeat source;
      * remux/transcode must not assume the original's size. Omit what is unknown; bitrate 0 is unknown. */
     delivery?: { bitrate?: number; sizeBytes?: number | string; runtimeTicks?: number | string };
+    /** The source's tracks, also when a converted stream carries only some of them: Spool offers the others and
+     *  resolves again when one is chosen. A subtitle the server would draw into the picture is not `external`. */
     streams?: Stream[]; segments?: Segment[];
     /** An unending live stream: Spool shows no duration, keeps no resume point or watched state,
      *  and seeks only within what the stream itself allows. Close server sessions on `report` stop. */
@@ -532,7 +534,10 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
         { genres?: string[]; years?: number[]; officialRatings?: string[]; tags?: string[]; supported?: string[] }>;
 
     /** itemType is the item's own type, such as TvChannel. */
-    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean }, Resolved | PickRequest>;
+    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean;
+        /** The tracks the viewer wants, numbered like `Stream.index` and `report`; -1 is subtitles Off. Absent: no
+         *  choice yet. A provider whose server builds the stream asks it for these. See "Chosen tracks" in README.md. */
+        audioStreamIndex?: number; subtitleStreamIndex?: number }, Resolved | PickRequest>;
     /** Capability downloads; downloadTranscode additionally allows mode=transcoded.
      * Negotiate only; native code streams the finite file without buffering it.
      * A PickRequest repeats this call with picker answers merged into the arguments.

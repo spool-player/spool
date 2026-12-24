@@ -9,10 +9,14 @@
 #include <cstdlib>
 #include <limits>
 
+using Spool::MediaStreamInfo;
 using Spool::ParsedPlaybackTracks;
+using Spool::PlaybackSession;
+using Spool::PlaybackTrackParser;
 using Spool::PlaybackTrackState;
 using Spool::SeriesTrackPreference;
 using Spool::SeriesTrackPreferences;
+using Spool::StreamChoice;
 using Spool::TrackKind;
 
 namespace {
@@ -113,10 +117,106 @@ void testTrackBoundaries()
         "reset drops obsolete IDs and permits automatic selection on the next file");
 }
 
+MediaStreamInfo stream(int index, const char *type, const char *language, bool external = false)
+{
+    MediaStreamInfo info;
+    info.index = index;
+    info.type = QLatin1String(type);
+    info.language = QLatin1String(language);
+    info.isExternal = external;
+    return info;
+}
+
+// What a server sends when it converts a film with two languages, a picture
+// subtitle and two text ones: one audio track, and the text ones as files.
+void testConvertedStream()
+{
+    PlaybackSession session;
+    session.playMethod = QStringLiteral("Transcode");
+    session.mediaStreams = { stream(0, "Video", ""), stream(1, "Audio", "eng"), stream(2, "Audio", "fre"),
+        stream(4, "Subtitle", "eng"), stream(3, "Subtitle", "eng", true), stream(5, "Subtitle", "fre", true) };
+    ParsedPlaybackTracks found;
+    found.audioLabels = { QStringLiteral("Audio 1") };
+    found.audioIds = { 1 };
+    found.audioPreferences = { SeriesTrackPreference { {}, -1, false } };
+    found.selectedAudioIndex = 0;
+    found.subtitleLabels += { QStringLiteral("first file"), QStringLiteral("second file") };
+    found.subtitleIds += { 1, 2 };
+    found.subtitleExternal += { true, true };
+    found.subtitlePreferences += { SeriesTrackPreference {}, SeriesTrackPreference {} };
+    const auto stateFor = [&](const StreamChoice& requested, ParsedPlaybackTracks tracks) {
+        session.requestedStreams = requested;
+        PlaybackTrackParser::addSourceStreams(tracks, session);
+        PlaybackTrackState state;
+        state.applyParsedTracks(tracks);
+        return state;
+    };
+
+    PlaybackTrackState state = stateFor({}, found);
+    require(state.audioTracks() == QStringList { QStringLiteral("English"), QStringLiteral("French") }
+            && state.subtitleTracks().size() == 4,
+        "every track of the source is listed, in the order of the file");
+    require(state.rowForStream(TrackKind::Subtitle, 3) == 1 && state.rowForStream(TrackKind::Subtitle, 4) == 2
+            && state.rowForStream(TrackKind::Subtitle, 5) == 3,
+        "rows keep their stream numbers");
+    require(state.needsNewStream(TrackKind::Audio, 1) && !state.audioCommand(1)
+            && state.needsNewStream(TrackKind::Subtitle, 2) && !state.subtitleCommand(2),
+        "tracks the server left out need another stream");
+    require(!state.needsNewStream(TrackKind::Subtitle, 1) && state.subtitleCommand(1)->constLast() == "1"
+            && !state.needsNewStream(TrackKind::Subtitle, 3) && state.subtitleCommand(3)->constLast() == "2",
+        "subtitle files beside the stream do not");
+    require(state.selectedAudioIndex() == 0 && state.needsNewStream(TrackKind::Audio, 0)
+            && state.playingStreams() == StreamChoice {} && state.needsNewStream(TrackKind::Subtitle, 0),
+        "what the server chose by itself is a guess: it is not reported, and can be asked for by name");
+    state.applySubtitleSelection(3);
+    require(state.playingStreams().subtitle == 5 && !state.needsNewStream(TrackKind::Subtitle, 0),
+        "a subtitle file is known to play, and Off only hides it");
+
+    state = stateFor({ 2, 4 }, found);
+    require(state.selectedAudioIndex() == 1 && state.audioCommand(1)->constLast() == "1"
+            && !state.needsNewStream(TrackKind::Audio, 1) && state.needsNewStream(TrackKind::Audio, 0),
+        "the audio asked for is the one in the stream");
+    require(state.selectedSubtitleIndex() == 2 && state.subtitlesEnabled()
+            && state.subtitleCommand(2)->constLast() == "no" && state.playingStreams() == StreamChoice { 2, 4 },
+        "a subtitle in the picture is selected while mpv shows none");
+    require(!state.needsNewStream(TrackKind::Subtitle, 2) && state.needsNewStream(TrackKind::Subtitle, 0)
+            && state.needsNewStream(TrackKind::Subtitle, 1),
+        "it leaves the picture only with the stream");
+    require(state.secondarySubtitleCommand(1).has_value(), "a file can be shown beside a subtitle in the picture");
+    state.applySubtitleSelection(1);
+    require(!state.secondarySubtitleCommand(2) && state.secondarySubtitleCommand(3),
+        "a subtitle without an mpv track cannot be a second one");
+
+    state = stateFor({ {}, -1 }, found);
+    require(!state.needsNewStream(TrackKind::Subtitle, 0) && state.playingStreams().subtitle == -1,
+        "Off was asked for, so nothing is in the picture");
+
+    ParsedPlaybackTracks tagged = found;
+    tagged.audioPreferences = { SeriesTrackPreference { QStringLiteral("lang:fr"), 1, false } };
+    state = stateFor({}, tagged);
+    require(state.selectedAudioIndex() == 1 && state.playingStreams().audio == 2,
+        "the language of the audio says which source track it is");
+
+    session.playMethod = QStringLiteral("DirectPlay");
+    state = stateFor({}, found);
+    require(state.audioTracks() == found.audioLabels && state.subtitleTracks() == found.subtitleLabels
+            && !state.needsNewStream(TrackKind::Audio, 0) && !state.needsNewStream(TrackKind::Subtitle, 0),
+        "direct play lists what mpv found");
+
+    const auto remembered = [&](TrackKind kind, const char *key, int occurrence) {
+        return PlaybackTrackParser::streamFor(
+            session.mediaStreams, kind, SeriesTrackPreference { QLatin1String(key), occurrence, false });
+    };
+    require(remembered(TrackKind::Audio, "lang:fr", 1) == 2 && !remembered(TrackKind::Audio, "lang:de", 1)
+            && remembered(TrackKind::Subtitle, "lang:en", 2) == 4 && remembered(TrackKind::Subtitle, "", 0) == -1,
+        "a remembered choice is found by language and place, and Off is Off");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("playback-track-state")
 {
+    testConvertedStream();
     PlaybackTrackState state;
 
     ParsedPlaybackTracks tracks;

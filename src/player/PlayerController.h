@@ -310,6 +310,11 @@ public:
         return m_tracks.secondarySubtitleIndex();
     }
     Q_INVOKABLE void selectSecondarySubtitle(int index);
+    // Not for a subtitle the server would have to draw into the picture.
+    Q_INVOKABLE bool canBeSecondSubtitle(int index) const
+    {
+        return m_tracks.secondarySubtitleCommand(index).has_value();
+    }
     QString pictureMode() const
     {
         return m_pictureMode;
@@ -435,8 +440,11 @@ signals:
         const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute);
     void playbackSeekOutsideStream(const QString& itemId, qint64 positionTicks);
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
-        bool retryableCodecFailure, int audioStreamIndex, int subtitleStreamIndex, std::optional<bool> retryMute);
-    void streamSelectionChanged(int audioStreamIndex, int subtitleStreamIndex);
+        bool retryableCodecFailure, std::optional<bool> retryMute);
+    void streamSelectionChanged(const StreamChoice& streams);
+    // The viewer chose a track the server left out of the stream; `streams`
+    // is what a new one should have.
+    void otherStreamsWanted(TrackKind kind, const StreamChoice& streams);
     void seriesTrackPreferenceChanged(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
     void transportCapabilitiesChanged();
@@ -485,14 +493,12 @@ private:
     QVariantList m_localPlaylistEntries;
     static void logColorDiagnostics(mpv_handle *handle);
     bool usesUserMpvConfig() const;
-    int uiTrackIndexForStream(const QString& type, int streamIndex, int firstUiIndex) const;
-    int streamIndexForUiTrack(const QString& type, int uiIndex, int firstUiIndex) const;
     void updateReportedStreamSelection(bool sendProgress);
     bool hasSeriesTrackContext() const;
     void selectTrack(TrackKind kind, int index, bool remember = true);
     bool applyTrackSelection(TrackKind kind, int index, bool overrideSubtitleDefaults);
     void requestInitialTrackList();
-    void applyParsedTracks(const ParsedPlaybackTracks& tracks);
+    void applyParsedTracks(ParsedPlaybackTracks tracks);
     void restoreInitialTrackSelection();
     enum class MpvOptionApplyMode {
         Initial,
@@ -780,6 +786,7 @@ private:
     QString m_pictureMode = QStringLiteral("fit");
     QPointer<PlaybackSource> m_seriesTrackSource;
     bool m_initialTrackSelectionPending = false;
+    StreamChoice m_playingStreams;
     int m_initialSubtitleAdds = 0;
     bool m_backAllowed = true;
     QString m_title;

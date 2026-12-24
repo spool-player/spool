@@ -51,6 +51,14 @@ public:
     std::optional<int> enableSubtitleTarget() const;
     std::optional<int> cycleAudioTarget() const;
 
+    // The source stream a row stands for, and the row of a stream; -1 for none.
+    int streamIndex(TrackKind kind, int index) const;
+    int rowForStream(TrackKind kind, int streamIndex) const;
+    // Whether the server has to send another stream before this row can play.
+    bool needsNewStream(TrackKind kind, int index) const;
+    // The streams playing now, without what only the server knows.
+    StreamChoice playingStreams() const;
+
     std::optional<QByteArrayList> subtitleCommand(int index) const;
     std::optional<QByteArrayList> audioCommand(int index) const;
     void applySubtitleSelection(int index);
@@ -59,6 +67,7 @@ public:
 private:
     const QList<SeriesTrackPreference>& trackPreferences(TrackKind kind) const;
     std::optional<SeriesTrackPreference>& pendingPreference(TrackKind kind);
+    bool serverMayDrawSubtitle() const;
 
     SeriesTrackPreferences m_pendingPreferences;
     std::optional<SeriesTrackPreference> m_pendingSecondary;
@@ -68,11 +77,15 @@ private:
     QList<SeriesTrackPreference> m_subtitlePreferences { SeriesTrackPreference {} };
     QStringList m_subtitleTracks { QStringLiteral("Off") };
     QList<int> m_subtitleIds { -1 };
+    QList<int> m_subtitleStreams { -1 };
+    bool m_subtitleRequested = true;
     int m_selectedSubtitleIndex = 0;
     int m_secondarySubtitleIndex = 0;
     bool m_subtitlesEnabled = true;
     QStringList m_audioTracks;
     QList<int> m_audioIds;
+    QList<int> m_audioStreams;
+    bool m_audioAssumed = false;
     int m_selectedAudioIndex = -1;
     QVariantList m_chapters;
     int m_currentChapter = -1;

@@ -210,7 +210,8 @@ public:
         return true;
     }
 
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode, bool autoAdvance) override
+    QCoro::Task<PlaybackSession> resolvePlayback(
+        MovieItem item, bool forceTranscode, bool autoAdvance, StreamChoice streams) override
     {
         const QPointer<Playback> guard(this);
         const quint64 generation = ++m_resolveGeneration;
@@ -224,6 +225,10 @@ public:
         args.insert(QStringLiteral("forceTranscode"), forceTranscode);
         if (autoAdvance)
             args.insert(QStringLiteral("autoAdvance"), true);
+        if (streams.audio)
+            args.insert(QStringLiteral("audioStreamIndex"), *streams.audio);
+        if (streams.subtitle)
+            args.insert(QStringLiteral("subtitleStreamIndex"), *streams.subtitle);
         QVariantMap result = co_await m_owner->call(QStringLiteral("resolve"), args);
         // A provider that offers a choice (releases, files, mirrors, origin
         // consent) hands the viewer its own picker and resolves again with
@@ -252,6 +257,7 @@ public:
         session.itemId = item.id;
         session.title = item.title;
         session.itemType = item.itemType;
+        session.requestedStreams = streams;
         session.url = result.value(QStringLiteral("url")).toString();
         if (session.url.isEmpty()) {
             logUnplayable(m_owner->m_registry, m_owner->m_accountId, "resolve",

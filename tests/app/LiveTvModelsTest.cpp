@@ -138,7 +138,7 @@ public:
     {
         return true;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool, bool, StreamChoice) override
     {
         PlaybackSession session;
         session.itemId = item.id;
@@ -215,7 +215,7 @@ struct Tuner {
         }
         Async::runScoped(
             &opener,
-            opener.open(channel, false, std::move(release), [this, token] { return generation.isCurrent(token); }),
+            opener.open(channel, false, {}, std::move(release), [this, token] { return generation.isCurrent(token); }),
             [this, channel](std::optional<PlaybackSession> session) {
                 if (!session)
                     return;

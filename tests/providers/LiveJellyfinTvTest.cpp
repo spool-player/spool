@@ -185,8 +185,8 @@ SPOOL_TEST_MAIN("live-jellyfin-tv")
         const RequestGeneration::Token token = generation.next();
         std::optional<PlaybackSession> session;
         try {
-            session = QCoro::waitFor(opener.open(
-                lineup.items.at(size_t(row)), false, release(), [&, token] { return generation.isCurrent(token); }));
+            session = QCoro::waitFor(opener.open(lineup.items.at(size_t(row)), false, {}, release(),
+                [&, token] { return generation.isCurrent(token); }));
         } catch (const std::exception& error) {
             std::cout << "live-tv tune failed: " << error.what() << '\n';
         }
@@ -213,7 +213,7 @@ SPOOL_TEST_MAIN("live-jellyfin-tv")
     // does not keep the only tuner until the server times it out.
     int asked = 0;
     const std::optional<PlaybackSession> superseded
-        = QCoro::waitFor(opener.open(lineup.items.at(1), false, release(), [&] { return asked++ == 0; }));
+        = QCoro::waitFor(opener.open(lineup.items.at(1), false, {}, release(), [&] { return asked++ == 0; }));
     require(!superseded, "a superseded channel is not played");
     waitUntil([&] { return open(QStringLiteral("1")) == 0 && open(QStringLiteral("2")) == 0; },
         "the superseded channel's upstream is closed");
@@ -235,7 +235,7 @@ SPOOL_TEST_MAIN("live-jellyfin-tv")
     const auto openLater = [&](int row) {
         const RequestGeneration::Token token = generation.next();
         return opener.open(
-            lineup.items.at(size_t(row)), false, release(), [&, token] { return generation.isCurrent(token); });
+            lineup.items.at(size_t(row)), false, {}, release(), [&, token] { return generation.isCurrent(token); });
     };
     const auto played = [](QCoro::Task<std::optional<PlaybackSession>>& task) {
         try {

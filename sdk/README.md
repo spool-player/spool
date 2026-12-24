@@ -240,6 +240,23 @@ bounded endpoint, omit `speedTest`; retain explicit quality/source choices
 instead of inventing a measurement. Per-account measurements are appropriate
 for a fixed media server, not interchangeable across arbitrary stream origins.
 
+## Chosen tracks
+
+A server that converts a video sends one audio track, and draws picture
+subtitles such as PGS into the picture. `resolve` therefore says which tracks the
+viewer wants: `audioStreamIndex` and `subtitleStreamIndex`, numbered like
+`Stream.index`. A subtitle of `-1` is Off. An absent one is no choice yet, so the
+server's own default applies.
+
+- A provider whose server builds the stream must ask it for these tracks. One
+  that always plays the file itself can ignore them.
+- Naming a track must not turn a direct play into a conversion.
+- Return the source's tracks in `streams`, not only those of the converted
+  stream. Spool lists them all. When the viewer picks one the stream lacks, it
+  resolves once more at the same position, with the new number.
+- Mark a subtitle `external`, with a `url`, only when it comes as a file beside
+  the stream. Spool shows and hides those without resolving again.
+
 ## Offline downloads
 
 Declare and offer `downloads` for original media and additionally `downloadTranscode`

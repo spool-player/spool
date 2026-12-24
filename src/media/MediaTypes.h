@@ -500,6 +500,19 @@ struct PlaybackReportDetails {
     QString transition;
 };
 
+// The audio and subtitle streams a play should have, by the numbers its
+// provider gives them. An empty one is no choice yet; subtitle -1 is Off.
+struct StreamChoice {
+    std::optional<int> audio;
+    std::optional<int> subtitle;
+
+    bool any() const
+    {
+        return audio || subtitle;
+    }
+    friend bool operator==(const StreamChoice&, const StreamChoice&) = default;
+};
+
 struct PlaybackSession {
     SeriesTrackScope seriesTrackScope;
     SeriesTrackPreferences seriesTrackPreferences;
@@ -531,8 +544,11 @@ struct PlaybackSession {
     std::vector<PlaybackQueueItem> nowPlayingQueue;
     int audioStreamIndex = -1;
     int subtitleStreamIndex = -1;
+    // What the source was asked to put in the stream, and what the player
+    // selects in it once it loads.
+    StreamChoice requestedStreams;
+    StreamChoice restoreStreams;
     bool codecFallback = false;
-    bool restoreStreamSelection = false;
     bool switchingSource = false;
     // Empty when the server owns group queue policy; do not report a local mode.
     QString repeatMode = QStringLiteral("RepeatNone");
@@ -542,6 +558,18 @@ struct PlaybackSession {
     // Spool moved on to this item by itself or by "next".
     bool autoAdvance = false;
     PlaybackReportDetails report;
+
+    // A server that converts sends what it was asked for, not the whole file.
+    bool converted() const
+    {
+        return playMethod != QLatin1String("DirectPlay");
+    }
+    void restore(const StreamChoice& streams)
+    {
+        restoreStreams = streams;
+        audioStreamIndex = streams.audio.value_or(-1);
+        subtitleStreamIndex = streams.subtitle.value_or(-1);
+    }
 };
 
 QString exceptionMessage(const std::exception_ptr& exception);
