@@ -1014,7 +1014,8 @@ SPOOL_ANDROID_FORM_FACTOR=tv nix develop .#android -c bash tools/android/emulato
 The internal `spool-e2e-app-x86_64.apk` is a standard developer build of the real
 app, using Qt's Debug deployment so `applicationArguments` and `adb run-as` can
 expose its private authenticated automation descriptor. The two native test APKs
-are also debuggable for selector arguments and fresh nonce receipts. None is a
+are also debuggable for selector arguments and fresh nonce receipts. All three
+are signed with the debug key, whatever release key is configured. None is a
 release download: the separately built `spool-x86_64.apk` stays nondebuggable.
 After native GUI selectors, the same host e2e binary drives the actual emulator
 app and checks device screenshots. The lifecycle then uninstalls the developer

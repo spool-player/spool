@@ -1377,6 +1377,9 @@ jobs:
       fail-fast: false
       matrix:
         abi: [arm64-v8a, armeabi-v7a, x86_64]
+    outputs:
+      # Only the x86_64 leg sets it, and only after everything before it passed.
+      test_build: ${{ steps.test-build.outputs.artifact-id }}
     env:
       # CMake uses ccache wherever it finds it, and the Android shell has it.
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -1542,7 +1545,7 @@ jobs:
       # Saving an empty or missing directory only warns, so a build that went
       # around the cache would stay green and slow. No compile seen: fail.
       - name: Check the compiler cache was used
-        if: ${{ !inputs.cache_only }}
+        if: ${{ !inputs.release && !inputs.cache_only }}
         run: |
           nix develop "$RUNNER_TEMP/android-shell" -c ccache --show-stats
           nix develop "$RUNNER_TEMP/android-shell" -c ccache --print-stats |
@@ -1592,24 +1595,21 @@ jobs:
           print(f"{path}: native libraries are compressed ({os.path.getsize(path)} bytes)")
           PY
 
-      - name: Verify Android release signing identity
-        if: ${{ !inputs.cache_only && env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release }}
+      # Before anything is uploaded: no debuggable APK carries the release
+      # certificate, and on a release the published APK does.
+      - name: Check who signed each APK
+        if: ${{ !inputs.cache_only }}
         env:
-          SPOOL_ANDROID_BUILD_TOOLS: ${{ needs.toolchain.outputs.android_build_tools }}
-          EXPECTED_CERT_SHA256: 0c9deff0513eed6d43521df31ad6d2d8e928c029b146d902f4bcc25a883c1fb8
+          BUILD_TOOLS: ${{ needs.toolchain.outputs.android_build_tools }}
+          RELEASE_APK: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && format('dist/android/spool-{0}.apk', matrix.abi) || '' }}
         run: |
-          set -euo pipefail
-          nix develop "$RUNNER_TEMP/android-shell" -c bash -c "
-            for apk in dist/android/*.apk; do
-              output=\"\$(\"\$ANDROID_HOME/build-tools/\$SPOOL_ANDROID_BUILD_TOOLS/apksigner\" verify --verbose --print-certs \"\$apk\")\"
-              printf '%s\n' \"\$output\"
-              grep -Fq \"Signer #1 certificate SHA-256 digest: \$EXPECTED_CERT_SHA256\" <<<\"\$output\"
-            done
-          "
+          nix develop "$RUNNER_TEMP/android-shell" -c \
+            tools/android/check-signers.sh "$BUILD_TOOLS" dist/android ${RELEASE_APK:+"$RELEASE_APK"}
 
       # What the device test lanes need besides the release APK: the developer
       # app, both test APKs and the CTest suite configured beside them.
       - name: Hand the test build to the device lanes
+        id: test-build
         if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && matrix.abi == 'x86_64' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
@@ -1621,7 +1621,9 @@ jobs:
             build/android/app-x86_64/CTestTestfile.cmake
             build/android/app-x86_64/spool-device-tests.json
           if-no-files-found: error
-          retention-days: 1
+          # As long as the release APK of a pull request, so that a lane alone
+          # can still be re-run days later.
+          retention-days: 7
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         if: ${{ !inputs.cache_only }}
@@ -1656,7 +1658,9 @@ jobs:
       matrix:
         device: [phone, TV]
     needs: [android-apks, toolchain]
-    if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.build_android) }}
+    # A broken ARM build blocks the merge but does not hide these results. When
+    # all builds passed the lanes run in any case, so a lost APK is an error.
+    if: ${{ !cancelled() && (needs.android-apks.result == 'success' || needs.android-apks.outputs.test_build != '') && !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.build_android) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
