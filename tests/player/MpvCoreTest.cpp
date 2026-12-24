@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <clocale>
+#include <cstdlib>
 #include <memory>
 
 using namespace Spool;
@@ -92,8 +93,10 @@ SPOOL_TEST_MAIN("mpv-core")
         QCoreApplication app(argc, argv);
         std::setlocale(LC_NUMERIC, "C");
         MpvCore::own(mpv_create())->keep(std::shared_ptr<void>(nullptr, [](void *) {
-            for (;;)
-                QThread::sleep(1);
+            // Longer than the application waits, but not for good: whoever
+            // started this process may be gone.
+            QThread::msleep(3 * MpvCore::kQuitLimitMs);
+            std::_Exit(EXIT_FAILURE);
         }));
         return EXIT_SUCCESS;
     }
