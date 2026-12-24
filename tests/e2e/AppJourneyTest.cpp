@@ -37,6 +37,9 @@
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#if defined(Q_OS_LINUX)
+#include <sys/prctl.h>
+#endif
 #if defined(Q_OS_WIN)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1215,11 +1218,33 @@ public:
     {
         if (app.state() != QProcess::NotRunning) {
             app.terminate();
-            if (!finish(app, 10000)) {
-                app.kill();
-                app.waitForFinished(5000);
-            }
+            if (!finish(app, 10000))
+                return;
         }
+        if (app.exitStatus() != QProcess::CrashExit)
+            return;
+        // A journey that already failed keeps its own reason.
+        if (std::uncaught_exceptions() > 0)
+            unwindingCleanupFailure = QStringLiteral("built Spool crashed (code=%1)").arg(app.exitCode());
+        else
+            propagateAppCrash();
+    }
+    // Ends the app in the middle of a film, when the most is still running.
+    void quitDuringPlayback(const QString& itemId)
+    {
+        if (device)
+            return;
+        command({ "play", itemId, "--from-start" });
+        await(
+            [&] {
+                const auto playback = state(true)["playback"].toObject();
+                return playback["loaded"].toBool() && playback["ready"].toBool();
+            },
+            "the film to quit from did not play");
+        app.terminate();
+        require(finish(app, 10000), "built Spool did not quit during playback");
+        if (app.exitStatus() == QProcess::CrashExit)
+            propagateAppCrash();
     }
     void launch(const QString& executable, const QString& origin, const QString& deviceKind)
     {
@@ -2303,17 +2328,20 @@ private:
         return device ? device->blockedProcessSample()
                       : sampleBlockedProcess(app.processId(), QFileInfo(screenshotPath).absolutePath(), environment);
     }
+    [[noreturn]] void propagateAppCrash() const
+    {
+        // The signal skips run()'s handler, which names the phase of every other failure.
+        if (phase)
+            std::cerr << "app-journey: failure phase " << phase->toStdString() << '\n';
+        std::cerr << "app-journey: actual product crashed; private artifacts retained at "
+                  << QFileInfo(screenshotPath).absolutePath().toStdString() << std::endl;
+        SpoolTests::propagateCrash(app.exitCode());
+    }
     void ensureRunning() const
     {
         if (!device && app.state() == QProcess::NotRunning) {
-            if (app.exitStatus() == QProcess::CrashExit) {
-                // The signal skips run()'s handler, which names the phase of every other failure.
-                if (phase)
-                    std::cerr << "app-journey: failure phase " << phase->toStdString() << '\n';
-                std::cerr << "app-journey: actual product crashed; private artifacts retained at "
-                          << QFileInfo(screenshotPath).absolutePath().toStdString() << std::endl;
-                SpoolTests::propagateCrash(app.exitCode());
-            }
+            if (app.exitStatus() == QProcess::CrashExit)
+                propagateAppCrash();
             throw std::runtime_error(QStringLiteral("built Spool exited during the journey (code=%1, status=normal)")
                     .arg(app.exitCode())
                     .toStdString());
@@ -2758,6 +2786,8 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
             require(fixture.unexpected.isEmpty(), "fixture observed unexpected or unauthorized production traffic");
             require(fixture.connectionsAhead <= fixture.playbackNegotiations,
                 "the player connected to the server ahead of a play that was never resolved");
+            fixturePhase = QStringLiteral("quit");
+            journey.quitDuringPlayback(itemId);
             fixturePhase = QStringLiteral("complete");
             std::cout << "app-journey: smoke launch/sign-in/details/playback/back journey completed on "
                       << (deviceKind.isEmpty() ? std::string("desktop") : deviceKind.toStdString()) << '\n';
@@ -3522,6 +3552,8 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         require(fixture.unboundSockets == 0, "the provider opened an event socket Emby could not pair with a session");
         require(fixture.connectionsAhead <= fixture.playbackNegotiations,
             "the player connected to the server ahead of a play that was never resolved");
+        fixturePhase = QStringLiteral("quit");
+        journey.quitDuringPlayback(itemId);
         fixturePhase = QStringLiteral("complete");
         std::cout << (emby ? "app-journey-emby" : "app-journey")
                   << ": real login/filter/retained-details/settings/download/offline/online/repeat/sleep "
@@ -3539,6 +3571,34 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         return 1;
     }
 }
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+int quitCrash(int argc, char **argv)
+{
+    QCoreApplication application(argc, argv);
+    const QString program = application.applicationFilePath();
+    const QStringList child { "--child", "app-journey-quit-crash" };
+    if (application.arguments().contains("--app")) {
+        ::prctl(PR_SET_DUMPABLE, 0); // A crash on purpose, not one to report.
+        std::signal(SIGTERM, [](int) { SpoolTests::propagateCrash(SIGSEGV); });
+        std::cout << "ready" << std::endl;
+        return application.exec();
+    }
+    if (application.arguments().contains("--journey")) {
+        ::prctl(PR_SET_DUMPABLE, 0);
+        Journey journey({}, QProcessEnvironment::systemEnvironment(), QDir::tempPath());
+        journey.app.start(program, child + QStringList { "--app" });
+        return journey.app.waitForReadyRead(10000) ? 0 : 2;
+    }
+    QProcess journey;
+    journey.setProcessChannelMode(QProcess::ForwardedChannels);
+    journey.start(program, child + QStringList { "--journey" });
+    if (journey.waitForFinished(30000) && journey.exitStatus() == QProcess::CrashExit && journey.exitCode() == SIGSEGV)
+        return 0;
+    std::cerr << "app-journey: an app that crashed while it quit did not fail its journey\n";
+    return 1;
+}
+#endif
 } // namespace AppJourney
 
 SPOOL_TEST_MAIN("app-journey")
