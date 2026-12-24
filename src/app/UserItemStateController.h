@@ -80,6 +80,9 @@ public:
     // The player covers the pages: fetch what changed when it is gone.
     void setRefreshHeld(bool held);
     void playbackStopAccepted(quint64 reportId);
+    // The source this stop was for is gone. Its successor is told where
+    // playback ended, unless the first one was.
+    void playbackStopLost(const QString& itemId, quint64 reportId, std::optional<qint64> unsentTicks);
     bool writesPending() const;
     MovieItem menuItem() const
     {
@@ -105,10 +108,10 @@ signals:
     void errorOccurred(const QString& message);
 
 private:
-    enum class WriteKind { Favorite, Played, ClearProgress };
+    enum class WriteKind { Favorite, Played, Position };
     struct PendingWrite {
         WriteKind kind;
-        bool value;
+        qint64 value;
         bool publish;
         RequestGeneration::Token playbackRevision;
     };
@@ -123,7 +126,7 @@ private:
     void askAgain(const QString& itemId);
     // False when the source has none of them.
     QCoro::Task<bool> readItems(QStringList itemIds);
-    void enqueueWrite(const QString& itemId, WriteKind kind, bool value, bool publish = true);
+    void enqueueWrite(const QString& itemId, WriteKind kind, qint64 value, bool publish = true);
     void startNextWrite(const QString& itemId);
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
         const std::exception_ptr& error = {});

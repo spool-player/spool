@@ -35,6 +35,8 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
     m_report->session = session;
     m_report->session.report.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     m_report->context = m_api ? m_api->reportingContext(session.itemId) : nullptr;
+    m_report->active = !m_api || m_report->context;
+    m_report->kept = m_report->context && m_report->context->reportsPlayback();
     m_report->id = ++m_nextReportId;
     m_startPlaybackRate = playbackRate;
     m_startVolume = volume;
@@ -163,8 +165,7 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
         return;
     report->stopRetryWaiting = false;
     if (!contextCurrent(report)) {
-        report->watched = false;
-        finishStop(report);
+        loseStop(report, false);
         return;
     }
     Async::runScoped(
@@ -173,14 +174,13 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
             report->session, report->stopPositionTicks, report->stopFailed, report->stopPlaybackRate),
         [this, report](const PlaybackReply& reply) {
             takeReply(report, reply);
-            if (contextCurrent(report) && report->context->reportsPlayback())
+            if (report->kept)
                 emit stopAccepted(report->id);
             finishStop(report);
         },
         [this, report, attempt](const std::exception_ptr& error) {
             if (!contextCurrent(report)) {
-                report->watched = false;
-                finishStop(report);
+                loseStop(report, true);
                 return;
             }
             qWarning() << "player: playback stop report attempt" << attempt << "failed:" << exceptionMessage(error);
@@ -193,6 +193,18 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
             QTimer::singleShot(kReportRetryDelayMs, this, [this, report, attempt]() { sendStop(report, attempt + 1); });
         },
         "playback stop report");
+}
+
+void PlaybackReporter::loseStop(const ReportPtr& report, bool sent)
+{
+    // A completion is written on its own, and so is what waits for this stop.
+    const bool position
+        = !sent && !report->watched && !report->stopFailed && !report->session.live && report->waiting.isEmpty();
+    if (report->kept)
+        emit stopLost(report->session.itemId, report->id,
+            position ? std::optional(normalizedResumeTicks(report->stopPositionTicks, report->session.runtimeTicks))
+                     : std::nullopt);
+    finishStop(report);
 }
 
 void PlaybackReporter::finishStop(const ReportPtr& report)
@@ -229,12 +241,8 @@ void PlaybackReporter::takeReply(const ReportPtr& report, const PlaybackReply& r
 void PlaybackReporter::sendStart()
 {
     const ReportPtr report = m_report;
-    if (!report || !report->active || !m_api || report->startInFlight || report->startReported)
+    if (!report || !report->active || report->startInFlight || report->startReported || !contextCurrent(report))
         return;
-    if (!contextCurrent(report)) {
-        report->active = false;
-        return;
-    }
 
     report->startInFlight = true;
     Async::runScoped(
@@ -261,13 +269,9 @@ void PlaybackReporter::sendStart()
 void PlaybackReporter::sendProgress()
 {
     const ReportPtr report = m_report;
-    if (!report || !report->active || !m_api || !report->startReported || report->progressInFlight
-        || !m_progressPending)
+    if (!report || !report->active || !report->startReported || report->progressInFlight || !m_progressPending
+        || !contextCurrent(report))
         return;
-    if (!contextCurrent(report)) {
-        report->active = false;
-        return;
-    }
 
     report->progressInFlight = true;
     m_progressPending = false;

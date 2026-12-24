@@ -101,7 +101,7 @@ export function createSource(configuration, sourceHost) {
     }
     const browses = [];
     const remoteCommands = [];
-    const played = [], reports = [], starts = [], advances = [], resolved = [], asked = [];
+    const played = [], positions = [], reports = [], starts = [], advances = [], resolved = [], asked = [];
     let answers = {};
     let offline = false;
     let listing = 'full';
@@ -174,14 +174,14 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {reports, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return {item: items[args.itemId]}; },
         played(args) {
             return gated('played:' + args.itemId, () => { played.push(args.itemId); return {}; });
         },
         favorite(args) { return gated('favorite:' + args.itemId, () => ({})); },
-        progress() { reports.push('clear'); return {}; },
+        progress(args) { reports.push('clear'); positions.push(args.itemId + '@' + args.positionTicks); return {}; },
         expire(args) { expired = args.enabled; return {}; },
         items(args) {
             asked.push(args.ids.join(','));
@@ -297,6 +297,17 @@ export function createSource(configuration, sourceHost) {
     }
 
     // Until release(call), the provider keeps its reply to `call` back.
+    // Another version of the provider: its sources restart.
+    void update()
+    {
+        auto manifest = QJsonDocument::fromJson(package.files.value("manifest.json")).object();
+        manifest.insert("version", "1.1.0");
+        package.files["manifest.json"] = QJsonDocument(manifest).toJson();
+        package.manifest = *ProviderManifest::parse(package.files.value("manifest.json"));
+        QCoro::waitFor(registry->install(package));
+        waitUntil([this] { return registry->sourceRunning(account); }, "the source restarts");
+    }
+
     void hold(const QString& call)
     {
         QCoro::waitFor(hub->call(account, QStringLiteral("hold"), { { QStringLiteral("call"), call } }));
@@ -357,14 +368,14 @@ export function createSource(configuration, sourceHost) {
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
     }
 
-    void play()
+    void play(int from = 10)
     {
         configureSilentPlayback();
         auto session = SpoolTests::audioSession(directory.path(), QStringLiteral("audio"), 60);
         session.itemId = scoped(QStringLiteral("m1"));
-        session.startTimeTicks = 100'000'000;
+        session.startTimeTicks = from * 10'000'000LL;
         player->play(session);
-        waitUntil([&] { return player->sampledPositionSeconds().value_or(0) >= 9; }, "playback starts at ten seconds");
+        waitUntil([&] { return player->sampledPositionSeconds().value_or(0) >= from - 1; }, "playback starts");
     }
 
     void remotePlay(const QStringList& ids, const QString& mode)
@@ -991,12 +1002,7 @@ void keptStateStaysWithItsAccount()
     f.package.files["logic/provider.mjs"]
         .replace("let expired = false", "let expired = true")
         .replace("if (expired) throw new Error('http_401')", "if (expired) throw new Error('offline')");
-    auto manifest = QJsonDocument::fromJson(f.package.files.value("manifest.json")).object();
-    manifest.insert("version", "1.1.0");
-    f.package.files["manifest.json"] = QJsonDocument(manifest).toJson();
-    f.package.manifest = *ProviderManifest::parse(f.package.files.value("manifest.json"));
-    QCoro::waitFor(f.registry->install(f.package));
-    waitUntil([&] { return f.registry->sourceRunning(f.account); }, "the source restarts");
+    f.update();
     turn(900);
     require(shows(), "a source that restarts and does not answer changes nothing");
 
@@ -1275,13 +1281,8 @@ void watchedWriteSurvivesUpdate()
     f.hold("played:m1");
     f.app->itemState()->setPlayed(f.scoped("m1"), true);
     waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "the old instance has not acknowledged the mark");
-    auto manifest = QJsonDocument::fromJson(f.package.files.value("manifest.json")).object();
-    manifest.insert("version", "1.1.0");
-    f.package.files["manifest.json"] = QJsonDocument(manifest).toJson();
-    f.package.manifest = *ProviderManifest::parse(f.package.files.value("manifest.json"));
-    QCoro::waitFor(f.registry->install(f.package));
-    waitUntil([&] { return f.registry->sourceRunning(f.account) && !f.app->itemState()->writesPending(); },
-        "the replacement account acknowledges the mark");
+    f.update();
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the replacement account acknowledges the mark");
     require(f.stats().value("played").toStringList() == QStringList { "m1" }, "the new source received the mark once");
 }
 
@@ -1591,6 +1592,41 @@ void stopAcceptance(bool reporting)
     }
 }
 
+// A source can restart, as for an update, while its item plays on. The one that
+// takes its place never saw that play begin.
+void stopOutlivesItsSource(bool watched)
+{
+    Fixture f;
+    f.player->setWatchedThresholdPercent(50);
+    f.play(watched ? 40 : 10);
+    f.update();
+    waitUntil([&] { return !f.stats().isEmpty(); }, "the new source answers");
+    MovieItem item = f.movies(2).at(1);
+    f.player->stop();
+    require(f.ledger->overlay(item) && item.played == watched && (item.resumeTicks > 0) != watched,
+        "the viewer sees where playback ended");
+    const auto told = [&](const char *kind) { return f.stats().value(kind).toStringList(); };
+    waitUntil([&] { return !told(watched ? "played" : "positions").isEmpty(); }, "the new source hears of it");
+    f.set("m1", { { "played", watched }, { "resumeTicks", QString::number(item.resumeTicks) } });
+    waitUntil([&] { return !f.ledger->overlay(item); }, "and then answers for the item again");
+    require(told(watched ? "played" : "positions")
+                == QStringList { watched ? QStringLiteral("m1") : "m1@" + QString::number(item.resumeTicks) }
+            && told(watched ? "positions" : "played").isEmpty() && !f.reports().contains("stop") && !f.errorToasts,
+        "it heard it once");
+
+    // Seen on another device since.
+    f.app->content()->loadItemDetail(item.id);
+    waitUntil([&] { return !f.app->content()->detailItemBusy(); }, "its details load");
+    f.set("m1", { { "played", false }, { "resumeTicks", "450000000" } });
+    f.changeItems({ "m1" });
+    waitUntil(
+        [&] {
+            const MovieItem now = f.app->content()->detailItem();
+            return !now.played && now.resumeTicks == 450'000'000;
+        },
+        "a later change from elsewhere shows");
+}
+
 void removalStopsOwnedPlayback()
 {
     Fixture f;
@@ -1835,6 +1871,8 @@ SPOOL_TEST_MAIN("app-controller")
     editAfterFailedStop();
     stopAcceptance(true);
     stopAcceptance(false);
+    stopOutlivesItsSource(false);
+    stopOutlivesItsSource(true);
     retryUsesTrackDefaults(false);
     retryUsesTrackDefaults(true);
     failedQualityChangeKeepsPlaying();

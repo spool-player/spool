@@ -11,6 +11,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace Spool {
 
@@ -52,6 +53,10 @@ signals:
     void stopSettled(quint64 reportId);
     // The source has the stop, so its saved state now includes this session.
     void stopAccepted(quint64 reportId);
+    // The source that was told of this session is gone, and has not said that
+    // it has the stop. `unsentTicks`: where playback ended, when it was never
+    // told and nothing newer says so.
+    void stopLost(const QString& itemId, quint64 reportId, std::optional<qint64> unsentTicks);
     // The source says the running session is over, and why.
     void endedBySource(const QVariantMap& issue);
     // The source says what it holds for the item. `reportId` is the stop it
@@ -66,6 +71,8 @@ private:
         qint64 stopPositionTicks = 0;
         double stopPlaybackRate = 1.0;
         bool active = true;
+        // Its source keeps what is reported.
+        bool kept = false;
         bool startInFlight = false;
         bool startReported = false;
         bool progressInFlight = false;
@@ -85,6 +92,7 @@ private:
     void sendStopIfReady(const ReportPtr& report);
     void sendStop(const ReportPtr& report, int attempt);
     void finishStop(const ReportPtr& report);
+    void loseStop(const ReportPtr& report, bool sent);
     void takeReply(const ReportPtr& report, const PlaybackReply& reply);
     bool contextCurrent(const ReportPtr& report) const;
 

@@ -39,6 +39,7 @@ public:
     bool holdProgress = false;
     bool holdStop = false;
     PlaybackSource *context = this;
+    bool reports = true;
     std::vector<std::shared_ptr<Call>> calls;
 
     QByteArray mediaRequestHeaders() const override
@@ -52,6 +53,10 @@ public:
     bool signedIn() const override
     {
         return true;
+    }
+    bool reportsPlayback() const override
+    {
+        return reports;
     }
     PlaybackSource *reportingContext(const QString&) override
     {
@@ -253,8 +258,76 @@ void orderedStopsAndContextReplacement()
     reporter.start(session(), 1, 100, false);
     source.context = nullptr;
     reporter.reportProgress(3, false, 1, 100, false);
-    require(source.calls.size() == 4 && reporter.stop(4, false, 1, true) == 0,
-        "replaced reporting context invalidates retries and watched mutation");
+    const auto third = reporter.stop(4, false, 1, true);
+    require(source.calls.size() == 4 && watched.back() == third,
+        "a replaced source hears nothing more, and the completion is written on its own");
+}
+
+// A session is only ever reported to the source it began with. When that one is
+// gone, whoever writes the viewer's changes takes over what it was not told.
+void stopsWithoutTheirSource()
+{
+    constexpr qint64 position = 2'000'000'000;
+    ReportingSource source;
+    ReportingSource successor;
+    PlaybackReporter reporter(&source);
+    struct Lost {
+        quint64 id;
+        std::optional<qint64> ticks;
+        bool operator==(const Lost&) const = default;
+    };
+    std::vector<Lost> lost;
+    int accepted = 0;
+    QObject::connect(&reporter, &PlaybackReporter::stopLost, &reporter,
+        [&](const QString&, quint64 id, std::optional<qint64> ticks) { lost.push_back({ id, ticks }); });
+    QObject::connect(&reporter, &PlaybackReporter::stopAccepted, &reporter, [&](quint64) { ++accepted; });
+    const auto begin = [&](bool live = false) {
+        source.context = &source;
+        auto playing = session();
+        playing.runtimeTicks = 5 * position;
+        playing.live = live;
+        reporter.start(playing, 1, 100, false);
+    };
+    const auto last = [&](quint64 id, std::optional<qint64> ticks, const char *rule) {
+        require(!lost.empty() && lost.back() == Lost { id, ticks }, rule);
+    };
+
+    begin();
+    source.context = &successor;
+    reporter.reportProgress(position, false, 1, 100, false);
+    last(reporter.stop(position, false), position, "a stop its source never heard of keeps its position");
+    begin();
+    source.context = &successor;
+    last(reporter.stop(1, false), 0, "one too early to resume from clears it");
+    begin();
+    source.context = &successor;
+    last(reporter.stop(position, true), std::nullopt, "a failed play says nothing about it");
+    begin(true);
+    source.context = &successor;
+    last(reporter.stop(position, false), std::nullopt, "nor does a live channel");
+
+    source.holdStop = true;
+    for (const bool refused : { true, false }) {
+        begin();
+        const auto sent = reporter.stop(position, false);
+        source.context = &successor;
+        source.release(source.calls.size() - 1, refused);
+        waitUntil([&] { return !reporter.stopInFlight(); }, "the old source's answer arrives");
+        if (refused)
+            last(sent, std::nullopt, "one that was sent is not sent twice");
+    }
+    require(accepted == 1 && lost.size() == 5, "nor is one the old source still took");
+    require(successor.calls.empty(), "the next source is not told of a play it did not see");
+
+    const auto before = lost.size();
+    source.reports = false;
+    begin();
+    source.context = &successor;
+    reporter.stop(position, false);
+    source.context = nullptr;
+    reporter.start(session(), 1, 100, false);
+    require(reporter.stop(position, false) == 0 && lost.size() == before,
+        "a source that keeps no reports loses none, and neither does a play without one");
 }
 
 void acceptedStops()
@@ -433,6 +506,7 @@ SPOOL_TEST_MAIN("playback-reporter")
             stopInvalidatesLateCallbacks(start, rejected);
     oldSessionCannotDrainNewSession();
     orderedStopsAndContextReplacement();
+    stopsWithoutTheirSource();
     acceptedStops();
     retryOrdering();
     reasonsSurviveRetries();

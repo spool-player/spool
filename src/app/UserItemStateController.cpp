@@ -24,8 +24,12 @@ UserItemStateController::UserItemStateController(
     m_staleTimer.setSingleShot(true);
     m_staleTimer.setInterval(5000);
     connect(&m_staleTimer, &QTimer::timeout, this, &UserItemStateController::startAccountRefresh);
-    if (m_reporter)
+    if (m_reporter) {
         connect(m_reporter, &PlaybackReporter::userStateReceived, this, &UserItemStateController::applySourceState);
+        // The reporter can know before the player has said that it stopped.
+        connect(m_reporter, &PlaybackReporter::stopLost, this, &UserItemStateController::playbackStopLost,
+            Qt::QueuedConnection);
+    }
 }
 
 void UserItemStateController::keep(const QString& itemId, const UserState& state)
@@ -298,6 +302,14 @@ void UserItemStateController::playbackStopAccepted(quint64 reportId)
     settle(ids);
 }
 
+void UserItemStateController::playbackStopLost(
+    const QString& itemId, quint64 reportId, std::optional<qint64> unsentTicks)
+{
+    if (unsentTicks && m_unacceptedStops.value(itemId) == reportId)
+        enqueueWrite(itemId, WriteKind::Position, *unsentTicks, false);
+    playbackStopAccepted(reportId);
+}
+
 void UserItemStateController::settle(const QStringList& ids)
 {
     if (ids.isEmpty())
@@ -491,11 +503,11 @@ void UserItemStateController::clearProgress(const QString& itemId, const QString
     const QStringList targetIds = uniqueTargetIds(itemId, coveredItemIds);
     for (const QString& id : targetIds) {
         m_pendingPlaybackWatched.remove(id);
-        enqueueWrite(id, WriteKind::ClearProgress, false);
+        enqueueWrite(id, WriteKind::Position, 0);
     }
 }
 
-void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind, bool value, bool publish)
+void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind, qint64 value, bool publish)
 {
     const QString account = m_ledger->ownerOf(itemId);
     if (itemId.isEmpty() || !m_api || (!m_api->signedIn() && !m_awayAccounts.contains(account)))
@@ -528,9 +540,9 @@ void UserItemStateController::startNextWrite(const QString& itemId)
                    guard->startNextWrite(itemId);
            }))
         return;
-    QCoro::Task<void> task = write.kind == WriteKind::Favorite ? m_api->setItemFavorite(itemId, write.value)
-        : write.kind == WriteKind::Played                      ? m_api->setItemPlayed(itemId, write.value)
-                                                               : m_api->setItemPlaybackPosition(itemId, 0);
+    QCoro::Task<void> task = write.kind == WriteKind::Favorite ? m_api->setItemFavorite(itemId, write.value != 0)
+        : write.kind == WriteKind::Played                      ? m_api->setItemPlayed(itemId, write.value != 0)
+                                                               : m_api->setItemPlaybackPosition(itemId, write.value);
     Async::runScoped(
         this, std::move(task), [this, itemId, write, generation]() { finishWrite(itemId, write, generation); },
         [this, itemId, write, generation](
@@ -557,14 +569,16 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
         // collapsed multi-episode row never claims every covered item is watched.
         if (!write.publish && write.kind == WriteKind::Played && write.value && revisionCurrent)
             keep(itemId, { .played = false });
-        emit errorOccurred(exceptionMessage(error));
+        // Not every source lets a position be set, and nobody asked for this one.
+        if (write.publish || write.kind != WriteKind::Position)
+            emit errorOccurred(exceptionMessage(error));
     } else if (publish) {
         if (write.kind == WriteKind::Favorite) {
-            keep(itemId, { .favorite = write.value });
+            keep(itemId, { .favorite = write.value != 0 });
         } else {
             m_unacceptedStops.remove(itemId);
             // Marking either way clears the position.
-            keep(itemId, { .played = write.value });
+            keep(itemId, { .played = write.value != 0 });
         }
     }
     if (!error && write.kind != WriteKind::Favorite)
