@@ -869,8 +869,16 @@ export function createSource(config, sourceHost) {
             "the viewer is told once and is back on the page");
         require(saves.count() <= 3, "a series is saved once, not once per episode");
 
-        for (const QByteArray path : { "/queue-show-2.mp4", "/queue-show-5.mp4", "/queue-show-0.mp4" })
+        const QString last = downloads.statusFor(item("queue-show-0")).value("id").toString();
+        downloads.pause(last);
+        for (const QByteArray path : { "/queue-show-2.mp4", "/queue-show-5.mp4" })
             finishEpisode(path);
+        waitUntil(
+            [&] { return episodeState("queue-show-2") == "complete" && episodeState("queue-show-5") == "complete"; },
+            "the other episodes arrive");
+        require(announced.size() == 1, "a series with a paused episode has not ended");
+        downloads.resume(last);
+        finishEpisode("/queue-show-0.mp4");
         waitUntil([&] { return announced.size() > 1; }, "the end of a series is announced");
         require(
             announced.size() == 2 && announced.back() == "Orbital Watch: 3 downloaded, 1 failed" && toasts.isEmpty(),

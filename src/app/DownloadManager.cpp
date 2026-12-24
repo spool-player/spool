@@ -610,7 +610,8 @@ void DownloadManager::announceBatch(const Job& ended)
     for (const auto& job : m_jobs) {
         if (job->batch != ended.batch)
             continue;
-        if (!job->stopped)
+        // A paused one can still arrive; the reason for the pause was said.
+        if (!job->stopped || job->state == QStringLiteral("paused"))
             return;
         done += job->state == QStringLiteral("complete");
         failed += job->state == QStringLiteral("failed");
