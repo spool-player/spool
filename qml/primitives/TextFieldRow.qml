@@ -76,8 +76,24 @@ T.Control {
         InputKeys.focus(field)
         Qt.inputMethod.show()
     }
+    function focusForCorrection() {
+        if (!editing)
+            focusRow()
+        if (focusEntersField && !Metrics.mobileLayout) {
+            field.selectAll()
+        } else {
+            field.deselect()
+            field.cursorPosition = field.length
+        }
+    }
     function activate() {
         focusField()
+    }
+
+    // Puts the clipboard in place of what is there.
+    function paste() {
+        field.selectAll()
+        field.paste()
     }
 
     // Only meaningful where the row is a real focus stop. Otherwise there is

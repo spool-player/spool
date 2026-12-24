@@ -560,8 +560,10 @@ void ScriptRequests::startQueuedHttp()
 void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
 {
     const int remaining = int(call->deadline.remainingTime());
-    if (remaining <= 0)
+    if (remaining <= 0) {
+        m_networkCause = "operation_timeout";
         return rejectWith(m_access->engine, call->reject, "network_error");
+    }
     if (!m_access->allows(call->request.url()))
         return rejectWith(m_access->engine, call->reject, "request_denied");
     QNetworkReply *reply;
@@ -625,8 +627,19 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
             return;
         }
         const int status = Http::status(reply);
-        if (status == 0 || (reply->error() != QNetworkReply::NoError && !Http::httpErrorResponse(reply)))
+        if (status == 0 || (reply->error() != QNetworkReply::NoError && !Http::httpErrorResponse(reply))) {
+            // Keep the cause local to this operation. Provider scripts deliberately
+            // allowlist transport codes, so changing the JS rejection loses it.
+            if (Http::timedOut(reply))
+                m_networkCause = "operation_timeout";
+            else if (reply->error() == QNetworkReply::SslHandshakeFailedError)
+                m_networkCause = "tls_error";
+            else if (reply->error() == QNetworkReply::HostNotFoundError)
+                m_networkCause = "host_not_found";
+            else
+                m_networkCause = nullptr;
             return rejectWith(engine, call->reject, "network_error");
+        }
         QJSValue response = engine->newObject();
         response.setProperty(QStringLiteral("status"), status);
         response.setProperty(QStringLiteral("body"), QString::fromUtf8(*buffer));
@@ -867,7 +880,8 @@ void ScriptOperation::reject(const QJSValue& error)
     if (m_settled)
         return;
     m_settled = true;
-    m_sink->reject(stable.constData());
+    m_sink->reject(
+        stable.constData(), m_access->loginDraft && stable == "network_error" ? m_requests.networkCause() : nullptr);
     release();
 }
 

@@ -32,6 +32,9 @@ public:
     struct ImageResource {
         QUrl url;
         QByteArray headers;
+        // A picture of the library, kept on disk apart for these headers.
+        // Playback previews are not kept.
+        bool keep = false;
     };
 
     // Public URLs need no credentials. Account-scoped resources are resolved

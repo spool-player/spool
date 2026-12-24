@@ -423,6 +423,16 @@ SPOOL_TEST_MAIN("provider-activation")
                 && failure(registry.callSource(a, "state")) == "source_unavailable",
             "interrupted identity sources cannot supply old authenticated media");
         picker = nullptr;
+        registry.retryAccount(a);
+        waitUntil(
+            [&] {
+                return registry.sourceRunning(a) || picker || row(registry, a).value("connectionState") == "locked";
+            },
+            "retry settles after the interruption");
+        require(registry.sourceRunning(a) && !picker
+                && QCoro::waitFor(registry.callSource(a, "state")).value("hadGrant").toBool(),
+            "retrying the unchanged source reuses its approved activation");
+        waitUntil([&] { return registry.sourceRunning(a2); }, "the same viewer's other server recovers too");
         QCoro::waitFor(registry.install(package("fixture.activation", "1.2.0")));
         authorizeSaved();
         const int authorizedPublications = publications;
@@ -466,9 +476,9 @@ export function createSource(config, host) {
         QCoro::waitFor(registry.install(package("fixture.activation", "1.5.0")));
         authorizeSaved();
         QCoro::waitFor(registry.uninstall("fixture.activation"));
-        require(revoked.count(a) == 4 && revoked.count(a2) == 4 && !hub.source(a) && !hub.source(a2),
+        require(revoked.count(a) == 5 && revoked.count(a2) == 5 && !hub.source(a) && !hub.source(a2),
             "uninstall revokes published identities before removing their source and account metadata");
-        require(restarting.count(a) == 3 && restarting.count(a2) == 3, "uninstall ends the wait permanently");
+        require(restarting.count(a) == 4 && restarting.count(a2) == 4, "uninstall ends the wait permanently");
     }
     QString owner, kid;
     {

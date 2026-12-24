@@ -15,5 +15,16 @@
 <key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
 <key>NSLocalNetworkUsageDescription</key><string>Spool connects to media servers on your home network so you can browse and play your library.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/><key>NSAllowsArbitraryLoads</key><true/></dict>
+<key>CFBundleDocumentTypes</key><array>
+<dict><key>CFBundleTypeName</key><string>Video</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.movie</string></array></dict>
+<dict><key>CFBundleTypeName</key><string>Audio</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.audio</string></array></dict>
+</array>
+<!-- The system does not know these containers, so it would not see them as video or audio. -->
+<key>UTImportedTypeDeclarations</key><array>
+<dict><key>UTTypeIdentifier</key><string>org.matroska.mkv</string><key>UTTypeDescription</key><string>Matroska video</string><key>UTTypeConformsTo</key><array><string>public.movie</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>mkv</string></array><key>public.mime-type</key><array><string>video/x-matroska</string></array></dict></dict>
+<dict><key>UTTypeIdentifier</key><string>org.matroska.mka</string><key>UTTypeDescription</key><string>Matroska audio</string><key>UTTypeConformsTo</key><array><string>public.audio</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>mka</string></array><key>public.mime-type</key><array><string>audio/x-matroska</string></array></dict></dict>
+<dict><key>UTTypeIdentifier</key><string>org.webmproject.webm</string><key>UTTypeDescription</key><string>WebM video</string><key>UTTypeConformsTo</key><array><string>public.movie</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>webm</string></array><key>public.mime-type</key><array><string>video/webm</string></array></dict></dict>
+</array>
+<key>LSSupportsOpeningDocumentsInPlace</key><true/>
 <key>ITSAppUsesNonExemptEncryption</key><false/>
 </dict></plist>

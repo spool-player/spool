@@ -151,6 +151,10 @@ FocusScope {
     // Grid position to restore across model resets (sort/filter/library
     // changes); the page itself is resident, so this survives navigation.
     property int savedIndex: shell ? Number(shell.routeArgs.focusIndex || 0) : 0
+    // savedIndex is further on than the listing has been read. Its pages are
+    // asked for until it is there, the listing ends, or the viewer moves.
+    property bool awaitingRow: false
+    readonly property int placeIndex: awaitingRow ? savedIndex : Math.max(0, grid.currentIndex)
     property bool navigationFocusVisible: true
     property bool pointerNavigationPending: false
     property var pendingScrollController: null
@@ -261,8 +265,29 @@ FocusScope {
             return
         Router.checkpoint({
                               libraryId: libraryId,
-                              focusIndex: Math.max(0, grid.currentIndex)
+                              focusIndex: placeIndex
                           })
+    }
+
+    function rememberPlace() {
+        Router.checkpoint(Object.assign({
+                                            focusIndex: placeIndex
+                                        }, App.browsePlace()))
+    }
+
+    // The listing this route was left on has replaced a later one: go to the
+    // row it was left at, now or once its rows arrive.
+    function returnToPlace(index) {
+        savedIndex = Math.max(0, index)
+        gridReveal.reset()
+        grid.restoreIndex()
+    }
+
+    function stopAwaitingRow() {
+        if (!awaitingRow)
+            return
+        awaitingRow = false
+        savedIndex = Math.min(savedIndex, Math.max(0, grid.currentIndex))
     }
 
     function currentLibraryModelIndex() {
@@ -973,6 +998,13 @@ FocusScope {
 
     Connections {
         target: Browse
+        function onPagingChanged() {
+            // The listing ended before the row it was left on: its last one.
+            if (root.awaitingRow && !Browse.loadingMore && !Browse.hasMore) {
+                root.awaitingRow = false
+                grid.restoreIndex()
+            }
+        }
         function onSeekMoved(row, settled) {
             root.jumpToRow(row)
         }
@@ -1008,7 +1040,7 @@ FocusScope {
             return
         const item = Browse.items.get(index)
         if (button === Qt.RightButton && root.shell) {
-            root.shell.openItemMenu(item, grid.itemAtIndex(index), itemMenuContext(false))
+            root.shell.openItemMenu(item, grid.itemAtIndex(index), itemMenuContext(index, false))
             return
         }
         const itemId = String(item.movieId || "")
@@ -1032,6 +1064,7 @@ FocusScope {
     function openDetailsAt(index) {
         if (index < 0 || index >= grid.count)
             return
+        awaitingRow = false
         savedIndex = index
         const item = Browse.items ? (Browse.items.get(index) || ({})) : ({})
         // browseRoute is empty because this page already is the browse route:
@@ -1048,6 +1081,8 @@ FocusScope {
     }
 
     function routeKey(key, phase, repeat) {
+        if (phase === "press" && InputKeys.isDirection(key))
+            stopAwaitingRow()
         if (barActive) {
             if (phase === "release")
                 return InputKeys.isDirection(key)
@@ -1141,6 +1176,7 @@ FocusScope {
     function beginPointerNavigation(controller) {
         if (controller)
             pendingScrollController = controller
+        stopAwaitingRow()
         pointerNavigationPending = true
         navigationFocusVisible = false
     }
@@ -1199,8 +1235,10 @@ FocusScope {
             grid.activate()
     }
 
-    function itemMenuContext(deferBackdrop) {
+    function itemMenuContext(index, deferBackdrop) {
         return {
+            model: Browse.items,
+            index: index,
             containerId: String(Browse.containerId || ""),
             containerTitle: String(Browse.title || ""),
             deferBackdropDismissal: deferBackdrop
@@ -1210,7 +1248,8 @@ FocusScope {
     function longPress() {
         if (!grid.activeFocus || grid.currentIndex < 0 || !hasShell())
             return false
-        return shell.openItemMenu(Browse.items.get(grid.currentIndex) || ({}), currentCard(), itemMenuContext(true))
+        return shell.openItemMenu(Browse.items.get(grid.currentIndex) || ({}), currentCard(), itemMenuContext(
+                                      grid.currentIndex, true))
     }
 
     function back() {
@@ -1545,7 +1584,7 @@ FocusScope {
                 onCountChanged: {
                     if (count <= 0)
                         currentIndex = -1
-                    else if (currentIndex < 0 || currentIndex >= count)
+                    else if (currentIndex < 0 || currentIndex >= count || (root.awaitingRow && root.savedIndex < count))
                         restoreIndex()
                     // The model notifies before the controller publishes the
                     // new cursor. In a sparse match set, a short page may
@@ -1568,8 +1607,10 @@ FocusScope {
                         artworkWindowThrottle.start()
                 }
                 onCurrentIndexChanged: {
-                    if (currentIndex >= 0)
+                    if (currentIndex >= 0) {
+                        root.awaitingRow = false
                         root.savedIndex = currentIndex
+                    }
                     letterBar.reveal()
                     requestPageIfNeeded()
                     routeCheckpoint.restart()
@@ -1619,8 +1660,16 @@ FocusScope {
                 onHoldStarted: Browse.prefetchNextPage()
 
                 function restoreIndex() {
-                    currentIndex = count > 0 ? Math.max(0, Math.min(root.savedIndex, count - 1)) : -1
+                    const target = root.savedIndex
+                    currentIndex = count > 0 ? Math.max(0, Math.min(target, count - 1)) : -1
+                    if (count > 0 && target >= count && (Browse.loadingMore || Browse.hasMore)) {
+                        root.savedIndex = target
+                        root.awaitingRow = true
+                    }
                     ensureCurrentVisible()
+                    // Added rows are announced while the view is still laying
+                    // them out, when it cannot scroll past the old end.
+                    Qt.callLater(ensureCurrentVisible)
                 }
                 function scheduleGeometryRelayout() {
                     if (!geometryRelayout.running)
@@ -1670,6 +1719,8 @@ FocusScope {
                     const visibleHead = firstLikelyVisibleIndex()
                     const visibleTail = Math.max(currentIndex, lastLikelyVisibleIndex())
                     Browse.prefetchVisibleRange(visibleHead, visibleTail)
+                    if (root.awaitingRow)
+                        Browse.prefetchNextPage()
                 }
 
                 function requestPageIfNeeded() {
@@ -1878,9 +1929,8 @@ FocusScope {
                     onActivated: (index, button) => root.activatePointerIndex(index, button)
                     onContextRequested: index => {
                         if (root.shell)
-                            root.shell.openItemMenu(Browse.items.get(index), grid.itemAtIndex(index), root.itemMenuContext(
-                                                        true))
-
+                            root.shell.openItemMenu(Browse.items.get(index), grid.itemAtIndex(index), root.itemMenuContext(index,
+                                                                                                                           true))
                     }
                     onContextGestureEnded: if (root.shell)
                                                root.shell.finishItemMenuOpeningGesture()

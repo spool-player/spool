@@ -31,7 +31,10 @@ public:
         QPromise<void> gate;
         bool completed = false;
         bool reject = false;
+        PlaybackReply reply;
     };
+    // Given to the reports sent from now on.
+    PlaybackReply reply;
     bool holdStart = false;
     bool holdProgress = false;
     bool holdStop = false;
@@ -54,7 +57,7 @@ public:
     {
         return context;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool) override
     {
         co_return PlaybackSession {};
     }
@@ -67,8 +70,8 @@ public:
         co_return std::vector<MovieItem> {};
     }
 
-    QCoro::Task<void> record(Kind kind, PlaybackSession session, qint64 ticks, bool paused, double rate, int volume,
-        bool muted, bool failed, bool hold)
+    QCoro::Task<PlaybackReply> record(Kind kind, PlaybackSession session, qint64 ticks, bool paused, double rate,
+        int volume, bool muted, bool failed, bool hold)
     {
         auto call = std::make_shared<Call>();
         call->kind = kind;
@@ -79,6 +82,7 @@ public:
         call->volume = volume;
         call->muted = muted;
         call->failed = failed;
+        call->reply = reply;
         call->gate.start();
         calls.push_back(call);
         if (hold)
@@ -86,19 +90,23 @@ public:
         call->completed = true;
         if (call->reject)
             throw std::runtime_error("fixture report failure");
+        co_return call->reply;
     }
-    QCoro::Task<void> reportPlaybackStart(PlaybackSession session, double rate, int volume, bool muted) override
+    QCoro::Task<PlaybackReply> reportPlaybackStart(
+        PlaybackSession session, double rate, int volume, bool muted) override
     {
-        co_await record(Start, std::move(session), 0, false, rate, volume, muted, false, holdStart);
+        co_return co_await record(Start, std::move(session), 0, false, rate, volume, muted, false, holdStart);
     }
-    QCoro::Task<void> reportPlaybackProgress(
+    QCoro::Task<PlaybackReply> reportPlaybackProgress(
         PlaybackSession session, qint64 ticks, bool paused, double rate, int volume, bool muted) override
     {
-        co_await record(Progress, std::move(session), ticks, paused, rate, volume, muted, false, holdProgress);
+        co_return co_await record(
+            Progress, std::move(session), ticks, paused, rate, volume, muted, false, holdProgress);
     }
-    QCoro::Task<void> reportPlaybackStopped(PlaybackSession session, qint64 ticks, bool failed, double rate) override
+    QCoro::Task<PlaybackReply> reportPlaybackStopped(
+        PlaybackSession session, qint64 ticks, bool failed, double rate) override
     {
-        co_await record(Stop, std::move(session), ticks, false, rate, 0, false, failed, holdStop);
+        co_return co_await record(Stop, std::move(session), ticks, false, rate, 0, false, failed, holdStop);
     }
     void release(size_t index, bool reject = false)
     {
@@ -302,6 +310,91 @@ void retryOrdering()
     source.release(9);
 }
 
+// A source sees why and when even when the report that said so failed.
+void reasonsSurviveRetries()
+{
+    ReportingSource source;
+    source.holdProgress = true;
+    PlaybackReporter reporter(&source);
+    reporter.start(session(), 1, 100, false);
+    require(source.calls[0]->session.report.deviceAtMs > 0, "a start carries this device's clock");
+    reporter.reportProgress(1, true, 1, 100, false, QStringLiteral("pause"), true, 600);
+    const auto first = source.calls[1]->session.report;
+    require(first.reason == QStringLiteral("pause") && first.buffering == true && first.runtimeTicks == 600
+            && first.deviceAtMs > 0,
+        "a report carries what the player said");
+    reporter.reportProgress(2, true, 1, 100, false);
+    source.release(1, true);
+    waitUntil([&] { return source.calls.size() == 3; }, "the waiting tick follows the failed pause");
+    require(source.calls[2]->ticks == 2 && source.calls[2]->session.report.reason == QStringLiteral("pause")
+            && source.calls[2]->session.report.buffering == false,
+        "a tick that overtakes a failed pause still says there was one");
+    source.release(2, true);
+    waitUntil([&] { return reporter.retryingProgress(); }, "the second failure backs off");
+    const qint64 sampledAt = source.calls[2]->session.report.deviceAtMs;
+    waitUntil([&] { return source.calls.size() == 4; }, "the retry goes out");
+    require(source.calls[3]->session.report.deviceAtMs == sampledAt
+            && source.calls[3]->session.report.reason == QStringLiteral("pause"),
+        "a report sent again keeps its reason and the time of its position");
+    source.release(3);
+    waitUntil([&] { return source.calls[3]->completed; }, "the retry is accepted");
+    reporter.reportProgress(3, true, 1, 100, false);
+    require(source.calls[4]->session.report.reason == QStringLiteral("tick"), "an accepted reason is not repeated");
+    source.release(4);
+    reporter.stop(4, false, 1, false, QStringLiteral("advance"));
+    require(source.calls[5]->session.report.transition == QStringLiteral("advance")
+            && source.calls[5]->session.report.runtimeTicks == 600,
+        "a stop says what follows and repeats the known length");
+}
+
+// A report that waits is replaced by the next one, but not its reason.
+void reasonsSurviveWaiting()
+{
+    ReportingSource source;
+    source.holdStart = true;
+    PlaybackReporter reporter(&source);
+    reporter.start(session(), 1, 100, false);
+    reporter.reportProgress(1, true, 1, 100, false, QStringLiteral("pause"));
+    reporter.reportProgress(2, true, 1, 100, false);
+    require(source.calls.size() == 1, "progress waits for the start");
+    source.release(0);
+    waitUntil([&] { return source.calls.size() == 2; }, "the waiting report follows the start");
+    require(source.calls[1]->ticks == 2 && source.calls[1]->session.report.reason == QStringLiteral("pause"),
+        "a tick that overtakes a waiting pause still says there was one");
+}
+
+void sourceEndsPlay()
+{
+    ReportingSource source;
+    PlaybackReporter reporter(&source);
+    int ended = 0;
+    std::vector<quint64> states;
+    QObject::connect(&reporter, &PlaybackReporter::endedBySource, &reporter, [&](const QVariantMap&) {
+        ++ended;
+        source.holdStop = true;
+        reporter.stop(10, false);
+    });
+    QObject::connect(&reporter, &PlaybackReporter::userStateReceived, &reporter,
+        [&](const QString&, const UserState&, quint64 stop) { states.push_back(stop); });
+    reporter.start(session(), 1, 100, false);
+    source.reply = { QVariantMap { { QStringLiteral("code"), QStringLiteral("over") } }, UserState { true, {}, {} } };
+    reporter.reportProgress(10, false, 1, 100, false);
+    require(ended == 1 && source.calls.size() == 3 && source.calls[2]->kind == ReportingSource::Stop,
+        "an ended play sends its one stop");
+    bool settled = false;
+    QObject::connect(&reporter, &PlaybackReporter::stopSettled, &reporter, [&](quint64) { settled = true; });
+    source.release(2, true);
+    waitUntil([&] { return settled; }, "a refused stop of an ended play is given up, not retried");
+    require(ended == 1 && source.calls.size() == 3, "an ended play ends once");
+
+    source.holdStop = false;
+    source.reply = {};
+    reporter.start(session(), 1, 100, false);
+    source.reply = { {}, UserState { {}, {}, 5 } };
+    const auto stop = reporter.stop(20, false);
+    require(states == std::vector<quint64> { 0, stop }, "a state says which stop it answers");
+}
+
 void destructionDuringReport()
 {
     for (const bool holdStart : { false, true }) {
@@ -342,6 +435,9 @@ SPOOL_TEST_MAIN("playback-reporter")
     orderedStopsAndContextReplacement();
     acceptedStops();
     retryOrdering();
+    reasonsSurviveRetries();
+    reasonsSurviveWaiting();
+    sourceEndsPlay();
     destructionDuringReport();
     std::cout << "playback-reporter: cadence, barriers, stop races and teardown passed\n";
     return EXIT_SUCCESS;

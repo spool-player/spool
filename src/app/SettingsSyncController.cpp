@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QPointer>
 #include <QScopeGuard>
 #include <algorithm>
@@ -231,7 +232,7 @@ bool SettingsSyncController::accountActive() const
 bool SettingsSyncController::keyEnabled(const QString& key, const QVariant& value) const
 {
     const auto *spec = findSettingSpec(key);
-    if (!spec || !settingSupportedOnPlatform(*spec))
+    if (!spec || !settingSupportedOnPlatform(*spec) || !m_settings->settingReadable(key))
         return false;
     const auto policy = settingSyncPolicy(*spec, value);
     if (policy == SettingSyncPolicy::Never)
@@ -402,10 +403,13 @@ QString SettingsSyncController::status() const
             return QStringLiteral("offline");
         if (!m_problem.isEmpty() || !m_nativeProblem.isEmpty() || !m_storageProblem.isEmpty())
             return QStringLiteral("error");
+        if (!m_conflicts.isEmpty())
+            return QStringLiteral("conflict");
         if (busy())
             return QStringLiteral("syncing");
-        for (const auto& value : m_keys)
-            if (value.toMap().contains(QStringLiteral("intent")))
+        for (auto it = m_keys.cbegin(); it != m_keys.cend(); ++it)
+            if (it.value().toMap().contains(QStringLiteral("intent"))
+                && keyEnabled(it.key(), m_settings->value(it.key())))
                 return QStringLiteral("pending");
         return QStringLiteral("synced");
     }
@@ -441,6 +445,8 @@ QString SettingsSyncController::summary() const
         return tr("Could not sync settings. Your local settings are kept.");
     if (state == QStringLiteral("syncing"))
         return tr("Synchronizing settings…");
+    if (state == QStringLiteral("conflict"))
+        return tr("Some settings changed on both devices. Choose which values to keep.");
     if (state == QStringLiteral("pending"))
         return tr("Local changes are waiting to sync.");
     return tr("Settings sync is up to date.");
@@ -561,29 +567,28 @@ void SettingsSyncController::restoreLedger(const QString& serialized)
         }
         if (!intent.isEmpty() && !valueSupported(it.key(), intent.value(QStringLiteral("value"))))
             row.remove(QStringLiteral("intent"));
-        if (!m_enabled || !keyEnabled(it.key(), m_settings->value(it.key()))) {
-            row.remove(QStringLiteral("intent"));
+        if (!m_enabled || !keyEnabled(it.key(), m_settings->value(it.key())))
             row.insert(QStringLiteral("bootstrap"), true);
-            m_replica.remove(it.key());
-        }
         m_keys.insert(it.key(), row);
     }
 }
 
-void SettingsSyncController::resetKey(const QString& key, bool cancelApplications)
+void SettingsSyncController::resetKey(const QString& key)
 {
+    // Keep the last observed account entry and any pending local edit.
+    // When sync resumes, compare both against that baseline before writing.
     auto row = m_keys.value(key).toMap();
-    row.remove(QStringLiteral("intent"));
     row.remove(QStringLiteral("policyPaused"));
     row.insert(QStringLiteral("bootstrap"), true);
+    row.insert(QStringLiteral("rejoining"), true);
     m_keys.insert(key, row);
-    m_replica.remove(key);
+    m_conflicts.remove(key);
     m_deferred.remove(key);
     m_confirmed.remove(key);
+    // A deletion while paused is local until the viewer chooses how to rejoin.
     if (key == AudioFilterKey)
         resetLibrary();
-    if (cancelApplications)
-        m_settings->cancelRemoteApplications(key);
+    m_settings->cancelRemoteApplications(key);
 }
 
 void SettingsSyncController::resetLibrary()
@@ -673,6 +678,7 @@ void SettingsSyncController::selectAccount(const QString& id)
         cleared.insert(stateKey(m_accountId), QString());
     m_settings->cancelRemoteApplications();
     m_accountId = id;
+    m_conflicts.clear();
     m_keys.clear();
     m_replica.clear();
     resetLibrary();
@@ -733,6 +739,96 @@ void SettingsSyncController::resetSettingOverrides()
         resetKey(it.key());
     persistControls(serializedLedger());
     emit changed();
+}
+
+QVariantMap SettingsSyncController::settingConflicts() const
+{
+    QVariantMap choices;
+    if (m_conflicts.isEmpty() || m_conflictsDeferred || !accountActive())
+        return choices;
+    for (auto it = m_conflicts.cbegin(); it != m_conflicts.cend(); ++it) {
+        const auto& spec = *findSettingSpec(it.key());
+        const auto label = [&spec](const QVariant& value) {
+            if (spec.type == SettingType::Toggle)
+                return value.toBool() ? tr("On") : tr("Off");
+            const auto text = value.toString();
+            if (spec.target == SettingTarget::AudioLanguage || spec.target == SettingTarget::SubtitleLanguage) {
+                if (text.isEmpty())
+                    return spec.target == SettingTarget::AudioLanguage ? tr("Use subtitle language")
+                                                                       : tr("Any language");
+                return QLocale::languageToString(QLocale::codeToLanguage(text));
+            }
+            for (qsizetype i = 0; i < spec.choiceCount; ++i)
+                if (text == QLatin1String(spec.choices[i].value))
+                    return QString::fromUtf8(spec.choices[i].label)
+                        .replace(QStringLiteral("%1"), tr("preferred language"));
+            return text.isEmpty() ? tr("Default") : text + QString::fromUtf8(spec.unit);
+        };
+        const auto intent = m_keys.value(it.key()).toMap().value(QStringLiteral("intent")).toMap();
+        choices.insert(it.key(),
+            QVariantMap { { QStringLiteral("title"), QString::fromUtf8(spec.title) },
+                { QStringLiteral("device"), label(intent.value(QStringLiteral("value"))) },
+                { QStringLiteral("account"), label(it->value) } });
+    }
+    return choices;
+}
+
+void SettingsSyncController::deferSettingConflicts()
+{
+    m_conflictsDeferred = true;
+    emit changed();
+}
+
+void SettingsSyncController::resolveSettingConflicts(const QStringList& keys, bool keepDevice)
+{
+    // Record one answer for the displayed setting or the remaining group
+    // in a single save. Read again before sending any local winners.
+    const auto before = m_conflicts.size();
+    for (const auto& key : keys) {
+        if (!m_conflicts.contains(key))
+            continue;
+        const auto observed = m_conflicts.take(key);
+        auto row = m_keys.value(key).toMap();
+        if (!keepDevice)
+            row.remove(QStringLiteral("intent"));
+        if (observed.clock.isEmpty())
+            row.insert(QStringLiteral("nativeValue"), observed.value);
+        else
+            m_replica.insert(key, observed);
+        m_keys.insert(key, row);
+    }
+    if (before == m_conflicts.size())
+        return;
+    persistControls(serializedLedger());
+    emit changed();
+}
+
+bool SettingsSyncController::needsChoice(const QString& key, QVariantMap& row, const Doc::Entry& observed)
+{
+    const auto intent = row.value(QStringLiteral("intent")).toMap();
+    if (intent.isEmpty())
+        return false;
+    const auto local = intent.value(QStringLiteral("value"));
+    const bool native = observed.clock.isEmpty();
+    const auto previous = native ? row.value(QStringLiteral("nativeValue")) : m_replica.value(key).value;
+    // An edit during first sign-in still wins its in-flight read. A setting
+    // that sync left and rejoined has no such authority over an unseen account
+    // value, however often it is edited before the viewer answers.
+    bool changed = row.value(QStringLiteral("rejoining")).toBool();
+    if (previous.isValid())
+        changed = native ? previous != observed.value : Doc::compareStamps(observed, m_replica.value(key)) > 0;
+    if (!native && row.value(QStringLiteral("sent")).toMap() == entryMap(observed))
+        changed = false;
+    if (local == observed.value || (changed && local == previous)) {
+        row.remove(QStringLiteral("intent"));
+        return false;
+    }
+    if (!changed)
+        return false;
+    if (!m_conflicts.contains(key) || m_conflicts.value(key).value != observed.value)
+        m_conflictsDeferred = false;
+    m_conflicts.insert(key, observed);
+    return true;
 }
 
 bool SettingsSyncController::audioFilterRecoveryAvailable() const
@@ -889,6 +985,7 @@ void SettingsSyncController::reconcileAccounts()
             }
         } else if (!found && m_registry->restored()) {
             invalidate();
+            m_conflicts.clear();
             m_keys.clear();
             m_replica.clear();
             resetLibrary();
@@ -931,6 +1028,8 @@ void SettingsSyncController::refresh()
 
 void SettingsSyncController::retry()
 {
+    if (std::exchange(m_conflictsDeferred, false))
+        emit changed();
     if (m_loadFailed) {
         Async::runScoped(
             this, loadLocalAsync(), [this] { schedule(0, true); }, [this](const std::exception_ptr&) { loadFailed(); },
@@ -1021,7 +1120,6 @@ void SettingsSyncController::setIntent(const QString& key, const QVariant& value
         const auto entry = Doc::makeEntry(value, m_counter);
         m_counter = entry.clock;
         intent.insert(QStringLiteral("entry"), entryMap(entry));
-        m_replica.insert(key, entry);
     }
     row.insert(QStringLiteral("intent"), intent);
     m_keys.insert(key, row);
@@ -1041,29 +1139,31 @@ QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values
         row.insert(QStringLiteral("generation"), QString::number(keyGeneration(it.key()) + 1));
         m_keys.insert(it.key(), row);
         m_deferred.remove(it.key());
+        m_conflicts.remove(it.key());
         if (it.key() == AudioFilterKey) {
             // The library cycle stamps what changed against what it last composed.
             m_libraryConfirmed = false;
             continue;
         }
-        if (!m_enabled || m_accountId.isEmpty() || !keyEnabled(it.key(), it.value())) {
-            resetKey(it.key(), false);
-            if (spec->syncPolicy == SettingSyncPolicy::PortableDefault
-                && settingSyncPolicy(*spec, it.value()) == SettingSyncPolicy::DeviceOptIn) {
-                auto paused = m_keys.value(it.key()).toMap();
-                paused.insert(QStringLiteral("policyPaused"), true);
-                m_keys.insert(it.key(), paused);
-            }
+        if (m_accountId.isEmpty())
+            continue;
+        const bool enabled = keyEnabled(it.key(), it.value());
+        // A device-only font is an automatic policy change. Returning to a
+        // portable font still takes the remote baseline unless explicitly excluded.
+        const bool deviceFont = !enabled && spec->syncPolicy == SettingSyncPolicy::PortableDefault
+            && !m_overrides.value(m_accountId).toMap().contains(it.key())
+            && settingSyncPolicy(*spec, it.value()) == SettingSyncPolicy::DeviceOptIn;
+        if (deviceFont || (enabled && row.value(QStringLiteral("policyPaused")).toBool())) {
+            row.remove(QStringLiteral("intent"));
+            row.insert(QStringLiteral("bootstrap"), true);
+            row.insert(QStringLiteral("policyPaused"), deviceFont);
+            m_keys.insert(it.key(), row);
+            m_replica.remove(it.key());
+            m_confirmed.remove(it.key());
             continue;
         }
-        if (row.value(QStringLiteral("policyPaused")).toBool()) {
-            // Returning from a device font is a policy re-enable, not a new
-            // clocked preference that may defeat the requested remote baseline.
-            resetKey(it.key(), false);
-            continue;
-        }
-        const bool provisional
-            = row.value(QStringLiteral("bootstrap"), true).toBool() || backend(it.key()) == QStringLiteral("none");
+        const bool provisional = !m_enabled || !enabled || row.value(QStringLiteral("bootstrap"), true).toBool()
+            || backend(it.key()) == QStringLiteral("none");
         setIntent(it.key(), it.value(), provisional);
     }
     return serializedLedger();
@@ -1121,8 +1221,8 @@ QVariantMap SettingsSyncController::applications(const QVariantMap& candidates)
 {
     QVariantMap apply;
     for (auto it = candidates.cbegin(); it != candidates.cend(); ++it) {
-        if (!keyEnabled(it.key(), m_settings->value(it.key())) || !keyEnabled(it.key(), it.value())
-            || !valueSupported(it.key(), it.value()))
+        if (m_conflicts.contains(it.key()) || !keyEnabled(it.key(), m_settings->value(it.key()))
+            || !keyEnabled(it.key(), it.value()) || !valueSupported(it.key(), it.value()))
             continue;
         const auto intent = m_keys.value(it.key()).toMap().value(QStringLiteral("intent")).toMap();
         if (!intent.isEmpty() && intent.value(QStringLiteral("value")) != it.value())
@@ -1247,6 +1347,14 @@ QCoro::Task<void> SettingsSyncController::nativeCycle(Token token)
             m_replica.remove(key);
         }
         const bool bootstrap = row.value(QStringLiteral("bootstrap"), true).toBool();
+        if (bootstrap && observed.contains(field) && needsChoice(key, row, { observed.value(field), {}, {} }))
+            continue;
+        if (observed.contains(field) && valueSupported(key, observed.value(field)))
+            row.insert(QStringLiteral("nativeValue"), observed.value(field));
+        else
+            row.remove(QStringLiteral("nativeValue"));
+        m_conflicts.remove(key);
+        row.remove(QStringLiteral("rejoining"));
         row.insert(QStringLiteral("bootstrap"), false);
         m_keys.insert(key, row);
         auto intent = row.value(QStringLiteral("intent")).toMap();
@@ -1276,7 +1384,7 @@ QCoro::Task<void> SettingsSyncController::nativeCycle(Token token)
         if (!spec.nativePreference[0])
             continue;
         const auto key = QString::fromLatin1(spec.key);
-        if (backend(key) != QStringLiteral("native") || m_editing.contains(key)
+        if (backend(key) != QStringLiteral("native") || m_editing.contains(key) || m_conflicts.contains(key)
             || !keyEnabled(key, m_settings->value(key)))
             continue;
         const auto intent = m_keys.value(key).toMap().value(QStringLiteral("intent")).toMap();
@@ -1312,6 +1420,7 @@ QCoro::Task<void> SettingsSyncController::nativeCycle(Token token)
             continue;
         auto row = m_keys.value(it.key()).toMap();
         row.remove(QStringLiteral("intent"));
+        row.insert(QStringLiteral("nativeValue"), actual.value(field));
         m_keys.insert(it.key(), row);
         acknowledged.insert(it.key());
     }
@@ -1332,17 +1441,21 @@ void SettingsSyncController::observeDocument(const Entries& observed, const QMap
     m_counter = Doc::maximumClock(observed, m_counter);
     for (const auto& spec : settingSpecs()) {
         const auto key = QString::fromLatin1(spec.key);
-        if (backend(key) != QStringLiteral("spool") || !keyEnabled(key, m_settings->value(key))) {
-            m_replica.remove(key);
+        if (backend(key) != QStringLiteral("spool") || !keyEnabled(key, m_settings->value(key)))
             continue;
-        }
         auto row = m_keys.value(key).toMap();
         if (row.value(QStringLiteral("backend")).toString() != QStringLiteral("spool")) {
             row.insert(QStringLiteral("backend"), QStringLiteral("spool"));
+            row.remove(QStringLiteral("nativeValue"));
             row.insert(QStringLiteral("bootstrap"), true);
         }
         const bool bootstrap = row.value(QStringLiteral("bootstrap"), true).toBool();
         if (bootstrap) {
+            if (observed.contains(key) && needsChoice(key, row, observed.value(key)))
+                continue;
+            row.remove(QStringLiteral("sent"));
+            row.remove(QStringLiteral("rejoining"));
+            m_conflicts.remove(key);
             m_replica.remove(key);
             if (observed.contains(key))
                 m_replica.insert(key, observed.value(key));
@@ -1384,15 +1497,18 @@ SettingsSyncController::Entries SettingsSyncController::documentToWrite(const En
             continue;
         }
         if (backend(key) != QStringLiteral("spool") || !keyEnabled(key, m_settings->value(key))
-            || m_editing.contains(key))
+            || m_editing.contains(key) || m_conflicts.contains(key))
             continue;
-        const auto entry = m_replica.constFind(key);
+        const auto intent = m_keys.value(key).toMap().value(QStringLiteral("intent")).toMap();
+        const auto entry = intent.contains(QStringLiteral("entry"))
+            ? mapEntry(intent.value(QStringLiteral("entry")).toMap())
+            : m_replica.value(key);
         // A system font without explicit opt-in is carried only from this
         // latest server read; it must never be repaired from a retained copy.
-        if (entry == m_replica.cend() || !keyEnabled(key, entry->value))
+        if (entry.clock.isEmpty() || !keyEnabled(key, entry.value))
             continue;
-        if (!result.contains(key) || Doc::compareStamps(*entry, result.value(key)) > 0)
-            result.insert(key, *entry);
+        if (!result.contains(key) || Doc::compareStamps(entry, result.value(key)) > 0)
+            result.insert(key, entry);
     }
     return result;
 }
@@ -1410,7 +1526,10 @@ bool SettingsSyncController::deviceDocumentAllowed() const
 
 bool SettingsSyncController::deviceDocumentDeletionPending() const
 {
-    return !deviceDocumentAllowed() && m_storageAvailable
+    // A read failure alone cannot revoke consent. Explicit opt-outs still do.
+    const bool revoked = !m_enabled || !audioFilterRecoveryEnabled()
+        || !m_overrides.value(m_accountId).toMap().value(AudioFilterKey, true).toBool();
+    return revoked && m_storageAvailable
         && m_audioFilterRecovery.value(m_accountId).toMap().contains(QStringLiteral("key"));
 }
 
@@ -1827,7 +1946,7 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
         QMap<QString, quint64> captured;
         for (auto it = desired.cbegin(); it != desired.cend(); ++it)
             if (backend(it.key()) == QStringLiteral("spool") && keyEnabled(it.key(), m_settings->value(it.key()))
-                && !m_editing.contains(it.key()))
+                && !m_editing.contains(it.key()) && !m_conflicts.contains(it.key()))
                 captured.insert(it.key(), keyGeneration(it.key()));
         bool conflict = false;
         if (needsWrite) {
@@ -1836,6 +1955,16 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
                 if (response && response->revision.isEmpty())
                     throw std::runtime_error("missing_storage_revision");
                 revision = response ? response->revision : QString();
+            }
+            // A pause can cancel the reply after the account accepted the
+            // write. Keep the sent stamp across later edits and the pause.
+            for (auto it = captured.cbegin(); it != captured.cend(); ++it) {
+                auto row = m_keys.value(it.key()).toMap();
+                const auto sent = row.value(QStringLiteral("intent")).toMap().value(QStringLiteral("entry"));
+                if (sent.isValid() && sent.toMap() == entryMap(desired.value(it.key()))) {
+                    row.insert(QStringLiteral("sent"), sent);
+                    m_keys.insert(it.key(), row);
+                }
             }
             try {
                 co_await m_storage->write(m_accountId, DocumentId, encoded, revision);
@@ -1870,6 +1999,7 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
                     || Doc::compareStamps(mapEntry(intent.value(QStringLiteral("entry")).toMap()), *entry) != 0))
                 continue;
             row.remove(QStringLiteral("intent"));
+            row.remove(QStringLiteral("sent"));
             m_keys.insert(it.key(), row);
             if (keyEnabled(it.key(), actual->value) && valueSupported(it.key(), actual->value))
                 acknowledged.insert(it.key());

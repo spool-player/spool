@@ -28,6 +28,11 @@ UserItemStateController::UserItemStateController(UserItemStateSink *sink, Browse
     m_refreshTimer.setSingleShot(true);
     m_refreshTimer.setInterval(500);
     connect(&m_refreshTimer, &QTimer::timeout, this, &UserItemStateController::refreshChanged);
+    m_staleTimer.setSingleShot(true);
+    m_staleTimer.setInterval(5000);
+    connect(&m_staleTimer, &QTimer::timeout, this, &UserItemStateController::startAccountRefresh);
+    if (m_reporter)
+        connect(m_reporter, &PlaybackReporter::userStateReceived, this, &UserItemStateController::applySourceState);
 }
 
 void UserItemStateController::applyResumeTicks(const QString& itemId, qint64 positionTicks)
@@ -228,6 +233,8 @@ void UserItemStateController::forgetAccount(const QString& accountId)
     m_unacceptedStops.removeIf(owned);
     m_settling.removeIf(owned);
     m_waitingChanges.removeIf([&](const auto& id) { return SourceHub::belongsTo(id, accountId); });
+    m_changedAccounts.remove(accountId);
+    m_staleAccounts.remove(accountId);
     m_refreshGeneration.invalidate();
 }
 
@@ -243,6 +250,60 @@ void UserItemStateController::refreshFromSource()
 {
     m_allChanged = true;
     scheduleRefresh();
+}
+
+void UserItemStateController::refreshAccount(const QString& accountId)
+{
+    m_staleAccounts.insert(accountId);
+    if (!m_staleTimer.isActive())
+        startAccountRefresh();
+}
+
+void UserItemStateController::startAccountRefresh()
+{
+    if (m_staleAccounts.isEmpty())
+        return;
+    m_changedAccounts.unite(std::exchange(m_staleAccounts, {}));
+    m_staleTimer.start();
+    scheduleRefresh();
+}
+
+bool UserItemStateController::applySourceState(const QString& itemId, const UserState& state, quint64 acceptedStop)
+{
+    if (itemId.isEmpty() || unsaved(itemId, acceptedStop))
+        return false;
+    const QPointer<UserItemStateController> guard(this);
+    if (state.favorite)
+        applyFavorite(itemId, *state.favorite);
+    // Marking either way clears the position and takes the item out of
+    // Continue Watching, so "not watched, at 12:00" is only the position.
+    const bool partway = !state.played.value_or(false) && state.resumeTicks.value_or(0) > 0;
+    if (guard && state.played && !partway)
+        applyPlayed(itemId, *state.played);
+    if (guard && state.resumeTicks)
+        applyResumeTicks(itemId, *state.resumeTicks);
+    if (!guard)
+        return false;
+    // The source's word, not this session's: a later listing may correct it.
+    release([&itemId](const QString& id) { return id == itemId; });
+    // Applying it retired a refresh already on its way.
+    scheduleRefresh();
+    return true;
+}
+
+bool UserItemStateController::noteSourceState(const QString& itemId, const UserState& state)
+{
+    const QPointer<UserItemStateController> guard(this);
+    const bool applied = applySourceState(itemId, state);
+    if (!guard)
+        return false;
+    const bool rowsKept = (!state.played && !state.resumeTicks)
+        || (!state.played.value_or(false) && state.resumeTicks.value_or(0) > 0 && m_home
+            && m_home->showsResumeItem(itemId));
+    if (applied && rowsKept)
+        return true;
+    noteSourceChange(itemId);
+    return false;
 }
 
 void UserItemStateController::setRefreshHeld(bool held)
@@ -282,12 +343,12 @@ bool UserItemStateController::writesPending() const
     return visible(m_pendingWrites) || visible(m_pendingPlaybackWatched);
 }
 
-bool UserItemStateController::unsaved(const QString& itemId) const
+bool UserItemStateController::unsaved(const QString& itemId, quint64 acceptedStop) const
 {
     return m_pendingWrites.contains(itemId) || m_settling.contains(itemId)
         || std::any_of(m_pendingPlaybackWatched.cbegin(), m_pendingPlaybackWatched.cend(),
             [&itemId](const PendingPlaybackWatched& pending) { return pending.coveredIds.contains(itemId); })
-        || m_unacceptedStops.contains(itemId);
+        || m_unacceptedStops.value(itemId, acceptedStop) != acceptedStop;
 }
 
 void UserItemStateController::release(const std::function<bool(const QString&)>& released)
@@ -300,7 +361,8 @@ void UserItemStateController::release(const std::function<bool(const QString&)>&
 
 void UserItemStateController::scheduleRefresh()
 {
-    if (!m_refreshHeld && !m_refreshTimer.isActive() && (m_allChanged || !m_waitingChanges.isEmpty()))
+    if (!m_refreshHeld && !m_refreshTimer.isActive()
+        && (m_allChanged || !m_changedAccounts.isEmpty() || !m_waitingChanges.isEmpty()))
         m_refreshTimer.start();
 }
 
@@ -309,16 +371,21 @@ void UserItemStateController::refreshChanged()
     if (m_refreshHeld)
         return;
     const bool all = std::exchange(m_allChanged, false);
+    const auto accounts = std::exchange(m_changedAccounts, {});
     auto changed = m_waitingChanges;
     changed.removeIf([this](const QString& id) { return unsaved(id); });
-    if (!all && changed.isEmpty())
+    if (!all && accounts.isEmpty() && changed.isEmpty())
         return;
-    const auto refresh = [guard = QPointer(this), all, changed, generation = m_refreshGeneration.current()](
+    const auto refresh = [guard = QPointer(this), all, accounts, changed, generation = m_refreshGeneration.current()](
                              const auto& received) {
         if (!guard || !guard->m_refreshGeneration.isCurrent(generation))
             return;
-        const auto ready
-            = [&](const QString& id) { return (all || changed.contains(id)) && received(id) && !guard->unsaved(id); };
+        const auto ready = [&](const QString& id) {
+            return (all || changed.contains(id)
+                       || std::ranges::any_of(
+                           accounts, [&](const QString& account) { return SourceHub::belongsTo(id, account); }))
+                && received(id) && !guard->unsaved(id);
+        };
         guard->release(ready);
         guard->m_waitingChanges.removeIf(ready);
         if (guard->m_content)

@@ -424,6 +424,10 @@ FocusScope {
             return true
         if (InputKeys.isBack(key, false))
             return routeBack(phase, repeat)
+        // The press may have opened a text field, which now gets the keys. It
+        // still has to end here, or the next one counts as already held.
+        if (phase === "release" && armedTarget && key === armedKey)
+            return releaseAccept(key, repeat)
         if (routeTypeAhead(event, key, phase))
             return true
         // A focused field keeps the horizontal keys, which move its caret, but
