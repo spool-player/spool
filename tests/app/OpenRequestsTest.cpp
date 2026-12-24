@@ -32,8 +32,13 @@ SPOOL_TEST_MAIN("open-requests")
     QCoreApplication app(argc, argv);
     QTemporaryDir directory;
     require(directory.isValid(), "fixture directory");
+#ifdef Q_OS_WIN
+    const QString hardName = QStringLiteral("film #1 100%.mkv");
+#else
+    const QString hardName = QStringLiteral("a:b.mkv");
+#endif
     const auto file = [&](const QString& name) { return QUrl::fromLocalFile(directory.filePath(name)); };
-    for (const QString& name : { QStringLiteral("film one.mkv"), QStringLiteral("a:b.mkv") })
+    for (const QString& name : { QStringLiteral("film one.mkv"), hardName })
         require(QFile(directory.filePath(name)).open(QIODevice::WriteOnly), "media fixture");
     const auto parse = [&](const QStringList& arguments) {
         return parseOpenArguments(QStringList { QStringLiteral("spool") } + arguments, directory.path());
@@ -46,8 +51,12 @@ SPOOL_TEST_MAIN("open-requests")
     require(parse({ file(QStringLiteral("film one.mkv")).toString(QUrl::FullyEncoded) }).urls
             == QList<QUrl> { file(QStringLiteral("film one.mkv")) },
         "a file manager's file URL names the same file as its path");
-    require(parse({ QStringLiteral("a:b.mkv") }).urls == QList<QUrl> { file(QStringLiteral("a:b.mkv")) },
-        "a file on disk is never read as a URL scheme");
+    require(parse({ hardName }).urls == QList<QUrl> { file(hardName) }, "a file name keeps its literal punctuation");
+#ifdef Q_OS_WIN
+    for (const QString& path : { QStringLiteral(R"(C:\Videos\a.mkv)"), QStringLiteral("C:/Videos/a.mkv") })
+        require(parse({ path }).urls == QList<QUrl> { QUrl::fromLocalFile(QStringLiteral("C:/Videos/a.mkv")) },
+            "a drive letter is never read as a URL scheme");
+#endif
     require(parse({ QStringLiteral("nonsense") }).urls == QList<QUrl> { file(QStringLiteral("nonsense")) },
         "a name that does not exist reaches the shell, which says so");
     require(parse({ QStringLiteral("ftp://media.example/a.mkv") }).urls
@@ -122,13 +131,13 @@ SPOOL_TEST_MAIN("open-requests")
     int arrivals = 0;
     QObject::connect(&requests, &OpenRequests::arrived, &app, [&] { ++arrivals; });
     // Finder and iOS send one event per file.
-    for (const QString& name : { QStringLiteral("film one.mkv"), QStringLiteral("a:b.mkv") }) {
+    for (const QString& name : { QStringLiteral("film one.mkv"), hardName }) {
         QFileOpenEvent event(file(name));
         QCoreApplication::sendEvent(&app, &event);
     }
     require(requests.take().isEmpty(), "a request is not handed over in parts");
     waitFor(arrivals, 1, "files opened together arrive once");
-    require(requests.take() == QVariantList { file(QStringLiteral("film one.mkv")), file(QStringLiteral("a:b.mkv")) }
+    require(requests.take() == QVariantList { file(QStringLiteral("film one.mkv")), file(hardName) }
             && requests.take().isEmpty(),
         "they are handed over together, and once");
     return 0;

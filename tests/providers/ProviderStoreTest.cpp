@@ -4,7 +4,9 @@
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "provider/ProviderRegistry.h"
-#ifdef Q_OS_LINUX
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#elif defined(Q_OS_LINUX)
 #include "LentFiles.h"
 #endif
 
@@ -731,20 +733,41 @@ SPOOL_TEST_MAIN("provider-store")
             "the consent inspection path also refuses nonregular files before opening them");
 #endif
 #ifdef Q_OS_LINUX
-        // Another app may lend a provider's file, and may lend it only once.
+        const QString lentId = QStringLiteral("fixture.lent");
+        const QByteArray lentBytes = ProviderFixture::archive(ProviderFixture::package(lentId));
+#ifdef Q_OS_ANDROID
+        // Exercise SpoolActivity.openLent with a private FileProvider. Only the
+        // display name identifies the package, and the path disappears after open.
+        const QJniObject context = QNativeInterface::QAndroidApplication::context();
+        const QString cache = context.callObjectMethod("getCacheDir", "()Ljava/io/File;")
+                                  .callObjectMethod<jstring>("getAbsolutePath")
+                                  .toString();
+        require(!cache.isEmpty() && QDir(cache).mkpath("lent"), "create the lender's cache");
+        QTemporaryDir loan(cache + "/lent/XXXXXX");
+        require(loan.isValid(), "create the lender's directory");
+        QFile document(loan.filePath("1"));
+        require(document.open(QIODevice::WriteOnly) && document.write(lentBytes) == lentBytes.size(),
+            "write the lent package");
+        document.close();
+        const QUrl lentPackage(QStringLiteral("content://%1.lender/documents/%2/1?displayName=lent.szo")
+                .arg(context.callObjectMethod<jstring>("getPackageName").toString(), QDir(loan.path()).dirName()));
+#else
         SpoolTests::Lender lender;
         const QUrl lentPackage(QStringLiteral("content://lender.invalid/document/1"));
-        const QString lentId = QStringLiteral("fixture.lent");
-        lender.documents[lentPackage.toString()]
-            = { QStringLiteral("lent.szo"), ProviderFixture::archive(ProviderFixture::package(lentId)), {} };
+        lender.documents[lentPackage.toString()] = { QStringLiteral("lent.szo"), lentBytes, {} };
+#endif
         require(classify({ lentPackage }).value("packages").toList() == QVariantList { lentPackage },
             "a lent provider package is known by its owner's name for it");
+#ifdef Q_OS_ANDROID
+        require(document.remove(), "the lender withdraws the package before inspection");
+#endif
         const QString lentRequest = store.inspectFile(lentPackage);
         waitUntil([&] { return inspectionOutcomes.contains(lentRequest); }, "a lent provider package is inspected");
         const QVariantMap lentPreview = inspectionOutcomes.value(lentRequest).value("preview").toMap();
-        require(lentPreview.value("id") == lentId && lender.opened == 1 && lender.askedOnGuiThread == 0,
-            "a lent provider package is read from the one time it was opened");
+        require(lentPreview.value("id") == lentId, "a lent provider package is read from the one time it was opened");
         store.cancelInspection(lentPreview.value("token").toString());
+#ifndef Q_OS_ANDROID
+        require(lender.opened == 1 && lender.askedOnGuiThread == 0, "one background open for the lent package");
         // What nobody takes goes back to its owner.
         const QUrl lentFilm(QStringLiteral("content://lender.invalid/document/2"));
         lender.documents[lentFilm.toString()] = { QStringLiteral("film.mkv"), "film", {} };
@@ -765,6 +788,7 @@ SPOOL_TEST_MAIN("provider-store")
         require(lender.opened == 3 && !classifications.contains(abandoned) && !store.takeLentFile(slowFilm),
             "Cancel asks for no more films and gets no answer");
         require(opensOthers, "other files open while a slow lender is still at it");
+#endif
 #endif
         const QVariantMap missing
             = classify({ QUrl::fromLocalFile(directory.filePath(QStringLiteral("missing.mkv"))) });
