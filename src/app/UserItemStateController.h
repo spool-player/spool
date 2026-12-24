@@ -122,7 +122,6 @@ private:
         quint64 attempt = 0;
     };
 
-    bool owns(const QString& accountId, const QString& itemId) const;
     void askAgain(const QString& itemId);
     // False when the source has none of them.
     QCoro::Task<bool> readItems(QStringList itemIds);

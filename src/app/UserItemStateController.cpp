@@ -3,7 +3,6 @@
 #include "../common/AsyncTask.h"
 #include "../player/PlaybackReporter.h"
 #include "../provider/Catalog.h"
-#include "../provider/SourceHub.h"
 
 namespace Spool {
 
@@ -165,14 +164,6 @@ void UserItemStateController::persistPlaybackWatched(const QString& itemId, quin
         enqueueWrite(id, WriteKind::Played, true, false);
 }
 
-bool UserItemStateController::owns(const QString& accountId, const QString& itemId) const
-{
-    // The digits an item ID starts with have to do once neither a source nor
-    // a saved account is left to name its owner.
-    const QString owner = m_ledger->ownerOf(itemId);
-    return owner.isEmpty() ? SourceHub::belongsTo(itemId, accountId) : owner == accountId;
-}
-
 void UserItemStateController::keepAccount(const QString& accountId)
 {
     m_awayAccounts.remove(accountId);
@@ -183,7 +174,7 @@ void UserItemStateController::keepAccount(const QString& accountId)
             startNextWrite(id);
     }
     for (const QString& id : m_ledger->keptItems()) {
-        if (owns(accountId, id))
+        if (m_ledger->owns(accountId, id))
             m_waitingChanges.insert(id);
     }
     scheduleRefresh();
@@ -200,7 +191,7 @@ void UserItemStateController::holdAccount(const QString& accountId)
     }
     const auto asked = m_asked.keys();
     for (const QString& id : asked) {
-        if (owns(accountId, id))
+        if (m_ledger->owns(accountId, id))
             askAgain(id);
     }
 }
@@ -208,7 +199,7 @@ void UserItemStateController::holdAccount(const QString& accountId)
 void UserItemStateController::hideAccount(const QString& accountId)
 {
     holdAccount(accountId);
-    if (owns(accountId, menuItem().id))
+    if (m_ledger->owns(accountId, menuItem().id))
         setMenuItem({});
 }
 
@@ -218,10 +209,10 @@ void UserItemStateController::forgetAccount(const QString& accountId)
     m_awayAccounts.remove(accountId);
     m_pendingWrites.removeIf([&](const auto& entry) { return entry.value().account == accountId; });
     m_pendingPlaybackWatched.removeIf([&](const auto& entry) { return entry.value().account == accountId; });
-    const auto owned = [&](const auto& entry) { return owns(accountId, entry.key()); };
+    const auto owned = [&](const auto& entry) { return m_ledger->owns(accountId, entry.key()); };
     m_unacceptedStops.removeIf(owned);
     m_settling.removeIf(owned);
-    m_waitingChanges.removeIf([&](const QString& id) { return owns(accountId, id); });
+    m_waitingChanges.removeIf([&](const QString& id) { return m_ledger->owns(accountId, id); });
     m_changedAccounts.remove(accountId);
     m_staleAccounts.remove(accountId);
     m_ledger->forgetAccount(accountId);

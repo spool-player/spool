@@ -268,8 +268,6 @@ export function createSource(configuration, sourceHost) {
             if (!retryMessage().isEmpty())
                 ++errorToasts;
         });
-        QObject::connect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(),
-            &AppController::revokeAccountIdentity);
         // Phones default to refusing other devices; these tests are about what they send.
         app->settings()->setValue(QStringLiteral("remote/acceptCommands"), true);
         QObject::connect(app.get(), &AppController::toastMessage, [this](const QString&, bool isError) {
@@ -278,15 +276,11 @@ export function createSource(configuration, sourceHost) {
         });
     }
 
-    // Stops playback from the account transitions instead of the older signal.
-    void followTransitions()
+    // An account goes for good, or steps aside for someone else.
+    void leaves(const QString& id, AccountData data)
     {
-        QObject::disconnect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(), nullptr);
-        QObject::connect(
-            registry.get(), &ProviderRegistry::accountChanged, app.get(), [this](const AccountTransition& change) {
-                if (change.data >= AccountData::Suspend)
-                    app->revokeAccountIdentity(change.accountId, change.data == AccountData::Suspend);
-            });
+        emit hub->accountChanged(
+            { id, AccountPhase::Running, data == AccountData::Forget ? AccountPhase::Gone : AccountPhase::Off, data });
     }
 
     QString scoped(const QString& id) const
@@ -1392,12 +1386,31 @@ void signOutTakesOnlyItsOwnItems()
     const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")); };
     f.app->playQueue()->playNow(items, 0);
     f.app->playQueue()->flushPersistence();
-    f.app->revokeAccountIdentity(other);
+    f.leaves(other, AccountData::Forget);
     require(!saved().contains(last.id) && saved().contains(f.scoped("m1")), "only that account leaves the saved queue");
     require(f.queue().size() == 3, "signing out of another account leaves the queue alone");
-    f.app->revokeAccountIdentity(f.account);
+    f.leaves(f.account, AccountData::Forget);
     require(f.queue().isEmpty(), "signing out takes the account's own items out of the queue");
     require(saved().isEmpty(), "the last sign-out also clears the saved queue");
+}
+
+// An account whose source is not installed can share the digits an item ID starts
+// with. It has no say over the running one's.
+void lookalikeLeaves()
+{
+    Fixture f;
+    const QString lookalike = f.account.first(8) + QStringLiteral("-0000-4000-8000-000000000009");
+    f.app->playQueue()->playNow(f.movies(2), 0);
+    f.app->playQueue()->flushPersistence();
+    f.app->liveTv()->refreshOnNow();
+    waitUntil([&] { return f.app->liveTv()->onNow()->count() == 1; }, "something is on now");
+    f.play();
+    for (const auto data : { AccountData::Hide, AccountData::Suspend, AccountData::Forget }) {
+        f.leaves(lookalike, data);
+        require(f.player->sessionActive() && f.queue().size() == 2 && f.app->liveTv()->onNow()->count() == 1
+                && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
+            "another account with the same digits stops nothing and takes nothing");
+    }
 }
 
 void queueWaitsForSignIn()
@@ -1443,14 +1456,14 @@ void restartingAccountWaitsForAuthorization()
     auto *queue = f.app->playQueue();
     queue->playNow(f.movies(3), 1);
     queue->setRepeatMode("RepeatAll");
-    f.app->revokeAccountIdentity(f.account, true);
+    f.leaves(f.account, AccountData::Suspend);
     const auto stored = [&] { return QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")); };
     require(!queue->count() && queue->hasDeferredRestore() && stored().contains(f.scoped("m1")),
         "a restart hides locked titles immediately and keeps their saved IDs");
     emit f.hub->sourceAvailable(f.account);
     waitUntil([&] { return queue->count() == 3; }, "an authorized source restores its queue");
     require(queue->currentIndex() == 1 && queue->repeatMode() == "RepeatAll", "restart keeps the cursor and repeat");
-    f.app->revokeAccountIdentity(f.account, true);
+    f.leaves(f.account, AccountData::Suspend);
     f.registry->setAccountEnabled(f.account, false);
     require(!queue->count() && stored().contains(f.scoped("m1")), "turning off hides and keeps a queue");
     emit f.hub->sourceAvailable("another");
@@ -1499,11 +1512,9 @@ void switchProfiles()
         "clearing a queue does not clear another profile's queue");
 }
 
-void failedRemovalKeepsViewer(bool followTransitions)
+void failedRemovalKeepsViewer()
 {
     Fixture f;
-    if (followTransitions)
-        f.followTransitions();
     const auto witness = f.registry->finishSetup({},
         { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "b" }, { "label", "b" },
             { "configuration", QVariantMap {} } });
@@ -1797,7 +1808,7 @@ void removalStopsOwnedPlayback()
     Fixture f;
     f.play();
     f.app->setSleepTimerMinutes(5);
-    f.app->revokeAccountIdentity("another-account");
+    f.leaves("another-account", AccountData::Forget);
     require(f.player->sessionActive() && f.app->sleepTimerMode() == "timed", "unrelated playback keeps its timer");
     QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
     require(!f.player->sessionActive() && f.app->sleepTimerMode() == "off", "uninstall stops playback and its timer");
@@ -1954,7 +1965,7 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
     f.release("resolve:ch1");
     f.app->playItemId(f.scoped("m2"));
     waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "the new playback attempt fails");
-    f.app->revokeAccountIdentity(f.account);
+    f.leaves(f.account, AccountData::Forget);
     require(f.retryMessage().isEmpty(), "signing out dismisses retry");
     f.app->retryPlayback();
     require(!f.busy(), "a dismissed retry cannot reopen a signed-out source");
@@ -2024,12 +2035,12 @@ SPOOL_TEST_MAIN("app-controller")
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();
+    lookalikeLeaves();
     queueWaitsForSignIn();
     watchedWriteSurvivesUpdate();
     switchProfiles();
     restartingAccountWaitsForAuthorization();
-    failedRemovalKeepsViewer(false);
-    failedRemovalKeepsViewer(true);
+    failedRemovalKeepsViewer();
     uninstallForgetsQueue();
     confirmEmptyLibraries();
     filteredFirstPage();

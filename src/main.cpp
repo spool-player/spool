@@ -1335,8 +1335,6 @@ int main(int argc, char **argv)
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
     controller->attachRemoteTargets(&remoteTargets);
-    QObject::connect(&providers, &Spool::ProviderRegistry::accountIdentityRevoked, controller.get(),
-        &Spool::AppController::revokeAccountIdentity);
     controller->attachSettingsSync(&settingsSync);
     controller->settings()->attachSync(&settingsSync);
 #if defined(SPOOL_WEBOS)

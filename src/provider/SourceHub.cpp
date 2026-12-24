@@ -591,9 +591,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         if (m_settled.isActive())
             m_settled.start(0);
     });
-    connect(registry, &ProviderRegistry::accountRemovalStarted, this, &SourceHub::accountRemovalStarted);
-    connect(registry, &ProviderRegistry::accountRemovalFailed, this, &SourceHub::accountRemovalFailed);
-    connect(registry, &ProviderRegistry::sourceRestarting, this, &SourceHub::sourceRestarting);
+    connect(registry, &ProviderRegistry::accountChanged, this, &SourceHub::accountChanged);
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::removeSource);
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {
         updateHomeAccounts();

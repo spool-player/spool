@@ -99,7 +99,6 @@ public:
     {
         m_remoteTargets = targets;
     }
-    void revokeAccountIdentity(const QString& accountId, bool restarting = false);
 
     WatchHistoryModel *watchHistory()
     {
@@ -341,7 +340,8 @@ private:
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetVisibleModels();
-    void hideAccountItems(const QString& accountId);
+    void followAccount(const AccountTransition& change);
+    void retryQueue(const QString& accountId, bool rolledBack = false);
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
     bool hasMissingSourceLibraries() const;

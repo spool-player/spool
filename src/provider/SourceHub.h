@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AccountState.h"
 #include "ArtworkSource.h"
 #include "Catalog.h"
 #include "DownloadSource.h"
@@ -332,10 +333,8 @@ public:
 
 signals:
     void startupSourcesReady();
+    void accountChanged(const Spool::AccountTransition& change);
     void sourceAvailable(const QString& accountId);
-    void sourceRestarting(const QString& accountId);
-    void accountRemovalStarted(const QString& accountId);
-    void accountRemovalFailed(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
     // Every account a saved Home may still name.

@@ -1,5 +1,7 @@
 #include "ItemStateLedger.h"
 
+#include "SourceHub.h"
+
 #include <algorithm>
 #include <limits>
 #include <tuple>
@@ -193,6 +195,12 @@ QStringList ItemStateLedger::copies(const QSet<QString>& named, const ItemFilter
 void ItemStateLedger::forgetAccount(const QString& accountId)
 {
     m_words.removeIf([&](const auto& entry) { return entry.key().first == accountId; });
+}
+
+bool ItemStateLedger::owns(const QString& accountId, const QString& itemId) const
+{
+    const QString owner = ownerOf(itemId);
+    return owner.isEmpty() ? SourceHub::belongsTo(itemId, accountId) : owner == accountId;
 }
 
 void ItemStateLedger::setOwnerLookup(std::function<QString(const QString&)> ownerOf)

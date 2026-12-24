@@ -513,11 +513,14 @@ void removedGroupAccount()
     waitUntil([&] { return !group->loadingGroups() && !group->groups().isEmpty(); }, "group names loaded");
     group->joinGroup(f.hub->scoped(f.account, "room"));
     waitUntil([&] { return group->enabled(); }, "group joins before account removal");
-    app.revokeAccountIdentity("another-account");
+    const auto leaves = [&](const QString& id, AccountPhase to, AccountData data) {
+        emit f.hub->accountChanged({ id, AccountPhase::Running, to, data });
+    };
+    leaves("another-account", AccountPhase::Gone, AccountData::Forget);
     require(group->enabled(), "removing another account leaves the group alone");
-    emit f.hub->accountRemovalStarted(f.account);
+    leaves(f.account, AccountPhase::Removing, AccountData::Hide);
     require(group->enabled(), "staging a removal leaves group membership intact until the save succeeds");
-    app.revokeAccountIdentity(f.account);
+    leaves(f.account, AccountPhase::Gone, AccountData::Forget);
     group->handleEvent(f.account, { { "type", "joined" }, { "groupId", "room" } });
     require(!group->enabled() && group->currentGroupName().isEmpty() && group->participants().isEmpty()
             && group->groups().isEmpty() && Access::timersStopped(*group),
