@@ -520,10 +520,6 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         // there is enough to go on. Not on webOS: its sound clock runs on
         // through such a pause (starfish_split_clock) and playback skips.
         { "cache-pause", webOS ? "no" : "yes" },
-        // Seconds of film to gather first. On a link that is too slow for the
-        // film, one second stops it nearly three times as often as three do,
-        // for the same time spent waiting.
-        { "cache-pause-wait", "3" },
         { "demuxer-max-bytes", demuxerMaxBytes },
         { "demuxer-max-back-bytes", demuxerMaxBackBytes },
         { "curl-enabled", streaming.enabled ? "yes" : "no" },

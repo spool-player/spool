@@ -1476,6 +1476,8 @@ void runningOutOfDataStopsPlayback(const QString& directory, NativeAppWindow& wi
             what);
     };
 
+    const auto gather = [&] { return PlayerControllerTestAccess::mpvProperty(player, "cache-pause-wait").toDouble(); };
+
     // Others read the clock at the very moment a stall ends.
     QObject::connect(&player, &PlayerController::playbackStateChanged, &player, look);
     origin.send(3 * second);
@@ -1488,6 +1490,7 @@ void runningOutOfDataStopsPlayback(const QString& directory, NativeAppWindow& wi
     watch(1200);
     require(player.bufferingShown() && !player.paused(), "a longer one is");
     require(std::abs(player.positionSeconds() - stopped) < 0.05, "the clock stands still with the picture");
+    require(gather() == 1.0, "a first stop is kept short");
 
     // Asking for a pause meanwhile holds the film even once there is data.
     player.setPaused(true);

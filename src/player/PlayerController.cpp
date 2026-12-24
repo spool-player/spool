@@ -78,6 +78,7 @@ namespace {
     // A pause lands a little after it was asked for. Positions this close are
     // the same pause.
     constexpr double kSamePauseSeconds = 0.5;
+    constexpr qint64 kStallMemoryMs = 120'000;
 
     int mpvLogLevelRank(const QByteArray& level)
     {
@@ -2017,6 +2018,7 @@ void PlayerController::playSession(
     m_seekable = false;
     m_seekDispatchReady = false;
     m_buffering = false;
+    m_lastStall.invalidate();
     m_seeking = m_mpvSeeking = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
@@ -4209,6 +4211,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         break;
     case MPV_EVENT_SEEK:
         postMpvEvent(generation, [this]() {
+            m_lastStall.invalidate();
             // A command forwarded to mpv can seek without a Spool target.
             if (!m_segmentSeekFrom && m_positionTracker.hasPlaybackPosition()) {
                 m_segmentSeekFrom = m_positionTracker.position();
@@ -4514,6 +4517,16 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const bool buffering = *static_cast<int *>(property->data);
             postMpvEvent(generation, [this, buffering]() {
                 m_buffering = buffering;
+                if (buffering) {
+                    // A link that runs dry again so soon is too slow for the
+                    // film: gathering more stops it far less often for the same
+                    // total wait. The first stop is mostly a start or a seek,
+                    // and gathering more there only delays it.
+                    const bool again = m_lastStall.isValid() && m_lastStall.elapsed() < kStallMemoryMs;
+                    if (auto *handle = m_mpvLifecycle.handle())
+                        setAsyncMpvProperty(handle, "cache-pause-wait", again ? "4" : "1");
+                    m_lastStall.start();
+                }
                 notifyPlaybackStateChanged();
             });
         } else if (strcmp(property->name, "vo-delayed-frame-count") == 0 && property->format == MPV_FORMAT_INT64) {

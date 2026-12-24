@@ -721,6 +721,7 @@ private:
     QElapsedTimer m_pauseRequestClock;
     bool m_buffering = false;
     QTimer m_bufferingNoticeTimer;
+    QElapsedTimer m_lastStall;
     bool m_seeking = false;
     bool m_mpvSeeking = false;
     bool m_waitingForData = false;
