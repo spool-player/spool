@@ -3,6 +3,9 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
+#include "cache/DatabaseManager.h"
+#include "provider/ProviderRegistry.h"
+#include "providers/local/LocalProvider.h"
 
 #include <QGuiApplication>
 #include <QJsonDocument>
@@ -48,6 +51,65 @@ QVariantMap restoredAfterCrash(const std::function<void(Spool::RouterController&
     restarted.finishRecovery();
     restarted.markCleanShutdown();
     return restored;
+}
+
+// Whoever takes over begins on a page of their own, with nothing of the last
+// viewer's behind it.
+void viewerChanges()
+{
+    using namespace Spool;
+    QTemporaryDir directory;
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "database opens");
+    ProviderRegistry registry(&database);
+    ProviderManifest manifest;
+    manifest.id = QStringLiteral("fixture.native");
+    manifest.name = QStringLiteral("Native");
+    manifest.version = QStringLiteral("1.0.0");
+    registry.addNativeModule(manifest, [&directory](const QString& source, const QVariantMap&, QObject *parent) {
+        return new LocalProvider(source, { directory.path() }, parent);
+    });
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+    const auto signIn = [&](const QString& name) {
+        const auto id = registry.finishSetup({},
+            { { "module", "fixture.native" }, { "account", name }, { "group", "home" }, { "label", name },
+                { "configuration", QVariantMap {} } });
+        waitUntil([&] { return registry.sourceRunning(id); }, "a viewer opens");
+        return id;
+    };
+    const auto alice = signIn(QStringLiteral("alice"));
+    const auto bob = signIn(QStringLiteral("bob"));
+
+    RouterController router(QStringLiteral("home"));
+    router.followAccounts(&registry);
+    const auto open = [&] {
+        router.reset(QStringLiteral("libraryGrid"));
+        router.push(QStringLiteral("itemDetails"), { { QStringLiteral("itemId"), QStringLiteral("m1") } });
+    };
+    const auto lands = [&](const char *route, const char *rule) {
+        waitUntil([&] { return router.route() == QLatin1StringView(route); }, rule);
+        require(!router.canPop() && !storedSnapshot().value(QStringLiteral("args")).toMap().contains("itemId"),
+            "nothing leads back to what the last viewer had open");
+    };
+    open();
+    registry.useAccount(alice);
+    waitUntil([&] { return registry.sourceRunning(alice); }, "alice takes over");
+    lands("home", "choosing someone else opens Home");
+    open();
+    registry.setAccountEnabled(alice, false);
+    lands("accounts", "with nobody left, Profiles and servers asks who is watching");
+    open();
+    registry.useAccount(bob);
+    lands("home", "whoever comes next opens Home too");
+    open();
+    int restarts = 0;
+    QObject::connect(&registry, &ProviderRegistry::sourceStarted, &registry, [&](Provider *) { ++restarts; });
+    registry.restartAccount(bob);
+    waitUntil([&] { return restarts == 1; }, "bob's source restarts");
+    QCoreApplication::processEvents();
+    require(router.route() == QStringLiteral("itemDetails"), "a source that restarts moves nobody");
 }
 
 } // namespace
@@ -241,6 +303,7 @@ SPOOL_TEST_MAIN("router-controller")
     });
     require(replaced.value(QStringLiteral("route")) == QStringLiteral("search"),
         "a crash right after a replace restores the new route");
+    viewerChanges();
 
     return 0;
 }

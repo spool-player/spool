@@ -1547,30 +1547,7 @@ int main(int argc, char **argv)
         });
     controller->initialize();
     auto router = std::make_unique<Spool::RouterController>(QStringLiteral("home"));
-    QTimer identityRouteReset;
-    identityRouteReset.setSingleShot(true);
-    bool identityRoutePending = false;
-    QObject::connect(&providers, &Spool::ProviderRegistry::accountIdentityRevoked, &identityRouteReset,
-        [&identityRouteReset, &identityRoutePending](const QString&) {
-            identityRoutePending = true;
-            identityRouteReset.start(0);
-        });
-    QObject::connect(&providers, &Spool::ProviderRegistry::sourceStarted, &identityRouteReset,
-        [&identityRouteReset, &identityRoutePending](Spool::Provider *) {
-            if (identityRoutePending)
-                identityRouteReset.start(0);
-        });
-    QObject::connect(&identityRouteReset, &QTimer::timeout, router.get(),
-        [&providers, &identityRoutePending, router = router.get()] {
-            bool active = false;
-            for (const QVariant& value : providers.accounts()) {
-                const QVariantMap account = value.toMap();
-                active |= account.value(QStringLiteral("enabled")).toBool()
-                    && account.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active");
-            }
-            router->resetForViewerChange(active);
-            identityRoutePending = !active;
-        });
+    router->followAccounts(&providers);
     Spool::ApplicationHooks applicationHooks;
     applicationHooks.player = player.get();
     applicationHooks.settings = controller->settings();
