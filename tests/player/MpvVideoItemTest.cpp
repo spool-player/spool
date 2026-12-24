@@ -20,6 +20,7 @@
 #endif
 #include <QSurfaceFormat>
 #include <QTemporaryFile>
+#include <QThread>
 #include <QTimer>
 #include <algorithm>
 #include <atomic>
@@ -28,7 +29,10 @@
 #endif
 
 #include <clocale>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <new>
 
 extern "C" {
 #include <mpv/client.h>
@@ -288,6 +292,10 @@ SPOOL_TEST_MAIN("mpv-video-item")
     QObject::connect(window.contentItem(), &QQuickItem::widthChanged, &videoItem, fitSurface);
     QObject::connect(window.contentItem(), &QQuickItem::heightChanged, &videoItem, fitSurface);
     fitSurface();
+    std::atomic_bool threadedRendering { false };
+    QObject::connect(
+        &window, &QQuickWindow::beforeRendering, &videoItem,
+        [&] { threadedRendering = QThread::currentThread() != app.thread(); }, Qt::DirectConnection);
 #ifdef Q_OS_WIN
     std::atomic_bool cpuOpenGLProven { false };
     QObject::connect(
@@ -550,6 +558,34 @@ SPOOL_TEST_MAIN("mpv-video-item")
                 qPrintable(upper.name()), qPrintable(lower.name()));
             return 1;
         }
+    }
+    // Qt destroys the renderer only when the window next draws, after the item
+    // is gone. What is written over the item then must not reach the renderer.
+    {
+        alignas(Spool::MpvVideoItem) std::byte storage[sizeof(Spool::MpvVideoItem)];
+        auto *shortLived = new (storage) Spool::MpvVideoItem(window.contentItem());
+        shortLived->setSize(QSizeF(64, 64));
+        window.grabWindow();
+        shortLived->~MpvVideoItem();
+        std::memset(storage, 0xbf, sizeof(storage));
+        window.grabWindow();
+    }
+    // A hidden window draws no frame to free the render context in, and mpv
+    // aborts when its core goes first. Qt's single-threaded render loop keeps
+    // the scene graph of a hidden window, so there only a frame can free it.
+    if (threadedRendering) {
+        mpv_handle *handle = mpv_create();
+        if (!handle || mpv_set_option_string(handle, "vo", "libmpv") < 0 || mpv_initialize(handle) < 0)
+            return 1;
+        videoItem.setMpvHandle(handle);
+        const bool attached = videoItem.waitForRenderContext();
+        window.hide();
+        const bool released = videoItem.releaseMpvHandle(1000);
+        if (!attached || !released || videoItem.m_renderLink->context.load()) {
+            std::fprintf(stderr, "hidden window: attached=%d released=%d\n", attached, released);
+            return 1;
+        }
+        mpv_terminate_destroy(handle);
     }
 #ifdef Q_OS_WIN
     if (qEnvironmentVariable("SPOOL_TEST_RENDER_BACKEND") == "opengl" && !cpuOpenGLProven.load()) {
