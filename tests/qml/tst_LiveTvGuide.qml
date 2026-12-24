@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import "ScreenshotUtils.js" as Screens
 import Spool
 import "../../qml/pages" as Pages
 import "../../qml/theme" as ThemeModule
@@ -7,8 +8,8 @@ import "../../qml/theme" as ThemeModule
 TestCase {
     id: testCase
     name: "LiveTvGuide"
-    width: 1440
-    height: 900
+    width: 1920
+    height: 1080
     visible: true
     when: windowShown
 
@@ -44,7 +45,7 @@ TestCase {
 
     function createGuideModel(entries) {
         const model = Qt.createQmlObject(
-                  'import QtQuick; ListModel { function showViewport() {} function programmeAt(row, ms) { return ({ "id": "p-" + row, "title": "Now", "startMs": ms - 600000, "endMs": ms + 1200000, "flags": [] }) } function adjacentProgramme() { return ({}) } }',
+                  'import QtQuick; ListModel { property var schedule; function showViewport() {} function programmeAt(row, ms) { if (schedule) return (schedule[row] || []).find(p => p.startMs <= ms && ms < p.endMs) || ({}); return ({ "id": "p-" + row, "title": "Now", "startMs": ms - 600000, "endMs": ms + 1200000, "flags": [] }) } function adjacentProgramme() { return ({}) } }',
                   testCase)
         const start = Math.floor(anchorMs / (30 * 60 * 1000)) * (30 * 60 * 1000)
         for (let i = 0; i < entries.length; ++i) {
@@ -91,7 +92,30 @@ TestCase {
                 property real guideEndMs: 0
                 property int refreshCalls: 0
                 function refresh() { ++refreshCalls }
-                function playChannel(row) {}
+                property int plays: 0
+                property string playedId
+                property int requests: 0
+                property int cancels: 0
+                property string requestId: ""
+                property string pendingNumber: ""
+                signal programmeDetailsReady(var item, bool failed)
+                signal channelSelected(int row)
+                signal numberNotFound(string number)
+                function playChannel(row) { ++plays }
+                function playChannelId(id) { playedId = id; ++plays }
+                function requestProgramme(id) { requestId = id; ++requests }
+                function cancelProgramme() { ++cancels }
+                function cancelNumber() { pendingNumber = "" }
+                function enterDigit(digit, focusOnly) {
+                    pendingNumber += digit
+                    if (pendingNumber.length === 3) {
+                        if (focusOnly)
+                            channelSelected(Number(pendingNumber) - 101)
+                        else
+                            ++plays
+                        cancelNumber()
+                    }
+                }
             }
         `, testCase)
         obj.channels = channels
@@ -231,5 +255,280 @@ TestCase {
         const before = liveTv.refreshCalls
         page.activate()
         compare(liveTv.refreshCalls, before + 1)
+    }
+
+    readonly property real evening: new Date(2026, 11, 24, 19, 10).getTime()
+    readonly property real slot: 1800000
+    property var source
+    property var page
+    property var grid
+    property var rows
+
+    Component {
+        id: backdrop
+        Rectangle {
+            anchors.fill: parent
+            z: -1
+            color: ThemeModule.Theme.bg
+        }
+    }
+
+    function openGuide(size = {
+                       width: 1440,
+                       height: 900,
+                       touch: false
+}) {
+        failOnWarning(/.*/)
+        Screens.applySize(ThemeModule.Metrics, size, testCase)
+        const entries = makeChannels(28, ["Horizon", "City News", "Arena", "World", "Cinema", "Explore", "Stage",
+                                          "Culture", "Science", "Travel", "Music", "Drama"])
+        source = makeLiveTvMock(entries, {
+                                    guideEndMs: new Date(2026, 11, 27, 8).getTime()
+                                })
+        const titles = ["Ocean Giants", "Evening News", "Match Day", "The Crossing", "Northern Lights", "Wild Islands",
+                        "Encore", "The Workshop", "Deep Space", "On the Road", "City Sessions", "The Signal"]
+        const start = evening - 600000
+        const schedule = []
+        source.guide.clear()
+        for (let row = 0; row < entries.length; row++) {
+            const cells = []
+            for (let i = 0; i < 8; ) {
+                const length = row === 0 && i === 4 ? 1 : 2 + (row + i) % 2
+                cells.push({
+                               id: "show-" + row + "-" + i,
+                               title: titles[(row + i) % titles.length],
+                               startMs: start + i * slot,
+                               endMs: start + (i + length) * slot,
+                               episodeTitle: row === 0 ? "The Open Sea" : "",
+                               season: 2,
+                               episode: 3,
+                               flags: []
+                           })
+                i += length
+            }
+            schedule.push(cells)
+            source.guide.append({
+                                    programmes: cells
+                                })
+        }
+        source.guide.schedule = schedule
+        SurfaceFixture.install("LiveTv", source)
+        SurfaceFixture.install("ProviderCapabilities", makeCapabilitiesMock())
+        const comp = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LiveTvPage.qml")
+        compare(comp.status, Component.Ready, comp.errorString())
+        page = createTemporaryObject(comp, testCase, {
+                                         width: size.width,
+                                         height: size.height
+                                     })
+        verify(page)
+        createTemporaryObject(backdrop, page)
+        rows = findChild(page, "liveTvGuideRows")
+        grid = findChild(page, "liveTvGuide")
+        verify(grid)
+        grid.nowMs = evening
+        page.forceActiveFocus()
+        page.focusEntry()
+        tryVerify(() => rows.height > 0 && rows.count === entries.length)
+        waitForRendering(page)
+    }
+
+    function cleanup() {
+        Screens.resetMetrics(ThemeModule.Metrics, testCase)
+    }
+
+    function press(key) {
+        verify(page.routeKey(key, "press", false))
+    }
+
+    function test_dragAxes() {
+        openGuide()
+        const start = grid.windowStartMs
+        const dx = Math.round(grid.pxPerMs * slot)
+        mouseDrag(rows, rows.width - 100, 200, -dx, 18, Qt.LeftButton)
+        tryCompare(grid, "windowStartMs", start + slot)
+        compare(rows.contentY, rows.originY)
+        mouseDrag(rows, rows.width - 500, 200, 2 * dx, 0, Qt.LeftButton)
+        tryCompare(grid, "windowStartMs", start)
+        mouseDrag(rows, rows.width - 100, 300, -50, -210, Qt.LeftButton)
+        tryVerify(() => rows.contentY > rows.originY)
+        compare(grid.windowStartMs, start)
+        compare(source.requests, 0)
+    }
+
+    Item {
+        anchors.fill: parent
+        z: 1
+        PointHandler {
+            id: finger
+            acceptedDevices: PointerDevice.TouchScreen
+        }
+    }
+
+    function test_touchMovesTimeOrChannels() {
+        openGuide(Screens.sizes[0])
+        const start = grid.windowStartMs
+        const x = rows.width - 20
+        const touch = touchEvent(rows)
+        const dx = Math.round(grid.pxPerMs * slot)
+        touch.press(0, rows, x, 150).commit()
+        touch.move(0, rows, x - dx, 155).commit()
+        tryCompare(grid, "windowStartMs", start + slot)
+        touch.release(0, rows, x - dx, 155).commit()
+        compare(rows.contentY, rows.originY)
+
+        touch.press(0, rows, x, 250).commit()
+        // Wait for each move so Qt cannot coalesce the whole flick.
+        for (let step = 1; step <= 4; ++step) {
+            const y = 250 - step * 40
+            touch.move(0, rows, x - step * 10, y).commit()
+            const sceneY = rows.mapToItem(null, x, y).y
+            tryVerify(() => Math.abs(finger.point.scenePosition.y - sceneY) <= 1)
+        }
+        tryVerify(() => rows.contentY > rows.originY)
+        touch.release(0, rows, x - 40, 90).commit()
+        compare(grid.windowStartMs, start + slot)
+        compare(source.requests, 0)
+    }
+
+    function test_wheelAndButtons() {
+        openGuide()
+        const start = grid.windowStartMs
+        mouseWheel(rows, 740, 100, -120, 0)
+        tryCompare(grid, "windowStartMs", start + slot)
+        mouseWheel(rows, 740, 100, 0, 120, Qt.NoButton, Qt.ShiftModifier)
+        tryCompare(grid, "windowStartMs", start)
+        mouseClick(findChild(page, "guideLater"))
+        compare(grid.windowStartMs, start + slot)
+        mouseClick(findChild(page, "guideEarlier"))
+        compare(grid.windowStartMs, start)
+        grid.moveWindowTo(grid.maximumStartMs)
+        mouseClick(findChild(page, "guideLater"))
+        compare(grid.windowStartMs, grid.maximumStartMs)
+    }
+
+    function test_daysAndRemote() {
+        openGuide()
+        const day = findChild(page, "guideDay")
+        compare(day.text, "Today")
+        grid.moveWindowTo(new Date(2026, 11, 24, 23, 30).getTime())
+        mouseClick(findChild(page, "guideLater"))
+        compare(day.text, "Tomorrow")
+        press(Qt.Key_Up)
+        verify(day.activeFocus)
+        page.activate()
+        const list = findChild(page, "optionPickerList")
+        tryVerify(() => list.activeFocus)
+        compare(list.count, 5)
+        compare(list.model[0], "Now")
+        press(Qt.Key_Down)
+        page.activate()
+        compare(new Date(grid.windowStartMs).getDate(), 26)
+        press(Qt.Key_AudioRewind)
+        compare(day.text, "Tomorrow")
+        press(Qt.Key_AudioForward)
+        compare(new Date(grid.windowStartMs).getDate(), 26)
+        mouseClick(day)
+        tryVerify(() => list.activeFocus)
+        for (let i = 0; i < 3; ++i)
+            press(Qt.Key_Up)
+        page.activate()
+        compare(grid.windowStartMs, grid.minimumStartMs)
+        compare(grid.focusTimeMs, evening)
+        verify(rows.activeFocus)
+    }
+
+    function test_edgeTapAndDetailsFailure() {
+        openGuide()
+        const start = grid.windowStartMs
+        ThemeModule.Metrics.keyboardFocusActive = false
+        mouseClick(rows, rows.width - 20, 25)
+        verify(grid.windowStartMs > start)
+        const sheet = findChild(page, "programmeSheet")
+        verify(sheet.visible)
+        compare(findChild(sheet, "programmeTitle").text, "Wild Islands")
+        verify(!findChild(sheet, "programmeWatch").visible)
+        compare(source.requests, 1)
+        compare(source.requestId, "show-0-5")
+        source.programmeDetailsReady({}, true)
+        verify(findChild(sheet, "programmeError").visible)
+        compare(findChild(sheet, "programmeTitle").text, "Wild Islands")
+        compare(source.plays, 0)
+        verify(page.back())
+        verify(!sheet.visible)
+        compare(source.requests, 1)
+    }
+
+    function test_sheetCancelAndWatch() {
+        openGuide()
+        page.activate()
+        compare(source.requests, 1)
+        verify(page.back())
+        compare(source.cancels, 1)
+        verify(rows.activeFocus)
+        verify(page.longPress())
+        source.programmeDetailsReady({
+                                         overview: "An ocean voyage."
+                                     }, false)
+        compare(findChild(page, "programmeOverview").text, "An ocean voyage.")
+        verify(findChild(page, "programmeWatch").visible)
+        page.activate()
+        compare(source.plays, 1)
+        compare(source.playedId, "acct:ch-0")
+        verify(!findChild(page, "programmeSheet").visible)
+    }
+
+    function test_digitsFocusWithoutTuning() {
+        openGuide()
+        for (const tab of ["guide", "channels"]) {
+            page.tab = tab
+            page.focusEntry()
+            press(Qt.Key_1)
+            compare(findChild(page, "guideNumber").text, "1–")
+            press(Qt.Key_2)
+            press(Qt.Key_5)
+            const list = tab === "guide" ? rows : findChild(page, "liveTvChannelList")
+            compare(list.currentIndex, 24)
+            verify(list.activeFocus)
+            compare(source.plays, 0)
+        }
+    }
+
+    function test_guideSizes() {
+        const sizes = Screens.sizes.concat([
+                                               {
+                                                   name: "desktop",
+                                                   width: 1440,
+                                                   height: 900,
+                                                   touch: false
+                                               },
+                                               {
+                                                   name: "landscape",
+                                                   width: 915,
+                                                   height: 412,
+                                                   touch: true
+                                               }
+                                           ])
+        for (const size of sizes) {
+            openGuide(size)
+            verify(rows.height >= grid.rowHeight * 2, size.name)
+            Screens.save(testCase, page, "guide-" + size.name)
+            if (size.name === "tv") {
+                press(Qt.Key_Up)
+                page.activate()
+                tryVerify(() => findChild(page, "optionPickerList").activeFocus)
+                Screens.save(testCase, page, "guide-days")
+                verify(page.back())
+            }
+            mouseClick(rows, grid.channelColumnWidth + 20, 20)
+            source.programmeDetailsReady({
+                                             overview: "A pod of blue whales crosses the Pacific. The crew follows a mother and her calf through a storm on their way north."
+                                         }, false)
+            const watchButton = findChild(page, "programmeWatch")
+            verify(watchButton.visible)
+            Screens.save(testCase, page, "programme-" + size.name)
+            verify(page.back())
+            page.destroy()
+            wait(0)
+        }
     }
 }

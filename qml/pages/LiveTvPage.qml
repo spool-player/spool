@@ -62,7 +62,19 @@ FocusScope {
         LiveTv.accountId = next.id
     }
 
+    function longPress() {
+        return !sheet.visible && tab === "guide" && guide.gridFocused && guide.showProgramme(guide.focusedProgramme)
+    }
+
     function activate() {
+        if (sheet.visible) {
+            sheet.activate()
+            return
+        }
+        if (LiveTv.pendingNumber) {
+            LiveTv.commitNumber()
+            return
+        }
         const header = headerIndex()
         if (header >= 0) {
             headerButtons[header].clicked()
@@ -79,10 +91,29 @@ FocusScope {
     }
 
     function back() {
-        return false
+        if (sheet.visible) {
+            sheet.close()
+            return true
+        }
+        if (LiveTv.pendingNumber) {
+            LiveTv.cancelNumber()
+            return true
+        }
+        return guide.back()
     }
 
-    function routeKey(key, phase, repeat) {
+    function routeKey(key, phase, repeat, modifiers = Qt.NoModifier) {
+        if (sheet.visible)
+            return sheet.routeKey(key, phase)
+        if (guide.choosingDay)
+            return guide.routeKey(key, phase, repeat)
+        if (modifiers === Qt.NoModifier && key >= Qt.Key_0 && key <= Qt.Key_9 && LiveTv.channels.count) {
+            if (phase === "press" && !repeat) {
+                missing.stop()
+                LiveTv.enterDigit(key - Qt.Key_0, true)
+            }
+            return true
+        }
         const header = headerIndex()
         if (header >= 0) {
             if (!InputKeys.isDirection(key))
@@ -125,8 +156,30 @@ FocusScope {
             LiveTv.accountId = accountId
         LiveTv.refresh()
     }
-    onActiveFocusChanged: if (activeFocus)
-                              focusEntry()
+    onActiveFocusChanged: {
+        if (activeFocus && !sheet.visible && !guide.choosingDay)
+            focusEntry()
+        else if (!activeFocus && LiveTv.pendingNumber)
+            LiveTv.cancelNumber()
+    }
+
+    Connections {
+        target: LiveTv
+        enabled: root.visible && !sheet.visible
+        function onChannelSelected(row) {
+            if (root.tab === "guide")
+                guide.focusChannel(row)
+            else {
+                channelList.currentIndex = row
+                channelList.positionViewAtIndex(row, ListView.Contain)
+                InputKeys.focus(channelList)
+            }
+        }
+        function onNumberNotFound(number) {
+            missing.message = qsTr("No channel %1").arg(number)
+            missing.restart()
+        }
+    }
 
     Connections {
         target: ProviderCapabilities
@@ -136,6 +189,7 @@ FocusScope {
     }
 
     ColumnLayout {
+        enabled: !sheet.visible
         anchors.fill: parent
         anchors.leftMargin: Metrics.pageMarginPx
         anchors.rightMargin: Metrics.pageMarginPx
@@ -145,6 +199,7 @@ FocusScope {
 
         GridLayout {
             id: headerLayout
+            enabled: !guide.choosingDay
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             columns: root.compactHeader ? (root.compactButtonsSingleLine ? 3 : 2) : 6
@@ -292,6 +347,10 @@ FocusScope {
                 channels: LiveTv.channels
                 guideModel: LiveTv.guide
                 onEscapeUp: InputKeys.focus(guideTab)
+                onProgrammeRequested: (programme, channel) => {
+                    LiveTv.cancelNumber()
+                    sheet.open(programme, channel)
+                }
             }
 
             MenuListView {
@@ -409,5 +468,37 @@ FocusScope {
                 }
             }
         }
+    }
+
+    Timer {
+        id: missing
+        property string message
+        interval: 4000
+    }
+
+    Rectangle {
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: Metrics.pageMarginPx
+        visible: Boolean(LiveTv.pendingNumber) || missing.running
+        color: Theme.floatingPanel
+        radius: Theme.radiusLarge
+        border.color: Theme.border
+        width: numberLabel.implicitWidth + Metrics.scaled(28)
+        height: numberLabel.implicitHeight + Metrics.scaled(24)
+        AppText {
+            id: numberLabel
+            objectName: "guideNumber"
+            anchors.centerIn: parent
+            text: LiveTv.pendingNumber ? LiveTv.pendingNumber + "–" : missing.message
+            font.pixelSize: Metrics.scaled(22)
+            font.weight: Font.DemiBold
+            color: LiveTv.pendingNumber ? Theme.accent : Theme.textPrimary
+        }
+    }
+
+    LiveTvProgrammeSheet {
+        id: sheet
+        guide: guide
     }
 }
