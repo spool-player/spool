@@ -1201,6 +1201,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         audio-route-lookup tests/platform/AudioRouteLookupTest.cpp
         audio-sync-policy tests/player/AudioSyncPolicyTest.cpp
         android-zero-copy-policy tests/player/AndroidZeroCopyPolicyTest.cpp
+        mpv-core tests/player/MpvCoreTest.cpp
         mpv-option-profile tests/player/MpvOptionProfileTest.cpp
         render-target-profile tests/player/RenderTargetProfileTest.cpp
         playback-failure-policy tests/player/PlaybackFailurePolicyTest.cpp

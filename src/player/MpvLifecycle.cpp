@@ -3,15 +3,13 @@ extern "C" {
 #include <mpv/client.h>
 }
 
-#include <QDebug>
-
 #include <utility>
 
 namespace Spool {
 
 MpvLifecycle::~MpvLifecycle()
 {
-    destroy();
+    retire();
 }
 
 mpv_handle *MpvLifecycle::handle() const
@@ -35,7 +33,7 @@ bool MpvLifecycle::adopt(std::shared_ptr<MpvCore> core, EventHandler eventHandle
     return true;
 }
 
-std::shared_ptr<MpvCore> MpvLifecycle::retire()
+std::shared_future<void> MpvLifecycle::retire()
 {
     mpv_handle *handle = m_handle.exchange(nullptr);
     if (m_stopFlag)
@@ -49,32 +47,7 @@ std::shared_ptr<MpvCore> MpvLifecycle::retire()
     m_stopFlag.reset();
     m_pendingFileLoads = 0;
 
-    if (m_core.use_count() > 1) {
-        qInfo() << "player: the renderer still holds the mpv core";
-        const char *stop[] = { "stop", nullptr };
-        mpv_command_async(handle, 0, stop);
-    }
-    return std::move(m_core);
-}
-
-void MpvLifecycle::destroy()
-{
-    retire();
-}
-
-std::shared_future<void> MpvLifecycle::destroyAsync()
-{
-    auto core = retire();
-    if (!core)
-        return {};
-
-    std::promise<void> released;
-    std::shared_future<void> retirement = released.get_future().share();
-    std::thread([core = std::move(core), released = std::move(released)]() mutable {
-        core.reset();
-        released.set_value();
-    }).detach();
-    return retirement;
+    return m_core ? MpvCore::retire(std::move(m_core)) : std::shared_future<void>();
 }
 
 void MpvLifecycle::beginFileLoad()
@@ -109,8 +82,6 @@ void MpvLifecycle::runEventLoop(
         // just before it. Idle/paused players need no timeout polling, and a
         // teardown need not wait for a polling timeout to expire.
         mpv_event *event = mpv_wait_event(handle, -1);
-        if (stop->load())
-            break;
         if (event && event->event_id != MPV_EVENT_NONE && eventHandler)
             eventHandler(event);
         if (event && event->event_id == MPV_EVENT_SHUTDOWN)

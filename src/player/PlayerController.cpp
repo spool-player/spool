@@ -269,7 +269,7 @@ namespace {
     void destroyMpvOffThread(mpv_handle *handle)
     {
         if (handle)
-            std::thread([handle] { mpv_terminate_destroy(handle); }).detach();
+            MpvCore::own(handle);
     }
     bool setMpvProperty(mpv_handle *handle, const char *name, const char *value)
     {
@@ -526,6 +526,12 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     m_backGuardTimer.setInterval(1500);
     m_seekWatchdogTimer.setSingleShot(true);
     m_seekWatchdogTimer.setInterval(2500);
+    m_mpvTeardownTimer.setSingleShot(true);
+    m_mpvTeardownTimer.setInterval(1000);
+    connect(&m_mpvTeardownTimer, &QTimer::timeout, this, [this] {
+        qInfo() << "player: deferred mpv teardown";
+        teardownMpv(true);
+    });
     m_backgroundTeardownTimer.setSingleShot(true);
     m_backgroundTeardownTimer.setInterval(750);
     // A source that takes longer than this to resolve a play has more to
@@ -687,21 +693,19 @@ void PlayerController::prepareForShutdown()
 void PlayerController::teardownMpv(bool async)
 {
     releaseMpvKeys();
-    const quint64 generation = ++m_mpvTeardownGeneration;
     Diagnostics::Phase phase(QStringLiteral("shutdown"), QStringLiteral("player_teardown_mpv"));
+    m_mpvTeardownTimer.stop();
     m_idleMpvPreparationEnabled = false;
     m_idleMpvPreparationScheduled = false;
     m_mpvPreparationContinuation = {};
     destroyIdleMpv("teardown");
-    // This core goes, now or with its renderer. Drop what it still says from
-    // here on: releasing the surface can run GUI events, and one of them may
-    // be the end of a film that just lost its video output.
+    // From here on nothing finds this core, and nothing it still says counts:
+    // releasing its surface below runs GUI events, among them perhaps its end
+    // or the next play.
     ++m_mpvEventGeneration;
-    // A renderer that lets go here leaves the core to the player, which can
-    // then tell when it is gone. One that cannot destroys the core itself.
-    releasePlatformMpvSurface(m_embeddedVideoOutput);
-    if (generation != m_mpvTeardownGeneration)
-        return;
+    const auto unloaded = m_mpvLifecycle.retire();
+    if (unloaded.valid())
+        m_retiringMpv = unloaded;
     ++m_demuxerCacheSerial;
     m_demuxerCacheReplies = 0;
     m_appliedDemuxerTarget.reset();
@@ -711,15 +715,6 @@ void PlayerController::teardownMpv(bool async)
     m_streamingMemoryTimer.stop();
     m_pendingTransportLoads.clear();
     m_previewSubtitlePreferences.reset();
-    // Only shutdown destroys the core on the GUI thread. Elsewhere it is
-    // destroyed on a worker, and the next core's preparation waits there for
-    // it (m_retiringMpv), so a new pipeline never races the old core for
-    // media resources and the GUI thread never waits on a stalled core.
-    if (!async) {
-        m_mpvLifecycle.destroy();
-    } else if (auto retirement = m_mpvLifecycle.destroyAsync(); retirement.valid()) {
-        m_retiringMpv = std::move(retirement);
-    }
     m_adoptedMpvMetadata.reset();
     m_appliedRequestHeaders.clear();
     m_appliedAudioFilter.clear();
@@ -729,9 +724,14 @@ void PlayerController::teardownMpv(bool async)
     m_audioFilterOutputLayout.reset();
     if (std::exchange(m_audioPassthroughEnabled, false))
         emit audioPassthroughEnabledChanged();
-    m_embeddedVideoOutput = false;
     m_videoWidth = 0;
     m_videoHeight = 0;
+    releasePlatformMpvSurface(std::exchange(m_embeddedVideoOutput, false));
+    // Only shutdown waits for the core here. Otherwise the next one's
+    // preparation does (m_retiringMpv), so that they never compete for media
+    // resources and the GUI thread never waits on a stalled core.
+    if (!async && unloaded.valid())
+        unloaded.wait();
 }
 
 void PlayerController::scheduleIdleMpvPreparation()
@@ -867,11 +867,11 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         applicationOptions.push_back({ "osd-font", QByteArrayLiteral("IBM Plex Sans Var") });
         for (auto& option : applicationOptions)
             preparation->options.push_back(std::move(option));
-        // A core retired off the GUI thread may still hold the audio output or
-        // a hardware decoder; the next one starts once it is gone.
+        // The last core may still hold the audio output or a hardware decoder.
+        // The next one starts once it has given them back.
         if (preparation->retiringCore.valid()
             && preparation->retiringCore.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
-            qWarning() << "player: previous mpv core still shutting down after 10 s; starting the next core";
+            qWarning() << "player: previous mpv core still unloading after 10 s; starting the next core";
         preparation->handle = mpv_create();
         if (preparation->handle && !configureAndInitializeMpv(preparation->handle, *preparation)) {
             mpv_terminate_destroy(std::exchange(preparation->handle, nullptr));
@@ -1274,17 +1274,8 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
 
 void PlayerController::scheduleMpvTeardown()
 {
-    auto *scheduledHandle = m_mpvLifecycle.handle();
-    if (!scheduledHandle)
-        return;
-
-    const quint64 scheduledGeneration = ++m_mpvTeardownGeneration;
-    QTimer::singleShot(1000, this, [this, scheduledHandle, scheduledGeneration]() {
-        if (m_mpvTeardownGeneration != scheduledGeneration || m_mpvLifecycle.handle() != scheduledHandle)
-            return;
-        qInfo() << "player: deferred mpv teardown";
-        teardownMpv(true);
-    });
+    if (m_mpvLifecycle.handle())
+        m_mpvTeardownTimer.start();
 }
 
 bool PlayerController::visible() const
@@ -1689,19 +1680,15 @@ bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_hand
 
 bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
 {
-    if (m_mpvLifecycle.handle())
-        return true;
-
     QElapsedTimer startupTimer;
     startupTimer.start();
 
     mpv_handle *handle = takeIdleMpvHandle();
     if (!handle)
         return false;
-    auto core = std::make_shared<MpvCore>(handle);
+    const auto core = MpvCore::own(handle);
     const bool idlePrepared = true;
-    const auto fail = [this, &core](const QString& message) {
-        MpvCore::letGoOffThread(std::move(core));
+    const auto fail = [this](const QString& message) {
         m_adoptedMpvMetadata.reset();
         m_appliedRequestHeaders.clear();
         m_errorText = message;
@@ -4086,13 +4073,14 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
     if (!event)
         return;
 
-    const auto continuePlaylist = [this, generation, handle](quint64 id) {
+    const auto continuePlaylist = [this, generation](quint64 id) {
+        const auto& core = m_mpvLifecycle.core();
+        core->holdHook(id);
         // Never put the GUI event queue in the gap between healthy tracks.
-        if (!m_deferPlaylistHook) {
-            mpv_hook_continue(handle, id);
-            return;
-        }
-        postMpvEvent(generation, [handle, id] { mpv_hook_continue(handle, id); });
+        if (!m_deferPlaylistHook)
+            core->continueHook();
+        else
+            postMpvEvent(generation, [this] { m_mpvLifecycle.core()->continueHook(); });
     };
     switch (event->event_id) {
     case MPV_EVENT_HOOK:

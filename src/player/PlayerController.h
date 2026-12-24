@@ -628,7 +628,6 @@ private:
     PlaybackSession m_session;
     PlaybackReporter m_reporter;
     MpvLifecycle m_mpvLifecycle;
-    quint64 m_mpvTeardownGeneration = 0;
     quint64 m_mpvEventGeneration = 0;
     // Owned by the mpv event thread, from START_FILE through the end hook.
     bool m_filterFailureLogged = false;
@@ -647,7 +646,7 @@ private:
     std::optional<PreparedMpvMetadata> m_idleMpvMetadata;
     std::optional<PreparedMpvMetadata> m_adoptedMpvMetadata;
     std::shared_ptr<MpvPreparation> m_mpvPreparation;
-    // The last core destroyed off the GUI thread; preparation waits for it.
+    // Until the last core has unloaded; preparation waits for it.
     std::shared_future<void> m_retiringMpv;
     std::function<void()> m_mpvPreparationContinuation;
     QTimer m_progressTimer;
@@ -696,6 +695,7 @@ private:
     QTimer m_uiPositionTimer;
     QTimer m_seekWatchdogTimer;
     QTimer m_backgroundTeardownTimer;
+    QTimer m_mpvTeardownTimer;
     bool m_visible = false;
     bool m_sessionActive = false;
     bool m_fileLoaded = false;

@@ -20,22 +20,17 @@ public:
     ~MpvLifecycle();
 
     mpv_handle *handle() const;
-    // The adopted core, for the thread that adopts and destroys.
+    // The adopted core, for its event handler and the thread that adopts it.
     const std::shared_ptr<MpvCore>& core() const
     {
         return m_core;
     }
     bool adopt(std::shared_ptr<MpvCore> core, EventHandler eventHandler);
-    // Both let go of the core, which destroys it unless a renderer still holds
-    // it. That core falls silent here and goes with its render context.
-    void destroy();
-    // Stops event delivery before returning, then lets go of the core on a
-    // detached worker. Event handlers may refer to the owning controller; only
-    // destruction of the self-contained mpv core may outlive it. The future is
-    // ready once the worker has let go (invalid when there was no core), so a
-    // successor can wait for the old core's media resources without blocking
-    // the caller.
-    std::shared_future<void> destroyAsync();
+    // Gives up the core. Event handlers may refer to the owning controller, so
+    // the last of them has returned by then; only the self-contained core may
+    // outlive it. The future is that of MpvCore::retire(), so that a successor
+    // can wait for the old core's media resources (invalid without a core).
+    std::shared_future<void> retire();
 
     void beginFileLoad();
     void cancelFileLoad();
@@ -43,7 +38,6 @@ public:
     bool hasPendingFileLoads() const;
 
 private:
-    std::shared_ptr<MpvCore> retire();
     static void runEventLoop(
         mpv_handle *handle, EventHandler eventHandler, const std::shared_ptr<std::atomic_bool>& stop);
 

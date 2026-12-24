@@ -154,10 +154,6 @@ namespace {
                 mpv_render_context_set_update_callback(context, nullptr, nullptr);
                 mpv_render_context_free(context);
             }
-            // The player may have let go of the core already. Destroying it
-            // must not hold up a window that goes on drawing.
-            if (m_core.use_count() == 1 && m_link->itemExists())
-                MpvCore::letGoOffThread(std::move(m_core));
             m_core.reset();
         }
 
@@ -1060,10 +1056,11 @@ bool MpvVideoItem::waitForRenderContext(int timeoutMs)
 bool MpvVideoItem::releaseMpvHandle(int timeoutMs)
 {
     std::shared_ptr<std::atomic_bool> completed;
+    quint64 serial = 0;
     QEventLoop releaseLoop;
     {
         QMutexLocker locker(&m_handleMutex);
-        ++m_attachSerial;
+        serial = ++m_attachSerial;
         // A nested teardown can arrive while the render thread is freeing
         // the context. The null context pointer alone cannot acknowledge it.
         if (!m_releaseCompleted) {
@@ -1083,7 +1080,9 @@ bool MpvVideoItem::releaseMpvHandle(int timeoutMs)
     timeout.setSingleShot(true);
     QObject::connect(&timeout, &QTimer::timeout, &releaseLoop, &QEventLoop::quit);
     QObject::connect(this, &MpvVideoItem::renderContextHandoffCompleted, &releaseLoop, [&] {
-        if (completed->load())
+        // The next film may have attached meanwhile and taken the place of this
+        // release. It is done then, too.
+        if (completed->load() || serial != m_attachSerial)
             releaseLoop.quit();
     });
     timeout.start(timeoutMs);

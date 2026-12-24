@@ -111,12 +111,6 @@ public:
         // current.
         std::atomic<mpv_render_context *> context { nullptr };
 
-        bool itemExists()
-        {
-            QMutexLocker locker(&mutex);
-            return item;
-        }
-
         // Runs `call` with the item on the item's thread, if it still exists.
         template <typename Call> void post(Call&& call)
         {

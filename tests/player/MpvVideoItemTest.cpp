@@ -266,6 +266,18 @@ SPOOL_TEST_MAIN("mpv-video-item")
 #ifdef Q_OS_ANDROID
     QSurfaceFormat::setDefaultFormat(format);
 #endif
+    // The core lends this out until mpv is gone. The renderer goes with the
+    // window, and the application waits for the core that it kept.
+    struct HiddenCore {
+        std::weak_ptr<int> lent;
+        ~HiddenCore()
+        {
+            if (!lent.expired()) {
+                std::fprintf(stderr, "the mpv core outlived the application\n");
+                std::_Exit(1);
+            }
+        }
+    } hiddenCore;
     QGuiApplication app(argc, argv);
     const QDir fonts(SpoolTests::fixturePath("qml/fonts"));
     if (!fonts.exists()) {
@@ -283,17 +295,6 @@ SPOOL_TEST_MAIN("mpv-video-item")
 #if SPOOL_MPV_ITEM_RHI
     std::atomic_int textureFormat { -1 };
 #endif
-    // Outlives the window, whose renderer has to have destroyed the core.
-    struct HiddenCore {
-        std::weak_ptr<Spool::MpvCore> core;
-        ~HiddenCore()
-        {
-            if (!core.expired()) {
-                std::fprintf(stderr, "the mpv core outlived its renderer\n");
-                std::_Exit(1);
-            }
-        }
-    } hiddenCore;
     QQuickWindow window;
     window.setColor(Qt::black);
     window.resize(320, 180);
@@ -431,7 +432,7 @@ SPOOL_TEST_MAIN("mpv-video-item")
         }
 
         videoItem.setRenderBackend(qgetenv("SPOOL_TEST_RENDER_BACKEND"));
-        auto core = std::make_shared<Spool::MpvCore>(handle);
+        auto core = Spool::MpvCore::own(handle);
         videoItem.setMpvHandle(core);
         if (!videoItem.waitForRenderContext()) {
             std::fprintf(stderr, "render context was not ready before media load\n");
@@ -588,24 +589,30 @@ SPOOL_TEST_MAIN("mpv-video-item")
         mpv_handle *handle = mpv_create();
         if (!handle || mpv_set_option_string(handle, "vo", "libmpv") < 0 || mpv_initialize(handle) < 0)
             return 1;
-        auto core = std::make_shared<Spool::MpvCore>(handle);
-        hiddenCore.core = core;
-        videoItem.setMpvHandle(core);
+        auto core = Spool::MpvCore::own(handle);
+        const std::weak_ptr<Spool::MpvCore> owned = core;
+        const auto lent = std::make_shared<int>();
+        hiddenCore.lent = lent;
+        core->keep(lent);
+        videoItem.setMpvHandle(std::move(core));
         const bool attached = videoItem.waitForRenderContext();
         window.hide();
-        QElapsedTimer release;
-        release.start();
+        while (window.isExposed())
+            QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+        // Runs if the release waits, which it does in an event loop.
+        bool waited = false;
+        QMetaObject::invokeMethod(&window, [&] { waited = true; }, Qt::QueuedConnection);
         const bool released = videoItem.releaseMpvHandle();
-        const qint64 releaseMs = release.elapsed();
-        core.reset();
-        const bool kept = !hiddenCore.core.expired();
+        const bool waitedForFrame = waited;
+        QCoreApplication::sendPostedEvents(&window);
+        const bool kept = !owned.expired();
         if (drawsAgain) {
             window.show();
-            waitForPresentedFrame([&](const QImage&) { return hiddenCore.core.expired(); });
+            waitForPresentedFrame([&](const QImage&) { return owned.expired(); });
         }
-        if (!attached || released || releaseMs > 2500 || !kept || hiddenCore.core.expired() != drawsAgain) {
-            std::fprintf(stderr, "hidden window: attached=%d released=%d after %lld ms kept=%d destroyed=%d\n",
-                attached, released, static_cast<long long>(releaseMs), kept, hiddenCore.core.expired());
+        if (!attached || released || waitedForFrame || !kept || owned.expired() != drawsAgain) {
+            std::fprintf(stderr, "hidden window: attached=%d released=%d waited=%d kept=%d let go=%d\n", attached,
+                released, waitedForFrame, kept, owned.expired());
             return 1;
         }
     }

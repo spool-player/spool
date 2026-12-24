@@ -1353,9 +1353,9 @@ int main(int argc, char **argv)
     // Shutdown sequence (runs while the event loop and scene graph are still
     // alive, before any of the unique_ptrs below get destructed):
     //   1. Tear mpv down — stops audio/decode threads and frees the render
-    //      context. mpv_terminate_destroy joins everything synchronously. In a
-    //      window that shows nothing, the renderer keeps the silenced core and
-    //      destroys it with the scene graph, when `window` goes.
+    //      context. In a window that shows nothing, the renderer keeps the
+    //      unloaded core until the scene graph goes with `window`. `app` waits
+    //      for the end of every core before it goes.
     //   2. Clear the QQuickView's source so QML items unbind from the
     //      `appController` / `nativeWindow` context properties before those
     //      objects are destroyed. Otherwise the bindings keep evaluating

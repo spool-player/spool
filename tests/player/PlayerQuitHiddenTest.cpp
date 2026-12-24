@@ -23,6 +23,10 @@ using SpoolTests::require;
 // the render context then, and mpv aborts if its core goes first.
 SPOOL_TEST_MAIN("player-quit-hidden")
 {
+    // The basic loop keeps the scene graph of a hidden window, the threaded
+    // one does not.
+    if (!qEnvironmentVariableIsSet("QSG_RENDER_LOOP"))
+        qputenv("QSG_RENDER_LOOP", "threaded");
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
     QGuiApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
@@ -53,16 +57,19 @@ SPOOL_TEST_MAIN("player-quit-hidden")
     }
     require(player->playbackReady(), "the film to quit from plays");
     window->hide();
+    while (window->isExposed())
+        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
 
     // The order in which the app quits: its page goes before its player, and
-    // its window last.
-    clock.start();
+    // its window last. Waiting for a frame would run the event loop.
+    bool waited = false;
+    QMetaObject::invokeMethod(&app, [&] { waited = true; }, Qt::QueuedConnection);
     player->prepareForShutdown();
     player->teardownMpv();
+    require(!waited, "a hidden window quits without waiting for a frame");
     video.reset();
     player.reset();
     window.reset();
-    require(clock.elapsed() < 4000, "a hidden window quits without waiting for a frame");
     return EXIT_SUCCESS;
 }
 
@@ -70,7 +77,6 @@ namespace {
 
 int basicLoopEntry(int argc, char **argv)
 {
-    // Unlike the threaded loop, this one keeps the scene graph of a hidden window.
     qputenv("QSG_RENDER_LOOP", "basic");
     return spoolTestBody(argc, argv);
 }
