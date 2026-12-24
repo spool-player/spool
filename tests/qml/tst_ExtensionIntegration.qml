@@ -161,10 +161,10 @@ TestCase {
 
     function test_conflictsTogether() {
         tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
-        const keys = ["theme/accent", "theme/railLabels", "theme/technicalMetadata"]
+        const keys = ["subtitles/textColor", "theme/accent", "theme/technicalMetadata"]
         const before = keys.map(key => Settings.values[key])
-        const here = ["1", "Always", "Hidden"]
-        const there = ["2", "Never", "On details only"]
+        const here = ["#ffff00", "1", "Hidden"]
+        const there = ["#00ffff", "2", "On details only"]
         function disagree() {
             SettingsSync.setSettingsEnabled(keys, false)
             for (let i = 0; i < keys.length; ++i) {
@@ -356,39 +356,39 @@ TestCase {
         cycle()
         compare(Settings.values["theme/reducedMotion"], false)
         compare(record("first", "theme/reducedMotion"), true)
-        Settings.setValue("theme/railLabels", "Always")
-        tryCompare(Settings.values, "theme/railLabels", "Always")
-        Integration.changeAccountSetting("first", "theme/railLabels", "Never")
+        Settings.setValue("theme/technicalMetadata", "Hidden")
+        tryCompare(Settings.values, "theme/technicalMetadata", "Hidden")
+        Integration.changeAccountSetting("first", "theme/technicalMetadata", "On details only")
         SettingsSync.resetSettingOverrides()
         cycle()
         verify(!SettingsSync.customized)
         verify(state("theme/reducedMotion").enabled)
-        // Only reduced motion changed here alone. Navigation labels changed on both devices.
-        compare(record("first", "theme/railLabels"), "Never")
-        compare(Settings.values["theme/railLabels"], "Always")
+        // Only reduced motion changed here alone. Technical details changed on both devices.
+        compare(record("first", "theme/technicalMetadata"), "On details only")
+        compare(Settings.values["theme/technicalMetadata"], "Hidden")
         tryVerify(() => conflictPrompt.item && conflictPrompt.item.buttons[0].activeFocus)
         const description = conflictPrompt.item.Accessible.description
-        for (const text of ["Navigation labels", "This device · Always", "Account · Never"])
+        for (const text of ["Technical details", "This device · Never", "Account · Details page only"])
             verify(description.includes(text), description)
         keyClick(Qt.Key_Escape)
         tryVerify(() => !conflictPrompt.active)
         compare(SettingsSync.status, "conflict")
-        compare(record("first", "theme/railLabels"), "Never")
+        compare(record("first", "theme/technicalMetadata"), "On details only")
         cycle()
         tryVerify(() => conflictPrompt.item && conflictPrompt.item.buttons[0].activeFocus)
         keyClick(Qt.Key_Down)
         keyClick(Qt.Key_Down)
         keyClick(Qt.Key_Return)
-        tryVerify(() => !conflictPrompt.active && Settings.values["theme/railLabels"] === "Never")
+        tryVerify(() => !conflictPrompt.active && Settings.values["theme/technicalMetadata"] === "On details only")
         compare(Settings.values["theme/reducedMotion"], false)
         tryVerify(() => !record("first", "theme/reducedMotion") && state("theme/reducedMotion").status === "synced",
         10000)
         verify(!state("playback/maxStreamingHeight").enabled)
 
-        SettingsSync.setSettingEnabled("theme/railLabels", false)
-        Settings.setValue("theme/railLabels", "Always")
-        Integration.changeAccountSetting("first", "theme/railLabels", "On focus")
-        SettingsSync.setSettingEnabled("theme/railLabels", true)
+        SettingsSync.setSettingEnabled("theme/technicalMetadata", false)
+        Settings.setValue("theme/technicalMetadata", "Hidden")
+        Integration.changeAccountSetting("first", "theme/technicalMetadata", "Always")
+        SettingsSync.setSettingEnabled("theme/technicalMetadata", true)
         cycle()
         tryVerify(() => conflictPrompt.item)
         const keepHere = conflictPrompt.item.buttons[1]
@@ -396,7 +396,7 @@ TestCase {
         const touch = touchEvent(keepHere)
         touch.press(0, keepHere).commit()
         touch.release(0, keepHere).commit()
-        tryVerify(() => !conflictPrompt.active && record("first", "theme/railLabels") === "Always", 10000)
+        tryVerify(() => !conflictPrompt.active && record("first", "theme/technicalMetadata") === "Hidden", 10000)
 
         // Account replacement during a delayed HTTP snapshot cannot apply A's
         // in-flight response to B or alter the explicitly selected sync source.

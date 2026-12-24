@@ -1324,7 +1324,8 @@ bool SourceHub::collectionEditingAvailable(const QString& containerId) const
         && m_registry->hasCapability(account, QStringLiteral("collectionEditing"));
 }
 
-QCoro::Task<QVariantMap> SourceHub::collectionCall(QString containerId, QString operation, QVariantMap arguments)
+QCoro::Task<QVariantMap> SourceHub::collectionCall(
+    QString containerId, QString operation, QVariantMap arguments, QString scope)
 {
     if (!collectionEditingAvailable(containerId))
         throw std::runtime_error("unsupported_capability");
@@ -1333,10 +1334,11 @@ QCoro::Task<QVariantMap> SourceHub::collectionCall(QString containerId, QString 
         throw std::runtime_error("unsupported_capability");
     arguments.insert(QStringLiteral("containerId"), rawId(containerId));
     co_return co_await m_registry->callSource(
-        accountOf(containerId), std::move(operation), std::move(arguments), QStringLiteral("collection-editor"));
+        accountOf(containerId), std::move(operation), std::move(arguments), std::move(scope));
 }
 
-QCoro::Task<PagedMovieItems> SourceHub::collectionEntries(QString containerId, std::optional<QString> cursor)
+QCoro::Task<PagedMovieItems> SourceHub::collectionEntries(
+    QString containerId, std::optional<QString> cursor, QString scope)
 {
     if (!collectionEditingAvailable(containerId))
         throw std::runtime_error("unsupported_capability");
@@ -1346,7 +1348,7 @@ QCoro::Task<PagedMovieItems> SourceHub::collectionEntries(QString containerId, s
         args.insert(QStringLiteral("cursor"), *cursor);
     QPointer<SourceHub> guard(this);
     auto page = co_await m_registry->callSourceMediaPage(
-        account, QStringLiteral("collectionEntries"), std::move(args), 50, QStringLiteral("collection-editor"));
+        account, QStringLiteral("collectionEntries"), std::move(args), 50, std::move(scope));
     if (!guard)
         throw std::runtime_error("cancelled");
     PagedMovieItems result;

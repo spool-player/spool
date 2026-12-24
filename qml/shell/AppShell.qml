@@ -80,12 +80,6 @@ KeyRouter {
     }
     Binding {
         target: Theme
-        property: "sideRailLabels"
-        value: String(Settings.values["theme/railLabels"])
-        restoreMode: Binding.RestoreNone
-    }
-    Binding {
-        target: Theme
         property: "antialiasedText"
         value: Boolean(Settings.values["theme/antialiasedText"])
         restoreMode: Binding.RestoreNone
@@ -666,7 +660,31 @@ KeyRouter {
                                 })
     }
 
+    // Every listing shares one grid and one browse session, so a grid route
+    // records what it showed as it is left, and shows that again on return.
+    function rememberGrid() {
+        const page = routeStack.activeItem
+        if (route === "libraryGrid" && page && page.rememberPlace)
+            page.rememberPlace()
+    }
+
+    function returnToGrid() {
+        if (route !== "libraryGrid" || !App.returnToBrowse(routeArgs))
+            return
+        const page = routeStack.activeItem
+        if (page && page.returnToPlace)
+            page.returnToPlace(Number(routeArgs.focusIndex || 0))
+    }
+
+    function popRoute(fallback) {
+        rememberGrid()
+        Router.pop(fallback)
+        returnToGrid()
+        InputKeys.focus(routeStack)
+    }
+
     function pushRoute(nextRoute, args) {
+        rememberGrid()
         Router.push(nextRoute, args || ({}))
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
@@ -687,14 +705,14 @@ KeyRouter {
     }
 
     function openDetailsRoute(request) {
-        return commitDetailsRoute(RoutePolicy.normalizeDetailsRoute(request, Browse.items, route), request
-                                  ? request.source : "", request ? request.focusIndex : 0)
+        return commitDetailsRoute(RoutePolicy.normalizeDetailsRoute(request, Browse, route), request ? request.source : "",
+                                  request ? request.focusIndex : 0)
     }
 
     function openDetailsAt(model, index, source, returnRoute, parent) {
         const nextModel = model || (Browse.items)
-        return commitDetailsRoute(RoutePolicy.detailsRouteAt(nextModel, index, source, returnRoute, route, parent), source,
-                                  index)
+        return commitDetailsRoute(RoutePolicy.detailsRouteAt(nextModel, index, source, returnRoute, route, parent,
+                                                             Browse), source, index)
     }
 
     // Details pages remember, per account and item type, how much overview
@@ -948,19 +966,22 @@ KeyRouter {
         if (routeStack.back())
             return true
         if (route === "itemDetails") {
-            Router.pop(String(routeArgs.returnRoute || "libraryGrid"))
-            InputKeys.focus(routeStack)
+            popRoute(String(routeArgs.returnRoute || "libraryGrid"))
             return true
         }
         if (route === "libraryGrid") {
-            goHome()
+            // A genre or studio opened from a title goes back to the title.
+            const below = Router.stack[Router.stack.length - 1]
+            if (below && below.route === "itemDetails")
+                popRoute("home")
+            else
+                goHome()
             return true
         }
         if (route === "home" || (!root.signedIn && !Router.canPop && (route === "addProvider" || route === "accounts")))
             return backAtRoot()
         if (Router.canPop) {
-            Router.pop(route === "personDetails" ? "itemDetails" : "home")
-            InputKeys.focus(routeStack)
+            popRoute(route === "personDetails" ? "itemDetails" : "home")
             return true
         }
         return false
@@ -986,8 +1007,10 @@ KeyRouter {
             return true
         if (!Router.canForward)
             return false
+        rememberGrid()
         if (!Router.forward())
             return false
+        returnToGrid()
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
         return true

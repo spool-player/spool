@@ -158,8 +158,11 @@ public:
     Q_INVOKABLE void runItemAction(const QString& actionId, const QString& itemId, const QString& itemType,
         const QString& containerId = {}, const QString& entryId = {});
     Q_INVOKABLE bool collectionEditingAvailable(const QString& containerId) const;
-    QCoro::Task<QVariantMap> collectionCall(QString containerId, QString operation, QVariantMap arguments = {});
-    QCoro::Task<PagedMovieItems> collectionEntries(QString containerId, std::optional<QString> cursor);
+    // `scope` groups requests that are cancelled together; cancelCollection ends the editor's.
+    QCoro::Task<QVariantMap> collectionCall(QString containerId, QString operation, QVariantMap arguments = {},
+        QString scope = QStringLiteral("collection-editor"));
+    QCoro::Task<PagedMovieItems> collectionEntries(
+        QString containerId, std::optional<QString> cursor, QString scope = QStringLiteral("collection-editor"));
     void cancelCollection(const QString& containerId);
     void collectionChanged(const QString& containerId);
     // Outbound remote IDs cross the provider boundary only through this facade.

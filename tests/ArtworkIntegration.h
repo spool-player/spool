@@ -200,6 +200,67 @@ public:
         engine->rootContext()->setContextProperty("Settings", settings);
         return sparse.get();
     }
+    // Stands `object` in for the app's singleton of that name.
+    Q_INVOKABLE void install(const QString& name, QObject *object)
+    {
+        engine->rootContext()->setContextProperty(name, object);
+    }
+    // A playlist of `rows` titles read 50 at a time from a cursor: a listing
+    // with no way to jump ahead. answerPagedList() delivers each page.
+    Q_INVOKABLE QObject *preparePagedList(QObject *window, QObject *settings, int rows)
+    {
+        paged = std::make_unique<Spool::BrowseSessionController>(nullptr);
+        pagedRows = rows;
+        QObject::connect(paged.get(), &Spool::BrowseSessionController::moreItemsRequested, this, [this] {
+            paged->setLoadingMore(true);
+            pagedRequest = paged->nextStartIndex();
+        });
+        Spool::MovieItem playlist;
+        playlist.id = QStringLiteral("01234567:list");
+        playlist.title = QStringLiteral("Road trip");
+        playlist.itemType = QStringLiteral("Playlist");
+        paged->enterItem(playlist);
+        exposeBrowse(paged.get(), window, settings);
+        reloadPagedList(false);
+        return paged.get();
+    }
+    // As AppController opens the listing again, or refreshes it in place.
+    Q_INVOKABLE void reloadPagedList(bool inPlace)
+    {
+        if (inPlace) {
+            paged->beginRefresh();
+        } else {
+            paged->resetPaging(QStringLiteral("list"));
+            paged->clear();
+            paged->setLoadingMore(true);
+        }
+        pagedRequest = 0;
+    }
+    Q_INVOKABLE bool pagedListWaits() const
+    {
+        return pagedRequest >= 0;
+    }
+    // Delivers the page asked for last.
+    Q_INVOKABLE void answerPagedList()
+    {
+        if (pagedRequest < 0)
+            return;
+        const int start = std::exchange(pagedRequest, -1);
+        const auto all = libraryItems(pagedRows);
+        const int end = std::min(pagedRows, start + 50);
+        Spool::PagedMovieItems page;
+        page.items.assign(all.begin() + start, all.begin() + end);
+        page.startIndex = start;
+        page.limit = 50;
+        page.exhausted = end >= pagedRows;
+        if (!page.exhausted)
+            page.nextCursor = QString::number(end);
+        paged->setPage(page, QStringLiteral("list"), start > 0);
+    }
+    Q_INVOKABLE void setPagedRows(int rows)
+    {
+        pagedRows = rows;
+    }
     Q_INVOKABLE void setSparsePlayed(const QString& itemId, bool played)
     {
         sparse->items()->updatePlayed(itemId, played);
@@ -310,4 +371,7 @@ public:
     Spool::LibraryListModel sparseLibraries;
     std::unique_ptr<Spool::BrowseSessionController> sparse;
     int blockRequests = 0;
+    std::unique_ptr<Spool::BrowseSessionController> paged;
+    int pagedRows = 0;
+    int pagedRequest = -1;
 };

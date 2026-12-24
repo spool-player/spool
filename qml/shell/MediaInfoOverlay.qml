@@ -110,18 +110,6 @@ OverlayDialog {
             return Math.round(v / 1000) + " kbps"
         return v + " bps"
     }
-    function fileSize(bytes) {
-        let value = Number(bytes || 0)
-        if (value <= 0)
-            return ""
-        const units = ["B", "KB", "MB", "GB", "TB"]
-        let unit = 0
-        while (value >= 1024 && unit < units.length - 1) {
-            value /= 1024;
-            ++unit
-        }
-        return value.toFixed(unit >= 3 ? 2 : unit === 0 ? 0 : 1) + " " + units[unit]
-    }
     function runtime(ticks) {
         const minutes = Math.round(Number(ticks || 0) / 600000000)
         if (minutes <= 0)
@@ -198,7 +186,7 @@ OverlayDialog {
                     },
                     {
                         label: "Size",
-                        value: fileSize(source.size)
+                        value: Number(source.size || 0) > 0 ? Format.bytes(source.size) : ""
                     },
                     {
                         label: "Bitrate",

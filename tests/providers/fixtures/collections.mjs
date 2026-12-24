@@ -12,6 +12,8 @@ export function createSource(config, sourceHost) {
     let denied = false;
     let reads = [];
     let mutations = [];
+    let editing = 0;
+    let overlapped = false;
     let actionReads = 0;
     let actionRuns = 0;
     const ensureContainer = args => {
@@ -35,6 +37,16 @@ export function createSource(config, sourceHost) {
         if (mode === 'uncertain') throw new Error('network_lost_after_commit');
         return {};
     };
+    // 'slow-edits' reads at once, so a read can overtake an edit.
+    const edit = (args, host, move) => {
+        if (mode !== 'slow' && mode !== 'slow-edits') return mutate(args, move);
+        overlapped = overlapped || editing > 0;
+        ++editing;
+        return host.delay(100).then(() => {
+            --editing;
+            return mutate(args, move);
+        });
+    };
     return {
         describe() { return {capabilities}; },
         setup(args) {
@@ -43,12 +55,13 @@ export function createSource(config, sourceHost) {
             denied = false;
             reads = [];
             mutations = [];
+            overlapped = false;
             return {};
         },
-        stats() { return {reads, mutations, entries, actionReads, actionRuns}; },
+        stats() { return {reads, mutations, entries, overlapped, actionReads, actionRuns}; },
         collectionInfo(args) {
             ensureContainer(args);
-            return {ordered: mode !== 'unordered', removable: !denied && mode !== 'smart',
+            return {ordered: mode !== 'unordered', removable: mode === 'vague-info' ? 'no' : !denied && mode !== 'smart',
                 moveMode: mode === 'smart' || mode === 'unordered' ? 'none' : mode === 'after' ? 'after' : 'index'};
         },
         collectionEntries(args, host) {
@@ -62,15 +75,15 @@ export function createSource(config, sourceHost) {
                 const offset = args.cursor === undefined ? 0 : Number(args.cursor.slice(2));
                 const rows = entries.slice(offset, offset + 2);
                 if (mode === 'duplicate-entry' && rows.length > 1) rows[1] = rows[0];
+                if (mode === 'blank-entry' && offset === 0) rows[0] = Object.assign({}, rows[0], {entryId: ''});
+                if (mode === 'shared-entry' && offset === 4) rows[0] = Object.assign({}, rows[0], {entryId: 'fourth'});
                 const exhausted = offset + rows.length >= entries.length;
                 return {items: rows, cursor: exhausted ? null : offset === 0 ? 'gap' : 'p:' + (offset + rows.length), exhausted};
             };
             return mode === 'slow' ? host.delay(100).then(get) : get();
         },
-        collectionRemove(args, host) {
-            return mode === 'slow' ? host.delay(100).then(() => mutate(args, false)) : mutate(args, false);
-        },
-        collectionMove(args) { return mutate(args, true); },
+        collectionRemove(args, host) { return edit(args, host, false); },
+        collectionMove(args, host) { return edit(args, host, true); },
         itemActions(args, host) {
             ++actionReads;
             if (args.containerId && args.containerId !== 'list') throw new Error('wrong_container');

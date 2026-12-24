@@ -1,5 +1,6 @@
 #include "TestMain.h"
 #include "app/ArtworkService.h"
+#include "app/DisplayFormat.h"
 #include "app/PendingRowGuard.h"
 #include "app/SearchController.h"
 #include "app/ShortcutRegistry.h"
@@ -23,6 +24,7 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QInputMethodEvent>
+#include <QMetaProperty>
 #include <QPromise>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -295,6 +297,19 @@ public:
         pending->finish();
         return true;
     }
+    // The item QML gets from a model, with the C++ rules it carries (what can
+    // play, Play or Resume). `values` are its properties by name.
+    Q_INVOKABLE Spool::MovieItem mediaItem(const QVariantMap& values) const
+    {
+        Spool::MovieItem item;
+        const QMetaObject& meta = Spool::MovieItem::staticMetaObject;
+        for (auto value = values.cbegin(); value != values.cend(); ++value) {
+            const int index = meta.indexOfProperty(value.key().toUtf8().constData());
+            if (index < 0 || !meta.property(index).writeOnGadget(&item, value.value()))
+                qFatal("unknown media item property %s", qPrintable(value.key()));
+        }
+        return item;
+    }
     // What an on-screen keyboard sends the focused field: an unfinished word
     // (preedit) and committed text, which may replace text before the cursor.
     Q_INVOKABLE bool compose(
@@ -415,6 +430,8 @@ public slots:
         auto *screenshots = QQmlPropertyMap::create(this);
         screenshots->insert(QStringLiteral("directory"), qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
         qmlRegisterSingletonInstance("Spool", 1, 0, "TestScreenshots", screenshots);
+        qmlRegisterSingletonType<Spool::DisplayFormat>(
+            "Spool", 1, 0, "Format", [](QQmlEngine *, QJSEngine *) { return new Spool::DisplayFormat; });
         qmlRegisterSingletonType<Spool::ShortcutRegistry>(
             "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");

@@ -134,6 +134,7 @@ export function createSource(configuration, sourceHost) {
                 return answers[args.event] || {};
             });
         },
+        drop(args) { delete items[args.id]; return {}; },
         rename(args) { items[args.id].title = args.title; return {}; },
         hold(args) { held[args.call] = held[args.call] || []; return {}; },
         release(args) {
@@ -590,6 +591,74 @@ void itemChangesRefreshOnlyTheGridOnScreen()
     turn(800);
     std::cout << "browse fetches on returning after an item action: " << f.browses() - before << "\n";
     require(f.browses() == before + 1, "Back to the grid refreshes it once");
+}
+
+// Opens a playlist from the listing it is in, as its card does.
+void openPlaylist(Fixture& f)
+{
+    MovieItem item;
+    item.id = f.scoped(QStringLiteral("list"));
+    item.title = QStringLiteral("Road trip");
+    item.itemType = QStringLiteral("Playlist");
+    MovieGridModel listing;
+    listing.setMovies({ item });
+    f.app->playFromModel(&listing, 0);
+}
+
+// Taking an entry out of the playlist on screen, from its menu or the editor.
+void editedPlaylistRefreshesInPlace()
+{
+    Fixture f;
+    f.app->browse()->setShowing(true);
+    // An account that joined is announced once, which refreshes the open grid
+    // and loads the libraries. Only refreshes after that belong to the edit.
+    waitUntil([&] { return f.app->libraries()->rowCount() == 1; }, "the account's own announcement is over");
+    openPlaylist(f);
+    waitUntil([&] { return f.gridShows(QStringLiteral("m5")); }, "the playlist shows");
+    int fewest = f.app->browse()->rowCount();
+    QObject::connect(f.app->browse()->items(), &MovieGridModel::countChanged,
+        [&] { fewest = std::min(fewest, f.app->browse()->rowCount()); });
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("drop"), { { QStringLiteral("id"), QStringLiteral("m5") } }));
+    const auto before = f.browses();
+    f.hub->collectionChanged(f.scoped(QStringLiteral("list")));
+    waitUntil([&] { return !f.gridShows(QStringLiteral("m5")); }, "the playlist on screen drops the removed entry");
+    turn(800);
+    std::cout << "browse fetches for one playlist edit: " << f.browses() - before << ", fewest rows: " << fewest
+              << "\n";
+    require(f.browses() == before + 1, "one playlist edit fetches the grid once");
+    require(fewest == 19, "the rows are replaced without blanking the grid");
+}
+
+// One grid serves every listing. Back to a grid another visit replaced shows
+// what was there, not whatever was browsed last.
+void backShowsTheListingLeft()
+{
+    Fixture f;
+    f.openLibrary();
+    const QVariantMap library = f.app->browsePlace();
+    const auto browses = f.browses();
+    require(!f.app->returnToBrowse(library) && f.browses() == browses, "a listing still there is left alone");
+
+    const auto shows = [&](const QString& kind, const QString& title) {
+        return f.app->browse()->viewKind() == kind && f.app->browse()->title() == title;
+    };
+    f.app->openNamedCollection(QStringLiteral("genre"), QStringLiteral("Drama"), QStringLiteral("movies"));
+    const QVariantMap genre = f.app->browsePlace();
+    openPlaylist(f);
+    const QVariantMap list = f.app->browsePlace();
+
+    require(f.app->returnToBrowse(library) && shows(QStringLiteral("library"), QStringLiteral("Films")),
+        "Back shows the library again");
+    waitUntil([&] { return !f.app->browse()->loadingMore() && f.app->browse()->rowCount() == 20; },
+        "the library's rows return");
+    require(f.app->returnToBrowse(genre) && shows(QStringLiteral("genre"), QStringLiteral("Drama"))
+            && f.app->browse()->libraryCollectionType() == QStringLiteral("movies"),
+        "Forward shows the genre again");
+    require(f.app->returnToBrowse(list) && shows(QStringLiteral("playlist"), QStringLiteral("Road trip"))
+            && f.app->browse()->containerId() == f.scoped(QStringLiteral("list")),
+        "a playlist returns as an editable list");
+    require(!f.app->returnToBrowse({}) && shows(QStringLiteral("playlist"), QStringLiteral("Road trip")),
+        "a route with no recorded place changes nothing");
 }
 
 // An item changed on another device while its details are open.
@@ -1153,10 +1222,10 @@ void editAfterFailedStop()
     f.app->itemState()->clearProgress(item.id);
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "clear succeeds after failed stop");
     f.changeItems({ "m1", "m0" });
-    turn(3200);
     MovieItem probe;
     probe.id = item.id;
-    require(!f.hub->applyLocalPlaybackState(probe), "a successful edit supersedes a failed stop for that item");
+    waitUntil([&] { return !f.hub->applyLocalPlaybackState(probe); },
+        "a successful edit supersedes a failed stop for that item");
     probe.id = other;
     require(f.hub->applyLocalPlaybackState(probe), "the other covered item remains protected");
 }
@@ -1243,6 +1312,8 @@ SPOOL_TEST_MAIN("app-controller")
     failedResolveEndsLoading();
     remotePlayThenAppendInAnyReplyOrder();
     itemChangesRefreshOnlyTheGridOnScreen();
+    editedPlaylistRefreshesInPlace();
+    backShowsTheListingLeft();
     itemChangesRefreshOpenDetails();
     sourceStatesReplaceFetches();
     sourceStatesRefreshTheGridTheyDecide();
