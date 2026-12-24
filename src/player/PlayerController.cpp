@@ -2060,7 +2060,6 @@ void PlayerController::playSession(
     m_seekable = false;
     m_seekDispatchReady = false;
     m_buffering = false;
-    m_lastStall.invalidate();
     m_seeking = m_mpvSeeking = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
@@ -4223,6 +4222,9 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         const auto *start = static_cast<mpv_event_start_file *>(event->data);
         const qint64 entryId = start ? start->playlist_entry_id : -1;
         postMpvEvent(generation, [this, entryId] {
+            // Every way an entry begins comes through here: what the last one
+            // went through says nothing about this one.
+            m_lastStall.invalidate();
             if (m_localPlaylist)
                 beginLocalEntry(entryId);
         });

@@ -1533,6 +1533,39 @@ void runningOutOfDataStopsPlayback(const QString& directory, NativeAppWindow& wi
     player.teardownMpv();
 }
 
+// What one entry of a playlist went through says nothing about the next: its
+// first stop is kept short again.
+void nextEntryForgetsStalls(const QString& directory, NativeAppWindow& window)
+{
+    const QString path = QUrl(audioSession(directory, QStringLiteral("stall-entry"), 7, 6).url).toLocalFile();
+    StallingOrigin first(path);
+    StallingOrigin second(path);
+    constexpr qint64 secondBytes = 8000 * 2 * 6;
+    const auto url = [](const StallingOrigin& origin) {
+        return QUrl(QStringLiteral("http://127.0.0.1:%1/film.wav").arg(origin.server.serverPort()));
+    };
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const auto gather = [&] { return PlayerControllerTestAccess::mpvProperty(player, "cache-pause-wait").toDouble(); };
+    first.send(3 * secondBytes);
+    second.send(3 * secondBytes);
+    player.playLocalFiles({ url(first), url(second) });
+    waitUntil([&] { return player.buffering(); }, "the first entry runs dry");
+    first.send(5 * secondBytes);
+    waitUntil([&] { return !player.buffering(); }, "it goes on");
+    waitUntil([&] { return player.buffering(); }, "and runs dry again");
+    QCoreApplication::processEvents();
+    require(gather() == 4.0, "stopping again gathers more");
+    const QString entry = player.playbackItemId();
+    first.send(first.body.size());
+    waitUntil([&] { return player.playbackItemId() != entry && player.fileLoaded(); }, "the second entry starts");
+    waitUntil([&] { return player.buffering() && player.positionSeconds() > 0.5; }, "it runs dry too");
+    QCoreApplication::processEvents();
+    require(gather() == 1.0, "which is its first time");
+    player.stop();
+    player.teardownMpv();
+}
+
 void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
 {
     const PlaybackSession first = audioSession(directory, QStringLiteral("native-first"), 1);
@@ -3034,6 +3067,7 @@ SPOOL_TEST_MAIN("player-controller")
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     localPlaylistLifecycle(directory.path(), window);
     runningOutOfDataStopsPlayback(directory.path(), window);
+    nextEntryForgetsStalls(directory.path(), window);
     libraryItemKeepsItsPlaceWhenAFileTakesOver(directory.path(), window);
     looseFilesPlayAsWhatTheyHold(directory.path(), window);
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
