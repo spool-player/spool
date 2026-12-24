@@ -712,6 +712,7 @@ qt_add_qml_module(spool
         qml/pages/LibraryNavigation.js
         qml/pages/SourceChoices.js
         qml/pages/LiveTvGuide.qml
+        qml/pages/LiveTvProgrammeSheet.qml
         qml/pages/LiveTvPage.qml
         qml/shell/ItemActivation.js
         qml/primitives/Artwork.js

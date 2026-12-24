@@ -11,23 +11,34 @@ import "../primitives"
 FocusScope {
     id: root
 
+    objectName: "liveTvGuide"
     property var channels
     property var guideModel
     signal escapeUp
+    signal programmeRequested(var programme, var channel)
+    readonly property bool choosingDay: picker.visible
+    readonly property bool gridFocused: rows.activeFocus
+    readonly property bool wide: Metrics.lane(width) === "wide"
+    readonly property bool compact: Metrics.lane(width) === "compact"
+    readonly property bool separateArrows: channelColumnWidth < dayButton.implicitWidth + Metrics.controlHeightPx * 2
+                                           + Metrics.scaled(8)
+    readonly property int nameSize: Metrics.scaled(wide ? 24 : 19)
+    readonly property int timeSize: Metrics.scaled(wide ? 20 : 16)
 
     readonly property real halfHourMs: 30 * 60 * 1000
-    readonly property real spanMs: gridArea.width < Metrics.scaled(700) ? 3 * halfHourMs : 6 * halfHourMs
+    readonly property real gridWidth: Math.max(0, width - channelColumnWidth)
+    readonly property real spanMs: gridWidth < Metrics.scaled(700) ? 3 * halfHourMs : 6 * halfHourMs
     readonly property real minimumStartMs: alignToHalfHour(nowMs)
     // As far as the server holds guide data, else two weeks.
     readonly property real maximumStartMs: {
-        const fallback = minimumStartMs + 14 * 24 * 3600 * 1000
+        const fallback = shiftDay(minimumStartMs, guideDays)
         const end = LiveTv.guideEndMs > 0 ? alignToHalfHour(LiveTv.guideEndMs - spanMs) : fallback
         return Math.max(minimumStartMs, Math.min(fallback, end))
     }
     property real nowMs: Date.now()
     property real windowStartMs: minimumStartMs
     readonly property real windowEndMs: windowStartMs + spanMs
-    readonly property real pxPerMs: gridArea.width > 0 ? gridArea.width / spanMs : 0
+    readonly property real pxPerMs: gridWidth / spanMs
     property int focusRow: 0
     property real focusTimeMs: nowMs
     // Re-read whenever a block lands or the lineup changes.
@@ -36,28 +47,82 @@ FocusScope {
                                                                                                                             windowStartMs)) :
                                                                                             ({})
     property int guideRevision: 0
-    readonly property int channelColumnWidth: Metrics.laneAtLeast(root.width, "regular") ? Math.min(Math.round(
-                                                                                                        root.width
-                                                                                                        * 0.34), Math.max(
-                                                                                                        Metrics.scaled(
-                                                                                                            280), Math.ceil(
-                                                                                                            channelNameSample.advanceWidth)
-                                                                                                        + Metrics.scaled(
-                                                                                                            124))) : Math.min(
-                                                                                               Math.round(root.width
-                                                                                                          * 0.45), Metrics.scaled(
-                                                                                                   200))
-    readonly property int rowHeight: Metrics.scaled(64)
+    readonly property int channelColumnWidth: compact ? Math.min(Math.round(width * 0.32), Metrics.scaled(136)) :
+                                                        Math.min(Math.round(width * 0.36), Math.max(Metrics.scaled(280),
+                                                                                                    Math.ceil(
+                                                                                                        channelNameSample.advanceWidth)
+                                                                                                    + Metrics.scaled(
+                                                                                                        128)))
+    readonly property int rowHeight: Metrics.scaled(wide ? 78 : 66)
+    readonly property int guideDays: 14
+    readonly property int windowDay: days.indexOf(dayLabel(windowStartMs))
+    readonly property var days: {
+        const result = [qsTr("Now")]
+        const last = localDay(maximumStartMs, 0)
+        // Count calendar dates independently of any clock change at midnight.
+        for (let offset = 0; offset <= guideDays; ++offset) {
+            const day = localDay(nowMs, offset)
+            if (day <= last)
+                result.push(dayLabel(day))
+        }
+        return result
+    }
 
     TextMetrics {
         id: channelNameSample
         font.family: Typography.sans
-        font.pixelSize: Metrics.metaSizePx
+        font.pixelSize: root.wide ? root.nameSize : root.compact ? root.timeSize : Metrics.metaSizePx
         text: "Widescreen Cinema HD"
     }
 
     function clockTime(ms) {
         return new Date(ms).toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
+    }
+
+    // Move by calendar day, including on a clock change.
+    function localDay(ms, offset) {
+        const date = new Date(ms)
+        return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset, 12).getTime()
+    }
+
+    function shiftDay(ms, offset) {
+        const date = new Date(ms)
+        const noon = localDay(ms, offset)
+        const day = new Date(noon)
+        day.setHours(date.getHours(), date.getMinutes(), 0, 0)
+        // Qt can resolve a skipped midnight into the previous evening.
+        // Carry the requested time across the gap using the actual clock change.
+        if (localDay(day.getTime(), 0) !== noon)
+            return day.getTime() + (day.getTimezoneOffset() - new Date(noon).getTimezoneOffset()) * 60000
+        return day.getTime()
+    }
+
+    function dayLabel(ms) {
+        const day = localDay(ms, 0)
+        if (day === localDay(nowMs, 0))
+            return qsTr("Today")
+        if (day === localDay(nowMs, 1))
+            return qsTr("Tomorrow")
+        const locale = Qt.locale()
+        const pattern = locale.dateFormat(Locale.LongFormat)
+        const weekday = pattern.indexOf("ddd")
+        return new Date(day).toLocaleDateString(locale, weekday > pattern.indexOf("d") ? "d ddd" : "ddd d")
+    }
+
+    function jumpDay(offset) {
+        browseTo(shiftDay(windowStartMs, offset))
+    }
+
+    function browseTo(start) {
+        moveWindowTo(start)
+        focusTimeMs = windowStartMs === minimumStartMs ? nowMs : windowStartMs
+        focusGrid()
+    }
+
+    function focusChannel(index) {
+        focusRow = index
+        rows.positionViewAtIndex(index, ListView.Contain)
+        focusGrid()
     }
 
     // What the guide marks a programme with, most telling first.
@@ -71,6 +136,12 @@ FocusScope {
 
     function airing(programme) {
         return Boolean(programme && programme.id) && programme.startMs <= nowMs && nowMs < programme.endMs
+    }
+
+    function guideStatus(row) {
+        if (row && row.failed)
+            return qsTr("Couldn't load guide")
+        return row && row.loaded ? qsTr("No guide data") : qsTr("Loading guide…")
     }
 
     function focusGrid() {
@@ -90,45 +161,76 @@ FocusScope {
     }
 
     function step(direction) {
-        const from = focusedProgramme && focusedProgramme.id ? (direction > 0 ? focusedProgramme.startMs : Math.max(
-                                                                                    focusedProgramme.startMs,
-                                                                                    windowStartMs)) : focusTimeMs
+        const programme = focusedProgramme
+        const from = programme.id ? programme.startMs : focusTimeMs
         const next = guideModel.adjacentProgramme(focusRow, from, direction)
         if (next && next.id)
             focusTimeMs = direction > 0 ? next.startMs : Math.max(next.startMs, minimumStartMs)
+        else if (direction > 0 && programme.id)
+            focusTimeMs = programme.endMs
         else
-            focusTimeMs = Math.max(minimumStartMs, from + direction * halfHourMs)
+            focusTimeMs = Math.max(minimumStartMs, Math.max(windowStartMs, from) + direction * halfHourMs)
         if (direction < 0 && focusTimeMs <= windowStartMs && windowStartMs > minimumStartMs)
             moveWindowTo(windowStartMs - halfHourMs)
         showFocusedTime()
+        focusTimeMs = Math.min(focusTimeMs, windowEndMs - 1)
     }
 
     function moveRow(delta) {
         const row = Math.max(0, Math.min(rows.count - 1, focusRow + delta))
         if (delta < 0 && focusRow === 0) {
-            escapeUp()
+            InputKeys.focus(dayButton)
             return
         }
-        focusRow = row
-        rows.positionViewAtIndex(row, ListView.Contain)
+        focusChannel(row)
+    }
+
+    function showProgramme(programme) {
+        if (!programme.id)
+            return false
+        programmeRequested(programme, channels.get(focusRow))
+        return true
     }
 
     function activate() {
-        if (!rows.activeFocus)
-            return
-        // Anything on now, or a gap in the guide now, tunes the channel.
-        if (airing(focusedProgramme) || (!focusedProgramme.id && focusTimeMs <= nowMs + halfHourMs))
+        if (picker.visible)
+            picker.activate()
+        else if (dayButton.activeFocus)
+            dayButton.clicked()
+        else if (earlier.activeFocus)
+            earlier.clicked()
+        else if (later.activeFocus)
+            later.clicked()
+        else if (rows.activeFocus && !showProgramme(focusedProgramme) && focusTimeMs <= nowMs + halfHourMs)
             LiveTv.playChannel(focusRow)
     }
 
+    function back() {
+        return picker.visible && picker.back()
+    }
+
     function routeKey(key, phase, repeat) {
+        if (picker.visible)
+            return picker.routeKey(key, phase, repeat)
+        if (key === Qt.Key_AudioForward || key === Qt.Key_AudioRewind) {
+            if (phase === "press" && !repeat)
+                jumpDay(key === Qt.Key_AudioForward ? 1 : -1)
+            return true
+        }
         const paging = key === Qt.Key_PageUp || key === Qt.Key_PageDown
         if (!InputKeys.isDirection(key) && !paging)
             return false
         if (phase !== "press")
             return true
         if (!rows.activeFocus) {
-            focusGrid()
+            if (key === Qt.Key_Up)
+                escapeUp()
+            else if (key === Qt.Key_Left)
+                InputKeys.focus(later.activeFocus ? earlier : dayButton)
+            else if (key === Qt.Key_Right)
+                InputKeys.focus(dayButton.activeFocus ? earlier : later)
+            else
+                focusGrid()
             return true
         }
         const page = Math.max(1, Math.floor(rows.height / rowHeight) - 1)
@@ -146,7 +248,7 @@ FocusScope {
     }
 
     function requestVisible() {
-        if (!guideModel || rows.count === 0)
+        if (!visible || !guideModel || rows.count === 0)
             return
         guideModel.showViewport(rows.contentY - rows.originY, rows.height, rowHeight, rows.spacing, windowStartMs,
                                 windowEndMs)
@@ -160,9 +262,24 @@ FocusScope {
     }
 
     onWindowStartMsChanged: Qt.callLater(requestVisible)
-    onSpanMsChanged: Qt.callLater(requestVisible)
-    onVisibleChanged: if (visible)
-                          Qt.callLater(requestVisible)
+    onMaximumStartMsChanged: {
+        if (windowStartMs > maximumStartMs) {
+            moveWindowTo(maximumStartMs)
+            focusTimeMs = windowStartMs
+        }
+    }
+    onSpanMsChanged: {
+        if (focusTimeMs >= windowEndMs)
+            showFocusedTime()
+        Qt.callLater(requestVisible)
+    }
+    onVisibleChanged: {
+        if (visible) {
+            refreshClock()
+            Qt.callLater(requestVisible)
+        } else
+            picker.visible = false
+    }
 
     Connections {
         target: root.guideModel
@@ -176,37 +293,47 @@ FocusScope {
         }
     }
 
+    function refreshClock() {
+        nowMs = Date.now()
+        if (windowStartMs < minimumStartMs)
+            windowStartMs = minimumStartMs
+        if (focusTimeMs < nowMs)
+            focusTimeMs = nowMs
+    }
+
     Timer {
         interval: 30000
         running: root.visible
         repeat: true
-        onTriggered: {
-            root.nowMs = Date.now()
-            if (root.windowStartMs < root.minimumStartMs)
-                root.windowStartMs = root.minimumStartMs
-        }
+        onTriggered: root.refreshClock()
     }
 
     ColumnLayout {
         anchors.fill: parent
+        enabled: !picker.visible
         spacing: Metrics.scaled(8)
 
         // What is focused, in words, for the screen and for a screen reader.
         ColumnLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: Metrics.scaled(56)
+            visible: Metrics.keyboardFocusActive || root.separateArrows
+            Layout.preferredHeight: visible ? Math.max(Metrics.controlHeightPx, Metrics.scaled(root.wide ? 66 : 56)) : 0
+            Layout.rightMargin: root.separateArrows ? Metrics.controlHeightPx * 2 : 0
             spacing: Metrics.scaled(2)
 
             AppText {
                 objectName: "liveTvFocusedTitle"
                 Layout.fillWidth: true
-                text: root.focusedProgramme.id ? String(root.focusedProgramme.title || "") : qsTr("No guide data")
-                font.pixelSize: Metrics.scaled(20)
+                text: root.focusedProgramme.id ? String(root.focusedProgramme.title || "") : root.guideStatus(
+                                                     rows.currentItem)
+
+                font.pixelSize: Metrics.scaled(root.wide ? 28 : 22)
+                font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
             SecondaryText {
                 Layout.fillWidth: true
-                font.pixelSize: Metrics.metaSizePx
+                font.pixelSize: root.timeSize
                 elide: Text.ElideRight
                 text: {
                     const programme = root.focusedProgramme
@@ -223,50 +350,108 @@ FocusScope {
             }
         }
 
-        // Time ruler.
+        // Keep the time marks aligned with the cells. On a narrow screen
+        // the arrows share the summary row instead of obscuring a time.
         Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: Metrics.scaled(28)
+            Layout.preferredHeight: Metrics.controlHeightPx
 
-            Item {
-                x: root.channelColumnWidth
-                width: parent.width - root.channelColumnWidth
+            ActionButton {
+                id: dayButton
+                objectName: "guideDay"
+                width: root.separateArrows ? root.channelColumnWidth - Metrics.scaled(6) : root.channelColumnWidth - 2
+                                             * height - Metrics.scaled(8)
                 height: parent.height
-                clip: true
+                minimumWidth: 0
+                text: root.dayLabel(root.windowStartMs)
+                iconName: "expand_more"
+                trailingIcon: true
+                onClicked: picker.visible = true
+            }
 
-                Repeater {
-                    model: Math.ceil(root.spanMs / root.halfHourMs)
-                    delegate: SecondaryText {
-                        required property int index
-                        x: index * root.halfHourMs * root.pxPerMs + Metrics.scaled(6)
-                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-                        font.pixelSize: Metrics.metaSizePx
-                        text: root.clockTime(root.windowStartMs + index * root.halfHourMs)
-                    }
+            Row {
+                x: root.separateArrows ? parent.width - width : dayButton.width
+                y: root.separateArrows ? -height - Metrics.scaled(12) : 0
+                IconButton {
+                    id: earlier
+                    objectName: "guideEarlier"
+                    width: Metrics.controlHeightPx
+                    iconName: "chevron_left"
+                    accessibleName: qsTr("Earlier")
+                    opacity: root.windowStartMs > root.minimumStartMs ? 1 : 0.45
+                    onClicked: root.browseTo(root.windowStartMs - root.halfHourMs)
+                }
+                IconButton {
+                    id: later
+                    objectName: "guideLater"
+                    width: Metrics.controlHeightPx
+                    iconName: "chevron_right"
+                    accessibleName: qsTr("Later")
+                    opacity: root.windowStartMs < root.maximumStartMs ? 1 : 0.45
+                    onClicked: root.browseTo(root.windowStartMs + root.halfHourMs)
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                visible: nowLine.visible
+                x: nowLine.x
+                width: nowLine.width
+                height: Metrics.scaled(8)
+                color: Theme.accent
+            }
+
+            Repeater {
+                model: Math.ceil(root.spanMs / root.halfHourMs)
+                delegate: SecondaryText {
+                    required property int index
+                    x: root.channelColumnWidth + index * root.halfHourMs * root.pxPerMs + Metrics.scaled(6)
+                    width: root.halfHourMs * root.pxPerMs - Metrics.scaled(6)
+                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                    font.pixelSize: root.timeSize
+                    text: root.clockTime(root.windowStartMs + index * root.halfHourMs)
+                    elide: Text.ElideRight
                 }
             }
         }
 
         Item {
-            id: gridFrame
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            Item {
-                id: gridArea
-                x: root.channelColumnWidth
-                width: parent.width - root.channelColumnWidth
-                height: parent.height
+            MouseArea {
+                anchors.fill: parent
+                z: 2
+                acceptedButtons: Qt.NoButton
+                property real remainder: 0
+                onWheel: wheel => {
+                    const shift = wheel.modifiers & Qt.ShiftModifier
+                    const pixels = wheel.pixelDelta
+                    const delta = pixels.x || pixels.y ? pixels : wheel.angleDelta
+                    const horizontal = Math.abs(delta.x) > Math.abs(delta.y)
+                    wheel.accepted = horizontal || Boolean(shift)
+                    if (!wheel.accepted || !root.gridWidth)
+                        return
+                    const unit = pixels.x || pixels.y ? root.pxPerMs * root.halfHourMs : 120
+                    remainder += (horizontal ? delta.x : delta.y) / unit
+                    const steps = Math.trunc(remainder)
+                    remainder -= steps
+                    if (steps)
+                        root.browseTo(root.windowStartMs - steps * root.halfHourMs)
+                }
             }
 
             ListView {
                 id: rows
+                keyNavigationEnabled: false
                 objectName: "liveTvGuideRows"
                 anchors.fill: parent
                 clip: true
                 model: root.guideModel
                 currentIndex: root.focusRow
                 activeFocusOnTab: count > 0
+                flickDeceleration: Metrics.flickDecelerationPx
+                maximumFlickVelocity: Metrics.maximumFlickVelocityPx
                 boundsBehavior: Flickable.StopAtBounds
                 spacing: Metrics.scaled(4)
                 highlightFollowsCurrentItem: false
@@ -282,6 +467,8 @@ FocusScope {
                     id: guideRow
                     required property int index
                     required property var programmes
+                    required property bool loaded
+                    required property bool failed
                     readonly property var channel: root.channels ? root.channels.get(index) : ({})
                     readonly property bool focusedRow: rows.activeFocus && root.focusRow === index
 
@@ -301,10 +488,11 @@ FocusScope {
                             spacing: Metrics.scaled(8)
                             AppText {
                                 text: String(guideRow.channel.channelNumber || "")
-                                font.pixelSize: Metrics.bodySizePx
+                                font.pixelSize: root.nameSize
                                 font.weight: Font.DemiBold
                             }
                             ImageCard {
+                                visible: !root.compact
                                 Layout.preferredWidth: Metrics.scaled(36)
                                 Layout.preferredHeight: Metrics.scaled(36)
                                 imageUrl: Art.url(guideRow.channel, "square", Metrics.scaled(72))
@@ -316,7 +504,9 @@ FocusScope {
                                 objectName: "liveTvGuideChannelName"
                                 Layout.fillWidth: true
                                 text: String(guideRow.channel.title || "")
-                                font.pixelSize: Metrics.metaSizePx
+                                font.pixelSize: root.wide ? root.nameSize : root.compact ? root.timeSize :
+                                                                                           Metrics.metaSizePx
+
                                 elide: Text.ElideRight
                             }
                         }
@@ -336,7 +526,40 @@ FocusScope {
                         height: parent.height
                         clip: true
 
+                        SecondaryText {
+                            anchors.centerIn: parent
+                            objectName: "guideRowStatus"
+                            visible: cells.count === 0
+                            text: root.guideStatus(guideRow)
+                            font.pixelSize: root.timeSize
+                        }
+
+                        // A horizontal DragHandler inside the flickable lets Qt decide
+                        // the dominant axis. Above the list it would swallow vertical drags.
+                        DragHandler {
+                            target: null
+                            yAxis.enabled: false
+                            property real start
+                            onActiveChanged: {
+                                if (active) {
+                                    start = root.windowStartMs
+                                    updateWindow()
+                                }
+                            }
+                            onCentroidChanged: updateWindow()
+                            function updateWindow() {
+                                if (!active || root.pxPerMs <= 0)
+                                    return
+                                const dx = centroid.position.x - centroid.pressPosition.x
+                                const steps = Math.round(dx / (root.halfHourMs * root.pxPerMs))
+                                const targetStart = start - steps * root.halfHourMs
+                                if (targetStart !== root.windowStartMs)
+                                    root.browseTo(targetStart)
+                            }
+                        }
+
                         Repeater {
+                            id: cells
                             model: guideRow.programmes
                             delegate: Rectangle {
                                 id: cell
@@ -349,13 +572,28 @@ FocusScope {
 
                                 x: (startMs - root.windowStartMs) * root.pxPerMs
                                 width: Math.max(0, (endMs - startMs) * root.pxPerMs - Metrics.scaled(3))
-                                height: parent.height
+                                height: root.rowHeight
                                 radius: Metrics.scaled(6)
-                                color: focused ? Theme.accentPanel : onNow ? Theme.bgHover : Theme.bgPanel
+                                color: focused ? Theme.accent : cellTap.pressed ? Theme.focusedFill : onNow
+                                                                                  ? Theme.bgHover : Theme.bgPanel
+                                clip: true
                                 border.width: focused ? Metrics.focusRingPx : 0
                                 border.color: Theme.accent
 
+                                Rectangle {
+                                    objectName: "programmeElapsed"
+                                    visible: cell.onNow
+                                    anchors.bottom: parent.bottom
+                                    // Dark at the very edge, it would look like a bite out of the focused cell.
+                                    anchors.bottomMargin: cell.focused ? Metrics.scaled(5) : 0
+                                    height: Metrics.scaled(4)
+                                    width: Math.max(0, Math.min(cell.width, (root.nowMs - cell.startMs) * root.pxPerMs))
+                                    color: cell.focused ? Theme.accentText : Theme.accent
+                                }
+
                                 ColumnLayout {
+                                    objectName: "guideCellCopy"
+                                    visible: cell.width >= Metrics.scaled(40)
                                     anchors.fill: parent
                                     anchors.leftMargin: Metrics.scaled(8)
                                     anchors.rightMargin: Metrics.scaled(6)
@@ -365,7 +603,9 @@ FocusScope {
                                     AppText {
                                         Layout.fillWidth: true
                                         text: String(cell.modelData.title || "")
-                                        font.pixelSize: Metrics.metaSizePx
+                                        font.pixelSize: root.nameSize
+                                        font.weight: cell.focused ? Font.DemiBold : Font.Medium
+                                        color: cell.focused ? Theme.accentText : Theme.textPrimary
                                         elide: Text.ElideRight
                                     }
                                     SecondaryText {
@@ -375,16 +615,23 @@ FocusScope {
                                             const time = root.clockTime(cell.modelData.startMs)
                                             return marks.length > 0 ? time + " · " + marks : time
                                         }
-                                        font.pixelSize: Metrics.scaled(12)
+                                        font.pixelSize: root.timeSize
+                                        color: cell.focused ? Theme.accentText : Theme.textSecondary
                                         elide: Text.ElideRight
                                     }
                                 }
                                 TapHandler {
-                                    onTapped: {
+                                    id: cellTap
+                                    margin: cell.width < Metrics.scaled(40) ? Metrics.scaled(6) : 0
+                                    onTapped: point => {
+                                        // Passive handlers can share a tap. Only the top listing owns an overlap.
+                                        const top = cell.parent.childAt(cell.x + point.position.x, point.position.y)
+                                        if (top && top !== cell && top.modelData)
+                                            return
                                         root.focusRow = guideRow.index
-                                        root.focusTimeMs = Math.max(cell.modelData.startMs, root.minimumStartMs)
-                                        root.focusGrid()
-                                        root.activate()
+                                        root.focusTimeMs = cell.startMs
+                                        root.showProgramme(cell.modelData)
+                                        root.showFocusedTime()
                                     }
                                 }
                             }
@@ -394,8 +641,9 @@ FocusScope {
 
                 // Now.
                 Rectangle {
+                    id: nowLine
                     objectName: "liveTvNowLine"
-                    z: 2
+                    z: -1
                     visible: rows.count > 0 && root.nowMs >= root.windowStartMs && root.nowMs < root.windowEndMs
                     x: root.channelColumnWidth + (root.nowMs - root.windowStartMs) * root.pxPerMs
                     y: Math.max(0, rows.originY - rows.contentY)
@@ -405,9 +653,29 @@ FocusScope {
                                                                                                                  - rows.originY))) :
                                              0
                     color: Theme.accent
-                    opacity: 0.8
+                    opacity: 0.45
                 }
             }
+        }
+    }
+
+    OptionPickerDialog {
+        id: picker
+        visible: false
+        title: qsTr("Go to day")
+        anchorItem: dayButton
+        options: visible ? root.days : []
+        currentIndex: root.windowDay
+        onSelected: index => {
+            visible = false
+            if (index === 0 || (index === 1 && root.windowDay === 1))
+                root.browseTo(root.nowMs)
+            else
+                root.jumpDay(index - root.windowDay)
+        }
+        onDismissed: {
+            visible = false
+            InputKeys.focus(dayButton)
         }
     }
 }

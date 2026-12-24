@@ -390,6 +390,9 @@ void guideCancelsAndRetriesBlocks()
     require(
         source.guideCalls.size() == 5 && source.guideCalls[4].channelIds.constFirst() == QStringLiteral("acct:ch100"),
         "a failure lets the next block on screen start at once");
+    require(guide.data(guide.index(50), LiveTvGuideModel::FailedRole).toBool()
+            && !guide.data(guide.index(50), LiveTvGuideModel::LoadedRole).toBool(),
+        "a failed guide block is distinct from a pending one");
     answer(source.guideCalls[2], {});
     answer(source.guideCalls[4], {});
     settle([&] { return source.guideCalls.size() == 6; });
@@ -410,6 +413,9 @@ void guideCancelsAndRetriesBlocks()
         "each failure doubles the pause");
     answer(source.guideCalls[7], { programme("back", "acct:ch50", start, end) });
     settle([&] { return !guide.loading(); });
+    require(!guide.data(guide.index(50), LiveTvGuideModel::FailedRole).toBool()
+            && guide.data(guide.index(50), LiveTvGuideModel::LoadedRole).toBool(),
+        "a successful retry clears the failure");
     require(programmeIds(guide, 50) == QStringList { QStringLiteral("back") }, "the retried block fills its rows");
 }
 
@@ -443,19 +449,40 @@ void guideJoinsBlockEdges()
     const qint64 edge = 200 * LiveTvGuideModel::kBlockMs;
     guide.show(0, 2, edge - kHour, edge + kHour);
     require(source.guideCalls.size() == 2, "a window across a block edge needs both blocks");
-    const LiveProgramme across = programme("across", "acct:ch1", edge - 30 * 60 * 1000, edge + 30 * 60 * 1000);
+    LiveProgramme across = programme("across", "acct:ch1", edge - 30 * 60 * 1000, edge + 30 * 60 * 1000);
+    across.thumbTag = QStringLiteral("still");
     answer(source.guideCalls[0], { programme("before", "acct:ch1", edge - kHour, edge - 30 * 60 * 1000), across });
     answer(source.guideCalls[1], { across, programme("after", "acct:ch1", edge + 30 * 60 * 1000, edge + kHour) });
     settle([&] { return !guide.loading(); });
     require(programmeIds(guide, 1)
             == QStringList { QStringLiteral("before"), QStringLiteral("across"), QStringLiteral("after") },
         "a programme across the edge shows once, in start order");
+    require(guide.programmeAt(1, edge).value(QStringLiteral("thumbTag")) == across.thumbTag,
+        "a sheet can show the programme picture before the details arrive");
     require(guide.programmeAt(1, edge).value(QStringLiteral("id")) == QStringLiteral("across")
             && guide.adjacentProgramme(1, edge, 1).value(QStringLiteral("id")) == QStringLiteral("after")
             && guide.adjacentProgramme(1, edge, -1).value(QStringLiteral("id")) == QStringLiteral("before"),
         "focus moves a programme at a time across the edge");
     require(programmeIds(guide, 0).isEmpty() && guide.programmeAt(0, edge).isEmpty(),
         "a channel's row never shows another channel's programmes");
+}
+
+void guideOverlappingProgrammes()
+{
+    FakeLiveTv source;
+    LiveTvGuideModel guide(&source);
+    guide.setChannels(channelIds(1));
+    const qint64 start = 200 * LiveTvGuideModel::kBlockMs;
+    const qint64 next = start + kHour;
+    guide.show(0, 0, start, next + kHour);
+    answer(source.guideCalls[0],
+        { programme("early", "acct:ch0", start, next + 300000), programme("late", "acct:ch0", next, next + kHour) });
+    settle([&] { return !guide.loading(); });
+    const auto id = QStringLiteral("id");
+    require(guide.programmeAt(0, next).value(id) == QStringLiteral("late")
+            && guide.adjacentProgramme(0, start, 1).value(id) == QStringLiteral("late")
+            && guide.adjacentProgramme(0, next, -1).value(id) == QStringLiteral("early"),
+        "the later show owns the overlap and both neighbours are reachable");
 }
 
 void guideKeepsRecentBlocks()
@@ -497,6 +524,7 @@ void lineupZappingAndNumbers()
     std::vector<MovieItem> lineup;
     for (int i = 0; i < 220; ++i)
         lineup.push_back(channel(QStringLiteral("a:ch%1").arg(i), QString::number(i + 1)));
+    lineup.back().channelNumber = QStringLiteral("11.1");
     lineup[5] = channel(QStringLiteral("a:program"), {}, QStringLiteral("TvProgram"));
     source.lineups.insert(QStringLiteral("a"), lineup);
     source.lineups.insert(QStringLiteral("b"), { channel(QStringLiteral("b:one"), QStringLiteral("1")) });
@@ -545,6 +573,23 @@ void lineupZappingAndNumbers()
     live.enterDigit(7);
     require(!live.commitNumber() && missing == QStringLiteral("007") && tuned.size() == 1,
         "a number no channel has tunes nothing and says so");
+
+    int selected = -1;
+    QObject::connect(&live, &LiveTvController::channelSelected, [&](int row) { selected = row; });
+    live.enterDigit(1, true);
+    live.enterDigit(2, true);
+    require(selected < 0 && live.pendingNumber() == QStringLiteral("12"), "guide digits wait for a longer number");
+    live.enterDigit(0, true);
+    require(selected == 118 && tuned.size() == 1, "guide numbers select a lineup row without tuning");
+    live.enterDigit(1, true);
+    live.cancelNumber();
+    require(!live.commitNumber() && selected == 118, "leaving the guide drops incomplete numbers");
+
+    live.enterDigit(1, true);
+    live.enterDigit(1, true);
+    live.enterSeparator();
+    live.enterDigit(1, true);
+    require(selected == 218 && tuned.size() == 1, "11.1 selects the subchannel without tuning");
 
     // Zapping walks the playing channel's own lineup.
     live.notePlaying(channel(QStringLiteral("b:one"), QStringLiteral("1")));
@@ -778,6 +823,7 @@ SPOOL_TEST_MAIN("live-tv-models")
     guideAsksOnlyForTheScreen();
     guideCancelsAndRetriesBlocks();
     guideJoinsBlockEdges();
+    guideOverlappingProgrammes();
     guideKeepsRecentBlocks();
     lineupZappingAndNumbers();
     lineupPagesUntilExhausted();
