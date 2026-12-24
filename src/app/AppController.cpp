@@ -1970,6 +1970,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     if (m_shuttingDown || stopIfSleepTimerExpired())
         co_return;
     m_playQueue->cancelEpisodeSuccessors();
+    // Opened again before its first picture, as for another quality: the gap
+    // between the two streams is not the end of the start.
+    if (attemptPlays(playItem.id))
+        setStage(PlayAttempt::Stage::Starting);
     Diagnostics::Task task(QStringLiteral("playback_negotiate"),
         { { QStringLiteral("itemId"), playItem.id }, { QStringLiteral("title"), playItem.title },
             { QStringLiteral("type"), playItem.itemType } });
@@ -2319,10 +2323,14 @@ void AppController::showPageFailure(const QString& detail, UserErrorFormatter::C
 }
 
 // The way the playing item was opened anew failed: another quality, a seek
-// outside its stream. It is not a start, and may not even stop what plays.
+// outside its stream. It is not a start, and may not even stop what plays: a
+// start that had not shown its first picture goes on with the stream it had.
 void AppController::restartFailed(const std::exception_ptr& error)
 {
+    if (attemptPlays(m_activePlaybackItem.id) && m_player->sessionActive())
+        setStage(PlayAttempt::Stage::Opening);
     showPlaybackFailure(Diagnostics::userError(exceptionMessage(error), UserErrorFormatter::Context::Playback));
+    noteFirstPicture();
 }
 
 void AppController::clearPlaybackWait()
