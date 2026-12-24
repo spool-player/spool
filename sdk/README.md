@@ -306,6 +306,11 @@ app's theme, metrics, input keys and primitives). `request()` calls an operation
 `requestList()` streams `items` into the native `rows` model; `complete()` or `close()` settles the
 screen once. Map error codes to your own words.
 
+A login request that fails to reach the server still rejects with `network_error`.
+For a more specific message, read the original request promise's optional `networkCause`
+in its rejection handler. It can be `operation_timeout`, `host_not_found` or `tls_error`.
+Keep handling `network_error` if no cause is available.
+
 `provider.capabilities` is required read-only screen metadata. Login drafts see
 manifest declarations; live account settings/pickers see effective flags;
 closed contexts see an empty map. Gate optional controls with

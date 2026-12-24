@@ -561,7 +561,7 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
 {
     const int remaining = int(call->deadline.remainingTime());
     if (remaining <= 0) {
-        m_loginNetworkError = "operation_timeout";
+        m_networkCause = "operation_timeout";
         return rejectWith(m_access->engine, call->reject, "network_error");
     }
     if (!m_access->allows(call->request.url()))
@@ -631,13 +631,13 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
             // Keep the cause local to this operation. Provider scripts deliberately
             // allowlist transport codes, so changing the JS rejection loses it.
             if (Http::timedOut(reply))
-                m_loginNetworkError = "operation_timeout";
+                m_networkCause = "operation_timeout";
             else if (reply->error() == QNetworkReply::SslHandshakeFailedError)
-                m_loginNetworkError = "tls_error";
+                m_networkCause = "tls_error";
             else if (reply->error() == QNetworkReply::HostNotFoundError)
-                m_loginNetworkError = "host_not_found";
+                m_networkCause = "host_not_found";
             else
-                m_loginNetworkError = "network_error";
+                m_networkCause = nullptr;
             return rejectWith(engine, call->reject, "network_error");
         }
         QJSValue response = engine->newObject();
@@ -881,7 +881,7 @@ void ScriptOperation::reject(const QJSValue& error)
         return;
     m_settled = true;
     m_sink->reject(
-        m_access->loginDraft && stable == "network_error" ? m_requests.loginNetworkError() : stable.constData());
+        stable.constData(), m_access->loginDraft && stable == "network_error" ? m_requests.networkCause() : nullptr);
     release();
 }
 

@@ -3,6 +3,7 @@
 #include "MediaDomain.h"
 
 #include "ProviderRegistry.h"
+#include "ScriptRuntime.h"
 
 #include <QJSEngine>
 #include <QQmlEngine>
@@ -207,9 +208,11 @@ QJSValue ProviderUiContext::begin(const QString& operation, const QVariantMap& a
                     return guard->settle(id, {}, false);
                 guard->m_listResult = std::move(value);
             },
-            [guard, id](const std::exception& error) {
-                if (!guard)
+            [guard, id, result](const std::exception& error) mutable {
+                if (!guard || !guard->m_pending.contains(id))
                     return;
+                if (const auto *failure = dynamic_cast<const LoginNetworkError *>(&error))
+                    result.setProperty(QStringLiteral("networkCause"), failure->cause);
                 if (guard->m_listRequest == id) {
                     guard->m_listRequest = 0;
                     guard->m_rows.cancelPending();

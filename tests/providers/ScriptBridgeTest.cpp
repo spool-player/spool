@@ -96,8 +96,10 @@ struct Sink final : ScriptResultSink {
     {
         ++completed;
     }
-    void reject(const char *code) override
+    QString networkCause;
+    void reject(const char *code, const char *cause) override
     {
+        networkCause = QString::fromLatin1(cause);
         errors.append(QString::fromLatin1(code));
     }
 };
@@ -303,7 +305,8 @@ SPOOL_TEST_MAIN("script-bridge")
         static_cast<Reply *>(network.replies.last().data())->fail(error);
         require(lastError() == "network_error", "script still receives the stable transport code");
         attempt->reject(engine.newErrorObject(QJSValue::GenericError, "network_error"));
-        require(login->errors == QStringList { expected }, "login preserves the transport failure family");
+        require(login->errors == QStringList { "network_error" }, "login pages receive the stable transport code");
+        require(login->networkCause == expected, "login preserves the transport failure family separately");
         flushDeletes();
         access.loginDraft = false;
     }
