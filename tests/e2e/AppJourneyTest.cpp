@@ -2758,12 +2758,14 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
             if (!deviceKind.isEmpty())
                 return;
             fixturePhase = QStringLiteral("quit");
-            const auto reportsBefore = fixture.reports.size();
+            // A late report from an earlier play must not pass for this one's.
+            fixture.playSessionId = QStringLiteral("journey-quit-session");
             journey.quitDuringPlayback(itemId);
             const auto stopReported = [&] {
                 return std::any_of(
-                    fixture.reports.cbegin() + reportsBefore, fixture.reports.cend(), [](const QJsonObject& report) {
-                        return report["endpoint"] == "/Sessions/Playing/Stopped" && report["ItemId"] == "journey-movie";
+                    fixture.reports.cbegin(), fixture.reports.cend(), [&fixture](const QJsonObject& report) {
+                        return report["endpoint"] == "/Sessions/Playing/Stopped" && report["ItemId"] == "journey-movie"
+                            && report["PlaySessionId"] == fixture.playSessionId;
                     });
             };
             // The app is gone, but what it sent last may still wait to be read.

@@ -48,6 +48,8 @@ public:
     QStringList offlineRequests;
     static QString redactedOfflineTarget(const QUrl& url);
     int playbackNegotiations = 0;
+    // What the next negotiated play is called.
+    QString playSessionId { "journey-session" };
     int mediaRequests = 0;
     qint64 mediaBytes = 0;
     QList<QJsonObject> reports;

@@ -589,7 +589,7 @@ void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, c
         const auto negotiation = QJsonDocument::fromJson(body).object();
         if (negotiation["UserId"] != userId || !negotiation["EnableDirectPlay"].toBool())
             unexpected.append("invalid playback negotiation");
-        json(QJsonObject { { "PlaySessionId", "journey-session" }, { "MediaSources", QJsonArray { source() } } });
+        json(QJsonObject { { "PlaySessionId", playSessionId }, { "MediaSources", QJsonArray { source() } } });
     } else if ((method == "GET" || method == "HEAD")
         && (path == "/Videos/" + movieId + "/stream" || path == "/Videos/" + episodeId + "/stream")) {
         qint64 first = 0;
@@ -652,7 +652,7 @@ void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, c
             || path == "/Sessions/Playing/Stopped")) {
         auto report = QJsonDocument::fromJson(body).object();
         if ((report["ItemId"] != movieId && report["ItemId"] != episodeId)
-            || report["PlaySessionId"] != "journey-session")
+            || (report["PlaySessionId"] != playSessionId && report["PlaySessionId"] != "journey-session"))
             unexpected.append("invalid playback report identity");
         report.insert("endpoint", path);
         reports.append(report);
