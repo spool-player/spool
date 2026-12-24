@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - "**"
-      - "!feature/tvos"
       # The merge queue's temporary branches are built by merge_group below.
       - "!gh-readonly-queue/**"
     paths-ignore:
@@ -17,9 +16,10 @@ on:
   merge_group:
     types: [checks_requested]
   schedule:
-    # Fill missing simulator and sanitizer caches and exercise Intel once a day.
+    # Test both Macs and the Apple simulators and refresh master build caches.
     # The weekly warm-caches caller sets cache_only and still warms every platform.
-    - cron: '17 5 * * *'
+    # Allow for up to seven hours of delay in the quieter Mac runner window.
+    - cron: '17 22 * * *'
   workflow_dispatch:
     inputs:
       build_linux:
@@ -113,7 +113,7 @@ env:
   # commit the queue just landed, writes what later runs restore. Merge groups
   # are not trusted builds either: they publish nothing, like pull requests.
   SPOOL_CACHE_WRITE: ${{ inputs.cache_only || github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
-  SPOOL_TRUSTED_BUILD: ${{ !inputs.cache_only && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+  SPOOL_TRUSTED_BUILD: ${{ !inputs.cache_only && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
 concurrency:
   # Superseded PR builds release their runner slots for the new head. Every
   # other event, merge groups included, gets a group of its own ref and commit:
@@ -129,10 +129,11 @@ jobs:
     permissions:
       contents: read
       actions: read
-    # Every PR and release path gets the artifact matrix. Other pushes run lint.
+    # Ordinary topic pushes run lint only.
     if: ${{ inputs.release == true || github.event_name != 'push' || github.ref_name == 'master' || startsWith(github.ref_name, 'release/') }}
     outputs:
       queue_passed: ${{ steps.queue.outputs.passed }}
+      nightly_passed: ${{ steps.nightly.outputs.passed }}
       qt_version: ${{ steps.versions.outputs.qt_version }}
       qt_series: ${{ steps.versions.outputs.qt_series }}
       qt_build_tag: ${{ steps.versions.outputs.qt_build_tag }}
@@ -176,6 +177,20 @@ jobs:
           bash tools/toolchain-versions.sh >> "$GITHUB_OUTPUT"
           # Immutable archives roll weekly instead of once per commit.
           echo "compiler_week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      # Only a successful daily run of this workflow can suppress another.
+      # Its gate requires every Apple job. A lookup failure runs them again.
+      - name: Check for a completed daily build
+        id: nightly
+        if: ${{ github.event_name == 'schedule' && !inputs.cache_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if previous="$(gh run list --workflow build-artifacts.yml --event schedule --branch master \
+              --commit "$GITHUB_SHA" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')" &&
+             [[ -n "$previous" ]]; then
+            echo "Daily build $previous passed for $GITHUB_SHA."
+            echo 'passed=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Check for completed queue coverage
         id: queue
         if: ${{ github.repository == 'spool-player/spool' && github.event_name == 'push' && github.ref == 'refs/heads/master' && !inputs.release && !inputs.cache_only && vars.SPOOL_FULL_MASTER_CI != 'true' }}
@@ -829,7 +844,7 @@ jobs:
     name: macOS DMG (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'x86_64' && 'macos-15-intel' || 'macos-15' }}
     needs: [lint, toolchain]
-    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_macos }}
+    if: ${{ inputs.cache_only || (github.event_name == 'push' && inputs.release) || (github.event_name == 'schedule' && needs.toolchain.outputs.nightly_passed != 'true') || (github.event_name == 'workflow_dispatch' && inputs.build_macos) }}
     env:
       # MoltenVK's documented discrete-binding path avoids an unsupported
       # argument-encoder selector in Apple's hosted paravirtualized Metal GPU.
@@ -843,8 +858,7 @@ jobs:
       # architecture should still let the other produce its DMG.
       fail-fast: false
       matrix:
-        # Nightly checks Intel. A direct push or missing queue evidence gets both.
-        arch: ${{ fromJSON(github.event_name == 'schedule' && !inputs.cache_only && '["x86_64"]' || (contains(fromJSON('["pull_request","merge_group"]'), github.event_name) || needs.toolchain.outputs.queue_passed == 'true') && '["arm64"]' || '["arm64","x86_64"]') }}
+        arch: [arm64, x86_64]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -969,9 +983,9 @@ jobs:
           key: ${{ steps.macos-build-cache.outputs.cache-primary-key }}
 
       - name: Run macOS traditional and real GUI e2e tests
-        if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' }}
+        if: ${{ !inputs.cache_only }}
         id: macos-tests
-        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' && matrix.arch != 'x86_64' }}
         env:
           SPOOL_RENDER_API: opengl
         run: |
@@ -1101,7 +1115,7 @@ jobs:
         run: bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
 
       - name: Collect macOS crash reports and failed journey logs
-        if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && always() }}
+        if: ${{ !inputs.cache_only && always() }}
         continue-on-error: true
         # A selector or product that dies on a signal leaves only "crashed" in
         # its log; ReportCrash's .ips holds the stack. Print the crashed thread
@@ -1118,7 +1132,7 @@ jobs:
             --output build/macos/app/crash-evidence
 
       - name: Retain native macOS test journals and selector logs
-        if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && always() }}
+        if: ${{ !inputs.cache_only && always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-macos-${{ matrix.arch }}-unified-tests
@@ -1140,19 +1154,17 @@ jobs:
   ios:
     name: iOS
     needs: [lint, toolchain]
-    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_ios }}
+    if: ${{ inputs.cache_only || (github.event_name == 'push' && inputs.release) || (github.event_name == 'schedule' && needs.toolchain.outputs.nightly_passed != 'true') || (github.event_name == 'workflow_dispatch' && inputs.build_ios) }}
     uses: ./.github/workflows/ios-review.yml
     with:
-      queue_passed: ${{ needs.toolchain.outputs.queue_passed == 'true' }}
       release: ${{ inputs.release || false }}
       cache_only: ${{ inputs.cache_only || false }}
 
   tvos:
     needs: [lint, toolchain]
-    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_tvos }}
+    if: ${{ inputs.cache_only || (github.event_name == 'push' && inputs.release) || (github.event_name == 'schedule' && needs.toolchain.outputs.nightly_passed != 'true') || (github.event_name == 'workflow_dispatch' && inputs.build_tvos) }}
     uses: ./.github/workflows/tvos.yml
     with:
-      queue_passed: ${{ needs.toolchain.outputs.queue_passed == 'true' }}
       release: ${{ inputs.release || false }}
       cache_only: ${{ inputs.cache_only || false }}
 
@@ -1962,11 +1974,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The one check the merge-queue ruleset requires, so the matrix legs need not
-  # be listed there. Pull request and merge group runs build and test
-  # everything, so anything short of success fails it; other events skip jobs
-  # by branch or input. Only those two events give it the required name: a
-  # push run of the same commit skips the matrix and must not stand in for it.
+  # Only PRs and queue candidates report the required check. Scarce Mac
+  # runners must not hold up merges. Every other job must pass on those events.
   ci-gate:
     name: ${{ contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && 'ci-gate' || format('ci-gate ({0})', github.event_name) }}
     runs-on: ubuntu-24.04
@@ -1979,6 +1988,7 @@ jobs:
         if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
+          REQUIRE_APPLE: ${{ (github.event_name == 'push' && inputs.release) || (github.event_name == 'schedule' && needs.toolchain.outputs.nightly_passed != 'true') }}
           REQUIRE_ALL: ${{ contains(fromJSON('["pull_request","merge_group"]'), github.event_name) }}
         run: |
           python3 - <<'PY'
@@ -1986,9 +1996,13 @@ jobs:
           import os
           import sys
 
-          accepted = {"success"} if os.environ["REQUIRE_ALL"] == "true" else {"success", "skipped"}
-          results = {job: need["result"] for job, need in json.loads(os.environ["NEEDS"]).items()}
-          for job, result in sorted(results.items()):
-              print(f"{job}: {result}" + ("" if result in accepted else "  <- not accepted"))
-          sys.exit(any(result not in accepted for result in results.values()))
+          failed = False
+          for job, need in sorted(json.loads(os.environ["NEEDS"]).items()):
+              apple = job in {"macos-dmg", "ios", "tvos"}
+              required = os.environ["REQUIRE_APPLE" if apple else "REQUIRE_ALL"] == "true"
+              result = need["result"]
+              accepted = result == "success" or (result == "skipped" and not required)
+              print(f"{job}: {result}" + ("" if accepted else "  <- not accepted"))
+              failed |= not accepted
+          sys.exit(failed)
           PY

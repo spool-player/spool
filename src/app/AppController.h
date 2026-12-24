@@ -319,6 +319,7 @@ private:
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetVisibleModels();
+    void suspendAccountItems(const QString& accountId);
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
     bool hasMissingSourceLibraries() const;
@@ -341,7 +342,7 @@ private:
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
         std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {},
-        bool resumeQueueItem = false);
+        bool resumeQueueItem = false, bool autoAdvance = false);
     // nullopt is an explicitly local internal operation. A user operation captures
     // even the local selection, so a later target change invalidates its lookup.
     using PlayDestination = std::optional<RemoteTargetsController::Selection>;
@@ -374,7 +375,14 @@ private:
     bool inGroup() const;
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
+    // Its saved position is asked for again before the queue resumes it.
+    void markQueueItemStale(const QString& itemId);
     void playbackStartFailed(const std::exception_ptr& error);
+    void showPlaybackFailure(const QString& message);
+    // Whether the end of the playing item may move the queue on, and whether
+    // it will, to an item already in the queue.
+    bool mayAdvanceAtEnd(bool autoAdvanceAllowed) const;
+    bool advancesAfterEnd(const QString& itemId, bool autoAdvanceAllowed) const;
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
     // Into the group's queue while in a group, otherwise the local one.
@@ -387,9 +395,12 @@ private:
         std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
     void playLocalQueueNext(PlayDestination destination);
     void playLocalQueuePrevious(PlayDestination destination);
-    void playQueueCurrent(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
-    void startQueuedPlayback(
-        bool fromStart = false, std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
+    // `autoAdvance`: Spool moved on by itself or by "next"; the viewer did not
+    // open this item.
+    void playQueueCurrent(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {}, bool muted = false,
+        bool autoAdvance = false);
+    void startQueuedPlayback(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {},
+        bool muted = false, bool autoAdvance = false);
     // AppControllerRemote.cpp: commands another client sent through a source.
     void handleRemoteCommand(const QString& accountId, const QVariantMap& command);
     void playRemoteItems(const QString& accountId, const QVariantMap& command);

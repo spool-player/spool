@@ -698,6 +698,38 @@ TestCase {
         verify(boxPlayed !== null && boxPlayed.visible)
     }
 
+    // The backdrop of a source that sends its token as a header has no
+    // address Qt can load.
+    function test_protectedBackdropLoads() {
+        const film = {
+            "movieId": "01234567:protected-film",
+            "itemType": "Movie",
+            "title": "Horizon Drift",
+            "posterTag": "poster",
+            "backdropTag": "backdrop",
+            "playable": true
+        }
+        const lanes = [
+                  {
+                      "w": 1440,
+                      "h": 900,
+                      "art": "detailBackdrop"
+                  },
+                  {
+                      "w": 412,
+                      "h": 915,
+                      "art": "detailCompactArt"
+                  }
+              ]
+        for (const lane of lanes) {
+            openDetails(film, lane.w, lane.h, 100)
+            const picture = findChild(page, lane.art)
+            verify(picture)
+            tryCompare(picture, "status", Image.Ready)
+            page.destroy()
+        }
+    }
+
     function test_artworkVisibleOnEveryLaneAndUnchangedAt1080p() {
         const film = {
             "movieId": "01234567:detail-movie",

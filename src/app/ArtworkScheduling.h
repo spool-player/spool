@@ -19,6 +19,10 @@ namespace Spool {
 
 QString artworkOrigin(const QUrl& url);
 QString artworkCacheKey(const QUrl& identity, const QUrl& resolved, const QByteArray& headers);
+// A protected picture that may be kept is known by its address with the
+// headers' fingerprint as the fragment, which is not part of the request.
+QUrl artworkKeptUrl(QUrl url, const QByteArray& headers);
+bool artworkKept(const QUrl& url);
 QNetworkRequest artworkNetworkRequest(const QUrl& url, const QByteArray& headers = {});
 
 struct ArtworkRenderRequest {

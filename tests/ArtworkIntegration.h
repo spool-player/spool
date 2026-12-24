@@ -85,6 +85,9 @@ public:
     }
     QString imageUrl(const ImageRequest& request) const override
     {
+        // As a source with artwork headers has it: no address Qt can load.
+        if (request.itemId.startsWith("01234567:protected-") && !request.tag.isEmpty())
+            return QStringLiteral("spool-artwork://account-01234567/image/") + request.itemId.mid(9);
         if ((request.imageType == "Primary" && request.itemId == "01234567:movie" && request.tag == "poster")
             || (request.imageType == "Thumb" && request.itemId == "01234567:owner" && request.tag == "thumb")
             || (request.imageType == "Backdrop" && request.itemId == "01234567:backdrop-owner"
@@ -99,6 +102,13 @@ public:
                 .arg(request.maxWidth)
                 .arg(request.quality);
         return {};
+    }
+    ImageResource resolveImage(const QUrl& url) const override
+    {
+        return { QUrl(QStringLiteral("http://127.0.0.1:%1/green.png?owner=%2")
+                         .arg(server.serverPort())
+                         .arg(url.path().section(QLatin1Char('/'), -1))),
+            "Authorization: fixture\n", true };
     }
     static std::vector<Spool::MovieItem> libraryItems(int count)
     {

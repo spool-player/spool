@@ -16,6 +16,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QSet>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -262,6 +264,31 @@ SPOOL_TEST_MAIN("provider-store")
     QCoro::waitFor(registry.restore());
 
     {
+        const QString key = QStringLiteral("providers/origins/1");
+        const QString saved = QStringLiteral(
+            R"({"kept":{"channel":"url","feed":"https://example.test/feed.json","dismissedVersion":"2"}})");
+        QCoro::waitFor(database.saveSettings({ { key, saved } }));
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "origins-fault");
+        db.setDatabaseName(directory.filePath("state.sqlite"));
+        require(db.open() && QSqlQuery(db).exec("ALTER TABLE kv RENAME TO unavailable"), "fail the origins read");
+        ProviderStore store(&registry, &database, &network, QUrl("https://store.test/"));
+        int notices = 0;
+        QObject::connect(&store, &ProviderStore::problem, [&] { ++notices; });
+        // The database worker processes reads in order. Restore the table after the first read.
+        QCoro::waitFor(database.loadSettingAsync(key));
+        require(QSqlQuery(db).exec("ALTER TABLE unavailable RENAME TO kv"), "restore the origins table");
+        store.uninstall("other");
+        QCoro::waitFor(database.loadSettingAsync(key));
+        require(QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8())
+                == QJsonDocument::fromJson(saved.toUtf8()),
+            "an origins read failure cannot erase another source's feed and dismissal");
+        require(notices == 1, "a failed origins read is reported once");
+        db = {};
+        QSqlDatabase::removeDatabase("origins-fault");
+        QCoro::waitFor(database.saveSettings({ { key, QString() } }));
+    }
+
+    {
         const QUrl pendingBase(QStringLiteral("https://pending.test/"));
         auto pendingNetwork = std::make_unique<LocalNetwork>();
         pendingNetwork->port = server.serverPort();
@@ -317,6 +344,28 @@ SPOOL_TEST_MAIN("provider-store")
                           QStringLiteral("1.0.0"), QStringLiteral("https://feed.test/linked.tar.zst"))))
             .toJson());
 
+    {
+        const auto key = QStringLiteral("providers/origins/1");
+        const auto damaged = QStringLiteral("{damaged");
+        QCoro::waitFor(database.saveSettings({ { key, damaged } }));
+        QCoro::waitFor(registry.install(ProviderFixture::package("fixture.removable")));
+        ProviderStore store(&registry, &database, &network, QUrl("https://store.test/"));
+        int notices = 0;
+        QObject::connect(&store, &ProviderStore::problem, [&] { ++notices; });
+        store.refresh(true);
+        waitUntil([&] { return !store.loading() && notices == 1; }, "the damaged update settings are reported");
+        for (int attempt = 1; attempt <= 2; ++attempt) {
+            store.install("fixture.test");
+            QCoro::waitFor(database.loadSettingAsync(key));
+            require(notices == attempt + 1 && !registry.module("fixture.test"),
+                "every install refused for unreadable origins explains why");
+        }
+        store.uninstall("fixture.removable");
+        QCoro::waitFor(database.loadSettingAsync(key));
+        waitUntil([&] { return !registry.module("fixture.removable"); }, "damaged origins allow uninstall");
+        require(QCoro::waitFor(database.loadSettingAsync(key)) == damaged, "uninstall preserves unreadable origins");
+        QCoro::waitFor(database.saveSettings({ { key, QString() } }));
+    }
     QStringList installed;
     QStringList problems;
     {
@@ -505,6 +554,10 @@ SPOOL_TEST_MAIN("provider-store")
         require(refused, "and its registry has nowhere to install to");
     }
     {
+        const QString originsKey = QStringLiteral("providers/origins/1");
+        auto origins = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(originsKey)).toUtf8()).object();
+        origins.insert("fixture.file", QJsonObject { { "channel", "file" }, { "dismissedVersion", "2.0.0" } });
+        QCoro::waitFor(database.saveSettings({ { originsKey, QString::fromUtf8(QJsonDocument(origins).toJson()) } }));
         ProviderStore store(&registry, &database, &network, QUrl(QStringLiteral("https://store.test/")));
         problems.clear();
         QObject::connect(&store, &ProviderStore::problem, [&](const QString& message) { problems.append(message); });
@@ -606,6 +659,14 @@ SPOOL_TEST_MAIN("provider-store")
         store.installInspected(update.value("token").toString());
         waitUntil([&] { return installed.contains(id); }, "renewed consent installs a local update");
         require(registry.module(id)->manifest.version == "1.1.0", "the approved local update is active");
+        const auto saved = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(originsKey)).toUtf8())
+                               .object()
+                               .value(id)
+                               .toObject();
+        require(saved.value("channel") == "file" && saved.value("dismissedVersion") == "2.0.0"
+                && saved.value("previousVersion") == "1.0.0"
+                && update.value("warning").toString().contains("dismissed"),
+            "a file update explains and preserves the update channel and dismissed version");
         const QVariantMap asking = inspect(ProviderFixture::archive(
             ProviderFixture::withManifest(ProviderFixture::package(id, QStringLiteral("1.1.1")),
                 { { QStringLiteral("optionalCapabilities"),

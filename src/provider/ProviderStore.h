@@ -354,6 +354,7 @@ private:
     QString m_error;
     int m_loading = 0;
     bool m_originsLoaded = false;
+    bool m_originsReadReported = false;
     std::unique_ptr<Inspection> m_inspection;
     quint64 m_inspectionGeneration = 0;
     quint64 m_registryRevision = 0;

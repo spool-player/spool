@@ -488,6 +488,21 @@ struct PlaybackQueueItem {
     QString playlistItemId;
 };
 
+// What a playback report says beyond where the play is. Each empty or zero
+// field is left out of the report.
+struct PlaybackReportDetails {
+    // Why a progress report was sent: "tick", "pause", "seek", ...
+    QString reason;
+    // The player is waiting for data; progress reports only.
+    std::optional<bool> buffering;
+    qint64 runtimeTicks = 0;
+    // This device's clock when the position was read, ms since the epoch.
+    qint64 deviceAtMs = 0;
+    // "restart" on the stop and the start of one play that resolved again,
+    // "advance" on a stop the next queue item follows.
+    QString transition;
+};
+
 struct PlaybackSession {
     SeriesTrackScope seriesTrackScope;
     SeriesTrackPreferences seriesTrackPreferences;
@@ -527,6 +542,9 @@ struct PlaybackSession {
     bool shuffled = false;
     // An unending live stream: no duration, resume point or watched state.
     bool live = false;
+    // Spool moved on to this item by itself or by "next".
+    bool autoAdvance = false;
+    PlaybackReportDetails report;
 };
 
 QString exceptionMessage(const std::exception_ptr& exception);

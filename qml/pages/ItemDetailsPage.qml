@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
+import "../primitives/Artwork.js" as Artwork
 import "../primitives/ItemTypes.js" as ItemTypes
 import "../primitives/ModelAccess.js" as ModelAccess
 import "../shell/ItemActivation.js" as ItemActivation
@@ -1896,8 +1897,9 @@ FocusScope {
 
     Image {
         id: backdrop
+        objectName: "detailBackdrop"
         anchors.fill: parent
-        source: root.showCompactArt ? "" : root.backgroundArt
+        source: root.showCompactArt ? "" : Artwork.source(root.backgroundArt)
         visible: !root.showCompactArt
         fillMode: Image.PreserveAspectCrop
         opacity: status === Image.Ready ? 0.34 : 0
@@ -2007,8 +2009,9 @@ FocusScope {
 
                     Image {
                         id: compactArtImage
+                        objectName: "detailCompactArt"
                         anchors.fill: parent
-                        source: root.compactHeaderArt
+                        source: Artwork.source(root.compactHeaderArt)
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         cache: true
