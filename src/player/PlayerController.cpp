@@ -2899,6 +2899,12 @@ void PlayerController::settleAwaitedTrack(TrackKind kind)
     }
     awaited.reset();
     const auto playing = m_tracks.playingStreams().of(kind);
+    if (stream < 0 && playing.value_or(-1) == stream) {
+        // Off was asked for, and nothing says a subtitle is drawn anyway.
+        if (applyTrackSelection(kind, 0, true))
+            rememberTrack(kind, 0);
+        return;
+    }
     qInfo() << "player: the chosen stream did not come" << stream << "playing" << playing.value_or(-1);
     const auto& streams = m_session.mediaStreams;
     const auto info = std::find_if(

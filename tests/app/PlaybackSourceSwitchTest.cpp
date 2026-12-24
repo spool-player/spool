@@ -496,13 +496,31 @@ void providersThatIgnoreTheChoice(Fixture& f)
         c.asked(1, "a picture subtitle is asked for");
         ended("that ends too");
         c.nothingResolves("without asking again by itself");
-        require(f.player->selectedSubtitleIndex() == 0, "the menu does not claim a subtitle nobody saw");
+        require(f.player->selectedSubtitleIndex() == (qstrcmp(kind, "deaf") == 0 ? 0 : -1),
+            "the menu claims neither the subtitle nor Off when nobody says");
         c.stop();
         c.answer();
         c.play(c.next);
         c.resolvedWith(c.none, c.none, "what never played is not remembered");
         c.stop();
     }
+
+    // Off is believed unless the server says otherwise, and can be repeated.
+    c.answer({ { QStringLiteral("silent"), true } });
+    c.play(c.episode);
+    c.resolvedWith(c.none, c.none, "a silent provider plays");
+    f.player->selectSubtitle(1);
+    c.asked(1, "a picture subtitle is asked for");
+    ended("the picture subtitle ends unconfirmed");
+    f.app->selectStreamingQuality(4'000'000, 720);
+    c.resolvedWith(c.none, 3, "a quality change still asks for it");
+    f.player->selectSubtitle(0);
+    c.asked(1, "Off is asked for");
+    ended("Off ends");
+    require(f.player->selectedSubtitleIndex() == 0, "Off shows as chosen");
+    c.stop();
+    c.play(c.next);
+    c.resolvedWith(c.none, -1, "and is remembered");
 }
 
 // The film runs on while the server answers.

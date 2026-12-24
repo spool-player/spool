@@ -222,7 +222,7 @@ bool PlaybackTrackState::needsNewStream(TrackKind kind, int index) const
     // also have drawn one by itself: Off, chosen while Off already shows, asks
     // it not to.
     const qsizetype drawn = ids.indexOf(ParsedPlaybackTracks::kInPicture);
-    return drawn >= 0 ? index != drawn : index == 0 && m_selectedSubtitleIndex == 0 && serverMayDrawSubtitle();
+    return drawn >= 0 ? index != drawn : index == 0 && m_selectedSubtitleIndex <= 0 && serverMayDrawSubtitle();
 }
 
 StreamChoice PlaybackTrackState::playingStreams() const
@@ -232,7 +232,7 @@ StreamChoice PlaybackTrackState::playingStreams() const
     if (audio >= 0)
         playing.audio = audio;
     const int subtitle = m_subtitlesEnabled ? streamIndex(TrackKind::Subtitle, m_selectedSubtitleIndex) : -1;
-    if (subtitle >= 0 || m_explicitSubtitle || !serverMayDrawSubtitle())
+    if (subtitle >= 0 || (m_explicitSubtitle && m_selectedSubtitleIndex >= 0) || !serverMayDrawSubtitle())
         playing.subtitle = subtitle;
     return playing;
 }

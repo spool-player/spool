@@ -273,8 +273,8 @@ namespace {
         tracks.audioPreferences = listed.audioPreferences;
     }
 
-    void addSourceSubtitles(
-        ParsedPlaybackTracks& tracks, const QList<MediaStreamInfo>& streams, std::optional<int> delivered)
+    void addSourceSubtitles(ParsedPlaybackTracks& tracks, const QList<MediaStreamInfo>& streams,
+        std::optional<int> requested, std::optional<int> delivered)
     {
         // Rows that are files know their stream. The rest are in the stream
         // only when the server put them there.
@@ -329,6 +329,11 @@ namespace {
         listed.selectedSubtitleIndex = int(tracks.selectedSubtitleIndex > 0
                 ? oldRows.indexOf(tracks.selectedSubtitleIndex)
                 : std::max<qsizetype>(0, listed.subtitleIds.indexOf(ParsedPlaybackTracks::kInPicture)));
+        // Asked for, and nobody says whether it is drawn: neither it nor Off is ticked.
+        const auto row = requested ? listed.subtitleStreams.indexOf(*requested, 1) : -1;
+        if (!delivered && listed.selectedSubtitleIndex == 0
+            && listed.subtitleIds.value(row) == ParsedPlaybackTracks::kNotInStream)
+            listed.selectedSubtitleIndex = -1;
         tracks.secondarySubtitleIndex = int(oldRows.indexOf(tracks.secondarySubtitleIndex));
         tracks.selectedSubtitleIndex = listed.selectedSubtitleIndex;
         tracks.subtitleLabels = listed.subtitleLabels;
@@ -415,7 +420,7 @@ void PlaybackTrackParser::addSourceStreams(ParsedPlaybackTracks& tracks, const P
     if (!session.converted())
         return;
     addSourceAudio(tracks, inFileOrder(audio), session.deliveredStreams.audio);
-    addSourceSubtitles(tracks, subtitles, session.deliveredStreams.subtitle);
+    addSourceSubtitles(tracks, subtitles, session.requestedStreams.subtitle, session.deliveredStreams.subtitle);
 }
 
 QString PlaybackTrackParser::trackName(const MediaStreamInfo& stream)
