@@ -12,10 +12,24 @@ namespace Spool {
 
 // The rows of the audio and subtitle menus. `...Ids` holds each row's mpv
 // track, `...Streams` the number its provider gives the stream, or -1.
+// The subtitle a server drew into the picture of a converted stream.
+struct PictureSubtitle {
+    std::optional<int> stream = -1; // -1: none; empty: perhaps one nobody asked for
+    bool confirmed = true; // false: this is what was asked for, and the server does not say
+
+    bool maybeThere() const
+    {
+        return stream != -1;
+    }
+    bool holds(int index) const
+    {
+        return index >= 0 && stream == index;
+    }
+};
+
 struct ParsedPlaybackTracks {
     // Rows a converted stream has no mpv track for: a subtitle the server
     // draws into the picture, and tracks it left out.
-    static constexpr int kInPicture = -2;
     static constexpr int kNotInStream = -3;
 
     QStringList subtitleLabels { QStringLiteral("Off") };
@@ -31,8 +45,7 @@ struct ParsedPlaybackTracks {
     QList<int> audioStreams;
     QList<SeriesTrackPreference> audioPreferences;
     int selectedAudioIndex = -1;
-    // Whether the server may have drawn a subtitle into the picture unsaid.
-    bool pictureUnknown = false;
+    PictureSubtitle picture;
     // A moving picture: neither a cover nor a still image.
     bool hasVideo = false;
 };

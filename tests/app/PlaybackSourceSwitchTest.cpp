@@ -98,6 +98,7 @@ const sourceStreams = [{index: 1, type: 'Audio', codec: 'ac3', language: 'eng', 
     {index: 2, type: 'Audio', codec: 'ac3', language: 'fre', title: 'French - AC3 - 5.1'},
     {index: 3, type: 'Subtitle', codec: 'pgssub', language: 'eng', title: 'English - PGS'},
     {index: 4, type: 'Audio', codec: 'ac3', language: 'jpn', title: 'Japanese - AC3 - 5.1'}];
+const textFile = {index: 5, type: 'Subtitle', codec: 'srt', language: 'eng', title: 'English text', external: true};
 export function createSource(configuration, host) {
     const log = [];
     let runtime = '1000000000';
@@ -106,7 +107,8 @@ export function createSource(configuration, host) {
     // How this server answers a play, when a test sets it: the method, whether
     // a title (`bare`) or the episode list (`unlisted`) leaves its streams out,
     // the tracks it refuses, whether it says which ones it took (`silent`) or
-    // takes its own (`deaf`), and whether its stream starts at the position.
+    // takes its own (`deaf`), whether its stream starts at the position, and
+    // whether a subtitle file comes with it (`text`).
     let mode = {};
     let holding = false;
     let held = [];
@@ -120,7 +122,8 @@ export function createSource(configuration, host) {
         const audio = mode.deaf ? 1 : args.audioStreamIndex === undefined ? 1 : args.audioStreamIndex;
         const drawn = !mode.deaf && args.subtitleStreamIndex === 3 ? 3 : -1;
         return Object.assign({url: configuration.media, playMethod: mode.answer, variantId: 'file', headers: headers,
-            timelineOriginTicks: mode.fromPosition ? String(args.positionTicks) : '0', streams: sourceStreams},
+            timelineOriginTicks: mode.fromPosition ? String(args.positionTicks) : '0',
+            streams: mode.text ? sourceStreams.concat(Object.assign({url: configuration.text}, textFile)) : sourceStreams},
             mode.silent || mode.answer === 'DirectPlay' ? {} : {audioStreamIndex: audio, subtitleStreamIndex: drawn});
     };
     return {
@@ -173,6 +176,7 @@ export function createSource(configuration, host) {
                     { QStringLiteral("configuration"),
                         QVariantMap { { QStringLiteral("copy"), QLatin1String(copy) },
                             { QStringLiteral("codec"), QLatin1String(codec) },
+                            { QStringLiteral("text"), directory.filePath(QStringLiteral("elsewhere/text.srt")) },
                             { QStringLiteral("media"), media } } } });
             registry->useAccount(id);
             return id;
@@ -523,6 +527,61 @@ void providersThatIgnoreTheChoice(Fixture& f)
     c.resolvedWith(c.none, -1, "and is remembered");
 }
 
+// A subtitle in the picture leaves it only with the stream: whatever is
+// chosen next would show on top of it.
+void subtitlesAfterOneInThePicture(Fixture& f)
+{
+#ifdef Q_OS_WIN
+    // The host takes a drive letter for another origin and drops the file.
+    Q_UNUSED(f)
+#else
+    // Not in the film's folder, where mpv would find it by itself.
+    QFile text(f.directory.filePath(QStringLiteral("elsewhere/text.srt")));
+    require(QDir().mkpath(QStringLiteral("elsewhere")) && text.open(QIODevice::WriteOnly)
+            && text.write("1\n00:00:00,000 --> 00:02:00,000\nHello\n\n") > 0,
+        "subtitle fixture writes");
+    text.close();
+    constexpr int kPicture = 1;
+    constexpr int kText = 2;
+    for (const bool silent : { true, false }) {
+        Converted c(f);
+        c.answer({ { QStringLiteral("text"), true }, { QStringLiteral("silent"), silent } });
+        c.play(c.episode);
+        c.resolvedWith(c.none, c.none, "the film plays");
+        waitUntil([&] { return f.player->subtitleTracks().size() == 3; }, "the subtitle file is listed");
+        f.player->selectSubtitle(kPicture);
+        c.asked(1, "a picture subtitle is asked for");
+        waitUntil([&] { return f.player->fileLoaded() && !f.player->awaitedTracks().any(); }, "and settles");
+        f.app->selectStreamingQuality(silent ? 3'000'000 : 5'000'000, 720);
+        c.resolvedWith(silent ? c.none : QVariant(1), 3, "a quality change keeps it");
+        require(f.player->selectedSubtitleIndex() == (silent ? -1 : kPicture), "it is ticked once it is confirmed");
+        f.player->selectSubtitle(kText);
+        c.resolvedWith(silent ? c.none : QVariant(1), 5, "a text subtitle first needs a stream without the drawn one");
+        require(f.player->selectedSubtitleIndex() == kText && f.player->subtitlesEnabled(), "and then shows");
+        f.player->selectSubtitle(0);
+        c.nothingResolves("Off hides a subtitle file at once");
+        require(f.player->selectedSubtitleIndex() == 0, "and is ticked");
+        f.player->selectSubtitle(kText);
+        c.nothingResolves("which comes back at once");
+        f.player->selectSubtitle(kPicture);
+        c.asked(1, "the picture subtitle again");
+        waitUntil([&] { return f.player->fileLoaded() && !f.player->awaitedTracks().any(); }, "settles again");
+        f.player->selectSubtitle(0);
+        c.resolvedWith(silent ? c.none : QVariant(1), -1, "Off needs a stream without it too");
+        require(f.player->selectedSubtitleIndex() == 0, "and is ticked then");
+    }
+    // Nobody chose, and nobody says what the server drew by itself.
+    Converted c(f);
+    c.answer({ { QStringLiteral("text"), true }, { QStringLiteral("silent"), true } });
+    c.play(c.episode);
+    c.resolvedWith(c.none, c.none, "the film plays with what the server likes");
+    waitUntil([&] { return f.player->subtitleTracks().size() == 3; }, "the subtitle file is listed");
+    f.player->selectSubtitle(kText);
+    c.resolvedWith(c.none, 5, "a text subtitle does not go over one the server may have drawn");
+    require(f.player->selectedSubtitleIndex() == kText, "and shows");
+#endif
+}
+
 // The film runs on while the server answers.
 void positionAtTheHandover(Fixture& f)
 {
@@ -744,6 +803,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
     refusedTracks(f);
     quickChanges(f);
     providersThatIgnoreTheChoice(f);
+    subtitlesAfterOneInThePicture(f);
     positionAtTheHandover(f);
     remoteChoiceBeforeLoading(f);
 

@@ -331,7 +331,7 @@ public:
     // it plays, when the viewer returns to what plays, or when it fails.
     const StreamChoice& awaitedTracks() const
     {
-        return m_awaitedTracks;
+        return m_tracks.awaited();
     }
     // Keeps a choice made before its film has tracks to choose from.
     void awaitTrack(TrackKind kind, int streamIndex);
@@ -341,13 +341,13 @@ public:
     }
     void forgetAwaitedTracks()
     {
-        m_awaitedTracks = {};
+        m_tracks.awaited() = {};
     }
     // What a new stream of this film should have: what is awaited, else what
     // plays, else what the server was last asked for.
     StreamChoice wantedStreams() const
     {
-        return m_awaitedTracks.orElse(m_playingStreams).orElse(m_session.requestedStreams);
+        return m_tracks.awaited().orElse(m_playingStreams).orElse(m_session.requestedStreams);
     }
     Q_INVOKABLE void selectSubtitleStreamIndex(int streamIndex);
     Q_INVOKABLE void cycleAudio();
@@ -826,7 +826,6 @@ private:
     QPointer<PlaybackSource> m_seriesTrackSource;
     bool m_initialTrackSelectionPending = false;
     StreamChoice m_playingStreams;
-    StreamChoice m_awaitedTracks;
     int m_initialSubtitleAdds = 0;
     bool m_backAllowed = true;
     QString m_title;

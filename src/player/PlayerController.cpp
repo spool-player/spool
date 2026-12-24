@@ -2080,7 +2080,7 @@ void PlayerController::playSession(
     const bool carrySecondary = (restartingSession || session.switchingSource) && secondarySubtitleIndex() > 0;
     m_playingStreams = session.restoreStreams;
     m_initialTrackSelectionPending = session.restoreStreams.any() || session.seriesTrackPreferences.audio
-        || session.seriesTrackPreferences.subtitle || carrySecondary || m_awaitedTracks.any();
+        || session.seriesTrackPreferences.subtitle || carrySecondary || m_tracks.awaited().any();
     m_tracks.resetForPlayback(session.seriesTrackPreferences, carrySecondary, restartingSession);
     m_savedSubtitleLayout.clear();
     m_backAllowed = false;
@@ -2945,7 +2945,7 @@ void PlayerController::selectStream(TrackKind kind, int streamIndex)
 
 void PlayerController::awaitTrack(TrackKind kind, int streamIndex)
 {
-    m_awaitedTracks.of(kind) = streamIndex;
+    m_tracks.awaited().of(kind) = streamIndex;
 }
 
 bool PlayerController::hasSeriesTrackContext() const
@@ -2963,7 +2963,7 @@ void PlayerController::rememberTrack(TrackKind kind, int index)
 
 void PlayerController::selectTrack(TrackKind kind, int index, bool remember)
 {
-    auto& awaited = m_awaitedTracks.of(kind);
+    auto& awaited = m_tracks.awaited().of(kind);
     const int selected = kind == TrackKind::Audio ? selectedAudioIndex() : selectedSubtitleIndex();
     if (m_sessionActive && m_tracks.needsNewStream(kind, index) && !(awaited && index == selected)) {
         const int stream = m_tracks.streamIndex(kind, index);
@@ -2991,7 +2991,7 @@ void PlayerController::selectTrack(TrackKind kind, int index, bool remember)
 // was asked for, now plays, needs another stream, or cannot be had.
 void PlayerController::settleAwaitedTrack(TrackKind kind)
 {
-    auto& awaited = m_awaitedTracks.of(kind);
+    auto& awaited = m_tracks.awaited().of(kind);
     if (!awaited)
         return;
     const int stream = *awaited;
@@ -3062,7 +3062,7 @@ void PlayerController::applyParsedTracks(ParsedPlaybackTracks tracks)
 {
     PlaybackTrackParser::addSourceStreams(tracks, m_session);
     m_tracks.applyParsedTracks(tracks);
-    if (selectedSubtitleIndex() == 0 && secondarySubtitleIndex() > 0)
+    if (selectedSubtitleIndex() <= 0 && secondarySubtitleIndex() > 0)
         selectSecondarySubtitle(0);
 }
 

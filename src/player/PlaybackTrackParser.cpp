@@ -292,6 +292,9 @@ namespace {
         if (insideStreams <= insideRows)
             return;
 
+        tracks.picture.confirmed = delivered.has_value();
+        if (!delivered && !requested)
+            tracks.picture.stream.reset();
         ParsedPlaybackTracks listed;
         QList<int> oldRows { 0 };
         const auto keep = [&](int row, int stream) {
@@ -312,8 +315,9 @@ namespace {
                 keep(int(tracks.subtitleFiles.indexOf(QString(), 1)), stream.index);
             } else {
                 oldRows.append(-1);
-                listed.subtitleIds.append(
-                    delivered == stream.index ? ParsedPlaybackTracks::kInPicture : ParsedPlaybackTracks::kNotInStream);
+                listed.subtitleIds.append(ParsedPlaybackTracks::kNotInStream);
+                if (delivered.value_or(requested.value_or(-1)) == stream.index)
+                    tracks.picture.stream = stream.index;
                 listed.subtitleStreams.append(stream.index);
                 listed.subtitleFiles.append(QString());
             }
@@ -326,22 +330,13 @@ namespace {
             listed.subtitleLabels.append(tracks.subtitleLabels.at(row));
             listed.subtitlePreferences.append(tracks.subtitlePreferences.at(row));
         }
-        listed.selectedSubtitleIndex = int(tracks.selectedSubtitleIndex > 0
-                ? oldRows.indexOf(tracks.selectedSubtitleIndex)
-                : std::max<qsizetype>(0, listed.subtitleIds.indexOf(ParsedPlaybackTracks::kInPicture)));
-        // Asked for, and nobody says whether it is drawn: neither it nor Off is ticked.
-        const auto row = requested ? listed.subtitleStreams.indexOf(*requested, 1) : -1;
-        if (!delivered && listed.selectedSubtitleIndex == 0
-            && listed.subtitleIds.value(row) == ParsedPlaybackTracks::kNotInStream)
-            listed.selectedSubtitleIndex = -1;
+        tracks.selectedSubtitleIndex = int(oldRows.indexOf(tracks.selectedSubtitleIndex));
         tracks.secondarySubtitleIndex = int(oldRows.indexOf(tracks.secondarySubtitleIndex));
-        tracks.selectedSubtitleIndex = listed.selectedSubtitleIndex;
         tracks.subtitleLabels = listed.subtitleLabels;
         tracks.subtitleIds = listed.subtitleIds;
         tracks.subtitleStreams = listed.subtitleStreams;
         tracks.subtitleFiles = listed.subtitleFiles;
         tracks.subtitlePreferences = listed.subtitlePreferences;
-        tracks.pictureUnknown = !delivered;
     }
 
 } // namespace

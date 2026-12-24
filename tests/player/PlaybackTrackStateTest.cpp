@@ -164,21 +164,45 @@ void testConvertedStream()
     require(state.needsNewStream(TrackKind::Audio, 1) && !state.audioCommand(1)
             && state.needsNewStream(TrackKind::Subtitle, 2) && !state.subtitleCommand(2),
         "tracks the server left out need another stream");
-    require(!state.needsNewStream(TrackKind::Subtitle, 1) && state.subtitleCommand(1)->constLast() == "1"
-            && !state.needsNewStream(TrackKind::Subtitle, 3) && state.subtitleCommand(3)->constLast() == "2",
-        "subtitle files beside the stream do not");
+    require(state.needsNewStream(TrackKind::Subtitle, 1) && state.needsNewStream(TrackKind::Subtitle, 3),
+        "so do subtitle files, while the server may have drawn one by itself");
     require(state.selectedAudioIndex() == -1 && state.needsNewStream(TrackKind::Audio, 0)
             && state.playingStreams() == StreamChoice {} && state.needsNewStream(TrackKind::Subtitle, 0),
         "a stream nobody describes ticks no audio, and can be asked for any track");
-    state.applySubtitleSelection(3);
-    require(state.playingStreams().subtitle == 5 && !state.needsNewStream(TrackKind::Subtitle, 0),
-        "a subtitle file is known to play, and Off only hides it");
+    require(state.selectedSubtitleIndex() == 0, "one nobody asked for or mentions is not shown as chosen");
+
+    // Asked for one in the picture, and the server does not say.
+    session.requestedStreams = { {}, 4 };
+    ParsedPlaybackTracks showing = found;
+    showing.selectedSubtitleIndex = 1;
+    state = stateFor({}, showing);
+    require(state.subtitleCommand(2)->constLast() == "no", "mpv shows none over one that may be drawn");
+    state.applySubtitleSelection(2);
+    require(state.selectedSubtitleIndex() == -1 && !state.subtitlesEnabled() && !state.playingStreams().subtitle,
+        "neither it nor Off is claimed");
+    for (int row = 0; row < 4; ++row)
+        require(state.needsNewStream(TrackKind::Subtitle, row), "any choice then needs another stream");
+
+    // Asked for a subtitle file, or for none: nothing is drawn unless the server says so.
+    for (const int asked : { 5, -1 }) {
+        session.requestedStreams = { {}, asked };
+        state = stateFor({}, found);
+        require(!state.needsNewStream(TrackKind::Subtitle, 1) && state.subtitleCommand(1)->constLast() == "1"
+                && !state.needsNewStream(TrackKind::Subtitle, 3) && state.subtitleCommand(3)->constLast() == "2",
+            "subtitle files beside the stream do not need another");
+        require(state.selectedSubtitleIndex() == 0 && state.needsNewStream(TrackKind::Subtitle, 0),
+            "Off shows, and can be asked for again");
+        state.applySubtitleSelection(3);
+        require(state.playingStreams().subtitle == 5 && !state.needsNewStream(TrackKind::Subtitle, 0),
+            "a subtitle file is known to play, and Off only hides it");
+    }
+    session.requestedStreams = {};
 
     state = stateFor({ 2, 4 }, found);
     require(state.selectedAudioIndex() == 1 && state.audioCommand(1)->constLast() == "1"
             && !state.needsNewStream(TrackKind::Audio, 1) && state.needsNewStream(TrackKind::Audio, 0),
         "the audio the server says it sent is the one in the stream");
-    require(state.selectedSubtitleIndex() == 2 && state.subtitlesEnabled()
+    require(state.selectedSubtitleIndex() == 2 && !state.subtitlesEnabled()
             && state.subtitleCommand(2)->constLast() == "no" && state.playingStreams() == StreamChoice { 2, 4 },
         "a subtitle in the picture is selected while mpv shows none");
     require(!state.needsNewStream(TrackKind::Subtitle, 2) && state.needsNewStream(TrackKind::Subtitle, 0)
