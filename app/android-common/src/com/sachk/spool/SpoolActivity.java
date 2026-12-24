@@ -173,12 +173,13 @@ public class SpoolActivity extends QtActivity {
     // Back from a navigation button or a keyboard is a key as well. Once the
     // system has answered it through the callback it passes the key on anyway,
     // marked as cancelled, which Qt does not read: one Back would close two
-    // things. So the press waits for its release to say which it was.
+    // things. So the press waits for its release to say which it was. Before
+    // Android 13 there is no callback, and the press goes straight through.
     private KeyEvent heldBack;
 
     protected boolean backMayBeAnswered()
     {
-        return true;
+        return Build.VERSION.SDK_INT >= 33;
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event)
