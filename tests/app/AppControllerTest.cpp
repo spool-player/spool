@@ -915,11 +915,13 @@ void keptStateStaysWithItsAccount()
     require(shows(), "a source that restarts and does not answer changes nothing");
 
     f.app->itemState()->setMenuItem(QVariant::fromValue(movie));
+    f.app->liveTv()->onNow()->setMovies({ movie });
     const auto second = f.registry->finishSetup({},
         { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "a" }, { "label", "b" },
             { "configuration", QVariantMap {} } });
     waitUntil([&] { return f.registry->sourceRunning(second); }, "another viewer signs in and takes over");
-    require(!kept() && f.app->itemState()->menuItem().id.isEmpty(), "who sees nothing of the first");
+    require(!kept() && f.app->itemState()->menuItem().id.isEmpty() && f.app->liveTv()->onNow()->count() == 0,
+        "who sees nothing of the first");
     f.registry->useAccount(f.account);
     waitUntil([&] { return f.registry->sourceRunning(f.account) && kept(); }, "which is there on the first's return");
 

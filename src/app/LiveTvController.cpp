@@ -3,6 +3,7 @@
 #include "../common/AsyncTask.h"
 #include "../common/UserErrorFormatter.h"
 #include "../provider/LiveTvSource.h"
+#include "../provider/SourceHub.h"
 
 #include <QPointer>
 
@@ -40,6 +41,7 @@ namespace {
 LiveTvController::LiveTvController(LiveTvSource *source, ItemStateLedger *ledger, Hooks hooks, QObject *parent)
     : QObject(parent)
     , m_source(source)
+    , m_ledger(ledger)
     , m_hooks(std::move(hooks))
     , m_channels(ledger)
     , m_onNow(ledger)
@@ -55,12 +57,41 @@ LiveTvController::LiveTvController(LiveTvSource *source, ItemStateLedger *ledger
 
 void LiveTvController::setAccountId(const QString& accountId)
 {
-    if (accountId == m_accountId)
-        return;
-    m_accountId = accountId;
-    emit accountChanged();
+    if (accountId != m_accountId)
+        loadAccount(accountId);
+}
+
+void LiveTvController::loadAccount(const QString& accountId)
+{
+    if (accountId != m_accountId) {
+        // The last account's channels are not this one's while it loads, nor
+        // when it cannot.
+        m_accountId = accountId;
+        m_channels.setMovies({});
+        m_guide.setChannels({});
+        emit accountChanged();
+    }
     loadGuideRange();
     loadLineup();
+}
+
+void LiveTvController::dropAccount(const QString& accountId)
+{
+    const auto owned = [&](const MovieItem& item) { return SourceHub::belongsTo(item.id, accountId); };
+    m_onNowGeneration.invalidate();
+    std::vector<MovieItem> onNow = m_onNow.movies();
+    if (std::erase_if(onNow, owned) > 0)
+        m_onNow.setMovies(std::move(onNow));
+    if (owned(targetChannel()))
+        cancelPending();
+    if (owned(m_previous))
+        m_previous = {};
+    if (owned(m_current)) {
+        m_current = {};
+        emit currentChannelChanged();
+    }
+    if (m_accountId == accountId)
+        loadAccount({});
 }
 
 void LiveTvController::setFavoritesOnly(bool favoritesOnly)
@@ -83,12 +114,7 @@ void LiveTvController::refresh()
     if (!present)
         chosen
             = m_accounts.isEmpty() ? QString() : m_accounts.constFirst().toMap().value(QStringLiteral("id")).toString();
-    if (chosen != m_accountId) {
-        m_accountId = chosen;
-        emit accountChanged();
-    }
-    loadGuideRange();
-    loadLineup();
+    loadAccount(chosen);
 }
 
 bool LiveTvController::offers(const QString& scopedId) const
@@ -143,8 +169,11 @@ void LiveTvController::loadLineup()
         [this](std::vector<MovieItem> channels) {
             QStringList ids;
             ids.reserve(static_cast<qsizetype>(channels.size()));
-            for (const MovieItem& channel : channels)
+            for (MovieItem& channel : channels) {
+                // Its page can have landed before the latest change.
+                m_ledger->overlay(channel);
                 ids.append(channel.id);
+            }
             clearLoadError();
             m_channels.setMovies(std::move(channels));
             m_guide.setChannels(std::move(ids));

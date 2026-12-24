@@ -786,6 +786,7 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
         m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     }
     m_group->forgetAccount(accountId);
+    m_liveTv->dropAccount(accountId);
     resetVisibleModels();
 }
 

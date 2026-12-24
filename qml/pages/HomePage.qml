@@ -163,9 +163,12 @@ FocusScope {
         // account offers Live TV; otherwise it is a library like any other.
         if (key === "libraries" && String(item.collectionType || "") === "livetv" && LiveTv.offers(String(item.libraryId
                                                                                                           || ""))) {
+            const accountId = Sources.accountOf(String(item.libraryId || ""))
+            // The page may still be there from another account's visit.
+            LiveTv.accountId = accountId
             if (shell)
                 shell.pushRoute("liveTv", {
-                                    "accountId": Sources.accountOf(String(item.libraryId || ""))
+                                    "accountId": accountId
                                 })
             return
         }

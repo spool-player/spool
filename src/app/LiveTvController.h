@@ -110,6 +110,9 @@ public:
         return m_guideEndMs;
     }
 
+    // The account is gone, or someone else may be watching. Nothing of its
+    // channels stays; what another account has on is left alone.
+    void dropAccount(const QString& accountId);
     // Accounts and the lineup again, as after Live TV comes and goes.
     Q_INVOKABLE void refresh();
     // Whether the account a scoped ID belongs to offers Live TV now.
@@ -146,6 +149,7 @@ signals:
     void guideRangeChanged();
 
 private:
+    void loadAccount(const QString& accountId);
     void loadLineup();
     void loadGuideRange();
     bool zap(int step);
@@ -156,6 +160,7 @@ private:
     void clearLoadError();
 
     LiveTvSource *m_source;
+    ItemStateLedger *m_ledger;
     Hooks m_hooks;
     QVariantList m_accounts;
     QString m_accountId;
