@@ -1476,10 +1476,12 @@ void signOutTakesOnlyItsOwnItems()
     items.push_back(last);
     const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")); };
     f.app->playQueue()->playNow(items, 0);
+    f.app->playQueue()->setRepeatMode("RepeatAll");
     f.app->playQueue()->flushPersistence();
     f.leaves(other, AccountData::Forget);
     require(!saved().contains(last.id) && saved().contains(f.scoped("m1")), "only that account leaves the saved queue");
     require(f.queue().size() == 3, "signing out of another account leaves the queue alone");
+    require(f.app->playQueue()->repeatMode() == "RepeatNone", "a queue that lost a row does not start over");
     f.leaves(f.account, AccountData::Forget);
     require(f.queue().isEmpty(), "signing out takes the account's own items out of the queue");
     require(saved().isEmpty(), "the last sign-out also clears the saved queue");
@@ -1499,6 +1501,7 @@ void lookalikeLeaves()
     Fixture f;
     const QString lookalike = f.account.first(8) + QStringLiteral("-0000-4000-8000-000000000009");
     f.app->playQueue()->playNow(f.movies(2), 0);
+    f.app->playQueue()->setRepeatMode("RepeatAll");
     f.app->playQueue()->flushPersistence();
     f.app->liveTv()->refreshOnNow();
     waitUntil([&] { return f.app->liveTv()->onNow()->count() == 1; }, "something is on now");
@@ -1506,6 +1509,7 @@ void lookalikeLeaves()
     for (const auto data : { AccountData::Hide, AccountData::Suspend, AccountData::Forget }) {
         f.leaves(lookalike, data);
         require(f.player->sessionActive() && f.queue().size() == 2 && f.app->liveTv()->onNow()->count() == 1
+                && f.app->playQueue()->repeatMode() == "RepeatAll"
                 && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
             "another account with the same digits stops nothing and takes nothing");
     }
@@ -1537,15 +1541,19 @@ void queueWaitsForSignIn()
         "renewed sign-in restores the saved row once playback stops");
 }
 
-void watchedWriteSurvivesUpdate()
+void watchedWriteSurvivesRestart(bool update)
 {
     Fixture f;
     f.hold("played:m1");
     f.app->itemState()->setPlayed(f.scoped("m1"), true);
     waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "the old instance has not acknowledged the mark");
-    f.update();
+    if (update)
+        f.update();
+    else
+        f.registry->restartAccount(f.account, { { "address", "another" } });
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the replacement account acknowledges the mark");
-    require(f.stats().value("played").toStringList() == QStringList { "m1" }, "the new source received the mark once");
+    require(f.stats().value("played").toStringList() == QStringList { "m1" } && !f.errorToasts,
+        "the new source received the mark once");
 }
 
 void restartingAccountWaitsForAuthorization()
@@ -2096,6 +2104,18 @@ void quitDuringRemoval()
         "the next start takes the removed viewer's rows out, and only theirs");
 }
 
+void groupKeepsItsQueue()
+{
+    Fixture f;
+    f.app->group()->joinGroup(f.scoped("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the fixture joins the group");
+    f.app->playQueue()->playNow(f.movies(2), 1, false);
+    f.leaves(f.account, AccountData::Hide);
+    require(f.app->group()->enabled() && f.queue().size() == 2, "a group's queue waits for the removal to be saved");
+    f.leaves(f.account, AccountData::Forget);
+    require(!f.app->group()->enabled() && f.queue().isEmpty(), "and goes with the group");
+}
+
 void removalStopsOwnedPlayback()
 {
     Fixture f;
@@ -2343,7 +2363,8 @@ SPOOL_TEST_MAIN("app-controller")
     signOutTakesOnlyItsOwnItems();
     lookalikeLeaves();
     queueWaitsForSignIn();
-    watchedWriteSurvivesUpdate();
+    watchedWriteSurvivesRestart(true);
+    watchedWriteSurvivesRestart(false);
     switchProfiles();
     restartingAccountWaitsForAuthorization();
     failedRemovalKeepsViewer();
@@ -2363,6 +2384,7 @@ SPOOL_TEST_MAIN("app-controller")
     refusedStopIsNotRepeated();
     failedPlaybackLeavesWithItsAccount();
     quitDuringRemoval();
+    groupKeepsItsQueue();
     retryUsesTrackDefaults(false);
     retryUsesTrackDefaults(true);
     failedQualityChangeKeepsPlaying();

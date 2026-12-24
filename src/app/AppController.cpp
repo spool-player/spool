@@ -237,6 +237,8 @@ AppController::AppController(
             });
         });
     });
+    // A new configuration replaces a running source without asking for a hold.
+    connect(provider, &SourceHub::sourceStopped, m_itemState, &UserItemStateController::holdAccount);
     connect(provider, &SourceHub::sourceAvailable, this, [this](const QString& id) {
         // A request from the previous viewer can finish after the switch.
         if (!m_provider->accountEnabled(id) || !m_provider->source(id))
@@ -822,12 +824,14 @@ void AppController::followAccount(const AccountTransition& change)
     }
     if (change.data == AccountData::Forget) {
         m_itemState->forgetAccount(id);
-        m_playQueue->forgetItems(owned);
-        m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
+        if (m_playQueue->forgetItems(owned))
+            m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     } else {
         m_itemState->hideAccount(id);
-        m_playQueue->suspendItems(
-            owned, [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
+        // A group's rows are saved nowhere, so they stay for as long as it does.
+        if (leaves || !inGroup())
+            m_playQueue->suspendItems(
+                owned, [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
     }
     if (leaves) {
         m_group->forgetAccount(id);

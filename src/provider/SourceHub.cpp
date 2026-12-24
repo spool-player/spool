@@ -593,6 +593,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
     });
     connect(registry, &ProviderRegistry::accountChanged, this, &SourceHub::accountChanged);
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::removeSource);
+    connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::sourceStopped);
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {
         updateHomeAccounts();
         syncBrowse();

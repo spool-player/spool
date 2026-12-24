@@ -335,6 +335,7 @@ signals:
     void startupSourcesReady();
     void accountChanged(const Spool::AccountTransition& change);
     void sourceAvailable(const QString& accountId);
+    void sourceStopped(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
     // Every account a saved Home may still name.
