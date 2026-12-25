@@ -98,6 +98,7 @@ TestCase {
 
     QtObject {
         id: settings
+        property var settingsSchema: []
         property var values: ({
                                   "playback/showVolumeSlider": true
                               })
@@ -156,6 +157,7 @@ TestCase {
 
     QtObject {
         id: player
+        property bool hdrPlayback: false
         property bool sessionActive: true
         property bool fileLoaded: true
         property bool live: false
@@ -1296,6 +1298,33 @@ TestCase {
         capabilities.groupPlayback = true
         group.enabled = true
         verify(!overlay.debugOptions.some(o => o.action === "shuffle"), "group session hides Shuffle")
+    }
+
+    function test_colourKeys() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const trigger = (key, setting, action) => {
+            settings[setting] = action
+            overlay.routeKey(key, "press", false)
+            overlay.routeKey(key, "release", false)
+            settings[setting] = ""
+        }
+        trigger(Qt.Key_Red, "redButtonAction", "mute")
+        verify(player.muted)
+        player.audioPassthroughEnabled = true
+        trigger(Qt.Key_Red, "redButtonAction", "mute")
+        verify(player.muted)
+        trigger(Qt.Key_Green, "greenButtonAction", "showInfo")
+        verify(player.debugOsdVisible)
+        trigger(Qt.Key_Green, "greenButtonAction", "showInfo")
+        trigger(Qt.Key_Yellow, "yellowButtonAction", "sleep")
+        compare(overlay.menuKind, "sleep")
+        overlay.closeMenu()
+        capabilities.groupPlayback = true
+        group.enabled = true
+        trigger(Qt.Key_Yellow, "yellowButtonAction", "sleep")
+        compare(overlay.menuKind, "")
+        trigger(Qt.Key_Blue, "blueButtonAction", "subtitleSettings")
+        verify(overlay.subtitleSettingsVisible)
     }
 
     function test_noGuideWithoutLiveTv() {
