@@ -180,7 +180,7 @@ export function createSource(configuration, host) {
         setResume(args) { resume = args.resume; return {}; },
         holdNext() { holding = true; return {}; },
         release() { if (release) release(); release = null; return {}; },
-        groupJoin() { return {}; },
+        groupJoin(args) { groupActions.push({action: 'join', groupId: String(args.groupId)}); return {}; },
         groupSend(args) {
             groupActions.push(args);
             if (args.action === 'setQueue') published.push(args.itemIds.map(String));
@@ -327,6 +327,25 @@ export function createSource(configuration, host) {
                     QVariantList { QVariantMap {
                         { QStringLiteral("itemId"), rawItemId }, { QStringLiteral("entryId"), rawItemId } } } },
                 { QStringLiteral("index"), 0 }, { QStringLiteral("positionTicks"), QStringLiteral("0") } });
+    }
+
+    void groupEvent(const QString& account, const QString& type, QVariantMap event)
+    {
+        event.insert(QStringLiteral("type"), type);
+        emit hub->accountEvent(account, QStringLiteral("group"), event);
+    }
+
+    // What the group was asked, or told, as `action` with `value` if it has one.
+    qsizetype told(const QString& account, const char *action, const QVariant& value = {})
+    {
+        const QVariantList actions = QCoro::waitFor(hub->call(account, QStringLiteral("stats")))
+                                         .value(QStringLiteral("groupActions"))
+                                         .toList();
+        return std::count_if(actions.cbegin(), actions.cend(), [&](const QVariant& entry) {
+            const QVariantMap map = entry.toMap();
+            return map.value(QStringLiteral("action")).toString() == QLatin1String(action)
+                && (!value.isValid() || map.value(QStringLiteral("value")) == value);
+        });
     }
 
     qsizetype published(const QString& account)
@@ -529,14 +548,15 @@ void onePressIsOneAnswer()
     waitUntil([&] { return f.resolves(f.loft) > asked; }, "the other copy is asked to play from the position");
     f.playsAt(b, 29, 38, "a position carried to the failed copy goes on to the other copy");
 
-    // Failures the viewer did not ask for keep their toast: a launch from
-    // outside and a step through the queue.
+    // A launch from outside keeps its toast; a step through the queue is the
+    // viewer's.
     f.press([&] { f.app->playLocalItemId(a); }, f.den, "a launch from outside fails");
     require(f.toasts.size() == 1 && f.problem().isEmpty(), "a launch from outside toasts");
     f.app->addToQueueFromItem(QCoro::waitFor(f.hub->fetchItemDetails(a)));
     waitUntil([&] { return f.app->playQueue()->count() >= 2; }, "the title joins the queue");
     f.press([&] { f.app->playQueueNext(); }, f.den, "a queue step fails");
-    require(f.toasts.size() == 2 && f.problem().isEmpty(), "a queue step toasts");
+    require(f.toasts.size() == 1 && f.problem().value(QStringLiteral("itemId")).toString() == a,
+        "a queue step gets the dialog");
 
     // Try again repeats exactly the request that failed, and a Play of the
     // title that starts forgets its problem. A play from a position:
@@ -547,7 +567,7 @@ void onePressIsOneAnswer()
     // goes only once the title has started.
     waitUntil([&] { return f.remembered(a).isEmpty(); }, "a Play that starts forgets the problem");
     f.playsAt(a, 29, 38, "trying again plays from the same position");
-    require(f.toasts.size() == 2,
+    require(f.toasts.size() == 1,
         qPrintable(QStringLiteral("no toast after the Play starts, got: ") + f.toasts.join(u'|')));
 
     // A play from watch history, which keeps its own position.
@@ -1043,9 +1063,9 @@ void everyFailureHasOneAnswer()
     f.mode(f.den, "http_403");
     f.app->playQueue()->playNow(std::vector { QCoro::waitFor(f.hub->fetchItemDetails(a)) }, 0, false);
     f.app->playQueueItem(0);
-    waitUntil([&] { return !f.toasts.isEmpty(); }, "a queue step that fails toasts");
+    waitUntil([&] { return !f.problem().isEmpty(); }, "a queue step that fails gets the dialog");
     turn(100);
-    require(f.toasts.size() == 1 && f.problem().isEmpty(), "once, without the dialog");
+    require(f.toasts.isEmpty() && !f.busy(), "and no toast next to it");
 }
 
 // A Play belongs to the page it was asked from, until its first picture.
@@ -1242,10 +1262,12 @@ void oneMessageWhoeverAsked()
                 f.app->playQueue()->playNow(std::vector { QCoro::waitFor(f.hub->fetchItemDetails(a)) }, 0, false);
                 f.app->playQueueItem(0);
             }
-            waitUntil([&] { return !f.app->playbackRetryMessage().isEmpty(); }, "the failure is shown");
+            waitUntil([&] { return !f.app->playbackRetryMessage().isEmpty() || !f.problem().isEmpty(); },
+                "the failure is shown");
             turn(100);
-            require(f.toasts.size() == 1 && f.problem().isEmpty(),
-                remote ? "another device's Play that fails toasts once" : "a queue step that fails toasts once");
+            require(f.toasts.size() == (remote ? 1 : 0) && f.problem().isEmpty() == remote,
+                remote ? "another device's Play that fails toasts once"
+                       : "a queue step that fails has the dialog only");
         }
     }
     Fixture f;
@@ -1364,7 +1386,8 @@ struct StreamOrigin {
         if (request.startsWith("HEAD"))
             return;
         if (mode == Mode::KeepBreaking) {
-            const qint64 chunk = qMin<qint64>(512, end - first);
+            // Too little for a packet: it answers each time, and nothing new comes of it.
+            const qint64 chunk = qMin<qint64>(1, end - first);
             if (chunk > 0)
                 socket->write(body.mid(first, chunk));
             QTimer::singleShot(200, socket, [socket] { socket->disconnectFromHost(); });
@@ -1572,6 +1595,275 @@ void aStreamThatBreaksShowsTheDialog()
     }
 }
 
+// Ticks the check through `seconds` of a clock of its own.
+struct StallClock {
+    PlayerController& player;
+    qint64 ms = 10'000;
+    explicit StallClock(PlayerController& watched)
+        : player(watched)
+    {
+        PlayProblemTestAccess::setStallClock(player, [this] { return ms; });
+    }
+    ~StallClock()
+    {
+        PlayProblemTestAccess::setStallClock(player, {});
+    }
+    void pass(int seconds)
+    {
+        PlayProblemTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < seconds && player.sessionActive(); ++s) {
+            ms += 1000;
+            PlayProblemTestAccess::tickBrokenStream(player);
+        }
+    }
+};
+
+bool saysTheStreamBroke(const Fixture& f, const QString& itemId)
+{
+    return f.problem().value(QStringLiteral("itemId")).toString() == itemId
+        && f.issue().value(QStringLiteral("code")).toString() == QStringLiteral("stream_broken")
+        && f.problem().value(QStringLiteral("retry")).toBool() && f.toasts.isEmpty();
+}
+
+// The queue's next item is the viewer's as much as the one they pressed Play
+// on, whether they asked for it or the one before it ended.
+void theNextItemThatBreaksShowsTheDialog()
+{
+    QTemporaryDir media;
+    const QString wavPath = media.filePath(QStringLiteral("film.wav"));
+    require(writeSilentWav(wavPath, 120), "next item wav");
+    enum class By { Next, End, EndMidFilm };
+    for (const By by : { By::Next, By::End, By::EndMidFilm }) {
+        StreamOrigin first(wavPath), second(wavPath);
+        first.send(first.body.size());
+        Fixture f(false, false, false, { first.origin(), second.origin() });
+        const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+        const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+        f.mode(f.den, "play");
+        f.configure(f.den, "setUrl", { { QStringLiteral("url"), first.url() } });
+        f.configure(f.loft, "setUrl", { { QStringLiteral("url"), second.url() } });
+        f.configure(f.loft, "setResume", { { QStringLiteral("resume"), QStringLiteral("0") } });
+        const MovieItem film = QCoro::waitFor(f.hub->fetchItemDetails(a));
+        const MovieItem next = QCoro::waitFor(f.hub->fetchItemDetails(b));
+        f.app->playQueue()->playNow(std::vector { film, next, film }, 0, false);
+        f.app->playFromModel(f.app->playQueue(), 0);
+        waitUntil([&] { return f.player->playbackStarted() && !f.app->playbackStarting(); }, "the first item plays");
+        if (by == By::EndMidFilm)
+            second.send(20 * 16'000);
+        StallClock clock(*f.player);
+        if (by == By::Next)
+            f.app->playQueueNext();
+        else
+            f.player->seek(119.7);
+        if (by == By::EndMidFilm) {
+            f.playsAt(b, 0.3, 5, "the next item plays");
+            f.player->seek(40);
+            waitUntil([&] { return f.player->seeking(); }, "it is sent to where nothing comes from");
+        } else {
+            waitUntil(
+                [&] {
+                    PlayProblemTestAccess::pollNetwork(*f.player);
+                    return f.player->playbackItemId() == b && !second.replies.isEmpty()
+                        && f.player->networkMetrics().value(QStringLiteral("active-streams")).toInt() > 0;
+                },
+                "the next item is opening");
+        }
+        clock.pass(59);
+        require(f.problem().isEmpty() && f.player->sessionActive(), "59 s of silence are no end");
+        clock.pass(3);
+        waitUntil([&] { return !f.problem().isEmpty() || !f.toasts.isEmpty(); }, "the next item gives up");
+        turn(100);
+        require(saysTheStreamBroke(f, b), "the next item that breaks explains itself in the dialog, not in a toast");
+        const auto *queue = f.app->playQueue();
+        require(!f.player->sessionActive() && !f.busy() && !f.app->property("playbackTransition").toBool()
+                && queue->count() == 3 && queue->currentIndex() == 1,
+            "the player is closed and the queue stays where it is");
+        require(f.problem().value(QStringLiteral("next")).toBool(), "the dialog can go on to the next in the queue");
+        if (by == By::Next) {
+            f.app->playQueueNext();
+            f.playsAt(a, 0, 20, "Next from the dialog plays the one after");
+            require(f.problem().isEmpty() && queue->currentIndex() == 2 && queue->count() == 3, "and the dialog goes");
+        } else {
+            second.send(second.body.size());
+            f.app->retryPlay();
+            by == By::End ? f.playsAt(b, 0, 20, "Try again starts the next item")
+                          : f.playsAt(b, 39, 60, "Try again goes to where it broke");
+            require(f.problem().isEmpty() && queue->currentIndex() == 1 && queue->count() == 3,
+                "Try again keeps the queue and the place in it");
+        }
+        f.app->stopPlayback();
+        f.player->teardownMpv();
+    }
+}
+
+// What nobody watches does not leave a dialog behind: music that goes on in the
+// mini player, and what another device plays here, until somebody takes over.
+void nobodyWatchingGetsNoDialog()
+{
+    QTemporaryDir media;
+    const QString wavPath = media.filePath(QStringLiteral("song.wav"));
+    require(writeSilentWav(wavPath, 120), "unwatched wav");
+    enum class Way { Minimized, Remote, RemoteThenNext, PressedMinimized };
+    for (const Way way : { Way::Minimized, Way::Remote, Way::RemoteThenNext, Way::PressedMinimized }) {
+        StreamOrigin first(wavPath), second(wavPath);
+        first.send(first.body.size());
+        Fixture f(false, false, false, { first.origin(), second.origin() });
+        const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+        const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+        f.mode(f.den, "play");
+        f.configure(f.den, "setUrl", { { QStringLiteral("url"), first.url() } });
+        f.configure(f.loft, "setUrl", { { QStringLiteral("url"), second.url() } });
+        f.configure(f.loft, "setResume", { { QStringLiteral("resume"), QStringLiteral("0") } });
+        const bool minimized = way == Way::Minimized || way == Way::PressedMinimized;
+        if (minimized)
+            f.app->playItemId(a);
+        else
+            f.remotePlay(f.den, QStringLiteral("a"));
+        waitUntil([&] { return f.player->playbackStarted() && !f.app->playbackStarting(); }, "the first track plays");
+        f.app->addToQueueFromItem(QCoro::waitFor(f.hub->fetchItemDetails(b)));
+        require(f.app->playQueue()->count() == 2, "another track is queued");
+        if (minimized)
+            require(f.app->setProperty("playerMinimized", true), "the shell says that the player is minimised");
+        StallClock clock(*f.player);
+        if (way == Way::PressedMinimized)
+            f.app->playItemId(b);
+        else if (way == Way::RemoteThenNext)
+            f.app->playQueueNext();
+        else
+            f.player->seek(119.7);
+        waitUntil(
+            [&] {
+                PlayProblemTestAccess::pollNetwork(*f.player);
+                return f.player->playbackItemId() == b && !second.replies.isEmpty()
+                    && f.player->networkMetrics().value(QStringLiteral("active-streams")).toInt() > 0;
+            },
+            "the next track is opening");
+        clock.pass(62);
+        waitUntil([&] { return !f.problem().isEmpty() || !f.toasts.isEmpty(); }, "the next track gives up");
+        turn(100);
+        if (way == Way::PressedMinimized || way == Way::RemoteThenNext) {
+            require(saysTheStreamBroke(f, b), "what the viewer asked for here explains itself");
+        } else {
+            require(f.problem().isEmpty() && f.toasts.size() == 1, "what nobody watches says so once and is gone");
+            require(!f.player->sessionActive() && f.app->playQueue()->count() == 2
+                    && f.app->playQueue()->currentIndex() == 1,
+                "and the queue stays where it is");
+            second.send(second.body.size());
+            f.app->retryPlayback();
+            f.playsAt(b, 0, 20, "Try again plays the track");
+        }
+        f.app->stopPlayback();
+        f.player->teardownMpv();
+    }
+}
+
+// The group holds everybody until the member it waits for is ready, so a member
+// whose stream is dead must say so although it stands still.
+void aDeadStreamDoesNotHoldTheGroup()
+{
+    QTemporaryDir media;
+    const QString wavPath = media.filePath(QStringLiteral("film.wav"));
+    require(writeSilentWav(wavPath, 120), "group wav");
+    enum class Held { Start, Seek, Pause, Other };
+    for (const Held held : { Held::Start, Held::Seek, Held::Pause, Held::Other }) {
+        StreamOrigin origin(wavPath);
+        Fixture f(false, false, false, { origin.origin() });
+        const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+        f.mode(f.den, "play");
+        f.configure(f.den, "setUrl", { { QStringLiteral("url"), origin.url() } });
+        const auto state = [&](const char *name, const char *reason) {
+            f.groupEvent(f.den, QStringLiteral("state"),
+                { { QStringLiteral("state"), QLatin1String(name) },
+                    { QStringLiteral("reason"), QLatin1String(reason) } });
+        };
+        const auto command = [&](const char *name, qint64 ticks) {
+            f.groupEvent(f.den, QStringLiteral("command"),
+                { { QStringLiteral("command"), QLatin1String(name) },
+                    { QStringLiteral("positionTicks"), QString::number(ticks) },
+                    { QStringLiteral("entryId"), QStringLiteral("a") } });
+        };
+        f.joinGroup(f.den);
+        if (held != Held::Start)
+            origin.send((held == Held::Other ? 120 : 20) * 16'000);
+        f.app->playItemId(a);
+        waitUntil([&] { return f.published(f.den) == 1; }, "the group is given the film");
+        state("Waiting", "Buffer");
+        f.groupQueue(f.den, QStringLiteral("a"));
+        StallClock clock(*f.player);
+        if (held == Held::Start) {
+            waitUntil(
+                [&] {
+                    PlayProblemTestAccess::pollNetwork(*f.player);
+                    return f.player->playbackItemId() == a
+                        && f.player->networkMetrics().value(QStringLiteral("active-streams")).toInt() > 0;
+                },
+                "the film opens for the group");
+        } else {
+            waitUntil([&] { return f.player->fileLoaded(); }, "the film is ready");
+            state("Playing", "Unpause");
+            command("unpause", 0);
+            waitUntil([&] { return !f.player->paused() && f.player->positionSeconds() > 0.3; }, "the group plays");
+            if (held == Held::Other) {
+                state("Waiting", "Buffer");
+                command("pause", 10'000'000);
+                waitUntil(
+                    [&] { return f.player->paused() && !f.player->seeking(); }, "the group waits for somebody else");
+                clock.pass(300);
+                require(f.player->sessionActive() && f.problem().isEmpty(), "a member that is ready does not give up");
+                f.player->teardownMpv();
+                continue;
+            }
+            if (held == Held::Seek) {
+                state("Waiting", "Seek");
+                command("seek", 600'000'000);
+            } else {
+                // Somebody pauses the film here where nothing comes any more.
+                command("seek", 600'000'000);
+                state("Paused", "Pause");
+                command("pause", 600'000'000);
+            }
+            waitUntil([&] { return f.player->seeking(); }, "the group goes where nothing comes from");
+            turn(100);
+        }
+        require(f.player->paused(), "the group holds the film");
+        clock.pass(59);
+        require(f.problem().isEmpty() && f.player->sessionActive(), "59 s of silence are no end");
+        clock.pass(3);
+        turn(100);
+        if (held == Held::Pause) {
+            clock.pass(120);
+            require(f.player->sessionActive() && f.problem().isEmpty(), "a pause somebody asked for may last");
+            f.player->teardownMpv();
+            continue;
+        }
+        require(saysTheStreamBroke(f, a), "the member that is waited for gives up");
+        waitUntil([&] { return f.told(f.den, "ignoreWait", true) == 1; }, "and the group goes on without it");
+        require(!f.problem().value(QStringLiteral("next")).toBool(), "the queue is not this member's to move");
+
+        // Try again takes the member back into what the group plays by now, and
+        // neither gives the group a new queue nor pulls it back.
+        const auto published = f.published(f.den), joined = f.told(f.den, "join");
+        origin.send(origin.body.size());
+        f.app->retryPlay();
+        waitUntil([&] { return f.told(f.den, "join") == joined + 1 || f.published(f.den) != published; },
+            "Try again asks the group");
+        require(f.published(f.den) == published, "Try again does not replace the group's queue");
+        f.groupEvent(f.den, QStringLiteral("joined"),
+            { { QStringLiteral("groupId"), QStringLiteral("room") },
+                { QStringLiteral("state"), QStringLiteral("Playing") } });
+        emit f.hub->accountEvent(f.den, QStringLiteral("group"),
+            { { QStringLiteral("type"), QStringLiteral("queue") },
+                { QStringLiteral("items"),
+                    QVariantList { QVariantMap { { QStringLiteral("itemId"), QStringLiteral("a") },
+                        { QStringLiteral("entryId"), QStringLiteral("a") } } } },
+                { QStringLiteral("index"), 0 }, { QStringLiteral("positionTicks"), QStringLiteral("700000000") } });
+        f.playsAt(a, 69, 80, "it is where the group is");
+        require(f.problem().isEmpty(), "and the dialog is gone");
+        f.app->stopPlayback();
+        f.player->teardownMpv();
+    }
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("play-problem")
@@ -1586,7 +1878,8 @@ SPOOL_TEST_MAIN("play-problem")
         containersExplainThemselves, onePlayAtATime, recoveryWaitsForTheDialog, signingInGoesOnWithThePlay,
         everyFailureHasOneAnswer, leavingThePageCallsThePlayOff, aCalledOffPlaySaysNothing, aPressUntilTheFirstPicture,
         aFailedSignInForgetsThePlay, aGroupPlaysFromItsOwnServer, oneMessageWhoeverAsked, tryAgainRepeatsWhatWasRefused,
-        theFixOutlivesLaterRefusals, aStreamThatBreaksShowsTheDialog };
+        theFixOutlivesLaterRefusals, aStreamThatBreaksShowsTheDialog, theNextItemThatBreaksShowsTheDialog,
+        nobodyWatchingGetsNoDialog, aDeadStreamDoesNotHoldTheGroup };
     for (const auto run : cases)
         run();
     std::cout << "play-problem: one explained answer per failed Play, kept until it no longer holds\n";

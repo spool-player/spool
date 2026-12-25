@@ -255,7 +255,7 @@ KeyRouter {
     readonly property var networkConsent: Providers.networkConsent || ({})
     readonly property bool networkConsentPending: Boolean(networkConsent.id)
     readonly property bool remoteGroupConfirmationPending: RemoteTargets.groupLeaveConfirmationPending
-    // A Play the viewer asked for could not start.
+    // What the viewer plays could not start or go on.
     readonly property bool playProblemPending: Boolean(App.playProblem && App.playProblem.itemId)
     shortcutsHelp: shortcutsHelpDialog
     shortcutsHelpAvailable: desktopFilesAvailable && !Platform.isMobile && !overlayInputOwned &&
@@ -718,6 +718,12 @@ KeyRouter {
             if (Router.recoveryPending && root.route === "libraryGrid")
                 root.restoreRecoveredRoute()
         }
+    }
+
+    Binding {
+        target: App
+        property: "playerMinimized"
+        value: miniPlayer.localMinimized
     }
 
     Connections {

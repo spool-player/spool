@@ -518,6 +518,7 @@ AppController::AppController(
             const auto join = [this, guard, item] {
                 const auto generation = lookUp(QStringLiteral("Joining the group…"));
                 m_attempt->grouped = true;
+                m_attempt->run = [this] { rejoinGroup(); };
                 if (m_player->sessionActive() && m_activePlaybackItem.id != item.id)
                     m_player->stopWithReason(QStringLiteral("syncplay-group-switch"));
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
@@ -1040,7 +1041,7 @@ bool AppController::openLibraryById(const QString& libraryId)
 
 void AppController::playChannel(const MovieItem& channel, bool pressed)
 {
-    startAttempt({ .asker = pressed ? PlayAttempt::Asker::Viewer : PlayAttempt::Asker::Queue,
+    startAttempt({ .asker = pressed ? PlayAttempt::Asker::Viewer : PlayAttempt::Asker::Channel,
         .itemId = channel.id,
         .fromStart = true,
         .run = [this, channel] { playQueuedItem(channel); } });
@@ -1451,14 +1452,14 @@ void AppController::playQueueNext()
     playLocalQueueNext(false);
 }
 
-void AppController::playLocalQueueNext(bool local)
+void AppController::playLocalQueueNext(bool local, PlayAttempt::Asker asker)
 {
     if (!m_playQueue->canGoNext())
-        playAdjacentEpisode(1, local);
+        playAdjacentEpisode(1, local, asker);
     else if (inGroup())
-        playGroupRow(m_playQueue->nextIndex(), true);
+        playGroupRow(m_playQueue->nextIndex(), true, asker);
     else if (m_playQueue->next())
-        playQueueStep(false, true);
+        playQueueStep(false, true, false, asker);
 }
 
 void AppController::playQueuePrevious()
@@ -1476,22 +1477,22 @@ void AppController::playQueuePrevious()
     playLocalQueuePrevious(false);
 }
 
-void AppController::playLocalQueuePrevious(bool local)
+void AppController::playLocalQueuePrevious(bool local, PlayAttempt::Asker asker)
 {
     if (!m_playQueue->canGoPrevious())
-        playAdjacentEpisode(-1, local);
+        playAdjacentEpisode(-1, local, asker);
     else if (inGroup())
-        playGroupRow(m_playQueue->currentIndex() - 1);
+        playGroupRow(m_playQueue->currentIndex() - 1, false, asker);
     else if (m_playQueue->previous())
-        playQueueStep(true);
+        playQueueStep(true, false, false, asker);
 }
 
-void AppController::playAdjacentEpisode(int direction, bool local)
+void AppController::playAdjacentEpisode(int direction, bool local, PlayAttempt::Asker asker)
 {
     const MovieItem current = m_playQueue->currentItem();
     if (current.itemType != QStringLiteral("Episode") || current.seriesId.isEmpty())
         return;
-    startAttempt({ .asker = PlayAttempt::Asker::Queue,
+    startAttempt({ .asker = asker,
         .itemId = current.id,
         .fromStart = true,
         .local = local,
@@ -1499,15 +1500,19 @@ void AppController::playAdjacentEpisode(int direction, bool local)
         .run = [this, current, direction] { playEpisodeWithContext(current, direction); } });
 }
 
-void AppController::playQueueStep(bool fromStart, bool autoAdvance, bool transition)
+void AppController::playQueueStep(bool fromStart, bool autoAdvance, bool transition, PlayAttempt::Asker asker)
 {
-    startAttempt({ .asker = PlayAttempt::Asker::Queue,
-        .itemId = m_playQueue->currentItem().id,
+    const QString id = m_playQueue->currentItem().id;
+    startAttempt({ .asker = asker,
+        .itemId = id,
         .fromStart = fromStart,
         .local = true,
         .autoAdvance = autoAdvance,
         .afterEnd = transition,
-        .run = [this, transition] {
+        .run = [this, id, transition] {
+            // Asked again once the queue has gone elsewhere.
+            if (m_playQueue->currentItem().id != id)
+                return fetchPlayItem();
             // Hold the surface across the gap while the item is negotiated
             // and decoded.
             if (transition)
@@ -1516,23 +1521,20 @@ void AppController::playQueueStep(bool fromStart, bool autoAdvance, bool transit
         } });
 }
 
-void AppController::playGroupRow(int index, bool autoAdvance)
+void AppController::playGroupRow(int index, bool autoAdvance, PlayAttempt::Asker asker)
 {
     const QString entry = queueEntryId(index);
     if (!m_group->hasEntry(entry)) {
         // The group never took this queue, so it is sent again from here.
         if (m_playQueue->playAt(index))
-            playQueueStep(false, autoAdvance);
+            playQueueStep(false, autoAdvance, false, asker);
         return;
     }
     // Jumping the group, not just this client.
-    startAttempt({ .asker = PlayAttempt::Asker::Queue,
-        .itemId = m_playQueue->itemAt(index).id,
-        .local = true,
-        .run = [this, entry] {
-            waitForGroup(QStringLiteral("Asking the group…"));
-            m_group->requestPlayItem(entry);
-        } });
+    startAttempt({ .asker = asker, .itemId = m_playQueue->itemAt(index).id, .local = true, .run = [this, entry] {
+                      waitForGroup(QStringLiteral("Asking the group…"));
+                      m_group->requestPlayItem(entry);
+                  } });
 }
 
 void AppController::playQueueItem(int index)
@@ -3201,7 +3203,8 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
                    .itemId = itemId,
                    .local = true,
                    .autoAdvance = true,
-                   .afterEnd = true })) {
+                   .afterEnd = true,
+                   .run = [this, ended = m_activePlaybackItem] { playEpisodeWithContext(ended, 1); } })) {
         setPlaybackTransition(true);
         m_playQueue->enqueueEpisodeSuccessors(m_activePlaybackItem, asking(m_provider->accountOf(itemId)));
     }

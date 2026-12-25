@@ -103,6 +103,8 @@ GroupPlaybackController::GroupPlaybackController(
     m_speedCorrectionTimer.setSingleShot(true);
     m_correctionTimer.setInterval(1'000);
     m_tellAgainTimer.setSingleShot(true);
+    m_player->setGroupHold(
+        [self = QPointer<GroupPlaybackController>(this)] { return self && self->enabled() && self->goesOnByItself(); });
     connect(&m_tellAgainTimer, &QTimer::timeout, this, [this] { synchronize(true); });
     connect(&m_timeSyncTimer, &QTimer::timeout, this, &GroupPlaybackController::requestTimeSync);
     connect(&m_commandTimer, &QTimer::timeout, this, &GroupPlaybackController::executeScheduledCommand);
@@ -254,6 +256,13 @@ void GroupPlaybackController::stopFollowing()
     m_waitingForPlaybackStart = false;
     synchronize();
     setWaitingForGroupPlayback(false);
+}
+
+// The server answers a member it knows with the group's queue and its place.
+void GroupPlaybackController::rejoin()
+{
+    awaitQueue(m_entryId);
+    joinGroup(m_hub->scoped(m_account, m_groupId));
 }
 
 void GroupPlaybackController::dropOut(const QString& itemId, const std::exception_ptr& error)

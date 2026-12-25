@@ -22,6 +22,7 @@ struct PlayAttempt {
     enum class Asker {
         Viewer, // a press of Play, on a page they are looking at
         Queue, // the queue moved on, or a stream that broke is started again
+        Channel, // a step to another channel; the next press steps on
         Device, // another device's command, or a launch
         Group, // the group moved to another title
     };
@@ -62,12 +63,12 @@ struct PlayAttempt {
     std::optional<SeriesTrackPreferences> tracks = {}; // picked on another copy
     SeriesTrackScope series = {}; // whose remembered tracks count otherwise
     std::vector<Refusal> refusals = {}; // the copies that refused so far
-    std::function<void()> run = {}; // the first step; asks for exactly this again
+    std::function<void()> run = {}; // the first step; asks for exactly this again, if anything can
 
     // Set as it goes.
     Stage stage = Stage::LookingUp;
-    bool grouped = false;
-    bool rejoining = false; // the group has it, or will; over with the group
+    bool grouped = false; // the group has it, or will; over with the group
+    bool rejoining = false; // it had played, and is on its way back
     Destination destination = {};
     QString playedId = {}; // the item that plays for it, usually the same
     std::optional<qint64> startTicks = {}; // `position` within that item
@@ -75,6 +76,11 @@ struct PlayAttempt {
     bool starting() const
     {
         return stage != Stage::SigningIn && stage != Stage::Playing;
+    }
+    // Asked for on this screen, and nothing seen of it yet.
+    bool justPressed() const
+    {
+        return asker == Asker::Viewer && stage != Stage::Playing && !rejoining;
     }
     // What plays now is not yet the item asked for.
     bool lookingUp() const

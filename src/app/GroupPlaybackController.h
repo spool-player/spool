@@ -252,6 +252,8 @@ public:
         m_asking = std::move(asking);
     }
     void stopFollowing() override;
+    // Back to what the group plays, where it is by now.
+    void rejoin();
     QCoro::Task<void> publishQueue(QStringList itemIds, int playingIndex, qint64 startPositionTicks) override;
 
     // A `group` event from the account hosting the group.
