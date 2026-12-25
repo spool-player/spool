@@ -21,10 +21,12 @@ FocusScope {
     // Compute the vertical budget for column sizing without depending on
     // focus-driven chrome (mediaInfoBar), filter chips, or transient keyboard
     // height so moving focus or toggling chips never re-flows the grid.
+    // No poster is selected under a finger, so the line would describe the first one for ever.
+    readonly property bool pinnedMediaInfo: Theme.technicalMetadataMode === "Always" && (listMode ||
+                                                                                         !Metrics.mobileLayout)
     readonly property real computedGridHeight: {
         const topChrome = contentTopMargin + toolbarHeight + 12 + Metrics.scaled(6)
-        const bottomChrome = Theme.technicalMetadataMode === "Always" ? (mediaInfoBar.implicitHeight + Metrics.scaled(
-                                                                             10)) : 0
+        const bottomChrome = root.pinnedMediaInfo ? (mediaInfoBar.implicitHeight + Metrics.scaled(10)) : 0
         return Math.max(0, height - topChrome - bottomChrome)
     }
     property real stableGridHeight: 0
@@ -2041,7 +2043,7 @@ FocusScope {
     TechnicalDetailsBar {
         id: mediaInfoBar
         objectName: "libraryMediaInfoBar"
-        visible: root.mediaInfo !== null && Theme.technicalMetadataMode === "Always" && hasContent
+        visible: root.mediaInfo !== null && root.pinnedMediaInfo && hasContent
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 0
         anchors.right: parent.right
