@@ -2850,6 +2850,26 @@ void writeFixture(const QString& path, const QByteArray& contents)
         "player fixture file writes");
 }
 
+// The renderer takes longer than mpv's first, still empty track list.
+void filmStartsWithItsSubtitle()
+{
+    NativeAppWindow window(QStringLiteral("subtitle-window"));
+    window.resize(320, 180);
+    MpvVideoItem video(window.contentItem());
+    video.setSize(QSizeF(window.size()));
+    window.show();
+    QTemporaryDir films;
+    const QString film = films.filePath(QStringLiteral("film.mkv"));
+    require(QFile::copy(SpoolTests::fixturePath("tests/fixtures/local-thumbnail.mkv"), film), "the film is copied");
+    writeFixture(films.filePath(QStringLiteral("film.srt")), "1\n00:00:00,000 --> 00:00:05,000\nHello\n\n");
+    // Without a personal mpv.conf: with one, Spool leaves the choice to it.
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.playLocalFiles({ QUrl::fromLocalFile(film) });
+    waitUntil([&] { return player.fileLoaded() && player.subtitleTracks().size() == 2; }, "the film has a subtitle");
+    waitUntil([&] { return player.selectedSubtitleIndex() == 1; }, "mpv selects the only subtitle by itself");
+    player.stop();
+}
+
 // mpv plays the sound on over black when it cannot open its video output again.
 // The picture of a film is not missed in the song that follows it, however late
 // Spool hears of the change.
@@ -3249,6 +3269,7 @@ SPOOL_TEST_MAIN("player-controller")
     liveLinkKeepsUpWithItsPlaylist(directory.path(), window);
     linkTitlesHoldNoCredentials(directory.path(), window);
     userConfigCannotOverrideAppVolumeOrVerification(directory.path(), window);
+    filmStartsWithItsSubtitle();
     songAfterAFilmNeedsNoPicture(directory.path());
     filmWithoutItsPictureStartsAnewOnce(directory.path());
     offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(directory.path(), window);

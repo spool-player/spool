@@ -138,7 +138,9 @@ void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
     m_subtitlePreferences = tracks.subtitlePreferences;
     m_selectedSubtitleIndex = tracks.selectedSubtitleIndex;
     m_secondarySubtitleIndex = tracks.secondarySubtitleIndex;
-    m_subtitlesEnabled = tracks.selectedSubtitleIndex > 0;
+    // Before it opens a file, mpv lists no tracks at all. That does not turn subtitles off for the coming film.
+    if (tracks.hasVideo || !tracks.audioIds.isEmpty() || tracks.subtitleIds.size() > 1)
+        m_subtitlesEnabled = tracks.selectedSubtitleIndex > 0;
     m_audioTracks = tracks.audioLabels;
     m_audioIds = tracks.audioIds;
     m_audioPreferences = tracks.audioPreferences;
