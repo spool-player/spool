@@ -210,7 +210,7 @@ OverlayDialog {
                 })
     }
     function actionAt(index) {
-        return sheet ? closeIcon : closeBtn
+        return Metrics.mobileLayout ? header.closeButton : closeBtn
     }
     function focusAction(index) {
         currentActionIndex = Math.max(0, Math.min(actionCount - 1, index))
@@ -282,14 +282,13 @@ OverlayDialog {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 5
-            AppText {
+            PanelHeader {
+                id: header
                 Layout.fillWidth: true
-                text: root.titleText()
-                font.pixelSize: Metrics.titleSizePx
-                font.weight: Font.DemiBold
-                wrapMode: Text.Wrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
+                title: root.titleText()
+                titleLines: 2
+                closeVisible: Metrics.mobileLayout
+                onClosed: root.closeOverlay()
             }
             TechMetadataLine {
                 Layout.fillWidth: true
@@ -298,22 +297,13 @@ OverlayDialog {
         }
         ActionButton {
             id: closeBtn
-            visible: !root.sheet
+            visible: !Metrics.mobileLayout
             text: "Close"
             iconName: "close"
             focus: root.currentActionIndex === root.closeActionIndex
             onClicked: root.closeOverlay()
             onActiveFocusChanged: if (activeFocus)
                                       root.currentActionIndex = root.closeActionIndex
-        }
-        IconButton {
-            id: closeIcon
-            visible: root.sheet
-            Layout.alignment: Qt.AlignTop
-            chromeless: true
-            iconName: "close"
-            accessibleName: qsTr("Close")
-            onClicked: root.closeOverlay()
         }
     }
 

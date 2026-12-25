@@ -90,7 +90,7 @@ FocusScope {
     }
 
     transform: Translate {
-        y: panelSurface.pulled
+        y: panelSurface.slide
     }
 
     PlayerPanelSurface {

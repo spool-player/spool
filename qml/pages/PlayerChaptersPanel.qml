@@ -49,7 +49,7 @@ FocusScope {
     }
 
     transform: Translate {
-        y: panelSurface.pulled
+        y: panelSurface.slide
     }
 
     PlayerPanelSurface {
@@ -57,41 +57,20 @@ FocusScope {
         objectName: "chaptersPanelSurface"
         panel: root
         content: list
+        contentHeight: heading.height + list.anchors.topMargin + list.contentHeight
         onDismissed: root.dismissed()
     }
 
-    Item {
+    PanelHeader {
         id: heading
         anchors.top: parent.top
         anchors.left: list.left
         anchors.right: list.right
         anchors.topMargin: panelSurface.topInset
-        height: Math.max(closeButton.height, headingText.implicitHeight)
-
-        AppText {
-            id: headingText
-            anchors.left: parent.left
-            anchors.right: closeButton.visible ? closeButton.left : parent.right
-            anchors.rightMargin: Metrics.scaled(12)
-            anchors.verticalCenter: parent.verticalCenter
-            text: qsTr("Chapters")
-            font.pixelSize: Metrics.titleSizePx
-            font.weight: Font.DemiBold
-            maximumLineCount: 1
-            elide: Text.ElideRight
-        }
-
-        IconButton {
-            id: closeButton
-            visible: !Platform.isTV
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            focusPolicy: Qt.NoFocus
-            chromeless: true
-            iconName: "close"
-            accessibleName: qsTr("Close chapters")
-            onClicked: root.dismissed()
-        }
+        title: qsTr("Chapters")
+        closeVisible: !Platform.isTV
+        closeName: qsTr("Close chapters")
+        onClosed: root.dismissed()
     }
 
     MenuListView {

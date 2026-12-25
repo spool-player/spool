@@ -446,10 +446,11 @@ Item {
         readonly property real sidePanelSpace: {
             if (!sidePanelOpen)
                 return 0
+            // Both reach the edge of the screen, past the inset this layer ends at.
             if (menuDialog.visible)
-                return menuPanel.width
+                return menuPanel.width - root.anchors.rightMargin
             if (Number(root.overlay.sidePanelOccupiedWidth) > 0)
-                return Number(root.overlay.sidePanelOccupiedWidth)
+                return Number(root.overlay.sidePanelOccupiedWidth) - root.anchors.rightMargin
             return root.overlay.queuePanelVisible || root.overlay.browsePanelVisible ? Number(
                                                                                            root.overlay.queuePanelWidth
                                                                                            || 0) + Metrics.pageMarginPx
@@ -763,6 +764,8 @@ Item {
             // Outside this layer the menu would miss its conversion for HDR.
             host: root.overlay
             scroller: menuList
+            // The numbers of Go to are no use without the button under them.
+            sheetShare: root.overlay.menuKind === "goTo" ? sheetLimit : 0.6
             onSheetDismissed: root.overlay.closeMenu()
             width: menuDialog.docked ? dockedWidth : Math.min(parent.width - root.dp(32), menuDialog.dropdown
                                                               ? menuDialog.dropdownDesiredWidth : root.dp(660))
@@ -800,20 +803,19 @@ Item {
             ColumnLayout {
                 id: menuBody
                 anchors.fill: parent
-                anchors.margins: menuDialog.dropdown ? root.dp(hud.tightDropdown ? 4 : 10) : root.dp(20)
+                anchors.margins: menuDialog.dropdown ? root.dp(hud.tightDropdown ? 4 : 10) : root.dp(
+                                                           root.overlay.touchscreenControls ? 14 : 20)
                 anchors.topMargin: anchors.margins + (menuDialog.docked ? root.anchors.topMargin : 0)
                 anchors.rightMargin: anchors.margins + (menuDialog.docked ? root.anchors.rightMargin : 0)
                 anchors.bottomMargin: anchors.margins + (menuDialog.docked ? root.anchors.bottomMargin : 0)
                 spacing: menuDialog.dropdown ? root.dp(6) : root.dp(12)
 
-                AppText {
+                PanelHeader {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: visible ? implicitHeight : 0
                     visible: !menuDialog.dropdown
-                    text: root.overlay.menuTitle()
-                    color: Theme.textPrimary
-                    font.pixelSize: Metrics.titleSizePx
-                    font.weight: Font.DemiBold
+                    title: root.overlay.menuTitle()
+                    closeVisible: root.overlay.touchscreenControls
+                    onClosed: root.overlay.closeMenu()
                 }
 
                 AppText {
@@ -873,7 +875,8 @@ Item {
                         required property int index
                         required property var modelData
                         readonly property string rowDebugAction: root.overlay.debugAction(index)
-                        width: Math.max(0, menuList.width - (menuScrollBar.visible ? menuScrollBar.width : 0))
+                        width: Math.max(0, menuList.width - (menuScrollBar.visible && !menuScrollBar.touch
+                                                             ? menuScrollBar.width : 0))
                         label: root.overlay.menuLabel(modelData)
                         detail: {
                             const full = root.overlay.menuDetail(index)
@@ -891,7 +894,9 @@ Item {
                         minimumRowHeight: {
                             if (!root.overlay.touchscreenControls)
                                 return Metrics.touchTargetPx
-                            const target = Math.max(48, Metrics.touchTargetPx)
+                            // A phone on its side has room for few rows as it is.
+                            const target = menuDialog.docked && root.overlay.height < 480 ? 48 : Math.max(48,
+                                                                                                          Metrics.touchTargetPx)
                             // Account for MenuRow's vertical pill insets.
                             return stepperVisible ? Math.max(target, root.dp(48)) + Metrics.scaled(8) : target
                         }

@@ -22,6 +22,12 @@ Surface {
     property Item sheetHost: null
     // For an owner whose layer the sheet must not leave.
     property Item host: null
+    // How much of the screen the sheet takes before it is pulled up by its top.
+    property real sheetShare: sheetLimit
+    readonly property real sheetLimit: 0.85
+    readonly property real sheetFullHeight: sheetHost ? Math.min(sheetHost.height * sheetLimit, openHeight + handleHeight
+                                                                 + sheetInset) : 0
+    readonly property real sheetLift: sheetHost ? Math.max(0, sheetFullHeight - sheetHost.height * sheetShare) : 0
 
     signal sheetDismissed
 
@@ -74,7 +80,8 @@ Surface {
             // With a field in it, out of the way of the keyboard.
             root.y: Qt.inputMethod.visible ? root.sheetHost.SafeArea.margins.top : root.sheetHost.height - root.height
             root.width: Math.min(root.sheetHost.width, Metrics.scaled(720))
-            root.height: Math.min(root.sheetHost.height * 0.85, root.openHeight + root.handleHeight + root.sheetInset)
+            // Pulled up, it grows instead of leaving the edge.
+            root.height: root.sheetFullHeight - Math.max(0, root.sheetLift + Math.min(0, root.sheetOffset))
             root.z: 70
             root.bottomLeftRadius: 0
             root.bottomRightRadius: 0
@@ -83,7 +90,7 @@ Surface {
     }
 
     transform: Translate {
-        y: root.sheetShown ? root.sheetOffset : 0
+        y: root.sheetShown ? Math.max(0, root.sheetOffset) : 0
     }
 
     NumberAnimation {
@@ -153,12 +160,16 @@ Surface {
             id: finger
             property real lastY: 0
             property real speed: 0
+            property bool onTop: false
             enabled: root.sheetShown
             acceptedDevices: PointerDevice.TouchScreen
             onActiveChanged: {
                 if (active) {
                     lastY = point.scenePosition.y
                     speed = 0
+                    onTop = point.position.y < root.handleHeight + Metrics.controlHeightPx
+                } else if (root.sheetOffset < 0) {
+                    root.slideTo(root.sheetOffset < -root.sheetLift / 2 ? -root.sheetLift : 0, false)
                 } else if (root.sheetOffset > 0 && !sheetMotion.dismissing) {
                     const away = speed > Metrics.scaled(700) || root.sheetOffset > root.height * 0.4 && speed >= 0
                     root.slideTo(away ? root.height : 0, away)
@@ -172,9 +183,13 @@ Surface {
                 speed = point.velocity.y
                 const atTop = !root.scroller || root.scroller.contentY <= root.scroller.originY
                 const pulled = point.scenePosition.y - point.scenePressPosition.y
-                if (root.sheetOffset > 0 || (moved > 0 && atTop && pulled > Qt.styleHints.startDragDistance)) {
+                const lifting = onTop && root.sheetLift > 0 && (root.sheetOffset < 0 || -pulled
+                                                                > Qt.styleHints.startDragDistance)
+                if (root.sheetOffset > 0 || lifting || (moved > 0 && atTop && pulled
+                                                        > Qt.styleHints.startDragDistance)) {
                     sheetMotion.stop()
-                    root.sheetOffset = Math.max(0, root.sheetOffset + moved)
+                    root.sheetOffset = Math.max(onTop ? -root.sheetLift : Math.min(0, root.sheetOffset), root.sheetOffset
+                                                + moved)
                 }
             }
         }

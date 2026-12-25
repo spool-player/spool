@@ -15,7 +15,16 @@ Surface {
     property real padding: Metrics.scaled(14)
     readonly property bool docked: Boolean(Platform.touchscreen)
     readonly property bool sheet: docked && Metrics.sheetMenus
-    readonly property real sheetTop: sheet ? Math.round(panel.height * 0.15) : 0
+    // How high the content would like to be. A sheet stops there, or where the
+    // picture needs the rest, until it is pulled up. Without it, a sheet takes
+    // all it may.
+    property real contentHeight: Infinity
+    readonly property real fullHeight: Math.min(panel.height * 0.85, contentHeight + handleHeight + padding * 2
+                                                + panel.SafeArea.margins.bottom)
+    readonly property real lift: contentHeight < Infinity ? Math.max(0, fullHeight - panel.height * 0.6) : 0
+    readonly property real sheetTop: sheet ? Math.round(panel.height - fullHeight + Math.max(0, lift + Math.min(0,
+                                                                                                                pulled))) :
+                                             0
     readonly property real handleHeight: sheet ? Metrics.scaled(12) : 0
 
     readonly property real leftInset: docked ? padding + panel.SafeArea.margins.left : Metrics.pageMarginPx
@@ -24,8 +33,10 @@ Surface {
                                                                                           + panel.SafeArea.margins.top :
                                                                                           Metrics.pageMarginPx
     readonly property real bottomInset: docked ? padding + panel.SafeArea.margins.bottom : Metrics.pageMarginPx
-    // How far the finger has pulled the sheet from its place.
+    // How far the finger has pulled the sheet from its place; less than nothing
+    // is up, where it grows instead of moving.
     property real pulled: 0
+    readonly property real slide: Math.max(0, pulled)
 
     signal dismissed
 
@@ -45,14 +56,18 @@ Surface {
         settle.stop()
         pulled = visible && sheet && !Theme.reducedMotion ? height : 0
         if (pulled > 0)
-            settle.start()
+            settleAt(0)
+    }
+
+    function settleAt(place) {
+        settle.to = place
+        settle.restart()
     }
 
     NumberAnimation {
         id: settle
         target: root
         property: "pulled"
-        to: 0
         duration: Theme.reducedMotion ? 0 : 200
         easing.type: Easing.OutCubic
     }
@@ -63,7 +78,7 @@ Surface {
         z: -1
         visible: root.sheet
         color: "#99000000"
-        opacity: 1 - Math.min(1, root.pulled / Math.max(1, root.height))
+        opacity: 1 - Math.min(1, root.slide / Math.max(1, root.height))
 
         MouseArea {
             anchors.fill: parent
@@ -79,17 +94,22 @@ Surface {
         visible: root.sheet
 
         DragHandler {
+            property real start: 0
             target: null
             xAxis.enabled: false
             onActiveTranslationChanged: if (active)
-                                            root.pulled = Math.max(0, activeTranslation.y)
+                                            root.pulled = Math.max(-root.lift, start + activeTranslation.y)
             onActiveChanged: {
                 if (active) {
                     settle.stop()
+                    start = root.pulled
                 } else if (root.pulled > root.height * 0.3) {
                     root.dismissed()
                 } else {
-                    settle.start()
+                    // A quarter of the way says which way it was meant to go.
+                    const up = root.pulled < start ? start - root.pulled > root.lift / 4 : root.pulled - start
+                                                     < root.lift / 4 && start < 0
+                    root.settleAt(up ? -root.lift : 0)
                 }
             }
         }
