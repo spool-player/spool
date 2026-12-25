@@ -3732,11 +3732,22 @@ void PlayerController::setAudioPassthrough(const QString& mode)
     discardPreparedMpvForOptionChange("audio passthrough change");
 }
 
+void PlayerController::loadLevels(std::optional<int> volume, std::optional<bool> muted)
+{
+    // Leave an unchosen level to mpv.conf. Preparation and adoption already
+    // reconcile both values with the core.
+    if (volume)
+        applyVolume(*volume);
+    if (muted)
+        applyMuted(*muted);
+}
+
 void PlayerController::setVolume(int volume)
 {
     m_volumeBefore.reset();
     emit volumeRequested();
     applyVolume(volume);
+    emit volumeChosen(m_volume.load());
 }
 
 void PlayerController::setLevelsForNow(int volume, bool muted)
@@ -3795,6 +3806,8 @@ void PlayerController::setMuted(bool muted)
     m_muteBefore.reset();
     emit volumeRequested();
     applyMuted(muted);
+    if (!m_restoreMute)
+        emit muteChosen(muted);
 }
 
 void PlayerController::applyMuted(bool muted)
@@ -4884,6 +4897,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 postMpvEvent(generation, [this] { checkPicture(); });
             break;
         }
+        if (property && property->format == MPV_FORMAT_NONE && strcmp(property->name, "demuxer-cache-duration") == 0)
+            postMpvEvent(generation, [this] { m_networkBufferSeconds = 0; });
         if (!property || !property->data)
             break;
         if (strcmp(property->name, "audio-out-params/hr-channels") == 0 && property->format == MPV_FORMAT_STRING) {

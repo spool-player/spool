@@ -167,6 +167,7 @@ struct PlayerControllerTestAccess {
 
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath);
+    static void runSavedLevels(NativeAppWindow& window);
     static void runPreparedWebOSAudioContract(NativeAppWindow& window);
     static void runFailedAudioFilterFallbackContract(NativeAppWindow& window, const QString& mediaPath);
     static void runAudioFilterTrialContract(NativeAppWindow& window);
@@ -2355,6 +2356,54 @@ void Spool::PlayerControllerTestAccess::runMixerLayoutContract(NativeAppWindow& 
     require(player.desiredAudioFilter(true).isEmpty(), "passthrough keeps the mixer graph out of the chain");
 }
 
+void Spool::PlayerControllerTestAccess::runSavedLevels(NativeAppWindow& window)
+{
+    QTemporaryDir directory;
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("levels.sqlite"))), "volume database");
+    const auto saved = [&] { return QCoro::waitFor(database.loadSettingAsync(QStringLiteral("playback/volume"))); };
+    {
+        PlayerController player(&window, nullptr, nullptr, {});
+        SettingsController settings(&database, &player, nullptr);
+        QCoro::waitFor(settings.loadLocalAsync());
+        player.setMuted(true);
+        for (int volume = 70; volume >= 37; --volume)
+            player.setVolume(volume);
+        require(saved().isEmpty(), "dragging leaves storage alone");
+        player.setLevelsForNow(9, false);
+        waitUntil([&] { return saved() == "37"; }, "the last chosen volume settles");
+    }
+    for (bool prepare : { false, true }) {
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_idleMpvPreparationEnabled = false;
+        SettingsController settings(&database, &player, nullptr);
+        QCoro::waitFor(settings.loadLocalAsync());
+        require(player.volume() == 37 && player.muted(), "a restart restores both choices, excluding temporary levels");
+        if (prepare) {
+            player.prepareMpvAsync(false, false);
+            waitUntil([&] { return player.m_idleMpvHandle; }, "the core prepares");
+            auto *prepared = player.m_idleMpvHandle;
+            require(player.ensureMpv(false, false) && prepared == player.m_mpvLifecycle.handle(),
+                "the saved levels reach the adopted core");
+        } else {
+            QFile config(directory.filePath(QStringLiteral("mpv.conf")));
+            require(config.open(QIODevice::WriteOnly) && config.write("ao=null\n") == 8, "silent playback");
+            config.close();
+            player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
+            player.play(audioSession(directory.path(), QStringLiteral("levels"), 10));
+            waitUntil([&] { return player.fileLoaded(); }, "a new session starts");
+        }
+        waitUntil(
+            [&] { return mpvProperty(player, "volume").toDouble() == 37 && mpvProperty(player, "mute") == "yes"; },
+            "both fresh and prepared cores restore volume and mute");
+    }
+    database.saveSetting(QStringLiteral("playback/audioPassthrough"), QStringLiteral("all"));
+    PlayerController player(&window, nullptr, nullptr, {});
+    SettingsController settings(&database, &player, nullptr);
+    QCoro::waitFor(settings.loadLocalAsync());
+    require(player.volume() == 100 && !player.muted(), "passthrough hides the controls so it skips saved levels");
+}
+
 void Spool::PlayerControllerTestAccess::runPreparedWebOSAudioContract(NativeAppWindow& window)
 {
     PlayerController player(&window, nullptr, nullptr, {});
@@ -3675,6 +3724,7 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+    PlayerControllerTestAccess::runSavedLevels(window);
     PlayerControllerTestAccess::runAudioDeviceContract(window);
     PlayerControllerTestAccess::runAudioFilterTrialContract(window);
     const auto surround = audioSession(directory.path(), QStringLiteral("audio-layout"), 3, 6);

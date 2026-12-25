@@ -273,8 +273,13 @@ KeyRouter {
     textInputActive: Qt.inputMethod.visible || InputKeys.isTextInputItem(root.Window.window
                                                                          ? root.Window.window.activeFocusItem : null)
     property var navigationTarget: routeStack
-    readonly property var playbackTarget: toast.retryActionVisible && !conflictPrompt.active && !textInputActive &&
-                                          !providerReviewLoader.item ? toast : playerExpanded ? videoSurface : null
+    readonly property var playbackTarget: {
+        if (busyOverlayLoader.item?.cancellable)
+            return busyOverlayLoader.item
+        if (toast.retryActionVisible && !conflictPrompt.active && !textInputActive && !providerReviewLoader.item)
+            return toast
+        return playerExpanded ? videoSurface : null
+    }
     activeTarget: startupFailurePending ? startupFailureLoader.item : updateDialog.open ? updateDialog :
                                                                                           tlsTrustPending
                                                                                           ? tlsTrustDialog :
@@ -327,6 +332,13 @@ KeyRouter {
     readonly property bool playerHoldsScreen: playerExpanded || (App.playbackTransition && !miniPlayer.localMinimized)
     readonly property string errorTextValue: App.errorText
     readonly property bool busyValue: App.busy
+    readonly property bool startPanelVisible: Boolean(busyOverlayLoader.item)
+    // Let a second quick OK land on the original action, never on Cancel.
+    Timer {
+        id: startGrace
+        running: App.playbackStarting
+        interval: 1000
+    }
     readonly property string busyTextValue: App.busyText
     property real keyboardAvoidance: 0
 
@@ -1315,7 +1327,8 @@ KeyRouter {
                 delete pressedShortcutKeys[key]
             return true
         }
-        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active || playProblemPending)
+        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active || playProblemPending
+                || busyOverlayLoader.item?.cancellable)
             return false
         const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)
         if (phase === "press") {
@@ -1731,15 +1744,19 @@ KeyRouter {
             // show over the player: the surface is being held deliberately and
             // would otherwise be a frozen last frame with no sign of progress.
             // The mini player has its own word for it and leaves the page alone.
-            active: App.playbackTransition ? root.playerHoldsScreen : root.busyValue && !root.playerHoldsScreen
-            asynchronous: true
-            source: active ? "BusyOverlay.qml" : ""
+            active: !startGrace.running && (App.playbackTransition ? root.playerHoldsScreen : root.busyValue &&
+                                                                     !root.playerHoldsScreen)
 
-            Binding {
-                target: busyOverlayLoader.item
-                property: "text"
-                value: App.playbackTransition ? "Loading next item…" : root.busyTextValue
-                when: busyOverlayLoader.item
+            asynchronous: true
+            sourceComponent: BusyOverlay {
+                text: App.playbackTransition ? qsTr("Loading next item…") : root.busyTextValue
+                // Between songs Back minimizes playback, leaving the queue running.
+                cancellable: App.playbackStarting && !(App.playbackTransition && miniPlayer.canMinimize)
+                onCancelled: {
+                    if (!root.callOffNextItem())
+                        App.cancelPendingPlayback()
+                    InputKeys.focus(root.activeTarget)
+                }
             }
         }
 

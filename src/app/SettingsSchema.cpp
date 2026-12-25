@@ -441,6 +441,7 @@ namespace {
             QStringLiteral("playback/logStreamingPerformance"),
             // mpv config paths name this filesystem.
             QStringLiteral("playback/mpvConfigDirectory"), QStringLiteral("playback/mpvConfigMode"),
+            QStringLiteral("playback/volume"), QStringLiteral("playback/muted"),
             // Security: accepting remote commands must never be switched on remotely.
             QStringLiteral("remote/acceptCommands")
         };
@@ -525,6 +526,9 @@ const QVector<SettingSpec>& settingSpecs()
                 "90", 50, 100, 1, "%", SettingTarget::External),
             sliderSpec("settings/audioDelayMs", "Playback", "Audio sync", "", "0", -2000, 2000, 10, "ms",
                 SettingTarget::AudioDelay),
+            sliderSpec("playback/volume", "Playback", "App volume", "", "100", 0, 100, 1, "%", SettingTarget::External)
+                .onDesktop(),
+            toggleSpec("playback/muted", "Playback", "Mute", "", false, SettingTarget::External).onDesktop(),
             toggleSpec("playback/showVolumeSlider", "Playback", "Volume slider in the player", "", true,
                 SettingTarget::PlayerVolumeSlider)
                 .onDesktop(),

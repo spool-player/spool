@@ -897,11 +897,30 @@ void backCallsOffAPendingPlay()
         require(!f.app->cancelPendingPlayback(), "with nothing pending Back is not taken");
         f.app->playItemId(f.scoped(QStringLiteral("m1")));
         waitUntil([&] { return f.heldCalls(step) == 1; }, "the server is slow to answer");
+        if (step.startsWith("resolve"))
+            require(f.app->property("busyText").toString() == QStringLiteral("Starting…"), "a short start message");
         require(f.app->cancelPendingPlayback() && !f.busy(), "Back ends the wait");
         f.release(step);
         turn(300);
         require(!f.busy() && !f.player->sessionActive() && f.errorToasts == 0 && !f.toldWhy(),
             "the late answer starts nothing");
+    }
+
+    {
+        Fixture f;
+        const auto call = QStringLiteral("resolve:m1");
+        f.app->playItemId(f.scoped("m1"));
+        waitUntil([&] { return !f.busy(); }, "the first attempt finishes");
+        f.hold(call);
+        emit f.player->playbackLoadFailed(f.scoped("m1"), 0, QStringLiteral("Unsupported codec"), true, std::nullopt);
+        waitUntil([&] { return f.heldCalls(call) == 1; }, "a second version is requested");
+        require(f.app->property("busyText").toString() == QStringLiteral("Trying another version…")
+                && f.app->cancelPendingPlayback(),
+            "Cancel works during the second request");
+        f.release(call);
+        turn(300);
+        require(!f.busy() && !f.player->sessionActive() && !f.app->playbackRetrying() && f.retryMessage().isEmpty(),
+            "the second answer cannot reopen playback");
     }
 
     // Between two items, with the player already gone.
