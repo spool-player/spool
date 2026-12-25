@@ -40,6 +40,7 @@
 #endif
 #endif
 
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -78,8 +79,7 @@ namespace {
 
         ~RenderLifecycle()
         {
-            disconnectWindow();
-            releaseContext();
+            finish();
             completeHandoff();
         }
 
@@ -106,6 +106,12 @@ namespace {
         bool hasPendingHandle() const
         {
             return m_pending.dirty;
+        }
+        bool needsHandoff() const
+        {
+            return m_pending.dirty || std::any_of(m_released.cbegin(), m_released.cend(), [](const auto& released) {
+                return released.second->freesRenderContext(false);
+            });
         }
         mpv_handle *nextHandle() const
         {
@@ -148,14 +154,29 @@ namespace {
             m_core = m_pending.core;
         }
 
+        // Lets go of the last film at once, and frees its context as soon as
+        // that does not mean waiting for its core.
         void releaseContext()
         {
-            resetFrames();
-            if (auto *context = m_link->context.exchange(nullptr)) {
-                mpv_render_context_set_update_callback(context, nullptr, nullptr);
-                mpv_render_context_free(context);
-            }
-            m_core.reset();
+            if (m_pending.dirty)
+                detachContext();
+            freeContexts(false);
+            for (const auto& released : m_released)
+                MpvCore::threads().start([unloaded = released.second->unloaded(), link = m_link] {
+                    unloaded.wait();
+                    link->post([](MpvVideoItem *item) { item->update(); });
+                });
+        }
+
+        // The graphics device may go next. A core that hangs keeps its context.
+        void finish()
+        {
+            disconnectWindow();
+            detachContext();
+            freeContexts(true);
+            for (auto& released : m_released)
+                MpvCore::leaveBehind(std::move(released.second));
+            m_released.clear();
         }
 
         void invalidateFrame()
@@ -195,6 +216,26 @@ namespace {
         }
 
     private:
+        void detachContext()
+        {
+            resetFrames();
+            if (auto *context = m_link->context.exchange(nullptr)) {
+                mpv_render_context_set_update_callback(context, nullptr, nullptr);
+                m_released.emplace_back(context, std::move(m_core));
+            }
+            m_core.reset();
+        }
+
+        void freeContexts(bool wait)
+        {
+            std::erase_if(m_released, [wait](const auto& released) {
+                if (!released.second->freesRenderContext(wait))
+                    return false;
+                mpv_render_context_free(released.first);
+                return true;
+            });
+        }
+
         void setWindow(QQuickWindow *window)
         {
             if (m_window == window)
@@ -237,6 +278,8 @@ namespace {
         MpvVideoItem::HandleSnapshot m_pending {};
         // The core the render context belongs to.
         std::shared_ptr<MpvCore> m_core;
+        // Contexts of films that are over, each with the core that still uses it.
+        std::vector<std::pair<mpv_render_context *, std::shared_ptr<MpvCore>>> m_released;
         bool m_hasRenderedFrame = false;
         bool m_hasRenderedVideoFrame = false;
         bool m_swapPending = false;
@@ -273,7 +316,7 @@ namespace {
 #endif
             // Qt owns the external-command bracket and binds this item's FBO.
             // Nested begin/end calls enqueue RHI state inside that bracket.
-            if (m_lifecycle.hasPendingHandle()) {
+            if (m_lifecycle.needsHandoff()) {
                 QQuickOpenGLUtils::resetOpenGLState();
                 m_lifecycle.releaseContext();
                 if (auto *next = m_lifecycle.nextHandle())
@@ -405,7 +448,7 @@ namespace {
             destroyGlFramebuffer();
             // Release while backend-owned state (including Vulkan features)
             // is still alive, before member destruction reaches the lifecycle.
-            m_lifecycle.releaseContext();
+            m_lifecycle.finish();
         }
 
     protected:
@@ -436,15 +479,16 @@ namespace {
             // Creating or destroying either an OpenGL or D3D11 renderer changes
             // shared native state, not just drawing a frame. Flush Qt's commands
             // before the handover and invalidate its cached bindings afterwards.
-            const bool nativeStateHandoff = m_lifecycle.hasPendingHandle() && cb && rhi()
-                && (rhi()->backend() == QRhi::OpenGLES2 || rhi()->backend() == QRhi::D3D11);
+            const bool handoff = m_lifecycle.needsHandoff();
+            const bool nativeStateHandoff
+                = handoff && cb && rhi() && (rhi()->backend() == QRhi::OpenGLES2 || rhi()->backend() == QRhi::D3D11);
             if (nativeStateHandoff) {
                 cb->beginExternal();
                 if (rhi()->backend() == QRhi::OpenGLES2)
                     QQuickOpenGLUtils::resetOpenGLState();
             }
-            if (m_lifecycle.hasPendingHandle()) {
-                m_renderFailed = false;
+            if (handoff) {
+                m_renderFailed = m_renderFailed && !m_lifecycle.hasPendingHandle();
                 m_lifecycle.releaseContext();
                 if (auto *next = m_lifecycle.nextHandle())
                     createRenderContext(next);
