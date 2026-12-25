@@ -2434,6 +2434,10 @@ void lifecycle(QGuiApplication& application)
     {
         Fixture f;
         f.playThroughUpdate();
+        // The first sample after the seek can already be past its target.
+        const double landed = *f.player->sampledPositionSeconds();
+        waitUntil(
+            [&] { return f.player->sampledPositionSeconds().value_or(0) > landed; }, "playback advances before exit");
         QTimer::singleShot(0, &application, &QCoreApplication::quit);
         application.exec();
         f.app.reset(); // Asking the source would run what was left undone.

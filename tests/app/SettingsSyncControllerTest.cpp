@@ -949,6 +949,58 @@ void interruptedBootstrapAndSourceCancellation()
         "foreground retry resumes the durable suspended intent");
 }
 
+void editsDuringEveryAttempt()
+{
+    Server server;
+    const auto account = server.add("busy hands");
+    Replica replica(server, "busy hands");
+    replica.start();
+    const auto key = QStringLiteral("theme/accent");
+    const auto answered = [&](const char *operation) {
+        return server.stats(account).value("blockedResponses").toMap().value(operation).toInt() > 0;
+    };
+    // Each call lets the held reply go and holds the next one.
+    const auto hold = [&](const QStringList& operations) {
+        server.configure(account, { { "options", QVariantMap { { "blockedOperations", operations } } } });
+    };
+    hold({ "dataWrite" });
+    replica.edit(key, "1");
+    waitUntil([&] { return answered("dataWrite"); }, "the first upload is on its way");
+    replica.edit(key, "2");
+    const int rounds = replica.cycles;
+    hold({ "dataRead" });
+    waitUntil([&] { return answered("dataRead"); }, "the first upload is read back");
+    hold({ "dataWrite" });
+    waitUntil([&] { return answered("dataWrite"); }, "the second edit is uploaded");
+    require(replica.cycles == rounds, "the same round uploads the second edit");
+    replica.edit(key, "0");
+    hold({});
+    waitUntil([&] { return remoteValue(server.stats(account), key) == "0"; },
+        "an edit during both attempts of a round follows without a pause", 15000);
+    waitUntil([&] { return !replica.sync->busy(); }, "the following round ends");
+    require(replica.sync->status() == "synced" && replica.sync->problemDetail().isEmpty(),
+        "the viewer's own edits are not reported as a sync failure");
+}
+
+void successEndsThePauseAfterAFailure()
+{
+    Server server;
+    const auto account = server.add("back again");
+    Replica replica(server, "back again");
+    replica.start();
+    const auto offline
+        = [&](bool value) { server.configure(account, { { "options", QVariantMap { { "offline", value } } } }); };
+    offline(true);
+    replica.cycle();
+    require(replica.sync->status() == "offline", "a source that is away is noticed");
+    offline(false);
+    replica.cycle();
+    require(replica.sync->status() == "synced", "Retry reaches the source again");
+    replica.edit("theme/reducedMotion", true);
+    waitUntil([&] { return remoteValue(server.stats(account), "theme/reducedMotion").toBool(); },
+        "an edit after a successful round does not wait out the earlier failure", 15000);
+}
+
 void unsupportedPlatformAndSmallStore()
 {
     Server server;
@@ -1756,6 +1808,8 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     editDeferralMalformedAndPolicy();
     persistentSelectionOrder();
     interruptedBootstrapAndSourceCancellation();
+    successEndsThePauseAfterAFailure();
+    editsDuringEveryAttempt();
     unsupportedPlatformAndSmallStore();
     boundedFutureKeysSurviveRestart();
     unavailableNativePreferencesUseSpoolStorage();

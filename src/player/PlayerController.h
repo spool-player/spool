@@ -121,6 +121,10 @@ public:
     bool hdrPlayback() const;
     QString mediaKind() const;
     bool paused() const;
+    bool pauseRequested() const
+    {
+        return mpvPauseRequestPending() ? m_pauseCommandTarget : m_paused;
+    }
     QString title() const;
     const QString& playbackItemId() const
     {
@@ -270,7 +274,8 @@ public:
     // Tell the transport that the host is fetching other network data.
     void setBackgroundNetwork(bool active);
 
-    Q_INVOKABLE void play(const Spool::PlaybackSession& session, bool startPaused = false, bool restartActive = false);
+    Q_INVOKABLE void play(
+        const Spool::PlaybackSession& session, bool startPaused = false, bool restart = false, bool parkedSeek = false);
     void playLocalFiles(const QList<QUrl>& urls, qint64 startTicks = 0, bool muted = false);
     bool appendLocalFiles(const QList<QUrl>& urls);
     // Where the player gets files another app lent. They are opened already,
@@ -567,8 +572,8 @@ private:
         LentFile lent;
     };
     QList<LocalFile> localFiles(const QList<QUrl>& urls) const;
-    void playSession(
-        const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, bool restartActive);
+    void playSession(const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, bool restart,
+        bool parkedSeek);
     void finishPlaySession(
         const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, quint64 generation);
     void completePlaySessionLoad(
