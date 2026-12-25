@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QMouseEvent>
+#include <QQuickItem>
 
 #include <cstdlib>
 #include <iostream>
@@ -53,6 +54,13 @@ SPOOL_TEST_MAIN("native-window-input")
     require(sendMouseButton(window, QEvent::MouseButtonRelease, Qt::BackButton, Qt::MouseEventSynthesizedByQt),
         "synthesized Back release is consumed");
     require(backRequests == 1, "synthesized touch Back does not navigate");
+
+    // After a new display size on Android, the interface still has the old size and no resize event comes.
+    window.resize(320, 180);
+    window.contentItem()->setSize(QSizeF(640, 360));
+    QEvent ratio(QEvent::DevicePixelRatioChange);
+    QCoreApplication::sendEvent(&window, &ratio);
+    require(window.contentItem()->size() == QSizeF(320, 180), "the interface follows a new pixel ratio");
 
     return 0;
 }
