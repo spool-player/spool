@@ -711,6 +711,27 @@ SPOOL_TEST_MAIN("play-queue-controller")
 {
     QCoreApplication app(argc, argv);
     testPersistence();
+    {
+        PlayQueueController album(nullptr);
+        auto first = item("one", "First");
+        first.itemType = "Audio";
+        first.albumId = "record";
+        first.episodeNumber = 1;
+        auto second = first;
+        second.id = "two";
+        second.episodeNumber = 2;
+        require(album.playNow(first) && !album.albumInOrder(), "one song uses track gain");
+        require(album.playNow({ first, second }, 0) && album.albumInOrder(), "one ordered album");
+        album.setShuffled(true);
+        require(!album.albumInOrder(), "shuffled album uses track gain");
+        album.setShuffled(false);
+        require(album.moveItem(1, 0) && !album.albumInOrder(), "reordered tracks use track gain");
+        second.albumId = "other";
+        require(album.playNow({ first, second }, 0) && !album.albumInOrder(), "mixed albums use track gain");
+        first.albumId.clear();
+        second.albumId.clear();
+        require(album.playNow({ first, second }, 0) && !album.albumInOrder(), "no album identity is not an album");
+    }
     testSuccessorsKeepWaitingRows();
 
     PlayQueueController queue(nullptr);

@@ -160,6 +160,7 @@ public:
         return get(currentIndex());
     }
     bool hasPlaylistItems() const;
+    bool albumInOrder() const;
     MovieItem currentItem() const
     {
         const int index = currentIndex();

@@ -158,6 +158,8 @@ FocusScope {
     }
 
     function availabilityReason(row) {
+        if (row.key === "playback/volumeLevelling" && Player.audioPassthroughEnabled)
+            return qsTr("Not available with audio passthrough")
         if (!SettingsNavigation.platformSupported(row, Platform))
             return "Unavailable on this device (" + row.platform + " only)"
         if (row.requiresHdrPlayback && !Player.hdrPlayback)

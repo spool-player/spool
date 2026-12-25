@@ -2287,6 +2287,8 @@ void PlayerController::completePlaySessionLoad(
         m_lentFiles.push_back(lent);
     }
 #endif
+    m_levelling = {};
+    m_replayGain = {};
     if (m_localPlaylist) {
         // A cover is artwork, not a picture to open a video output for.
         if (!setAsyncMpvProperty(handle, "audio-display", "no"))
@@ -2304,6 +2306,13 @@ void PlayerController::completePlaySessionLoad(
         return;
     }
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
+    m_levelling = MpvOptionProfile::levelling(m_volumeLevelling, m_mediaKind == QLatin1String("audio"),
+        !m_audioSpdifCodecs.isEmpty(), session.albumInOrder, session.loudness);
+    if (!m_levelling.replaygain.isEmpty()) {
+        if (!loadFileOptions.isEmpty())
+            loadFileOptions += ',';
+        loadFileOptions += m_levelling.options();
+    }
     if (m_sessionThreadedStreaming || m_logStreamingPerformance)
         m_networkTimer.start();
     QByteArrayList loadCommand { QByteArrayLiteral("loadfile"), urlBytes, QByteArrayLiteral("replace"),
@@ -2382,36 +2391,37 @@ bool PlayerController::loadLocalFiles(const QList<LocalFile>& files, double star
         return false;
     for (const LocalFile& entry : files) {
         const QUrl& url = entry.url;
+        QByteArray path;
+        QByteArrayList options;
+        bool playlist = false;
         if (LentFile::is(url)) {
             if (!entry.lent)
                 return false;
             m_lentFiles.push_back(entry.lent);
             // Only this file was lent. A list or an index inside it could name
             // anything else Spool may read, so mpv follows nothing it names.
-            const QByteArray path = entry.lent.location();
-            QByteArray options("access-references=no");
-            if (startSeconds >= 0.001)
-                options += ",start=" + QByteArray::number(startSeconds, 'f', 3);
-            startSeconds = 0;
-            const char *command[] = { "loadfile", path.constData(), "append", "-1", options.constData(), nullptr };
-            if (mpv_command(handle, command) < 0)
-                return false;
-            continue;
+            path = entry.lent.location();
+            options.append("access-references=no");
+        } else {
+            path = (url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded)).toUtf8();
+            // Only expand lists on disk. A remote list could block the GUI thread.
+            const QString suffix = QFileInfo(url.path()).suffix().toLower();
+            playlist = url.isLocalFile()
+                && (suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8")
+                    || suffix == QStringLiteral("pls"));
         }
-        // Preserve local/UNC paths. Playlist interpretation and expansion belong to mpv.
-        // Only a playlist on disk is named as one: read over the network it
-        // would hold up this thread, and a live one is a stream, not a list.
-        const QByteArray path = (url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded)).toUtf8();
-        const QString suffix = QFileInfo(url.path()).suffix().toLower();
-        const bool playlist = url.isLocalFile()
-            && (suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8") || suffix == QStringLiteral("pls"));
-        // A core-wide start would seek every successor to the failed file's
-        // timestamp. Give only the resumed entry a file-local start option.
-        const bool resume = !playlist && startSeconds >= 0.001;
-        const QByteArray option = resume ? "start=" + QByteArray::number(startSeconds, 'f', 3) : QByteArray();
-        const char *command[] = { playlist ? "loadlist" : "loadfile", path.constData(), "append",
-            resume ? "-1" : nullptr, option.constData(), nullptr };
+        // mpv advances on its own. Resume and levelling must belong to the entry.
+        if (!playlist && startSeconds >= 0.001)
+            options.append("start=" + QByteArray::number(startSeconds, 'f', 3));
         startSeconds = 0;
+        const bool audio = namesAudio(entry.lent ? entry.lent.name : looseTitle(url));
+        const auto level
+            = MpvOptionProfile::levelling(m_volumeLevelling, audio, !m_audioSpdifCodecs.isEmpty(), false, {});
+        if (!level.replaygain.isEmpty())
+            options.append(level.options());
+        const QByteArray option = options.join(',');
+        const char *command[] = { playlist ? "loadlist" : "loadfile", path.constData(), "append",
+            option.isEmpty() ? nullptr : "-1", option.constData(), nullptr };
         if (mpv_command(handle, command) < 0)
             return false;
     }
@@ -3063,6 +3073,7 @@ void PlayerController::requestInitialTrackList()
 void PlayerController::applyParsedTracks(const ParsedPlaybackTracks& tracks)
 {
     m_tracks.applyParsedTracks(tracks);
+    m_replayGain = tracks.replayGain;
     if (selectedSubtitleIndex() == 0 && secondarySubtitleIndex() > 0)
         selectSecondarySubtitle(0);
 }
@@ -3599,6 +3610,19 @@ void PlayerController::setAlsaBufferMs(int milliseconds)
         return;
     m_alsaBufferMs = bufferMs;
     discardPreparedMpvForOptionChange("ALSA buffer change");
+}
+
+QString PlayerController::levellingInfo() const
+{
+    if (m_levelling.replaygain.isEmpty())
+        return {};
+    const bool album = m_levelling.album;
+    if (m_levelling.replaygain == "no")
+        return (album ? tr("%1 dB (album, server)") : tr("%1 dB (track, server)")).arg(m_levelling.gainDb, 0, 'f', 1);
+    if (!m_replayGain.trackGainDb)
+        return {};
+    const auto tags = MpvOptionProfile::levelling(true, true, false, album, m_replayGain);
+    return (album ? tr("%1 dB (album, file tags)") : tr("%1 dB (track, file tags)")).arg(tags.gainDb, 0, 'f', 1);
 }
 
 void PlayerController::setAudioPassthrough(const QString& mode)

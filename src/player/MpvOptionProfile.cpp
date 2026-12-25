@@ -389,6 +389,27 @@ MpvOptionProfile::NetworkProfile MpvOptionProfile::networkProfile(Platform platf
                                        : NetworkProfile { 8 * 1024 * 1024, 4 * 1024 * 1024, 256 * 1024 };
 }
 
+QByteArray MpvOptionProfile::Levelling::options() const
+{
+    if (replaygain.isEmpty())
+        return {};
+    return "replaygain=" + replaygain + ",volume-gain=" + QByteArray::number(gainDb);
+}
+
+MpvOptionProfile::Levelling MpvOptionProfile::levelling(
+    bool enabled, bool audio, bool passthrough, bool albumInOrder, const Loudness& levels)
+{
+    if (!enabled || !audio || passthrough)
+        return {};
+    const bool album = albumInOrder && levels.albumGainDb.has_value();
+    const auto gain = album ? levels.albumGainDb : levels.trackGainDb;
+    if (!gain)
+        return { albumInOrder ? "album" : "track", 0, albumInOrder };
+    const auto peak = album ? levels.albumPeak : levels.trackPeak;
+    const double limit = peak && *peak > 0 ? -20 * std::log10(*peak) : 6;
+    return { "no", std::min(*gain, limit), album };
+}
+
 QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
 {
     QByteArrayList options;
