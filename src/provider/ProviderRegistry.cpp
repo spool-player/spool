@@ -446,8 +446,8 @@ namespace {
     // window last read or saved it, and `after`. The rest is another window's:
     // a viewer removed there stays removed unless they signed in here again.
     // `ids` receives everyone the list then names.
-    std::optional<QString> changedAccountList(
-        const QString& saved, const QJsonObject& before, QJsonObject after, const QString& signedIn, QSet<QString>& ids)
+    std::optional<QString> changedAccountList(const QString& saved, const QJsonObject& before, QJsonObject after,
+        const QSet<QString>& signedIn, QSet<QString>& ids)
     {
         const auto accounts = QStringLiteral("accounts"), lan = QStringLiteral("lanApproved");
         auto list = QJsonDocument::fromJson(saved.toUtf8()).object();
@@ -482,7 +482,7 @@ namespace {
                 for (const auto& row : source) {
                     const auto id = rowId(row);
                     const auto entry = entries.take(id);
-                    if (entry.isObject() && (current.contains(id) || !known.contains(id) || id == signedIn))
+                    if (entry.isObject() && (current.contains(id) || !known.contains(id) || signedIn.contains(id)))
                         rows.append(entry);
                 }
             }
@@ -795,12 +795,19 @@ void ProviderRegistry::finishRemoval(const QString& id, bool starting)
     const bool removed = !keepSyncState(id);
     // Another window can still write for this viewer, so only a start is the
     // last to clean up, and only if everything went.
-    bool done = starting || !removed;
-    if (removed) {
+    bool done = starting;
+    if (removed)
         emit accountRemoved(id, &done);
-        Async::background([id] { CredentialStore::remove(id); }, &m_credentialPool);
-    }
-    m_database->finishAccountRemoval(id, removed, done);
+    m_database->finishAccountRemoval(id, removed, !removed);
+    if (!removed)
+        return;
+    Async::background(
+        [this, id, done] {
+            if (CredentialStore::remove(id) && done)
+                QMetaObject::invokeMethod(
+                    this, [this, id] { m_database->finishAccountRemoval(id, false, true); }, Qt::QueuedConnection);
+        },
+        &m_credentialPool);
 }
 
 QSet<QString> ProviderRegistry::keptAccountIds() const
@@ -997,6 +1004,11 @@ QCoro::Task<std::vector<ProviderAccount>> ProviderRegistry::withConfigurations(s
 QCoro::Task<void> ProviderRegistry::restore()
 {
     QPointer<ProviderRegistry> guard(this);
+    // Read before the list: an older list would call off a removal that
+    // another window commits in between. This way the next start finishes it.
+    auto pending = co_await m_database->pendingRemovals();
+    if (!guard)
+        co_return;
     const QVariantMap read = co_await m_database->loadValuesAsync({ kAccountsKey });
     if (!guard)
         co_return;
@@ -1020,10 +1032,10 @@ QCoro::Task<void> ProviderRegistry::restore()
         m_restoreFailed = !copied;
         m_invalidAccountList = copied;
         root = {};
+        pending = co_await m_database->pendingRemovals(); // with the copy's accounts
+        if (!guard)
+            co_return;
     }
-    const auto pending = co_await m_database->pendingRemovals();
-    if (!guard)
-        co_return;
     m_backupsReadable = pending.has_value();
     m_backupAccounts = pending ? pending->backedUp : BackupAccountOrigins();
     if (accountListUnreadable())
@@ -1587,7 +1599,9 @@ QCoro::Task<void> ProviderRegistry::start(
     m_unavailableConfigurations.remove(accountId);
     m_expired.remove(accountId);
     m_accountErrors.remove(accountId);
-    persist(true, {}, select && replacement ? accountId : QString());
+    if (select && replacement)
+        m_signedIn.insert(accountId);
+    persist(true);
     emit sourceStarted(m_running[accountId].provider);
     transition(accountId);
     emit capabilitiesChanged(accountId);
@@ -1756,8 +1770,7 @@ void ProviderRegistry::forgetRemovedOrigins(const AccountRemoval& removal, const
         emit accountOriginsRemoving(removedOrigins, keptOrigins);
 }
 
-QFuture<bool> ProviderRegistry::persist(
-    bool credentials, std::shared_ptr<AccountRemoval> removal, const QString& signedIn)
+QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<AccountRemoval> removal)
 {
     if (m_restoreFailed)
         return {};
@@ -1815,7 +1828,7 @@ QFuture<bool> ProviderRegistry::persist(
     const auto named = std::make_shared<QSet<QString>>();
     QFuture<bool> saved = m_database->updateSetting(
         kAccountsKey,
-        [before = m_savedList, list, signedIn, named](
+        [before = m_savedList, list, signedIn = m_signedIn, named](
             const QString& stored) { return changedAccountList(stored, *before, list, signedIn, *named); },
         removal);
     // The credential store follows the account list, never leads it: only
@@ -1829,15 +1842,18 @@ QFuture<bool> ProviderRegistry::persist(
     // credentials can change: a removal acts on what the list now says.
     const QPointer<ProviderRegistry> guard(this);
     saved.then(QtFuture::Launch::Sync,
-        [this, guard, credentials, before = m_savedList, list, named, secrets, removal, stored = m_savedAccountIds](
-            QFuture<bool> result) {
+        [this, guard, credentials, before = m_savedList, list, named, secrets, removal, stored = m_savedAccountIds,
+            signedIn = m_signedIn](QFuture<bool> result) {
             const bool committed = result.result();
             if (committed)
                 *before = list;
-            if (committed && !removal)
+            if (committed)
                 QMetaObject::invokeMethod(
                     this,
-                    [this, named] {
+                    [this, named, signedIn, removal] {
+                        m_signedIn.subtract(signedIn);
+                        if (removal)
+                            return;
                         m_savedAccountIds = *named;
                         m_accountListSaved = true;
                         m_invalidAccountList = false;

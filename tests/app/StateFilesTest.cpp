@@ -900,8 +900,95 @@ void cleanupIsRepeated(const QString& directory)
             "a folder that could not be deleted keeps the removal open");
     }
     QFile::setPermissions(progress(gone), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    Connection connection(directory);
+    connection.database.saveSetting(marker, "1");
+    const auto credential = QDir(directory).filePath(
+        "credentials/" + QCryptographicHash::hash(gone.toUtf8(), QCryptographicHash::Sha256).toHex());
+    require(QDir().mkpath(credential + "/in-the-way"), "the sign-in cannot be deleted");
+    {
+        Window start(directory);
+        // Credentials are deleted and saved in turn, so this comes after.
+        const auto added = start.addFolder("third");
+        SpoolTests::waitUntil([&] { return !CredentialStore::load(added).isEmpty(); }, "a later sign-in is stored");
+        QCoreApplication::processEvents();
+        require(!QDir(progress(gone)).exists() && !start.saved(marker).isEmpty(),
+            "a sign-in that could not be deleted keeps the removal open");
+    }
+    require(QDir(credential).removeRecursively() && CredentialStore::save(gone, "{}"), "the sign-in can be deleted");
     Window start(directory);
-    require(!QDir(progress(gone)).exists() && start.saved(marker).isEmpty(), "a later start finishes it");
+    SpoolTests::waitUntil([&] { return start.saved(marker).isEmpty(); }, "a later start finishes it");
+    require(CredentialStore::load(gone).isEmpty(), "and the sign-in is gone");
+}
+
+// A sign-in that has to wait for a removal brings its viewer back all the same.
+void signInDuringRemoval(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    QString returning, leaving;
+    {
+        Window initial(directory);
+        returning = initial.addFolder("returning");
+        leaving = initial.addFolder("leaving");
+    }
+    {
+        std::optional<Window> first(std::in_place, directory);
+        Window second(directory);
+        first->remove(returning);
+        first.reset(); // with its last write to the credential store
+        {
+            auto other = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"other-process"_s);
+            other.setDatabaseName(QDir(directory).filePath("state.sqlite"));
+            require(other.open() && QSqlQuery(other).exec(u"BEGIN IMMEDIATE"_s), "another process holds the lock");
+            bool started = false;
+            QObject::connect(&second.registry, &ProviderRegistry::sourceStarted, [&] { started = true; });
+            second.registry.removeAccount(leaving);
+            require(second.signIn("returning") == returning, "the viewer signs in again");
+            SpoolTests::waitUntil([&] { return started; }, "their source starts");
+            require(second.registry.removingAccount(leaving), "while the other removal waits");
+            require(QSqlQuery(other).exec(u"COMMIT"_s), "it lets go of the lock");
+        }
+        QSqlDatabase::removeDatabase(u"other-process"_s);
+        SpoolTests::waitUntil([&] { return !second.registry.removingAccount(leaving); }, "the removal commits");
+        require(second.listed() == QStringList { returning }, "the sign-in is saved after it");
+        SpoolTests::waitUntil([&] { return !CredentialStore::load(returning).isEmpty(); }, "with its credential");
+        Window start(directory);
+        require(start.registry.accountSaved(returning), "and the next start has the viewer");
+        start.remove(returning);
+        second.registry.setAccountEnabled(returning, false);
+        require(second.listed().isEmpty(), "whom a later removal takes for good");
+    }
+}
+
+// Another window removes a viewer just as this one reads the list.
+void removedWhileStarting(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    QString id;
+    {
+        Window initial(directory);
+        id = initial.addFolder("first");
+    }
+    const auto marker = u"providers/removed/1/"_s + id;
+    Connection other(directory);
+    {
+        Connection starting(directory);
+        QCoro::waitFor(starting.database.loadSettingAsync("ready"));
+        ProviderRegistry registry(&starting.database);
+        addNativeSource(registry, directory);
+        auto restoring = registry.restore();
+        starting.database.flush(); // its first read is done
+        require(other.database
+                    .updateSetting(
+                        QString(ProviderAccountsKey), [](const QString&) { return uR"({"format":2,"accounts":[]})"_s; },
+                        std::make_shared<AccountRemoval>(QStringList { id }))
+                    .result(),
+            "the removal commits between two reads");
+        QCoro::waitFor(std::move(restoring));
+    }
+    require(!QCoro::waitFor(other.database.loadSettingAsync(marker)).isEmpty(), "an older list does not call it off");
+    Window start(directory);
+    SpoolTests::waitUntil([&] { return start.saved(marker).isEmpty(); }, "the next start finishes it");
+    require(CredentialStore::load(id).isEmpty(), "with the sign-in");
 }
 
 void viewerReturns(const QString& directory)
@@ -1496,6 +1583,8 @@ SPOOL_TEST_MAIN("state-files")
     createdTogether(directory("created-together"));
     twoWindows(directory("two-windows"));
     waitsForAnotherProcess(directory("another-process"));
+    signInDuringRemoval(directory("sign-in-during-removal"));
+    removedWhileStarting(directory("removed-while-starting"));
     cleanupIsRepeated(directory("repeated-cleanup"));
 
     DatabaseManager database;

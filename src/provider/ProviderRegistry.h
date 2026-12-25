@@ -425,10 +425,8 @@ private:
     void restartModule(const QString& moduleId, bool retryInterrupted = false);
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
-    // Saves only what changed here since the last save. `signedIn` is saved
-    // even if another window removed it meanwhile.
-    QFuture<bool> persist(
-        bool credentials = false, std::shared_ptr<AccountRemoval> removal = {}, const QString& signedIn = {});
+    // Saves only what changed here since the last save.
+    QFuture<bool> persist(bool credentials = false, std::shared_ptr<AccountRemoval> removal = {});
     void handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed);
     void registerPackage(ProviderManifest manifest, QUrl root, bool bundled);
     // What was agreed for one installed package's optional capabilities.
@@ -524,6 +522,9 @@ private:
     // The list as restored, then as this window last committed it. Each save
     // compares with it, on the database thread.
     std::shared_ptr<QJsonObject> m_savedList = std::make_shared<QJsonObject>();
+    // Viewers who signed in again since. A save names them even if another
+    // window removed them, and a save that waits or fails leaves them here.
+    QSet<QString> m_signedIn;
     // Accounts durable state holds: as restored, then as each account save
     // commits. A save that does not commit writes credentials for these
     // alone and removes none, so the credential store never runs ahead of

@@ -37,9 +37,9 @@ bool save(const QString& profileId, const QString& accessToken)
     return FileBackend::saveToPath(credentialPath(profileId), accessToken);
 }
 
-void remove(const QString& profileId)
+bool remove(const QString& profileId)
 {
-    QFile::remove(credentialPath(profileId));
+    return FileBackend::removePath(credentialPath(profileId));
 }
 
 void clear()

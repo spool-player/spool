@@ -10,6 +10,8 @@ namespace {
     struct SecretResult {
         bool success = false;
         QByteArray output;
+        // It ran and named no error. `clear` fails like that when nothing is stored.
+        bool quiet = false;
     };
 
     SecretResult runSecretTool(const QStringList& arguments, const QByteArray& input = {})
@@ -32,8 +34,9 @@ namespace {
             process.waitForFinished();
             return {};
         }
-        return { process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
-            process.readAllStandardOutput() };
+        const bool ran = process.exitStatus() == QProcess::NormalExit;
+        return { ran && process.exitCode() == 0, process.readAllStandardOutput(),
+            ran && process.readAllStandardError().isEmpty() };
     }
 
     QStringList attributes(const QString& profileId)
@@ -65,15 +68,14 @@ bool save(const QString& profileId, const QString& accessToken)
         .success;
 }
 
-void remove(const QString& profileId)
+bool remove(const QString& profileId)
 {
     if (profileId.isEmpty())
-        return;
-    if (FileBackend::enabled()) {
-        FileBackend::remove(profileId);
-        return;
-    }
-    runSecretTool(QStringList { QStringLiteral("clear") } + attributes(profileId));
+        return true;
+    if (FileBackend::enabled())
+        return FileBackend::remove(profileId);
+    const SecretResult result = runSecretTool(QStringList { QStringLiteral("clear") } + attributes(profileId));
+    return result.success || result.quiet;
 }
 
 void clear()
