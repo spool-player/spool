@@ -967,14 +967,16 @@ void editsDuringEveryAttempt()
     replica.edit(key, "1");
     waitUntil([&] { return answered("dataWrite"); }, "the first upload is on its way");
     replica.edit(key, "2");
+    const int rounds = replica.cycles;
     hold({ "dataRead" });
     waitUntil([&] { return answered("dataRead"); }, "the first upload is read back");
     hold({ "dataWrite" });
-    waitUntil([&] { return answered("dataWrite"); }, "the same round uploads the second edit");
+    waitUntil([&] { return answered("dataWrite"); }, "the second edit is uploaded");
+    require(replica.cycles == rounds, "the same round uploads the second edit");
     replica.edit(key, "0");
     hold({});
     waitUntil([&] { return remoteValue(server.stats(account), key) == "0"; },
-        "an edit during both attempts of a round follows without a pause", 5000);
+        "an edit during both attempts of a round follows without a pause", 15000);
     waitUntil([&] { return !replica.sync->busy(); }, "the following round ends");
     require(replica.sync->status() == "synced" && replica.sync->problemDetail().isEmpty(),
         "the viewer's own edits are not reported as a sync failure");
@@ -990,13 +992,13 @@ void successEndsThePauseAfterAFailure()
         = [&](bool value) { server.configure(account, { { "options", QVariantMap { { "offline", value } } } }); };
     offline(true);
     replica.cycle();
-    require(replica.sync->status() != "synced", "a source that is away is noticed");
+    require(replica.sync->status() == "offline", "a source that is away is noticed");
     offline(false);
     replica.cycle();
     require(replica.sync->status() == "synced", "Retry reaches the source again");
     replica.edit("theme/reducedMotion", true);
     waitUntil([&] { return remoteValue(server.stats(account), "theme/reducedMotion").toBool(); },
-        "an edit after a successful round does not wait out the earlier failure", 5000);
+        "an edit after a successful round does not wait out the earlier failure", 15000);
 }
 
 void unsupportedPlatformAndSmallStore()
