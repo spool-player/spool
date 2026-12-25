@@ -28,6 +28,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -53,6 +54,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
@@ -137,6 +139,11 @@ struct PlayerControllerTestAccess {
                 delivered = true;
             },
             Qt::QueuedConnection);
+    }
+
+    static void holdRetiringCore(PlayerController& player, std::promise<void>& retired)
+    {
+        player.m_retiringMpv = retired.get_future().share();
     }
 
     static std::weak_ptr<MpvCore> core(const PlayerController& player)
@@ -2755,14 +2762,50 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, sidecars.path() });
     player.play(audioSession(directory, QStringLiteral("options"), 30), true);
     waitUntil([&] { return player.fileLoaded(); }, "the silent options fixture loads");
-    require(!player.pictureModeAvailable() && player.playbackMethod() == QStringLiteral("Direct play"),
+    require(!player.pictureModeAvailable() && player.playbackMethod() == QStringLiteral("Playing directly"),
         "direct audio has no picture controls");
-    player.m_session.playMethod = QStringLiteral("DirectStream");
-    require(player.playbackMethod() == QStringLiteral("Remux"), "direct stream label");
-    player.m_session.playMethod = QStringLiteral("Transcode");
-    require(player.playbackMethod() == QStringLiteral("Transcode"), "transcode without a known reason");
+    require(player.conversionExplanation().isEmpty(), "direct play adds nothing beside the quality");
+    const auto check = [&](const QStringList& reasons, const QString& expected) {
+        player.m_session.conversionReasons = reasons;
+        require(player.conversionExplanation() == expected && player.playbackMethod() == expected,
+            qPrintable("playback and quality both show " + expected));
+    };
+    player.m_session.playMethod = "DirectStream";
+    check({}, "Repackaged");
+    check({ "container" }, "Repackaged: unsupported file type");
+    check({ "audioChannels" }, "Audio converted: too many audio channels");
+    MediaStreamInfo dts;
+    dts.type = "Audio";
+    dts.codec = "dts";
+    dts.index = 1;
+    player.m_session.mediaStreams = { dts };
+    check({ "audioCodec" }, "Audio converted: can't play DTS audio");
+    player.m_session.playMethod = "Transcode";
+    check({}, "Converted");
+    check({ "future", "other" }, "Converted");
+    check({ "other", "audioCodec", "resolution" }, "Converted: can't play DTS audio");
+    auto& audio = player.m_session.mediaStreams;
+    audio[0].codec = "ac3";
+    check({ "audioCodec" }, "Converted: can't play Dolby Digital audio");
+    audio[0].codec = "eac3";
+    check({ "audioCodec" }, "Converted: can't play Dolby Digital Plus audio");
+    audio[0].codec = "truehd";
+    check({ "audioCodec" }, "Converted: can't play Dolby TrueHD audio");
+    audio[0].index = 2;
+    audio.append(dts);
+    check({ "audioCodec" }, "Converted: can't play this audio");
+    player.m_session.deliveredStreams.audio = 1;
+    check({ "audioCodec" }, "Converted: can't play DTS audio");
+    player.m_session.deliveredStreams.audio.reset();
+    audio.clear();
+    check({ "bitrateLimit" }, "Converted: quality limit");
+    check({ "resolution" }, "Converted: picture size limit");
+    check({ "videoCodec" }, "Converted: can't play this video");
+    check({ "hdrFormat" }, "Converted: can't play this HDR");
+    check({ "subtitlesBurnedIn" }, "Converted: subtitles added to video");
+    check({ "audioChannels" }, "Converted: too many audio channels");
     player.m_session.codecFallback = true;
-    require(player.playbackMethod() == QStringLiteral("Transcode (codec fallback)"), "known transcode reason");
+    check({ "audioCodec" }, "Converted: original didn't play");
 
     // Exercise libmpv's option parser without opening a video window or hardware plane.
     player.m_mediaKind = QStringLiteral("video");
@@ -3012,6 +3055,12 @@ void Spool::PlayerControllerTestAccess::runConvertedTrackContract(NativeAppWindo
     player.selectAudio(0);
     require(wanted.empty(), "the playing track needs no new stream");
     waitUntil([&] { return player.subtitleTracks().size() == 2; }, "the subtitle file that is there loads");
+    // mpv refuses a choice: what it plays is ticked again.
+    player.m_tracks.applySubtitleSelection(1, ++player.m_trackSetSerial);
+    mpv_event refusal { MPV_EVENT_COMMAND_REPLY, MPV_ERROR_COMMAND, 0x7473000000000000ULL | player.m_trackSetSerial,
+        nullptr };
+    player.handleMpvEvent(&refusal, player.m_mpvEventGeneration, player.m_mpvLifecycle.handle());
+    waitUntil([&] { return player.selectedSubtitleIndex() == 0; }, "a refused choice does not stay ticked");
     player.selectSubtitle(1);
     require(player.m_session.subtitleStreamIndex == 4 && wanted.empty(),
         "it is reported as itself, not as the one that is gone");
@@ -3180,28 +3229,24 @@ void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
     PlaybackSession offlineMovie = audioSession(directory, QStringLiteral("offline-movie"), 4);
     offlineMovie.itemType = QStringLiteral("Movie");
 
-    int heartbeatTicks = 0;
-    qint64 maxTickGapMs = 0;
-    QElapsedTimer tickGapTimer;
-    tickGapTimer.start();
-    QTimer heartbeat;
-    heartbeat.setTimerType(Qt::PreciseTimer);
-    heartbeat.setInterval(10);
-    QObject::connect(&heartbeat, &QTimer::timeout, &heartbeat, [&] {
-        maxTickGapMs = qMax(maxTickGapMs, tickGapTimer.restart());
-        ++heartbeatTicks;
-    });
-    heartbeat.start();
-
-    QElapsedTimer callTimer;
-    callTimer.start();
+    // Only a queued GUI call can let the previous core finish retiring.
+    // Waiting on the GUI thread would keep that call behind the preparation.
+    std::promise<void> retired;
+    PlayerControllerTestAccess::holdRetiringCore(player, retired);
     player.play(offlineMovie);
-    const qint64 callMs = callTimer.elapsed();
-    require(callMs < 250, "offline playback start returns to GUI event loop without blocking");
+    QMetaObject::invokeMethod(
+        &player,
+        [&] {
+            const auto *preparation = player.findChild<QFutureWatcherBase *>();
+            require(
+                preparation && !preparation->isFinished(), "the GUI handles events while mpv preparation is pending");
+            retired.set_value();
+        },
+        Qt::QueuedConnection);
 
-    processFor(250);
-    require(heartbeatTicks >= 8 && maxTickGapMs < 200,
-        "GUI event loop continues ticking while offline playback preparation and surface handoff wait asynchronously");
+    // The GUI must adopt the core and return to us before we let the
+    // renderer create the surface it is waiting for.
+    waitUntil([&] { return !PlayerControllerTestAccess::core(player).expired(); }, "the GUI adopts the prepared core");
     require(player.sessionActive() && !player.fileLoaded(),
         "offline playback waits asynchronously until the video surface renders its first frame");
 
@@ -3209,8 +3254,6 @@ void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
     delayedWindow.requestUpdate();
     waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.1; },
         "offline playback loads once the video surface completes its asynchronous handoff");
-    require(maxTickGapMs < 2500, "offline playback startup completes without multi-second GUI thread stalls");
-    heartbeat.stop();
 
     // Release runs a nested event loop. The old output can fail before the
     // renderer acknowledges the handoff, especially with no audio to continue.

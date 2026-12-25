@@ -79,6 +79,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QString pictureMode READ pictureMode NOTIFY playbackStateChanged)
     Q_PROPERTY(bool pictureModeAvailable READ pictureModeAvailable NOTIFY playbackStateChanged)
     Q_PROPERTY(QString playbackMethod READ playbackMethod NOTIFY playbackStateChanged)
+    Q_PROPERTY(QString conversionExplanation READ conversionExplanation NOTIFY playbackStateChanged)
     Q_PROPERTY(QStringList audioTracks READ audioTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedAudioIndex READ selectedAudioIndex NOTIFY tracksChanged)
     Q_PROPERTY(bool backAllowed READ backAllowed NOTIFY playbackStateChanged)
@@ -344,6 +345,7 @@ public:
     bool pictureModeAvailable() const;
     Q_INVOKABLE void setPictureMode(const QString& mode);
     QString playbackMethod() const;
+    QString conversionExplanation() const;
     // Tracks the viewer chose and does not have yet, by stream number: the one
     // place that says so. A choice replaces the one of its kind; it ends when
     // it plays, when the viewer returns to what plays, or when it fails.
@@ -548,6 +550,7 @@ public:
 private:
     friend struct GroupPlaybackControllerTestAccess;
     friend struct LiveTvAppTestAccess;
+    friend struct PlaybackSourceSwitchTestAccess;
     QHash<int, QByteArray> m_mpvKeys;
     struct LocalFile {
         QUrl url;
@@ -934,6 +937,7 @@ private:
     quint64 m_volumeSerial = 0;
     // The core that has yet to answer for the last level set.
     std::optional<quint64> m_volumePendingGeneration;
+    quint64 m_trackSetSerial = 0;
     double m_playbackSpeed = 1.0;
     double m_syncPlaybackSpeed = 1.0;
     bool m_syncPlaybackSpeedActive = false;

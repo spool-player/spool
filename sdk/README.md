@@ -238,6 +238,11 @@ Spool rejects the resolve result if any of these is a boolean, fraction,
 negative, null or malformed; a `pick` answer is checked on its follow-up resolve.
 The player uses these facts as streaming demand priors only.
 
+For a repackaged or converted stream, `Resolved.conversionReasons` may list
+the reasons in priority order (names in `provider.d.ts`). Send `other` for an
+unrecognised reason. Omit the field if the cause is unknown. Spool shows
+the first specific reason in playback settings. Never send server messages
+or stream addresses in this field.
 
 `Resolved.timelineOriginTicks` identifies the source position represented by
 normalized media time zero (zero when omitted). A server-started HLS stream
