@@ -4,12 +4,15 @@
 #include "platform/NativeAppWindow.h"
 #include "player/MpvVideoItem.h"
 #include "player/PlayerController.h"
+#include "provider/PlaybackSource.h"
 
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QProcess>
 #include <QQuickWindow>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -17,6 +20,7 @@
 // device that hangs. That takes a system with pipes in the file system.
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
 
+#include <algorithm>
 #include <atomic>
 #include <clocale>
 #include <csignal>
@@ -160,6 +164,88 @@ private:
     std::thread m_rescue;
 };
 
+// Signs in to one server at a time.
+class Account final : public Spool::PlaybackSource {
+public:
+    QByteArray headers;
+    QByteArray mediaRequestHeaders() const override
+    {
+        return headers;
+    }
+    QUrl mediaOrigin() const override
+    {
+        return {};
+    }
+    bool signedIn() const override
+    {
+        return true;
+    }
+    QCoro::Task<Spool::PlaybackSession> resolvePlayback(Spool::MovieItem, bool, bool, Spool::StreamChoice) override
+    {
+        co_return {};
+    }
+    QCoro::Task<std::vector<Spool::MediaSegment>> fetchMediaSegments(QString) override
+    {
+        co_return {};
+    }
+    QCoro::Task<std::vector<Spool::MovieItem>> fetchSeriesEpisodes(QString) override
+    {
+        co_return {};
+    }
+    QCoro::Task<Spool::PlaybackReply> reportPlaybackStart(Spool::PlaybackSession, double, int, bool) override
+    {
+        co_return {};
+    }
+    QCoro::Task<Spool::PlaybackReply> reportPlaybackProgress(
+        Spool::PlaybackSession, qint64, bool, double, int, bool) override
+    {
+        co_return {};
+    }
+    QCoro::Task<Spool::PlaybackReply> reportPlaybackStopped(Spool::PlaybackSession, qint64, bool, double) override
+    {
+        co_return {};
+    }
+};
+
+// Serves one film, and keeps what it was asked with.
+class MediaServer final {
+public:
+    explicit MediaServer(const char *film)
+    {
+        QFile file(SpoolTests::fixturePath(film));
+        require(file.open(QIODevice::ReadOnly) && m_server.listen(QHostAddress::LocalHost), "a server has the film");
+        QObject::connect(&m_server, &QTcpServer::newConnection, &m_server, [this, body = file.readAll()] {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) {
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket, body] {
+                    const QByteArray request = socket->property("request").toByteArray() + socket->readAll();
+                    socket->setProperty("request", request);
+                    if (!request.contains("\r\n\r\n"))
+                        return;
+                    requests.append(request);
+                    socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                        + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+    }
+    Spool::PlaybackSession film(const QString& id) const
+    {
+        Spool::PlaybackSession session;
+        session.itemId = id;
+        session.itemType = QStringLiteral("Movie");
+        session.url = QStringLiteral("http://127.0.0.1:%1/film.mkv").arg(m_server.serverPort());
+        session.playMethod = QStringLiteral("DirectPlay");
+        return session;
+    }
+
+    QByteArrayList requests;
+
+private:
+    QTcpServer m_server;
+};
+
 struct Stage {
     Stage()
     {
@@ -167,7 +253,7 @@ struct Stage {
         window->resize(320, 180);
         video = std::make_unique<Spool::MpvVideoItem>(window->contentItem());
         video->setSize(window->size());
-        player = std::make_unique<Spool::PlayerController>(window.get(), nullptr, nullptr, QString());
+        player = std::make_unique<Spool::PlayerController>(window.get(), &account, nullptr, QString());
         player->setMpvConfigPolicy({ Spool::MpvConfigPolicy::Mode::Custom, directory.path() });
         window->show();
     }
@@ -203,14 +289,19 @@ struct Stage {
     }
     void playUntilItHangs(const char *file)
     {
+        playUntilItHangs(film(file, QStringLiteral("hangs")));
+    }
+    void playUntilItHangs(const Spool::PlaybackSession& session)
+    {
         openSound();
         sound->play();
-        player->play(film(file, QStringLiteral("hangs")));
+        player->play(session);
         waitUntil([this] { return player->playbackReady() && player->positionSeconds() > 0; }, "the film plays");
         sound->hang();
     }
 
     QTemporaryDir directory;
+    Account account;
     int pipes = 0;
     std::unique_ptr<SoundPipe> sound;
     std::unique_ptr<Spool::NativeAppWindow> window;
@@ -261,6 +352,31 @@ void leavesTheCoreBehind(bool straightOn)
     stage.sound->play();
     pump(1000);
     require(stage.player->playbackReady(), "the end of the old core does not touch the new film");
+}
+
+// A core that hangs has not taken back what signs it in to its server. The next
+// film comes from another one, which must not see it.
+void keepsTheSignInToItsServer()
+{
+    const QByteArray secret("X-Sign-In: made-up-secret");
+    MediaServer first(kFilm);
+    MediaServer second(kFilm);
+    Stage stage;
+    stage.account.headers = secret;
+    stage.playUntilItHangs(first.film(QStringLiteral("first")));
+    stage.player->stop();
+    stage.account.headers.clear();
+    stage.configure("ao=null");
+    stage.player->play(second.film(QStringLiteral("second")));
+    waitUntil([&] { return stage.player->playbackReady() && stage.player->positionSeconds() > 0; },
+        "the film of the other server plays");
+    stage.sound->play();
+    pump(1000);
+    const auto signedIn = [&](const QByteArray& request) { return request.contains(secret); };
+    require(!first.requests.isEmpty() && std::ranges::all_of(first.requests, signedIn),
+        "the first server gets its own sign-in");
+    require(!second.requests.isEmpty() && std::ranges::none_of(second.requests, signedIn),
+        "the second server never sees the sign-in of the first");
 }
 
 void answersWhileTheFilmHangs()
@@ -347,6 +463,7 @@ SPOOL_TEST_MAIN("player-stuck-core")
     }
     leavesTheCoreBehind(false);
     leavesTheCoreBehind(true);
+    keepsTheSignInToItsServer();
     answersWhileTheFilmHangs();
     failsWhenTheSoundDoesNotOpen();
     quits(argv[0]);
