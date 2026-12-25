@@ -1,17 +1,27 @@
 #include "platform/NativeAppWindow.h"
 
-#include <QDeadlineTimer>
 #include <QExposeEvent>
 #include <QRegularExpression>
 #include <QResizeEvent>
 
+#include <utility>
+
+#ifdef Q_OS_LINUX
+#include "platform/linux/WaylandFullscreen.h"
+#endif
+
 namespace Spool {
 struct NativeAppWindow::PlatformData {
 #ifndef Q_OS_DARWIN
-    QDeadlineTimer fullscreenDeadline;
-    bool requestedFullscreen = false;
-    bool retryFullscreen = false;
+    int newestRequest = 0;
     bool reportedFullscreen = false;
+
+    static void report(NativeAppWindow *window)
+    {
+        if (std::exchange(window->m_platform->reportedFullscreen, window->fullScreen()) != window->fullScreen())
+            // Keep mpv's observation serial current even for window-manager changes.
+            emit window->fullScreenChanged();
+    }
 #endif
 };
 
@@ -28,35 +38,7 @@ NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
 #endif
 
 #ifndef Q_OS_DARWIN
-    connect(this, &QWindow::visibilityChanged, this, [this](Visibility state) {
-        auto& data = *m_platform;
-        if (state != FullScreen && state != Windowed)
-            data.fullscreenDeadline = QDeadlineTimer();
-        if (data.reportedFullscreen == fullScreen())
-            return;
-        data.reportedFullscreen = fullScreen();
-        // Keep mpv's observation serial current even for window-manager changes.
-        emit fullScreenChanged();
-
-        if (data.fullscreenDeadline.hasExpired() || data.reportedFullscreen == data.requestedFullscreen)
-            return;
-        if (!data.retryFullscreen) {
-            data.fullscreenDeadline = QDeadlineTimer();
-            return;
-        }
-        // Let Qt finish applying this configure before correcting a stale reply.
-        // Retry only once so a repeated window-manager action always wins.
-        QMetaObject::invokeMethod(
-            this,
-            [this] {
-                auto& data = *m_platform;
-                if (data.fullscreenDeadline.hasExpired() || fullScreen() == data.requestedFullscreen)
-                    return;
-                data.fullscreenDeadline = QDeadlineTimer();
-                setVisibility(data.requestedFullscreen ? FullScreen : Windowed);
-            },
-            Qt::QueuedConnection);
-    });
+    connect(this, &QWindow::visibilityChanged, this, [this] { PlatformData::report(this); });
 #endif
 
     // SPOOL_WINDOW_SIZE=1200x1200 opens on a shape no window manager will
@@ -111,12 +93,20 @@ void NativeAppWindow::bringToFront()
 void NativeAppWindow::toggleFullScreen()
 {
 #ifndef Q_OS_DARWIN
-    auto& data = *m_platform;
-    // Only overlapping requests can produce a reply to an earlier press.
-    data.retryFullscreen = !data.fullscreenDeadline.hasExpired();
-    data.requestedFullscreen = !(data.retryFullscreen ? data.requestedFullscreen : fullScreen());
-    data.fullscreenDeadline.setRemainingTime(300);
-    setVisibility(data.requestedFullscreen ? FullScreen : Windowed);
+    const bool wanted = !fullScreen();
+    setVisibility(wanted ? FullScreen : Windowed);
+#ifdef Q_OS_LINUX
+    // Numbered, because an answer is lost when Qt reconnects to the compositor.
+    const auto answered = [this, request = ++m_platform->newestRequest] {
+        if (request == m_platform->newestRequest)
+            m_openFullScreenRequest.reset();
+        PlatformData::report(this);
+    };
+    m_openFullScreenRequest.reset();
+    if (requestWaylandFullscreen(this, wanted, answered))
+        m_openFullScreenRequest = wanted;
+    PlatformData::report(this);
+#endif
 #else
     if (fullScreen())
         showNormal();
