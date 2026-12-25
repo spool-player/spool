@@ -737,7 +737,7 @@ TestCase {
         for (let i = 0; i < 6; ++i) {
             const row = grid.itemAtIndex(i)
             verify(row.height >= ThemeModule.Metrics.touchTargetPx)
-            compare(findChild(row, "providerDetail").lineCount, 1)
+            verify(!findChild(row, "providerDetail").truncated)
         }
         // Folding the phone out turns the rows into cards, and back.
         useProfile("fold")
@@ -746,6 +746,25 @@ TestCase {
         tryCompare(detail, "lineCount", 2)
         useProfile("phone")
         tryCompare(grid, "columns", 1)
+    }
+
+    function test_welcomeOnAShortPage() {
+        useProfile("phone")
+        host.width = 915
+        host.height = 412
+        ThemeModule.Metrics.viewportWidth = 915
+        ThemeModule.Metrics.viewportHeight = 412
+        const grid = openWelcome()
+        compare(grid.columns, 2)
+        // The link comes into view with the focus, however short the page.
+        host.height = 260
+        grid.forceActiveFocus()
+        grid.currentIndex = 5
+        page.routeKey(Qt.Key_Down, "press", false)
+        const link = control("addProviderLink")
+        verify(link.activeFocus)
+        const top = link.mapToItem(host, 0, 0).y
+        verify(top >= 0 && top + link.height <= host.height, String(top))
     }
 
     function test_welcomeScreenshots_data() {

@@ -25,6 +25,7 @@ FocusScope {
                                                                                                                        "Account unavailable") :
                                                                                                                    qsTr("Choose an account")
     readonly property string status: syncController.status
+    readonly property bool failing: ["failed", "error", "saveFailed"].includes(status)
     readonly property string recoveryLabel: ({
                                                  off: qsTr("Turn on sync"),
                                                  noAccount: accounts.length ? qsTr("Choose account") : qsTr(
@@ -130,7 +131,7 @@ FocusScope {
             return modal.back()
         if (advancedExpanded) {
             advancedExpanded = false
-            list.currentIndex = 2
+            list.currentIndex = rows.indexOf("preset")
             InputKeys.focus(list)
             return true
         }
@@ -210,6 +211,8 @@ FocusScope {
         Surface {
             Layout.fillWidth: true
             implicitHeight: statusContent.implicitHeight + Metrics.scaled(32)
+            baseColor: root.failing ? Theme.errorPanel : Theme.bgPanel
+            border.color: root.failing ? Qt.alpha(Theme.errorText, 0.35) : Theme.border
             ColumnLayout {
                 id: statusContent
                 anchors.fill: parent
@@ -219,6 +222,7 @@ FocusScope {
                     objectName: "syncSummary"
                     Layout.fillWidth: true
                     text: root.syncController.summary
+                    color: root.failing ? Theme.errorText : Theme.textPrimary
                     font.pixelSize: Metrics.bodySizePx
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.StaticText
@@ -228,7 +232,7 @@ FocusScope {
                     Layout.fillWidth: true
                     visible: Boolean(root.account)
                     text: root.accountLabel
-                    font.pixelSize: Metrics.bodySizePx
+                    font.pixelSize: Metrics.metaSizePx
                     wrapMode: Text.Wrap
                 }
                 SecondaryText {
@@ -236,7 +240,7 @@ FocusScope {
                     visible: root.status === "inactive"
                     text: qsTr(
                               "Switching resumes sync and changes who is watching on this server. You can choose a different sync account instead.")
-                    font.pixelSize: Metrics.bodySizePx
+                    font.pixelSize: Metrics.metaSizePx
                     wrapMode: Text.Wrap
                 }
                 Flow {
@@ -275,7 +279,7 @@ FocusScope {
                     Layout.fillWidth: true
                     visible: root.advancedExpanded && root.syncController.problemDetail.length > 0
                     text: root.syncController.problemDetail
-                    font.pixelSize: Metrics.bodySizePx
+                    font.pixelSize: Metrics.metaSizePx
                     wrapMode: Text.Wrap
                 }
             }
@@ -356,8 +360,9 @@ FocusScope {
                                           libraryChoice: qsTr(
                                                              "This device and the account have different audio chains. Audio chains sync once you choose."),
                                           account: root.accountLabel,
-                                          preset: qsTr(
-                                                      "Recommended: language, look, audio and subtitle preferences. Device-specific settings stay local."),
+                                          preset: root.syncController.customized ? qsTr(
+                                                                                       "Recommended: language, look, audio and subtitle preferences. Device-specific settings stay local.") :
+                                                                                   qsTr("Language, look, audio and subtitle preferences. Device-specific settings stay local."),
                                           syncNow: qsTr("Changes are saved locally even while sync is paused")
                                       })[key] || ""
                         valueText: {
@@ -365,9 +370,9 @@ FocusScope {
                                 return root.syncController.customized ? qsTr("Custom") : qsTr("Recommended")
                             if (key !== "syncNow")
                                 return ""
-                            return root.status === "syncing" ? qsTr("Syncing…") : root.status === "synced" ? qsTr(
-                                                                                                                 "Up to date") :
-                                                                                                             ""
+                            if (root.status === "syncing")
+                                return qsTr("Syncing…")
+                            return root.status === "synced" ? qsTr("Up to date") : qsTr("Sync")
                         }
                         indicatorName: {
                             if (key === "preset")

@@ -440,7 +440,7 @@ QString SettingsController::serverPlaybackSummary(const QString& accountId) cons
             label = QStringLiteral("Automatic bitrate limit");
         for (qsizetype i = 0; i < spec.choiceCount; ++i)
             if (current.toString() == QLatin1String(spec.choices[i].value))
-                label = QString::fromUtf8(spec.choices[i].label);
+                label = settingText(spec.choices[i].label);
         if (label.isEmpty())
             label = settingText(spec.title) + QStringLiteral(": ")
                 + (spec.type == SettingType::Toggle ? (current.toBool() ? QStringLiteral("On") : QStringLiteral("Off"))

@@ -193,7 +193,7 @@ FocusScope {
             return false
         if (phase !== "press")
             return InputKeys.isDirection(key)
-        const columns = Math.max(1, tiles.columns)
+        const columns = tiles.columns
         if (focusArea === "link") {
             if (key === Qt.Key_Up) {
                 focusArea = "grid"
@@ -224,6 +224,15 @@ FocusScope {
         return true
     }
 
+    function reveal(item) {
+        const bounds = item.mapToItem(flick.contentItem, 0, 0, item.width, item.height)
+        const margin = Metrics.scaled(24)
+        if (bounds.y < flick.contentY)
+            flick.contentY = Math.max(0, bounds.y - margin)
+        else if (bounds.y + bounds.height > flick.contentY + flick.height)
+            flick.contentY = bounds.y + bounds.height + margin - flick.height
+    }
+
     Connections {
         target: Store
         function onInstalled(id) {
@@ -249,14 +258,14 @@ FocusScope {
         id: flick
         anchors.fill: parent
         contentWidth: width
-        contentHeight: column.implicitHeight + Metrics.pageMarginPx * 2
+        contentHeight: column.y + column.implicitHeight + Metrics.pageMarginPx
         boundsBehavior: Flickable.StopAtBounds
         clip: true
 
         ColumnLayout {
             id: column
             x: (flick.width - width) / 2
-            y: Math.max(Metrics.pageMarginPx, Metrics.scaled(56))
+            y: tiles.shortPage ? Metrics.pageMarginPx : Math.max(Metrics.pageMarginPx, Metrics.scaled(56))
             width: Math.min(flick.width - Metrics.pageMarginPx * 2, Metrics.scaled(1120))
             spacing: Metrics.scaled(10)
 
@@ -311,9 +320,13 @@ FocusScope {
                 id: tiles
                 objectName: "addProviderGrid"
 
-                // A narrow page lists the services, so they all fit on it.
-                readonly property bool rows: Metrics.lane(width) === "compact"
-                readonly property int columns: rows ? 1 : Math.max(1, Math.floor(width / Metrics.scaled(250)))
+                // A narrow or short page lists the services, so they all fit on it.
+                readonly property bool narrowPage: Metrics.lane(width) === "compact"
+                readonly property bool shortPage: Metrics.lane(root.height) === "compact"
+                readonly property bool rows: narrowPage || shortPage
+                readonly property int columns: narrowPage ? 1 : shortPage ? 2 : Math.max(1, Math.floor(width
+                                                                                                       / Metrics.scaled(
+                                                                                                           250)))
                 readonly property int inset: Metrics.scaled(rows ? 4 : 8)
 
                 Layout.fillWidth: true
@@ -325,18 +338,14 @@ FocusScope {
                 highlightMoveDuration: 0
                 model: root.entries
                 cellWidth: Math.floor(width / columns)
-                cellHeight: rows ? Math.max(Metrics.touchTargetPx, Metrics.scaled(72)) + inset * 2 : Metrics.scaled(212)
+                cellHeight: rows ? Math.max(Metrics.touchTargetPx, Metrics.scaled(84)) + inset * 2 : Metrics.scaled(212)
                 onCurrentIndexChanged: {
                     root.currentId = root.entries[currentIndex] ? String(root.entries[currentIndex].id || "") : ""
-                    const item = currentItem
-                    if (!item || !activeFocus)
-                        return
-                    const bounds = item.mapToItem(flick.contentItem, 0, 0, item.width, item.height)
-                    if (bounds.y < flick.contentY)
-                        flick.contentY = Math.max(0, bounds.y - Metrics.scaled(24))
-                    else if (bounds.y + bounds.height > flick.contentY + flick.height)
-                        flick.contentY = bounds.y + bounds.height + Metrics.scaled(24) - flick.height
+                    if (currentItem && activeFocus)
+                        root.reveal(currentItem)
                 }
+                onActiveFocusChanged: if (currentItem && activeFocus)
+                                          root.reveal(currentItem)
 
                 delegate: Item {
                     id: slot
@@ -410,6 +419,7 @@ FocusScope {
                                 Layout.column: tiles.rows ? 1 : 0
                                 Layout.columnSpan: tiles.rows ? 1 : 4
                                 Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignLeft | (tiles.rows ? Qt.AlignBottom : Qt.AlignVCenter)
                                 Layout.topMargin: tiles.rows ? 0 : Metrics.scaled(4)
                                 text: slot.modelData.name || ""
                                 font.pixelSize: Metrics.scaled(tiles.rows ? 20 : 24)
@@ -425,12 +435,13 @@ FocusScope {
                                 Layout.columnSpan: tiles.rows ? 2 : 4
                                 Layout.fillWidth: true
                                 Layout.fillHeight: !tiles.rows
+                                Layout.alignment: Qt.AlignLeft | Qt.AlignTop
                                 text: root.detailText(slot.modelData)
                                 color: slot.serviceState === "unavailable" ? Theme.textMuted : Theme.textSecondary
                                 font.pixelSize: Metrics.scaled(17)
                                 wrapMode: Text.WordWrap
                                 elide: Text.ElideRight
-                                maximumLineCount: tiles.rows ? 1 : 2
+                                maximumLineCount: 2
                                 verticalAlignment: Text.AlignTop
                             }
 
@@ -515,6 +526,8 @@ FocusScope {
                 iconName: "link"
                 text: qsTr("Have a link to a provider?")
                 onClicked: root.openLink()
+                onActiveFocusChanged: if (activeFocus)
+                                          root.reveal(linkButton)
             }
 
             ColumnLayout {

@@ -9,9 +9,9 @@ T.Control {
     property string description: ""
     property string valueText: ""
     property bool valueTextVisible: true
-    // A glyph ahead of the title, and one after the value: a chevron on a row
-    // that opens something, a tick on the one that is chosen.
-    property string iconName: ""
+    // Glyphs after the value: a mark, such as a star, and at the end a chevron
+    // on a row that opens something or a tick on the one that is chosen.
+    property string markName: ""
     property string indicatorName: ""
     property bool rowFocus: activeFocus
     property bool pointerActivationEnabled: true
@@ -80,14 +80,6 @@ T.Control {
             Layout.minimumWidth: 0
             spacing: Metrics.scaled(18)
 
-            MaterialIcon {
-                visible: root.iconName.length > 0
-                name: root.iconName
-                iconSize: Metrics.iconSizePx
-                iconColor: root.enabled ? Theme.textSecondary : Theme.textDisabled
-                Accessible.ignored: true
-            }
-
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
@@ -130,6 +122,14 @@ T.Control {
                 visible: children.length > 0
                 spacing: Metrics.scaled(12)
                 Layout.alignment: Qt.AlignVCenter
+            }
+
+            MaterialIcon {
+                visible: root.markName.length > 0
+                name: root.markName
+                iconSize: Metrics.iconSizePx
+                iconColor: root.enabled ? Theme.textSecondary : Theme.textDisabled
+                Accessible.ignored: true
             }
 
             MaterialIcon {

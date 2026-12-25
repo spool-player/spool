@@ -202,6 +202,19 @@ TestCase {
         page.activateRow(page.rows.findIndex(row => row.action === "add"))
         verify(sync.editing)
         const field = findChild(page, "audioFilterField_chain")
+        // The buttons share a line: across with Left and Right, off it with Up.
+        const buttons = page.formButtons
+        page.formControls()[page.fields.length - 1].forceActiveFocus()
+        page.moveForm(1)
+        verify(buttons[0].activeFocus)
+        keyClick(Qt.Key_Right)
+        verify(buttons[1].activeFocus)
+        keyClick(Qt.Key_Left)
+        keyClick(Qt.Key_Left)
+        verify(buttons[0].activeFocus)
+        keyClick(Qt.Key_Right)
+        keyClick(Qt.Key_Up)
+        verify(!buttons.some(button => button.activeFocus))
         field.text = "amovie=forbidden"
         page.save()
         compare(page.issue, "Unsupported audio filter")

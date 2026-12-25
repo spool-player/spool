@@ -108,6 +108,11 @@ TestCase {
         for (let i = 0; i < 12 && !back.activeFocus; ++i)
             page.routeKey(Qt.Key_Up, "press", false)
         verify(back.activeFocus)
+        // Closing the list goes back to the row that opened it, notice or not.
+        page.activateRow(list.model.indexOf("preset"))
+        verify(page.advancedExpanded)
+        verify(page.back())
+        compare(list.model[list.currentIndex], "preset")
         sync.audioLibraryNotice = ""
         metrics.viewportWidth = before[0]
         metrics.viewportHeight = before[1]

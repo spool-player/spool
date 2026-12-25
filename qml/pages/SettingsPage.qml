@@ -172,8 +172,10 @@ FocusScope {
                                                          "key": row.dependsOnKey
                                                      })) !== String(row.dependsOnValue)) {
             const prerequisite = rowsByKey[row.dependsOnKey]
-            return qsTr("Requires %1: %2").arg(prerequisite ? prerequisite.title : row.dependsOnKey).arg(
-                        row.dependsOnValue) + ". Open that setting to change it."
+            const toggle = prerequisite && prerequisite.type === "toggle"
+            return qsTr("Requires %1: %2. Open that setting to change it.").arg(prerequisite ? prerequisite.title :
+                                                                                               row.dependsOnKey).arg(
+                        !toggle ? row.dependsOnValue : row.dependsOnValue === "true" ? qsTr("On") : qsTr("Off"))
         }
         if (!rowAvailable(row))
             return row.categoryId === "downloads" ? qsTr(
@@ -618,7 +620,8 @@ FocusScope {
 
     // Another page or dialog lies behind the row.
     function opensPage(row) {
-        return row.type === "index" || ["action/settingsSync", "action/watchHistory", "settings/audioFilters",
+        return row.type === "index" || ["action/downloadDestination", "action/mobileDownloadDestination",
+                                        "action/settingsSync", "action/watchHistory", "settings/audioFilters",
                                         "action/downloads", "action/accounts", "action/providers",
                                         "action/openSourceNotices", "action/exportDiagnostics",
                                         "action/subtitleSettings", "action/manageCertificates"].includes(row.key)

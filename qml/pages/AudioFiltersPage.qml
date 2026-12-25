@@ -206,7 +206,7 @@ FocusScope {
             action: "select",
             id: filter.id,
             label: filter.name,
-            icon: filter.starred ? "star" : "",
+            mark: filter.starred ? "star" : "",
             value: showingLibrary ? "" : filter.enabled ? qsTr("On") : qsTr("Off"),
             detail: filter.syncNote || qsTranslate("AudioFilters", filter.description || "")
         }))
@@ -231,7 +231,7 @@ FocusScope {
         filters.push({
                          action: "add",
                          label: qsTr("New filter"),
-                         icon: "add"
+                         heading: qsTr("Add a filter")
                      })
         filters.push({
                          action: "code",
@@ -658,11 +658,13 @@ FocusScope {
             view.contentY = Math.min(bottom - view.height, Math.max(0, view.contentHeight - view.height))
     }
 
+    readonly property var formButtons: [saveButton, cancelButton, reorderMainButton, reorderFinalizerButton]
+
     function formControls() {
         const controls = []
         for (let i = 0; i < fieldRepeater.count; ++i)
             controls.push(fieldRepeater.itemAt(i))
-        return controls.concat([reorderMainButton, reorderFinalizerButton, saveButton, cancelButton])
+        return controls.concat(formButtons)
     }
 
     function openSteps(key) {
@@ -680,10 +682,18 @@ FocusScope {
         InputKeys.focus(menu)
     }
 
-    function moveForm(direction) {
+    // Up and Down pass over the buttons beside the focused one, which Left and
+    // Right (alongLine) walk through.
+    function moveForm(direction, alongLine) {
         const controls = submission ? submissionControls() : shareMode.length ? shareControls() : formControls()
-        const index = controls.findIndex(control => control.activeFocus)
-        const target = controls[Math.max(0, Math.min(index + direction, controls.length - 1))]
+        const index = controls.findIndex(control => control.activeFocus || control.editing)
+        const line = control => formButtons.includes(control) ? control.y : -1
+        let next = Math.max(0, index + direction)
+        while (!alongLine && line(controls[index]) >= 0 && line(controls[next]) === line(controls[index]))
+            next += direction
+        const target = controls[next]
+        if (!target || alongLine && line(target) < 0)
+            return
         if (submission) {
             reveal(submissionView, target)
         } else if (!shareMode.length) {
@@ -768,10 +778,11 @@ FocusScope {
         }
         if ((!draft || stepField >= 0) && !shareMode.length && !submission)
             return menu.routeKey(key, phase, repeat)
-        if (key !== Qt.Key_Up && key !== Qt.Key_Down)
+        const alongLine = InputKeys.isHorizontal(key) && formButtons.some(button => button.activeFocus)
+        if (key !== Qt.Key_Up && key !== Qt.Key_Down && !alongLine)
             return false
         if (phase === "press")
-            moveForm(key === Qt.Key_Up ? -1 : 1)
+            moveForm(key === Qt.Key_Up || key === Qt.Key_Left ? -1 : 1, alongLine)
         return true
     }
 
@@ -837,26 +848,38 @@ FocusScope {
             entryProvider: index => root.rows[index]
             onAccepted: index => root.activateRow(index)
             onEdgeUp: InputKeys.focus(root.backButton)
-            delegate: SettingRow {
+            delegate: Column {
+                id: entry
                 required property int index
                 required property var modelData
+                readonly property bool current: ListView.isCurrentItem && menu.activeFocus
                 width: menu.width
-                title: modelData.label
-                description: modelData.detail || ""
-                valueText: modelData.value || ""
-                iconName: modelData.icon || ""
-                indicatorName: modelData.checked ? "done" : root.openingActions.includes(modelData.action)
-                                                   ? "chevron_right" : ""
-                Accessible.checkable: modelData.checked !== undefined
-                Accessible.checked: Boolean(modelData.checked)
-                enabled: modelData.actionable !== false
-                focus: false
-                focusPolicy: Qt.NoFocus
-                rowFocus: ListView.isCurrentItem && menu.activeFocus
-                onClicked: {
-                    menu.currentIndex = index
-                    InputKeys.focus(menu)
-                    root.activateRow(index)
+
+                GroupHeader {
+                    width: parent.width
+                    height: implicitHeight + Metrics.scaled(24)
+                    visible: title.length > 0
+                    title: entry.modelData.heading || ""
+                }
+                SettingRow {
+                    width: parent.width
+                    title: entry.modelData.label
+                    description: entry.modelData.detail || ""
+                    valueText: entry.modelData.value || ""
+                    markName: entry.modelData.mark || ""
+                    indicatorName: entry.modelData.checked ? "done" : root.openingActions.includes(
+                                                                 entry.modelData.action) ? "chevron_right" : ""
+                    Accessible.checkable: entry.modelData.checked !== undefined
+                    Accessible.checked: Boolean(entry.modelData.checked)
+                    enabled: entry.modelData.actionable !== false
+                    focus: false
+                    focusPolicy: Qt.NoFocus
+                    rowFocus: entry.current
+                    onClicked: {
+                        menu.currentIndex = entry.index
+                        InputKeys.focus(menu)
+                        root.activateRow(entry.index)
+                    }
                 }
             }
         }
@@ -1127,26 +1150,32 @@ FocusScope {
                     }
                 }
 
-                ActionButton {
-                    id: reorderMainButton
-                    text: qsTr("Reorder main filters")
-                    onClicked: root.openSteps("chain")
-                }
-                ActionButton {
-                    id: reorderFinalizerButton
-                    text: qsTr("Reorder finalizer filters")
-                    onClicked: root.openSteps("finalizer")
-                }
-                ActionButton {
-                    id: saveButton
-                    text: qsTr("Save filter")
-                    kind: "primary"
-                    onClicked: root.save()
-                }
-                ActionButton {
-                    id: cancelButton
-                    text: qsTr("Cancel")
-                    onClicked: root.closeEditor(false)
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.topMargin: Metrics.scaled(8)
+                    spacing: Metrics.scaled(10)
+
+                    ActionButton {
+                        id: saveButton
+                        text: qsTr("Save filter")
+                        kind: "primary"
+                        onClicked: root.save()
+                    }
+                    ActionButton {
+                        id: cancelButton
+                        text: qsTr("Cancel")
+                        onClicked: root.closeEditor(false)
+                    }
+                    ActionButton {
+                        id: reorderMainButton
+                        text: qsTr("Reorder main filters")
+                        onClicked: root.openSteps("chain")
+                    }
+                    ActionButton {
+                        id: reorderFinalizerButton
+                        text: qsTr("Reorder finalizer filters")
+                        onClicked: root.openSteps("finalizer")
+                    }
                 }
             }
 

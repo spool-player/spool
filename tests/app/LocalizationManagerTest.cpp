@@ -104,6 +104,9 @@ void unnamedSystemLanguage()
 {
     LocalizationManager manager;
     const QLocale::Language language = QLocale::system().language();
+#ifdef Q_OS_LINUX
+    require(language == QLocale::C, "the test did not get the C locale it asked for");
+#endif
     const QString label = manager.displayNameFor(QStringLiteral("system"));
     if (language == QLocale::C || language == QLocale::AnyLanguage)
         require(label == QLatin1String("System default"), "the C locale was shown as a language");
@@ -218,6 +221,8 @@ void switchingSignalsAndLifetime()
 
 SPOOL_TEST_MAIN("localization-manager")
 {
+    // Read once, before the application: a system that names no language.
+    qputenv("LC_ALL", "C.UTF-8");
     QCoreApplication app(argc, argv);
     QTemporaryDir directory;
     require(directory.isValid(), "temporary settings directory was not created");
