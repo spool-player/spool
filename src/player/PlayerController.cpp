@@ -4214,12 +4214,13 @@ void PlayerController::checkBrokenStream()
     const bool waiting = paused
         ? holdsTheGroup
         : !m_fileLoaded || !m_seekDispatchReady || m_buffering || m_seeking || m_networkBufferSeconds < 1.0;
-    // Until the file is open there is no demuxer to ask, only the bytes our
-    // transport puts in order. FFmpeg, which opens the file without it, tells
-    // nothing, and gives up on a silent server by itself.
+    // Until the file is open there is no demuxer to ask, only our transport
+    // for the bytes it had not received before, in whatever order they come.
+    // FFmpeg, which opens the file without it, tells nothing, and gives up on
+    // a silent server by itself.
     const bool told = m_fileLoaded || m_networkMetrics.value(QStringLiteral("active-streams")).toInt() > 0;
-    const double reached = m_fileLoaded ? m_demuxedUntilSeconds
-                                        : m_networkMetrics.value(QStringLiteral("ordered-available-bytes")).toDouble();
+    const double reached
+        = m_fileLoaded ? m_demuxedUntilSeconds : m_networkMetrics.value(QStringLiteral("copy-in-bytes")).toDouble();
     const bool watched = !m_session.live && isHttpUrl(m_session.url) && !m_scrubbing && told
         && QGuiApplication::applicationState() > Qt::ApplicationHidden;
     if (!m_streamStall.update(m_stallClock ? m_stallClock() : QDeadlineTimer::current().deadline(), watched && waiting,
@@ -5371,8 +5372,11 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     << "reason=" << endFileReason << endFileReasonName(endFileReason) << "error=" << endFileError
                     << (endFileError < 0 ? mpv_error_string(endFileError) : "");
             if (failed) {
-                m_errorText
-                    = QStringLiteral("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(endFileError)));
+                // Loading fails when the stream does not open. A file that came
+                // and cannot be played has an error of its own.
+                m_errorText = endFileError == MPV_ERROR_LOADING_FAILED && !live && isHttpUrl(m_session.url)
+                    ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
+                    : QStringLiteral("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(endFileError)));
                 // Which stream mpv could not open is the first thing anyone
                 // reading this log wants to know.
                 qWarning() << "player: playback failed method=" << m_session.playMethod

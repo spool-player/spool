@@ -1696,6 +1696,24 @@ void theNextItemThatBreaksShowsTheDialog()
     }
 }
 
+// Nothing was sent, so the file is not to blame.
+void aStreamThatNeverOpensIsNoBadFile()
+{
+    QString gone;
+    {
+        QTcpServer server;
+        require(server.listen(QHostAddress::LocalHost), "a port is free");
+        gone = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+    }
+    Fixture f(false, false, false, { gone });
+    f.mode(f.den, "play");
+    f.configure(f.den, "setUrl", { { QStringLiteral("url"), gone + QStringLiteral("/film.wav") } });
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    f.app->playItemId(a);
+    waitUntil([&] { return !f.problem().isEmpty(); }, "a stream that cannot be opened is explained");
+    require(saysTheStreamBroke(f, a), "in the words for a stream, not for a file");
+}
+
 // What nobody watches does not leave a dialog behind: music that goes on in the
 // mini player, and what another device plays here, until somebody takes over.
 void nobodyWatchingGetsNoDialog()
@@ -1879,7 +1897,7 @@ SPOOL_TEST_MAIN("play-problem")
         everyFailureHasOneAnswer, leavingThePageCallsThePlayOff, aCalledOffPlaySaysNothing, aPressUntilTheFirstPicture,
         aFailedSignInForgetsThePlay, aGroupPlaysFromItsOwnServer, oneMessageWhoeverAsked, tryAgainRepeatsWhatWasRefused,
         theFixOutlivesLaterRefusals, aStreamThatBreaksShowsTheDialog, theNextItemThatBreaksShowsTheDialog,
-        nobodyWatchingGetsNoDialog, aDeadStreamDoesNotHoldTheGroup };
+        aStreamThatNeverOpensIsNoBadFile, nobodyWatchingGetsNoDialog, aDeadStreamDoesNotHoldTheGroup };
     for (const auto run : cases)
         run();
     std::cout << "play-problem: one explained answer per failed Play, kept until it no longer holds\n";

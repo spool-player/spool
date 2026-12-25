@@ -2140,7 +2140,7 @@ void arrivingDataKeepsAStartAndASeekAlive(const QString& directory, NativeAppWin
                 waitUntil(
                     [&] {
                         PlayerControllerTestAccess::pollNetwork(w.player);
-                        return w.player.networkMetrics().value(QStringLiteral("ordered-available-bytes")).toLongLong()
+                        return w.player.networkMetrics().value(QStringLiteral("copy-in-bytes")).toLongLong()
                             >= step * 40;
                     },
                     "a little more of the index arrives");
