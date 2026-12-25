@@ -50,7 +50,13 @@ TestCase {
         property var bufferingPrompt: ({})
         property real upNextRemainingSeconds: 0
         property string sleepTimerMode: "off"
-        property int sleepTimerMinutes: 0
+        function setSleepTimerMinutes(minutes) {
+            sleepTimerMode = minutes < 0 ? "afterCurrent" : minutes > 0 ? "timed" : "off"
+            sleepTimerRemainingSeconds = Math.max(0, minutes * 60)
+        }
+        function extendSleepTimer() {
+            sleepTimerRemainingSeconds += 900
+        }
         property int sleepTimerRemainingSeconds: 0
         function streamingQualityOptions() {
             return []
@@ -98,6 +104,7 @@ TestCase {
 
     QtObject {
         id: settings
+        property var settingsSchema: []
         property var values: ({
                                   "playback/showVolumeSlider": true
                               })
@@ -156,6 +163,7 @@ TestCase {
 
     QtObject {
         id: player
+        property bool hdrPlayback: false
         property bool sessionActive: true
         property bool fileLoaded: true
         property bool live: false
@@ -433,6 +441,7 @@ TestCase {
         testCase.width = 1440
         testCase.height = 900
 
+        app.setSleepTimerMinutes(0)
         app.playingItemId = "mov-01"
         app.playbackTransition = false
         app.playbackRetrying = false
@@ -1298,6 +1307,89 @@ TestCase {
         verify(!overlay.debugOptions.some(o => o.action === "shuffle"), "group session hides Shuffle")
     }
 
+    function test_sleepChoicesAndRunningTimer() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.openMenu("sleep")
+        compare(overlay.menuOptions.map(o => o.label), ["End of this item", "15 minutes", "30 minutes", "45 minutes",
+                                                        "60 minutes", "90 minutes", "2 hours", "3 hours", "4 hours"])
+        overlay.activateMenuItem(8)
+        compare(app.sleepTimerRemainingSeconds, 14400)
+        app.sleepTimerRemainingSeconds -= 12
+        overlay.openMenu("sleep")
+        compare(overlay.menuOptions.map(o => o.label), ["Add 15 minutes", "Turn off"])
+        compare(overlay.menuDetail(0), "3:59:48 remaining")
+        overlay.activateMenuItem(0)
+        compare(app.sleepTimerRemainingSeconds, 15288)
+        overlay.openMenu("sleep")
+        waitForRendering(overlay)
+        verify(overlay.routeKey(Qt.Key_Down, "press", false))
+        // AppController notifies the mode and remaining time together every second.
+        app.sleepTimerRemainingSeconds--
+        app.sleepTimerModeChanged()
+        compare(overlay.menuDetail(0), "4:14:47 remaining")
+        waitForRendering(overlay)
+        overlay.activate()
+        compare(app.sleepTimerMode, "off")
+        overlay.openMenu("sleep")
+        overlay.activateMenuItem(0)
+        compare(app.sleepTimerMode, "afterCurrent")
+        overlay.openMenu("sleep")
+        compare(overlay.menuOptions.map(o => o.label), ["Turn off"])
+        overlay.activateMenuItem(0)
+        compare(app.sleepTimerMode, "off")
+    }
+
+    function test_colourKeys() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const trigger = (key, setting, action) => {
+            settings[setting] = action
+            overlay.routeKey(key, "press", false)
+            overlay.routeKey(key, "release", false)
+            settings[setting] = ""
+        }
+        trigger(Qt.Key_Red, "redButtonAction", "mute")
+        verify(player.muted)
+        player.audioPassthroughEnabled = true
+        trigger(Qt.Key_Red, "redButtonAction", "mute")
+        verify(player.muted)
+        trigger(Qt.Key_Green, "greenButtonAction", "showInfo")
+        verify(player.debugOsdVisible)
+        trigger(Qt.Key_Green, "greenButtonAction", "showInfo")
+        trigger(Qt.Key_Yellow, "yellowButtonAction", "sleep")
+        compare(overlay.menuKind, "sleep")
+        overlay.closeMenu()
+        capabilities.groupPlayback = true
+        group.enabled = true
+        trigger(Qt.Key_Yellow, "yellowButtonAction", "sleep")
+        compare(overlay.menuKind, "")
+        trigger(Qt.Key_Blue, "blueButtonAction", "subtitleSettings")
+        verify(overlay.subtitleSettingsVisible)
+    }
+
+    function test_touchFullscreenNeedsDesktopWindow() {
+        const touch = Platform.touchscreen
+        const desktop = Platform.hasDesktopPointer
+        try {
+            Platform.touchscreen = true
+            Platform.hasDesktopPointer = true
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            overlay.actionIndex = overlay.barActions.indexOf("fullscreen")
+            verify(overlay.actionIndex >= 0)
+            overlay.activateAction()
+            verify(nativeWindow.fullScreen)
+            verify(overlay.back())
+            verify(!nativeWindow.fullScreen)
+            Platform.hasDesktopPointer = false
+            verify(!overlay.utilityActions.includes("fullscreen"))
+            overlay.toggleFullScreen()
+            verify(!nativeWindow.fullScreen)
+        } finally {
+            Platform.touchscreen = touch
+            Platform.hasDesktopPointer = desktop
+            nativeWindow.fullScreen = false
+        }
+    }
+
     function test_noGuideWithoutLiveTv() {
         capabilities.liveTv = false
         player.live = true
@@ -1526,6 +1618,7 @@ TestCase {
             return
         const previousTv = Platform.isTV
         const previousTouch = Platform.touchscreen
+        const previousDesktop = Platform.hasDesktopPointer
         const previousZoom = ThemeModule.Metrics.zoomPercent
         const previousW = testCase.width
         const previousH = testCase.height
@@ -1533,6 +1626,7 @@ TestCase {
         function capture(name, w, h, zoom, isTv, isTouch, setupFn) {
             Platform.isTV = isTv
             Platform.touchscreen = isTouch
+            Platform.hasDesktopPointer = !isTv && !isTouch
             ThemeModule.Metrics.viewportWidth = w
             ThemeModule.Metrics.viewportHeight = h
             ThemeModule.Metrics.zoomPercent = zoom
@@ -1578,6 +1672,20 @@ TestCase {
                 playQueue.shuffled = true
                 ov.openMenu("debug")
             })
+
+            for (const tv of [false, true]) {
+                const name = tv ? "sleep-tv-1920x1080" : "sleep-phone-412x915"
+                capture(name, tv ? 1920 : 412, tv ? 1080 : 915, 100, tv, !tv, ov => ov.openMenu("sleep"))
+                capture(name + "-end", tv ? 1920 : 412, tv ? 1080 : 915, 100, tv, !tv, ov => {
+                    ov.openMenu("sleep")
+                    waitForRendering(ov)
+                    for (let i = 1; i < ov.menuOptions.length; ++i)
+                        verify(ov.routeKey(Qt.Key_Down, "press", false))
+                })
+                app.setSleepTimerMinutes(240)
+                capture(name + "-running", tv ? 1920 : 412, tv ? 1080 : 915, 100, tv, !tv, ov => ov.openMenu("sleep"))
+                app.setSleepTimerMinutes(0)
+            }
 
             // Item 4: Live TV Guide button in transport bar
             capture("live-guide-412x915", 412, 915, 100, false, true, function (ov) {
@@ -1648,6 +1756,7 @@ TestCase {
         } finally {
             Platform.isTV = previousTv
             Platform.touchscreen = previousTouch
+            Platform.hasDesktopPointer = previousDesktop
             ThemeModule.Metrics.zoomPercent = previousZoom
             ThemeModule.Metrics.viewportWidth = previousW
             ThemeModule.Metrics.viewportHeight = previousH

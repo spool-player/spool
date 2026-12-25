@@ -31,6 +31,9 @@ class DatabaseWorker;
 // how startup tells a wrongly reset database from one the user emptied.
 inline constexpr QLatin1StringView ProviderAccountsKey("providers/accounts/2");
 
+// The plays a source has yet to hear of, by account ID.
+inline constexpr QLatin1StringView PlayOutboxKey("playback/outbox/1");
+
 struct BackupAccount {
     QSet<std::pair<QString, QString>> identities;
     QList<QUrl> origins;

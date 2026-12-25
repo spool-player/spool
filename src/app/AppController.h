@@ -48,6 +48,7 @@ class Catalog;
 class GroupPlaybackController;
 class LibraryPrefetchController;
 class PlaybackSource;
+class PlayOutbox;
 class SourceHub;
 class SettingsSyncController;
 class StreamQualityControl;
@@ -81,7 +82,6 @@ class AppController final : public QObject {
     Q_PROPERTY(QString connectionSpeedDescription READ connectionSpeedDescription NOTIFY streamingQualityChanged)
 
     Q_PROPERTY(QString sleepTimerMode READ sleepTimerMode NOTIFY sleepTimerChanged)
-    Q_PROPERTY(int sleepTimerMinutes READ sleepTimerMinutes NOTIFY sleepTimerChanged)
     Q_PROPERTY(int sleepTimerRemainingSeconds READ sleepTimerRemainingSeconds NOTIFY sleepTimerChanged)
     Q_PROPERTY(Spool::MovieItem upNextItem READ upNextItem NOTIFY upNextItemChanged)
     Q_PROPERTY(QString upNextEpisodeCode READ upNextEpisodeCode NOTIFY upNextItemChanged)
@@ -112,6 +112,11 @@ public:
     void attachSettingsSync(SettingsSyncController *sync)
     {
         m_settingsSync = sync;
+    }
+    // The items a download holds at the source it came from, the one chosen first.
+    void setDownloadOrigins(std::function<QStringList(const QString& itemId)> origins)
+    {
+        m_downloadOrigins = std::move(origins);
     }
     void attachRemoteTargets(RemoteTargetsController *targets)
     {
@@ -235,12 +240,9 @@ public:
     Q_INVOKABLE void playQueueItem(int index);
     Q_INVOKABLE void setRepeatMode(const QString& mode);
     QString sleepTimerMode() const;
-    int sleepTimerMinutes() const
-    {
-        return m_playbackStopPolicy.durationMinutes();
-    }
     int sleepTimerRemainingSeconds() const;
     Q_INVOKABLE void setSleepTimerMinutes(int minutes);
+    Q_INVOKABLE void extendSleepTimer();
     Q_INVOKABLE void stopAfterCurrentItem();
     const MovieItem& upNextItem() const
     {
@@ -563,6 +565,8 @@ private:
     SettingsSyncController *m_settingsSync = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     UserItemStateController *m_itemState = nullptr;
+    PlayOutbox *m_outbox = nullptr;
+    std::function<QStringList(const QString&)> m_downloadOrigins;
     SearchController *m_search = nullptr;
     LibraryListModel m_libraries;
     bool m_librariesLoading = false;

@@ -1303,6 +1303,7 @@ int main(int argc, char **argv)
     appController = controller.get();
     if (!databaseInitError.isEmpty())
         controller->setStartupError(databaseInitError);
+    controller->setDownloadOrigins([&downloads](const QString& id) { return downloads.originItemIds(id); });
     // The support report's provider sections, read when the viewer opens the
     // export; cleared before the registry, store and settings go away.
     Spool::Diagnostics::Report::setSection(QStringLiteral("providers"), [&providers, &store] {

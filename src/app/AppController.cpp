@@ -21,6 +21,7 @@
 #include "HomeModelController.h"
 #include "LibraryPrefetchController.h"
 #include "LibraryQuery.h"
+#include "PlayOutbox.h"
 #include "SearchController.h"
 #include "SettingsController.h"
 #include "SettingsSchema.h"
@@ -228,6 +229,24 @@ AppController::AppController(
     m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);
     m_itemState = new UserItemStateController(provider->itemState(), m_ledger, m_catalog, this, player->reporter());
+    m_outbox = new PlayOutbox(database, provider, m_itemState, this);
+    connect(player->reporter(), &PlaybackReporter::reached, m_outbox, [this](PastPlay play, quint64 reportId) {
+        // A download is reported to the library on this device only.
+        const QStringList origins = m_downloadOrigins ? m_downloadOrigins(play.itemId) : QStringList {};
+        if (origins.isEmpty() && reportId) {
+            // The watched mark is a write of its own, after the stop.
+            if (play.played)
+                play.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
+            m_outbox->add(play, reportId);
+        }
+        for (const QString& id : play.played ? origins : origins.mid(0, 1))
+            m_outbox->add({ id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played });
+    });
+    connect(m_itemState, &UserItemStateController::playUnsent, m_outbox, &PlayOutbox::add);
+    connect(m_itemState, &UserItemStateController::playSuperseded, m_outbox, &PlayOutbox::remove);
+    connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);
+    connect(m_player, &PlayerController::sessionActiveChanged, m_outbox,
+        [this] { m_outbox->setHeld(m_shuttingDown || m_player->sessionActive()); });
     connect(m_itemState, &UserItemStateController::playbackStopped, m_home, &HomeModelController::notePlaybackStopped);
     connect(
         m_itemState, &UserItemStateController::playbackRowsStale, m_home, &HomeModelController::refreshPlaybackRows);
@@ -311,6 +330,7 @@ AppController::AppController(
             }
             const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
             if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs) {
+                m_outbox->send();
                 m_itemState->refreshFromSource();
                 m_prefetch->expirePages();
                 m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
@@ -1499,6 +1519,12 @@ void AppController::setSleepTimerMinutes(int minutes)
     emit sleepTimerChanged();
 }
 
+void AppController::extendSleepTimer()
+{
+    if (m_playbackStopPolicy.extend(m_sleepTimerClock.elapsed()))
+        emit sleepTimerChanged();
+}
+
 void AppController::stopAfterCurrentItem()
 {
     if (inGroup() || !m_player->sessionActive()
@@ -2200,13 +2226,20 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     }
     session.repeatMode = inGroup() ? QString() : m_playQueue->repeatMode();
     session.shuffled = m_playQueue->shuffled();
+    session.albumInOrder = m_playQueue->albumInOrder();
     m_activeMediaSourceId = session.mediaSourceId;
     m_activeSourceBitrate = session.sourceBitrate;
     m_activeSourceHeight = session.sourceHeight;
     m_activeSourceWidth = session.sourceWidth;
     m_activePlayMethod = session.playMethod;
-    const int fileAudioDelayMs = restartActive ? m_player->fileAudioDelayMs() : 0;
-    const int subtitleDelayMs = restartActive ? m_player->subtitleDelayMs() : 0;
+    // Both file delays survive a quality change and follow episodes of the same
+    // series until playback stops. At EOF the player closes before the next start.
+    const bool keepDelays = restartActive
+        || ((m_player->sessionActive() || (m_attempt && m_attempt->afterEnd))
+            && m_player->playbackItemId() == m_historyPlaybackItem.id && playItem.itemType == QStringLiteral("Episode")
+            && !playItem.seriesId.isEmpty() && playItem.seriesId == m_historyPlaybackItem.seriesId);
+    const int fileAudioDelayMs = keepDelays ? m_player->fileAudioDelayMs() : 0;
+    const int subtitleDelayMs = keepDelays ? m_player->subtitleDelayMs() : 0;
     // Network replies may run before the timer event after a blocked loop.
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation) || stopIfSleepTimerExpired())
         co_return;
@@ -2226,6 +2259,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     session.initialMute = initialMute;
     session.autoAdvance = autoAdvance;
     session.played = playItem.played;
+    session.datePlayed = playItem.datePlayed;
     m_activePlaybackLive = session.live;
     if (session.live)
         m_retryPositionTicks = 0;
@@ -2248,7 +2282,8 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     emit playbackSourcesChanged();
     m_historyPlaybackAccount = m_playingAccountId;
     m_historyPlaybackItem = playItem;
-    if (restartActive) {
+    m_outbox->begin(m_downloadOrigins ? m_downloadOrigins(playItem.id) : QStringList {});
+    if (keepDelays) {
         m_player->setFileAudioDelayMs(fileAudioDelayMs);
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return;

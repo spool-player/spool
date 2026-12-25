@@ -234,6 +234,21 @@ Item {
         case "queueNext":
             overlay.playNext()
             break
+        case "mute":
+            if (overlay.player.audioPassthroughEnabled)
+                return false
+            overlay.player.toggleMuted()
+            break
+        case "subtitleSettings":
+            if (overlay.audioOnly)
+                return false
+            overlay.openSubtitleSettings()
+            break
+        case "sleep":
+            if (overlay.syncPlayActive)
+                return false
+            overlay.openMenu("sleep")
+            break
         case "guide":
             if (!overlay.guideAvailable)
                 return false
