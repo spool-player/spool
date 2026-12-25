@@ -229,6 +229,7 @@ namespace {
     constexpr uint64_t kSeekReply = 0x736b000000000000ULL;
     constexpr uint64_t kQueuedSetReply = 0x7173000000000000ULL;
     constexpr uint64_t kVolumeSetReply = 0x766f000000000000ULL;
+    constexpr uint64_t kTrackSetReply = 0x7473000000000000ULL;
     constexpr uint64_t kFullscreenObservation = 0x666f000000000000ULL;
     constexpr uint64_t kOutputDiagnosticObservation = 0x6f64000000000000ULL;
     constexpr uint64_t kPictureReply = 0x7063000000000000ULL;
@@ -2958,10 +2959,10 @@ void PlayerController::setPictureMode(const QString& mode)
 void PlayerController::selectSecondarySubtitle(int index)
 {
     const auto command = m_tracks.secondarySubtitleCommand(index);
-    if (!command || !mpvCommand(*command))
+    if (!command || !mpvCommand(*command, kTrackSetReply | ++m_trackSetSerial))
         return;
     const bool wasDual = secondarySubtitleIndex() > 0;
-    m_tracks.applySecondarySubtitleSelection(index);
+    m_tracks.applySecondarySubtitleSelection(index, m_trackSetSerial);
     auto *handle = m_mpvLifecycle.handle();
     if (wasDual != (index > 0)) {
         // Only change layout. Reapplying the entire profile here would overwrite
@@ -3107,13 +3108,13 @@ bool PlayerController::applyTrackSelection(TrackKind kind, int index, bool overr
         && (index == 0 || index == secondarySubtitleIndex()))
         selectSecondarySubtitle(0);
     const auto command = kind == TrackKind::Audio ? m_tracks.audioCommand(index) : m_tracks.subtitleCommand(index);
-    if (!command || !mpvCommand(*command))
+    if (!command || !mpvCommand(*command, kTrackSetReply | ++m_trackSetSerial))
         return false;
     if (kind == TrackKind::Audio) {
-        m_tracks.applyAudioSelection(index);
+        m_tracks.applyAudioSelection(index, m_trackSetSerial);
         platformAudioTrackChanged(index);
     } else {
-        m_tracks.applySubtitleSelection(index);
+        m_tracks.applySubtitleSelection(index, m_trackSetSerial);
         if (!m_tracks.subtitlesEnabled()) {
             m_window->clearOverlay();
         } else {
@@ -4698,6 +4699,11 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 if (serial == m_volumeSerial)
                     m_volumePendingGeneration.reset();
             });
+            break;
+        }
+        if ((event->reply_userdata & kMpvReplyKindMask) == kTrackSetReply) {
+            const quint64 request = event->reply_userdata & kMpvReplySerialMask;
+            postMpvEvent(generation, [this, request] { m_tracks.selectionAnswered(request); });
             break;
         }
         if ((event->reply_userdata & kMpvReplyKindMask) == kSeekReply) {

@@ -24,9 +24,10 @@ public:
         return m_secondarySubtitleIndex;
     }
     std::optional<QByteArrayList> secondarySubtitleCommand(int index) const;
-    void applySecondarySubtitleSelection(int index)
+    void applySecondarySubtitleSelection(int index, quint64 request = 0)
     {
         m_secondarySubtitleIndex = index;
+        m_secondaryRequest = request;
     }
     QStringList audioTracks() const;
     int selectedAudioIndex() const;
@@ -81,8 +82,11 @@ public:
 
     std::optional<QByteArrayList> subtitleCommand(int index) const;
     std::optional<QByteArrayList> audioCommand(int index) const;
-    void applySubtitleSelection(int index);
-    void applyAudioSelection(int index);
+    // With the number of the request to mpv, the choice stands until mpv has
+    // answered it: a track list from before that names the track of before.
+    void applySubtitleSelection(int index, quint64 request = 0);
+    void applyAudioSelection(int index, quint64 request = 0);
+    void selectionAnswered(quint64 request);
 
 private:
     const QList<SeriesTrackPreference>& trackPreferences(TrackKind kind) const;
@@ -103,6 +107,10 @@ private:
     // The row mpv shows itself, 0 for none; empty until it lists its tracks.
     std::optional<int> m_shownSubtitle;
     int m_secondarySubtitleIndex = 0;
+    // The last choice of each kind that mpv has not answered, 0 for none.
+    quint64 m_audioRequest = 0;
+    quint64 m_subtitleRequest = 0;
+    quint64 m_secondaryRequest = 0;
     QStringList m_audioTracks;
     QList<int> m_audioIds;
     QList<int> m_audioStreams;
