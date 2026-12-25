@@ -1596,6 +1596,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         tests/ExtensionIntegration.h tests/ArtworkIntegration.h tests/HomeSearchFixture.h
         tests/player/MpvVideoItemTest.cpp tests/player/MpvFullscreenTest.cpp tests/player/PlayerControllerTest.cpp
         tests/player/PlayerQuitHiddenTest.cpp
+        tests/player/PlayerStuckCoreTest.cpp
         tests/player/PlayerSetupBenchmark.cpp tests/e2e/AppJourneyTest.cpp tests/e2e/AppJourneyEmbyTest.cpp
         tests/e2e/AppJourneyQuitCrashTest.cpp
         tests/e2e/MediaBrowserFixture.cpp)
