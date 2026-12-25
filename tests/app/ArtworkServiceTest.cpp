@@ -2,11 +2,14 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "app/ArtworkScheduling.h"
+#include "player/MpvCore.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QDirIterator>
+#include <QElapsedTimer>
+#include <QFile>
 #include <QHash>
 #include <QHttp1Configuration>
 #include <QImage>
@@ -17,6 +20,13 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+#include <clocale>
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -529,6 +539,35 @@ int getsAfterLateCancel(const QString& name)
     return server.gets(name);
 }
 
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+// A lease stands in for a folder that does not answer: opening the film blocks
+// until its owner gives it back.
+void quitsWhileAThumbnailHangs()
+{
+    std::setlocale(LC_NUMERIC, "C");
+    std::signal(SIGIO, SIG_IGN);
+    QTemporaryDir directory;
+    const QString film = directory.filePath(QStringLiteral("film.mkv"));
+    require(QFile::copy(SpoolTests::fixturePath("tests/fixtures/local-thumbnail.mkv"), film), "a film is in a folder");
+    QFile::setPermissions(film, QFile::ReadOwner | QFile::WriteOwner);
+    const int lease = ::open(QFile::encodeName(film).constData(), O_RDWR);
+    require(lease >= 0 && ::fcntl(lease, F_SETLEASE, F_WRLCK) == 0, "the folder stops answering");
+    auto service = std::make_unique<ArtworkService>(
+        directory.filePath(QStringLiteral("cache")), 1024 * 1024, 1024 * 1024, 1, nullptr);
+    QUrl url = QUrl::fromLocalFile(film);
+    url.setScheme(QStringLiteral("spool-thumbnail"));
+    const auto responses = request(*service, { url.toString() });
+    SpoolTests::waitUntil([&] { return ::fcntl(lease, F_GETLEASE) != F_WRLCK; }, "the thumbnail opens the film");
+    QElapsedTimer clock;
+    clock.start();
+    service.reset();
+    require(clock.elapsed() < 1000, "a thumbnail that hangs does not hold up the end of the app");
+    ::fcntl(lease, F_SETLEASE, F_UNLCK);
+    ::close(lease);
+    require(MpvCore::threads().waitForDone(SpoolTests::kHangGuardMs), "it ends once the folder answers");
+}
+#endif
+
 } // namespace
 
 SPOOL_TEST_MAIN("artwork-service")
@@ -548,6 +587,9 @@ SPOOL_TEST_MAIN("artwork-service")
     cancelledJoinReleasesItsSlot();
     require(getsAfterLateCancel(QStringLiteral("late")) == 1, "bytes fetched for a cancelled tile are kept");
     require(getsAfterLateCancel(QStringLiteral("missing-late")) == 2, "a failed fetch leaves nothing cached");
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    quitsWhileAThumbnailHangs();
+#endif
     std::cout << "artwork-service: cancellation, FIFO fairness, bounded prefetch, delivery ticks, credential policy "
                  "and one fetch per poster passed\n";
     return 0;

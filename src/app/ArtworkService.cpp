@@ -1,8 +1,10 @@
 #include "ArtworkService.h"
+#include "../common/AsyncTask.h"
 #include "../common/HttpRequest.h"
 #include "../common/StorageSpace.h"
 #include "../common/TlsTrust.h"
 #include "../platform/PlatformSettingsPolicy.h"
+#include "../player/MpvCore.h"
 #include "ArtworkConcurrency.h"
 #include "ArtworkImageProvider.h"
 #include "LocalThumbnail.h"
@@ -761,8 +763,8 @@ ArtworkService::ArtworkService(QString cacheRoot, qint64 networkCacheBytes, int 
 {
     m_decodePool.setMaxThreadCount(std::max(1, decodeThreads));
     m_decodePool.setExpiryTimeout(30000);
-    m_thumbnailPool.setMaxThreadCount(1);
-    m_thumbnailPool.setExpiryTimeout(1000);
+    m_thumbnailPool->setMaxThreadCount(1);
+    m_thumbnailPool->setExpiryTimeout(1000);
     m_timingBatchTimer.setSingleShot(true);
     m_timingBatchTimer.setInterval(120);
     connect(&m_timingBatchTimer, &QTimer::timeout, this, &ArtworkService::flushTimingBatch);
@@ -793,7 +795,10 @@ ArtworkService::~ArtworkService()
     m_workerThread.quit();
     m_workerThread.wait();
     m_decodePool.waitForDone();
-    m_thumbnailPool.waitForDone();
+    // A folder that no longer answers must not hold up the app's end. mpv's
+    // threads wait for it as long as for a core.
+    m_closing->store(true);
+    MpvCore::threads().start([pool = m_thumbnailPool.release()] { delete pool; });
 }
 
 QString ArtworkService::url(const QVariant& value, const QString& kind, int width) const
@@ -1070,7 +1075,7 @@ void ArtworkService::clearCache()
     invokeWorker([](ArtworkFetchWorker *worker) { worker->clearCache(); });
     // The thumbnail pool has one thread. Run behind any last writer.
     if (!m_thumbnailDirectory.isEmpty())
-        m_thumbnailPool.start([directory = m_thumbnailDirectory] { QDir(directory).removeRecursively(); });
+        m_thumbnailPool->start([directory = m_thumbnailDirectory] { QDir(directory).removeRecursively(); });
 }
 
 void ArtworkService::releaseMemory(bool aggressive)
@@ -1133,23 +1138,29 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
     if (url.scheme() == QLatin1String("spool-thumbnail")) {
         const auto cancelled = response->cancellation();
         const qint64 queued = monotonicNs();
-        m_thumbnailPool.start(QRunnable::create([this, cancelled, requestId, key, url, queued] {
-            if (cancelled->load())
-                return;
-            const qint64 started = monotonicNs();
+        struct Thumbnail {
+            QByteArray bytes;
             QString error;
-            QByteArray bytes = localThumbnail(url, m_thumbnailDirectory, error);
-            const qint64 fetched = monotonicNs() - started;
-            if (error.isEmpty() && !cancelled->load())
-                m_byteCache->insert(key, bytes);
-            QMetaObject::invokeMethod(
-                this,
-                [this, requestId, bytes = std::move(bytes), error = std::move(error), queued, started,
-                    fetched]() mutable {
-                    handleRenderFetched(requestId, std::move(bytes), std::move(error), true, started - queued, fetched);
-                },
-                Qt::QueuedConnection);
-        }));
+            qint64 started = 0;
+            qint64 fetched = 0;
+        };
+        Async::background(
+            [cancelled, closing = m_closing, key, url, directory = m_thumbnailDirectory, cache = m_byteCache] {
+                Thumbnail made;
+                if (cancelled->load() || closing->load())
+                    return made;
+                made.started = monotonicNs();
+                made.bytes = localThumbnail(url, directory, made.error);
+                made.fetched = monotonicNs() - made.started;
+                if (made.error.isEmpty() && !cancelled->load())
+                    cache->insert(key, made.bytes);
+                return made;
+            },
+            m_thumbnailPool.get())
+            .then(this, [this, requestId, queued](const Thumbnail& made) {
+                if (made.started)
+                    handleRenderFetched(requestId, made.bytes, made.error, true, made.started - queued, made.fetched);
+            });
         return requestId;
     }
     invokeWorker([requestId, url = std::move(url), key, headers = std::move(headers), approvedLocal](
