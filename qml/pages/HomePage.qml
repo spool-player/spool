@@ -173,6 +173,11 @@ FocusScope {
                             }, App, shell, section ? section.model : null, index)
     }
 
+    function focusInitial() {
+        if (initialLoading || !rows.focusPreferred("libraries"))
+            edgeUp()
+    }
+
     // Controls above the rows remain reachable even while the first load is pending.
     function edgeUp() {
         if (accountsButton.visible)
@@ -350,6 +355,7 @@ FocusScope {
     Column {
         anchors.centerIn: parent
         visible: root.initialLoading
+        focus: root.initialLoading
         spacing: Metrics.scaled(16)
         BusySpinner {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -383,7 +389,7 @@ FocusScope {
         onRefreshRequested: App.refreshHome()
         contextReturnRoute: "home"
         measureFirstRow: true
-        focus: true
+        focus: !root.initialLoading
 
         onEdgeUp: root.edgeUp()
         onEdgeDown: root.edgeDown()

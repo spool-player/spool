@@ -428,7 +428,12 @@ KeyRouter {
     // since left the screen.
     function inputFocusLost() {
         const item = root.Window.window ? root.Window.window.activeFocusItem : null
-        if (!item || !item.visible)
+        if (!item || !item.visible || !item.enabled)
+            return true
+        if (routeStack.activeFocus && activePage && !activePage.activeFocus)
+            return true
+        // A disabled child can leave focus on its scope with no control selected.
+        if (item === activePage && activePage.focusInitial)
             return true
         for (let above = root.parent; above; above = above.parent) {
             if (above === item)
@@ -457,11 +462,22 @@ KeyRouter {
                 return
             hiddenFocusMoved = true
         }
-        // activeTarget is already the shell's answer to where input belongs,
-        // dialog or player or page, so it is the right thing to hand back to.
-        // The stack itself may still remember the page it showed before.
-        const target = activeTarget || navigationTarget
-        InputKeys.focus(target === routeStack && routeStack.activeItem || target)
+        // A focus scope remembers its last child, even a list that has since
+        // emptied and disappeared. Check where focus actually landed.
+        const target = inputTarget === routeStack ? activePage : inputTarget
+        if (target && target.visible && target.enabled)
+            InputKeys.focus(target)
+        // Touch leaves the route selected without focusing any control.
+        if (Metrics.keyboardFocusActive && inputFocusLost()) {
+            if (activePage && activePage.visible && activePage.enabled) {
+                if (activePage.focusInitial)
+                    activePage.focusInitial()
+                else if (target !== activePage)
+                    InputKeys.focus(activePage)
+            }
+            if (inputFocusLost() && navBar.enabled)
+                focusNavBar()
+        }
         // Whatever that came to, Back and the shortcuts need only the shell.
         if (!activeFocus)
             root.forceActiveFocus()
@@ -1304,7 +1320,8 @@ KeyRouter {
         if (page && page.revealHeader)
             page.revealHeader()
         navigationTarget = navBar
-        InputKeys.focus(navBar)
+        // Focus the button directly. Focusing the bar first can restore Open
+        // just as leaving a text field is re-enabling it.
         navBar.focusCurrent()
     }
 

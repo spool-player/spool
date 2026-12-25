@@ -620,6 +620,53 @@ TestCase {
         verify(stack.activeFocus)
     }
 
+    // Turning off the last source leaves Home remembering an empty, hidden list.
+    Component {
+        id: rememberedItem
+        Item {}
+    }
+    function test_emptyHomeReturnsToTheBar_data() {
+        return [
+                    {
+                        tag: "hidden",
+                        visible: false
+                    },
+                    {
+                        tag: "disabled",
+                        visible: true
+                    }
+                ]
+    }
+    function test_emptyHomeReturnsToTheBar(data) {
+        const shell = openShell(false)
+        const bar = findChild(shell, "shellNavigationBar")
+        const home = shell.activePage
+        const item = createTemporaryObject(rememberedItem, home)
+        item.forceActiveFocus()
+        shell.pushRoute("settings")
+        tryCompare(shell, "chromeRoute", "settings")
+        item.visible = data.visible
+        item.enabled = !data.visible
+        keyClick(Qt.Key_Back)
+        tryCompare(shell, "chromeRoute", "home")
+        tryCompare(bar, "activeFocus", true)
+        verify(focusItem().visible && focusItem().enabled)
+        keyClick(Qt.Key_Right)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => shell.chromeRoute !== "home")
+    }
+
+    function test_focusLeavesAPageUnderneath() {
+        const shell = openShell(false)
+        const home = shell.activePage
+        shell.pushRoute("settings")
+        tryCompare(shell, "chromeRoute", "settings")
+        home.parent.visible = true
+        home.forceActiveFocus()
+        verify(home.visible && home.activeFocus)
+        tryVerify(() => shell.activePage.activeFocus)
+    }
+
     function test_aHiddenItemThatInsistsKeepsNoKeyFromTheShell() {
         const shell = openShell(false)
         shell.pushRoute("settings")
@@ -652,6 +699,17 @@ TestCase {
         shell.pushRoute("settings")
         tryVerify(() => shell.fileDropDialog && shell.activePage && shell.activePage.activeFocus)
         return shell
+    }
+    function test_upFromSettingsSearch() {
+        testCase.width = 280
+        const shell = openDesktopSettings()
+        const bar = findChild(shell, "shellNavigationBar")
+        verify(shell.activePage.openSearch())
+        tryCompare(shell, "textInputActive", true)
+        failOnWarning(/Binding loop.*textInputActive/)
+        keyClick(Qt.Key_Up)
+        tryCompare(bar, "activeFocus", true)
+        compare(shell.textInputActive, false)
     }
     function openFileDialog(shell) {
         keyClick(Qt.Key_O, Qt.ControlModifier)
