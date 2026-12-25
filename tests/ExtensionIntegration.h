@@ -40,6 +40,10 @@ public:
     Q_INVOKABLE void setImmersive(bool) { }
     Q_INVOKABLE void setScreenBrightness(qreal) { }
     Q_INVOKABLE void goHome() { }
+    Q_INVOKABLE QVariantMap browsePlace() const
+    {
+        return {};
+    }
     Q_INVOKABLE void refresh(bool) { }
     Q_INVOKABLE void setMenuItem(const QVariant&) { }
     // Closing the dialog, as AppController does; the test opens it.
@@ -75,6 +79,7 @@ public:
                 << (signedIn ? accountId : accountId + QStringLiteral(" failed")));
     }
 signals:
+    void openSearchKind(QString query, QString kind, QString title);
     void pointerBackRequested();
     void pointerForwardRequested();
     void platformSurfaceExposed(bool);

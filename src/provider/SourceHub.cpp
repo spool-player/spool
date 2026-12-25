@@ -10,8 +10,6 @@
 #include <QCborArray>
 #include <QDateTime>
 #include <QDebug>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QUrlQuery>
@@ -182,8 +180,9 @@ struct SourceHub::SearchRun final : ItemStateFollower {
     SearchUpdate update;
     QSet<QString> unanswered;
     QSet<size_t> unansweredSlots;
-    QSet<QString> atLimit;
-    QSet<QString> episodesAtLimit;
+    QMap<QString, QMap<QString, int>> atLimit;
+    QSet<size_t> answeredSlots;
+    QString rowKind;
     bool answered = false;
 
     // Rank before merging: the best answer wins deterministically and keeps
@@ -1836,9 +1835,6 @@ QString SourceHub::libraryScopeKey() const
 QCoro::Task<PagedMovieItems> SourceHub::fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
     QVariantMap queryOptions, std::optional<QString> cursor, QString scope)
 {
-    if (descriptor.kind == BrowseKind::Search)
-        co_return co_await fetchSearchBrowsePage(
-            std::move(descriptor), startIndex, limit, std::move(cursor), std::move(scope));
     // A genre or studio link has no ID of its own; it belongs to the account
     // whose item it was opened from.
     QString account = accountOf(descriptor.id.isEmpty() ? descriptor.seriesId : descriptor.id);
@@ -2391,36 +2387,41 @@ QString SourceHub::searchSourceName(const QString& accountId) const
     return name;
 }
 
-QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, SearchUpdate update, bool retry)
+QCoro::Task<void> SourceHub::searchProgressively(
+    QString searchTerm, int limit, SearchUpdate update, bool retry, QString rowKind)
 {
     const QPointer<SourceHub> guard(this);
-    const quint64 serial = ++m_searchSerial;
-    auto previous = std::exchange(m_retrySearch, {});
+    const bool grid = !rowKind.isEmpty();
+    const QString scope = grid ? QStringLiteral("search-grid") : QStringLiteral("search");
+    const quint64 serial = ++m_searchSerial[grid];
+    auto previous = std::exchange(m_retrySearch[grid], {});
     for (const Entry& entry : std::as_const(m_entries))
-        m_registry->cancelSourceScope(entry.accountId, QStringLiteral("search"));
+        m_registry->cancelSourceScope(entry.accountId, scope);
     auto plan = co_await searchPlan();
-    if (!guard || serial != m_searchSerial)
+    if (!guard || serial != m_searchSerial[grid])
         co_return;
     // Retain each successful account's original rows so a retry still ranks
     // and merges all copies together. Never reuse another viewer's rows.
-    const bool resume
-        = retry && previous && !previous->update && previous->plan == plan && previous->query == folded(searchTerm);
+    const bool resume = retry && previous && !previous->update && previous->plan == plan && previous->rowKind == rowKind
+        && previous->query == folded(searchTerm);
     auto run = resume ? std::move(previous) : std::make_shared<SearchRun>(m_ledger);
     run->plan = std::move(plan);
     run->query = folded(searchTerm);
     run->limit = limit;
     run->providerLimit = limit;
     run->serial = serial;
+    run->scope = scope;
+    run->rowKind = std::move(rowKind);
     run->update = std::move(update);
     if (run->plan.empty()) {
         run->update({});
         co_return;
     }
-    m_retrySearch = run;
+    m_retrySearch[grid] = run;
     co_await runSearch(run, std::move(searchTerm));
     run->update = {};
-    if (guard && serial == m_searchSerial && run->unanswered.isEmpty())
-        m_retrySearch.reset();
+    if (guard && serial == m_searchSerial[grid] && run->unanswered.isEmpty())
+        m_retrySearch[grid].reset();
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::searchForControl(
@@ -2455,56 +2456,75 @@ QCoro::Task<void> SourceHub::runSearch(std::shared_ptr<SearchRun> run, QString s
     // Every account is asked before any answer is awaited, and each answer
     // is shown as it lands rather than when the slowest server is done.
     std::vector<QCoro::Task<void>> pending;
-    const auto retryAccounts = run->unanswered;
-    const auto retrySlots = run->unansweredSlots;
-    const QStringList otherTypes = nonEpisodeSearchTypes(), episodeTypes { QStringLiteral("Episode") };
-    const QStringList controlTypes
-        = run->kind.isEmpty() ? QStringList {} : QStringList { canonicalSearchItemType(run->kind) };
+    const auto retry = run->unansweredSlots;
     for (size_t index = 0; guard && index < run->plan.size(); ++index) {
-        const QString& accountId = run->plan[index].accountId;
-        if (!retryAccounts.isEmpty() && !retryAccounts.contains(accountId))
-            continue;
-        Provider *provider = source(accountId);
-        const bool byKind = provider && provider->capabilities().testFlag(Provider::SearchItemTypes);
-        if (!controlTypes.isEmpty() || !byKind) {
-            pending.push_back(searchOne(run, index, 0, searchTerm, byKind ? controlTypes : QStringList {}, false));
-            continue;
+        auto *p = source(run->plan[index].accountId);
+        const bool typed = p && p->capabilities().testFlag(Provider::SearchItemTypes);
+        auto ask = [&](size_t slot, SearchTypes types) {
+            if (retry.isEmpty() || retry.contains(slot))
+                pending.push_back(searchOne(run, slot, searchTerm, std::move(types)));
+        };
+        SearchTypes types;
+        if (typed && !run->kind.isEmpty()) {
+            QString type = run->kind;
+            for (const auto& names : searchKinds)
+                for (const auto& name : names)
+                    if (name.compare(type, Qt::CaseInsensitive) == 0)
+                        type = name;
+            types.include = { type };
+        } else if (typed && !run->rowKind.isEmpty()) {
+            if (run->rowKind == "other") {
+                for (auto [kind, names] : searchKinds.asKeyValueRange())
+                    if (kind != "other")
+                        types.exclude.append(names);
+            } else
+                types.include = searchKinds.value(run->rowKind);
+        } else if (typed) {
+            types.exclude = searchKinds.value("episodes");
+            ask(index * 2 + 1, { types.exclude, {} });
         }
-        const bool partial
-            = !retrySlots.isEmpty() && (!run->found[index * 2].empty() || !run->found[index * 2 + 1].empty());
-        if (!partial || retrySlots.contains(index * 2))
-            pending.push_back(searchOne(run, index, 0, searchTerm, otherTypes, true));
-        if (!partial || retrySlots.contains(index * 2 + 1))
-            pending.push_back(searchOne(run, index, 1, searchTerm, episodeTypes, true));
+        ask(index * 2, types);
     }
     for (auto& task : pending)
         co_await std::move(task);
 }
 
-QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t index, size_t bucket, QString searchTerm,
-    QStringList includeItemTypes, bool split)
+QCoro::Task<void> SourceHub::searchOne(
+    std::shared_ptr<SearchRun> run, size_t slot, QString searchTerm, SearchTypes types)
 {
-    const size_t slot = index * 2 + bucket;
+    const size_t index = slot / 2;
     const QString accountId = run->plan[index].accountId;
     const QPointer<Provider> provider = source(accountId);
     const QPointer<SourceHub> guard(this);
     const ItemStateRead read(m_ledger);
-    const QString scope = run->scope.isEmpty() ? QStringLiteral("search") : run->scope;
     std::optional<std::vector<MovieItem>> items;
-    bool atLimit = false;
     if (provider && provider->search()) {
         try {
-            // Ask one past the cap on split searches so an exact 80-item match is not flagged as missing rows.
-            const int ask = split && run->providerLimit > 0 ? run->providerLimit + 1 : run->providerLimit;
-            items = co_await provider->search()->searchItemsInScope(searchTerm, ask, scope, includeItemTypes);
-            atLimit
-                = run->providerLimit > 0 && int(items->size()) >= (split ? run->providerLimit + 1 : run->providerLimit);
-            if (split && run->providerLimit > 0 && int(items->size()) > run->providerLimit)
-                items->resize(size_t(run->providerLimit));
+            const int limit = run->providerLimit;
+            std::optional<QStringList> more;
+            types.more = &more;
+            items = co_await provider->search()->searchItemsInScope(
+                searchTerm, limit + (run->serial && limit > 0), run->scope, types);
+            std::erase_if(*items, [&](const auto& item) { return !types.accepts(item.itemType); });
+            QSet<QString> clipped;
+            if (more)
+                for (const auto& type : *more)
+                    if (types.accepts(type))
+                        clipped.insert(searchKindOf(type));
+            if (limit > 0 && int(items->size()) > limit) {
+                // A mixed source without hints cannot say which other rows continue.
+                for (size_t i = more ? size_t(limit) : 0; i < items->size(); ++i)
+                    clipped.insert(searchKindOf(items->at(i).itemType));
+                items->resize(size_t(limit));
+            }
+            if (!run->rowKind.isEmpty())
+                std::erase_if(*items, [&](const auto& item) { return searchKindOf(item.itemType) != run->rowKind; });
+            for (const auto& kind : std::as_const(clipped))
+                run->atLimit[kind].insert(accountId, int(items->size()));
         } catch (const std::exception& error) {
-            if (!run->scope.isEmpty() && run->plan.size() == 1)
+            if (!run->serial && run->plan.size() == 1)
                 throw;
-            if (!guard || (run->serial && run->serial != m_searchSerial))
+            if (!guard || (run->serial && run->serial != m_searchSerial[!run->rowKind.isEmpty()]))
                 co_return;
             const auto code = QString::fromUtf8(error.what());
             if (provider && source(accountId) == provider
@@ -2513,15 +2533,14 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
             qWarning().noquote() << "hub: search results unavailable from" << failureSource(guard, accountId, error);
         }
     }
-    if (!guard || (run->serial && run->serial != m_searchSerial))
+    if (!guard || (run->serial && run->serial != m_searchSerial[!run->rowKind.isEmpty()]))
         co_return;
     // A stopped source can finish with either a stale reply or a cancellation.
     if (!items || !provider || source(accountId) != provider) {
         run->unansweredSlots.insert(slot);
         run->unanswered.insert(accountId);
     } else {
-        auto& limitSet = bucket == 1 ? run->episodesAtLimit : run->atLimit;
-        atLimit ? (void)limitSet.insert(accountId) : (void)limitSet.remove(accountId);
+        run->answeredSlots.insert(slot);
         // The always-present downloads library only contributes when it has a match.
         run->answered |= run->plan[index].saved || !items->empty();
         run->found[slot] = scopedRows(std::move(*items), accountId, read);
@@ -2545,84 +2564,13 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
                 if (!source(id))
                     stopped.insert(id);
         }
+        QMap<QString, QString> missingHalf;
+        for (size_t failed : run->unansweredSlots)
+            if (run->answeredSlots.contains(failed ^ 1))
+                missingHalf.insert(run->plan[failed / 2].accountId, failed % 2 ? "episodes" : "non-episode results");
         run->update({ std::move(merged), run->unanswered, std::move(signIn), run->answered, run->atLimit,
-            std::move(stopped), run->episodesAtLimit });
+            std::move(stopped), std::move(missingHalf) });
     }
-}
-
-QCoro::Task<PagedMovieItems> SourceHub::fetchSearchBrowsePage(
-    BrowseDescriptor descriptor, int startIndex, int limit, std::optional<QString> cursor, QString scope)
-{
-    const QPointer<SourceHub> guard(this);
-    const QString query = descriptor.id, kind = descriptor.collectionType;
-    const QStringList types = searchTypesForKind(kind);
-    auto plan = co_await searchPlan();
-    if (!guard)
-        throw std::runtime_error("source_changed");
-    QHash<QString, std::optional<QString>> cursors;
-    if (cursor) {
-        const QJsonObject obj = QJsonDocument::fromJson(cursor->toUtf8()).object();
-        for (auto it = obj.cbegin(); it != obj.cend(); ++it)
-            cursors.insert(it.key(), it.value().toString());
-    } else {
-        for (const SearchTarget& target : plan)
-            cursors.insert(target.accountId, std::nullopt);
-    }
-    for (int round = 0; round < 16; ++round) {
-        std::vector<std::pair<size_t, QCoro::Task<PagedMovieItems>>> pending;
-        for (size_t i = 0; i < plan.size(); ++i) {
-            const auto it = cursors.constFind(plan[i].accountId);
-            Provider *p = it != cursors.cend() ? source(plan[i].accountId) : nullptr;
-            if (p && p->search())
-                pending.emplace_back(i,
-                    p->search()->searchPage(query, limit, it.value(),
-                        p->capabilities().testFlag(Provider::SearchItemTypes) ? types : QStringList {}, scope));
-        }
-        if (pending.empty())
-            break;
-        SearchRun run(m_ledger);
-        run.plan = plan;
-        run.found.resize(plan.size() * 2);
-        run.query = folded(query);
-        run.limit = std::numeric_limits<int>::max();
-        QJsonObject nextCursors;
-        int total = 0, succeeded = 0;
-        std::exception_ptr failure;
-        const ItemStateRead read(m_ledger);
-        for (auto& [i, task] : pending) {
-            try {
-                PagedMovieItems page = co_await std::move(task);
-                if (!guard)
-                    throw std::runtime_error("source_changed");
-                ++succeeded;
-                std::erase_if(page.items, [&](const MovieItem& item) { return searchKindOf(item.itemType) != kind; });
-                run.found[i * 2] = scopedRows(std::move(page.items), plan[i].accountId, read);
-                if (!page.exhausted && page.nextCursor && !page.nextCursor->isEmpty())
-                    nextCursors.insert(plan[i].accountId, *page.nextCursor);
-                if (pending.size() == 1 && page.totalRecordCount > 0)
-                    total = page.totalRecordCount;
-            } catch (...) {
-                if (!failure)
-                    failure = std::current_exception();
-            }
-        }
-        if (!succeeded && failure)
-            std::rethrow_exception(failure);
-        QHash<QString, QStringList> alternates;
-        auto merged = run.merged(&alternates);
-        rememberAlternates(run, alternates);
-        if (!merged.empty() || nextCursors.isEmpty()) {
-            const bool exhausted = nextCursors.isEmpty();
-            co_return PagedMovieItems { std::move(merged), total, startIndex, limit,
-                exhausted ? std::nullopt
-                          : std::optional(QString::fromUtf8(QJsonDocument(nextCursors).toJson(QJsonDocument::Compact))),
-                exhausted };
-        }
-        cursors.clear();
-        for (auto it = nextCursors.cbegin(); it != nextCursors.cend(); ++it)
-            cursors.insert(it.key(), it.value().toString());
-    }
-    co_return PagedMovieItems { {}, 0, startIndex, limit, std::nullopt, true };
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::searchItems(QString searchTerm, int limit)

@@ -745,9 +745,13 @@ library, so a provider can use it without a host version check.
 `suggestions` provides a bounded recommendation set. No effective capability means
 no suggestions section; Continue Watching is not substituted. Search remains
 a bounded top-N query with progressive account delivery; offering `searchItemTypes`
-says `search` honours `includeItemTypes` (same item type names as
-`BrowseFilters.includeItemTypes`, plus `Person`) so Spool can ask for episodes and
-other kinds separately and page through a single kind.
+says `search` honours both `includeItemTypes` and `excludeItemTypes` using
+`Item.type` names. Apply exclusions after inclusions, before the limit. Omitted
+inclusions allow every type. Spool requests up to 301 matches, including one
+extra match to tell whether the viewer has seen the entire result. When known,
+return `moreItemTypes` with the type names that may have further results beyond
+this answer. An empty list means all types are complete. Without this hint a
+full mixed answer can leave any returned type incomplete.
 
 `itemActions` fetches permission-aware actions when a menu opens.
 `collectionEditing` edits container-local occurrence IDs, preserving

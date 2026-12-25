@@ -528,9 +528,10 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     browse?: Operation<PageArgs & { parentId?: string; collectionType?: string; recursive?: boolean; genre?: string;
         studio?: string; sortBy?: SortBy; sortOrder?: 'Ascending' | 'Descending'; filters?: BrowseFilters }, Page>;
     items?: Operation<PageArgs & { ids: string[] }, Page>;
-    /** `includeItemTypes` narrows results to those item types (same names as `BrowseFilters.includeItemTypes`,
-     *  plus `'Person'`); honoured when `searchItemTypes` is declared and offered. */
-    search?: Operation<PageArgs & { query: string; includeItemTypes?: string[] }, Page>;
+    /** With searchItemTypes, restrict to includeItemTypes then omit excludeItemTypes.
+     *  Use Item.type names. A search can request up to 301 matches including one overflow check. */
+    search?: Operation<PageArgs & { query: string; includeItemTypes?: string[]; excludeItemTypes?: string[] },
+        Page & { moreItemTypes?: string[] }>;
     /** Omit preview-only metadata fields/prefetch when videoPreviews is false. */
     details?: Operation<{ itemId: string; videoPreviews: boolean }, { item: Item }>;
     seasons?: Operation<PageArgs & { seriesId: string }, Page>;

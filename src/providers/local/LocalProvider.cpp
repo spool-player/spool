@@ -947,33 +947,18 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItems(QString searchTer
 }
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItemsInScope(
-    QString searchTerm, int limit, QString, QStringList includeItemTypes)
-{
-    auto page = co_await searchPage(
-        std::move(searchTerm), limit > 0 ? limit : 10000, std::nullopt, std::move(includeItemTypes), {});
-    co_return std::move(page.items);
-}
-
-QCoro::Task<PagedMovieItems> LocalProvider::searchPage(
-    QString searchTerm, int limit, std::optional<QString> cursor, QStringList includeItemTypes, QString)
+    QString searchTerm, int limit, QString, SearchTypes types)
 {
     const QString term = searchTerm.trimmed();
-    const int offset = cursor ? std::max(0, cursor->toInt()) : 0;
-    const int pageLimit = limit > 0 ? limit : 80;
-    std::vector<MovieItem> matched;
+    std::vector<MovieItem> matches;
     for (const Record& entry : m_records) {
-        if (!includeItemTypes.isEmpty() && !includeItemTypes.contains(entry.item.itemType))
-            continue;
-        if (term.isEmpty() || entry.item.title.contains(term, Qt::CaseInsensitive))
-            matched.push_back(entry.item);
+        if (limit > 0 && static_cast<int>(matches.size()) >= limit)
+            break;
+        if (types.accepts(entry.item.itemType)
+            && (term.isEmpty() || entry.item.title.contains(term, Qt::CaseInsensitive)))
+            matches.push_back(entry.item);
     }
-    const int total = static_cast<int>(matched.size());
-    const int begin = std::min(offset, total);
-    const int end = std::min(begin + pageLimit, total);
-    std::vector<MovieItem> slice(matched.begin() + begin, matched.begin() + end);
-    const bool exhausted = end >= total;
-    co_return PagedMovieItems { std::move(slice), total, begin, pageLimit,
-        exhausted ? std::nullopt : std::optional(QString::number(end)), exhausted };
+    co_return matches;
 }
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchSearchSuggestions(int limit)

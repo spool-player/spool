@@ -2832,8 +2832,7 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
     }
     // Keep the warm cache in sync with what the user just saw so the next
     // open of this library can skip the refresh while the data is fresh.
-    if (!append && page.startIndex == 0 && m_prefetch && m_libraryQueryPlan.localFilters.isEmpty()
-        && m_browse->descriptor().kind != BrowseKind::Search)
+    if (!append && page.startIndex == 0 && m_prefetch && m_libraryQueryPlan.localFilters.isEmpty())
         m_prefetch->storePage(cacheKey, page);
 }
 
@@ -2918,9 +2917,11 @@ void AppController::refreshBrowse()
 QVariantMap AppController::browsePlace() const
 {
     const BrowseDescriptor descriptor = m_browse->descriptor();
-    if (!descriptor.isValid())
+    const auto *search = m_browse->gridSearch();
+    if (!descriptor.isValid() && !search)
         return {};
-    return { { QStringLiteral("browseKind"), m_browse->viewKind() }, { QStringLiteral("browseId"), descriptor.id },
+    return { { QStringLiteral("browseKind"), m_browse->viewKind() },
+        { QStringLiteral("browseId"), search ? search->query() : descriptor.id },
         { QStringLiteral("browseName"), m_browse->title() },
         { QStringLiteral("browseCollection"), m_browse->libraryCollectionType() } };
 }
@@ -2945,6 +2946,9 @@ bool AppController::returnToBrowse(const QVariantMap& place)
         return true;
     }
     if (kind == QStringLiteral("search")) {
+        if (m_browse->gridSearch() && m_browse->gridSearch()->query() == id
+            && m_browse->libraryCollectionType() == collectionType)
+            return false;
         openSearchKind(id, collectionType, name);
         return true;
     }
@@ -2975,8 +2979,9 @@ void AppController::openSearchKind(const QString& query, const QString& kind, co
     const QString trimmed = query.trimmed();
     if (trimmed.isEmpty() || kind.isEmpty())
         return;
-    m_browse->enterSearch(trimmed, kind, title);
-    beginBrowse(BrowseLoad::Reset);
+    m_libraryLoadGeneration.invalidate();
+    m_catalog->cancelRequests(BrowseScope);
+    m_browse->enterSearch(m_provider->search(), trimmed, kind, title);
 }
 
 QString AppController::connectionSpeedDescription() const

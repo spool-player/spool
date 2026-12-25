@@ -5,6 +5,7 @@
 #include "TestRequire.h"
 #include "TestWait.h"
 #include "app/ArtworkService.h"
+#include "app/BrowseSessionController.h"
 #include "app/HomeModelController.h"
 #include "app/LibraryPrefetchController.h"
 #include "app/SearchController.h"
@@ -113,37 +114,28 @@ SPOOL_TEST_MAIN("source-hub")
         fixture.add("Jo", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
         fixture.run("Pilot");
         require(fixture.search.episodeResults()->count() == 80 && fixture.search.movieResults()->count() == 0
-                && fixture.search.limitNotice() == "Some films, series or people from Study may be missing.",
-            "a single server without searchItemTypes discloses its limit");
+                && fixture.search.limitNotice().isEmpty() && fixture.search.clipped().contains("episodes"),
+            "a mixed source only offers more in the kind it returned");
     }
     {
         SpoolTests::SearchFixture fixture;
-        const auto study = fixture.add(
+        fixture.add(
             "Jo", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() }, { "searchItemTypes", true } });
         fixture.run("Pilot");
         require(fixture.search.movieResults()->count() == 3 && fixture.search.episodeResults()->count() == 80
-                && fixture.search.limitNotice() == "Some episodes from Study may be missing."
-                && fixture.search.clipped() == QStringList { "episodes" },
+                && fixture.search.limitNotice().isEmpty() && fixture.search.clipped() == QStringList { "episodes" },
             "a single server with 200 episodes and 3 films still finds all 3 films");
         // searchForControl with a kind asks the capable source for that kind alone.
         const auto controlFilms = QCoro::waitFor(fixture.hub.searchForControl("Pilot", 10, "movie", {}));
         require(controlFilms.size() == 3, "searchForControl with movie kind finds films behind 200 episodes");
-        // "See all" pages through all 200 episodes using BrowseKind::Search.
-        const auto descriptor = BrowseDescriptor::search("Pilot", "episodes", "Episodes · Pilot");
-        int seenEpisodes = 0;
-        std::optional<QString> cursor;
-        for (int pages = 0; pages < 10; ++pages) {
-            const auto page
-                = QCoro::waitFor(fixture.hub.fetchBrowsePage(descriptor, seenEpisodes, 80, {}, cursor, "browse"));
-            seenEpisodes += int(page.items.size());
-            if (page.exhausted) {
-                cursor.reset();
-                break;
-            }
-            require(page.nextCursor && !page.nextCursor->isEmpty(), "see-all page carries advancing cursor");
-            cursor = page.nextCursor;
-        }
-        require(seenEpisodes == 200 && !cursor.has_value(), "see-all loads all 200 episodes page by page");
+        BrowseSessionController grid(&fixture.ledger, nullptr);
+        grid.enterSearch(&fixture.hub, "Pilot", "episodes", "Episodes");
+        waitUntil([&] { return !grid.loadingMore(); }, "episode grid settles");
+        require(grid.rowCount() == 200 && !grid.hasMore() && grid.items()->get(0).title == "Pilot 1"
+                && grid.items()->get(199).title == "Pilot 200",
+            "See all shows the 200 episodes in one list");
+        fixture.search.setQuery("Pilots");
+        require(fixture.search.clipped().isEmpty(), "editing hides the old query's See all immediately");
 
         // Two accounts with the same film still merge it into one result with alternates.
         QVariantList duplicate;
@@ -160,14 +152,49 @@ SPOOL_TEST_MAIN("source-hub")
         shared.run("Pilot");
         require(shared.search.movieResults()->count() == 3 && shared.search.episodeResults()->count() == 80
                 && shared.hub.alternatesOf(shared.search.movieResults()->get(0).id).size() == 2
-                && shared.search.limitNotice() == "Some episodes from Study may be missing.",
-            "two accounts with the same film merge copies while keeping only the episode limit notice");
-        (void)study;
+                && shared.search.limitNotice().isEmpty(),
+            "two accounts with the same film merge copies with no redundant warning");
+        BrowseSessionController copies(&shared.ledger, nullptr);
+        copies.enterSearch(&shared.hub, "Pilot", "movies", "Movies");
+        waitUntil([&] { return !copies.loadingMore(); }, "merged movie grid");
+        require(copies.rowCount() == 3 && shared.hub.alternatesOf(copies.items()->get(0).id).size() == 2,
+            "the grid also merges both copies of the film");
+        const auto missing
+            = fixture.add("Pat", "Offline", { { "failureCode", "offline" }, { "searchItemTypes", true } });
+        grid.enterSearch(&fixture.hub, "Pilot", "movies", "Movies");
+        waitUntil([&] { return !grid.loadingMore(); }, "grid with one account down");
+        require(
+            grid.rowCount() == 3 && grid.gridSearch()->canRetry() && grid.gridSearch()->warning().contains("Offline"),
+            "an offline source is named next to the working movies");
+        fixture.fail(missing, {});
+        grid.gridSearch()->retry();
+        waitUntil([&] { return !grid.loadingMore(); }, "grid retry settles");
+        require(grid.rowCount() == 4 && grid.gridSearch()->warning().isEmpty(), "retry adds the recovered film");
     }
     {
-        // Partial bucket failure and retry, plus cancel-by-typing on a split search.
+        SpoolTests::SearchFixture mixed;
+        QVariantList items;
+        for (int i = 0; i < 303; ++i)
+            items.append(QVariantMap { { "id", QString::number(i) }, { "title", QString("Pilot %1").arg(i) },
+                { "type", i == 0 ? "Series" : "Movie" } });
+        mixed.add("Jo", "Study", { { "searchItems", items }, { "searchItemTypes", true } });
+        mixed.add("Pat", "Kitchen",
+            { { "searchItems", SpoolTests::SearchFixture::crowded().mid(0, 80) }, { "searchItemTypes", true } });
+        mixed.run("Pilot");
+        require(mixed.search.seriesResults()->count() == 1 && mixed.search.episodeResults()->count() == 80
+                && mixed.search.clipped() == QStringList { "movies" } && mixed.search.limitNotice().isEmpty(),
+            "only the unfinished movies get See all, even with exactly 80 episodes elsewhere");
+        BrowseSessionController grid(&mixed.ledger, nullptr);
+        grid.enterSearch(&mixed.hub, "Pilot", "movies", "Movies");
+        waitUntil([&] { return !grid.loadingMore(); }, "all films settle");
+        require(grid.rowCount() == 300 && grid.gridSearch()->limitNotice().contains("first 300")
+                && grid.gridSearch()->limitNotice().contains("Study")
+                && !grid.gridSearch()->limitNotice().contains("Kitchen"),
+            "only the source with more than 300 films is named");
+    }
+    {
         SpoolTests::SearchFixture fixture;
-        fixture.add("Jo", "Study",
+        const auto account = fixture.add("Jo", "Study",
             { { "searchItems", SpoolTests::SearchFixture::crowded() }, { "searchItemTypes", true },
                 { "searchFailures", QVariantMap { { "episodes", "offline" } } } });
         fixture.run("Pilot");
@@ -175,17 +202,36 @@ SPOOL_TEST_MAIN("source-hub")
                 && fixture.search.episodeResults()->count() == 0 && fixture.search.warning().contains("Study"),
             "a failed episodes bucket still publishes the films and warns");
 
+        require(!fixture.search.warning().contains("other sources") && fixture.search.warning().contains("episodes"),
+            "partial answer names the missing half of this source");
+        fixture.run({});
+        const auto calls = QCoro::waitFor(fixture.hub.call(account, "searchCalls", {}));
+        require(fixture.search.warning().isEmpty() && fixture.search.episodeResults()->count() == 80
+                && fixture.search.movieResults()->count() == 3 && calls.value("other").toInt() == 1
+                && calls.value("episodes").toInt() == 2,
+            "retry recovers only the missing half");
+
+        SpoolTests::SearchFixture empty;
+        const auto onlyEpisodes = empty.add("Jo", "Study",
+            { { "searchItems", SpoolTests::SearchFixture::crowded().mid(0, 80) }, { "searchItemTypes", true },
+                { "searchFailures", QVariantMap { { "episodes", "offline" } } } });
+        empty.run("Pilot");
+        empty.run({});
+        const auto retried = QCoro::waitFor(empty.hub.call(onlyEpisodes, "searchCalls", {}));
+        require(empty.search.episodeResults()->count() == 80 && retried.value("other").toInt() == 1,
+            "an empty but successful film answer survives retry");
+
         SpoolTests::SearchFixture cancelling;
         cancelling.add("Jo", "Study",
             { { "searchItems", SpoolTests::SearchFixture::crowded() }, { "searchItemTypes", true },
-                { "searchDelays", QVariantMap { { "other", 40 }, { "episodes", 80 } } } });
+                { "matchQuery", true }, { "searchDelays", QVariantMap { { "other", 40 }, { "episodes", 80 } } } });
         cancelling.search.search("Pilot");
         require(cancelling.search.busy(), "delayed split search is in flight");
         cancelling.search.setQuery("Other");
         cancelling.search.submit();
         waitUntil([&] { return !cancelling.search.busy(); }, "replacement split search settles");
-        require(cancelling.search.query() == "Other" && cancelling.search.movieResults()->count() == 3
-                && cancelling.search.episodeResults()->count() == 80,
+        require(cancelling.search.query() == "Other" && cancelling.search.movieResults()->count() == 1
+                && cancelling.search.episodeResults()->count() == 0,
             "typing on cancels the prior split search without leaking stale rows");
     }
     {

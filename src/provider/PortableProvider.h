@@ -117,9 +117,7 @@ public:
 
     QCoro::Task<std::vector<MovieItem>> searchItems(QString searchTerm, int limit = 80) override;
     QCoro::Task<std::vector<MovieItem>> searchItemsInScope(
-        QString searchTerm, int limit, QString scope, QStringList includeItemTypes = {}) override;
-    QCoro::Task<PagedMovieItems> searchPage(QString searchTerm, int limit, std::optional<QString> cursor,
-        QStringList includeItemTypes, QString scope) override;
+        QString searchTerm, int limit, QString scope, SearchTypes types = {}) override;
     QCoro::Task<std::vector<MovieItem>> fetchSearchSuggestions(int limit = 20) override;
 
     QCoro::Task<void> setItemFavorite(QString itemId, bool favorite) override;
@@ -144,7 +142,7 @@ private:
     QCoro::Task<ProviderMediaPage> listPage(QString operation, QVariantMap arguments, int limit,
         std::optional<QString> cursor, QString scope = {}, bool *unsupported = nullptr);
     QCoro::Task<std::vector<MovieItem>> list(QString operation, QVariantMap arguments, std::optional<int> limit,
-        QString scope = {}, bool *unsupported = nullptr);
+        QString scope = {}, bool *unsupported = nullptr, std::optional<QStringList> *more = nullptr);
 
     ProviderRegistry *m_registry;
     QString m_accountId;

@@ -25,24 +25,33 @@ FocusScope {
     readonly property bool accountsFocused: Boolean(accountsButton && accountsButton.activeFocus)
     readonly property bool actionFocused: accountsFocused || Boolean(retryButton && retryButton.activeFocus)
 
-    function rowBadge(kind, model) {
-        return Search.clipped.includes(kind) ? {
-                                                   "iconUrl": "",
-                                                   "text": qsTr("Showing the first %1").arg(model.count)
-                                               } : null
-    }
-
-    function seeAllAction(kind, title) {
-        if (!Search.clipped.includes(kind))
-            return null
-        return function () {
-            preferredKind = kind
-            App.openSearchKind(Search.query, kind, qsTr("%1 · %2").arg(title).arg(Search.query))
-            if (shell)
-                shell.pushRoute("libraryGrid", {
-                                    "returnRoute": "search"
-                                })
+    function resultRow(kind, title, model) {
+        const row = {
+            key: kind,
+            title: title,
+            model: model,
+            cardBadge: sourceBadge,
+            useSeriesPoster: kind === "episodes",
+            preferEpisodeTitle: kind === "episodes"
         }
+        if (Search.clipped.includes(kind)) {
+            const query = Search.query
+            row.headerBadge = {
+                iconUrl: "",
+                text: qsTr("Showing the first %1").arg(model.count)
+            }
+            row.trailingAction = function () {
+                if (query !== Search.query)
+                    return
+                preferredKind = kind
+                App.openSearchKind(query, kind, qsTr("%1 · %2").arg(title).arg(query))
+                if (shell)
+                    shell.pushRoute("libraryGrid", {
+                                        returnRoute: "search"
+                                    })
+            }
+        }
+        return row
     }
 
     function openAccounts() {
@@ -448,58 +457,16 @@ FocusScope {
 
             sourceComponent: RowStackView {
                 id: stack
-                sections: [
-                    {
-                        "key": "movies",
-                        "headerBadge": root.rowBadge("movies", Search.movieResults),
-                        "trailingAction": root.seeAllAction("movies", qsTr("Movies")),
-                        "title": qsTr("Movies"),
-                        "model": Search.movieResults,
-                        "cardBadge": root.sourceBadge
-                    },
-                    {
-                        "key": "series",
-                        "headerBadge": root.rowBadge("series", Search.seriesResults),
-                        "trailingAction": root.seeAllAction("series", qsTr("Series")),
-                        "title": qsTr("Series"),
-                        "model": Search.seriesResults,
-                        "cardBadge": root.sourceBadge
-                    },
-                    {
-                        "key": "episodes",
-                        "headerBadge": root.rowBadge("episodes", Search.episodeResults),
-                        "trailingAction": root.seeAllAction("episodes", qsTr("Episodes")),
-                        "title": qsTr("Episodes"),
-                        "model": Search.episodeResults,
-                        "useSeriesPoster": true,
-                        "preferEpisodeTitle": true,
-                        "cardBadge": root.sourceBadge
-                    },
-                    {
-                        "key": "people",
-                        "headerBadge": root.rowBadge("people", Search.peopleResults),
-                        "trailingAction": root.seeAllAction("people", qsTr("People")),
-                        "title": qsTr("People"),
-                        "model": Search.peopleResults,
-                        "cardBadge": root.sourceBadge
-                    },
-                    {
-                        "key": "music",
-                        "headerBadge": root.rowBadge("music", Search.musicResults),
-                        "trailingAction": root.seeAllAction("music", qsTr("Music")),
-                        "title": qsTr("Music"),
-                        "model": Search.musicResults,
-                        "cardBadge": root.sourceBadge
-                    },
-                    {
-                        "key": "other",
-                        "headerBadge": root.rowBadge("other", Search.otherResults),
-                        "trailingAction": root.seeAllAction("other", qsTr("More")),
-                        "title": qsTr("More"),
-                        "model": Search.otherResults,
-                        "cardBadge": root.sourceBadge
-                    }
-                ]
+                sections: {
+                    const rows = []
+                    rows.push(root.resultRow("movies", qsTr("Movies"), Search.movieResults))
+                    rows.push(root.resultRow("series", qsTr("Series"), Search.seriesResults))
+                    rows.push(root.resultRow("episodes", qsTr("Episodes"), Search.episodeResults))
+                    rows.push(root.resultRow("people", qsTr("People"), Search.peopleResults))
+                    rows.push(root.resultRow("music", qsTr("Music"), Search.musicResults))
+                    rows.push(root.resultRow("other", qsTr("More"), Search.otherResults))
+                    return rows
+                }
                 shell: root.shell
                 contextReturnRoute: "search"
                 rowSpacing: Metrics.sectionGapPx

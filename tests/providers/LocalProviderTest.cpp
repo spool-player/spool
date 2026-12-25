@@ -471,15 +471,12 @@ SPOOL_TEST_MAIN("local-provider")
     SearchSource *search = provider.search();
     const auto hits = QCoro::waitFor(search->searchItems(QStringLiteral("H264")));
     require(hits.size() == 1 && hits.front().title == QStringLiteral("remux-h264"), "search matches titles, any case");
-    require(QCoro::waitFor(search->searchItemsInScope(QStringLiteral("H264"), 10, {}, { QStringLiteral("Episode") }))
+    require(QCoro::waitFor(
+                search->searchItemsInScope(QStringLiteral("H264"), 10, {}, { { QStringLiteral("Episode") }, {} }))
                 .empty(),
         "local search honours includeItemTypes");
-    const auto firstPage = QCoro::waitFor(search->searchPage(QString(), 2, std::nullopt, {}, {}));
-    require(firstPage.items.size() == 2 && !firstPage.exhausted && firstPage.nextCursor.has_value(),
-        "local searchPage paginates with a cursor");
-    const auto nextPage = QCoro::waitFor(search->searchPage(QString(), 2, firstPage.nextCursor, {}, {}));
-    require(!nextPage.items.empty() && nextPage.items.front().id != firstPage.items.front().id,
-        "local searchPage resumes from the returned cursor");
+    require(QCoro::waitFor(search->searchItemsInScope("H264", 10, {}, { {}, { hits.front().itemType } })).empty(),
+        "local search honours excludeItemTypes");
     require(QCoro::waitFor(search->searchItems(QStringLiteral("zzz"))).empty(), "search misses cleanly");
     require(QCoro::waitFor(search->fetchSearchSuggestions(3)).size() == 3, "suggestions honour the limit");
 

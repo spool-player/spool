@@ -50,7 +50,6 @@ enum class BrowseKind {
     Playlist,
     BoxSet,
     ArtistAlbums,
-    Search,
 };
 
 struct BrowseDescriptor {
@@ -71,7 +70,6 @@ struct BrowseDescriptor {
     static BrowseDescriptor playlist(QString playlistId, QString name = {});
     static BrowseDescriptor boxSet(QString boxSetId, QString name = {});
     static BrowseDescriptor artistAlbums(QString artistId, QString artistName = {});
-    static BrowseDescriptor search(QString query, QString kind, QString title = {});
 
     bool isValid() const;
     QString kindKey() const;

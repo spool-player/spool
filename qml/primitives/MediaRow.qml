@@ -42,7 +42,6 @@ FocusScope {
     property string headerActionIcon: "visibility"
     readonly property bool hasHeaderAction: typeof headerAction === "function"
     property var trailingAction: null
-    property string trailingActionText: qsTr("See all")
     readonly property bool hasTrailingAction: typeof trailingAction === "function"
     // Extra entries for each card's item menu: [{ icon, label, run }].
     property var itemContextActions: null
@@ -162,16 +161,13 @@ FocusScope {
     // interaction point, keeps the highlight truthful.
     function syncViewCurrentIndex() {
         if (trailingFocused) {
-            if (listView.currentIndex !== count - 1)
-                listView.currentIndex = count - 1
+            listView.currentIndex = -1
             listView.positionViewAtEnd()
             return
         }
         const target = count > 0 ? Math.max(0, Math.min(currentIndex, count - 1)) : -1
         if (listView.currentIndex !== target)
             listView.currentIndex = target
-        else if (target >= 0)
-            listView.positionViewAtIndex(target, ListView.Contain)
     }
 
     Connections {
@@ -224,12 +220,7 @@ FocusScope {
         for (let index = 0; index < carouselButtons.children.length; ++index)
             if (carouselButtons.children[index].activeFocus)
                 return true
-        if (trailingFocused && listView.footerItem && outerViewport) {
-            const pos = listView.footerItem.mapToItem(outerViewport, 0, 0)
-            return pos.y + listView.footerItem.height > 0 && pos.y < outerViewport.height && pos.x
-                    + listView.footerItem.width > 0 && pos.x < outerViewport.width
-        }
-        return InputKeys.selectionVisiblyUsable(listView, outerViewport)
+        return InputKeys.selectionVisiblyUsable(listView, outerViewport, trailingFocused ? listView.footerItem : null)
     }
 
     function focusIndexWithoutScrolling(index) {
@@ -526,8 +517,7 @@ FocusScope {
             fallbackTint: libraryCard ? Theme.libraryTint(role("name")) : "transparent"
             useSeriesPoster: root.useSeriesPoster
             preferEpisodeTitle: root.preferEpisodeTitle
-            focused: root.keyboardFocusActive && root.focusVisible && !root.trailingFocused && card.index
-                     === listView.currentIndex
+            focused: root.keyboardFocusActive && root.focusVisible && card.index === listView.currentIndex
             pressed: cardTap.showPressed && cardTap.pressedIndex === card.index
             moving: (root.moveMode && card.index === root.currentIndex) || (root.dragActive && card.index
                                                                             === root.dragTargetIndex)
@@ -578,7 +568,7 @@ FocusScope {
         height: root.headerHeight
         spacing: Metrics.scaled(4)
         // A finger pages by swiping, and a phone needs the width for the title.
-        visible: !root.moveMode && !Metrics.mobileLayout && root.count > root.pageStep
+        visible: !root.moveMode && !Metrics.mobileLayout && root.maxIndex >= root.pageStep
 
         IconButton {
             width: root.headerHeight
@@ -714,7 +704,6 @@ FocusScope {
         highlightResizeDuration: Theme.reducedMotion ? 0 : 75
         highlight: Item {
             z: 2
-            visible: !root.trailingFocused
             Rectangle {
                 anchors.top: parent.top
                 anchors.left: parent.left
@@ -760,22 +749,13 @@ FocusScope {
 
                 // A live row can be refreshed while a finger rests on it. The
                 // gesture belongs to the card that was pressed, not its slot.
-                function hitIndex(x, y) {
-                    const idx = listView.indexAt(x, y)
-                    if (idx >= 0 || !root.hasTrailingAction || !listView.footerItem)
-                        return idx
-                    const fx = listView.footerItem.x + root.cardGap
-                    return x >= fx && x <= fx + root.cardWidth ? root.count : -1
-                }
                 function identityAt(index) {
-                    if (index === root.count && root.hasTrailingAction)
-                        return "__trailing__"
                     const card = index >= 0 ? listView.itemAtIndex(index) : null
                     const item = card && card.cardItem
                     return item ? String(item.id || item.libraryId || item.name || "") : ""
                 }
                 function stillPressedCard() {
-                    return pressedIndex >= 0 && pressedIndex <= root.maxIndex && identityAt(pressedIndex)
+                    return pressedIndex >= 0 && pressedIndex < root.count && identityAt(pressedIndex)
                             === pressedIdentity
 
                 }
@@ -784,8 +764,8 @@ FocusScope {
                     if (pressed) {
                         held = false
                         pressedWhileMoving = listView.moving
-                        pressedIndex = hitIndex(point.position.x + listView.contentX, point.position.y
-                                                + listView.contentY)
+                        pressedIndex = listView.indexAt(point.position.x + listView.contentX, point.position.y
+                                                        + listView.contentY)
                         pressedIdentity = identityAt(pressedIndex)
                     } else if (held && root.shell) {
                         root.shell.finishItemMenuOpeningGesture()
@@ -925,10 +905,9 @@ FocusScope {
             height: listView.height
             readonly property bool cardFocused: root.keyboardFocusActive && root.focusVisible && listView.activeFocus
                                                 && root.trailingFocused
-            readonly property bool cardPressed: cardTap.showPressed && cardTap.pressedIndex === root.count
             readonly property real focusOutlineHeight: cardBox.height
             Accessible.role: Accessible.Button
-            Accessible.name: root.trailingActionText + (root.title ? " " + root.title : "")
+            Accessible.name: qsTr("See all %1").arg(root.title)
             Accessible.onPressAction: if (root.hasTrailingAction)
                                           root.trailingAction()
 
@@ -941,8 +920,14 @@ FocusScope {
                 color: trailingSlot.cardFocused ? Theme.focusedFill : Theme.bgRaised
                 border.width: trailingSlot.cardFocused ? Theme.focusBorderWidth : 1
                 border.color: trailingSlot.cardFocused ? Theme.accent : Theme.border
-                opacity: trailingSlot.cardPressed && Metrics.coarsePointer ? 0.65 : 1
-                scale: trailingSlot.cardPressed && Metrics.coarsePointer ? 0.97 : 1
+                opacity: footerTap.showPressed && Metrics.coarsePointer ? 0.65 : 1
+                TouchTapHandler {
+                    id: footerTap
+                    onActivated: {
+                        root.pointerSelected()
+                        root.activateIndex(root.count)
+                    }
+                }
 
                 Column {
                     anchors.centerIn: parent
@@ -957,7 +942,7 @@ FocusScope {
                     AppText {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
-                        text: root.trailingActionText
+                        text: qsTr("See all")
                         font.pixelSize: Metrics.bodySizePx
                         font.weight: Font.DemiBold
                         maximumLineCount: 2

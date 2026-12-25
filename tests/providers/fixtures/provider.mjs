@@ -5,6 +5,7 @@ const started = [];
 
 export function createSource(config, sourceHost) {
     let calls = 0;
+    const searchCalls = { episodes: 0, other: 0 };
     const batches = [];
     let activeBatches = 0;
     let maximumBatches = 0;
@@ -120,26 +121,26 @@ export function createSource(config, sourceHost) {
             })};
         },
         // One film per library the account sees, and one exact title on request.
+        searchCalls: function() { return searchCalls; },
         search: function(args, host) {
             failing();
             const isEpisodes = Array.isArray(args.includeItemTypes) && args.includeItemTypes.length === 1
                 && args.includeItemTypes[0] === 'Episode';
             const bucket = isEpisodes ? 'episodes' : 'other';
-            if (config.searchFailures && config.searchFailures[bucket])
+            if (++searchCalls[bucket] === 1 && config.searchFailures && config.searchFailures[bucket])
                 throw new Error(config.searchFailures[bucket]);
             const answer = function() {
                 if (config.searchItems) {
                     const types = config.searchItemTypes && Array.isArray(args.includeItemTypes)
                         ? args.includeItemTypes : null;
-                    const pool = types ? config.searchItems.filter(function(row) {
-                        return types.indexOf(row.type) >= 0;
-                    }) : config.searchItems;
+                    const pool = config.searchItems.filter(row =>
+                        (!types || types.includes(row.type)) && !(args.excludeItemTypes || []).includes(row.type));
+                    if (config.matchQuery && args.query !== 'Pilot')
+                        return {items: [item('new')], exhausted: true};
                     if (!config.searchItemTypes)
                         return {items: pool.slice(0, args.limit), cursor: null, exhausted: true};
-                    const offset = args.cursor ? Number(args.cursor) : 0;
-                    const end = Math.min(offset + args.limit, pool.length);
-                    return {items: pool.slice(offset, end), cursor: end < pool.length ? String(end) : null,
-                        total: pool.length, exhausted: end >= pool.length};
+                    const more = Array.from(new Set(pool.slice(args.limit).map(row => row.type)));
+                    return {items: pool.slice(0, args.limit), moreItemTypes: more, exhausted: true};
                 }
                 const rows = (config.libraries || ['lib']).map(function(id) {
                     return {id: id + '-1', title: 'Film in ' + id, type: 'Movie', year: 2020};

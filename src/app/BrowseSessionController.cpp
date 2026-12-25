@@ -820,7 +820,7 @@ void BrowseSessionController::prefetchNextPage()
 void BrowseSessionController::enterLibrary(
     const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery)
 {
-    resetPaging();
+    clearBrowseIdentity();
     m_libraryId = library.id;
     m_libraryViewKey = libraryViewSettingsKey(accountId, library.id);
     m_libraryCollectionType = library.collectionType;
@@ -896,16 +896,19 @@ void BrowseSessionController::enterNamedCollection(
     emit changed();
 }
 
-void BrowseSessionController::enterSearch(const QString& query, const QString& kind, const QString& title)
+void BrowseSessionController::enterSearch(
+    SearchSource *source, const QString& query, const QString& kind, const QString& title)
 {
-    clearBrowseIdentity();
-    m_descriptor = BrowseDescriptor::search(query, kind, title);
-    m_libraryCollectionType = kind;
-    m_viewKind = QStringLiteral("search");
-    m_title = title.isEmpty() ? query : title;
-    m_query.clear();
-    m_filterOptions.clear();
+    enterNamedCollection("search", title, kind);
+    clear();
+    m_gridSearch = std::make_unique<SearchController>(source, m_ledger, m_prefetch);
+    connect(m_gridSearch.get(), &SearchController::busyChanged, this, [this] { setLoadingMore(m_gridSearch->busy()); });
+    connect(m_gridSearch.get(), &SearchController::resultsChanged, this, [this] {
+        m_totalCount = m_items.count();
+        emit pagingChanged();
+    });
     emit changed();
+    m_gridSearch->showKind(query, kind, &m_items);
 }
 
 void BrowseSessionController::setSort(const QString& sortBy, const QString& sortOrder)
@@ -1039,6 +1042,7 @@ void BrowseSessionController::setFilterOptions(const QVariantMap& options)
 
 void BrowseSessionController::clearBrowseIdentity()
 {
+    m_gridSearch.reset();
     resetPaging();
     m_libraryId.clear();
     m_libraryViewKey.clear();
