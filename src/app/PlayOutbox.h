@@ -60,7 +60,8 @@ private:
     void save();
     void prune();
     QCoro::Task<void> sendAll();
-    QCoro::Task<void> tellDated(const QString& account, const std::vector<Entry>& entries);
+    // Whether the source answered for any of them.
+    QCoro::Task<bool> tellDated(const QString& account, const std::vector<Entry>& entries);
     QCoro::Task<void> tell(PastPlay play);
     // It is still the latest of its item, and nothing here is in its way.
     bool mayTell(const PastPlay& play) const;

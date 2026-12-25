@@ -572,6 +572,7 @@ void refusedWrites(bool dated)
     auto& timer = PlayOutboxTestAccess::retry(box);
     const auto idle = [&] { waitUntil([&] { return !PlayOutboxTestAccess::sending(box); }, "the send finishes"); };
     const auto tick = [&] {
+        idle(); // A library read may just have started another pass.
         ms += timer.interval();
         require(QMetaObject::invokeMethod(&timer, "timeout"), "the retry timer fires");
         idle();
@@ -602,6 +603,14 @@ void refusedWrites(bool dated)
     idle();
     tick();
     require(calls.last() == 190'000, "and also when the source comes back");
+    if (dated) {
+        run.app->itemState()->holdPlayWrite(run.id("d"), true);
+        tick();
+        run.app->itemState()->holdPlayWrite(run.id("d"), false);
+        box.send();
+        idle();
+        require(calls.last() == 200'000 && timer.interval() == 20'000, "a try with nothing to tell is no success");
+    }
 }
 
 void cannotCreateLock()
@@ -642,11 +651,13 @@ void batchRetry(bool throws)
             first.append(QString::number(i));
     }
     run.outbox().send();
-    require(SpoolTests::waitForEvent([&] { return sizes.size() >= 2; }, 5000),
-        "a failed batch does not prevent offering the next one");
-    const QStringList expected = throws ? first : QStringList { "7" };
-    waitUntil([&] { return run.waiting() == expected; }, "only the batch that threw or the one later play waits");
-    require(sizes == QList<qsizetype> { 50, 10 }, "each batch was offered once");
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "the send finishes");
+    if (throws)
+        require(sizes == QList<qsizetype> { 50, 10 } && run.waiting() == first,
+            "a failed batch does not prevent offering the next one");
+    else
+        require(sizes == QList<qsizetype> { 50 } && run.waiting().size() == 11 && run.waiting().front() == "7",
+            "after one later the rest of the plays wait with it");
 }
 
 void silentAccount()
@@ -735,6 +746,7 @@ void retryTimer(RetryCase reason)
     auto& timer = PlayOutboxTestAccess::retry(box);
     const auto idle = [&] { waitUntil([&] { return !PlayOutboxTestAccess::sending(box); }, "the send finishes"); };
     const auto tick = [&] {
+        idle(); // A library read may just have started another pass.
         require(timer.isActive(), "a retry is scheduled");
         ms += timer.interval();
         require(QMetaObject::invokeMethod(&timer, "timeout"), "the retry timer fires");

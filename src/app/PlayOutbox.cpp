@@ -2,6 +2,7 @@
 
 #include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
+#include "../common/FileLock.h"
 #include "../common/UserErrorFormatter.h"
 #include "../provider/SourceHub.h"
 #include "UserItemStateController.h"
@@ -11,7 +12,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLockFile>
 #include <QPointer>
 #include <QScopeGuard>
 
@@ -255,11 +255,8 @@ QCoro::Task<void> PlayOutbox::sendAll()
         co_return;
     // A second window may have loaded the same plays. Check what is still
     // waiting under one sender lock and keep it until our removals are saved.
-    QLockFile lock(m_database->stateDirectory() + QStringLiteral("/play-outbox.lock"));
-    lock.setStaleLockTime(0);
-    qint64 pid;
-    QString host, app;
-    if (!lock.tryLock() && lock.error() == QLockFile::LockFailedError && lock.getLockInfo(&pid, &host, &app)) {
+    FileLock lock(m_database->stateDirectory() + QStringLiteral("/play-outbox.lock"));
+    if (lock.take() == FileLock::State::Busy) {
         m_retry.start(3000);
         co_return;
     }
@@ -298,12 +295,13 @@ QCoro::Task<void> PlayOutbox::sendAll()
         }
         const bool dated = source->capabilities().testFlag(Provider::PastPlays);
         try {
+            bool told = false;
             if (dated) {
                 away.insert(account);
-                co_await tellDated(account, entries);
+                told = co_await tellDated(account, entries);
             } else
                 co_await tell(play);
-            if (guard && (dated || entryOf(play.itemId) == m_entries.end()))
+            if (guard && (dated ? told : entryOf(play.itemId) == m_entries.end()))
                 m_pauses.remove(account);
         } catch (const std::exception& error) {
             if (!guard)
@@ -327,7 +325,7 @@ QCoro::Task<void> PlayOutbox::sendAll()
     co_await qCoro(savedWrites).waitForFinished();
 }
 
-QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vector<Entry>& entries)
+QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vector<Entry>& entries)
 {
     const QPointer<PlayOutbox> guard(this);
     std::vector<PastPlay> plays;
@@ -335,8 +333,8 @@ QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vecto
         if (entry.account == account)
             plays.push_back(entry.play);
     std::ranges::stable_sort(plays, {}, &PastPlay::deviceAtMs);
-    bool later = false;
-    for (auto next = plays.begin(); guard && next != plays.end();) {
+    bool told = false, later = false;
+    for (auto next = plays.begin(); guard && !later && next != plays.end();) {
         QVariantList rows;
         std::vector<PastPlay> batch;
         while (next != plays.end() && batch.size() < 50) {
@@ -354,7 +352,7 @@ QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vecto
             m_itemState->holdPlayWrite(play.itemId, true);
         }
         if (batch.empty())
-            co_return;
+            break;
         const auto release = qScopeGuard([&] {
             for (const auto& play : batch) {
                 if (guard)
@@ -373,10 +371,11 @@ QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vecto
         const auto results = reply.value(QStringLiteral("results")).toList();
         if (results.size() < rows.size())
             qWarning() << "pastPlays: received" << results.size() << "results for" << rows.size() << "plays";
+        told = true;
         qsizetype index = 0;
         for (const auto& play : batch) {
             if (!guard)
-                co_return;
+                co_return told;
             const auto answer = results.value(index++).toString();
             later |= answer == QLatin1String("later");
             if (answer == QLatin1String("rejected"))
@@ -388,6 +387,7 @@ QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vecto
     }
     if (guard && later)
         throw std::runtime_error("later");
+    co_return told;
 }
 
 QCoro::Task<void> PlayOutbox::tell(PastPlay play)
