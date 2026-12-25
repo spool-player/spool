@@ -19,7 +19,9 @@
 #include <QTemporaryDir>
 
 #include <cmath>
+#include <functional>
 #include <limits>
+#include <utility>
 
 using namespace Spool;
 
@@ -37,6 +39,13 @@ struct GroupPlaybackControllerTestAccess {
         player.m_buffering = player.m_seeking = player.m_pendingSeek = false;
         player.m_positionTracker.reset(position);
         player.m_positionTracker.setDuration(600);
+    }
+    // Whatever is asked for meanwhile is refused before the asking returns.
+    static void refusingAtOnce(GroupPlaybackController& group, const std::function<void()>& ask)
+    {
+        const QString account = std::exchange(group.m_account, QStringLiteral("nobody"));
+        ask();
+        group.m_account = account;
     }
     static void execute(GroupPlaybackController& group)
     {
@@ -74,6 +83,12 @@ struct GroupPlaybackControllerTestAccess {
         loaded(player, 0);
         player.m_fileLoaded = false;
         emit player.playbackStateChanged();
+    }
+    // The group's film has not been found yet. Lookups go out one by one, so
+    // the server can have none open while the last is still to come.
+    static bool lookingUp(const GroupPlaybackController& group)
+    {
+        return group.m_queueLoading;
     }
     // Whatever waits for its time is due now.
     static bool hurry(GroupPlaybackController& group)
@@ -237,7 +252,7 @@ export function createSource(configuration, host) {
         plays(args) { playing = args.entry; return {}; },
         begin() { actions.length = 0; mistaken = ''; return {}; },
         serverKnows() { return {ignored: server.ignored, entry: server.entry, ready: server.ready,
-            mistaken: mistaken, held: heldSends.length, lookups: pending.length}; },
+            mistaken: mistaken, held: heldSends.length}; },
         refuse(args) { refusing = args.value; return {}; },
         clock() { return {received: 0, sent: 0}; },
         stats() { return {actions: actions, pending: pending.length, completed: completed}; },
@@ -1111,7 +1126,6 @@ void serverKnowsHowThingsStand()
         QCoro::waitFor(f.hub->call(f.account, QLatin1String(method), args));
     };
     const auto plays = [&](const QString& entry) { call("plays", { { QStringLiteral("entry"), entry } }); };
-    const auto lookups = [&] { return f.server().value(QStringLiteral("lookups")).toInt(); };
     qint64 at = 10'000;
     bool stopped = false;
     bool opened = false;
@@ -1163,7 +1177,7 @@ void serverKnowsHowThingsStand()
                 start("SetCurrentItem");
                 break;
             case 2:
-                if (f.player->sessionActive() && !starting && lookups() == 0)
+                if (f.player->sessionActive() && !starting && !Access::lookingUp(*f.group))
                     end(true);
                 start("NextItem");
                 break;
@@ -1202,7 +1216,7 @@ void serverKnowsHowThingsStand()
         }
         call("reach", { { QStringLiteral("trouble"), 0 } });
         call("findItems");
-        waitUntil([&] { return lookups() == 0; }, "the lookups end");
+        waitUntil([&] { return !Access::lookingUp(*f.group); }, "the lookups end");
         waitUntil(
             [&] {
                 // The answers under way arrive before this one.
@@ -1345,6 +1359,22 @@ void answerFromTheGroupBefore()
     Access::hurry(*f.group);
     QCoreApplication::processEvents();
     require(!f.group->ignoreWait() && f.actionCount(ignore) == before, "its late refusal changes nothing in the next");
+}
+
+// The provider answers from its own thread and may be done before the member
+// who asked goes on.
+void refusalBeforeTheAskingReturns()
+{
+    Fixture f;
+    f.join();
+    for (const bool wanted : { true, false }) {
+        Access::refusingAtOnce(*f.group, [&] { f.group->setIgnoreWait(wanted); });
+        require(f.group->ignoreWait() != wanted, "a refusal that is already there reverts the choice");
+        f.group->leaveGroup();
+        f.join();
+        if (wanted)
+            f.group->setIgnoreWait(true);
+    }
 }
 
 // A correction of the drift is over in a moment and not worth a stop. What
@@ -1732,6 +1762,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     shorterCopyStandsAtItsOwnEnd();
     anotherEntrysFilmSaysNothing();
     answerFromTheGroupBefore();
+    refusalBeforeTheAskingReturns();
     seekAfterACorrectionIsReported();
     failedRestartIsNotWaitedFor();
     pauseDuringAWaitOutlastsIt();
