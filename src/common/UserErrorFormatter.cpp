@@ -47,7 +47,7 @@ namespace {
                     "(?:400|422)") R"(|\b(?:400\s+bad request|422\s+unprocessable|bad request|validation failed|validation_error)\b)") },
             { Family::NotFound,
                 pattern(SPOOL_STATUS(
-                    "404") R"(|\b(?:404\s+not found|media unavailable|media_unavailable|item_not_found|file not found)\b)") },
+                    "(?:404|410)") R"(|\b(?:404\s+not found|not_found|media unavailable|media_unavailable|item_not_found|file not found)\b)") },
             { Family::Media,
                 pattern(
                     R"(\b(?:decoder|decoder_error|decoding|decode failed|decode_error|render_error|render failure|render failed|rendering failure|rendering failed|video output|audio output|unsupported codec|failed to initialize.*render)\b)") },
@@ -122,6 +122,12 @@ UserErrorFormatter::Family UserErrorFormatter::classify(const QString& detail, C
         break;
     }
     return Family::Other;
+}
+
+bool UserErrorFormatter::mayPass(const QString& detail)
+{
+    const Family family = classify(detail);
+    return family != Family::Permission && family != Family::NotFound && family != Family::BadRequest;
 }
 
 QString UserErrorFormatter::format(const QString& detail, Context context)
