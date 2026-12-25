@@ -814,6 +814,23 @@ TestCase {
         bar.activateMoreEntry(index)
         compare(bar.moreMenuOpen, false)
         verify(findChild(shell, "openChoice"), "the Open menu takes its place")
+
+        // With keys: leaving Open goes back to More, not to the bar's first button.
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !findChild(shell, "openChoice"))
+        Metrics.keyboardFocusActive = true
+        const more = findChild(bar, "navMoreButton")
+        more.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        tryCompare(bar, "moreMenuOpen", true)
+        tryVerify(() => !more.activeFocus)
+        bar.activateMoreEntry(index)
+        tryVerify(() => findChild(shell, "openChoice") !== null)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !findChild(shell, "openChoice"))
+        tryCompare(more, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+        tryCompare(bar, "moreMenuOpen", true)
     }
 
     function test_conflictsTogether() {
