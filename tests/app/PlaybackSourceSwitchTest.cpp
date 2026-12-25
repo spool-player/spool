@@ -15,7 +15,10 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QUrl>
+
+#include <mpv/client.h>
 
 #include <clocale>
 #include <cmath>
@@ -39,6 +42,26 @@ struct PlaybackSourceSwitchTestAccess {
     static void forgetOffers(AppController& app)
     {
         app.m_offeredSourcePrompts.clear();
+    }
+    // Nothing is under way: every request has its answer, the stream that plays
+    // brought what was chosen, and the player shows what mpv has selected.
+    static bool settled(const AppController& app, const PlayerController& player)
+    {
+        if (app.m_busy || !player.m_fileLoaded || player.m_initialTrackSelectionPending
+            || player.m_initialSubtitleAdds > 0 || player.awaitedTracks().any())
+            return false;
+        mpv_node node {};
+        if (mpv_get_property(player.m_mpvLifecycle.handle(), "track-list", MPV_FORMAT_NODE, &node) < 0)
+            return false;
+        ParsedPlaybackTracks tracks = PlaybackTrackParser::parseTracks(&node);
+        mpv_free_node_contents(&node);
+        const bool listed = tracks.selectedAudioIndex >= 0;
+        PlaybackTrackParser::addSourceStreams(tracks, player.m_session);
+        PlaybackTrackState mpv;
+        mpv.applyParsedTracks(tracks);
+        return listed && player.audioTracks() == mpv.audioTracks() && player.subtitleTracks() == mpv.subtitleTracks()
+            && player.selectedAudioIndex() == mpv.selectedAudioIndex()
+            && player.selectedSubtitleIndex() == mpv.selectedSubtitleIndex();
     }
 };
 } // namespace Spool
@@ -225,6 +248,20 @@ export function createSource(configuration, host) {
         config.close();
         useOwnMpvConfig(true);
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+        QObject::connect(player.get(), &PlayerController::playbackStateChanged, player.get(), [this] {
+            if (player->fileLoaded() && !m_loaded)
+                ++m_opened;
+            m_loaded = player->fileLoaded();
+        });
+    }
+
+    // Waits for a new stream. What plays says nothing: the one before stays
+    // loaded while the server answers, already under the name of the next.
+    void opens(const std::function<void()>& press, const char *what)
+    {
+        const int before = m_opened;
+        press();
+        waitUntil([&] { return m_opened > before; }, what);
     }
 
     // With one, Spool leaves it to mpv which subtitle comes on by itself.
@@ -243,6 +280,10 @@ export function createSource(configuration, host) {
     {
         return QCoro::waitFor(hub->call(account, QStringLiteral("stats"))).value(QStringLiteral("log")).toList();
     }
+
+private:
+    int m_opened = 0;
+    bool m_loaded = false;
 };
 
 // A server that converts a video sends one audio track and draws picture
@@ -304,9 +345,7 @@ public:
     QVariantMap resolvedWith(const QVariant& audio, const QVariant& subtitle, const char *what, qsizetype more = 1)
     {
         asked(more, what);
-        waitUntil([&] { return f.player->fileLoaded() && !f.app->property("busy").toBool(); }, what);
-        turn(150);
-        waitUntil([&] { return f.player->fileLoaded() && !f.app->property("busy").toBool(); }, what);
+        settles(what);
         const QVariantList log = f.resolves(f.first);
         const QVariantMap last = log.constLast().toMap();
         if (log.size() != count || last.value(QStringLiteral("audio")) != audio
@@ -319,6 +358,12 @@ public:
             what);
         return last;
     }
+    // A request keeps the app busy from the press to its answer, so once this
+    // holds, none is on its way.
+    void settles(const char *what)
+    {
+        waitUntil([&] { return Access::settled(*f.app, *f.player); }, what);
+    }
     // Counts the requests so far as seen.
     void catchUp()
     {
@@ -326,8 +371,12 @@ public:
     }
     void nothingResolves(const char *what)
     {
-        turn(200);
-        require(f.resolves(f.first).size() == count && !f.app->property("busy").toBool(), what);
+        settles(what);
+        noMoreRequests(what);
+    }
+    void noMoreRequests(const char *what)
+    {
+        require(f.resolves(f.first).size() == count, what);
     }
 
     Fixture& f;
@@ -376,10 +425,13 @@ void choosingTracks(Fixture& f)
     f.player->seek(6.0);
     waitUntil([&] { return std::abs(f.player->positionSeconds() - 6.0) < 0.5 && !f.player->seeking(); },
         "the converted stream reaches six seconds");
+    // Held: the answer may come before the press returns.
+    c.hold(true);
     f.player->selectAudio(kFrench);
     require(f.app->property("busy").toBool(), "the viewer is told the audio is changing");
     // Pressed again before the server answers.
     f.player->selectAudio(kFrench);
+    c.hold(false);
     const QVariantMap french = c.resolvedWith(2, -1, "an audio track the stream lacks is asked for once");
     require(std::llabs(french.value(QStringLiteral("positionTicks")).toString().toLongLong() - 60'000'000) < 5'000'000
             && f.player->paused(),
@@ -484,8 +536,7 @@ void refusedTracks(Fixture& f)
         { QStringLiteral("refuse"), QVariantList { 4 } } });
     c.play(c.next);
     c.asked(2, "asked without, then with the remembered track");
-    waitUntil([&] { return f.player->fileLoaded() && !f.app->property("busy").toBool(); },
-        "the first answer plays when the second is a refusal");
+    c.settles("the first answer plays when the second is a refusal");
     c.nothingResolves("without a third request");
     require(
         f.player->selectedAudioIndex() == kEnglish && c.said == QStringList { sorry }, "and the viewer is told once");
@@ -532,9 +583,6 @@ void quickChanges(Fixture& f)
 void providersThatIgnoreTheChoice(Fixture& f)
 {
     Converted c(f);
-    const auto ended = [&](const char *what) {
-        waitUntil([&] { return f.player->fileLoaded() && !f.player->awaitedTracks().any(); }, what);
-    };
     for (const char *kind : { "deaf", "silent" }) {
         c.answer({ { QLatin1String(kind), true } });
         c.play(c.episode);
@@ -543,15 +591,15 @@ void providersThatIgnoreTheChoice(Fixture& f)
         require(playing == (qstrcmp(kind, "deaf") == 0 ? kEnglish : -1), "an unknown track is not guessed");
         f.player->selectAudio(kFrench);
         c.asked(1, "French is asked for");
-        ended("the ignored choice ends");
+        c.settles("the ignored choice ends");
         c.nothingResolves("without asking again by itself");
         require(f.player->selectedAudioIndex() == playing, "the menu does not claim French");
         f.player->selectAudio(kFrench);
         c.asked(1, "it can be tried again");
-        ended("the second try ends");
+        c.settles("the second try ends");
         f.player->selectSubtitle(1);
         c.asked(1, "a picture subtitle is asked for");
-        ended("that ends too");
+        c.settles("that ends too");
         c.nothingResolves("without asking again by itself");
         require(f.player->selectedSubtitleIndex() == (qstrcmp(kind, "deaf") == 0 ? 0 : -1),
             "the menu claims neither the subtitle nor Off when nobody says");
@@ -568,12 +616,12 @@ void providersThatIgnoreTheChoice(Fixture& f)
     c.resolvedWith(c.none, c.none, "a silent provider plays");
     f.player->selectSubtitle(1);
     c.asked(1, "a picture subtitle is asked for");
-    ended("the picture subtitle ends unconfirmed");
+    c.settles("the picture subtitle ends unconfirmed");
     f.app->selectStreamingQuality(4'000'000, 720);
     c.resolvedWith(c.none, 3, "a quality change still asks for it");
     f.player->selectSubtitle(0);
     c.asked(1, "Off is asked for");
-    ended("Off ends");
+    c.settles("Off ends");
     require(f.player->selectedSubtitleIndex() == 0, "Off shows as chosen");
     c.stop();
     c.play(c.next);
@@ -609,7 +657,7 @@ void subtitlesAfterOneInThePicture(Fixture& f)
         waitUntil([&] { return f.player->subtitleTracks().size() == 3; }, "the subtitle file is listed");
         f.player->selectSubtitle(kPicture);
         c.asked(1, "a picture subtitle is asked for");
-        waitUntil([&] { return f.player->fileLoaded() && !f.player->awaitedTracks().any(); }, "and settles");
+        c.settles("and settles");
         f.app->selectStreamingQuality(silent ? 3'000'000 : 5'000'000, 720);
         c.resolvedWith(silent ? c.none : QVariant(1), 3, "a quality change keeps it");
         require(f.player->selectedSubtitleIndex() == (silent ? -1 : kPicture), "it is ticked once it is confirmed");
@@ -623,7 +671,7 @@ void subtitlesAfterOneInThePicture(Fixture& f)
         c.nothingResolves("which comes back at once");
         f.player->selectSubtitle(kPicture);
         c.asked(1, "the picture subtitle again");
-        waitUntil([&] { return f.player->fileLoaded() && !f.player->awaitedTracks().any(); }, "settles again");
+        c.settles("settles again");
         f.player->selectSubtitle(0);
         c.resolvedWith(silent ? c.none : QVariant(1), -1, "Off needs a stream without it too");
         require(f.player->selectedSubtitleIndex() == 0, "and is ticked then");
@@ -687,6 +735,36 @@ void localChoicesDuringAQualityChange(Fixture& f)
     }
 }
 
+// mpv may have listed its tracks just before it hears of a choice. That list
+// names the tracks of before, and a stream that breaks then is asked for anew
+// with what the viewer chose.
+void choicesAgainstAnOlderList(Fixture& f)
+{
+    Converted c(f);
+    c.answer({ { QStringLiteral("original"), true }, { QStringLiteral("answer"), QStringLiteral("DirectPlay") } });
+    c.play(c.episode);
+    c.resolvedWith(c.none, c.none, "the original plays");
+    waitUntil([&] { return f.player->audioTracks().size() == 3 && f.player->subtitleTracks().size() == 2; },
+        "the original lists every track");
+    f.player->selectAudio(kJapanese);
+    f.player->selectSubtitle(kPicture);
+    // Lets the list with these get here first. Without it the check is only easier to pass.
+    QThread::msleep(100);
+    f.player->selectAudio(kFrench);
+    f.player->selectSubtitle(0);
+    int lists = 0;
+    const auto listing = QObject::connect(f.player.get(), &PlayerController::tracksChanged, f.app.get(), [&] {
+        ++lists;
+        require(f.player->selectedAudioIndex() == kFrench && f.player->selectedSubtitleIndex() == 0
+                && f.player->wantedStreams() == StreamChoice { 2, -1 },
+            "an older track list does not undo a choice");
+    });
+    waitUntil([&] { return lists > 0; }, "mpv lists its tracks");
+    QObject::disconnect(listing);
+    emit f.player->playbackInterrupted(c.episode, 20'000'000, true, std::nullopt, false);
+    c.resolvedWith(2, -1, "a reconnect asks for the choice");
+}
+
 // The server refuses the tracks, and draws a subtitle into what it sends
 // instead. Text goes over that no more than when the viewer presses it.
 void fallbackAfterARefusal(Fixture& f)
@@ -737,8 +815,9 @@ void discoveryEnds(Fixture& f)
     c.play(c.episode);
     c.asked(2, "Off is asked for once more");
     // Without streams it passes for a video, which this test cannot show.
-    waitUntil([&] { return !f.app->playProblem().isEmpty(); }, "and then the answer goes to the player");
-    c.nothingResolves("without a third request");
+    waitUntil([&] { return !f.app->playProblem().isEmpty() && !f.app->property("busy").toBool(); },
+        "and then the answer goes to the player");
+    c.noMoreRequests("without a third request");
 }
 
 // The film runs on while the server answers.
@@ -753,14 +832,35 @@ void positionAtTheHandover(Fixture& f)
         const double before = f.player->positionSeconds();
         f.player->selectAudio(kFrench);
         c.asked(1, "French is asked for");
-        waitUntil([&] { return f.player->positionSeconds() > before + 2.0; }, "the film runs on");
-        const double handover = f.player->positionSeconds();
+        waitUntil([&] { return f.player->positionSeconds() > before + 1.0; }, "the film runs on");
+        // Both streams run on with the clock, so each is read at the change:
+        // the old one as the app has its answer, before it saves the progress.
+        std::optional<double> left;
+        std::optional<double> entered;
+        QElapsedTimer since;
+        const auto leaving = QObject::connect(f.app.get(), &AppController::busyChanged, f.app.get(), [&] {
+            if (left)
+                return;
+            left = f.player->positionSeconds();
+            since.start();
+        });
+        const auto entering
+            = QObject::connect(f.player.get(), &PlayerController::playbackStateChanged, f.app.get(), [&] {
+                  if (left && !entered && !f.player->fileLoaded())
+                      entered = f.player->positionSeconds();
+              });
         c.hold(false);
-        waitUntil([&] { return f.player->selectedAudioIndex() == kFrench && f.player->fileLoaded(); }, "French plays");
+        c.settles("French plays");
+        QObject::disconnect(leaving);
+        QObject::disconnect(entering);
+        require(f.player->selectedAudioIndex() == kFrench && left && entered, "in a stream of its own");
         const double after = f.player->positionSeconds();
-        if (std::abs(after - handover) > 1.0)
-            std::cerr << "handover at " << handover << ", went on at " << after << "\n";
-        require(std::abs(after - handover) <= 1.0, "the new stream goes on where the film is");
+        const double ran = since.elapsed() / 1000.0;
+        const bool goesOn = std::abs(*entered - *left) <= 0.5 && after >= *left - 0.5 && after <= *left + 0.5 + ran;
+        if (!goesOn)
+            std::cerr << "handover at " << *left << ", went on at " << *entered << ", " << ran << " s later at "
+                      << after << "\n";
+        require(goesOn, "the new stream goes on where the film is");
     }
 }
 
@@ -925,12 +1025,22 @@ void remoteChoiceBeforeLoading(Fixture& f)
         "and play in the film they were made for");
     c.stop();
 
+    // Queued as the film opens, so ahead of anything mpv can say about it.
+    bool loading = false;
+    const auto opening = QObject::connect(f.player.get(), &PlayerController::sessionActiveChanged, f.app.get(), [&] {
+        QMetaObject::invokeMethod(
+            f.app.get(),
+            [&] {
+                loading = f.player->playbackItemId() == c.episode && !f.player->fileLoaded();
+                remote("audioTrack", 2);
+            },
+            Qt::QueuedConnection);
+    });
     c.play(c.episode);
     c.asked(1, "remembered tracks are asked for");
-    waitUntil([&] { return f.player->sessionActive() && f.player->playbackItemId() == c.episode; }, "the film opens");
-    require(!f.player->fileLoaded(), "and has not loaded");
-    remote("audioTrack", 2);
     c.resolvedWith(2, 3, "a choice made while the film loads is not lost");
+    QObject::disconnect(opening);
+    require(loading, "the film was open and had not loaded");
     require(f.player->selectedAudioIndex() == kFrench, "and plays");
 }
 
@@ -991,15 +1101,16 @@ SPOOL_TEST_MAIN("playback-source-switch")
     waitUntil([&] { return closed && f.player->fileLoaded(); }, "the film starts again");
     require(f.resolves(f.first).size() == plays + 1, "with one new stream");
     f.configure(f.second, "holdDetails", { { QStringLiteral("holding"), false } });
-    turn(200);
+    // Each copy's details are asked for in turn: once these are here, whatever
+    // was looked up before them has been decided.
+    const auto offersDecided = [&] { QCoro::waitFor(f.hub->sourceChoices(a)); };
+    offersDecided();
     require(offers == 0, "no offer from before the restart");
     QObject::disconnect(counting);
     // The offer needs a copy that should play better than the one buffering.
-    // Each copy's details are fetched first, so each offer is decided at once.
-    QCoro::waitFor(f.hub->sourceChoices(a));
     f.hub->setVideoCodecs({ QStringLiteral("h264") }, true);
     Access::heavyBuffering(*f.app);
-    turn(50);
+    offersDecided();
     require(f.app->bufferingPrompt().isEmpty(), "no offer when the only other copy can't be decoded here");
     f.hub->setVideoCodecs({}, false);
     Access::heavyBuffering(*f.app);
@@ -1012,7 +1123,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
         "the offer names the better copy");
     f.app->dismissBufferingPrompt();
     Access::heavyBuffering(*f.app);
-    turn(50);
+    offersDecided();
     require(f.app->bufferingPrompt().isEmpty(), "a dismissed offer does not come back for the same film");
 
     // A switch that fails to start leaves everything on the copy still playing.
@@ -1024,7 +1135,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
     waitUntil([&] { return !f.resolves(f.second).isEmpty() && !f.app->property("busy").toBool(); },
         "the failed switch finishes");
     Access::heavyBuffering(*f.app);
-    turn(50);
+    offersDecided();
     require(f.app->bufferingPrompt().isEmpty(), "an accepted offer is not made again for the same film either");
     require(f.player->sessionActive() && f.app->playbackRetryMessage().isEmpty(),
         "a failed source switch cannot offer to restart the original copy");
@@ -1043,17 +1154,19 @@ SPOOL_TEST_MAIN("playback-source-switch")
 
     // The other copy is a longer cut: the switch keeps the moment, not the second.
     f.configure(f.second, "setRuntime", { { QStringLiteral("runtime"), QStringLiteral("1500000000") } });
-    f.player->seek(6.0);
-    waitUntil([&] { return std::abs(f.player->positionSeconds() - 6.0) < 0.5 && !f.player->seeking(); },
-        "the first copy reaches six seconds");
-    const qint64 at = playbackPositionTicks(f.player->positionSeconds());
+    // Far past anything played so far: the film runs on while this waits.
+    f.player->seek(60.0);
+    waitUntil([&] { return f.player->positionSeconds() > 59.5 && !f.player->seeking(); },
+        "the first copy reaches one minute");
     const qsizetype firstResolves = f.resolves(f.first).size();
-    f.app->switchPlaybackSource(b);
-    waitUntil([&] { return !f.resolves(f.second).isEmpty(); }, "the other server resolves its copy");
-    waitUntil([&] { return f.player->fileLoaded() && f.app->playingItemId() == b; }, "the other copy plays");
+    const qsizetype secondResolves = f.resolves(f.second).size();
+    const qint64 at = playbackPositionTicks(f.player->positionSeconds());
+    f.opens([&] { f.app->switchPlaybackSource(b); }, "the other copy plays");
+    require(f.app->playingItemId() == b && f.resolves(f.second).size() == secondResolves + 1,
+        "the other server resolves its copy once");
     const QVariantMap resolved = f.resolves(f.second).constLast().toMap();
     require(resolved.value(QStringLiteral("itemId")).toString() == QStringLiteral("b")
-            // Playback runs on while the log is read: within a second of 9 s, not 6.
+            // A minute and a half into this one, not a minute.
             && std::llabs(resolved.value(QStringLiteral("positionTicks")).toString().toLongLong() - at * 3 / 2)
                 < second,
         "the other copy starts at the same point of its longer cut");
@@ -1090,9 +1203,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
         const auto downloadedItems = QCoro::waitFor(offlineLibrary->fetchLatestItems());
         require(downloadedItems.size() == 1, "download fixture indexed");
         const QString dlItemId = f.hub->scoped(offlineAccountId, downloadedItems.front().id);
-        f.app->playItemIdFrom(dlItemId, 0, 0);
-        waitUntil(
-            [&] { return f.player->fileLoaded() && f.app->playingItemId() == dlItemId; }, "download playback starts");
+        f.opens([&] { f.app->playItemIdFrom(dlItemId, 0, 0); }, "download playback starts");
         mountDownloads({ downloadEntry(downloadOne, QStringLiteral("Download One")),
             downloadEntry(downloadTwo, QStringLiteral("Download Two")) });
         turn(100);
@@ -1107,9 +1218,8 @@ SPOOL_TEST_MAIN("playback-source-switch")
     // Removing and re-adding the same account must clear Playback::m_account so
     // the next play reconnects credentialsChanged to the new provider instance.
     {
-        f.app->playItemIdFrom(a, 0, 0);
-        waitUntil([&] { return f.player->fileLoaded() && f.app->playingItemId() == a; },
-            "first account loads before removal");
+        f.opens([&] { f.app->playItemIdFrom(a, 0, 0); }, "first account loads before removal");
+        require(f.app->playingItemId() == a, "and plays its own copy");
         f.app->stopPlayback();
         waitUntil([&] { return !f.player->sessionActive(); }, "first account stops before removal");
 
@@ -1124,9 +1234,8 @@ SPOOL_TEST_MAIN("playback-source-switch")
         f.configure(f.first, "setHeaders",
             { { QStringLiteral("headers"),
                 QVariantMap { { QStringLiteral("Authorization"), QStringLiteral("Bearer v2") } } } });
-        f.app->playItemIdFrom(a, 0, 0);
-        waitUntil([&] { return f.player->fileLoaded() && f.app->playingItemId() == a; },
-            "re-added first account loads playback");
+        f.opens([&] { f.app->playItemIdFrom(a, 0, 0); }, "re-added first account loads playback");
+        require(f.app->playingItemId() == a, "and plays its copy again");
         QCoreApplication::processEvents();
         QObject::disconnect(watcher);
         require(credentialUpdates >= 1, "re-pointing playback to a re-added account must reconnect credentialsChanged");
@@ -1141,12 +1250,16 @@ SPOOL_TEST_MAIN("playback-source-switch")
     providersThatIgnoreTheChoice(f);
     subtitlesAfterOneInThePicture(f);
     localChoicesDuringAQualityChange(f);
+    choicesAgainstAnOlderList(f);
     fallbackAfterARefusal(f);
     discoveryEnds(f);
     positionAtTheHandover(f);
     choicesWhileSomethingFails(f);
     markedSubtitles(f);
     remoteChoiceBeforeLoading(f);
+    Access::remote(*f.app, f.first, { { "command", "volume" }, { "value", 42 } });
+    waitUntil([&] { return QCoro::waitFor(f.database.loadSettingAsync(QStringLiteral("playback/volume"))) == "42"; },
+        "a remote volume choice is saved locally");
 
     std::cout << "playback-source-switch: offer, dismissal and a switch at the same position passed\n";
     return 0;

@@ -807,7 +807,7 @@ AppController::AppController(
             m_codecFallbackAttempted = true;
             const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
             m_player->teardownMpv();
-            continueAttempt(QStringLiteral("Trying a compatible server stream…"));
+            continueAttempt(QStringLiteral("Trying another version…"));
             setPlaybackRetrying(true);
             Async::runScoped(
                 this, startPlayback(retryItem, false, true, PlayStart::Rejoin, retryMute), []() {},
@@ -1358,7 +1358,7 @@ void AppController::retryPlayback()
     cancelPendingPlaybackRequests();
     m_player->awaitTracks(awaited);
     setPlaybackRetrying(true);
-    continueAttempt(QStringLiteral("Negotiating playback…"));
+    continueAttempt(QStringLiteral("Starting…"));
     Async::runScoped(
         this, startPlayback(retryItem, false, false, m_retryStart), []() {},
         [this](const std::exception_ptr& error) { startFailed(error); }, "playback manual retry");
@@ -2113,7 +2113,7 @@ void AppController::startQueuedPlayback()
         itemIds.push_back(item.itemId);
 
     const MovieItem item = queueItemToPlay();
-    waitForGroup(QStringLiteral("Updating SyncPlay queue…"));
+    waitForGroup(QStringLiteral("Updating the group's queue…"));
     const auto generation = m_playbackLoadGeneration.current();
     // Arm this before SetNewQueue: the websocket PlayQueue update can arrive
     // before or after the HTTP response. Waiting for the response allowed an
@@ -2161,7 +2161,7 @@ void AppController::playQueueCurrent()
                 const std::exception_ptr&) { qInfo("app: movie credits unavailable"); },
             "movie credits");
     }
-    setBusy(true, QStringLiteral("Negotiating playback…"));
+    setBusy(true, QStringLiteral("Starting…"));
     Async::runScoped(
         this,
         startPlayback(item, false, false, PlayStart::Fresh, m_attempt->muted ? std::optional(true) : std::nullopt,
@@ -2532,6 +2532,7 @@ void AppController::shutdown()
     if (m_shuttingDown)
         return;
     m_shuttingDown = true;
+    m_settings->flushLevels();
     qInfo() << "app: shutdown requested";
     m_playQueue->flushPersistence();
     m_playQueue->setPersistenceEnabled(false);

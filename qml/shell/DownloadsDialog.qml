@@ -228,7 +228,7 @@ OverlayDialog {
         case "failed":
             return job.error ? "Failed · " + conciseError(job.error) : "Failed"
         case "cancelled":
-            return "Cancelled"
+            return qsTr("Cancelled")
         default:
             return ""
         }
@@ -509,6 +509,8 @@ OverlayDialog {
         spacing: Metrics.scaled(8)
         ActionButton {
             id: chooseFolderButton
+            // As in OptionPickerDialog.
+            readonly property bool activatesOnRelease: true
             text: "Choose folder…"
             iconName: "folder"
             onClicked: root.chooseDestination()

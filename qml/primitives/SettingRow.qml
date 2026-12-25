@@ -9,6 +9,10 @@ T.Control {
     property string description: ""
     property string valueText: ""
     property bool valueTextVisible: true
+    // Glyphs after the value: a mark, such as a star, and at the end a chevron
+    // on a row that opens something or a tick on the one that is chosen.
+    property string markName: ""
+    property string indicatorName: ""
     property bool rowFocus: activeFocus
     property bool pointerActivationEnabled: true
     readonly property bool compactLayout: Metrics.lane(root.width) === "compact"
@@ -84,6 +88,7 @@ T.Control {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     text: root.title
+                    color: root.enabled ? Theme.textPrimary : Theme.textDisabled
                     font.pixelSize: Metrics.bodySizePx
                     font.weight: Font.Medium
                     wrapMode: root.compactLayout ? Text.Wrap : Text.NoWrap
@@ -91,11 +96,12 @@ T.Control {
                     elide: Text.ElideRight
                 }
                 AppText {
+                    objectName: "settingDescription"
                     text: root.description
                     visible: !root.compactLayout && text.length > 0
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                 }
@@ -104,7 +110,7 @@ T.Control {
             SecondaryText {
                 visible: root.valueTextVisible && text.length > 0
                 text: root.valueText
-                color: Theme.textSecondary
+                color: root.enabled ? Theme.textSecondary : Theme.textDisabled
                 font.pixelSize: Metrics.metaSizePx
                 Layout.maximumWidth: Math.max(Metrics.scaled(96), root.width * 0.42)
                 maximumLineCount: 1
@@ -116,6 +122,23 @@ T.Control {
                 visible: children.length > 0
                 spacing: Metrics.scaled(12)
                 Layout.alignment: Qt.AlignVCenter
+            }
+
+            MaterialIcon {
+                visible: root.markName.length > 0
+                name: root.markName
+                iconSize: Metrics.iconSizePx
+                iconColor: root.enabled ? Theme.textSecondary : Theme.textDisabled
+                Accessible.ignored: true
+            }
+
+            MaterialIcon {
+                visible: root.indicatorName.length > 0
+                name: root.indicatorName
+                iconSize: Math.max(20, Metrics.iconSizePx)
+                iconColor: !root.enabled ? Theme.textDisabled : root.indicatorName === "done" ? Theme.accent :
+                                                                                                Theme.textSecondary
+                Accessible.ignored: true
             }
         }
 

@@ -4,6 +4,7 @@
 #include "../common/AsyncTask.h"
 #include "../common/QrCode.h"
 #include "../diagnostics/InputLatencyMonitor.h"
+#include "../platform/PlatformCapabilities.h"
 #include "../platform/PlatformPaths.h"
 #include "../platform/PlatformSettingsPolicy.h"
 #include "../player/MpvOptionProfile.h"
@@ -40,7 +41,6 @@ namespace Spool {
 
 namespace {
 
-    constexpr auto kServerOverridesKey = "playback/serverOverrides-v2";
     constexpr auto kPlayerControlTooltipSessionsKey = "player/controlTooltipSessions";
     constexpr int kPlayerControlTooltipSessionLimit = 3;
     constexpr auto kLegacyNightModeKey = "settings/nightMode";
@@ -79,6 +79,13 @@ namespace {
         return false;
     }
 
+    bool rememberLevels()
+    {
+        // Apple mobile builds also accept Desktop settings, but have no volume bar.
+        return platformCapabilities().hasDesktopPointer
+            && settingSupportedOnPlatform(*findSettingSpec(QStringLiteral("playback/volume")));
+    }
+
     bool externalStore(const SettingSpec& spec)
     {
         return spec.target == SettingTarget::Locale || spec.target == SettingTarget::LatencyGuard
@@ -113,6 +120,20 @@ SettingsController::SettingsController(
     , m_uiScalePercent(platformDefaultUiScalePercent())
 {
     connect(this, &SettingsController::audioFiltersChanged, this, &SettingsController::audioFilterCatalogChanged);
+    if (m_player && rememberLevels()) {
+        m_saveLevels.setSingleShot(true);
+        connect(&m_saveLevels, &QTimer::timeout, this, &SettingsController::flushLevels);
+        // Record only explicit choices. A temporary level or a late mpv
+        // observation can already have replaced either by the time we write.
+        connect(m_player, &PlayerController::volumeChosen, this, [this](int value) {
+            m_pendingLevels.insert(QStringLiteral("playback/volume"), value);
+            m_saveLevels.start(400);
+        });
+        connect(m_player, &PlayerController::muteChosen, this, [this](bool value) {
+            m_pendingLevels.insert(QStringLiteral("playback/muted"), value);
+            m_saveLevels.start(400);
+        });
+    }
     if (m_player) {
         connect(m_player, &PlayerController::audioFilterOutputChanged, this, [this] {
             refreshAudioFilterChain();
@@ -144,6 +165,18 @@ SettingsController::SettingsController(
                     "apply deferred track defaults");
         });
     }
+}
+
+void SettingsController::flushLevels()
+{
+    m_saveLevels.stop();
+    if (m_database && !m_localReadFailed) {
+        for (auto it = m_pendingLevels.cbegin(); it != m_pendingLevels.cend(); ++it) {
+            m_values.insert(it.key(), it.value());
+            m_database->saveSetting(it.key(), it.value().toString());
+        }
+    }
+    m_pendingLevels.clear();
 }
 
 QStringList SettingsController::subtitleLanguageOptions() const
@@ -288,8 +321,14 @@ QVariantList SettingsController::settingsSchema() const
 {
     // Cached for the same reason as the fonts above, and because the row set
     // is fixed once the provider is chosen.
-    if (m_schema.isEmpty())
+    if (m_schema.isEmpty()) {
         m_schema = settingSchemaModel();
+        // The player itself is the editor for these two settings.
+        m_schema.removeIf([](const QVariant& row) {
+            const auto key = row.toMap().value(QStringLiteral("key"));
+            return key == QLatin1String("playback/volume") || key == QLatin1String("playback/muted");
+        });
+    }
     return m_schema;
 }
 
@@ -350,7 +389,7 @@ void SettingsController::setServerValue(const QString& key, const QVariant& newV
         rows.insert(
             member, member == key ? normalizedSettingValue(*spec, newValue) : effectiveValue(member, accountId));
     m_serverOverrides.insert(accountId, rows);
-    persistServerOverrides();
+    persistServerOverrides(accountId);
 }
 
 void SettingsController::resetServerValue(const QString& key, const QString& accountId)
@@ -362,35 +401,22 @@ void SettingsController::resetServerValue(const QString& key, const QString& acc
         m_serverOverrides.remove(accountId);
     else
         m_serverOverrides.insert(accountId, rows);
-    persistServerOverrides();
+    persistServerOverrides(accountId);
 }
 
-void SettingsController::removeServerOverrides(const QString& accountId)
-{
-    if (m_serverOverrides.remove(accountId))
-        persistServerOverrides();
-}
-
-void SettingsController::retainServerOverrides(const QStringList& accountIds)
-{
-    const QSet<QString> retained(accountIds.cbegin(), accountIds.cend());
-    bool changed = false;
-    for (auto it = m_serverOverrides.begin(); it != m_serverOverrides.end();) {
-        if (!retained.contains(it.key())) {
-            it = m_serverOverrides.erase(it);
-            changed = true;
-        } else
-            ++it;
-    }
-    if (changed)
-        persistServerOverrides();
-}
-
-void SettingsController::persistServerOverrides()
+void SettingsController::persistServerOverrides(const QString& accountId)
 {
     if (m_database && !m_localReadFailed)
-        m_database->saveSetting(QString::fromLatin1(kServerOverridesKey),
-            QString::fromUtf8(QJsonDocument::fromVariant(m_serverOverrides).toJson(QJsonDocument::Compact)));
+        m_database->updateSetting(
+            ServerOverridesKey, [accountId, rows = m_serverOverrides.value(accountId).toMap()](const QString& saved) {
+                // Another window may have saved those of other accounts.
+                auto accounts = QJsonDocument::fromJson(saved.toUtf8()).object();
+                if (rows.isEmpty())
+                    accounts.remove(accountId);
+                else
+                    accounts.insert(accountId, QJsonObject::fromVariantMap(rows));
+                return QString::fromUtf8(QJsonDocument(accounts).toJson(QJsonDocument::Compact));
+            });
     emit serverOverridesChanged();
 }
 
@@ -414,9 +440,9 @@ QString SettingsController::serverPlaybackSummary(const QString& accountId) cons
             label = QStringLiteral("Automatic bitrate limit");
         for (qsizetype i = 0; i < spec.choiceCount; ++i)
             if (current.toString() == QLatin1String(spec.choices[i].value))
-                label = QString::fromUtf8(spec.choices[i].label);
+                label = settingText(spec.choices[i].label);
         if (label.isEmpty())
-            label = QString::fromUtf8(spec.title) + QStringLiteral(": ")
+            label = settingText(spec.title) + QStringLiteral(": ")
                 + (spec.type == SettingType::Toggle ? (current.toBool() ? QStringLiteral("On") : QStringLiteral("Off"))
                                                     : current.toString() + QLatin1String(spec.unit));
         labels.append(label);
@@ -460,7 +486,7 @@ QStringList SettingsController::localSettingKeys()
             keys.append(keyString(spec));
     }
     keys.append(QString::fromLatin1(kPlayerControlTooltipSessionsKey));
-    keys.append(QString::fromLatin1(kServerOverridesKey));
+    keys.append(QString(ServerOverridesKey));
     keys.append(QString::fromLatin1(kLegacyNightModeKey));
     return keys;
 }
@@ -514,10 +540,9 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
     const bool alreadyReported = !m_unreadableSettings.isEmpty();
     m_unreadableSettings.clear();
     m_serverOverrides.clear();
-    const auto storedOverrides
-        = QJsonDocument::fromJson(storedValues.value(QString::fromLatin1(kServerOverridesKey)).toByteArray())
-              .object()
-              .toVariantMap();
+    const auto storedOverrides = QJsonDocument::fromJson(storedValues.value(QString(ServerOverridesKey)).toByteArray())
+                                     .object()
+                                     .toVariantMap();
     for (auto server = storedOverrides.cbegin(); server != storedOverrides.cend(); ++server) {
         QVariantMap accepted;
         const auto rows = server.value().toMap();
@@ -591,6 +616,16 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
         }
         m_values.insert(key, normalized);
         applySchemaValue(spec, normalized, false);
+    }
+    if (m_player && !m_localSettingsLoaded && rememberLevels()
+        && value(QStringLiteral("playback/audioPassthrough")) == QLatin1String("off")) {
+        const auto saved = [&](const QString& key) {
+            return !storedValues.value(key).toString().isEmpty() && !m_unreadableSettings.contains(key);
+        };
+        const auto volume = QStringLiteral("playback/volume");
+        const auto muted = QStringLiteral("playback/muted");
+        m_player->loadLevels(saved(volume) ? std::optional(value(volume).toInt()) : std::nullopt,
+            saved(muted) ? std::optional(value(muted).toBool()) : std::nullopt);
     }
     if (!alreadyReported && !m_unreadableSettings.isEmpty())
         emit errorOccurred(m_unreadableSettings.contains(QLatin1String(AudioFilters::ProfileKey))

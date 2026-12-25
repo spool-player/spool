@@ -61,10 +61,15 @@ inline bool save(const QString& profileId, const QString& token)
     return saveToPath(path(profileId), token);
 }
 
-inline void remove(const QString& profileId)
+inline bool removePath(const QString& credentialPath)
 {
     const QMutexLocker lock(&fileMutex);
-    QFile::remove(path(profileId));
+    return QFile::remove(credentialPath) || !QFile::exists(credentialPath);
+}
+
+inline bool remove(const QString& profileId)
+{
+    return removePath(path(profileId));
 }
 
 inline void clear()

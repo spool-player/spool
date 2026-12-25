@@ -397,7 +397,7 @@ FocusScope {
 
         BusySpinner {
             objectName: "detailActionSpinner"
-            visible: detailAction.starting
+            visible: detailAction.starting && !root.shell?.startPanelVisible
             anchors.left: parent.left
             anchors.leftMargin: Metrics.scaled(14)
             anchors.verticalCenter: parent.verticalCenter
@@ -2492,7 +2492,7 @@ FocusScope {
                             IconAction {
                                 id: favoriteAction
                                 iconName: root.favoriteState ? "favorite" : "favorite_border"
-                                label: root.favoriteState ? "Remove favourite" : "Add favourite"
+                                label: root.favoriteState ? qsTr("Remove favourite") : qsTr("Add favourite")
                                 checked: root.favoriteState
                                 enabledButton: Boolean(root.item.movieId)
                                 onActivated: root.toggleFavorite()

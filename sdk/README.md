@@ -74,6 +74,9 @@ that closure. Operations are called as `operation(args, host)` and return a plai
 Throw `new Error('snake_case_code')` to fail: the code reaches Spool (`http_401` asks the viewer to sign
 in again), anything else becomes `provider_error`. ES2020 modules and Promises only: no `async`/`await`,
 no Node or browser globals, and Qt's engine lacks some newer built-ins such as `Array.prototype.flatMap`.
+`WeakSet`, `WeakMap`, `WeakRef`, `FinalizationRegistry` and a page's `WorkerScript` are not available,
+because looking into a weak collection can crash Qt's engine and Spool with it; `validate` names a plain
+use with file and line.
 
 | Limit | |
 | --- | --- |
@@ -235,6 +238,11 @@ Spool rejects the resolve result if any of these is a boolean, fraction,
 negative, null or malformed; a `pick` answer is checked on its follow-up resolve.
 The player uses these facts as streaming demand priors only.
 
+For a repackaged or converted stream, `Resolved.conversionReasons` may list
+the reasons in priority order (names in `provider.d.ts`). Send `other` for an
+unrecognised reason. Omit the field if the cause is unknown. Spool shows
+the first specific reason in playback settings. Never send server messages
+or stream addresses in this field.
 
 `Resolved.timelineOriginTicks` identifies the source position represented by
 normalized media time zero (zero when omitted). A server-started HLS stream

@@ -249,9 +249,10 @@ prereq_cache_ensure --in-place build
         runs = [subprocess.Popen(["bash", "-c", self.script(builder)], env=env, cwd=self.checkout, text=True,
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log.open("w"))
                 for log in logs]
-        # The builder holds until both other runs report that they wait for it.
+        # The builder holds until both other runs report that they wait. One that comes after the build began
+        # waits at its first look already, and says so in other words.
         deadline = time.monotonic() + 60
-        while sum("waiting for another worktree's build" in log.read_text() for log in logs) < 2:
+        while sum("prereq-cache: waiting for" in log.read_text() for log in logs) < 2:
             self.assertLess(time.monotonic(), deadline, [log.read_text() for log in logs])
             time.sleep(0.05)
         go.touch()

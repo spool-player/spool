@@ -759,13 +759,12 @@ QVariantMap SettingsSyncController::settingConflicts() const
             }
             for (qsizetype i = 0; i < spec.choiceCount; ++i)
                 if (text == QLatin1String(spec.choices[i].value))
-                    return QString::fromUtf8(spec.choices[i].label)
-                        .replace(QStringLiteral("%1"), tr("preferred language"));
+                    return settingText(spec.choices[i].label).replace(QStringLiteral("%1"), tr("preferred language"));
             return text.isEmpty() ? tr("Default") : text + QString::fromUtf8(spec.unit);
         };
         const auto intent = m_keys.value(it.key()).toMap().value(QStringLiteral("intent")).toMap();
         choices.insert(it.key(),
-            QVariantMap { { QStringLiteral("title"), QString::fromUtf8(spec.title) },
+            QVariantMap { { QStringLiteral("title"), settingText(spec.title) },
                 { QStringLiteral("device"), label(intent.value(QStringLiteral("value"))) },
                 { QStringLiteral("account"), label(it->value) } });
     }

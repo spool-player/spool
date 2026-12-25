@@ -764,7 +764,7 @@ FocusScope {
         z: 200
         sourceComponent: ConfirmationDialog {
             title: "Reset subtitle appearance?"
-            message: "Font, colour, size, position, and HDR settings all go back to their defaults."
+            message: qsTr("Font, colour, size, position, and HDR settings all go back to their defaults.")
             confirmText: "Reset"
             destructive: true
             onAccepted: root.confirmReset()

@@ -18,6 +18,7 @@ struct PastPlay {
         QString datePlayed;
         // It also has the stop of a play whose watched mark is missing.
         bool stopped = false;
+        bool operator==(const Known&) const = default;
     };
     QString itemId;
     // When the position last moved, by this device's clock, ms since the epoch.
@@ -26,6 +27,7 @@ struct PastPlay {
     qint64 runtimeTicks = 0;
     bool played = false;
     Known known {};
+    bool operator==(const PastPlay&) const = default;
 };
 
 // Where per-user item state is written back: played, favourite and resume

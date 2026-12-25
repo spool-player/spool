@@ -31,6 +31,7 @@ extern "C" {
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHash>
 #include <QMetaObject>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
@@ -237,6 +238,7 @@ namespace {
     constexpr uint64_t kSeekReply = 0x736b000000000000ULL;
     constexpr uint64_t kQueuedSetReply = 0x7173000000000000ULL;
     constexpr uint64_t kVolumeSetReply = 0x766f000000000000ULL;
+    constexpr uint64_t kTrackSetReply = 0x7473000000000000ULL;
     constexpr uint64_t kFullscreenObservation = 0x666f000000000000ULL;
     constexpr uint64_t kOutputDiagnosticObservation = 0x6f64000000000000ULL;
     constexpr uint64_t kPictureReply = 0x7063000000000000ULL;
@@ -567,6 +569,8 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
             if (auto *handle = m_mpvLifecycle.handle())
                 synchronizeWindowFullscreen(handle);
         });
+        connect(m_window, &QWindow::widthChanged, this, &PlayerController::updateSubtitleViewport);
+        connect(m_window, &QWindow::heightChanged, this, &PlayerController::updateSubtitleViewport);
     }
     if (m_api) {
         connect(m_api, &PlaybackSource::credentialsChanged, this, [this]() {
@@ -889,6 +893,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     const bool volumeApplied = !preparation->userConfig;
     const bool muteApplied = !preparation->userConfig;
 
+    const SubtitleViewport viewport = subtitleViewport();
     preparation->metadata = PreparedMpvMetadata {
         .demuxerTarget = cacheTarget,
         .volume = volume,
@@ -904,6 +909,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         .subtitleDelayMs = subtitleDelay,
         .playbackSpeed = speed,
         .subtitlePreferences = m_subtitlePreferences,
+        .subtitleViewport = viewport,
         .subtitlesEnabled = subtitlesEnabled,
         .hdrPlayback = m_hdrPlayback,
         .userConfig = preparation->userConfig,
@@ -921,7 +927,8 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         preparation->runtimeOptions.push_back({ "volume", QByteArray::number(volume) });
     if (muteApplied)
         preparation->runtimeOptions.push_back({ "mute", mpvBool(muted) });
-    for (auto& option : MpvOptionProfile::subtitleOptions(m_subtitlePreferences, subtitlesEnabled, m_hdrPlayback))
+    for (auto& option :
+        MpvOptionProfile::subtitleOptions(m_subtitlePreferences, subtitlesEnabled, m_hdrPlayback, false, viewport))
         preparation->runtimeOptions.push_back(std::move(option));
     m_mpvPreparation = preparation;
     auto prepared = Async::background(
@@ -1698,7 +1705,7 @@ void PlayerController::discardPreparedMpvForRuntimeOptionChange(const char *reas
 }
 
 bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_handle *handle, bool preserveTrackSelection,
-    const SubtitlePreferences *previousPreferences)
+    const SubtitlePreferences *previousPreferences, const SubtitleViewport *previousViewport)
 {
     if (!handle)
         return false;
@@ -1714,10 +1721,12 @@ bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_hand
         ? *m_previewSubtitlePreferences
         : m_subtitlePreferences;
     const bool dual = secondarySubtitleIndex() > 0;
+    const SubtitleViewport viewport = subtitleViewport();
     const auto options
-        = MpvOptionProfile::subtitleOptions(preferences, m_tracks.subtitlesEnabled(), m_hdrPlayback, dual);
-    const auto previousOptions = previousPreferences
-        ? MpvOptionProfile::subtitleOptions(*previousPreferences, m_tracks.subtitlesEnabled(), m_hdrPlayback, dual)
+        = MpvOptionProfile::subtitleOptions(preferences, m_tracks.subtitlesEnabled(), m_hdrPlayback, dual, viewport);
+    const auto previousOptions = previousPreferences || previousViewport
+        ? MpvOptionProfile::subtitleOptions(previousPreferences ? *previousPreferences : preferences,
+              m_tracks.subtitlesEnabled(), m_hdrPlayback, dual, previousViewport ? *previousViewport : viewport)
         : std::vector<MpvOption> {};
     for (const MpvOption& option : options) {
         const auto previous = std::find_if(previousOptions.begin(), previousOptions.end(),
@@ -1734,6 +1743,7 @@ bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_hand
         if (!preserveTrackSelection || !selectsTrack)
             ok &= applyString(option.name.constData(), option.value);
     }
+    m_appliedSubtitleViewport = viewport;
 
     if (!ok) {
         qWarning() << "player: failed to apply subtitle preferences"
@@ -1827,6 +1837,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     const bool embeddedVideoOutput = needsVideoSurface && embeddedVideo;
     const bool embeddedChanged = std::exchange(m_embeddedVideoOutput, embeddedVideoOutput) != embeddedVideoOutput;
     m_activeUserMpvConfig = userConfig;
+    m_appliedSubtitleViewport = adopted ? adopted->subtitleViewport : SubtitleViewport {};
     m_appliedRequestHeaders.clear();
     const quint64 generation = ++m_mpvEventGeneration;
     if (!m_mpvLifecycle.adopt(
@@ -2242,6 +2253,7 @@ void PlayerController::completePlaySessionLoad(
             && adopted->subtitlesEnabled == m_tracks.subtitlesEnabled() && adopted->hdrPlayback == m_hdrPlayback;
         if (!runtimeMatches && !applyMpvRuntimeOptions(MpvOptionApplyMode::Runtime, handle))
             return failLoad(QStringLiteral("libmpv rejected the playback settings."));
+        updateSubtitleViewport();
     }
 
     if (pictureModeAvailable() && m_pictureMode != QLatin1String("fit"))
@@ -2949,11 +2961,53 @@ void PlayerController::cycleAudio()
 
 QString PlayerController::playbackMethod() const
 {
-    if (m_session.playMethod == QLatin1String("DirectStream"))
-        return tr("Remux");
-    if (m_session.playMethod == QLatin1String("Transcode"))
-        return m_session.codecFallback ? tr("Transcode (codec fallback)") : tr("Transcode");
-    return m_session.playMethod == QLatin1String("DirectPlay") ? tr("Direct play") : QString {};
+    return m_session.converted() ? conversionExplanation() : tr("Playing directly");
+}
+
+QString PlayerController::conversionExplanation() const
+{
+    const bool remux = m_session.playMethod == QLatin1String("DirectStream");
+    if (!remux && m_session.playMethod != QLatin1String("Transcode"))
+        return {};
+
+    QString label = remux ? tr("Repackaged: %1") : tr("Converted: %1");
+    if (m_session.codecFallback)
+        return label.arg(tr("original didn't play"));
+    for (const auto& name : m_session.conversionReasons) {
+        if (remux && (name == "audioCodec" || name == "audioChannels"))
+            label = tr("Audio converted: %1");
+        if (name == "videoCodec")
+            return label.arg(tr("can't play this video"));
+        if (name == "audioCodec") {
+            const auto sent = m_session.deliveredStreams.audio;
+            const MediaStreamInfo *audio = nullptr;
+            for (const auto& stream : m_session.mediaStreams) {
+                if (stream.type != "Audio" || (sent && stream.index != *sent))
+                    continue;
+                if (audio)
+                    return label.arg(tr("can't play this audio"));
+                audio = &stream;
+            }
+            static const QHash<QString, QString> formats { { "AAC", "AAC" }, { "AC3", "Dolby Digital" },
+                { "EAC3", "Dolby Digital Plus" }, { "DTS", "DTS" }, { "FLAC", "FLAC" }, { "MP3", "MP3" },
+                { "OPUS", "Opus" }, { "TRUEHD", "Dolby TrueHD" } };
+            const auto format = audio ? formats.value(audio->codec.toUpper()) : QString {};
+            return label.arg(format.isEmpty() ? tr("can't play this audio") : tr("can't play %1 audio").arg(format));
+        }
+        if (name == "container")
+            return label.arg(tr("unsupported file type"));
+        if (name == "bitrateLimit")
+            return label.arg(tr("quality limit"));
+        if (name == "resolution")
+            return label.arg(tr("picture size limit"));
+        if (name == "subtitlesBurnedIn")
+            return label.arg(tr("subtitles added to video"));
+        if (name == "audioChannels")
+            return label.arg(tr("too many audio channels"));
+        if (name == "hdrFormat")
+            return label.arg(tr("can't play this HDR"));
+    }
+    return remux ? tr("Repackaged") : tr("Converted");
 }
 
 bool PlayerController::pictureModeAvailable() const
@@ -2980,10 +3034,10 @@ void PlayerController::setPictureMode(const QString& mode)
 void PlayerController::selectSecondarySubtitle(int index)
 {
     const auto command = m_tracks.secondarySubtitleCommand(index);
-    if (!command || !mpvCommand(*command))
+    if (!command || !mpvCommand(*command, kTrackSetReply | ++m_trackSetSerial))
         return;
     const bool wasDual = secondarySubtitleIndex() > 0;
-    m_tracks.applySecondarySubtitleSelection(index);
+    m_tracks.applySecondarySubtitleSelection(index, m_trackSetSerial);
     auto *handle = m_mpvLifecycle.handle();
     if (wasDual != (index > 0)) {
         // Only change layout. Reapplying the entire profile here would overwrite
@@ -2993,7 +3047,9 @@ void PlayerController::selectSecondarySubtitle(int index)
             applyAsyncOptions(handle, m_savedSubtitleLayout);
             m_savedSubtitleLayout.clear();
         } else {
-            for (const auto& option : MpvOptionProfile::subtitleOptions(prefs, true, m_hdrPlayback, index > 0)) {
+            const auto viewport = subtitleViewport();
+            for (const auto& option :
+                MpvOptionProfile::subtitleOptions(prefs, true, m_hdrPlayback, index > 0, viewport)) {
                 const bool primary = option.name == "sub-ass-override" || option.name == "sub-image-position"
                     || option.name == "sub-pos";
                 if (primary && usesUserMpvConfig()) {
@@ -3129,13 +3185,13 @@ bool PlayerController::applyTrackSelection(TrackKind kind, int index, bool overr
         && (index == 0 || index == secondarySubtitleIndex()))
         selectSecondarySubtitle(0);
     const auto command = kind == TrackKind::Audio ? m_tracks.audioCommand(index) : m_tracks.subtitleCommand(index);
-    if (!command || !mpvCommand(*command))
+    if (!command || !mpvCommand(*command, kTrackSetReply | ++m_trackSetSerial))
         return false;
     if (kind == TrackKind::Audio) {
-        m_tracks.applyAudioSelection(index);
+        m_tracks.applyAudioSelection(index, m_trackSetSerial);
         platformAudioTrackChanged(index);
     } else {
-        m_tracks.applySubtitleSelection(index);
+        m_tracks.applySubtitleSelection(index, m_trackSetSerial);
         if (!m_tracks.subtitlesEnabled()) {
             m_window->clearOverlay();
         } else {
@@ -3167,8 +3223,10 @@ void PlayerController::applyParsedTracks(ParsedPlaybackTracks tracks)
     PlaybackTrackParser::addSourceStreams(tracks, m_session);
     m_tracks.applyParsedTracks(tracks);
     m_replayGain = tracks.replayGain;
+    m_imageSubtitle = tracks.imageSubtitle;
     if (selectedSubtitleIndex() <= 0 && secondarySubtitleIndex() > 0)
         selectSecondarySubtitle(0);
+    updateSubtitleViewport();
 }
 
 void PlayerController::restoreInitialTrackSelection()
@@ -3755,11 +3813,22 @@ void PlayerController::setAudioPassthrough(const QString& mode)
     discardPreparedMpvForOptionChange("audio passthrough change");
 }
 
+void PlayerController::loadLevels(std::optional<int> volume, std::optional<bool> muted)
+{
+    // Leave an unchosen level to mpv.conf. Preparation and adoption already
+    // reconcile both values with the core.
+    if (volume)
+        applyVolume(*volume);
+    if (muted)
+        applyMuted(*muted);
+}
+
 void PlayerController::setVolume(int volume)
 {
     m_volumeBefore.reset();
     emit volumeRequested();
     applyVolume(volume);
+    emit volumeChosen(m_volume.load());
 }
 
 void PlayerController::setLevelsForNow(int volume, bool muted)
@@ -3818,6 +3887,8 @@ void PlayerController::setMuted(bool muted)
     m_muteBefore.reset();
     emit volumeRequested();
     applyMuted(muted);
+    if (!m_restoreMute)
+        emit muteChosen(muted);
 }
 
 void PlayerController::applyMuted(bool muted)
@@ -3962,6 +4033,34 @@ void PlayerController::previewSubtitlePreferences(const SubtitlePreferences& pre
         m_previewSubtitlePreferences = preferences;
     if (previous != preferences)
         applyMpvSubtitleOptions(MpvOptionApplyMode::Runtime, handle, true, &previous);
+}
+
+SubtitleViewport PlayerController::subtitleViewport() const
+{
+    // A personal mpv.conf keeps its own size and place.
+    if (!m_window || usesUserMpvConfig())
+        return {};
+    // Image subtitles stay where the film has them, also behind the controls.
+    return { m_window->width(), m_window->height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance };
+}
+
+void PlayerController::setSubtitleBottomClearance(int clearancePx)
+{
+    const int clamped = qMax(0, clearancePx);
+    if (m_subtitleBottomClearance == clamped)
+        return;
+    m_subtitleBottomClearance = clamped;
+    updateSubtitleViewport();
+}
+
+void PlayerController::updateSubtitleViewport()
+{
+    auto *handle = m_mpvLifecycle.handle();
+    const auto next = subtitleViewport();
+    if (!handle || usesUserMpvConfig() || next == m_appliedSubtitleViewport)
+        return;
+    const auto previous = m_appliedSubtitleViewport;
+    applyMpvSubtitleOptions(MpvOptionApplyMode::Runtime, handle, true, nullptr, &previous);
 }
 
 void PlayerController::setDemuxerBudget(StreamingCacheTarget target)
@@ -4744,6 +4843,16 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             });
             break;
         }
+        if ((event->reply_userdata & kMpvReplyKindMask) == kTrackSetReply) {
+            const quint64 request = event->reply_userdata & kMpvReplySerialMask;
+            postMpvEvent(generation, [this, request, refused = event->error < 0] {
+                m_tracks.selectionAnswered(request);
+                // A list held back before this is not sent again. One still awaited comes anyway.
+                if (refused && !m_initialTrackSelectionPending)
+                    requestInitialTrackList();
+            });
+            break;
+        }
         if ((event->reply_userdata & kMpvReplyKindMask) == kSeekReply) {
             const quint64 seek = event->reply_userdata & kMpvReplySerialMask;
             postMpvEvent(generation, [this, seek] { m_positionTracker.seekQueued(seek); });
@@ -4929,6 +5038,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 postMpvEvent(generation, [this] { checkPicture(); });
             break;
         }
+        if (property && property->format == MPV_FORMAT_NONE && strcmp(property->name, "demuxer-cache-duration") == 0)
+            postMpvEvent(generation, [this] { m_networkBufferSeconds = 0; });
         if (!property || !property->data)
             break;
         if (strcmp(property->name, "audio-out-params/hr-channels") == 0 && property->format == MPV_FORMAT_STRING) {

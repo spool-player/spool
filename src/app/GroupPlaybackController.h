@@ -216,7 +216,7 @@ public:
         return m_leavesInFlight > 0;
     }
     Q_INVOKABLE void requestTogglePause() override;
-    void requestPause(bool paused) override;
+    Q_INVOKABLE void requestPause(bool paused) override;
     Q_INVOKABLE void requestSeek(double positionSeconds) override;
     Q_INVOKABLE void requestRelativeSeek(double deltaSeconds) override;
     Q_INVOKABLE void requestNextItem() override;

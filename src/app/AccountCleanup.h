@@ -2,6 +2,7 @@
 
 #include "../common/TlsTrust.h"
 #include "../models/LibraryListModel.h"
+#include "../models/WatchHistoryModel.h"
 #include "../provider/ProviderRegistry.h"
 #include "../provider/SourceHub.h"
 #include "ArtworkService.h"
@@ -22,7 +23,7 @@ inline QString localStateDirectory(const QString& dataRoot, const QString& accou
 }
 
 inline void connectAccountCleanup(ProviderRegistry& providers, LibraryListModel& libraries, TlsTrustController& trust,
-    ArtworkService& artwork, const QString& dataRoot, const QString& bundleDirectory)
+    ArtworkService& artwork, WatchHistoryModel& history, const QString& dataRoot, const QString& bundleDirectory)
 {
     QObject::connect(&providers, &ProviderRegistry::accountOriginsRemoving, &trust,
         [&trust, bundleDirectory](const QList<QUrl>& removed, const QList<QUrl>& kept) {
@@ -30,7 +31,7 @@ inline void connectAccountCleanup(ProviderRegistry& providers, LibraryListModel&
         });
     QObject::connect(&providers, &ProviderRegistry::lastAccountRemoved, &artwork, &ArtworkService::clearCache);
     QObject::connect(&providers, &ProviderRegistry::accountRemoved, &libraries,
-        [&providers, &libraries, dataRoot](const QString& id) {
+        [&providers, &libraries, &history, dataRoot](const QString& id, bool *done) {
             QSettings().remove(libraryViewSettingsGroup(id));
             // Order and hidden slots go with the last viewer sharing their prefix.
             const auto retained = providers.retainedAccountIds();
@@ -45,7 +46,8 @@ inline void connectAccountCleanup(ProviderRegistry& providers, LibraryListModel&
             const QFileInfo progress(localStateDirectory(dataRoot, id));
             if (!dataRoot.isEmpty() && progress.isDir() && !progress.isSymLink()
                 && !QFileInfo(progress.absolutePath()).isSymLink())
-                QDir(progress.filePath()).removeRecursively();
+                *done &= QDir(progress.filePath()).removeRecursively();
+            *done &= history.clearAccount(id);
         });
 }
 

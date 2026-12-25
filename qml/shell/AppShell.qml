@@ -173,7 +173,11 @@ KeyRouter {
     // Routes that stand outside browsing: no rail, no now-playing chrome.
     readonly property bool setupRoute: chromeRoute === "addProvider" || chromeRoute === "providerScreen"
     readonly property bool signedIn: Providers.hasAccounts || Downloads.jobs.some(job => job.state === "complete")
-    onRouteChanged: pageBack.exitArmedAt = 0
+    onRouteChanged: {
+        pageBack.exitArmedAt = 0
+        if (itemMenuOpen)
+            itemContextMenuLoader.item.closeMenu()
+    }
     // One title's page after another is the same route. A Play still on its
     // way, or why it failed, belongs to the page it was pressed on.
     readonly property string pageKey: [route, routeArgs.itemId || "", routeArgs.personId || ""].join(" ")
@@ -240,8 +244,11 @@ KeyRouter {
     readonly property bool unrelatedFileInputOwned: overlayInputOwned || formInputOwned
     readonly property bool fileInputBlocked: unrelatedFileInputOwned || installInputOwned
     // On a narrow screen Open is a row of the bar's More menu, which cannot be
-    // what keeps it away.
-    readonly property bool openEntryBlocked: layerInputOwned || conflictPrompt.active || formInputOwned
+    // what keeps it away. Typing in Search does not either: no form is lost.
+    readonly property bool openEntryBlocked: layerInputOwned || conflictPrompt.active || (formInputOwned && (
+                                                                                              shortcutsHelpOpen
+                                                                                              || chromeRoute
+                                                                                              !== "search"))
                                              || installInputOwned || (navBar.menuOpen && !navBar.moreMenuOpen)
     readonly property bool itemMenuOpen: itemContextMenuLoader.item ? itemContextMenuLoader.item.opened : false
     readonly property bool tlsTrustPending: TlsTrust.pending
@@ -273,8 +280,13 @@ KeyRouter {
     textInputActive: Qt.inputMethod.visible || InputKeys.isTextInputItem(root.Window.window
                                                                          ? root.Window.window.activeFocusItem : null)
     property var navigationTarget: routeStack
-    readonly property var playbackTarget: toast.retryActionVisible && !conflictPrompt.active && !textInputActive &&
-                                          !providerReviewLoader.item ? toast : playerExpanded ? videoSurface : null
+    readonly property var playbackTarget: {
+        if (busyOverlayLoader.item?.cancellable)
+            return busyOverlayLoader.item
+        if (toast.retryActionVisible && !conflictPrompt.active && !textInputActive && !providerReviewLoader.item)
+            return toast
+        return playerExpanded ? videoSurface : null
+    }
     activeTarget: startupFailurePending ? startupFailureLoader.item : updateDialog.open ? updateDialog :
                                                                                           tlsTrustPending
                                                                                           ? tlsTrustDialog :
@@ -311,6 +323,10 @@ KeyRouter {
         return root.back(asked === routeStack)
     }
     globalHandler: function (key, phase, repeat, modifiers) {
+        if (phase === "press" && !repeat) {
+            hiddenFocusMoved = false
+            restoreInputFocus()
+        }
         return root.globalShortcut(key, phase, repeat, modifiers)
     }
     readonly property var player: Player
@@ -323,6 +339,13 @@ KeyRouter {
     readonly property bool playerHoldsScreen: playerExpanded || (App.playbackTransition && !miniPlayer.localMinimized)
     readonly property string errorTextValue: App.errorText
     readonly property bool busyValue: App.busy
+    readonly property bool startPanelVisible: Boolean(busyOverlayLoader.item)
+    // Let a second quick OK land on the original action, never on Cancel.
+    Timer {
+        id: startGrace
+        running: App.playbackStarting
+        interval: 1000
+    }
     readonly property string busyTextValue: App.busyText
     property real keyboardAvoidance: 0
 
@@ -400,18 +423,48 @@ KeyRouter {
         }
     }
 
+    // Keys arrive here only from an item inside the shell. A closed dialog can
+    // leave the focus above it, and a menu can hand it back to a page that has
+    // since left the screen.
+    function inputFocusLost() {
+        const item = root.Window.window ? root.Window.window.activeFocusItem : null
+        if (!item || !item.visible)
+            return true
+        for (let above = root.parent; above; above = above.parent) {
+            if (above === item)
+                return true
+        }
+        return false
+    }
+
+    property bool hiddenFocusMoved: false
+
     // Coming back from the background can leave the scene with nothing
-    // focused: the window is handed the remote's keys again, but the key
-    // router they are meant for no longer has active focus, so every press
-    // goes nowhere until something else happens to take it. Put focus back
-    // where the shell already says input belongs.
+    // focused as well: the window has the remote's keys again, but no item
+    // takes them. Put focus back where the shell already says input belongs.
     function restoreInputFocus() {
         const window = root.Window.window
-        if (textInputActive || (window && window.activeFocusItem))
+        if (!window || !inputFocusLost())
             return
+        // Without the window's own focus nobody has any. An on-screen keyboard
+        // may only be borrowing it, and a file dialog keeps its place.
+        if (!window.activeFocusItem && (Qt.inputMethod.visible || !root.parent.focus))
+            return
+        // Something hidden still passes its keys on to the shell. Once per key
+        // is enough there, should it insist on having the focus.
+        if (activeFocus) {
+            if (hiddenFocusMoved)
+                return
+            hiddenFocusMoved = true
+        }
         // activeTarget is already the shell's answer to where input belongs,
         // dialog or player or page, so it is the right thing to hand back to.
-        InputKeys.focus(activeTarget || navigationTarget)
+        // The stack itself may still remember the page it showed before.
+        const target = activeTarget || navigationTarget
+        InputKeys.focus(target === routeStack && routeStack.activeItem || target)
+        // Whatever that came to, Back and the shortcuts need only the shell.
+        if (!activeFocus)
+            root.forceActiveFocus()
     }
 
     Connections {
@@ -420,8 +473,7 @@ KeyRouter {
             root.refreshKeyboardAvoidance()
             // Deferred, because a page being swapped out drops focus for the
             // rest of the turn before whatever replaces it takes focus back.
-            // restoreInputFocus stands down if that happened.
-            if (!root.Window.window.activeFocusItem)
+            if (root.inputFocusLost())
                 Qt.callLater(root.restoreInputFocus)
         }
     }
@@ -1282,12 +1334,14 @@ KeyRouter {
                 delete pressedShortcutKeys[key]
             return true
         }
-        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active || playProblemPending)
+        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active || playProblemPending
+                || busyOverlayLoader.item?.cancellable)
             return false
         const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)
         if (phase === "press") {
             const handled = pressGlobalShortcut(action, key, modifiers)
-            if (handled && action !== Shortcuts.ContextMenu)
+            // What the key opened may have the keyboard now, and its release.
+            if (handled && action !== Shortcuts.ContextMenu && activeFocus)
                 pressedShortcutKeys[key] = true
             return handled
         }
@@ -1444,8 +1498,11 @@ KeyRouter {
                     else
                         root.pushRoute(r)
                 }
-                onOpenFilesRequested: if (navBar.openFilesEnabled)
+                onOpenFilesRequested: if (navBar.openFilesEnabled) {
+                                          // A search field would hold back what is picked.
+                                          navBar.forceActiveFocus()
                                           openMenu.open()
+                                      }
                 onContentRequested: root.focusContent()
             }
 
@@ -1549,6 +1606,7 @@ KeyRouter {
         anchors.fill: parent
         active: root.playerExpanded
         canMinimize: miniPlayer.canMinimize
+        shellFocused: root.activeFocus
         dialogOpen: root.overlayInputOwned || root.shortcutsHelpOpen || providerInstallDialog.visible || Boolean(
                         root.fileDropDialog && root.fileDropDialog.visible)
         mediaInfoVisible: root.mediaInfoVisible
@@ -1697,15 +1755,19 @@ KeyRouter {
             // show over the player: the surface is being held deliberately and
             // would otherwise be a frozen last frame with no sign of progress.
             // The mini player has its own word for it and leaves the page alone.
-            active: App.playbackTransition ? root.playerHoldsScreen : root.busyValue && !root.playerHoldsScreen
-            asynchronous: true
-            source: active ? "BusyOverlay.qml" : ""
+            active: !startGrace.running && (App.playbackTransition ? root.playerHoldsScreen : root.busyValue &&
+                                                                     !root.playerHoldsScreen)
 
-            Binding {
-                target: busyOverlayLoader.item
-                property: "text"
-                value: App.playbackTransition ? "Loading next item…" : root.busyTextValue
-                when: busyOverlayLoader.item
+            asynchronous: true
+            sourceComponent: BusyOverlay {
+                text: App.playbackTransition ? qsTr("Loading next item…") : root.busyTextValue
+                // Between songs Back minimizes playback, leaving the queue running.
+                cancellable: App.playbackStarting && !(App.playbackTransition && miniPlayer.canMinimize)
+                onCancelled: {
+                    if (!root.callOffNextItem())
+                        App.cancelPendingPlayback()
+                    InputKeys.focus(root.activeTarget)
+                }
             }
         }
 
@@ -1904,6 +1966,8 @@ KeyRouter {
             id: toast
             app: App
             retryInPlayer: root.playerExpanded && root.player.errorText.length > 0
+            page: root.activePage
+            pageCovered: root.playerExpanded
             fallbackTarget: root.playerExpanded ? videoSurface : root.navigationTarget
             actionFocused: root.inputTarget === toast
             anchors.fill: parent

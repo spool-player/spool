@@ -3148,7 +3148,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.awaitRoute("settings", "Back from settings sync did not return to settings");
         journey.activate(byLabel("Downloads", "shellRouteStack"), true);
         // The Downloads action row: its summary says what it opens.
-        journey.activate({ {}, {}, "downloads · Play saved files offline", "shellRouteStack", true }, true);
+        journey.activate({ {}, {}, "· Play saved files offline", "shellRouteStack", true }, true);
         journey.expect(byLabel("Journey Film (2026)", "downloadsList"));
         journey.expect({ {}, {}, "Downloaded", "downloadsList", true });
         QString savedItemId;

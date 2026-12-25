@@ -8,6 +8,7 @@ FocusScope {
     property bool active: false
     property bool canMinimize: false
     property bool dialogOpen: false
+    property bool shellFocused: true
     property bool mediaInfoVisible: false
     property bool diagnosticsVisible: false
     readonly property bool directionRelease: true
@@ -17,12 +18,7 @@ FocusScope {
     // that gets there first builds it on the spot (requireOverlay).
     readonly property PlayerOverlayPage overlay: overlayLoader.item as PlayerOverlayPage
     readonly property bool overlayNeeded: active || Player.sessionActive
-    readonly property bool modalInputActive: overlay !== null && (overlay.subtitleSettingsVisible
-                                                                  || overlay.audioSyncVisible
-                                                                  || overlay.queuePanelVisible
-                                                                  || overlay.browsePanelVisible
-                                                                  || overlay.chaptersPanelVisible || overlay.isMenuOpen(
-                                                                      ))
+    readonly property bool modalInputActive: overlay !== null && overlay.modalOpen
     readonly property bool handlesBackspaceShortcut: overlay !== null && overlay.playbackSpeedShortcutsEnabled &&
                                                      !Platform.isTV
     readonly property bool titlebarVisible: !active || (overlay !== null && overlay.controlsVisible)
@@ -192,9 +188,7 @@ FocusScope {
             id: inputShield
             anchors.fill: parent
             visible: root.active
-            enabled: visible && root.overlay !== null && !root.overlay.subtitleSettingsVisible &&
-                     !root.overlay.queuePanelVisible && !root.overlay.browsePanelVisible &&
-                     !root.overlay.chaptersPanelVisible
+            enabled: visible && root.overlay !== null && !root.modalInputActive
             focus: enabled
             z: 3
 
@@ -203,7 +197,13 @@ FocusScope {
             onEnabledChanged: if (enabled)
                                   InputKeys.focus(inputShield)
             onActiveFocusChanged: if (enabled && !activeFocus)
-                                      Qt.callLater(() => InputKeys.focus(inputShield))
+                                      Qt.callLater(regain)
+
+            // A file dialog over the player keeps the keys.
+            function regain() {
+                if (enabled && root.shellFocused)
+                    InputKeys.focus(inputShield)
+            }
         }
 
         // Audio playback has no video output for mpv to draw its stats page into,

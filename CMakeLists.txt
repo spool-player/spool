@@ -473,6 +473,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/SourceRanking.h
     src/provider/StreamQualityControl.h
     src/provider/UserItemStateSink.h
+    src/provider/WeakCollections.cpp
+    src/provider/WeakCollections.h
     src/diagnostics/Diagnostics.cpp
     src/diagnostics/Diagnostics.h
     src/diagnostics/InputLatencyMonitor.cpp
@@ -739,6 +741,7 @@ qt_add_qml_module(spool
         qml/pages/PlayerBrowsePanel.qml
         qml/pages/SettingsSyncPage.qml
         qml/pages/AudioFiltersPage.qml
+        qml/pages/DesktopFileDialog.qml
         qml/pages/PlayerAudioSyncPanel.qml
         qml/pages/PlayerMusicStage.qml
         qml/pages/PlayerOverlayChrome.qml
@@ -786,6 +789,7 @@ qt_add_qml_module(spool
         qml/primitives/LazyMenuPanel.qml
         qml/primitives/OptionPickerDialog.qml
         qml/primitives/OverlayPill.qml
+        qml/primitives/PageHeader.qml
         qml/primitives/InputKeys.qml
         qml/primitives/MediaItemCard.qml
         qml/primitives/MediaListRow.qml
@@ -1373,7 +1377,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         endforeach()
     else()
     find_package(Threads REQUIRED)
-    find_package(Qt6 REQUIRED COMPONENTS QuickTest)
+    find_package(Qt6 REQUIRED COMPONENTS QuickTest QuickTestPrivate)
     # Packaged libmpv disables Meson's test executables. Keep its standalone
     # policy and accounting contracts in the native application's CI suite.
     foreach(transport_module IN ITEMS budget controller policy)
@@ -1603,7 +1607,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     if(SPOOL_TEST_RENDER_BACKEND STREQUAL "opengl")
         target_compile_definitions(spool-e2e-tests PRIVATE SPOOL_TEST_OPENGL_ONLY=1)
     endif()
-    target_link_libraries(spool-e2e-tests PRIVATE spool-core Qt6::QuickTest)
+    target_link_libraries(spool-e2e-tests PRIVATE spool-core Qt6::QuickTest Qt6::QuickTestPrivate)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT SPOOL_WEBOS)
+        target_compile_definitions(spool-e2e-tests PRIVATE SPOOL_TEST_WAYLAND=1)
+        target_link_libraries(spool-e2e-tests PRIVATE PkgConfig::WAYLAND_CLIENT)
+    endif()
     # tests/CrashReport.cpp names frames: Windows symbols come from DbgHelp,
     # Linux dladdr() sees only the dynamic symbol table.
     foreach(crash_reporting_target spool-tests spool-e2e-tests)

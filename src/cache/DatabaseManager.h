@@ -34,6 +34,12 @@ inline constexpr QLatin1StringView ProviderAccountsKey("providers/accounts/2");
 // The plays a source has yet to hear of, by account ID.
 inline constexpr QLatin1StringView PlayOutboxKey("playback/outbox/1");
 
+// The playback settings that differ for one account, by account ID.
+inline constexpr QLatin1StringView ServerOverridesKey("playback/serverOverrides-v2");
+
+// Makes a value from the one saved now. No answer leaves that one alone.
+using SettingChange = std::function<std::optional<QString>(const QString& saved)>;
+
 struct BackupAccount {
     QSet<std::pair<QString, QString>> identities;
     QList<QUrl> origins;
@@ -45,6 +51,8 @@ using BackupAccountOrigins = QHash<QString, BackupAccount>;
 struct AccountRemoval {
     QStringList ids;
     QSet<std::pair<QString, QString>> identities;
+    // Viewers the committed list names, those another window added included.
+    QSet<QString> live;
     // Viewers still named in a damaged copy once the removal commits.
     BackupAccountOrigins backedUp;
 };
@@ -92,13 +100,15 @@ public:
     QCoro::Task<std::optional<AccountRemoval>> pendingRemovals();
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);
-    // Serialize a read-modify-write with the other saves. The transform runs on the database thread.
-    void updateSetting(const QString& key, std::function<QString(const QString&)> transform);
     // saveSetting, saying whether the value reached durable state. The future
     // finishes on the database thread, after every write queued before it;
     // false once the session saves nothing.
+    QFuture<bool> commitSetting(const QString& key, const QString& value);
+    // The same for a change to what is saved now, read and written in one
+    // transaction: another window may have saved since this one read it.
+    // `change` runs on the database thread.
     // For the account list, retire removed viewers' private data in the same transaction.
-    QFuture<bool> commitSetting(const QString& key, const QString& value, std::shared_ptr<AccountRemoval> removal = {});
+    QFuture<bool> updateSetting(const QString& key, SettingChange change, std::shared_ptr<AccountRemoval> removal = {});
     QCoro::Task<void> saveSettings(QVariantMap serializedValues);
     // Returns once every write queued so far has run.
     void flush();
@@ -106,7 +116,8 @@ public:
     QCoro::Task<SeriesTrackPreferences> loadSeriesTrackPreferences(SeriesTrackScope scope);
     void saveSeriesTrackPreference(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
-    void finishAccountRemoval(const QString& id, bool removed);
+    // Clears what was saved for a removed viewer since. Once done, forgets the removal.
+    void finishAccountRemoval(const QString& id, bool removed, bool done);
 
     QCoro::Task<int> schemaVersionAsync();
 

@@ -71,6 +71,9 @@ private:
     QHash<QString, PastPlay::Known> m_before;
     // Oldest first within an account.
     std::vector<Entry> m_entries;
+    // The same as this window last read or saved them. Another window's plays
+    // stay in the file for that window, or for the next start.
+    std::vector<Entry> m_saved;
     QTimer m_retry;
     bool m_sending = false;
     bool m_sendAgain = false;

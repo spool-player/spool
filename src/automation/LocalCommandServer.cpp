@@ -67,7 +67,8 @@ namespace {
         const QLatin1String key(spec.key);
         if (key == QLatin1String("playback/mpvConfigDirectory") || key == QLatin1String("playback/mpvConfigMode"))
             return false;
-        return settingSupportedOnPlatform(spec)
+        return settingSupportedOnPlatform(spec) && key != QLatin1String("playback/volume")
+            && key != QLatin1String("playback/muted")
             && (spec.persisted || QLatin1String(spec.key) == QLatin1String("action/subtitleAppearancePreset"));
     }
 

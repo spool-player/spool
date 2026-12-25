@@ -210,7 +210,8 @@ FocusScope {
         const entry = moreEntries[index]
         if (!entry || entry.enabled === false)
             return
-        moreMenuOpen = false
+        // Open returns to the bar when it closes; the list it hides cannot take that.
+        closeMoreMenu(entry.id === "openFiles")
         if (entry.id === "remote")
             openRemoteMenu()
         else if (entry.id === "group")
