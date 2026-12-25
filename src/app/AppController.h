@@ -597,7 +597,7 @@ private:
     QString m_rebufferItemId;
     QVariantMap m_bufferingPrompt;
     QTimer m_bufferingPromptExpiry;
-    QSet<QString> m_dismissedSourcePrompts; // by the title's first copy
+    QSet<QString> m_offeredSourcePrompts; // by the title's first copy
     // Hands the attempt to the group and waits for it to start the title.
     void waitForGroup(const QString& busyText);
     // A row of the queue panel, or a step to it, while in a group.

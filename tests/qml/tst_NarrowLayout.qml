@@ -33,7 +33,7 @@ TestCase {
         property bool seekable: false
         property bool paused: false
         property bool seeking: false
-        property bool buffering: false
+        property bool bufferingShown: false
         property bool fileLoaded: true
         property bool backAllowed: true
         property bool muted: false

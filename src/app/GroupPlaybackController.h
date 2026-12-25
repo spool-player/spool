@@ -13,6 +13,7 @@
 #include <QVariantMap>
 
 #include <exception>
+#include <functional>
 #include <memory>
 
 namespace Spool {
@@ -214,6 +215,7 @@ public:
         return m_leavesInFlight > 0;
     }
     Q_INVOKABLE void requestTogglePause() override;
+    void requestPause(bool paused) override;
     Q_INVOKABLE void requestSeek(double positionSeconds) override;
     Q_INVOKABLE void requestRelativeSeek(double deltaSeconds) override;
     Q_INVOKABLE void requestNextItem() override;
@@ -244,6 +246,7 @@ public:
     {
         m_stepsAtEnd = std::move(steps);
     }
+    void stopFollowing() override;
     QCoro::Task<void> publishQueue(QStringList itemIds, int playingIndex, qint64 startPositionTicks) override;
 
     // A `group` event from the account hosting the group.
@@ -267,8 +270,33 @@ signals:
 private:
     friend struct GroupPlaybackControllerTestAccess;
     friend struct PlaySequenceTestAccess;
-    void send(const QString& action, QVariantMap arguments = {}, const char *failure = nullptr);
+    using Settled = std::function<void(const std::exception_ptr& error)>;
+    void send(const QString& action, QVariantMap arguments = {}, Settled settled = {});
+    Settled report(const char *request);
+    // What the server was last told about this member, and whether it is
+    // certain to have taken it. It holds the whole group for a member it
+    // believes is not ready.
+    struct Told {
+        QVariant value;
+        quint64 serial = 0;
+        bool sure = false;
+        void set(const QVariant& now, bool certain)
+        {
+            *this = { now, serial + 1, certain };
+        }
+    };
+    // The one place that keeps the server up to date about this member: it
+    // compares what the server should know with what it was told and sends the
+    // difference. Whatever happens only changes the state and calls this.
+    // What was refused, or a stall that may pass, waits until it is `due`.
+    void synchronize(bool due = false);
+    void tell(Told& told, const QVariant& value, const QString& action, QVariantMap arguments);
+    void tellAgainIn(int ms);
+    // The group's film cannot be had here.
+    void dropOut(const QString& itemId, const std::exception_ptr& error);
     void requestStep(const QString& action);
+    void forgetPlayback();
+    void applyState(const QVariantMap& event);
     void handleCommand(const QVariantMap& event);
     void applyQueue(const QVariantMap& event);
     void applyInfo(const QVariantMap& info);
@@ -281,7 +309,9 @@ private:
     std::shared_ptr<void> lookingUp();
     std::function<bool()> m_stepsAtEnd;
     std::weak_ptr<void> m_lookups; // items being fetched for the queue
-    void sendPlayerBufferingState(bool force = false);
+    bool heldForAnotherMember() const;
+    // The group plays, or will as soon as nobody is waited for any more.
+    bool goesOnByItself() const;
     void sendPendingUnpause();
     void requestGroupUnpause();
     void setWaitingForGroupPlayback(bool waiting);
@@ -304,12 +334,18 @@ private:
     QSet<QString> m_loadingGroups;
     quint64 m_refreshGeneration = 0;
     int m_leavesInFlight = 0;
+    quint64 m_membership = 0; // counts the groups this member was in
     GroupClock m_clock;
     QTimer m_timeSyncTimer;
     QTimer m_commandTimer;
     QTimer m_correctionTimer;
     QTimer m_speedCorrectionTimer;
     QTimer m_bufferingDebounceTimer;
+    QTimer m_tellAgainTimer;
+    Told m_toldReady; // entry and whether it can play
+    Told m_toldIgnoreWait { false, 0, true }; // what a server starts from
+    quint64 m_ignoreWaitChoice = 0; // the message carrying the viewer's choice
+    int m_tellAgainMs = 2'000;
     QString m_entryId;
     QString m_entryItemId;
     QString m_repeatMode = QStringLiteral("RepeatNone");
@@ -317,6 +353,7 @@ private:
     QString m_lastCommandKey;
     QString m_scheduledCommand;
     qint64 m_scheduledPositionTicks = 0;
+    qint64 m_startTicks = 0;
     qint64 m_scheduledServerTimeMs = 0;
     qint64 m_lastCorrectionAtMs = 0;
     qint64 m_suppressSeekBufferingUntilMs = 0;
@@ -350,10 +387,13 @@ private:
     GroupSeekResume m_seekResume;
     int m_syncCorrectionAttempts = 0;
     bool m_timeSyncInFlight = false;
-    bool m_playerStateKnown = false;
-    bool m_lastPlayerBuffering = false;
+    bool m_toldStalled = false;
     bool m_queueLoading = false;
     bool m_waitingForPlaybackStart = false;
+    bool m_replacingSession = false;
+    // Whether the film on screen is the queue's current entry, or still the
+    // one before it.
+    bool m_entryOnScreen = true;
     bool m_commandDue = false;
     bool m_waitingForGroupPlayback = false;
     bool m_playbackDiffValid = false;
@@ -361,6 +401,13 @@ private:
     bool m_speedCorrectionActive = false;
     bool m_shuffled = false;
     bool m_ignoreWait = false;
+    // Playback ended here while the group goes on, so it must not wait for us.
+    bool m_stopped = false;
+    bool m_groupStopping = false;
+    // Whether the group plays on by itself once nobody is waited for any more.
+    bool m_resumesAfterWait = true;
+    // A pause asked for during a wait that the server has not taken yet.
+    bool m_pauseUntold = false;
     QString m_syncMethod = QStringLiteral("None");
 };
 

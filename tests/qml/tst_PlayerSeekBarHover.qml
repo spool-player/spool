@@ -15,7 +15,7 @@ TestCase {
         id: playerDouble
 
         property real durationSeconds: 120
-        property bool buffering: false
+        property bool bufferingShown: false
         property real effectivePlaybackSpeed: 1
         property bool trickplayAvailable: true
         property string activeSegmentType: ""

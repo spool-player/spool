@@ -48,6 +48,9 @@ SPOOL_TEST_MAIN("playback-failure-policy")
     require(
         PlaybackFailurePolicy::classifyFileEnd(false, MPV_END_FILE_REASON_EOF, 2638.5, 2640.0) == FileEnd::Completed,
         "an end within the duration's rounding is the item finishing");
+    require(PlaybackFailurePolicy::classifyFileEnd(false, MPV_END_FILE_REASON_EOF, 2639.0, 2640.0, false)
+            == FileEnd::Interrupted,
+        "an end reached by a seek after which nothing played is not the item finishing");
     require(PlaybackFailurePolicy::classifyFileEnd(false, MPV_END_FILE_REASON_EOF, 95.0, 0.0) == FileEnd::Completed,
         "a stream with no known duration ends when it says it does");
     require(PlaybackFailurePolicy::classifyFileEnd(false, MPV_END_FILE_REASON_STOP, 2639.0, 2640.0) == FileEnd::Stopped,

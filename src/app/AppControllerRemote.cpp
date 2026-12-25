@@ -176,12 +176,7 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
         playRemoteItems(accountId, command);
     } else if (name == QStringLiteral("pause") || name == QStringLiteral("unpause")) {
         const bool wantPaused = name == QStringLiteral("pause");
-        if (inGroup()) {
-            if (m_player->paused() != wantPaused)
-                m_group->requestTogglePause();
-        } else {
-            m_player->setPaused(wantPaused);
-        }
+        inGroup() ? m_group->requestPause(wantPaused) : m_player->setPaused(wantPaused);
     } else if (name == QStringLiteral("playPause")) {
         groupOrLocalTogglePause();
     } else if (name == QStringLiteral("stop")) {

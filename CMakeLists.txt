@@ -1881,12 +1881,16 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             # Exercise the actual curl scheduler/counters, not just its exposed
             # option values. Meson tests are disabled in packaged native builds.
             set(SPOOL_CURL_TEST_MPV "${pkgcfg_lib_MPV_mpv}")
-            add_test(NAME curl-transport
-                COMMAND "${Python3_EXECUTABLE}" "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
-                    --libmpv "${SPOOL_CURL_TEST_MPV}" -v)
-            # The real-HTTP suite runs about 330 s of playback serially with a
-            # local HTTP server thread alongside libmpv's transport threads.
-            set_tests_properties(curl-transport PROPERTIES LABELS traditional PROCESSORS 2 COST 400 TIMEOUT 600)
+            # About 415 s of real playback, dealt out to parts that run side by
+            # side. Each has its own HTTP server thread beside libmpv's threads.
+            foreach(part RANGE 2)
+                add_test(NAME curl-transport-${part}
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/curl_shard.py"
+                        ${part} 3 "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
+                        --libmpv "${SPOOL_CURL_TEST_MPV}" -v)
+                set_tests_properties(curl-transport-${part} PROPERTIES
+                    LABELS traditional PROCESSORS 2 COST 160 TIMEOUT 400)
+            endforeach()
             add_test(NAME transport-protocols COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/protocols.py"
                 --transport-helper "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"

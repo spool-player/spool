@@ -959,15 +959,18 @@ KeyRouter {
         return videoSurface.openPlaybackSetting(key)
     }
 
+    // Whether there was an input to leave. A field that is no focus stop of its
+    // own has nothing to step back to, so Back goes on to the page.
     function releaseTextInput() {
         let item = root.Window.window ? root.Window.window.activeFocusItem : null
-        while (item) {
+        while (item && item !== root) {
             if (item.releaseTextInput && item.releaseTextInput())
-                return
+                return true
             item = item.parent
         }
+        const keyboardOpen = Qt.inputMethod.visible
         Qt.inputMethod.hide()
-        InputKeys.focus(routeStack)
+        return keyboardOpen
     }
 
     function back() {
@@ -1009,10 +1012,8 @@ KeyRouter {
             Downloads.close()
             return true
         }
-        if (textInputActive) {
-            releaseTextInput()
+        if (textInputActive && releaseTextInput())
             return true
-        }
         if (navBar.visible && navBar.menuOpen) {
             navBar.back()
             return true

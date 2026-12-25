@@ -37,6 +37,15 @@ public:
     double duration() const;
     // A settled sample from mpv, rather than the resume seed or seek target.
     bool hasPlaybackPosition() const;
+    // Whether playback has run since the last seek, or since a start that is
+    // not the beginning. The clock must have moved after a seek: one whose data
+    // never comes can still report its target.
+    bool played() const
+    {
+        return m_played;
+    }
+    // mpv has begun a seek, perhaps one it was not asked for through here.
+    void expectNewPosition();
     void setDuration(double seconds);
     double clamp(double seconds) const;
 
@@ -50,7 +59,22 @@ public:
     // Re-aim the seek that has not been handed to mpv yet, rather than
     // counting a second one that will never be dispatched.
     void replaceSeek(double targetSeconds);
-    // mpv restarted playback: the oldest seek still in flight has landed.
+    quint64 issuedSeeks() const
+    {
+        return m_issuedSeeks;
+    }
+    // mpv has queued this seek. When it next moves, it goes to the last one
+    // queued: those before are never carried out on their own.
+    void seekQueued(quint64 seek)
+    {
+        m_queuedSeeks = seek;
+    }
+    void seekStarted()
+    {
+        m_startedSeeks = m_queuedSeeks;
+    }
+    // mpv restarted playback: every seek it had taken when it began to move
+    // has landed.
     void settleSeek();
     // Nothing is coming back for the seeks in flight -- the watchdog fired, the
     // command failed, or the core is going away. The position stands where the
@@ -67,8 +91,12 @@ private:
     double m_positionSeconds = 0.0;
     double m_durationSeconds = 0.0;
     quint64 m_issuedSeeks = 0;
+    quint64 m_queuedSeeks = 0;
+    quint64 m_startedSeeks = 0;
     quint64 m_settledSeeks = 0;
     bool m_hasMpvPosition = false;
+    bool m_played = true;
+    bool m_sought = false;
     QElapsedTimer m_positionClock;
 };
 
