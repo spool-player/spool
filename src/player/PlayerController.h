@@ -549,6 +549,7 @@ public:
 private:
     friend struct GroupPlaybackControllerTestAccess;
     friend struct LiveTvAppTestAccess;
+    friend struct PlaybackSourceSwitchTestAccess;
     QHash<int, QByteArray> m_mpvKeys;
     struct LocalFile {
         QUrl url;
@@ -938,6 +939,7 @@ private:
     quint64 m_volumeSerial = 0;
     // The core that has yet to answer for the last level set.
     std::optional<quint64> m_volumePendingGeneration;
+    quint64 m_trackSetSerial = 0;
     double m_playbackSpeed = 1.0;
     double m_syncPlaybackSpeed = 1.0;
     bool m_syncPlaybackSpeedActive = false;
