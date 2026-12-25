@@ -13,7 +13,7 @@
 namespace Spool {
 struct NativeAppWindow::PlatformData {
 #ifndef Q_OS_DARWIN
-    int openRequests = 0;
+    int newestRequest = 0;
     bool reportedFullscreen = false;
 
     static void report(NativeAppWindow *window)
@@ -96,16 +96,16 @@ void NativeAppWindow::toggleFullScreen()
     const bool wanted = !fullScreen();
     setVisibility(wanted ? FullScreen : Windowed);
 #ifdef Q_OS_LINUX
-    const bool open = requestWaylandFullscreen(this, wanted, [this] {
-        if (--m_platform->openRequests == 0)
+    // Numbered, because an answer is lost when Qt reconnects to the compositor.
+    const auto answered = [this, request = ++m_platform->newestRequest] {
+        if (request == m_platform->newestRequest)
             m_openFullScreenRequest.reset();
         PlatformData::report(this);
-    });
-    if (open) {
-        ++m_platform->openRequests;
+    };
+    m_openFullScreenRequest.reset();
+    if (requestWaylandFullscreen(this, wanted, answered))
         m_openFullScreenRequest = wanted;
-        PlatformData::report(this);
-    }
+    PlatformData::report(this);
 #endif
 #else
     if (fullScreen())
