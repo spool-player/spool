@@ -8,20 +8,31 @@ namespace Spool {
 
 void PlaybackPositionTracker::reset(double startSeconds)
 {
-    const double start = std::isfinite(startSeconds) ? qMax(0.0, startSeconds) : 0.0;
-    m_confirmedSeconds = m_positionSeconds = start;
+    restart(startSeconds);
+    m_confirmedSeconds = m_positionSeconds;
+    m_played = m_positionSeconds <= 0.0;
+    m_sought = false;
+}
+
+void PlaybackPositionTracker::restart(double startSeconds, bool parked)
+{
+    m_positionSeconds = std::isfinite(startSeconds) ? qMax(0.0, startSeconds) : 0.0;
     m_durationSeconds = 0.0;
     // The count goes on, so a late answer cannot pass for a newer seek's.
     m_startedSeeks = m_settledSeeks = m_issuedSeeks;
-    m_hasMpvPosition = false;
-    m_played = start <= 0.0;
-    m_sought = false;
+    expectNewPosition(parked);
     m_positionClock.invalidate();
 }
 
 void PlaybackPositionTracker::clear()
 {
-    reset(0.0);
+    restart(0.0);
+}
+
+void PlaybackPositionTracker::accept()
+{
+    if (hasPlaybackPosition())
+        m_confirmedSeconds = m_positionSeconds;
 }
 
 double PlaybackPositionTracker::position() const
@@ -70,34 +81,35 @@ double PlaybackPositionTracker::clamp(double seconds) const
     return qMax(0.0, seconds);
 }
 
-void PlaybackPositionTracker::beginSeek(double targetSeconds)
+void PlaybackPositionTracker::beginSeek(double targetSeconds, bool parked)
 {
     ++m_issuedSeeks;
     m_positionSeconds = clamp(targetSeconds);
-    expectNewPosition();
+    expectNewPosition(parked);
     m_positionClock.invalidate();
 }
 
-void PlaybackPositionTracker::beginBlindSeek()
+void PlaybackPositionTracker::beginBlindSeek(bool parked)
 {
     ++m_issuedSeeks;
-    expectNewPosition();
+    expectNewPosition(parked);
     m_positionClock.invalidate();
 }
 
-void PlaybackPositionTracker::replaceSeek(double targetSeconds)
+void PlaybackPositionTracker::replaceSeek(double targetSeconds, bool parked)
 {
     if (!seekInFlight()) {
-        beginSeek(targetSeconds);
+        beginSeek(targetSeconds, parked);
         return;
     }
     m_positionSeconds = clamp(targetSeconds);
-    expectNewPosition();
+    expectNewPosition(parked);
     m_positionClock.invalidate();
 }
 
-void PlaybackPositionTracker::expectNewPosition()
+void PlaybackPositionTracker::expectNewPosition(bool parked)
 {
+    m_parked = parked;
     m_hasMpvPosition = m_played = false;
     m_sought = true;
 }
@@ -129,7 +141,7 @@ bool PlaybackPositionTracker::update(double seconds)
     const bool changed = std::abs(m_positionSeconds - clamped) >= 0.05;
     m_positionSeconds = clamped;
     // A restart can report the landing point even when no data follows.
-    if (m_played)
+    if (m_played || m_parked)
         m_confirmedSeconds = clamped;
     return changed;
 }

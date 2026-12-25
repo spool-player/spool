@@ -31,6 +31,74 @@ void land(PlaybackPositionTracker& tracker)
 
 SPOOL_TEST_MAIN("playback-position-tracker")
 {
+    // Every row starts at six seconds. A landing is enough only when the
+    // viewer chose to stay there, or accepted it by leaving on purpose.
+    struct Case {
+        const char *what;
+        void (*act)(PlaybackPositionTracker&);
+        double saved;
+    };
+    const Case cases[] {
+        { "seek while paused",
+            [](auto& p) {
+                p.beginSeek(39, true);
+                land(p);
+                p.update(39);
+            },
+            39 },
+        { "paused chapter step",
+            [](auto& p) {
+                p.beginBlindSeek(true);
+                land(p);
+                p.update(28);
+            },
+            28 },
+        { "re-aim while paused",
+            [](auto& p) {
+                p.beginSeek(20);
+                p.replaceSeek(39, true);
+                land(p);
+                p.update(38);
+            },
+            38 },
+        { "leave after landing",
+            [](auto& p) {
+                p.beginSeek(39);
+                land(p);
+                p.update(38);
+                p.accept();
+            },
+            38 },
+        { "retry before first sample", [](auto& p) { p.restart(39); }, 6 },
+        { "retry at a stationary target",
+            [](auto& p) {
+                p.restart(39);
+                p.update(39);
+            },
+            6 },
+        { "third try",
+            [](auto& p) {
+                p.restart(39);
+                p.update(39);
+                p.clear();
+                p.restart(39);
+                p.update(39);
+            },
+            6 },
+        { "paused jump before replacement loads", [](auto& p) { p.restart(39, true); }, 6 },
+    };
+    bool passed = true;
+    for (const auto& test : cases) {
+        PlaybackPositionTracker position;
+        position.update(6);
+        test.act(position);
+        if (!near(position.confirmedPosition(), test.saved)) {
+            qWarning() << test.what << "saved" << position.confirmedPosition() << "expected" << test.saved;
+            passed = false;
+        }
+    }
+    require(passed, "a seek or retry saved the wrong position");
+
     PlaybackPositionTracker tracker;
     tracker.reset();
     tracker.setDuration(100.0);

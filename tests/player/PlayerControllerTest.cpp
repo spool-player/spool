@@ -205,7 +205,7 @@ struct PlayerControllerTestAccess {
     static void coalesceSeek(PlayerController& player)
     {
         // Count a second seek, but let mpv deliver a single restart.
-        player.m_positionTracker.beginBlindSeek();
+        player.m_positionTracker.beginBlindSeek(player.pauseRequested());
         player.m_seekWatchdogTimer.setInterval(200);
     }
 
@@ -214,7 +214,7 @@ struct PlayerControllerTestAccess {
         // mpv finishes some paused seeks, to the start of a film with sound
         // for one, only once the film resumes.
         player.m_seeking = player.m_mpvSeeking = true;
-        player.m_positionTracker.beginBlindSeek();
+        player.m_positionTracker.beginBlindSeek(player.pauseRequested());
         player.m_seekWatchdogTimer.start(200);
     }
 
@@ -292,6 +292,51 @@ struct PlayerControllerTestAccess {
         player.handleMpvEvent(&eof, generation, nullptr);
         require(retry == 390'000'000, "an interruption retries the jump");
         require(saved == 60'000'000, "an interrupted jump preserves the last played position");
+
+        PlaybackSession session = player.m_session;
+        session.startTimeTicks = retry;
+        session.runtimeTicks = 400'000'000;
+        for (int attempt = 2; attempt <= 3; ++attempt) {
+            // Supply events synchronously before the replacement core opens.
+            player.play(session, true, true);
+            player.m_fileLoaded = player.m_seekDispatchReady = true;
+            player.startProgressReporting();
+            player.setPositionSeconds(39.0);
+            player.reportForBackground();
+            saved = retry = -1;
+            player.handleMpvEvent(&eof, player.m_mpvEventGeneration, nullptr);
+            require(retry == 390'000'000 && saved == 60'000'000, "a retry that breaks again preserves both positions");
+        }
+    }
+
+    static void runParkedSeekContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        for (bool pending : { false, true }) {
+            PlayerController player(&window, nullptr, nullptr, {});
+            player.m_sessionActive = player.m_fileLoaded = true;
+            player.m_session.itemId = QStringLiteral("film");
+            player.m_positionTracker.update(6);
+            player.m_paused = !pending;
+            if (pending) {
+                player.m_pauseCommandState = QStringLiteral("queued");
+                player.m_pauseCommandTarget = true;
+            }
+            player.seek(39);
+            auto& clock = player.m_positionTracker;
+            player.m_pendingSeek = false;
+            player.m_seekDispatchReady = true;
+            clock.seekQueued(clock.issuedSeeks());
+            clock.seekStarted();
+            mpv_event restart { MPV_EVENT_PLAYBACK_RESTART, 0, 0, nullptr };
+            player.handleMpvEvent(&restart, player.m_mpvEventGeneration, nullptr);
+            player.setPositionSeconds(39);
+            qint64 saved = -1;
+            QObject::connect(&player, &PlayerController::playbackStopped, &player,
+                [&](const QString&, qint64 ticks) { saved = ticks; });
+            player.stopWithReason(QStringLiteral("app-shutdown"));
+            require(saved == 390'000'000, "closing keeps a jump made during a pause, even one pending in mpv");
+        }
     }
 
     static void runResumeEofContract(NativeAppWindow& window)
@@ -963,6 +1008,7 @@ public:
         qint64 runtimeTicks;
     };
     std::vector<Report> progress;
+    double startedAt = -1;
     double stopped = -1;
     // Each start and stop with its transition, and the answer to progress.
     QStringList transitions;
@@ -994,6 +1040,7 @@ public:
     }
     QCoro::Task<PlaybackReply> reportPlaybackStart(PlaybackSession session, double, int, bool) override
     {
+        startedAt = session.startTimeTicks / 10'000'000.0;
         transitions.append(QStringLiteral("start ") + session.report.transition);
         co_return {};
     }
@@ -3854,8 +3901,12 @@ SPOOL_TEST_MAIN("player-controller")
     NativeAppWindow window(QStringLiteral("player-controller-test"));
     RecordingSource interrupted;
     PlayerControllerTestAccess::runInterruptedSeekContract(window, interrupted);
-    require(!interrupted.progress.empty() && interrupted.progress.back().seconds == 6.0 && interrupted.stopped == 6.0,
-        "progress and stop tell the server the last played position");
+    require(interrupted.startedAt == 6.0 && !interrupted.progress.empty()
+            && std::all_of(interrupted.progress.begin(), interrupted.progress.end(),
+                [](const auto& report) { return report.seconds == 6.0; })
+            && interrupted.stopped == 6.0,
+        "retry, progress and stop tell the server the last played position");
+    PlayerControllerTestAccess::runParkedSeekContract(window);
     PlayerControllerTestAccess::runSavedLevels(window);
     PlayerControllerTestAccess::runAudioDeviceContract(window);
     PlayerControllerTestAccess::runAudioFilterTrialContract(window);

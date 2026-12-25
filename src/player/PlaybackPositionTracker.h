@@ -22,10 +22,15 @@ public:
     // Seeded with where playback is about to resume from, so a restart shows
     // the position it is starting at rather than zero until mpv reports in.
     void reset(double startSeconds = 0.0);
+    // A replacement stream and every retry keep the last confirmed place.
+    // Clearing the UI between attempts must leave it available for restart.
+    void restart(double startSeconds, bool parked = false);
     void clear();
+    // The viewer deliberately left at a settled landing, or the item ended.
+    void accept();
 
     double position() const;
-    // The resume seed or last played position. A seek needs a moving clock.
+    // The resume seed, last played position or a place chosen while paused.
     double confirmedPosition() const
     {
         return m_confirmedSeconds;
@@ -45,20 +50,20 @@ public:
         return m_played;
     }
     // mpv has begun a seek, perhaps one it was not asked for through here.
-    void expectNewPosition();
+    void expectNewPosition(bool parked);
     void setDuration(double seconds);
     double clamp(double seconds) const;
 
     // A seek has gone to mpv. The reported position moves to the target at
     // once, so a gesture chained onto it compounds rather than starting again
     // from where the picture happens to be.
-    void beginSeek(double targetSeconds);
+    void beginSeek(double targetSeconds, bool parked = false);
     // A seek whose landing place we do not know -- a chapter step -- so the
     // position stands until mpv reports where it went.
-    void beginBlindSeek();
+    void beginBlindSeek(bool parked = false);
     // Re-aim the seek that has not been handed to mpv yet, rather than
     // counting a second one that will never be dispatched.
-    void replaceSeek(double targetSeconds);
+    void replaceSeek(double targetSeconds, bool parked = false);
     quint64 issuedSeeks() const
     {
         return m_issuedSeeks;
@@ -97,6 +102,7 @@ private:
     bool m_hasMpvPosition = false;
     bool m_played = true;
     bool m_sought = false;
+    bool m_parked = false;
     QElapsedTimer m_positionClock;
 };
 
