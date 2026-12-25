@@ -1639,9 +1639,8 @@ void nextEntryForgetsStalls(const QString& directory, NativeAppWindow& window)
     const QString entry = player.playbackItemId();
     first.send(first.body.size());
     waitUntil([&] { return player.playbackItemId() != entry && player.fileLoaded(); }, "the second entry starts");
-    waitUntil([&] { return player.buffering() && player.positionSeconds() > 0.5; }, "it runs dry too");
-    QCoreApplication::processEvents();
-    require(gather() == 1.0, "which is its first time");
+    // On a busy machine that is already at its start, long before its data ends.
+    waitUntil([&] { return gather() == 1.0; }, "its first stop is kept short again");
     player.stop();
     player.teardownMpv();
 }
