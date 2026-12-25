@@ -250,6 +250,8 @@ FocusScope {
             return false
         if (row.key === "action/downloads")
             return downloadsAvailable
+        if (row.key === "downloads/onMobileData")
+            return Downloads.supported && Downloads.enabled && Downloads.mobile
         if (row.key === "action/downloadDestination")
             return Downloads.supported && Downloads.enabled && !Downloads.mobile && Downloads.canChooseFolder
         if (row.key === "action/mobileDownloadDestination")

@@ -14,6 +14,8 @@
 
 #include <exception>
 #include <functional>
+#include <memory>
+#include <optional>
 
 namespace Spool {
 
@@ -143,6 +145,11 @@ public:
     {
         return !m_groupId.isEmpty();
     }
+    // The one account the group plays from.
+    QString accountId() const
+    {
+        return m_account;
+    }
     QStringList participants() const
     {
         return m_participants;
@@ -226,6 +233,24 @@ public:
     void requestUnpauseWhenReady() override;
     void cancelPendingUnpause() override;
     void cancelPendingPlayback() override;
+    // Rows of a queue the group has left are not its to play.
+    bool hasEntry(const QString& entryId) const
+    {
+        return m_queueEntryIds.contains(entryId);
+    }
+    // Something is asked for here. Until the group's queue names it, or
+    // nothing comes of it, no queue opens or stops anything.
+    void press();
+    // Nothing came of it, and the viewer knows: on with what the group plays.
+    // Unless it is `asked` already: then it has that to say.
+    void endPress(bool asked = true);
+    // Held while an account is asked about something to play, which gives its
+    // own answer; also once the group is left.
+    using Asking = std::function<std::shared_ptr<void>(const QString& accountId)>;
+    void setAsking(Asking asking)
+    {
+        m_asking = std::move(asking);
+    }
     void stopFollowing() override;
     QCoro::Task<void> publishQueue(QStringList itemIds, int playingIndex, qint64 startPositionTicks) override;
 
@@ -239,9 +264,18 @@ signals:
     void clockChanged();
     void syncStatusChanged();
     void errorText(const QString& text);
+    // The item the group moved to cannot be fetched or queued here, or the
+    // group would not move; without an item nobody here pressed for it.
+    void queueItemFailed(const QString& itemId, const std::exception_ptr& error);
+    // What was pressed does not come: someone moved the group on before it
+    // could start, or the group refused it in words of its own.
+    void queueLoadOvertaken();
+    // The group's queue names the film that is on screen already.
+    void queuePlaysHere();
 
 private:
     friend struct GroupPlaybackControllerTestAccess;
+    friend struct PlaySequenceTestAccess;
     using Settled = std::function<void(const std::exception_ptr& error)>;
     void send(const QString& action, QVariantMap arguments = {}, Settled settled = {});
     Settled report(const char *request);
@@ -265,7 +299,8 @@ private:
     void tell(Told& told, const QVariant& value, const QString& action, QVariantMap arguments);
     void tellAgainIn(int ms);
     // The group's film cannot be had here.
-    void dropOut(const QString& error);
+    void dropOut(const QString& itemId, const std::exception_ptr& error);
+    void requestEntry(const QString& action, const QString& entryId);
     void forgetPlayback();
     void applyState(const QVariantMap& event);
     void handleCommand(const QVariantMap& event);
@@ -292,6 +327,7 @@ private:
     SourceHub *m_hub;
     PlayerController *m_player;
     PlayQueueController *m_playQueue;
+    Asking m_asking;
     QString m_account;
     QString m_groupId;
     QString m_groupName;
@@ -327,6 +363,28 @@ private:
     qint64 m_suppressSeekBufferingUntilMs = 0;
     qint64 m_joinedAtServerMs = 0;
     qint64 m_lastQueueUpdateMs = 0;
+    void awaitQueue(const QString& id);
+    void unfollow();
+    // The film on screen is not the group's.
+    bool playsAlone() const
+    {
+        return m_stopped && !m_entryOnScreen;
+    }
+    bool declined() const
+    {
+        return m_declined.contains(m_entryId) || m_declined.contains(m_entryItemId);
+    }
+    // The newest press here, the only one that counts: the row or the item the
+    // group's queue has to name; empty until the group is asked.
+    std::optional<QString> m_awaited;
+    quint64 m_press = 0; // a reply to any but this one says nothing
+    int m_answerWaitMs = 15'000;
+    // Called off by Back, Stop or a newer press: the group may play them, but
+    // they open nothing here until something else is chosen.
+    QSet<QString> m_declined;
+    QVariantMap m_lastQueue;
+    bool m_passedOver = false; // it came during a press, and is not followed yet
+    QStringList m_queueEntryIds;
     double m_playbackDiffMs = 0.0;
     quint64 m_queueGeneration = 0;
     // Queue hydration can refresh without canceling an in-flight seek or

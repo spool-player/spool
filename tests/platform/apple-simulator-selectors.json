@@ -44,6 +44,8 @@
     "tests/app/RouterControllerTest.cpp": "only picks the offscreen platform on the host; the router has no Apple mobile branch",
     "tests/app/PlaybackSourceSwitchTest.cpp": "source switching has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
     "tests/app/StartupDatabaseFailureTest.cpp": "database startup failure has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
+    "tests/app/PlayProblemTest.cpp": "play problems have no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
+    "tests/app/PlaySequenceTest.cpp": "Linux-only selector (a FIFO stands in for a file that opens slowly); which press wins has no Apple mobile branch",
     "tests/app/SettingsSyncControllerTest.cpp": "sync logic has no Apple mobile branch; settings-schema runs SettingsSchema's",
     "tests/cache/DatabaseIoErrorTest.cpp": "Linux-only selectors (seccomp fault injection; CMake registers them only on Linux x86_64/arm64); database-manager covers DatabaseManager with the Keychain CredentialStore on the simulator",
     "tests/cache/DatabaseStorageFullTest.cpp": "Linux-only selectors (seccomp fault injection; CMake registers them only on Linux x86_64/arm64); database-manager covers DatabaseManager with the Keychain CredentialStore on the simulator",

@@ -39,9 +39,9 @@ namespace Spool {
 
 // Callers pass viewer-facing copy (often with an account or provider name);
 // raw provider codes are classified by activationError() before they get here.
-void ProviderRegistry::reportProblem(const QString& message, bool background)
+void ProviderRegistry::reportProblem(const QString& message, bool background, const QString& accountId)
 {
-    emit problem(message, background);
+    emit problem(message, background, accountId);
 }
 
 namespace {
@@ -2216,7 +2216,7 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
                 m_expired.insert(sourceId);
                 m_accountErrors.insert(sourceId, activationError(error));
                 if (const ProviderAccount *entry = account(sourceId))
-                    reportProblem(QStringLiteral("Sign in to %1 again").arg(entry->label), true);
+                    reportProblem(QStringLiteral("Sign in to %1 again").arg(entry->label), true, sourceId);
                 emit accountsChanged();
                 transition(sourceId);
             } else if (connectionFailure(error) && !m_failedAccounts.contains(sourceId)) {
@@ -2224,7 +2224,7 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
                 const QString message = activationError(error);
                 m_accountErrors.insert(sourceId, message);
                 if (account(sourceId))
-                    reportProblem(message, true);
+                    reportProblem(message, true, sourceId);
                 emit accountsChanged();
                 transition(sourceId);
             }

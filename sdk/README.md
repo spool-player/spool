@@ -374,7 +374,12 @@ clears it. It needs no capability, may be sent while the account starts, and
 ends when the account stops. Spool keeps at most 4 issues, drops any issue with
 an unknown severity or action or a code outside `^[a-z][a-z0-9_]{0,47}$`, and
 drops summaries over 120 characters, detail lines over 80 (8 at most) and labels
-over 24 that span lines or contain `://`.
+over 24 that span lines or are not plain words. An issue whose summary is
+dropped but whose action is valid stays, with a sentence of Spool's. Spool does
+not look for addresses; it shows only words, short numbers, counts such as
+`2/2`, times and versions with ordinary punctuation, so anything with the form of a host, address, path, file name or
+token goes. `See media.example.net` and `Turn on audio/video` are dropped; `See
+your server's settings` and `Needs version 1.32 or later` are not.
 
 ```js
 host.emit('status', {issues: [
@@ -390,6 +395,33 @@ for something degraded that they can fix; `error` when the account cannot be
 used. A `warning` or `error` with an action becomes the card's button and marks
 Accounts in the nav bar. Spool adds its own issues for sign-in, connection and
 failing catalogue reads, so do not repeat those.
+
+## When Play can't start
+
+When `resolve` has nothing to play and you know why, answer
+`{unavailable: AccountIssue}` instead of streams. Spool checks it exactly as it
+checks `status` issues and shows it where the viewer pressed Play: a dialog
+titled "Can’t play from {source}", then the same line under the title's Play
+button, with your action as its button. An answer that fails the checks reads
+as the bare code `nothing_to_play`. Each detail is a line of its own under the
+summary, so word it to stand alone: "From Example Add-on", not the bare name.
+
+```js
+resolve(args) {
+    if (onlyTorrents && !streamingServer)
+        return {unavailable: {code: 'streaming_server_required', severity: 'warning',
+            summary: 'These streams are torrents, which need a streaming server.',
+            details: ['From Example Add-on'], action: 'settings', actionLabel: 'Set a streaming server'}};
+    ...
+}
+```
+
+A thrown code that equals the code of one of the account's `status` issues
+shows that issue. Spool has its own words for `nothing_to_play`,
+`setup_required`, and for expired sign-ins, refused permission, titles that are
+gone, servers the account may not use, timeouts, unreachable servers and
+certificate failures however your code or error words them; any other code reads
+"{source} couldn't start this." with the code underneath.
 
 ## Testing
 

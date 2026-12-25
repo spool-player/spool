@@ -137,6 +137,9 @@ public:
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
     bool accountEnabled(const QString& accountId) const;
+    // Whether this item's account is saved and switched on, though its source
+    // may not run yet. Before the saved accounts are read, any may turn up.
+    bool accountExpected(const QString& scopedId) const;
     QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;
@@ -239,6 +242,7 @@ public:
         QStringList authoritativeFailedAccounts;
         QStringList accountFailedAccounts;
         bool hadTransientFailures = false;
+        std::exception_ptr failure = {}; // the last account's own error
     };
     static ItemLookupFailure classifyItemLookupFailure(const QString& detail);
     QCoro::Task<ItemLookup> fetchItemLookup(QStringList itemIds);
@@ -286,6 +290,16 @@ public:
     void returnPlaybackTo(const QString& scopedId);
     // Ranks a copy that stalled heavily this session below the others.
     void noteHeavyBuffering(const QString& scopedId);
+    // When Play can't start: the copy's server by the name people gave it, else
+    // its provider's, never an address; the first other copy ranked playable as
+    // {itemId, name}, empty without one, never one of `refused`, from
+    // `onlyAccount` when one is given, and `preferred` for as long as it can
+    // play; and its account's health as Providers lists it, {issues,
+    // hasSettings}.
+    Q_INVOKABLE QString sourceNameOf(const QString& scopedId) const;
+    Q_INVOKABLE QVariantMap otherPlayableSource(const QString& scopedId, const QStringList& refused = {},
+        const QString& preferred = {}, const QString& onlyAccount = {}) const;
+    QVariantMap accountHealth(const QString& accountId) const;
 
     // SearchSource: the selected viewer on every independent server, ranked
     // together as the answers arrive.
@@ -338,6 +352,9 @@ signals:
     void sourceStopped(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
+    // An account answered again or stopped answering: which copies can play
+    // may have changed.
+    void sourceRanksChanged();
     // Every account a saved Home may still name.
     void homeOwnersChanged(const QSet<QString>& owners);
     void accountEvent(const QString& accountId, const QString& type, const QVariantMap& payload);
@@ -367,6 +384,8 @@ private:
     struct SearchRun;
 
     void refresh();
+    // Whether the account's last answer was a failure that may pass.
+    bool setTransientlyUnavailable(const QString& accountId, bool unavailable);
     void pushPlaybackContext();
     void startNextSpeedTest();
     void cancelSpeedTest();
