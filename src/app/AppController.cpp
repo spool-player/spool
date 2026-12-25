@@ -271,6 +271,8 @@ AppController::AppController(
             return;
         retryQueue(id);
         m_itemState->keepAccount(id);
+        // It heard this first, and may have passed over what is only kept now.
+        m_outbox->send();
         forgetPlayProblems([&id](const QString& accountId, const QVariantList&) { return accountId == id; });
         offerOtherSource();
     });
