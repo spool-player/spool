@@ -468,8 +468,10 @@ FocusScope {
                                 Layout.fillWidth: true
                                 spacing: Metrics.scaled(6)
                                 AppText {
-                                    Layout.fillWidth: channelList.columns === 1
+                                    Layout.fillWidth: true
                                     Layout.minimumWidth: 0
+                                    Layout.maximumWidth: channelList.columns === 1 ? Number.POSITIVE_INFINITY :
+                                                                                     Math.ceil(implicitWidth)
                                     text: String(channelRow.item.title || "")
                                     font.pixelSize: Metrics.bodySizePx
                                     maximumLineCount: 1
