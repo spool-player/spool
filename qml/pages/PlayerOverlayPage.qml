@@ -92,6 +92,8 @@ FocusScope {
     property bool queuePanelVisible: false
     property bool chaptersPanelVisible: false
     property int chapterMenuRow: -1
+    // The settings row an open menu came from, for Back; -1 when it opened alone.
+    property int parentMenuRow: -1
     // Reconnecting can end the session before the replacement stream starts.
     // Only restore focus for that item, never for the next queue entry.
     property string retryChapterItem: ""
@@ -924,6 +926,7 @@ FocusScope {
                                                                                         ? 0 : 1)
             firstDigit = -1
         }
+        parentMenuRow = -1
         menuKind = kind
         queuePanel.cancelReorder(true)
         queuePanelVisible = false
@@ -978,6 +981,19 @@ FocusScope {
             return
         }
         showControls(focusZone)
+    }
+
+    // One level back: from a menu the settings opened to the row that opened it.
+    function leaveMenu() {
+        const row = parentMenuRow
+        const chapterRow = chapterMenuRow
+        if (row < 0) {
+            closeMenu()
+            return
+        }
+        openMenu("debug")
+        chapterMenuRow = chapterRow
+        chrome.resetMenu(row)
     }
 
     function activateMenuItem(index) {
@@ -1039,6 +1055,7 @@ FocusScope {
             menuKind = ""
             if (action === "goTo" && canSeek && !liveStream) {
                 openMenu(action)
+                parentMenuRow = index
                 return
             }
             if (action === "beginning" && canSeek && !liveStream) {
@@ -1064,10 +1081,12 @@ FocusScope {
             }
             if (action === "quality" || action === "source" || action === "picture" || action === "secondary") {
                 openMenu(action)
+                parentMenuRow = index
                 return
             }
             if (action === "repeat" || (action === "sleep" && !syncPlayActive)) {
                 openMenu(action)
+                parentMenuRow = index
                 return
             }
             if (action === "sleep")
@@ -1573,7 +1592,7 @@ FocusScope {
             return true
         }
         if (isMenuOpen()) {
-            closeMenu()
+            leaveMenu()
             return true
         }
         if (input.segmentFocused && dismissActiveSegment())
