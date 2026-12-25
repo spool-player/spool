@@ -846,10 +846,11 @@ void positionAtTheHandover(Fixture& f)
         require(f.player->selectedAudioIndex() == kFrench && left && entered, "in a stream of its own");
         const double after = f.player->positionSeconds();
         const double ran = since.elapsed() / 1000.0;
-        std::cerr << "handover at " << *left << ", went on at " << *entered << ", " << ran << " s later at " << after
-                  << "\n";
-        require(std::abs(*entered - *left) <= 0.5 && after >= *left - 0.5 && after <= *left + 0.5 + ran,
-            "the new stream goes on where the film is");
+        const bool goesOn = std::abs(*entered - *left) <= 0.5 && after >= *left - 0.5 && after <= *left + 0.5 + ran;
+        if (!goesOn)
+            std::cerr << "handover at " << *left << ", went on at " << *entered << ", " << ran << " s later at "
+                      << after << "\n";
+        require(goesOn, "the new stream goes on where the film is");
     }
 }
 
