@@ -423,13 +423,13 @@ SPOOL_TEST_MAIN("script-runtime-network")
     const QVariantMap metadata { { "responseHeaders",
         QVariantList { "ETag", "X-PLEX-Client-Identifier", "missing" } } };
     require(!QCoro::waitFor(http("draft", "/")).contains("headers"), "ordinary responses have no extra headers map");
-    require(!runtime.serverClockOffset("draft"), "a server that does not say its time has none");
+    require(!runtime.serverClockOffset("draft"), "a server that does not say its time counts as right");
     QCoro::waitFor(http("draft", "/dated"));
     QCoro::waitFor(http("draft", "/cached"));
     const qint64 ahead = QDateTime::fromString("2100-01-01T00:00:00Z", Qt::ISODate).toMSecsSinceEpoch()
         - QDateTime::currentMSecsSinceEpoch();
-    require(std::abs(runtime.serverClockOffset("draft").value_or(0) - ahead) < 60'000
-            && !runtime.serverClockOffset("other") && !runtime.serverClockOffset("missing"),
+    require(std::abs(runtime.serverClockOffset("draft") - ahead) < 60'000 && !runtime.serverClockOffset("other")
+            && !runtime.serverClockOffset("missing"),
         "each server's own clock is known, and a cache's older answer does not count");
     const auto headers = QCoro::waitFor(http("draft", "/", metadata)).value("headers").toMap();
     require(headers == QVariantMap { { "etag", "fixture-etag" }, { "x-plex-client-identifier", "companion" } },

@@ -230,6 +230,10 @@ void UserItemStateController::forgetAccount(const QString& accountId)
     m_pendingWrites.removeIf([&](const auto& entry) { return entry.value().account == accountId; });
     m_pendingPlaybackWatched.removeIf([&](const auto& entry) { return entry.value().account == accountId; });
     const auto owned = [&](const auto& entry) { return m_ledger->owns(accountId, entry.key()); };
+    for (const QString& id : m_lostStops.keys()) {
+        if (m_ledger->owns(accountId, id))
+            emit playSuperseded(id);
+    }
     m_unacceptedStops.removeIf(owned);
     m_lostStops.removeIf(owned);
     m_settling.removeIf(owned);

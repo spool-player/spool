@@ -214,7 +214,7 @@ void PlaybackReporter::noteReached(const ReportPtr& report, qint64 positionTicks
         report->movedToTicks = positionTicks;
         report->movedAtMs = now;
     }
-    if (tick && now - report->reachedAtMs < kReachedMs)
+    if (!report->movedAtMs || (tick && now - report->reachedAtMs < kReachedMs))
         return;
     report->reachedAtMs = now;
     sayReached(report);

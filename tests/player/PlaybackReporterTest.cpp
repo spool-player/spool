@@ -412,56 +412,63 @@ void acceptedStops()
 }
 
 // A last report nobody may ever answer is handed on, to be told later.
-void unsentStops()
+void reachedPositions()
 {
+    constexpr qint64 second = 10'000'000;
     ReportingSource source;
     source.holdStop = true;
     PlaybackReporter reporter(&source);
-    std::vector<std::pair<PastPlay, quint64>> unsent;
-    QObject::connect(&reporter, &PlaybackReporter::stopUnsent, &reporter,
-        [&](const PastPlay& play, quint64 id) { unsent.emplace_back(play, id); });
+    std::vector<std::pair<PastPlay, quint64>> reached;
+    QObject::connect(&reporter, &PlaybackReporter::reached, &reporter,
+        [&](const PastPlay& play, quint64 id) { reached.emplace_back(play, id); });
     auto film = session();
     film.itemType = QStringLiteral("Movie");
-    film.runtimeTicks = 1000;
-    const auto stop = [&](PlaybackSession playing, bool watched, bool failed = false) {
-        source.calls.clear();
-        reporter.start(playing, 1, 100, false);
-        const auto id = reporter.stop(900, failed, 1, watched);
-        reporter.noteUnsentStops();
-        return id;
-    };
-    const qint64 before = QDateTime::currentMSecsSinceEpoch();
-    const auto lost = stop(film, false, true);
-    require(unsent.size() == 1 && unsent[0].second == lost && unsent[0].first.itemId == film.itemId
-            && unsent[0].first.positionTicks == 900 && unsent[0].first.runtimeTicks == 1000
-            && unsent[0].first.deviceAtMs >= before && !unsent[0].first.played.value_or(true),
-        "a report still out is handed on when Spool may be closed");
-    unsent.clear();
-    for (size_t attempt = 1; attempt <= 3; ++attempt) {
-        require(unsent.empty(), "a report that is sent again is not given up yet");
-        waitUntil([&] { return source.calls.size() == attempt + 1; }, "the report is sent");
-        source.release(attempt, true);
-    }
-    require(unsent.size() == 1 && unsent[0].second == lost, "one that used up its tries is handed on");
-    unsent.clear();
-    stop(film, true);
-    source.release(1);
+    film.runtimeTicks = 100 * second;
+    film.startTimeTicks = 10 * second;
+    film.datePlayed = QStringLiteral("before");
+    reporter.start(film, 1, 100, false);
+    reporter.reportProgress(11 * second, false, 1, 100, false);
+    require(reached.empty(), "a play that has not moved is none");
+    reporter.reportProgress(20 * second, false, 1, 100, false);
+    require(reached.size() == 1 && reached[0].first.itemId == film.itemId && !reached[0].second
+            && reached[0].first.positionTicks == 20 * second && reached[0].first.runtimeTicks == film.runtimeTicks
+            && !reached[0].first.played && reached[0].first.known.datePlayed == film.datePlayed,
+        "one that has is said while it plays on, with what it began from");
+    reporter.reportProgress(25 * second, false, 1, 100, false);
+    require(reached.size() == 1, "now and then");
+    reporter.reportProgress(30 * second, true, 1, 100, false, QStringLiteral("pause"));
+    require(reached.size() == 2, "and at once when it pauses");
+    const qint64 paused = QDateTime::currentMSecsSinceEpoch();
+    SpoolTests::waitForEvent([] { return false; }, 30);
+    const auto stopped = reporter.stop(30 * second, false);
+    require(reached.size() == 3 && reached[2].second == stopped && reached[2].first.positionTicks == 30 * second
+            && reached[2].first.deviceAtMs <= paused,
+        "a stop hours after the pause is no newer than the pause");
+    require(reporter.holdsStop(film.itemId), "the reporter has it until it is answered");
+    source.release(source.calls.size() - 1);
+    require(!reporter.holdsStop(film.itemId), "and no longer");
+
+    reached.clear();
+    reporter.start(film, 1, 100, false);
+    reporter.stop(99 * second, false, 1, true);
+    const qint64 ended = QDateTime::currentMSecsSinceEpoch();
+    SpoolTests::waitForEvent([] { return false; }, 30);
+    source.release(source.calls.size() - 1);
+    require(reached.size() == 2 && reached[1].first.played && reached[1].first.known.stopped
+            && reached[1].first.deviceAtMs > ended,
+        "a watched mark is newer than the stop before it");
+
+    reached.clear();
     auto channel = film;
     channel.live = true;
-    stop(channel, false);
-    source.release(1);
-    stop(session(), false);
-    source.release(1);
-    require(unsent.empty(), "a watched mark is written on its own, and a channel or a song has no place to keep");
-    // The last answer decides, here the only one: a replay waits for it.
-    source.refusal = "http_404";
-    source.calls.clear();
-    reporter.start(film, 1, 100, false);
-    reporter.stop(900, false);
-    reporter.start(film, 1, 100, false);
-    source.release(1, true);
-    reporter.noteUnsentStops();
-    require(unsent.empty(), "a refusal for good, or a newer play, leaves nothing to tell");
+    auto song = film;
+    song.itemType.clear();
+    for (const auto& other : { channel, song }) {
+        reporter.start(other, 1, 100, false);
+        reporter.stop(50 * second, false);
+        source.release(source.calls.size() - 1);
+    }
+    require(reached.empty(), "a channel or a song has no place to keep");
 }
 
 void retryOrdering()
@@ -620,7 +627,7 @@ SPOOL_TEST_MAIN("playback-reporter")
     stopsWithoutTheirSource();
     endedSessionsAreForgotten();
     acceptedStops();
-    unsentStops();
+    reachedPositions();
     retryOrdering();
     reasonsSurviveRetries();
     reasonsSurviveWaiting();
