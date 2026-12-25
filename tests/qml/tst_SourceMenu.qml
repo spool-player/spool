@@ -297,6 +297,10 @@ TestCase {
             verify(action("quality") >= 0)
             compare(overlay.menuDetail(action("quality")), "Original")
             compare(overlay.menuDetail(action("stats")), "")
+            for (const method of ["Converted", "Repackaged"]) {
+                player.conversionExplanation = method
+                compare(overlay.menuDetail(action("quality")), "Original · " + method)
+            }
             player.conversionExplanation = reason
             const qualityRow = () => Utils.find(overlay, item => item.rowDebugAction === "quality")
             tryVerify(() => qualityRow() && qualityRow().detail === "Original · " + reason)

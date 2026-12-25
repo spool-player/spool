@@ -265,8 +265,8 @@ SPOOL_TEST_MAIN("portable-provider")
     require(reasons("audioCodec").isEmpty(), "a single string is not a reason list");
     require(reasons(QVariantList { "audioCodec" }, "DirectPlay").isEmpty(), "direct playback has no conversion");
     require(reasons(QVariantList { "future", 3, "audioCodec", "other", "audioCodec", "hdrFormat" }, "DirectStream")
-            == QStringList { "other", "audioCodec", "hdrFormat" },
-        "keep distinct neutral reasons in order and discard arbitrary text");
+            == QStringList { "future", "audioCodec", "other", "hdrFormat" },
+        "keep distinct names in order and skip non-strings");
 
     const auto resolveGain = [&](const QVariantMap& fields) {
         configure("resolve",
