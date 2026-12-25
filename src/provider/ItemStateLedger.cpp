@@ -8,6 +8,35 @@
 #include <utility>
 
 namespace Spool {
+namespace {
+
+    bool isContainerType(const QString& type)
+    {
+        return type == u"Series" || type == u"Season" || type == u"BoxSet";
+    }
+
+    bool itemIdPlayed(const MovieItem& item, const QString& itemId)
+    {
+        const QStringList covered = itemCoveredIds(item);
+        if (covered.size() <= 1)
+            return item.played;
+        return (item.played && item.playedCoveredItemIds.isEmpty()) || item.playedCoveredItemIds.contains(itemId);
+    }
+
+    template <typename Match>
+    std::optional<MovieItem> findLoaded(const QSet<ItemStateFollower *>& followers, Match&& match)
+    {
+        std::optional<MovieItem> best;
+        for (const ItemStateFollower *follower : followers) {
+            follower->visitItems([&](const MovieItem& item) {
+                if (match(item) && (!best || (best->unplayedCount < 0 && item.unplayedCount >= 0)))
+                    best = item;
+            });
+        }
+        return best;
+    }
+
+} // namespace
 
 ItemStateFollower::ItemStateFollower(ItemStateLedger *ledger)
     : m_ledger(ledger)
@@ -26,16 +55,25 @@ bool setItemUserState(MovieItem& item, const QString& itemId, const UserState& s
 {
     if (itemId.isEmpty() || !itemCoversId(item, itemId))
         return false;
-    const auto held
-        = [&item] { return std::tuple(item.played, item.playedCoveredItemIds, item.resumeTicks, item.favorite); };
+    const auto held = [&item] {
+        return std::tuple(item.played, item.playedCoveredItemIds, item.resumeTicks, item.favorite, item.unplayedCount);
+    };
     const auto before = held();
     // Marking an item either way clears its position, so that comes first.
-    if (state.played)
+    if (state.played) {
         setItemPlayedState(item, itemId, *state.played);
+        if (isContainerType(item.itemType) && item.id == itemId && !state.unplayedCount)
+            item.unplayedCount = *state.played ? 0 : -1;
+    }
     if (state.resumeTicks)
         item.resumeTicks = normalizedResumeTicks(*state.resumeTicks, item.runtimeTicks);
     if (state.favorite && item.id == itemId)
         item.favorite = *state.favorite;
+    if (state.unplayedCount && item.id == itemId) {
+        item.unplayedCount = *state.unplayedCount;
+        if (!state.played && isContainerType(item.itemType) && *state.unplayedCount >= 0)
+            item.played = *state.unplayedCount == 0;
+    }
     return held() != before;
 }
 
@@ -58,6 +96,18 @@ void ItemStateLedger::publish(const QString& itemId, const UserState& state, boo
 {
     if (itemId.isEmpty())
         return;
+    const auto parents = local && state.played ? parentAdjustments(itemId, *state.played)
+                                               : std::vector<std::pair<QString, UserState>> {};
+    const QPointer<ItemStateLedger> guard(this);
+    publishOne(itemId, state, local);
+    for (const auto& [parentId, parentState] : parents) {
+        if (guard)
+            publishOne(parentId, parentState, local);
+    }
+}
+
+void ItemStateLedger::publishOne(const QString& itemId, const UserState& state, bool local)
+{
     const quint64 order = ++m_order;
     const QString account = ownerOf(itemId);
     if (!m_ownerOf || !account.isEmpty()) {
@@ -71,15 +121,20 @@ void ItemStateLedger::publish(const QString& itemId, const UserState& state, boo
         end(words.played);
         end(words.favorite);
         end(words.resumeTicks);
-        // Marking an item either way clears its position.
+        end(words.unplayedCount);
+        // Marking an item either way clears its position and any prior count estimate.
         if (state.played) {
             words.played = { *state.played, order, until };
             words.resumeTicks.reset();
+            if (!state.unplayedCount)
+                words.unplayedCount.reset();
         }
         if (state.resumeTicks)
             words.resumeTicks = { *state.resumeTicks, order, until };
         if (state.favorite)
             words.favorite = { *state.favorite, order, until };
+        if (state.unplayedCount)
+            words.unplayedCount = { *state.unplayedCount, order, until };
         if (!local && m_openReads == 0)
             m_words.remove(key);
     }
@@ -95,6 +150,48 @@ void ItemStateLedger::publish(const QString& itemId, const UserState& state, boo
             return;
     }
     emit changed(itemId, state, local);
+}
+
+QStringList ItemStateLedger::parentContainers(const QString& itemId, bool includeSelf) const
+{
+    const auto item = findLoaded(m_followers, [&itemId](const MovieItem& row) { return itemCoversId(row, itemId); });
+    if (!item)
+        return {};
+    QStringList ids;
+    for (const QString& id : { includeSelf && isContainerType(item->itemType) ? item->id : QString(),
+             item->itemType == u"Episode" ? item->seasonId : QString(),
+             item->itemType == u"Episode" || item->itemType == u"Season" ? item->seriesId : QString() }) {
+        if (!id.isEmpty() && !ids.contains(id))
+            ids.append(id);
+    }
+    return ids;
+}
+
+std::vector<std::pair<QString, UserState>> ItemStateLedger::parentAdjustments(const QString& itemId, bool played) const
+{
+    const auto child = findLoaded(m_followers, [&itemId](const MovieItem& item) { return itemCoversId(item, itemId); });
+    const bool episode = child && child->itemType == u"Episode";
+    if (!child || (!episode && !isContainerType(child->itemType))
+        || (episode && itemIdPlayed(*child, itemId) == played))
+        return {};
+
+    std::vector<std::pair<QString, UserState>> result;
+    for (const QString& parentId : { episode ? child->seasonId : QString(), child->seriesId }) {
+        if (parentId.isEmpty() || parentId == itemId)
+            continue;
+        const auto parent = findLoaded(m_followers,
+            [&parentId](const MovieItem& item) { return item.id == parentId && isContainerType(item.itemType); });
+        if (!parent)
+            continue;
+        if (episode && parent->unplayedCount >= 0) {
+            const int count = std::max(0, parent->unplayedCount + (played ? -1 : 1));
+            if (count != parent->unplayedCount || (count == 0) != parent->played)
+                result.emplace_back(parentId, UserState { .played = count == 0, .unplayedCount = count });
+        } else if (!played && (parent->played || parent->unplayedCount == 0)) {
+            result.emplace_back(parentId, UserState { .played = false, .unplayedCount = -1 });
+        }
+    }
+    return result;
 }
 
 std::vector<ItemStateLedger::Said> ItemStateLedger::said(const MovieItem& item, const ItemStateRead *read) const
@@ -116,6 +213,7 @@ std::vector<ItemStateLedger::Said> ItemStateLedger::said(const MovieItem& item, 
             return word->order;
         };
         take(words->favorite, part.state.favorite);
+        take(words->unplayedCount, part.state.unplayedCount);
         part.order = std::max(take(words->played, part.state.played), take(words->resumeTicks, part.state.resumeTicks));
     }
     // In the order it happened, so that a copy made now ends up like one that
@@ -158,7 +256,8 @@ QStringList ItemStateLedger::keptItems() const
     for (auto entry = m_words.cbegin(); entry != m_words.cend(); ++entry) {
         const auto& [account, id] = entry.key();
         const auto kept = [this](const auto& word) { return word && m_order < word->until; };
-        if (account == ownerOf(id) && (kept(entry->played) || kept(entry->favorite) || kept(entry->resumeTicks)))
+        if (account == ownerOf(id)
+            && (kept(entry->played) || kept(entry->favorite) || kept(entry->resumeTicks) || kept(entry->unplayedCount)))
             ids.append(id);
     }
     return ids;
@@ -219,7 +318,8 @@ void ItemStateLedger::endReads()
         Words& words = entry.value();
         const bool played = drop(words.played);
         const bool favorite = drop(words.favorite);
-        return drop(words.resumeTicks) && played && favorite;
+        const bool unplayed = drop(words.unplayedCount);
+        return drop(words.resumeTicks) && played && favorite && unplayed;
     });
 }
 

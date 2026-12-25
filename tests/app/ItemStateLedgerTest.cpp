@@ -2,6 +2,7 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "models/MovieGridModel.h"
+#include "provider/PlaybackReply.h"
 #include "provider/SourceHub.h"
 
 #include <QCoreApplication>
@@ -238,6 +239,136 @@ void accounts()
     require(!shows(item), "nothing is kept for an item nobody can be named for");
 }
 
+void decodeUnplayedCount()
+{
+    const auto zero = decodeUserState(QVariantMap { { "unplayedCount", 0 } });
+    require(zero && zero->unplayedCount == 0 && !zero->played, "decodeUserState accepts zero unplayedCount");
+    const auto five = decodeUserState(QVariantMap { { "played", false }, { "unplayedCount", 5 } });
+    require(
+        five && five->played == false && five->unplayedCount == 5, "decodeUserState accepts positive unplayedCount");
+    for (const QVariant& bad : { QVariant(-1), QVariant(1.5), QVariant(QStringLiteral("3")), QVariant(true) })
+        require(!decodeUserState(QVariantMap { { "unplayedCount", bad } }),
+            "decodeUserState rejects malformed unplayedCount");
+}
+
+void containerUnplayedCounts()
+{
+    ItemStateLedger ledger;
+    // A series with 3 seasons (childCount/recursiveItemCount = 3) and 40 episodes:
+    // recursiveItemCount is seasons, never an episode ceiling or fallback count.
+    MovieItem series;
+    series.id = "s1";
+    series.itemType = "Series";
+    series.recursiveItemCount = 3;
+    series.unplayedCount = 40;
+
+    MovieItem season;
+    season.id = "sn1";
+    season.itemType = "Season";
+    season.seriesId = "s1";
+    season.recursiveItemCount = 12;
+    season.unplayedCount = 1;
+
+    MovieItem ep1;
+    ep1.id = "e1";
+    ep1.itemType = "Episode";
+    ep1.seriesId = "s1";
+    ep1.seasonId = "sn1";
+
+    MovieItem ep2 = ep1;
+    ep2.id = "e2";
+    ep2.played = true;
+
+    MovieGridModel home(&ledger);
+    MovieGridModel seasons(&ledger);
+    MovieGridModel episodes(&ledger);
+    home.setMovies({ series });
+    seasons.setMovies({ season });
+    episodes.setMovies({ ep1, ep2 });
+
+    // Playing an episode decrements loaded series (40 -> 39, not clamped to 3) and marks season played at 0.
+    ledger.publish("e1", { .played = true }, true);
+    require(home.movieAt(0).unplayedCount == 39 && !home.movieAt(0).played,
+        "playing an episode decrements a 3-season 40-episode series without clamping to season count");
+    require(seasons.movieAt(0).unplayedCount == 0 && seasons.movieAt(0).played, "reaching zero marks a season played");
+
+    // Repeating the same state does not double-decrement.
+    ledger.publish("e1", { .played = true }, true);
+    require(home.movieAt(0).unplayedCount == 39 && seasons.movieAt(0).unplayedCount == 0,
+        "idempotent played publish does not double-adjust counts");
+
+    // Unwatching an episode increments without an upper limit and clears a watched season's tick.
+    ledger.publish("e2", { .played = false }, true);
+    require(home.movieAt(0).unplayedCount == 40 && !home.movieAt(0).played,
+        "unwatching an episode increments series count");
+    require(seasons.movieAt(0).unplayedCount == 1 && !seasons.movieAt(0).played,
+        "unwatching an episode clears a watched season's tick and increments its count");
+    ledger.publish("e1", { .played = false }, true);
+    require(home.movieAt(0).unplayedCount == 41, "unplayedCount has no upper clamp against recursiveItemCount");
+
+    // Marking a whole container played sets count to 0; marking it unplayed sets count unknown (-1), never 3.
+    ledger.publish("s1", { .played = true }, true);
+    require(home.movieAt(0).unplayedCount == 0 && home.movieAt(0).played, "marking series played sets count to 0");
+    ledger.publish("e1", { .played = true }, true);
+    require(home.movieAt(0).unplayedCount == 0, "unplayedCount clamps at 0");
+    ledger.publish("s1", { .played = false }, true);
+    require(home.movieAt(0).unplayedCount == -1 && !home.movieAt(0).played,
+        "marking a 3-season series unplayed leaves count unknown (-1) until the server answers");
+
+    // Server answer replaces local state and ends the kept word.
+    ledger.publish("s1", { .played = false, .unplayedCount = 40 }, false);
+    require(home.movieAt(0).unplayedCount == 40 && !home.movieAt(0).played,
+        "source answer replaces local count with the server's number");
+    MovieItem freshSeries = series;
+    freshSeries.unplayedCount = 9;
+    ledger.overlay(freshSeries);
+    require(freshSeries.unplayedCount == 9, "source answer ends kept local count");
+
+    // Season mark: no season-to-series arithmetic; unwatching a season only clears a watched series's tick.
+    ledger.publish("sn1", { .played = true }, true);
+    require(seasons.movieAt(0).unplayedCount == 0 && home.movieAt(0).unplayedCount == 40,
+        "marking a season played does not perform season-to-series arithmetic");
+    ledger.publish("sn1", { .played = false }, true);
+    require(seasons.movieAt(0).unplayedCount == -1 && home.movieAt(0).unplayedCount == 40,
+        "unwatching a season leaves an already-unwatched series count alone until server refresh");
+    ledger.publish("s1", { .played = true }, true);
+    ledger.publish("sn1", { .played = false }, true);
+    require(!home.movieAt(0).played && home.movieAt(0).unplayedCount == -1,
+        "unwatching a season takes away a watched series's tick");
+
+    // Marking a collection itself follows container rules (0 when watched, -1 when unwatched).
+    MovieItem collection;
+    collection.id = "box1";
+    collection.itemType = "BoxSet";
+    collection.recursiveItemCount = 5;
+    collection.unplayedCount = 2;
+    home.setMovies({ collection });
+    ledger.publish("box1", { .played = true }, true);
+    require(home.movieAt(0).unplayedCount == 0 && home.movieAt(0).played, "marking collection played sets count to 0");
+    ledger.publish("box1", { .played = false }, true);
+    require(home.movieAt(0).unplayedCount == -1 && !home.movieAt(0).played,
+        "marking collection unplayed leaves count unknown until server answers");
+
+    // Unknown count stays unknown on episode played/unplayed, while unwatching clears a watched tick.
+    MovieItem unknownSeries;
+    unknownSeries.id = "s-unk";
+    unknownSeries.itemType = "Series";
+    unknownSeries.played = true;
+    MovieItem unkEp;
+    unkEp.id = "e-unk";
+    unkEp.itemType = "Episode";
+    unkEp.seriesId = "s-unk";
+    unkEp.played = true;
+    home.setMovies({ unknownSeries });
+    episodes.setMovies({ unkEp });
+    ledger.publish("e-unk", { .played = false }, true);
+    require(!home.movieAt(0).played && home.movieAt(0).unplayedCount == -1,
+        "unwatching an episode clears a watched series's tick while keeping unknown count unknown");
+    ledger.publish("e-unk", { .played = true }, true);
+    require(!home.movieAt(0).played && home.movieAt(0).unplayedCount == -1,
+        "watching an episode leaves an unknown series count unknown");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("item-state-ledger")
@@ -250,5 +381,7 @@ SPOOL_TEST_MAIN("item-state-ledger")
     requestsEnd();
     followers();
     accounts();
+    decodeUnplayedCount();
+    containerUnplayedCounts();
     return EXIT_SUCCESS;
 }

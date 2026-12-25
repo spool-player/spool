@@ -250,6 +250,7 @@ struct MovieItem {
     Q_PROPERTY(double communityRating MEMBER communityRating)
     Q_PROPERTY(double criticRating MEMBER criticRating)
     Q_PROPERTY(int recursiveItemCount MEMBER recursiveItemCount)
+    Q_PROPERTY(int unplayedCount MEMBER unplayedCount)
     Q_PROPERTY(QString premiereDate MEMBER premiereDate)
     Q_PROPERTY(QString endDate MEMBER endDate)
     Q_PROPERTY(QString status MEMBER status)
@@ -321,6 +322,8 @@ public:
     double communityRating = 0.0;
     double criticRating = 0.0;
     int recursiveItemCount = 0;
+    // Playable descendants still unwatched for a container; -1 when unknown.
+    int unplayedCount = -1;
     QString premiereDate;
     QString endDate;
     QString status;

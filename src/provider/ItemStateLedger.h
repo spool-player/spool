@@ -107,6 +107,8 @@ public:
     std::vector<MovieItem> joinEpisodes(std::vector<MovieItem> items, const ItemStateRead *read = nullptr) const;
     // Watched to the end by the same account, and not begun again since.
     bool finished(const MovieItem& item, const ItemStateRead *read = nullptr) const;
+    // Loaded season/series IDs that hold `itemId` (and `itemId` itself if `includeSelf` and it is a container).
+    QStringList parentContainers(const QString& itemId, bool includeSelf = false) const;
     // The items something is kept for.
     QStringList keptItems() const;
     // What to ask sources about once the `named` items have changed, and those
@@ -149,6 +151,7 @@ private:
         std::optional<Word<bool>> played;
         std::optional<Word<bool>> favorite;
         std::optional<Word<qint64>> resumeTicks;
+        std::optional<Word<int>> unplayedCount;
     };
     // An item ID says too little about its account, so that comes in full.
     using Key = std::pair<QString, QString>;
@@ -158,6 +161,8 @@ private:
         // Which of a file's episodes had the last word on its position.
         quint64 order = 0;
     };
+    void publishOne(const QString& itemId, const UserState& state, bool local);
+    std::vector<std::pair<QString, UserState>> parentAdjustments(const QString& itemId, bool played) const;
     std::vector<Said> said(const MovieItem& item, const ItemStateRead *read) const;
     // No request is open, so nothing can be older than what sources said.
     void endReads();
