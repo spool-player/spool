@@ -425,4 +425,41 @@ TestCase {
             sources.alternates = {}
         }
     }
+
+    function test_sameServerAccountsDisambiguateByUserName() {
+        sources.multipleSources = true
+        sources.origins = {
+            "dupMovie": {
+                "serverName": "Den",
+                "userName": "Alice",
+                "duplicateServer": true,
+                "iconUrl": ""
+            },
+            "dupSeries": {
+                "serverName": "Den",
+                "userName": "Bob",
+                "duplicateServer": true,
+                "iconUrl": ""
+            }
+        }
+        try {
+            start("dup")
+            verify(SurfaceFixture.finishSearch("dup"))
+            tryCompare(Search, "resultCount", 4)
+            tryVerify(() => Utils.text(page, "dup Movie") !== null)
+            tryVerify(() => Utils.text(page, "dup Series") !== null)
+
+            const aliceCard = Utils.find(page, item => item.item && item.item.movieId === "dupMovie" && item.badgeText
+                                                       !== undefined)
+            const bobCard = Utils.find(page, item => item.item && item.item.movieId === "dupSeries" && item.badgeText
+                                                     !== undefined)
+            verify(aliceCard !== null && bobCard !== null)
+            compare(aliceCard.badgeText, "Den (Alice)")
+            compare(bobCard.badgeText, "Den (Bob)")
+        } finally {
+            sources.multipleSources = true
+            sources.origins = {}
+            sources.alternates = {}
+        }
+    }
 }
