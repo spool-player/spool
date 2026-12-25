@@ -88,7 +88,8 @@ std::vector<PlayOutbox::Entry>::iterator PlayOutbox::entryOf(const QString& item
 void PlayOutbox::add(PastPlay play, quint64 reportId)
 {
     const QString account = m_sources->ownerOf(play.itemId);
-    if (account.isEmpty() || (!play.played && !normalizedResumeTicks(play.positionTicks, play.runtimeTicks)))
+    if (account.isEmpty() || !play.deviceAtMs
+        || (!play.played && !normalizedResumeTicks(play.positionTicks, play.runtimeTicks)))
         return;
     if (!play.known.resumeTicks)
         play.known = m_before.value(play.itemId);
@@ -269,12 +270,13 @@ bool PlayOutbox::leadsOver(const PastPlay& play, const MovieItem& item) const
     }
     if (!known.resumeTicks)
         return position == 0 && !item.played;
-    // Its own reports count as known: the last one, one somewhat older, or the
-    // stop, which clears the position in the credits.
+    // Its own reports count as known: the last one, after which `played` is not
+    // known, one somewhat older, or the stop, which clears the position in the credits.
     return known.played.value_or(item.played) == item.played
         && (isSamePosition(position, *known.resumeTicks)
             || (known.stopped && (position == 0 || isSamePosition(position, play.positionTicks)))
-            || (position > 0 && position < *known.resumeTicks && *known.resumeTicks - position <= kLateTicks));
+            || (!known.played && position > 0 && position < *known.resumeTicks
+                && *known.resumeTicks - position <= kLateTicks));
 }
 
 void PlayOutbox::settle(const PastPlay& play)

@@ -230,11 +230,15 @@ AppController::AppController(
     m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);
     m_itemState = new UserItemStateController(provider->itemState(), m_ledger, m_catalog, this, player->reporter());
     m_outbox = new PlayOutbox(database, provider, m_itemState, this);
-    connect(player->reporter(), &PlaybackReporter::reached, m_outbox, [this](const PastPlay& play, quint64 reportId) {
+    connect(player->reporter(), &PlaybackReporter::reached, m_outbox, [this](PastPlay play, quint64 reportId) {
         // A download is reported to the library on this device only.
         const QStringList origins = m_downloadOrigins ? m_downloadOrigins(play.itemId) : QStringList {};
-        if (origins.isEmpty() && reportId)
+        if (origins.isEmpty() && reportId) {
+            // The watched mark is a write of its own, after the stop.
+            if (play.played)
+                play.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
             m_outbox->add(play, reportId);
+        }
         for (const QString& id : play.played ? origins : origins.mid(0, 1))
             m_outbox->add({ id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played });
     });

@@ -455,8 +455,8 @@ void reachedPositions()
     SpoolTests::waitForEvent([] { return false; }, 30);
     source.release(source.calls.size() - 1);
     require(reached.size() == 2 && reached[1].first.played && reached[1].first.known.stopped
-            && reached[1].first.deviceAtMs > ended,
-        "a watched mark is newer than the stop before it");
+            && reached[1].first.deviceAtMs <= ended,
+        "a watched mark says when the film last moved, and that the stop was taken");
 
     reached.clear();
     auto channel = film;

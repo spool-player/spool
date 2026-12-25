@@ -225,9 +225,7 @@ void PlaybackReporter::sayReached(const ReportPtr& report)
     const auto& session = report->session;
     if (session.live || !kWatchable.contains(session.itemType) || (!report->movedAtMs && !report->watched))
         return;
-    // The watched mark is a write of its own, after the stop.
-    emit reached({ session.itemId, report->watched ? QDateTime::currentMSecsSinceEpoch() : report->movedAtMs,
-                     report->movedToTicks,
+    emit reached({ session.itemId, report->movedAtMs, report->movedToTicks,
                      session.runtimeTicks > 0 ? session.runtimeTicks : session.report.runtimeTicks, report->watched,
                      { report->known.played, report->known.resumeTicks, session.datePlayed, report->stopTold } },
         report->kept && !report->active ? report->id : 0);

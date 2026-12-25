@@ -367,6 +367,23 @@ void plane()
     run.player->stop();
     waitUntil([&] { return run.waiting().isEmpty(); }, "the play is settled");
     require(server.items["m1"].position >= 44 * kSecond, "and the server has it");
+
+    // Paused in the credits here, watched again on a TV, and only then closed.
+    const QString film = run.downloads->offlineItemId(run.downloads->statusFor(item).value("id").toString());
+    run.watch(film, 30);
+    run.player->seek(57);
+    waitUntil([&] { return run.player->sampledPositionSeconds().value_or(0) >= 56; }, "the credits are reached");
+    run.player->setPaused(true);
+    SpoolTests::waitForEvent([] { return false; }, 2500);
+    server.items["m1"] = { 24 * kSecond, false, now() };
+    server.writes.clear();
+    bool ended = false;
+    QObject::connect(run.player.get(), &PlayerController::playbackStopped,
+        [&](const QString&, qint64, bool watched) { ended = watched; });
+    run.player->stop();
+    require(ended, "closing it counts as watched");
+    waitUntil([&] { return run.waiting().isEmpty(); }, "the play is settled");
+    require(server.writes.isEmpty() && server.items["m1"].position == 24 * kSecond, "by the TV, which came later");
 }
 
 void newerStays()
@@ -449,7 +466,7 @@ void errorKinds()
     require(server.items["m1"].position == 30 * kSecond && !run.errorToasts, "without a notice in between");
 }
 
-PastPlay::Known known(qint64 position, bool played = false, qint64 playedAtMs = 0)
+PastPlay::Known known(qint64 position, std::optional<bool> played = false, qint64 playedAtMs = 0)
 {
     return { played, position * kSecond, playedAtMs ? dateOf(playedAtMs) : QString() };
 }
@@ -482,11 +499,13 @@ void handWins()
     add("rewatched", { 0, true, before }, known(0, true, before));
     add("between", { 20 * kSecond, false, played - kMinuteMs }, known(10, false, before));
     add("untouched", {}, {});
-    // A source may save the last reports of a play late.
-    add("late", { 12 * kSecond }, known(25));
+    // A source may save the last reports of a play late. Without one, as for a
+    // download, somebody went back there.
+    add("late", { 12 * kSecond }, known(25, std::nullopt));
+    add("rewound", { 12 * kSecond }, known(25));
     server.runtime = 6000 * kSecond;
     server.items["back"] = { 1000 * kSecond };
-    run.outbox().add({ run.id("back"), played, 3000 * kSecond, server.runtime, false, known(2000) });
+    run.outbox().add({ run.id("back"), played, 3000 * kSecond, server.runtime, false, known(2000, std::nullopt) });
     run.backUntil([&] { return run.waiting().isEmpty(); }, "all of them are settled");
     require(server.writes
             == QStringList { "position:same", "position:sameDate", "position:rewatched", "position:between",
