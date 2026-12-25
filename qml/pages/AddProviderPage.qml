@@ -74,13 +74,13 @@ FocusScope {
     function detailText(entry) {
         switch (stateOf(entry)) {
         case "busy":
-            return "Getting ready…"
+            return qsTr("Getting ready…")
         case "unavailable":
-            return "Needs a newer version of Spool"
+            return qsTr("Needs a newer version of Spool")
         }
         const accounts = accountCount(entry)
         if (accounts > 0)
-            return accounts === 1 ? "1 account added · Add another" : accounts + " accounts added · Add another"
+            return qsTr("%n accounts added · Add another", "", accounts)
         return entry.summary || ""
     }
 
@@ -267,14 +267,14 @@ FocusScope {
                 IconButton {
                     visible: !root.firstAccount
                     iconName: "arrow_back"
-                    accessibleName: "Back"
+                    accessibleName: qsTr("Back")
                     onClicked: Router.pop("accounts")
                 }
 
                 AppText {
                     objectName: "addProviderTitle"
                     Layout.fillWidth: true
-                    text: root.firstAccount && !root.keptNotice ? "Welcome to Spool" : "Add an account"
+                    text: root.firstAccount && !root.keptNotice ? qsTr("Welcome to Spool") : qsTr("Add an account")
                     font.pixelSize: Metrics.scaled(44)
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
@@ -291,9 +291,9 @@ FocusScope {
             AppText {
                 objectName: "addProviderSubtitle"
                 Layout.fillWidth: true
-                text: root.keptNotice ? root.keptNotice : root.firstAccount
-                                        ? "Where's your media? Choose the service it's on and sign in." :
-                                          "Choose a service and sign in. You can add as many as you like."
+                text: root.keptNotice ? root.keptNotice : root.firstAccount ? qsTr(
+                                                                                  "Where's your media? Choose the service it's on and sign in.") :
+                                                                              qsTr("Choose a service and sign in. You can add as many as you like.")
                 color: Theme.textSecondary
                 font.pixelSize: Metrics.scaled(20)
                 wrapMode: Text.WordWrap
@@ -309,12 +309,15 @@ FocusScope {
 
             GridView {
                 id: tiles
+                objectName: "addProviderGrid"
 
-                readonly property real minimumTile: Metrics.scaled(250)
-                readonly property int columns: Math.max(1, Math.floor(width / minimumTile))
+                // A narrow page lists the services, so they all fit on it.
+                readonly property bool rows: Metrics.lane(width) === "compact"
+                readonly property int columns: rows ? 1 : Math.max(1, Math.floor(width / Metrics.scaled(250)))
+                readonly property int inset: Metrics.scaled(rows ? 4 : 8)
 
                 Layout.fillWidth: true
-                Layout.topMargin: Metrics.scaled(26)
+                Layout.topMargin: Metrics.scaled(rows ? 10 : 26)
                 Layout.preferredHeight: Math.ceil(count / columns) * cellHeight
                 interactive: false
                 focus: true
@@ -322,7 +325,7 @@ FocusScope {
                 highlightMoveDuration: 0
                 model: root.entries
                 cellWidth: Math.floor(width / columns)
-                cellHeight: Metrics.scaled(212)
+                cellHeight: rows ? Math.max(Metrics.touchTargetPx, Metrics.scaled(72)) + inset * 2 : Metrics.scaled(212)
                 onCurrentIndexChanged: {
                     root.currentId = root.entries[currentIndex] ? String(root.entries[currentIndex].id || "") : ""
                     const item = currentItem
@@ -352,43 +355,49 @@ FocusScope {
 
                     Rectangle {
                         anchors.fill: parent
-                        anchors.margins: Metrics.scaled(8)
+                        anchors.margins: tiles.inset
                         radius: Theme.radiusPanel
                         color: slot.current ? Theme.focusedFill : hover.hovered ? Theme.bgHover : Theme.bgRaised
                         border.width: slot.current ? Theme.focusBorderWidth : Theme.hoverBorderWidth
                         border.color: slot.current ? Theme.accent : Theme.border
                         opacity: slot.serviceState === "unavailable" ? 0.55 : 1
 
-                        ColumnLayout {
+                        // A card stacks its icon over the name; a row on a
+                        // narrow page puts them side by side.
+                        GridLayout {
                             anchors.fill: parent
-                            anchors.margins: Metrics.scaled(20)
-                            spacing: Metrics.scaled(8)
+                            anchors.margins: Metrics.scaled(tiles.rows ? 14 : 20)
+                            anchors.topMargin: Metrics.scaled(tiles.rows ? 8 : 20)
+                            anchors.bottomMargin: anchors.topMargin
+                            columnSpacing: Metrics.scaled(tiles.rows ? 14 : 12)
+                            rowSpacing: Metrics.scaled(tiles.rows ? 2 : 8)
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Metrics.scaled(12)
+                            ProviderIcon {
+                                Layout.row: 0
+                                Layout.column: 0
+                                Layout.rowSpan: tiles.rows ? 2 : 1
+                                Layout.preferredWidth: Metrics.scaled(tiles.rows ? 44 : 64)
+                                Layout.preferredHeight: Layout.preferredWidth
+                                source: Artwork.source(String(slot.modelData.iconUrl || ""))
+                                name: slot.modelData.name || ""
+                                seed: slot.modelData.id || ""
+                            }
 
-                                ProviderIcon {
-                                    Layout.preferredWidth: Metrics.scaled(64)
-                                    Layout.preferredHeight: Metrics.scaled(64)
-                                    source: Artwork.source(String(slot.modelData.iconUrl || ""))
-                                    name: slot.modelData.name || ""
-                                    seed: slot.modelData.id || ""
-                                    // The folders provider is built in and has no package icon.
-                                    symbol: slot.modelData.id === "spool.local" ? "computer" : ""
-                                }
-                                Item {
-                                    Layout.fillWidth: true
-                                }
+                            Item {
+                                Layout.row: 0
+                                Layout.column: 3
+                                Layout.rowSpan: tiles.rows ? 2 : 1
+                                Layout.alignment: Qt.AlignRight | (tiles.rows ? Qt.AlignVCenter : Qt.AlignTop)
+                                Layout.preferredWidth: Metrics.scaled(26)
+                                Layout.preferredHeight: Metrics.scaled(26)
+
                                 BusySpinner {
-                                    Layout.preferredWidth: Metrics.scaled(26)
-                                    Layout.preferredHeight: Metrics.scaled(26)
-                                    Layout.alignment: Qt.AlignTop
+                                    anchors.fill: parent
                                     running: slot.serviceState === "busy"
                                     visible: running
                                 }
                                 MaterialIcon {
-                                    Layout.alignment: Qt.AlignTop
+                                    anchors.centerIn: parent
                                     visible: root.accountCount(slot.modelData) > 0 && slot.serviceState === "ready"
                                     name: "check_circle"
                                     iconSize: Metrics.scaled(24)
@@ -397,29 +406,39 @@ FocusScope {
                             }
 
                             AppText {
+                                Layout.row: tiles.rows ? 0 : 1
+                                Layout.column: tiles.rows ? 1 : 0
+                                Layout.columnSpan: tiles.rows ? 1 : 4
                                 Layout.fillWidth: true
-                                Layout.topMargin: Metrics.scaled(4)
+                                Layout.topMargin: tiles.rows ? 0 : Metrics.scaled(4)
                                 text: slot.modelData.name || ""
-                                font.pixelSize: Metrics.scaled(24)
+                                font.pixelSize: Metrics.scaled(tiles.rows ? 20 : 24)
                                 font.weight: Font.DemiBold
                                 elide: Text.ElideRight
                                 maximumLineCount: 1
                             }
 
                             SecondaryText {
+                                objectName: "providerDetail"
+                                Layout.row: tiles.rows ? 1 : 2
+                                Layout.column: tiles.rows ? 1 : 0
+                                Layout.columnSpan: tiles.rows ? 2 : 4
                                 Layout.fillWidth: true
-                                Layout.fillHeight: true
+                                Layout.fillHeight: !tiles.rows
                                 text: root.detailText(slot.modelData)
                                 color: slot.serviceState === "unavailable" ? Theme.textMuted : Theme.textSecondary
                                 font.pixelSize: Metrics.scaled(17)
                                 wrapMode: Text.WordWrap
                                 elide: Text.ElideRight
-                                maximumLineCount: 2
+                                maximumLineCount: tiles.rows ? 1 : 2
                                 verticalAlignment: Text.AlignTop
                             }
 
                             RowLayout {
-                                Layout.fillWidth: true
+                                Layout.row: tiles.rows ? 0 : 3
+                                Layout.column: tiles.rows ? 2 : 0
+                                Layout.columnSpan: tiles.rows ? 1 : 4
+                                Layout.fillWidth: !tiles.rows
                                 spacing: Metrics.scaled(12)
                                 visible: slot.modelData.community === true || slot.updateVersion.length > 0
 
@@ -427,7 +446,7 @@ FocusScope {
                                 // turning the choice into a lecture.
                                 AppText {
                                     visible: slot.modelData.community === true
-                                    text: "Community"
+                                    text: qsTr("Community")
                                     color: Theme.textMuted
                                     font.pixelSize: Metrics.scaled(14)
                                     font.weight: Font.DemiBold
@@ -437,7 +456,7 @@ FocusScope {
                                 AppText {
                                     Layout.fillWidth: true
                                     visible: slot.updateVersion.length > 0
-                                    text: "Update to " + slot.updateVersion
+                                    text: qsTr("Update to %1").arg(slot.updateVersion)
                                     color: Theme.accent
                                     font.pixelSize: Metrics.scaled(14)
                                     font.weight: Font.DemiBold
@@ -479,7 +498,7 @@ FocusScope {
                     visible: running
                 }
                 AppText {
-                    text: root.pendingSetup === "*" ? "Getting the provider from that link…" : root.problemText
+                    text: root.pendingSetup === "*" ? qsTr("Getting the provider from that link…") : root.problemText
                     color: root.pendingSetup === "*" ? Theme.textSecondary : Theme.errorText
                     font.pixelSize: Metrics.bodySizePx
                     wrapMode: Text.Wrap
@@ -488,12 +507,13 @@ FocusScope {
 
             ActionButton {
                 id: linkButton
+                objectName: "addProviderLink"
                 Layout.alignment: Qt.AlignHCenter
                 Layout.topMargin: Metrics.scaled(18)
                 visible: root.linkAvailable && !root.linkEditing
                 kind: "flat"
                 iconName: "link"
-                text: "Have a link to a provider?"
+                text: qsTr("Have a link to a provider?")
                 onClicked: root.openLink()
             }
 
@@ -508,7 +528,7 @@ FocusScope {
                 TextFieldRow {
                     id: linkField
                     Layout.fillWidth: true
-                    label: "Link"
+                    label: qsTr("Link")
                     placeholderText: "https://github.com/you/spool-provider"
                     inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                     onAccepted: root.submitLink(text)
@@ -518,12 +538,12 @@ FocusScope {
                     Layout.alignment: Qt.AlignRight
                     spacing: Metrics.scaled(10)
                     ActionButton {
-                        text: "Cancel"
+                        text: qsTr("Cancel")
                         kind: "flat"
                         onClicked: root.closeLink()
                     }
                     ActionButton {
-                        text: "Add"
+                        text: qsTr("Add")
                         kind: "primary"
                         enabled: linkField.text.trim().length > 0
                         onClicked: root.submitLink(linkField.text)
@@ -545,7 +565,7 @@ FocusScope {
             visible: true
             anchorItem: tiles.currentItem
             title: root.menuEntry ? root.menuEntry.name : ""
-            options: ["Add an account", "Remove from this device"]
+            options: [qsTr("Add an account"), qsTr("Remove from this device")]
             onSelected: index => root.choose(index)
             onDismissed: root.closeMenu()
         }
@@ -556,9 +576,10 @@ FocusScope {
         active: Boolean(root.removingEntry)
         z: 210
         sourceComponent: ConfirmationDialog {
-            title: "Remove " + root.removingEntry.name + "?"
-            message: "Its accounts are signed out on this device. Nothing on your server is deleted, and you can add it again any time."
-            confirmText: "Remove"
+            title: qsTr("Remove %1?").arg(root.removingEntry.name)
+            message: qsTr(
+                         "Its accounts are signed out on this device. Nothing on your server is deleted, and you can add it again any time.")
+            confirmText: qsTr("Remove")
             destructive: true
             onAccepted: {
                 Store.uninstall(root.removingEntry.id)

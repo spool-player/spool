@@ -223,6 +223,7 @@ Item {
         store.updates = []
         store.official = []
         store.community = []
+        store.linksAllowed = false
         store.busy = ({})
         settings.values = ({
                                "providers/updates": "auto"
