@@ -1502,7 +1502,7 @@ void signOutTakesOnlyItsOwnItems()
     MovieItem file;
     file.id = "local-playlist:1";
     file.itemType = "Video";
-    f.app->playQueue()->playNow({ file }, 0);
+    f.app->playQueue()->playNow(std::vector { file }, 0);
     emit f.hub->homeOwnersChanged({});
     require(f.app->playQueue()->count() == 1, "a file opened from this device belongs to no account");
 }
