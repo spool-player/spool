@@ -177,7 +177,7 @@ else:
                     self.assertEqual(layer.find("item/bitmap").get("{http://schemas.android.com/apk/res/android}src"),
                                      "@drawable/spool_splash_core")
                 else:
-                    width = android["systemIconSourceWidth"]
+                    width = manifest["core"]["width"] if platform == "webos" else android["systemIconSourceWidth"]
                     height = width * manifest["core"]["height"] // manifest["core"]["width"]
                     self.assertEqual(sizes["splash-core.png"], f"{width}x{height}!")
                     if platform == "webos":

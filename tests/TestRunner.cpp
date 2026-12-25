@@ -931,6 +931,9 @@ int main(int argc, char **argv)
     // and a direct run executes stale code. CTest sets this too; setting it
     // here covers every way the binary is started, selectors included.
     qputenv("QML_DISABLE_DISK_CACHE", "1");
+    // No test is meant to be heard. In a session without a sound server, PipeWire's
+    // ALSA plugin can hang for good while it gives up, and mpv with it.
+    qputenv("ALSA_CONFIG_PATH", "/dev/null");
     if (!initializeDiagnosticLog(argc, argv))
         return 2;
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
