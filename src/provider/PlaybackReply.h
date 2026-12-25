@@ -13,6 +13,8 @@ struct UserState {
     std::optional<bool> played {};
     std::optional<bool> favorite {};
     std::optional<qint64> resumeTicks {};
+    // -1 keeps a container's count unknown without inventing one from childCount.
+    std::optional<int> unplayedCount {};
 };
 
 // A source's answer to a playback report. A source with nothing to say

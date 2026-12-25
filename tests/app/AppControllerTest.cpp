@@ -1239,7 +1239,7 @@ void homeSavesWhatWasAnnounced()
     f.announceState("m1", { { "played", true } });
     f.release("nextUp");
     waitUntil([&] { return !home->loading(); }, "they arrive");
-    const auto saved = QCoro::waitFor(f.database.loadHomePayloadAsync(f.hub->homeScopeKey({}), 16));
+    const auto saved = QCoro::waitFor(f.database.loadHomePayloadAsync(f.hub->homeScopeKey({}), 17));
     const auto row = saved.value("latestRows").toArray().at(0).toObject().value("items").toArray();
     require(row.size() == 1 && row.at(0).toObject().value("played").toBool(), "Home is saved as it is shown");
 }

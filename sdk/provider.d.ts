@@ -191,7 +191,11 @@ export interface Item {
     sortName?: string; overview?: string; year?: number;
     /** 100 ns ticks; send as a decimal string when beyond 2^53. */
     runtimeTicks?: number | string; resumeTicks?: number | string;
-    favorite?: boolean; played?: boolean; playCount?: number; childCount?: number; virtual?: boolean;
+    favorite?: boolean; played?: boolean; playCount?: number; childCount?: number;
+    /** For a series, season or collection: how many of its playable descendants this user has not finished.
+     *  Omit when unknown or when the container has no playable descendants, because 0 shows a watched tick. */
+    unplayedCount?: number;
+    virtual?: boolean;
     datePlayed?: string; dateCreated?: string; dateUpdated?: string; premiereDate?: string; endDate?: string; status?: string;
     seriesId?: string; seriesName?: string; seasonId?: string; season?: number; episode?: number;
     /** Inclusive ending episode number when one file spans multiple episodes (e.g. episode 1, episodeEnd 2 for E1–E2). */
@@ -257,12 +261,13 @@ export interface Stream {
 }
 
 /** What a server holds for one item, when an answer or an event says so. Each field means what the
- *  `Item` field of that name means; an absent one says nothing. Spool shows `played`, `resumeTicks`
- *  and `favorite` at once and reads the other two from listings. */
+ *  `Item` field of that name means; an absent one says nothing. Spool shows `played`, `resumeTicks`,
+ *  `favorite` and `unplayedCount` at once and reads the other two from listings. */
 export interface UserState {
     played?: boolean; playCount?: number;
     resumeTicks?: number | string;
     favorite?: boolean;
+    unplayedCount?: number;
     datePlayed?: string;
 }
 

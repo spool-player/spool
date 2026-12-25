@@ -245,6 +245,19 @@ SPOOL_TEST_MAIN("provider-media-page")
     invalid(QStringLiteral("({items:[{id:'x',mediaFileId:42}],exhausted:true})"));
     invalid(QStringLiteral("({items:[{id:'x',coveredItemIds:[42]}],exhausted:true})"));
     invalid(QStringLiteral("({items:[{id:'x',coveredItemIds:Array(65).fill('id')}],exhausted:true})"));
+    const auto counts = read(QStringLiteral(R"JS(({
+        items: [
+            {id:'s-absent', type:'Series', title:'Absent', childCount:10},
+            {id:'s-zero', type:'Series', title:'Zero', childCount:10, unplayedCount:0},
+            {id:'s-five', type:'Series', title:'Five', childCount:10, unplayedCount:5}
+        ], exhausted:true
+    }))JS"));
+    require(counts.items.size() == 3 && counts.items[0].unplayedCount == -1 && counts.items[1].unplayedCount == 0
+            && counts.items[2].unplayedCount == 5,
+        "provider page keeps absent unplayedCount (-1) distinct from 0 and parses positive counts");
+    for (const QString& bad :
+        { QStringLiteral("-1"), QStringLiteral("2.5"), QStringLiteral("'two'"), QStringLiteral("true") })
+        invalid(QStringLiteral("({items:[{id:'s',type:'Series',unplayedCount:%1}],exhausted:true})").arg(bad));
     const auto analyzed = read(QStringLiteral(R"JS(({
         items: [{id:'episode', variants:[{id:'file', streams:[
             {index:-1, type:'Video', codec:'h264', frameRate:23.976},
