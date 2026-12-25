@@ -81,8 +81,7 @@ SPOOL_TEST_MAIN("native-window-input")
     window.toggleFullScreen();
     window.showFullScreen();
     window.toggleFullScreen();
-    QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
-    require(window.fullScreen(), "a press during a late reply toggles the requested state");
+    require(!window.fullScreen(), "a press after a window manager action starts from what the window shows");
 #endif
 
     return 0;

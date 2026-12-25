@@ -8,6 +8,7 @@
 #include <QVariantMap>
 
 #include <memory>
+#include <optional>
 
 namespace Spool {
 
@@ -65,7 +66,8 @@ public:
     }
     bool fullScreen() const
     {
-        return visibility() == QWindow::FullScreen || windowStates().testFlag(Qt::WindowFullScreen);
+        return m_openFullScreenRequest.value_or(
+            visibility() == QWindow::FullScreen || windowStates().testFlag(Qt::WindowFullScreen));
     }
     qint64 systemMemoryBytes() const
     {
@@ -233,6 +235,8 @@ private:
     int m_pendingOverlayY = 0;
     bool m_overlayPublishQueued = false;
     int m_overlayRevision = 0;
+    // What was asked for last, while the window may still show an earlier answer.
+    std::optional<bool> m_openFullScreenRequest;
     qint64 m_systemMemoryBytes = 0;
     bool m_hdrOutput = false;
     qreal m_hdrSdrWhiteNits = 203.0;

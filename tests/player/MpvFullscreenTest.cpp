@@ -300,6 +300,31 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
         }
     }
     require(window.fullScreen() == original, "each press counted once");
+#ifdef SPOOL_TEST_WAYLAND
+    // The window shows the answer to the first of two presses while the one to
+    // the second is still open. A press then is the third one all the same.
+    int answersBetween = 0;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        const auto *wayland = app.nativeInterface<QNativeInterface::QWaylandApplication>();
+        if (!wayland)
+            break;
+        const bool before = window.fullScreen();
+        window.toggleFullScreen();
+        wl_display_flush(wayland->display());
+        QThread::msleep(50);
+        window.toggleFullScreen();
+        QThread::msleep(350);
+        const auto shown = [&] { return window.visibility() == QWindow::FullScreen; };
+        const bool between = waitUntil([&] { return shown() != before; }, 50);
+        answersBetween += between;
+        const bool followsPress = window.fullScreen() == before;
+        window.toggleFullScreen();
+        settle(200);
+        require(shown() != before && window.fullScreen() == shown(), "three presses end in the other fullscreen state");
+        require(followsPress, "Escape and mpv start from the last press while its answer is open");
+    }
+    std::fprintf(stderr, "fullscreen: presses between two answers=%d\n", answersBetween);
+#endif
     const auto press = [&](int key) {
         require(player.forwardMpvKey(key, Qt::NoModifier, {}, true, false), "custom mpv key press is dispatched");
         require(player.forwardMpvKey(key, Qt::NoModifier, {}, false, false), "custom mpv key release is dispatched");

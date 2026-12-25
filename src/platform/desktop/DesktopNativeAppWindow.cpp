@@ -1,9 +1,10 @@
 #include "platform/NativeAppWindow.h"
 
-#include <QDeadlineTimer>
 #include <QExposeEvent>
 #include <QRegularExpression>
 #include <QResizeEvent>
+
+#include <utility>
 
 #ifdef Q_OS_LINUX
 #include "platform/linux/WaylandFullscreen.h"
@@ -12,9 +13,15 @@
 namespace Spool {
 struct NativeAppWindow::PlatformData {
 #ifndef Q_OS_DARWIN
-    QDeadlineTimer rapidPress;
-    bool requestedFullscreen = false;
+    int openRequests = 0;
     bool reportedFullscreen = false;
+
+    static void report(NativeAppWindow *window)
+    {
+        if (std::exchange(window->m_platform->reportedFullscreen, window->fullScreen()) != window->fullScreen())
+            // Keep mpv's observation serial current even for window-manager changes.
+            emit window->fullScreenChanged();
+    }
 #endif
 };
 
@@ -31,14 +38,7 @@ NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
 #endif
 
 #ifndef Q_OS_DARWIN
-    connect(this, &QWindow::visibilityChanged, this, [this] {
-        auto& data = *m_platform;
-        if (data.reportedFullscreen == fullScreen())
-            return;
-        data.reportedFullscreen = fullScreen();
-        // Keep mpv's observation serial current even for window-manager changes.
-        emit fullScreenChanged();
-    });
+    connect(this, &QWindow::visibilityChanged, this, [this] { PlatformData::report(this); });
 #endif
 
     // SPOOL_WINDOW_SIZE=1200x1200 opens on a shape no window manager will
@@ -93,14 +93,19 @@ void NativeAppWindow::bringToFront()
 void NativeAppWindow::toggleFullScreen()
 {
 #ifndef Q_OS_DARWIN
-    auto& data = *m_platform;
-    // A press this soon follows the previous press, not what the window shows:
-    // an answer to an earlier one may be on screen for a moment.
-    data.requestedFullscreen = !(data.rapidPress.hasExpired() ? fullScreen() : data.requestedFullscreen);
-    data.rapidPress.setRemainingTime(300);
-    setVisibility(data.requestedFullscreen ? FullScreen : Windowed);
+    const bool wanted = !fullScreen();
+    setVisibility(wanted ? FullScreen : Windowed);
 #ifdef Q_OS_LINUX
-    requestWaylandFullscreen(this, data.requestedFullscreen);
+    const bool open = requestWaylandFullscreen(this, wanted, [this] {
+        if (--m_platform->openRequests == 0)
+            m_openFullScreenRequest.reset();
+        PlatformData::report(this);
+    });
+    if (open) {
+        ++m_platform->openRequests;
+        m_openFullScreenRequest = wanted;
+        PlatformData::report(this);
+    }
 #endif
 #else
     if (fullScreen())
