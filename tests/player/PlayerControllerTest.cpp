@@ -3012,6 +3012,12 @@ void Spool::PlayerControllerTestAccess::runConvertedTrackContract(NativeAppWindo
     player.selectAudio(0);
     require(wanted.empty(), "the playing track needs no new stream");
     waitUntil([&] { return player.subtitleTracks().size() == 2; }, "the subtitle file that is there loads");
+    // mpv refuses a choice: what it plays is ticked again.
+    player.m_tracks.applySubtitleSelection(1, ++player.m_trackSetSerial);
+    mpv_event refusal { MPV_EVENT_COMMAND_REPLY, MPV_ERROR_COMMAND, 0x7473000000000000ULL | player.m_trackSetSerial,
+        nullptr };
+    player.handleMpvEvent(&refusal, player.m_mpvEventGeneration, player.m_mpvLifecycle.handle());
+    waitUntil([&] { return player.selectedSubtitleIndex() == 0; }, "a refused choice does not stay ticked");
     player.selectSubtitle(1);
     require(player.m_session.subtitleStreamIndex == 4 && wanted.empty(),
         "it is reported as itself, not as the one that is gone");
