@@ -87,6 +87,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
     Q_PROPERTY(bool hasChapters READ hasChapters NOTIFY chaptersChanged)
     Q_PROPERTY(int currentChapter READ currentChapter NOTIFY chaptersChanged)
+    Q_PROPERTY(QString levellingInfo READ levellingInfo NOTIFY tracksChanged)
     Q_PROPERTY(bool audioPassthroughEnabled READ audioPassthroughEnabled NOTIFY audioPassthroughEnabledChanged)
     Q_PROPERTY(bool audioFilterBypassed READ audioFilterBypassed NOTIFY audioFilterBypassedChanged)
     Q_PROPERTY(bool toneMappingVisualizationEnabled READ toneMappingVisualizationEnabled WRITE
@@ -366,6 +367,11 @@ public:
     Q_INVOKABLE void setSubtitleDelayMs(int delayMs);
     Q_INVOKABLE void setAudioOutputMode(const QString& mode);
     void setAlsaBufferMs(int milliseconds);
+    void setVolumeLevelling(bool enabled)
+    {
+        m_volumeLevelling = enabled;
+    }
+    QString levellingInfo() const;
     void setAudioPassthrough(const QString& mode);
     // Applies to the next thing that plays: the render options are set on a
     // fresh mpv core, and every play request builds one.
@@ -772,6 +778,9 @@ private:
     bool m_directVideoOutput = false;
     bool m_hardwareDecoding = true;
     QByteArray m_softwareRenderer;
+    bool m_volumeLevelling = true;
+    MpvOptionProfile::Levelling m_levelling;
+    Loudness m_replayGain;
     QByteArray m_audioSpdifCodecs;
     QByteArray m_mpvLogLevel;
     std::atomic<int> m_mpvLogLevelRank { 30 };

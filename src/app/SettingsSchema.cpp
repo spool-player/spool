@@ -354,10 +354,11 @@ namespace {
         static const QStringList keys { QStringLiteral("i18n/locale"), QStringLiteral("theme/accent"),
             QStringLiteral("theme/reducedMotion"), QStringLiteral("theme/technicalMetadata"),
             QStringLiteral("audio/language"), QStringLiteral("audio/trackMode"),
-            QStringLiteral("playback/rememberSeriesAudioTrack"), QString::fromLatin1(kAutoAdvanceEpisodesKey),
-            QString::fromLatin1(AudioFilters::ProfileKey), QStringLiteral("playback/autoSkipIntro"),
-            QStringLiteral("playback/autoSkipCredits"), QStringLiteral("playback/preferRemux"),
-            QStringLiteral("subtitles/language"), QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
+            QStringLiteral("playback/volumeLevelling"), QStringLiteral("playback/rememberSeriesAudioTrack"),
+            QString::fromLatin1(kAutoAdvanceEpisodesKey), QString::fromLatin1(AudioFilters::ProfileKey),
+            QStringLiteral("playback/autoSkipIntro"), QStringLiteral("playback/autoSkipCredits"),
+            QStringLiteral("playback/preferRemux"), QStringLiteral("subtitles/language"),
+            QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
             QStringLiteral("subtitles/scalePercent"), QStringLiteral("subtitles/verticalPositionPercent"),
             QStringLiteral("subtitles/alwaysOverridePositionAndSize"), QStringLiteral("subtitles/allowInBlackBars"),
             QStringLiteral("subtitles/overrideTextColor"), QStringLiteral("subtitles/textColor"),
@@ -579,6 +580,9 @@ const QVector<SettingSpec>& settingSpecs()
                 .onWebOS()
                 .advanced()
                 .whenSetTo("settings/audioOutputMode", "alsa"),
+            toggleSpec("playback/volumeLevelling", "Playback", "Volume levelling",
+                "Plays music at an even volume using loudness data from the server or the file.", true,
+                SettingTarget::VolumeLevelling),
             selectSpec("playback/audioPassthrough", "Playback", "Audio passthrough",
                 "Sends surround soundtracks to an AV receiver or soundbar undecoded. Leave off unless one is "
                 "connected over HDMI or optical",

@@ -2220,6 +2220,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     }
     session.repeatMode = inGroup() ? QString() : m_playQueue->repeatMode();
     session.shuffled = m_playQueue->shuffled();
+    session.albumInOrder = m_playQueue->albumInOrder();
     m_activeMediaSourceId = session.mediaSourceId;
     m_activeSourceBitrate = session.sourceBitrate;
     m_activeSourceHeight = session.sourceHeight;

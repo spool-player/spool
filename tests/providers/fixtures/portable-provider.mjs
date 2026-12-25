@@ -21,6 +21,7 @@ export function createSource(config) {
         source[operation] = function(args) {
             calls.push({operation, args});
             const rule = rules[operation] || {};
+            if (rule.nonFiniteGain) return {url: 'https://fixture.invalid/file', loudness: {trackGainDb: Infinity}};
             if (rule.error) throw new Error(rule.error);
             if (rule.reject) return Promise.reject(rule.reject);
             // Chained pickers: ask for each step until its answer arrives.

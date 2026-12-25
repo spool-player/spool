@@ -100,6 +100,10 @@ SPOOL_TEST_MAIN("playback-track-parser")
         const_cast<char *>("codec"),
         const_cast<char *>("audio-channels"),
         const_cast<char *>("selected"),
+        const_cast<char *>("replaygain-track-gain"),
+        const_cast<char *>("replaygain-track-peak"),
+        const_cast<char *>("replaygain-album-gain"),
+        const_cast<char *>("replaygain-album-peak"),
     };
     mpv_node audioValues[] = {
         stringNode("audio"),
@@ -109,9 +113,13 @@ SPOOL_TEST_MAIN("playback-track-parser")
         stringNode("aac"),
         intNode(6),
         flagNode(true),
+        doubleNode(-2.5),
+        doubleNode(0.75),
+        doubleNode(4),
+        doubleNode(1),
     };
     mpv_node_list audioMap {
-        7,
+        11,
         audioValues,
         audioKeys,
     };
@@ -135,6 +143,12 @@ SPOOL_TEST_MAIN("playback-track-parser")
     require(tracks.audioIds == QList<int>({ 7 }), "audio ids were not parsed");
     require(tracks.audioLabels == QStringList({ QStringLiteral("Japanese (Main) - 6ch, AAC") }),
         "audio labels were not normalized");
+    require(tracks.replayGain.trackGainDb == -2.5 && tracks.replayGain.trackPeak == 0.75
+            && tracks.replayGain.albumGainDb == 4 && tracks.replayGain.albumPeak == 1,
+        "read ReplayGain from the selected audio track for media info");
+    audioValues[6] = flagNode(false);
+    require(!PlaybackTrackParser::parseTracks(&tracksNode).replayGain.trackGainDb, "ignore other tracks' gains");
+    audioValues[6] = flagNode(true);
     require(tracks.selectedAudioIndex == 0, "selected audio track was not preserved");
 
     auto laterEpisodeTracks = [&] {
