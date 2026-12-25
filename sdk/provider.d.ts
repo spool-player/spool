@@ -314,6 +314,10 @@ export interface PlaybackContext {
 export interface Resolved {
     url: string; headers?: Record<string, string>; variantId: string; playSessionId?: string;
     playMethod?: 'DirectPlay' | 'DirectStream' | 'Transcode'; container?: string;
+    /** Why DirectStream or Transcode was chosen, most important first. Omit when unknown.
+     *  videoCodec, audioCodec, container, bitrateLimit, resolution, subtitlesBurnedIn,
+     *  audioChannels, hdrFormat or other. Never include server text or URLs. */
+    conversionReasons?: string[];
     /** Music gains in dB to reach the server reference (default -18 LUFS).
      * Peaks are linear, 1.0 is full scale. Omit unknown values. Spool uses
      * these for audio items when volume levelling is enabled. */
