@@ -18,6 +18,9 @@ Item {
         property var modules: []
         property bool startupChoicePending: false
         property bool hasAccounts: false
+        property bool restored: true
+        signal accountSetupStarted(string accountId)
+        signal componentRequested(var context)
         property string keptAccountsNotice: ""
         property var waitingAccounts: []
         signal accountSelectionFinished(string accountId, bool selected)

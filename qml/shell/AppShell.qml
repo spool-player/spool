@@ -426,7 +426,7 @@ KeyRouter {
     function usableFocus(item) {
         if (!item || !item.visible || !item.enabled || item.width <= 0 || item.height <= 0)
             return false
-        return item.count !== 0 && (!(item instanceof Loader) || !!item.item)
+        return !(item instanceof Loader) || !!item.item
     }
 
     readonly property bool navigationInput: inputTarget === routeStack || inputTarget === navBar || inputTarget
@@ -451,10 +451,11 @@ KeyRouter {
             return item
         if (routeStack.activeFocus && activePage && !activePage.activeFocus)
             return item
-        // A disabled child can leave focus on its scope with no control selected.
-        if ((item === activePage && item.focusInitial) || (item === inputTarget && !navigationInput))
+        // A page with its own start can recover from a disabled child or an
+        // empty list. Other pages keep their grid focused while it fills.
+        if (activePage?.activeFocus && activePage.focusInitial && (item === activePage || item.count === 0))
             return item
-        return null
+        return item === inputTarget && !navigationInput ? item : null
     }
     // A page being swapped out drops focus for the rest of the turn.
     onLostInputFocusChanged: if (lostInputFocus)
@@ -472,12 +473,13 @@ KeyRouter {
         // may only be borrowing it, and a file dialog keeps its place.
         if (!window.activeFocusItem && (Qt.inputMethod.visible || !root.parent.focus))
             return
-        // A new row can still be waiting for its layout to give it a width.
-        if (lostInputFocus.width <= 0 || lostInputFocus.height <= 0) {
+        // A layout may still owe a row its width, or a view may not yet
+        // have published the count that makes it visible.
+        if (lostInputFocus.width <= 0 || lostInputFocus.height <= 0)
             lostInputFocus.parent?.ensurePolished()
-            if (!lostInputFocus)
-                return
-        }
+        lostInputFocus?.ensurePolished()
+        if (!lostInputFocus)
+            return
         // Something hidden still passes its keys on to the shell. Once per key
         // is enough there, should it insist on having the focus.
         if (activeFocus) {
