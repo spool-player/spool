@@ -257,6 +257,8 @@ TestCase {
         const empty = findChild(page, "liveTvEmpty")
         verify(placeholder && retry && empty)
         verify(placeholder.visible)
+        verify(page.loadErrorText.length > 0)
+        compare(placeholder.detail, page.loadErrorText)
         verify(!empty.visible)
         tryVerify(() => retry.activeFocus)
         const before = liveTv.refreshCalls
