@@ -210,9 +210,13 @@ SPOOL_TEST_MAIN("playback-source-switch")
         = QObject::connect(f.app.get(), &AppController::bufferingPromptChanged, f.app.get(), [&] { ++offers; });
     f.configure(f.second, "holdDetails", { { QStringLiteral("holding"), true } });
     Access::heavyBuffering(*f.app);
-    const qsizetype plays = f.resolves(f.first).size();
+    // The film before stays loaded until the new one replaces it.
+    bool replaced = false;
+    const auto replacing
+        = QObject::connect(f.player.get(), &PlayerController::playbackStopped, f.app.get(), [&] { replaced = true; });
     f.app->playItemIdFrom(a, 4 * second, 50 * second);
-    waitUntil([&] { return f.resolves(f.first).size() > plays && f.player->fileLoaded(); }, "the film starts again");
+    waitUntil([&] { return replaced && f.player->fileLoaded(); }, "the film starts again");
+    QObject::disconnect(replacing);
     f.configure(f.second, "holdDetails", { { QStringLiteral("holding"), false } });
     turn(200);
     require(offers == 0, "no offer from before the restart");
