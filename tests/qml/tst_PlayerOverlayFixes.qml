@@ -1843,6 +1843,8 @@ TestCase {
             const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
             tryVerify(() => menu.itemAtIndex(3) !== null)
             waitForRendering(menu)
+            // On its way up, Go is still below the edge.
+            tryCompare(findChild(overlay, "playerOptionMenu"), "sheetOffset", 0)
             const go = menu.itemAtIndex(3)
             verify(go.y + go.height <= menu.contentY + menu.height + 1, "Go fits without scrolling")
             const plus = findChild(menu.itemAtIndex(1), "menuRowStepperIncrease")

@@ -764,8 +764,7 @@ Item {
             // Outside this layer the menu would miss its conversion for HDR.
             host: root.overlay
             scroller: menuList
-            // The numbers of Go to are no use without the button under them.
-            sheetShare: root.overlay.menuKind === "goTo" ? sheetLimit : 0.6
+            sheetShare: 0.6
             onSheetDismissed: root.overlay.closeMenu()
             width: menuDialog.docked ? dockedWidth : Math.min(parent.width - root.dp(32), menuDialog.dropdown
                                                               ? menuDialog.dropdownDesiredWidth : root.dp(660))
