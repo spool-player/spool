@@ -536,6 +536,12 @@ FocusScope {
         // On a chip because Back returned to it: the next Back keeps going.
         property bool returned: false
         readonly property bool hasRows: rows && rows.length > 0
+        // Under a finger a row of chips touches the next: the room between
+        // them belongs to their tap areas. 0 elsewhere.
+        readonly property int touchRowPx: Math.min(48, Metrics.touchTargetPx)
+        readonly property int marginPx: touchRowPx > 0 ? 12 : 17
+        // What a tap area adds above and below its chip.
+        readonly property int touchSlackPx: touchRowPx > 0 ? (touchRowPx - 32) / 2 : 0
         signal activated(var row, var value)
         signal leaveUp
         signal leaveDown
@@ -680,7 +686,7 @@ FocusScope {
         Surface {
             id: block
             width: parent.width
-            implicitHeight: metadataColumn.implicitHeight + 34
+            implicitHeight: metadataColumn.implicitHeight + (panel.marginPx - panel.touchSlackPx) * 2
             height: implicitHeight
             focused: panel.activeFocus
             hovered: panelHover.hovered
@@ -692,8 +698,9 @@ FocusScope {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.margins: 17
-                spacing: Metrics.touchTargetPx > 0 ? 0 : 12
+                anchors.margins: panel.marginPx
+                anchors.topMargin: panel.marginPx - panel.touchSlackPx
+                spacing: panel.touchRowPx > 0 ? 0 : 12
 
                 Repeater {
                     model: panel.rows
@@ -702,10 +709,14 @@ FocusScope {
                         required property int index
                         required property var modelData
                         Layout.fillWidth: true
-                        spacing: 16
+                        spacing: panel.touchRowPx > 0 ? 8 : 16
 
                         SecondaryText {
-                            Layout.preferredWidth: Math.min(104, Math.max(72, block.width * 0.1))
+                            Layout.preferredWidth: Math.min(104, Math.max(panel.touchRowPx > 0 ? 56 : 72, block.width
+                                                                          * 0.1))
+                            Layout.preferredHeight: Math.max(panel.touchRowPx, implicitHeight)
+                            Layout.alignment: panel.touchRowPx > 0 ? Qt.AlignTop : Qt.AlignVCenter
+                            verticalAlignment: Text.AlignVCenter
                             text: String(rowDelegate.modelData.label || "")
                             color: panel.browsing && panel.currentRow === rowDelegate.index ? Theme.textPrimary :
                                                                                               Theme.textMuted
@@ -718,7 +729,7 @@ FocusScope {
 
                         Flow {
                             Layout.fillWidth: true
-                            spacing: 8
+                            spacing: panel.touchRowPx > 0 ? 0 : 8
 
                             Repeater {
                                 model: rowDelegate.modelData.values || []
@@ -726,13 +737,15 @@ FocusScope {
                                     id: chip
                                     required property int index
                                     required property var modelData
-                                    implicitWidth: chipLabel.implicitWidth
-                                    implicitHeight: Math.max(Metrics.touchTargetPx, chipLabel.implicitHeight)
+                                    implicitWidth: chipLabel.implicitWidth + panel.touchSlackPx
+                                    implicitHeight: Math.max(panel.touchRowPx, chipLabel.implicitHeight)
 
                                     MetadataChip {
                                         id: chipLabel
                                         anchors.verticalCenter: parent.verticalCenter
+                                        height: Math.max(implicitHeight, panel.touchRowPx - panel.touchSlackPx * 2)
                                         text: panel.chipText(chip.modelData)
+                                        textSizePx: panel.touchRowPx > 0 ? Metrics.bodySizePx : Metrics.metaSizePx
                                         selected: panel.browsing && panel.currentRow === rowDelegate.index
                                                   && panel.currentChip === chip.index
                                         hovered: chipMouse.containsMouse

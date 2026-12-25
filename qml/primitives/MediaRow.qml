@@ -519,7 +519,7 @@ FocusScope {
 
         anchors.top: parent.top
         height: root.headerHeight
-        title: root.moveMode ? "Move · Left/Right · OK or Back to finish" : root.title
+        title: root.moveMode ? Metrics.coarsePointer ? "Move" : "Move · Left/Right · OK or Back to finish" : root.title
         badgeIcon: root.headerBadge ? root.headerBadge.iconUrl : ""
         badgeText: root.headerBadge ? String(root.headerBadge.text || "") : ""
     }

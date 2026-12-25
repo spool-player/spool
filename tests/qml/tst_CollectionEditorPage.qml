@@ -126,7 +126,10 @@ TestCase {
         const list = Utils.list(page)
         tap(list.itemAtIndex(1))
         compare(editor.selectedEntryId, "1")
+        compare(list.itemAtIndex(1).selectionShown, true, "a finger sees what the buttons act on")
+        compare(list.itemAtIndex(0).selectionShown, false)
         compare(focusTarget.activeFocus, true)
+        verify(!Utils.find(page, item => item.text && item.text.includes("Use Up and Down")))
 
         const remove = Utils.find(page, item => item.label === "Remove")
         tap(remove)
