@@ -1456,6 +1456,11 @@ void pauseDuringAWaitOutlastsIt()
     Access::loaded(*f.player);
     f.hold();
     require(f.player->paused() && f.group->waitingForPlayback(), "held for another member");
+    f.group->requestSeek(0);
+    require(QMetaObject::invokeMethod(f.group.get(), "requestPause", Q_ARG(bool, false)),
+        "the player menu can ask for Play directly");
+    require(f.group->waitingForPlayback() && f.actionCount(pause) == 0,
+        "Play from the beginning leaves the group free to resume after the wait");
     remote("pause");
     require(f.actionCount(pause) == 1 && !f.group->waitingForPlayback(),
         "a remote Pause during the wait reaches the group");

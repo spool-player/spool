@@ -423,9 +423,11 @@ public slots:
 
     void applicationAvailable()
     {
+        if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")
+            || qEnvironmentVariableIsSet("SPOOL_SURFACE_TESTS"))
+            qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
         if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
             QCoreApplication::setOrganizationName(QStringLiteral("Spool Tests"));
-            qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
             m_platform->insert("splashPixelsPerDp", 0);
             m_platform->insert("splashCoreWidthDp", 0);
             m_platform->insert("splashCoreWidthFraction", 0.5);

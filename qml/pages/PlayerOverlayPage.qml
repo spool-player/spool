@@ -1032,8 +1032,10 @@ FocusScope {
             }
             if (action === "beginning" && canSeek && !liveStream) {
                 seekTo(0)
-                if (player.paused)
-                    togglePlayback()
+                if (syncPlayActive)
+                    syncPlay.requestPause(false)
+                else if (player.paused)
+                    player.togglePause()
                 showControls("timeline")
                 return
             }

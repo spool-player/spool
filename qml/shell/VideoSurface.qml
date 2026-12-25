@@ -17,12 +17,7 @@ FocusScope {
     // that gets there first builds it on the spot (requireOverlay).
     readonly property PlayerOverlayPage overlay: overlayLoader.item as PlayerOverlayPage
     readonly property bool overlayNeeded: active || Player.sessionActive
-    readonly property bool modalInputActive: overlay !== null && (overlay.subtitleSettingsVisible
-                                                                  || overlay.audioSyncVisible
-                                                                  || overlay.queuePanelVisible
-                                                                  || overlay.browsePanelVisible
-                                                                  || overlay.chaptersPanelVisible || overlay.isMenuOpen(
-                                                                      ))
+    readonly property bool modalInputActive: overlay !== null && overlay.modalOpen
     readonly property bool handlesBackspaceShortcut: overlay !== null && overlay.playbackSpeedShortcutsEnabled &&
                                                      !Platform.isTV
     readonly property bool titlebarVisible: !active || (overlay !== null && overlay.controlsVisible)
@@ -192,9 +187,7 @@ FocusScope {
             id: inputShield
             anchors.fill: parent
             visible: root.active
-            enabled: visible && root.overlay !== null && !root.overlay.subtitleSettingsVisible &&
-                     !root.overlay.queuePanelVisible && !root.overlay.browsePanelVisible &&
-                     !root.overlay.chaptersPanelVisible
+            enabled: visible && root.overlay !== null && !root.modalInputActive
             focus: enabled
             z: 3
 

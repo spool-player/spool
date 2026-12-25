@@ -765,6 +765,8 @@ Item {
                 return Math.max(root.dp(16), Math.min(centred, parent.width - width - root.dp(16)))
             }
             y: {
+                if (root.overlay.touchscreenControls && Qt.inputMethod.visible)
+                    return 0
                 if (!menuDialog.dropdown)
                     return (parent.height - height) / 2
                 return Math.max(menuDialog.dropdownInset, menuDialog.dropdownBottom - height)
@@ -808,6 +810,9 @@ Item {
                     Layout.preferredHeight: visible ? Math.min(contentHeight, root.dp(420)) : 0
                     visible: count > 0
                     model: root.overlay.menuOptions
+                    // The list is a focus scope. Focus the row itself to leave its number editor.
+                    onCurrentItemChanged: if (root.overlay.menuKind === "goTo")
+                                              currentItem?.forceActiveFocus()
                     onDismissed: root.overlay.closeMenu()
                     onAccepted: index => root.overlay.activateMenuItem(index)
 
@@ -872,7 +877,6 @@ Item {
                         Accessible.focusable: true
                         Accessible.focused: highlighted && visible
                         Accessible.checked: checked
-                        Accessible.onPressAction: root.overlay.activateMenuItem(index)
                         highlighted: menuList.currentIndex === index
                         stepperDigits: root.overlay.menuKind === "goTo"
                         stepperVisible: stepperDigits || rowDebugAction === "speed" || rowDebugAction === "volume"
@@ -895,16 +899,17 @@ Item {
                                 return root.overlay.editTime(index, Number(text))
                             stepperInvalid = !root.overlay.applyPlaybackSpeedText(text)
                             if (!stepperInvalid)
-                                menuList.forceActiveFocus()
+                                forceActiveFocus()
                         }
                         onDecreaseRequested: adjust(-1)
                         onIncreaseRequested: adjust(1)
                         function adjust(step) {
                             menuList.currentIndex = index
-                            if (stepperDigits) {
-                                menuList.forceActiveFocus()
+                            forceActiveFocus()
+                            stepperInvalid = false
+                            if (stepperDigits)
                                 root.overlay.editTime(index, root.overlay.jumpTime[index] + step)
-                            } else if (rowDebugAction === "volume")
+                            else if (rowDebugAction === "volume")
                                 root.overlay.adjustAppVolume(step)
                             else
                                 root.overlay.adjustPlaybackSpeed(step)
