@@ -499,7 +499,8 @@ public:
             // The row that plays already keeps playing, unless the group has
             // been asked for another.
             const QString item = SourceHub::rawId(queue.itemAt(row).id);
-            if (f.playing() == item && !(app.group()->enabled() && app.playbackStarting() && last.kind == Kind::Press))
+            if (f.playing() == item && row == queue.currentIndex()
+                && !(app.group()->enabled() && app.playbackStarting() && last.kind == Kind::Press))
                 return;
             press({ item }, toTv);
             app.playQueueItem(row);
@@ -949,6 +950,7 @@ constexpr const char *kKnown[] {
     "join;film 1;settle;film 2 group=late;wait 20;back;settle;resume;settle",
     "join;someone e2;settle;finish group=late;film 1 details=401 resolve=403;settle",
     "join;someone e3;settle;episode 1 items=late;episode 3 group=never;settle",
+    "join;someone f4;settle;row 1 group=never;wait 20;repeat;settle",
     // The viewer's Play for the television waits for the one before it, and
     // what plays here goes on to its next track meanwhile.
     "track 1;settle;tv;film 2 remote=late;wait 30;film 3 remote=late;wait 40;finish;wait 80;settle",

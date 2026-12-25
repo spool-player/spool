@@ -79,6 +79,11 @@ void AppController::connectPlayProblems()
         if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping)
             endAttempt();
     });
+    // One that is still opening is a Play's own, which goes on with its reply.
+    connect(m_group, &GroupPlaybackController::queuePlaysHere, this, [this] {
+        if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping && m_player->playbackStarted())
+            endAttempt();
+    });
     connect(m_group, &GroupPlaybackController::groupChanged, this, [this] {
         // What the group was to start does not start without it.
         if (playbackStarting() && m_attempt->grouped && m_attempt->stage != PlayAttempt::Stage::Opening && !inGroup())

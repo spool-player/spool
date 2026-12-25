@@ -861,9 +861,11 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
     m_queueEntryIds = entryIds;
     m_lastQueue = event;
     if (m_awaited ? *m_awaited != m_entryId && *m_awaited != m_entryItemId : declined()) {
-        m_passedOver = m_awaited && (m_passedOver || !sameEntry);
+        m_passedOver = m_awaited.has_value();
         if (!sameEntry)
             unfollow();
+        else if (m_entryOnScreen)
+            m_lastQueue.remove(QStringLiteral("reason")); // it plays on, not again
         return;
     }
     m_awaited.reset();
@@ -934,6 +936,7 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
         hydrate();
         synchronize(true);
         sendPendingUnpause();
+        emit queuePlaysHere();
         return;
     }
     m_queueLoading = true;

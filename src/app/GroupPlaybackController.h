@@ -270,6 +270,8 @@ signals:
     // What was pressed does not come: someone moved the group on before it
     // could start, or the group refused it in words of its own.
     void queueLoadOvertaken();
+    // The group's queue names the film that is on screen already.
+    void queuePlaysHere();
 
 private:
     friend struct GroupPlaybackControllerTestAccess;

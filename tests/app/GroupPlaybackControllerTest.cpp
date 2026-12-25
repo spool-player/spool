@@ -810,6 +810,34 @@ void newestPressCounts(const char *only)
         require(!f.player->paused() && !f.group->waitingForPlayback()
                 && sent == f.actionCount(QStringLiteral("unpause")) + f.actionCount(QStringLiteral("pause")),
             "neither hears of the other");
+    } else if (is("edited meanwhile")) {
+        f.event(f.queueEvent(2000, 0));
+        waitUntil([&] { return requests == 1; }, "the group plays the first of three rows");
+        opens("a");
+        waitUntil([&] { return f.queue->count() == 3; }, "all of them are shown");
+        const auto stalls = [&] {
+            int count = 0;
+            for (const auto& value : f.actions())
+                count += value.toMap().value(QStringLiteral("buffering")).toBool();
+            return count;
+        };
+        const int stalled = stalls();
+        // The second time the server only says again where the group is.
+        qint64 at = 2000;
+        for (const char *reason : { "RemoveItems", "SetCurrentItem" }) {
+            f.group->press();
+            f.group->requestPlayItem(QStringLiteral("entry-b"));
+            QVariantMap edited = f.startEvent(++at, 0, reason);
+            QVariantList rows = edited.value(QStringLiteral("items")).toList();
+            rows.resize(at == 2001 ? 2 : 1);
+            edited.insert(QStringLiteral("items"), rows);
+            f.event(edited);
+            f.group->endPress();
+            waitUntil([&] { return f.queue->count() == rows.size(); }, "a failed press leaves the group's own queue");
+            settle();
+            require(requests == 1 && f.player->fileLoaded() && !f.group->waitingForPlayback() && stalls() == stalled,
+                "and the film on screen plays on, with nobody waiting for it");
+        }
     } else {
         require(false, "a known case");
     }
@@ -1690,9 +1718,9 @@ SPOOL_TEST_MAIN("group-playback-controller")
     localRequestsAndServerReconciliation();
     queueBroadcastAndHandoff();
     stoppedBeforeTheGroupAnswers();
-    for (const char *name :
-        { "two called off", "pressed again", "overtaken", "unanswered", "refused", "repeat after Back", "stale answer",
-            "lost reply", "taken and lost", "another group", "late answer", "same title twice", "alone" })
+    for (const char *name : { "two called off", "pressed again", "overtaken", "unanswered", "refused",
+             "repeat after Back", "stale answer", "lost reply", "taken and lost", "another group", "late answer",
+             "same title twice", "alone", "edited meanwhile" })
         newestPressCounts(name);
     clockDriftAndDisconnect();
     groupWaitsForStalledMember();
