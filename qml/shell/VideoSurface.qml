@@ -125,8 +125,10 @@ FocusScope {
 
     // Beside an open panel or above a sheet, video and subtitles have what is
     // left. Kept as shares, so a window that changes size takes them along.
-    property real shareRight: overlay && width > 0 ? overlay.coveredSize.width / width : 0
-    property real shareBottom: overlay && height > 0 ? overlay.coveredSize.height / height : 0
+    // A picture on a plane of its own is not placed here.
+    readonly property bool fitsVideo: overlay !== null && Player.embeddedVideoOutput && width > 0 && height > 0
+    property real shareRight: fitsVideo ? overlay.coveredSize.width / width : 0
+    property real shareBottom: fitsVideo ? overlay.coveredSize.height / height : 0
     component Glide: Behavior {
         enabled: root.active && !Theme.reducedMotion
         NumberAnimation {

@@ -1710,6 +1710,13 @@ TestCase {
                         surface: ""
                     },
                     {
+                        tag: "drawn by the system",
+                        screen: wide,
+                        direct: true,
+                        open: "openChaptersPanel",
+                        surface: ""
+                    },
+                    {
                         tag: "no room beside it",
                         screen: {
                             touch: false,
@@ -1731,6 +1738,7 @@ TestCase {
         try {
             Platform.touchscreen = data.screen.touch
             Platform.isTV = Boolean(data.tv)
+            player.embeddedVideoOutput = !data.direct
             timeProfile(data.screen.w, data.screen.h, 100)
             const page = createTemporaryObject(routedPlayer, testCase).activeTarget
             const overlay = page.requireOverlay()
@@ -1763,6 +1771,7 @@ TestCase {
         } finally {
             Platform.touchscreen = before[0]
             Platform.isTV = before[1]
+            player.embeddedVideoOutput = false
             timeProfile(1440, 900, 100)
             PlayerTheme.Metrics.keyboardFocusActive = true
         }
@@ -1772,6 +1781,7 @@ TestCase {
         const touch = Platform.touchscreen
         try {
             Platform.touchscreen = true
+            player.embeddedVideoOutput = true
             ThemeModule.Theme.reducedMotion = PlayerTheme.Theme.reducedMotion = true
             timeProfile(412, 900, 100)
             const page = createTemporaryObject(routedPlayer, testCase).activeTarget
@@ -1791,6 +1801,7 @@ TestCase {
             compare(video.y, 0)
         } finally {
             player.videoAspect = 16 / 9
+            player.embeddedVideoOutput = false
             ThemeModule.Theme.reducedMotion = PlayerTheme.Theme.reducedMotion = false
             Platform.touchscreen = touch
             timeProfile(1440, 900, 100)
