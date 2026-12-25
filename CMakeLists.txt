@@ -751,6 +751,7 @@ qt_add_qml_module(spool
         qml/pages/PlayerOverlayPage.qml
         qml/pages/PlayerQueuePanel.qml
         qml/pages/PlayerChaptersPanel.qml
+        qml/pages/PlayerPanelSurface.qml
         qml/pages/PlayerLiveBanner.qml
         qml/pages/ChapterNavigation.js
         qml/pages/PlayerQueueRow.qml
@@ -805,6 +806,7 @@ qt_add_qml_module(spool
         qml/primitives/SecondaryText.qml
         qml/primitives/NavGrid.qml
         qml/primitives/MaterialIcon.qml
+        qml/primitives/PanelHeader.qml
         qml/primitives/PopupMenuPanel.qml
         qml/primitives/PopupShield.qml
         qml/primitives/PullToRefresh.qml
@@ -1562,6 +1564,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/RenderBenchmarkReportTest.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/compare-render-benchmark.py"
     )
+    add_test(NAME profile-native
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ProfileNativeTest.py"
+    )
+    set_tests_properties(profile-native PROPERTIES LABELS traditional TIMEOUT 30)
     add_test(NAME altstore-source
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/AltStoreSourceTest.py"

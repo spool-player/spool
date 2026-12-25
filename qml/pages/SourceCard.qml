@@ -143,7 +143,7 @@ ColumnLayout {
                         // Ends against the primary button's fixed slot, so every
                         // card's status ends at the same x.
                         StatusLabel {
-                            visible: !root.compact
+                            visible: !root.compact && !Metrics.mobileLayout
                             status: root.status
                             textName: visible ? "sourceStatus:" + root.source.key : ""
                             Layout.fillWidth: false
@@ -160,8 +160,9 @@ ColumnLayout {
                         maximumLineCount: 1
                         Accessible.ignored: true
                     }
+                    // Beside the title it would sit on the fold of an open phone.
                     StatusLabel {
-                        visible: root.compact
+                        visible: root.compact || Metrics.mobileLayout
                         status: root.status
                         textName: visible ? "sourceStatus:" + root.source.key : ""
                         Layout.fillWidth: true

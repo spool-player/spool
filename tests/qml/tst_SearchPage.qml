@@ -16,6 +16,7 @@ TestCase {
     property var field
     QtObject {
         id: sources
+        property bool multipleSources: true
         property var origins: ({})
         property var alternates: ({})
         function originOf(itemId) {
@@ -350,6 +351,7 @@ TestCase {
     }
 
     function test_mergedTitleHasNoSourceBadge() {
+        sources.multipleSources = true
         sources.origins = {
             "a:1": {
                 "serverName": "Den",
@@ -369,7 +371,95 @@ TestCase {
         compare(page.sourceBadge({
                                      "movieId": "a:2"
                                  }), null)
+        sources.multipleSources = false
+        compare(page.sourceBadge({
+                                     "movieId": "a:1"
+                                 }), null)
+        sources.multipleSources = true
         sources.origins = {}
         sources.alternates = {}
+    }
+
+    function test_resultCardsShowSourceBadgeWhenMultipleSources() {
+        sources.multipleSources = true
+        sources.origins = {
+            "badgeMovie": {
+                "serverName": "Den",
+                "iconUrl": ""
+            },
+            "badgeSeries": {
+                "serverName": "Attic",
+                "iconUrl": ""
+            }
+        }
+        sources.alternates = {
+            "badgeSeries": ["badgeSeries", "other:series"]
+        }
+        try {
+            start("badge")
+            verify(SurfaceFixture.finishSearch("badge"))
+            tryCompare(Search, "resultCount", 4)
+            tryVerify(() => Utils.text(page, "badge Movie") !== null)
+            tryVerify(() => Utils.text(page, "badge Series") !== null)
+
+            const movieCard = Utils.find(page, item => item.item && item.item.movieId === "badgeMovie" && item.badgeText
+                                                       !== undefined)
+            const seriesCard = Utils.find(page, item => item.item && item.item.movieId === "badgeSeries"
+                                                        && item.badgeText !== undefined)
+            verify(movieCard !== null, "movie result card exists")
+            verify(seriesCard !== null, "series result card exists")
+            compare(movieCard.badgeText, "Den")
+            const movieBadge = Utils.find(movieCard, item => item.objectName === "mediaCardSourceBadge")
+            verify(movieBadge !== null && movieBadge.visible, "unmerged search card renders source badge")
+            compare(movieBadge.text, "Den")
+
+            compare(seriesCard.badgeText, "")
+            const seriesBadge = Utils.find(seriesCard, item => item.objectName === "mediaCardSourceBadge")
+            verify(!seriesBadge || !seriesBadge.visible, "merged search card hides source badge")
+
+            sources.multipleSources = false
+            tryCompare(movieCard, "badgeText", "")
+        } finally {
+            sources.multipleSources = true
+            sources.origins = {}
+            sources.alternates = {}
+        }
+    }
+
+    function test_sameServerAccountsDisambiguateByUserName() {
+        sources.multipleSources = true
+        sources.origins = {
+            "dupMovie": {
+                "serverName": "Den",
+                "userName": "Alice",
+                "duplicateServer": true,
+                "iconUrl": ""
+            },
+            "dupSeries": {
+                "serverName": "Den",
+                "userName": "Bob",
+                "duplicateServer": true,
+                "iconUrl": ""
+            }
+        }
+        try {
+            start("dup")
+            verify(SurfaceFixture.finishSearch("dup"))
+            tryCompare(Search, "resultCount", 4)
+            tryVerify(() => Utils.text(page, "dup Movie") !== null)
+            tryVerify(() => Utils.text(page, "dup Series") !== null)
+
+            const aliceCard = Utils.find(page, item => item.item && item.item.movieId === "dupMovie" && item.badgeText
+                                                       !== undefined)
+            const bobCard = Utils.find(page, item => item.item && item.item.movieId === "dupSeries" && item.badgeText
+                                                     !== undefined)
+            verify(aliceCard !== null && bobCard !== null)
+            compare(aliceCard.badgeText, "Den (Alice)")
+            compare(bobCard.badgeText, "Den (Bob)")
+        } finally {
+            sources.multipleSources = true
+            sources.origins = {}
+            sources.alternates = {}
+        }
     }
 }

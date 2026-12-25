@@ -6,7 +6,7 @@ Item {
 
     property var info: null
     property int rightInset: Metrics.scaled(12)
-    readonly property bool hasContent: infoLineRow.implicitWidth > 0
+    readonly property bool hasContent: infoLineRow.naturalTotalWidth > 0
     // PT Root UI's digit/cap ink center is 9.85% of an em above its typo line center.
     readonly property real textInkCenterOffset: -Metrics.metaSizePx * 0.0985
     readonly property real availableRowWidth: Math.max(0, width - rightInset)

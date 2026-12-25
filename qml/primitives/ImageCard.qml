@@ -30,11 +30,67 @@ Item {
     }
     onWantedSourceChanged: syncSource()
     onArtworkDeferredChanged: syncSource()
-    Component.onCompleted: syncSource()
     readonly property bool artworkReady: !artworkEnabled || imageUrl.length === 0 || artwork.status === Image.Ready || artwork.status
                                          === Image.Error
+    // Offscreen, buffered and pooled cards disable artwork; never create a
+    // placeholder for a card nobody sees.
+    readonly property bool showingFallback: artworkEnabled && (imageUrl.length === 0 || artwork.status === Image.Error)
+    readonly property int fallbackKind: !showingFallback ? 0 : fallbackIcon.length > 0 ? 1 : 2
+    property Item fallbackItem: null
 
-    readonly property bool showingFallback: !artworkEnabled || imageUrl.length === 0 || artwork.status === Image.Error
+    function syncFallback() {
+        if (!frame || fallbackKind === 0)
+            return
+        if (fallbackItem && fallbackItem.fallbackKind === fallbackKind)
+            return
+        if (fallbackItem) {
+            fallbackItem.visible = false
+            fallbackItem.destroy()
+            fallbackItem = null
+        }
+        if (fallbackKind === 1)
+            fallbackItem = fallbackIconComponent.createObject(frame)
+        else if (fallbackKind === 2)
+            fallbackItem = fallbackTextComponent.createObject(frame)
+    }
+    onFallbackKindChanged: syncFallback()
+    Component.onCompleted: {
+        syncSource()
+        syncFallback()
+    }
+
+    Component {
+        id: fallbackIconComponent
+
+        MaterialIcon {
+            readonly property int fallbackKind: 1
+            anchors.centerIn: parent
+            visible: root.fallbackKind === 1
+            Accessible.ignored: !visible
+            name: root.fallbackIcon
+            iconColor: Qt.rgba(1, 1, 1, 0.82)
+            iconSize: Math.round(Math.min(frame.width, frame.height) * 0.42)
+        }
+    }
+
+    Component {
+        id: fallbackTextComponent
+
+        SecondaryText {
+            readonly property int fallbackKind: 2
+            anchors.fill: parent
+            anchors.margins: Metrics.scaled(10)
+            visible: root.fallbackKind === 2
+            Accessible.ignored: !visible
+            text: root.fallbackText.length > 0 ? root.fallbackText : "..."
+            color: Theme.textMuted
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.Wrap
+            elide: Text.ElideRight
+            font.pixelSize: Metrics.scaled(13)
+        }
+    }
 
     Rectangle {
         id: frame
@@ -45,34 +101,9 @@ Item {
         border.color: root.showingFallback && root.fallbackTint.a > 0 ? "transparent" : Theme.border
         clip: true
 
-        Loader {
-            anchors.centerIn: parent
-            active: root.showingFallback && root.fallbackIcon.length > 0
-            sourceComponent: MaterialIcon {
-                name: root.fallbackIcon
-                iconColor: Qt.rgba(1, 1, 1, 0.82)
-                iconSize: Math.round(Math.min(frame.width, frame.height) * 0.42)
-            }
-        }
-
-        Loader {
-            anchors.fill: parent
-            anchors.margins: Metrics.scaled(10)
-            active: root.showingFallback && root.fallbackIcon.length === 0
-            // The loader sizes its text, so the text does the centring itself.
-            sourceComponent: SecondaryText {
-                text: root.fallbackText.length > 0 ? root.fallbackText : "..."
-                color: Theme.textMuted
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                wrapMode: Text.Wrap
-                elide: Text.ElideRight
-                font.pixelSize: Metrics.scaled(13)
-            }
-        }
-
         Image {
             id: artwork
+            z: 1
             anchors.fill: parent
             anchors.margins: frame.border.width
             source: root.appliedSource
