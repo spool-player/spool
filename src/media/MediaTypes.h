@@ -232,6 +232,9 @@ struct MovieItem {
     Q_PROPERTY(QString dateLastContentAdded MEMBER dateLastContentAdded)
     Q_PROPERTY(int playCount MEMBER playCount)
     Q_PROPERTY(bool playable READ isPlayable)
+    // A playable kind of item the source sent with `playable: false`: it only
+    // lists the title.
+    Q_PROPERTY(bool lookupOnly READ isLookupOnly)
     Q_PROPERTY(QString playActionLabel READ playActionLabel)
     Q_PROPERTY(QString subtitle READ subtitle)
     Q_PROPERTY(QString episodeCode READ episodeCode)
@@ -349,6 +352,7 @@ public:
     bool tunable = false;
 
     bool isPlayable() const;
+    bool isLookupOnly() const;
     QString playActionLabel() const;
     QString subtitle() const;
     QString episodeCode() const;

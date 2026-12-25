@@ -48,7 +48,9 @@ SPOOL_TEST_MAIN("user-error-formatter")
         QStringLiteral("Jellyfin returned an internal server error"), QStringLiteral("Internal Server Error"),
         QStringLiteral("HTTP 500 Service Unavailable"),
         QStringLiteral("Please visit https://alice:private@server.example/path?token=private#secret"),
-        QStringLiteral("Could not load www.server.example?api_key=private"),
+        QStringLiteral("Could not load www.server.example?api_key=private"), QStringLiteral("Failed at 192.0.2.1"),
+        QStringLiteral("Failed at 192.0.2.1."), QStringLiteral("Could not open media.example.net today"),
+        QStringLiteral("Nothing answers at nas.local"), QStringLiteral("Nothing answers at localhost"),
         QStringLiteral("Authorization: Bearer private"), QStringLiteral("The password is private"),
         QStringLiteral("This text has a hidden \u202e control"), QStringLiteral("Use &lt;server&gt; &amp; retry"),
         QStringLiteral("An error occurred\nwith extra details"),
@@ -87,6 +89,25 @@ SPOOL_TEST_MAIN("user-error-formatter")
         { QStringLiteral("Host not found"), QStringLiteral("Check your connection") },
         { QStringLiteral("operation_timeout"), QStringLiteral("too long") },
         { QStringLiteral("Connection timed out"), QStringLiteral("too long") },
+        // Words providers throw as codes, where an underscore joins the word.
+        { QStringLiteral("timed_out"), QStringLiteral("too long") },
+        { QStringLiteral("etimedout"), QStringLiteral("too long") },
+        { QStringLiteral("request_timeout"), QStringLiteral("too long") },
+        { QStringLiteral("gateway_timeout"), QStringLiteral("too long") },
+        { QStringLiteral("http_408"), QStringLiteral("too long") },
+        { QStringLiteral("HTTP 504"), QStringLiteral("too long") },
+        { QStringLiteral("network_offline"), QStringLiteral("Check your connection") },
+        { QStringLiteral("provider_offline"), QStringLiteral("Check your connection") },
+        { QStringLiteral("connection_refused"), QStringLiteral("Check your connection") },
+        { QStringLiteral("connection_reset"), QStringLiteral("Check your connection") },
+        { QStringLiteral("econnrefused"), QStringLiteral("Check your connection") },
+        { QStringLiteral("econnreset"), QStringLiteral("Check your connection") },
+        { QStringLiteral("host_not_found"), QStringLiteral("Check your connection") },
+        { QStringLiteral("enotfound"), QStringLiteral("Check your connection") },
+        { QStringLiteral("eai_again"), QStringLiteral("Check your connection") },
+        { QStringLiteral("dns_error"), QStringLiteral("Check your connection") },
+        { QStringLiteral("dns_failed"), QStringLiteral("Check your connection") },
+        { QStringLiteral("dns_failure"), QStringLiteral("Check your connection") },
         { QStringLiteral("TLS handshake failed"), QStringLiteral("certificate") },
         { QStringLiteral("SSL certificate expired"), QStringLiteral("certificate") },
         { QStringLiteral("origin_denied"), QStringLiteral("not allowed to connect") },
@@ -111,12 +132,33 @@ SPOOL_TEST_MAIN("user-error-formatter")
 
     for (const QString& safe : { QStringLiteral("This folder is read-only. Choose another folder."),
              QStringLiteral("That PIN wasn't accepted. Try again."), QStringLiteral("Sign in to Carol again"),
-             QStringLiteral("No spool-provider.json was found there"),
+             QStringLiteral("Maximum number of streams reached (2 of 2)."), QStringLiteral("All streams in use: 2/2"),
+             QStringLiteral("Closed for maintenance until 10:30."),
              QString::fromUtf8("Ce dossier est indisponible. Réessayez."),
              QString::fromUtf8("Android could not open the ‘Install unknown apps’ setting."),
-             QStringLiteral("Try again.").repeated(18) }) {
+             QStringLiteral("Try again. ").repeated(16).trimmed() }) {
         require(UserErrorFormatter::format(safe) == safe, "bounded readable explanations should be preserved");
     }
+    const Case downloads[] {
+        { QStringLiteral("download_forbidden"), QStringLiteral("This server does not let this account download.") },
+        { QStringLiteral("http_403"), QStringLiteral("This server does not let this account download.") },
+        { QStringLiteral("http_401"), QStringLiteral("Sign in again to download this.") },
+        { QStringLiteral("download_unavailable"),
+            QStringLiteral(
+                "The server offers no download for this right now. A connection through a relay cannot download.") },
+        { QStringLiteral("download_transcode_unavailable"),
+            QStringLiteral("The server could not convert this. Download the original instead.") },
+        { QStringLiteral("server_unreachable"), QStringLiteral("Connection lost. Retry to carry on.") },
+        { QStringLiteral("operation_timeout"), QStringLiteral("Connection lost. Retry to carry on.") },
+        { QStringLiteral("something_new"),
+            QStringLiteral("Could not prepare this download. Check the account and server, then retry.") },
+    };
+    for (const auto& entry : downloads) {
+        const QString message = UserErrorFormatter::format(entry.detail, Context::Download);
+        require(message == entry.expected, "a refused download must say what the viewer can do about it");
+        require(UserErrorFormatter::format(message) == message, "download sentences must survive the toast guard");
+    }
+
     require(UserErrorFormatter::format(QStringLiteral("internal_error"), Context::Playback)
                 .contains(QStringLiteral("start playback")),
         "unknown playback errors must offer a playback-specific retry");
@@ -201,7 +243,7 @@ SPOOL_TEST_MAIN("user-error-formatter")
         "the persistent error surface must still clear normally");
     // Diagnostics count each shown error by the class format() chose its
     // sentence by; text no class recognises falls back on the context.
-    using Category = UserErrorFormatter::Category;
+    using Family = UserErrorFormatter::Family;
     const struct {
         const char *detail;
         Context context;
@@ -212,6 +254,7 @@ SPOOL_TEST_MAIN("user-error-formatter")
         { "tls_error: handshake", Context::General, "tls" },
         { "HTTP 401 Unauthorized", Context::General, "sign_in_expired" },
         { "HTTP 403 Forbidden", Context::General, "permission" },
+        { "origin_denied", Context::General, "origin_denied" },
         { "400 Bad Request", Context::General, "bad_request" },
         { "item_not_found", Context::General, "media_unavailable" },
         { "decoder_error", Context::Playback, "playback" },
@@ -224,15 +267,15 @@ SPOOL_TEST_MAIN("user-error-formatter")
     };
     for (const auto& sample : categories) {
         const QString detail = QString::fromLatin1(sample.detail);
-        require(UserErrorFormatter::categoryName(UserErrorFormatter::category(detail, sample.context))
+        require(UserErrorFormatter::familyName(UserErrorFormatter::classify(detail, sample.context))
                 == QLatin1String(sample.category),
             sample.detail);
     }
     QStringList names;
-    for (int index = 0; index < UserErrorFormatter::CategoryCount; ++index)
-        names.append(UserErrorFormatter::categoryName(Category(index)));
+    for (int index = 0; index < UserErrorFormatter::FamilyCount; ++index)
+        names.append(UserErrorFormatter::familyName(Family(index)));
     names.removeDuplicates();
-    require(names.size() == UserErrorFormatter::CategoryCount, "every category needs its own report name");
+    require(names.size() == UserErrorFormatter::FamilyCount, "every family needs its own report name");
 
     std::cout << "User error classification, redaction, bounds and cooldown checks passed\n";
     return EXIT_SUCCESS;

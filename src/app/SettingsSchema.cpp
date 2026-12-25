@@ -407,7 +407,8 @@ namespace {
             QStringLiteral("playback/streamingReceiveWindowMode"),
             QStringLiteral("playback/maxExtraStreamingMemoryMiB"),
             // Tied to this device's receiver and storage, but kept with it in sync.
-            QStringLiteral("playback/audioPassthrough"), QStringLiteral("downloads/enabled") };
+            QStringLiteral("playback/audioPassthrough"), QStringLiteral("downloads/enabled"),
+            QStringLiteral("downloads/onMobileData") };
         return keys;
     }
 
@@ -836,6 +837,9 @@ const QVector<SettingSpec>& settingSpecs()
                 "For a USB drive plugged into this TV. Off by default because the TV's own storage is small", false,
                 SettingTarget::External)
                 .onWebOS(),
+            toggleSpec("downloads/onMobileData", "Downloads", "Download on mobile data",
+                "Also on a hotspot or other Wi-Fi with a data limit. When off, downloads wait", false,
+                SettingTarget::External),
             pageSpec("action/downloads", "Downloads", "Downloads", "Manage downloads and play saved files offline",
                 SettingType::Action),
             pageSpec("action/downloadDestination", "Downloads", "Download folder", "Applies only to new downloads",

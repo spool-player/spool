@@ -1,5 +1,6 @@
 #include "PortableProvider.h"
 
+#include "ProviderIssue.h"
 #include "ProviderLogging.h"
 #include "ProviderRegistry.h"
 
@@ -268,6 +269,10 @@ public:
             args.insert(choice);
             result = co_await m_owner->call(QStringLiteral("resolve"), args);
         }
+
+        // The provider's own reason there is nothing to play.
+        if (result.contains(QStringLiteral("unavailable")))
+            ProviderIssue::throwUnavailable(result.value(QStringLiteral("unavailable")));
 
         PlaybackSession session;
         session.itemId = item.id;
@@ -586,8 +591,13 @@ QCoro::Task<DownloadPlan> PortableProvider::negotiateDownload(DownloadRequest re
         }
         if (cancelled)
             throw std::runtime_error("download_cancelled");
-        const QVariantMap choice
-            = co_await registry->pick(accountId, result.value(QStringLiteral("pick")).toMap(), scope);
+        const QVariantMap question = result.value(QStringLiteral("pick")).toMap();
+        const QVariantList variants = question.value(QStringLiteral("variants")).toList();
+        QVariantMap choice;
+        if (request.firstVariant && !variants.isEmpty())
+            choice.insert(QStringLiteral("variantId"), variants.front().toMap().value(QStringLiteral("id")));
+        else
+            choice = co_await registry->pick(accountId, question, scope);
         if (!guard || !registry)
             throw std::runtime_error("source_unavailable");
         if (cancelled || choice.isEmpty())

@@ -21,6 +21,8 @@ Item {
     property string leadingText: ""
     property real leadingWidth: Metrics.scaled(26)
     property string trailingText: ""
+    // "done" when the title is on this device, "busy" while it is on its way.
+    property string downloadMark: ""
     property bool suppressDefaultSubtitle: false
     property string fallbackIcon: ""
     property bool highlighted: false
@@ -189,6 +191,16 @@ Item {
                 maximumLineCount: 1
                 elide: Text.ElideRight
             }
+        }
+
+        MaterialIcon {
+            objectName: "mediaRowDownloadMark"
+            visible: row.downloadMark.length > 0
+            Layout.alignment: Qt.AlignVCenter
+            name: row.downloadMark === "done" ? "download_done" : "downloading"
+            iconSize: Metrics.scaled(16)
+            iconColor: row.downloadMark === "done" ? Theme.accent : Theme.textMuted
+            Accessible.name: row.downloadMark === "done" ? qsTr("Downloaded") : qsTr("Not downloaded yet")
         }
 
         SecondaryText {

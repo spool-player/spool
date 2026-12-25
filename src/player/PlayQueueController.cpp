@@ -1363,7 +1363,7 @@ bool PlayQueueController::moveRange(int from, int count, int to)
     return true;
 }
 
-void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode)
+void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode, const std::shared_ptr<void>& asking)
 {
     cancelEpisodeSuccessors();
     const quint64 generation = m_successorGeneration;
@@ -1374,10 +1374,15 @@ void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode)
     m_successorItemId = episode.id;
     Async::runScoped(
         this, m_api->fetchSeriesEpisodes(episode.seriesId),
-        [this, episode, generation](const std::vector<MovieItem>& episodes) {
-            if (generation != m_successorGeneration || currentItem().id != episode.id)
+        [this, episode, generation, asking](const std::vector<MovieItem>& episodes) {
+            if (generation != m_successorGeneration)
                 return;
             m_successorItemId.clear();
+            // Another row was chosen before this one ended.
+            if (currentItem().id != episode.id) {
+                emit successorLookupFinished(false);
+                return;
+            }
             auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
                 return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
             });
@@ -1415,7 +1420,7 @@ void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode)
                 return;
             m_successorItemId.clear();
             qWarning() << "play queue: episode successor lookup failed" << exceptionMessage(error);
-            emit successorLookupFinished(false);
+            emit successorLookupFinished(false, error);
         });
 }
 

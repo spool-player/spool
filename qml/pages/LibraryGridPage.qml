@@ -1786,6 +1786,9 @@ FocusScope {
 
                         width: grid.cellWidth - Metrics.gapPx
                         height: grid.cellHeight
+                        downloadMark: root.shell && root.shell.downloadMark ? root.shell.downloadMark(item
+                                                                                                      && item.movieId) :
+                                                                              ""
                         shell: root.shell
                         kind: root.squareArtwork ? "square" : "poster"
                         preferEpisodeTitle: false

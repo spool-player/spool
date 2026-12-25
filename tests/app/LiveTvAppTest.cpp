@@ -310,6 +310,42 @@ void stopDropsGatheringPresses(Fixture& f)
     require(f.resolves() == before, "and neither tunes a channel after the viewer has left");
 }
 
+// A channel pressed in the lineup, or a programme on now pressed in a row,
+// explains itself under what was pressed when it cannot start. A channel
+// reached by zapping toasts, over the player.
+void pressedChannelsExplainThemselves(Fixture& f)
+{
+    LiveTvController *live = f.app->liveTv();
+    live->refresh();
+    waitUntil([&] { return !live->loading() && live->channels()->count() == 2; }, "the lineup loads");
+    const MovieItem one = live->channels()->movieAt(0);
+    MovieGridModel row(nullptr);
+    row.setMovies({ f.item(f.live, "news") });
+    QStringList toasts;
+    const auto listening = QObject::connect(
+        f.app.get(), &AppController::toastMessage, [&toasts](const QString& message, bool) { toasts.append(message); });
+    const auto retries = QObject::connect(f.app.get(), &AppController::playbackRetryMessageChanged, [&] {
+        if (!f.app->playbackRetryMessage().isEmpty())
+            toasts.append(f.app->playbackRetryMessage());
+    });
+    const auto problemOf = [&](const std::function<void()>& play) {
+        f.app->dismissPlayProblem();
+        const int before = f.resolves();
+        play();
+        waitUntil([&] { return f.resolves() == before + 1; }, "the channel is asked for");
+        waitUntil([&] { return !f.app->property("busy").toBool(); }, "the channel's failure ends");
+        return f.app->property("playProblem").toMap().value(QStringLiteral("itemId")).toString();
+    };
+    require(problemOf([&] { live->playChannel(0); }) == one.id && toasts.isEmpty(),
+        "a channel pressed in the lineup explains itself");
+    require(problemOf([&] { f.app->playFromModel(&row, 0); }) == row.movieAt(0).id && toasts.isEmpty(),
+        "a programme on now explains itself, not its channel");
+    Access::playing(*f.app, *f.player, one);
+    require(problemOf([&] { live->channelUp(); }).isEmpty() && toasts.size() == 1, "zapping toasts once");
+    QObject::disconnect(listening);
+    QObject::disconnect(retries);
+}
+
 void programmeDetails(Fixture& f)
 {
     auto *live = f.app->liveTv();
@@ -344,6 +380,7 @@ SPOOL_TEST_MAIN("live-tv-app")
     stopDropsGatheringPresses(fixture);
     reconnectHonoursStop(fixture);
     remoteZapsOnlyLivePlayback(fixture);
+    pressedChannelsExplainThemselves(fixture);
     std::cout << "live-tv-app: tuning by account, superseded opens, reconnect, remote zapping and Stop passed\n";
     return 0;
 }

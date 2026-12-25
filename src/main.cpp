@@ -36,6 +36,7 @@
 #include "media/MediaTypes.h"
 #include "platform/CoreDumps.h"
 #include "platform/NativeAppWindow.h"
+#include "platform/NetworkInUse.h"
 #include "platform/PlatformApplicationServices.h"
 #include "platform/PlatformCapabilities.h"
 #include "platform/PlatformPaths.h"
@@ -1345,6 +1346,24 @@ int main(int argc, char **argv)
         controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateDownloadsEnabled);
     updateDownloadsEnabled();
 #endif
+    // A phone in a pocket sleeps through its retries.
+    QObject::connect(
+        &app, &QGuiApplication::applicationStateChanged, &downloads, [&downloads](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive)
+                downloads.retryWaiting();
+        });
+    if (Spool::DownloadManager::mobile()) {
+        const auto updateMobileData = [&downloads, settings = controller->settings()] {
+            downloads.setAllowMobileData(settings->value(QStringLiteral("downloads/onMobileData")).toBool());
+        };
+        QObject::connect(
+            controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateMobileData);
+        updateMobileData();
+        Spool::watchNetworkInUse(&downloads, [&downloads](bool metered) {
+            downloads.setMetered(metered);
+            downloads.retryWaiting();
+        });
+    }
     const auto updateTrickplayDecoding = [&hub, &trickplay, &remoteTrickplay, settings = controller->settings()] {
         const bool accurate = settings->value(QStringLiteral("playback/accurateTrickplay")).toBool();
         const bool enabled = settings->value(QStringLiteral("playback/seekPreviews")).toBool();
@@ -1381,7 +1400,7 @@ int main(int argc, char **argv)
                 settings->retainServerOverrides(providers.keptAccountIds().values());
         });
     QObject::connect(
-        &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);
+        &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showAccountProblem);
     player->setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
     QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::showProblem);
     // The update schedule hears the preference, the foreground and playback.

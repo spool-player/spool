@@ -339,6 +339,9 @@ export interface Resolved {
 }
 /** Answer resolve with this to show the provider's `picker` screen first; Spool calls resolve again with what it completes with merged in. */
 export interface PickRequest { pick: Record<string, Value> }
+/** Answer resolve with this when there is nothing to play and you can say why. Spool checks it as it checks
+ *  `status` issues and shows it where Play was pressed; an invalid issue reads as the code nothing_to_play. */
+export interface Unavailable { unavailable: AccountIssue }
 
 /** Finite complete media file, original or encoded by the provider's server.
  * HLS/DASH manifests and live streams are not download endpoints.
@@ -542,7 +545,7 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
         { genres?: string[]; years?: number[]; officialRatings?: string[]; tags?: string[]; supported?: string[] }>;
 
     /** itemType is the item's own type, such as TvChannel. */
-    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean }, Resolved | PickRequest>;
+    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean }, Resolved | PickRequest | Unavailable>;
     /** Capability downloads; downloadTranscode additionally allows mode=transcoded.
      * Negotiate only; native code streams the finite file without buffering it.
      * A PickRequest repeats this call with picker answers merged into the arguments.
