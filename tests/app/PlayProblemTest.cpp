@@ -1041,8 +1041,8 @@ void leavingThePageCallsThePlayOff()
 
     // Only the viewer's own Play belongs to a page.
     f.configure(f.den, "holdNext", {});
-    f.remotePlay(f.den, QStringLiteral("a"));
     const qsizetype before = f.resolves(f.den);
+    f.remotePlay(f.den, QStringLiteral("a"));
     waitUntil([&] { return f.resolves(f.den) > before; }, "another device plays something here");
     leavePage(*f.app);
     f.configure(f.den, "release", {});
