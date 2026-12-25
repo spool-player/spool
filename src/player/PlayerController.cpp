@@ -558,6 +558,8 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
             if (auto *handle = m_mpvLifecycle.handle())
                 synchronizeWindowFullscreen(handle);
         });
+        connect(m_window, &QWindow::widthChanged, this, &PlayerController::updateSubtitleViewport);
+        connect(m_window, &QWindow::heightChanged, this, &PlayerController::updateSubtitleViewport);
     }
     if (m_api) {
         connect(m_api, &PlaybackSource::credentialsChanged, this, [this]() {
@@ -874,6 +876,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     const bool volumeApplied = !preparation->userConfig;
     const bool muteApplied = !preparation->userConfig;
 
+    const SubtitleViewport viewport = subtitleViewport();
     preparation->metadata = PreparedMpvMetadata {
         .demuxerTarget = cacheTarget,
         .volume = volume,
@@ -889,6 +892,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         .subtitleDelayMs = subtitleDelay,
         .playbackSpeed = speed,
         .subtitlePreferences = m_subtitlePreferences,
+        .subtitleViewport = viewport,
         .subtitlesEnabled = subtitlesEnabled,
         .hdrPlayback = m_hdrPlayback,
         .userConfig = preparation->userConfig,
@@ -906,7 +910,8 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         preparation->runtimeOptions.push_back({ "volume", QByteArray::number(volume) });
     if (muteApplied)
         preparation->runtimeOptions.push_back({ "mute", mpvBool(muted) });
-    for (auto& option : MpvOptionProfile::subtitleOptions(m_subtitlePreferences, subtitlesEnabled, m_hdrPlayback))
+    for (auto& option :
+        MpvOptionProfile::subtitleOptions(m_subtitlePreferences, subtitlesEnabled, m_hdrPlayback, false, viewport))
         preparation->runtimeOptions.push_back(std::move(option));
     m_mpvPreparation = preparation;
     auto prepared = Async::background(
@@ -1683,7 +1688,7 @@ void PlayerController::discardPreparedMpvForRuntimeOptionChange(const char *reas
 }
 
 bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_handle *handle, bool preserveTrackSelection,
-    const SubtitlePreferences *previousPreferences)
+    const SubtitlePreferences *previousPreferences, const SubtitleViewport *previousViewport)
 {
     if (!handle)
         return false;
@@ -1699,10 +1704,12 @@ bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_hand
         ? *m_previewSubtitlePreferences
         : m_subtitlePreferences;
     const bool dual = secondarySubtitleIndex() > 0;
+    const SubtitleViewport viewport = subtitleViewport();
     const auto options
-        = MpvOptionProfile::subtitleOptions(preferences, m_tracks.subtitlesEnabled(), m_hdrPlayback, dual);
-    const auto previousOptions = previousPreferences
-        ? MpvOptionProfile::subtitleOptions(*previousPreferences, m_tracks.subtitlesEnabled(), m_hdrPlayback, dual)
+        = MpvOptionProfile::subtitleOptions(preferences, m_tracks.subtitlesEnabled(), m_hdrPlayback, dual, viewport);
+    const auto previousOptions = previousPreferences || previousViewport
+        ? MpvOptionProfile::subtitleOptions(previousPreferences ? *previousPreferences : preferences,
+              m_tracks.subtitlesEnabled(), m_hdrPlayback, dual, previousViewport ? *previousViewport : viewport)
         : std::vector<MpvOption> {};
     for (const MpvOption& option : options) {
         const auto previous = std::find_if(previousOptions.begin(), previousOptions.end(),
@@ -1719,6 +1726,7 @@ bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_hand
         if (!preserveTrackSelection || !selectsTrack)
             ok &= applyString(option.name.constData(), option.value);
     }
+    m_appliedSubtitleViewport = viewport;
 
     if (!ok) {
         qWarning() << "player: failed to apply subtitle preferences"
@@ -2217,10 +2225,11 @@ void PlayerController::completePlaySessionLoad(
             && adopted->toneMappingVisualization == m_toneMappingVisualizationEnabled.load()
             && adopted->audioDelayMs == effectiveAudioDelayMs() && adopted->subtitleDelayMs == m_subtitleDelayMs.load()
             && qFuzzyCompare(adopted->playbackSpeed + 1.0, effectivePlaybackSpeed() + 1.0)
-            && adopted->subtitlePreferences == m_subtitlePreferences
+            && adopted->subtitlePreferences == m_subtitlePreferences && adopted->subtitleViewport == subtitleViewport()
             && adopted->subtitlesEnabled == m_tracks.subtitlesEnabled() && adopted->hdrPlayback == m_hdrPlayback;
         if (!runtimeMatches && !applyMpvRuntimeOptions(MpvOptionApplyMode::Runtime, handle))
             return failLoad(QStringLiteral("libmpv rejected the playback settings."));
+        m_appliedSubtitleViewport = subtitleViewport();
     }
 
     if (pictureModeAvailable() && m_pictureMode != QLatin1String("fit"))
@@ -2945,7 +2954,9 @@ void PlayerController::selectSecondarySubtitle(int index)
             applyAsyncOptions(handle, m_savedSubtitleLayout);
             m_savedSubtitleLayout.clear();
         } else {
-            for (const auto& option : MpvOptionProfile::subtitleOptions(prefs, true, m_hdrPlayback, index > 0)) {
+            const auto viewport = subtitleViewport();
+            for (const auto& option :
+                MpvOptionProfile::subtitleOptions(prefs, true, m_hdrPlayback, index > 0, viewport)) {
                 const bool primary = option.name == "sub-ass-override" || option.name == "sub-image-position"
                     || option.name == "sub-pos";
                 if (primary && usesUserMpvConfig()) {
@@ -3776,6 +3787,32 @@ void PlayerController::previewSubtitlePreferences(const SubtitlePreferences& pre
         m_previewSubtitlePreferences = preferences;
     if (previous != preferences)
         applyMpvSubtitleOptions(MpvOptionApplyMode::Runtime, handle, true, &previous);
+}
+
+SubtitleViewport PlayerController::subtitleViewport() const
+{
+    if (!m_window)
+        return { 0, 0, m_subtitleBottomClearance };
+    return { m_window->width(), m_window->height(), m_subtitleBottomClearance };
+}
+
+void PlayerController::setSubtitleBottomClearance(int clearancePx)
+{
+    const int clamped = qMax(0, clearancePx);
+    if (m_subtitleBottomClearance == clamped)
+        return;
+    m_subtitleBottomClearance = clamped;
+    updateSubtitleViewport();
+}
+
+void PlayerController::updateSubtitleViewport()
+{
+    auto *handle = m_mpvLifecycle.handle();
+    const auto next = subtitleViewport();
+    if (!handle || usesUserMpvConfig() || next == m_appliedSubtitleViewport)
+        return;
+    const auto previous = m_appliedSubtitleViewport;
+    applyMpvSubtitleOptions(MpvOptionApplyMode::Runtime, handle, true, nullptr, &previous);
 }
 
 void PlayerController::setDemuxerBudget(StreamingCacheTarget target)

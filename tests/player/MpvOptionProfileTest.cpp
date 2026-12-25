@@ -11,6 +11,7 @@
 #include <QUrl>
 
 #include <clocale>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 
@@ -808,5 +809,75 @@ SPOOL_TEST_MAIN("mpv-option-profile")
     require(valueFor(hiddenSubtitleOptions, "sub-color") == "#FFFFFFFF",
         "invalid subtitle color should use the white fallback");
     subtitleTextStyleOptions();
+
+    // Table test: upright/square subtitle sizing rule, viewer scale multiplier,
+    // PGS & secondary subtitle preservation, and sub-pos HUD clearance.
+    {
+        struct ViewportCase {
+            const char *name;
+            int width;
+            int height;
+            double expectedDpAt100;
+            bool compact;
+        };
+        const ViewportCase cases[] = {
+            { "16:9 desktop/TV", 1920, 1080, 82.5, false },
+            { "16:9 720p", 1280, 720, 55.0, false },
+            { "21:9 ultrawide", 2560, 1080, 82.5, false },
+            { "phone landscape", 915, 412, 31.47, false },
+            { "16:10 tablet", 1280, 800, 55.0, true },
+            { "unfolded fold", 850, 760, 36.52, true },
+            { "fold portrait", 760, 850, 32.66, true },
+            { "tablet portrait", 800, 1280, 34.375, true },
+            { "folded phone (18 dp floor)", 400, 920, 18.0, true },
+            { "compact phone (18 dp floor)", 360, 800, 18.0, true },
+        };
+        SubtitlePreferences base;
+        base.scalePercent = 100;
+        base.verticalPosition = 95;
+        for (const auto& c : cases) {
+            const double scale = MpvOptionProfile::subtitleViewportScale(c.width, c.height);
+            const auto opts = MpvOptionProfile::subtitleOptions(base, true, false, false, { c.width, c.height, 0 });
+            const double fontSize = valueFor(opts, "sub-font-size").toDouble();
+            const double renderedDp = fontSize * (static_cast<double>(c.height) / 720.0);
+            require(std::abs(renderedDp - c.expectedDpAt100) < 0.25,
+                (QByteArray("unexpected rendered subtitle dp for ") + c.name).constData());
+            require(valueFor(opts, "sub-scale") == "1.00",
+                (QByteArray("sub-scale must stay untouched for PGS on ") + c.name).constData());
+            require(valueFor(opts, "sub-scale-by-window") == "yes" && valueFor(opts, "sub-scale-with-window") == "yes",
+                (QByteArray("window scaling flags stay consistent on ") + c.name).constData());
+            require(valueFor(opts, "sub-ass-scale-with-window") == (c.compact ? "no" : "yes"),
+                (QByteArray("ASS window scaling flag mismatch on ") + c.name).constData());
+            if (!c.compact)
+                require(scale == 1.0 && valueFor(opts, "sub-font-size") == "55",
+                    (QByteArray("wide viewport must match baseline on ") + c.name).constData());
+
+            // Viewer's own size setting multiplies text scale and keeps secondary/PGS parity.
+            SubtitlePreferences larger = base;
+            larger.scalePercent = 150;
+            const auto dualOpts
+                = MpvOptionProfile::subtitleOptions(larger, true, false, true, { c.width, c.height, 0 });
+            require(valueFor(dualOpts, "sub-scale") == "1.50" && valueFor(dualOpts, "secondary-sub-scale") == "1.50",
+                (QByteArray("viewer size setting must multiply both tracks on ") + c.name).constData());
+            require(valueFor(dualOpts, "secondary-sub-pos") == "15",
+                (QByteArray("secondary subtitle stays at top on ") + c.name).constData());
+            require(valueFor(dualOpts, "sub-font-size") == valueFor(opts, "sub-font-size"),
+                (QByteArray("viewport font size does not depend on viewer scale on ") + c.name).constData());
+        }
+
+        // Controls lift sub-pos above the HUD and restore it afterwards without
+        // moving the secondary subtitle or pushing a high user position down.
+        const auto lifted = MpvOptionProfile::subtitleOptions(base, true, false, false, { 400, 920, 280 });
+        require(valueFor(lifted, "sub-pos") == "69", "controls on 400x920 lift sub-pos above the HUD");
+        const auto restored = MpvOptionProfile::subtitleOptions(base, true, false, false, { 400, 920, 0 });
+        require(valueFor(restored, "sub-pos") == "95", "hiding controls restores resting sub-pos");
+        const auto dualLifted = MpvOptionProfile::subtitleOptions(base, true, false, true, { 400, 920, 280 });
+        require(valueFor(dualLifted, "sub-pos") == "69" && valueFor(dualLifted, "secondary-sub-pos") == "15",
+            "controls lift primary subtitle while keeping secondary subtitle at top");
+        require(MpvOptionProfile::subtitleVerticalPosition(40, 920, 280, false) == 40,
+            "a subtitle already above the HUD is not pushed down");
+        require(MpvOptionProfile::subtitleVerticalPosition(95, 412, 350, false) == 25,
+            "very short windows clamp lifted sub-pos away from the top edge");
+    }
     return 0;
 }

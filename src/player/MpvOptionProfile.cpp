@@ -827,8 +827,28 @@ bool MpvOptionProfile::choosesMarkedSubtitles(const SubtitlePreferences& prefere
     return preferences.mode.isEmpty() || preferences.mode == QLatin1String("Default");
 }
 
-std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
-    const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback, bool dual)
+double MpvOptionProfile::subtitleViewportScale(int viewportWidth, int viewportHeight)
+{
+    if (viewportWidth <= 0 || viewportHeight <= 0)
+        return 1.0;
+    const double wideHeight = viewportWidth * 9.0 / 16.0;
+    if (viewportHeight <= wideHeight)
+        return 1.0;
+    const double minHeight = 18.0 * 720.0 / SubtitleTextStyle::fontSize;
+    return std::min<double>(viewportHeight, std::max(wideHeight, minHeight)) / viewportHeight;
+}
+
+int MpvOptionProfile::subtitleVerticalPosition(int basePosition, int viewportHeight, int bottomClearance, bool dual)
+{
+    const int resting = dual ? qMax(75, qBound(0, basePosition, 100)) : qBound(0, basePosition, 100);
+    if (viewportHeight <= 0 || bottomClearance <= 0)
+        return resting;
+    const int cleared = static_cast<int>(std::floor(100.0 * (viewportHeight - bottomClearance) / viewportHeight));
+    return qMin(resting, qMax(dual ? 35 : 25, cleared));
+}
+
+std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferences& preferences, bool subtitlesEnabled,
+    bool hdrPlayback, bool dual, SubtitleViewport viewport)
 {
     const SubtitlePreferences& prefs = preferences;
     const QString subtitleMode = prefs.mode.isEmpty() ? QStringLiteral("Default") : prefs.mode;
@@ -853,6 +873,15 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const QByteArray bitmapSoftness = QByteArray::number(1.4 - bitmapSharpness * 0.0065, 'f', 2);
     const bool recolorImages = prefs.recolorImageSubtitles;
     const QByteArray disabledColor = QByteArrayLiteral("#00000000");
+    // Scale libass text geometry rather than sub-scale so PGS image subtitles
+    // keep their picture-relative size while viewer scale still multiplies text.
+    const double viewportScale = subtitleViewportScale(viewport.width, viewport.height);
+    const bool compactViewport = viewportScale < 0.999;
+    const auto scaled = [&](auto value) {
+        return compactViewport ? QByteArray::number(value * viewportScale, 'f', 2) : QByteArray::number(value);
+    };
+    const int verticalPosition
+        = subtitleVerticalPosition(style.verticalPosition, viewport.height, viewport.bottomClearance, dual);
 
     std::vector<MpvOption> options {
         { "sid", !subtitlesEnabled || noSubtitles ? QByteArrayLiteral("no") : QByteArrayLiteral("auto") },
@@ -875,10 +904,10 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         { "sub-use-margins", mpvBool(prefs.allowSubtitlesInBlackBars) },
         { "sub-ass-force-margins", mpvBool(prefs.allowSubtitlesInBlackBars) },
         { "sub-font", style.fontFamily },
-        { "sub-font-size", QByteArray::number(SubtitleTextStyle::fontSize) },
+        { "sub-font-size", scaled(SubtitleTextStyle::fontSize) },
         { "sub-scale-by-window", "yes" },
         { "sub-scale-with-window", "yes" },
-        { "sub-ass-scale-with-window", "yes" },
+        { "sub-ass-scale-with-window", mpvBool(!compactViewport) },
         { "sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) },
         { "sub-gauss", "0.0" },
         { "sub-sdf-softness", bitmapSoftness },
@@ -897,14 +926,14 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         { "sub-sdf-shadow-dither", mpvBool(prefs.bitmapShadowDither) },
         { "sub-bold", mpvBool(prefs.textWeight == QStringLiteral("bold")) },
         { "sub-italic", mpvBool(prefs.textItalic) },
-        { "sub-pos", QByteArray::number(dual ? qMax(75, style.verticalPosition) : style.verticalPosition) },
+        { "sub-pos", QByteArray::number(verticalPosition) },
         // A zero default aligns the text baseline with the bitmap ink box.
         { "sub-margin-y", QByteArray::number(style.textMargin) },
         { "sub-color", style.textColor },
-        { "sub-outline-size", QByteArray::number(style.outlineSize) },
+        { "sub-outline-size", scaled(style.outlineSize) },
         { "sub-outline-color", style.outlineColor },
         { "sub-border-style", style.backgroundBox ? "background-box" : "outline-and-shadow" },
-        { "sub-shadow-offset", QByteArray::number(style.shadowOffset) },
+        { "sub-shadow-offset", scaled(style.shadowOffset) },
         { "sub-back-color", style.backColor },
         { "sub-image-color", recolorImages ? style.textColor : disabledColor },
         { "sub-image-color-mode", "replace" },

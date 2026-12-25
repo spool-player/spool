@@ -32,6 +32,14 @@ struct SubtitleTextStyle {
     bool backgroundBox;
 };
 
+struct SubtitleViewport {
+    int width = 0;
+    int height = 0;
+    int bottomClearance = 0;
+
+    bool operator==(const SubtitleViewport&) const = default;
+};
+
 class MpvOptionProfile final {
 public:
     enum class Platform {
@@ -103,8 +111,10 @@ public:
     static SubtitleTextStyle subtitleTextStyle(const SubtitlePreferences& preferences, bool hdrPlayback = false);
     // The setting that goes by what the file marks.
     static bool choosesMarkedSubtitles(const SubtitlePreferences& preferences);
-    static std::vector<MpvOption> subtitleOptions(
-        const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback = false, bool dual = false);
+    static double subtitleViewportScale(int viewportWidth, int viewportHeight);
+    static int subtitleVerticalPosition(int basePosition, int viewportHeight, int bottomClearance, bool dual = false);
+    static std::vector<MpvOption> subtitleOptions(const SubtitlePreferences& preferences, bool subtitlesEnabled,
+        bool hdrPlayback = false, bool dual = false, SubtitleViewport viewport = {});
 };
 
 } // namespace Spool

@@ -98,6 +98,9 @@ TestCase {
 
     QtObject {
         id: settings
+        property var settingsSchema: []
+        property int subtitleLanguageIndex: 0
+        property string subtitleAppearancePreset: ""
         property var values: ({
                                   "playback/showVolumeSlider": true
                               })
@@ -156,6 +159,11 @@ TestCase {
 
     QtObject {
         id: player
+        property bool hdrPlayback: false
+        property int subtitleBottomClearance: 0
+        function setSubtitleBottomClearance(clearancePx) {
+            subtitleBottomClearance = clearancePx
+        }
         property bool sessionActive: true
         property bool fileLoaded: true
         property bool live: false
@@ -1659,5 +1667,34 @@ TestCase {
             player.playbackSpeed = 1
             player.effectivePlaybackSpeed = 1
         }
+    }
+
+    function test_controlsLiftAndRestoreSubtitleClearance() {
+        player.subtitleBottomClearance = 0
+        const overlay = createTemporaryObject(overlayComponent, testCase, {
+                                                  width: 400,
+                                                  height: 920
+                                              })
+        verify(overlay)
+        overlay.controlsVisible = false
+        waitForRendering(overlay)
+        compare(player.subtitleBottomClearance, 0, "hidden controls leave subtitles at resting position")
+
+        overlay.controlsVisible = true
+        waitForRendering(overlay)
+        verify(player.subtitleBottomClearance > 150, "visible controls push HUD clearance to player (got "
+               + player.subtitleBottomClearance + ")")
+
+        overlay.subtitleSettingsVisible = true
+        waitForRendering(overlay)
+        compare(player.subtitleBottomClearance, 0, "subtitle settings preview clears HUD lift")
+
+        overlay.subtitleSettingsVisible = false
+        waitForRendering(overlay)
+        verify(player.subtitleBottomClearance > 150, "closing subtitle settings restores HUD lift")
+
+        overlay.controlsVisible = false
+        waitForRendering(overlay)
+        compare(player.subtitleBottomClearance, 0, "hiding controls restores resting subtitle position")
     }
 }

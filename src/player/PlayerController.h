@@ -397,6 +397,7 @@ public:
     void clearSyncPlaybackSpeed();
     void setSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
     void previewSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
+    Q_INVOKABLE void setSubtitleBottomClearance(int clearancePx);
     void setDemuxerBudget(StreamingCacheTarget target);
     void setForwardCacheSizeMiB(int sizeMiB);
     void setThreadedStreaming(bool enabled);
@@ -552,6 +553,7 @@ private:
         int subtitleDelayMs = 0;
         double playbackSpeed = 1.0;
         SubtitlePreferences subtitlePreferences;
+        SubtitleViewport subtitleViewport;
         bool subtitlesEnabled = false;
         bool hdrPlayback = false;
         bool userConfig = false;
@@ -624,7 +626,7 @@ private:
     void resetRenderStrain();
     bool applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionApplyMode mode, mpv_handle *handle);
     bool applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_handle *handle, bool preserveTrackSelection = false,
-        const SubtitlePreferences *previousPreferences = nullptr);
+        const SubtitlePreferences *previousPreferences = nullptr, const SubtitleViewport *previousViewport = nullptr);
     bool applyMpvRuntimeOptions(MpvOptionApplyMode mode, mpv_handle *handle);
     void discardPreparedMpvForOptionChange(const char *reason);
     void discardPreparedMpvForRuntimeOptionChange(const char *reason);
@@ -636,6 +638,8 @@ private:
     qint64 resumeTicks() const;
     void changePlaybackSpeed(double speed, bool syncOverride, bool clearSyncOverride = false);
     void updateHdrOutput(bool applySubtitleOptions);
+    SubtitleViewport subtitleViewport() const;
+    void updateSubtitleViewport();
     // Ask the window what it is presenting into and tell mpv, once a session
     // is under way and the scene graph therefore has a swapchain to ask.
     void updateRenderTarget();
@@ -862,6 +866,8 @@ private:
     int m_forwardCacheSizeMiB = 0;
     SubtitlePreferences m_subtitlePreferences;
     std::optional<SubtitlePreferences> m_previewSubtitlePreferences;
+    int m_subtitleBottomClearance = 0;
+    SubtitleViewport m_appliedSubtitleViewport;
     bool m_hdrPlayback = false;
     bool m_hdrInput = false;
     RenderTargetProfile m_renderTarget;
