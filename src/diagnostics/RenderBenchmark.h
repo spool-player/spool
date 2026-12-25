@@ -86,10 +86,14 @@ private:
     void finishScrollStep();
     void beginIdleProbe();
     void finishIdleProbe();
+    void connectCardsFrameSignals();
+    bool visibleCardsReady() const;
+    int gridCurrentIndex() const;
     void finalizeRouteSample();
     void beginRowWalk();
     void rowWalkStep();
-    void finishRowWalkStep(qint64 syncBeginNs, qint64 syncEndNs, qint64 renderEndNs, qint64 swappedNs);
+    void recordRowWalkFrame(qint64 syncBeginNs, qint64 syncEndNs, qint64 renderEndNs, qint64 swappedNs);
+    void pollRowSettle();
     void finish();
 
     RenderBenchmarkHooks m_hooks;
@@ -131,15 +135,21 @@ private:
 
     // Populated-cards full-draw and 30-row focus walk state.
     std::atomic_bool m_waitingArtwork { false };
-    bool m_artworkCleared = false;
+    std::atomic<qint64> m_artworkReadyAtNs { 0 };
     QVariantMap m_pendingSample;
     quint64 m_stepDelegatesBefore = 0;
     bool m_enteringRowWalk = false;
     bool m_rowWalkActive = false;
     int m_rowWalkPosition = 0;
+    int m_rowWalkStartIndex = -1;
     quint64 m_rowWalkDelegatesBefore = 0;
+    QVariantMap m_rowWalkDecodeBefore;
     std::atomic<qint64> m_rowStepStartNs { 0 };
-    std::atomic_bool m_rowStepAwaitingSwap { false };
+    std::atomic_bool m_rowCaptureFrames { false };
+    bool m_rowFirstSwapped = false;
+    qint64 m_rowArtworkReadyAtNs = 0;
+    bool m_rowPostReadySwapped = false;
+    QTimer *m_rowPoll = nullptr;
     std::atomic<qint64> m_frameSyncBeginNs { -1 };
     std::atomic<qint64> m_frameSyncEndNs { -1 };
     std::atomic<qint64> m_frameRenderEndNs { -1 };

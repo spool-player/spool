@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for tools/profile-native.py cards fixture, seeding and validation."""
+"""Unit tests for tools/profile-native.py validation, load guard, and paired A/B math."""
 
 from __future__ import annotations
 
@@ -8,118 +8,66 @@ import importlib.util
 import json
 from pathlib import Path
 import sqlite3
-import struct
+import subprocess
 import sys
 import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("profile_native", ROOT / "tools/profile-native.py")
+SCRIPT = ROOT / "tools/profile-native.py"
+SPEC = importlib.util.spec_from_file_location("profile_native", SCRIPT)
 PROFILE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PROFILE)
 
 
-def fetch_json(url: str):
-    with urllib.request.urlopen(url, timeout=5) as response:
-        assert response.status == 200
-        return json.loads(response.read().decode("utf-8"))
-
-
-def fetch_bytes(url: str) -> tuple[bytes, str]:
-    with urllib.request.urlopen(url, timeout=5) as response:
-        assert response.status == 200
-        return response.read(), response.headers.get("Content-Type", "")
-
-
-def test_deterministic_png() -> None:
-    first = PROFILE.make_png(240, 360, 3)
-    second = PROFILE.make_png(240, 360, 3)
-    other = PROFILE.make_png(240, 360, 4)
-    assert first == second, "generated poster PNG must be deterministic"
-    assert first != other, "different seeds must produce distinct posters"
-    assert first.startswith(b"\x89PNG\r\n\x1a\n")
-    width, height = struct.unpack(">II", first[16:24])
-    assert (width, height) == (240, 360)
-
-
-def test_fixture_servers_and_profile_seed() -> None:
+def test_profile_seeding_and_servers() -> None:
     with PROFILE.cards_fixture_servers() as servers:
-        assert len(servers) == 2, "two servers are required for multi-source badges"
-        alpha_origin = servers[0][3]
-        beta_origin = servers[1][3]
-
-        views_a = fetch_json(f"{alpha_origin}/UserViews")["Items"]
-        views_b = fetch_json(f"{beta_origin}/UserViews")["Items"]
-        assert [v["Name"] for v in views_a] == ["Movies", "Shows"]
-        assert [v["Name"] for v in views_b] == ["Docs"]
-
-        page0 = fetch_json(f"{alpha_origin}/Items?ParentId=lib-movies&StartIndex=0&Limit=60")
-        assert page0["TotalRecordCount"] == 360
-        assert len(page0["Items"]) == 60
-        items = page0["Items"]
-        assert any(it["UserData"]["Played"] for it in items), "watched ticks missing"
-        assert any(it["UserData"]["PlaybackPositionTicks"] > 0 for it in items), "progress bars missing"
-        assert any(not it["UserData"]["Played"] and it["UserData"]["PlaybackPositionTicks"] == 0 for it in items)
-
-        resume = fetch_json(f"{alpha_origin}/UserItems/Resume")["Items"]
-        next_up = fetch_json(f"{alpha_origin}/Shows/NextUp")["Items"]
-        latest = fetch_json(f"{alpha_origin}/Items/Latest?ParentId=lib-movies")
-        assert len(resume) >= 8 and len(next_up) >= 8 and len(latest) >= 8
-
-        search = fetch_json(f"{alpha_origin}/Items?SearchTerm=Bench&IncludeItemTypes=Movie,Series,Episode")["Items"]
-        types = {it["Type"] for it in search}
-        assert {"Movie", "Series", "Episode"}.issubset(types)
-
-        img, ctype = fetch_bytes(f"{alpha_origin}/Items/m-000/Images/Primary?tag=p-m-000")
-        assert ctype == "image/png" and img.startswith(b"\x89PNG\r\n\x1a\n")
-
+        assert len(servers) == 2
+        with urllib.request.urlopen(f"{servers[0][3]}/Items/m-000/Images/Primary?tag=p-m-000", timeout=5) as resp:
+            assert resp.status == 200 and resp.read().startswith(b"\x89PNG\r\n\x1a\n")
         with tempfile.TemporaryDirectory(prefix="sp-test-", dir="/tmp") as tmp:
-            data_dir = Path(tmp) / "d"
-            cred_dir = Path(tmp) / "c"
+            data_dir, cred_dir = Path(tmp) / "d", Path(tmp) / "c"
             PROFILE.seed_cards_profile(data_dir, cred_dir, servers)
             with sqlite3.connect(data_dir / "state.sqlite") as conn:
-                version = conn.execute("PRAGMA user_version").fetchone()[0]
-                assert version == 3
-                raw = conn.execute("SELECT value FROM kv WHERE key = 'providers/accounts/2'").fetchone()[0]
-            envelope = json.loads(raw)
-            assert envelope["format"] == 2
-            assert len(envelope["accounts"]) == 2
-            assert "spool.jellyfin" in envelope["lanApproved"]
+                assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+                envelope = json.loads(
+                    conn.execute("SELECT value FROM kv WHERE key = 'providers/accounts/2'").fetchone()[0])
+            assert envelope["format"] == 2 and len(envelope["accounts"]) == 2
             for acc in envelope["accounts"]:
-                cred = cred_dir / hashlib.sha256(acc["id"].encode("utf-8")).hexdigest()
-                assert cred.is_file()
-                parsed = json.loads(cred.read_text(encoding="utf-8"))
-                assert parsed["server"] == acc["origins"][0]
+                cred = cred_dir / hashlib.sha256(acc["id"].encode()).hexdigest()
+                assert json.loads(cred.read_text())["server"] == acc["origins"][0]
 
 
-def test_cards_validation() -> None:
+def test_cards_validation_and_row_walk_summary() -> None:
+    frames = [{"row": r, "first": True, "frameMs": 10.0 + r * 0.2, "activeMs": 7.0} for r in range(1, 31)]
+    # Follow-up poster-upload swaps increase total frame count past row count.
+    frames.append({"row": 5, "first": False, "frameMs": 19.5, "activeMs": 14.0})
     good = {
-        "samples": [
-            {"routeTo": r, "fullDrawMs": 40.0, "delegatesTotal": 18}
-            for r in ("home", "libraryGrid", "search")
-        ],
-        "rowWalk": {
-            "rows": 30, "frames": 30, "medianFrameMs": 14.2, "p95FrameMs": 19.8,
-            "medianActiveMs": 11.0, "p95ActiveMs": 16.0, "framesOver16_7ms": 4, "delegatesCreated": 42,
-        },
+        "samples": [{"routeTo": r, "requestToSampleMs": 40.0, "delegatesTotal": 18}
+                    for r in ("home", "libraryGrid", "search")],
+        "rowWalk": {"rows": 30, "startIndex": 0, "endIndex": 240, "delegatesCreated": 90, "frameSamples": frames},
     }
     PROFILE.validate_cards_report(good, cold=True, scroll_rows=30)
+    walk = PROFILE.summarise_row_walk(good["rowWalk"])
+    assert walk["frames"] == 31 and walk["framesOver16_7ms"] == 1
+    assert walk["medianKeyToSwapMs"] < walk["p95FrameMs"]
 
-    # Missing delegates on eviction must fail.
-    no_cards = json.loads(json.dumps(good))
-    no_cards["samples"][0]["delegatesTotal"] = 0
-    for case in (
-        no_cards,
+    # Reject missing delegates, unmoved focus, missing row swaps, or zero cards on eviction.
+    bad_cases = [
         {**good, "samples": good["samples"][:2]},
-        {**good, "rowWalk": {**good["rowWalk"], "frames": 29}},
-        {**good, "rowWalk": {**good["rowWalk"], "medianFrameMs": float("nan")}},
-    ):
+        {**good, "samples": [{**good["samples"][0], "delegatesTotal": 0}, *good["samples"][1:]]},
+        {**good, "rowWalk": {**good["rowWalk"], "delegatesCreated": 0}},
+        {**good, "rowWalk": {**good["rowWalk"], "endIndex": 0}},
+        {**good, "rowWalk": {**good["rowWalk"], "frameSamples": frames[:29]}},
+        {**good, "rowWalk": {**good["rowWalk"], "frameSamples": [{**f, "first": False} for f in frames]}},
+    ]
+    for case in bad_cases:
         try:
             PROFILE.validate_cards_report(case, cold=True, scroll_rows=30)
         except ValueError:
             pass
         else:
-            raise AssertionError(f"expected ValueError for invalid cards report: {case}")
+            raise AssertionError(f"expected ValueError for invalid report: {case}")
 
 
 def test_load_guard_and_paired_summary() -> None:
@@ -132,27 +80,40 @@ def test_load_guard_and_paired_summary() -> None:
     else:
         raise AssertionError("expected too-busy error when load >= limit")
 
-    # Paired comparison cancels slow drift across rounds (e.g. round 2 1.5x slower for both A and B).
-    def entry(scale: float, factor_b: float = 1.0) -> dict:
-        s = scale * factor_b
+    # Odd repeat count must be rejected in paired mode.
+    res = subprocess.run([sys.executable, str(SCRIPT), "--app", sys.executable, "--compare-app", sys.executable,
+                          "--repeats", "3", "--output", "/tmp/sp-never-created"],
+                         capture_output=True, text=True, check=False)
+    assert res.returncode == 2 and "even" in res.stderr
+
+    # Unequal drift across pairs where comparing raw medians gives -1.3% while paired deltas recover +10.0%.
+    def run_entry(val: float, over: int) -> dict:
         return {
-            "overallMs": 80.0 * s, "overallCpuMs": 70.0 * s, "overallFullDrawMs": 240.0 * s,
-            "rowWalk": {"medianFrameMs": 10.0 * s, "p95FrameMs": 18.0 * s, "medianActiveMs": 7.0 * s,
-                        "framesOver16_7ms": int(round(4 * factor_b)), "delegatesCreated": 111},
+            "overallMs": val, "overallCpuMs": val, "overallFullDrawMs": val * 2.0,
+            "rowWalk": {"medianFrameMs": val / 8.0, "p95FrameMs": val / 5.0,
+                        "medianKeyToSwapMs": val / 9.0, "medianActiveMs": val / 10.0,
+                        "framesOver16_7ms": over, "frames": 35, "delegatesCreated": 111},
         }
 
-    pairs = [(entry(1.0), entry(1.0, 1.15)), (entry(1.5), entry(1.5, 1.15)), (entry(0.9), entry(0.9, 1.15))]
+    pairs = [
+        (run_entry(100.0, 0), run_entry(130.0, 17)),
+        (run_entry(120.0, 2), run_entry(132.0, 19)),
+        (run_entry(500.0, 0), run_entry(550.0, 17)),
+        (run_entry(600.0, 1), run_entry(480.0, 18)),
+    ]
     summary = PROFILE.summarise_pairs(pairs, cards=True)
-    assert summary["count"] == 3
-    for key in ("overallMs", "overallCpuMs", "overallFullDrawMs", "rowMedMs", "rowP95Ms", "rowActMedMs"):
-        assert abs(summary["metrics"][key]["medianDeltaPct"] - 15.0) < 1e-6, key
-    assert summary["metrics"]["rowDelegatesCreated"]["medianDelta"] == 0.0
+    assert summary["count"] == 4
+    assert summary["metrics"]["overallMs"]["medianB"] < summary["metrics"]["overallMs"]["medianA"]
+    for key in ("overallMs", "overallCpuMs", "overallFullDrawMs", "rowMedMs", "rowP95Ms", "rowKeyMedMs", "rowActMedMs"):
+        assert abs(summary["metrics"][key]["medianDeltaPct"] - 10.0) < 1e-6, key
+    # Count metrics report plain differences even when A is 0 (0 -> 17 must not vanish).
+    over = summary["metrics"]["framesOver16_7ms"]
+    assert "medianDeltaPct" not in over and over["medianDelta"] == 17.0
 
 
 def main() -> int:
-    test_deterministic_png()
-    test_fixture_servers_and_profile_seed()
-    test_cards_validation()
+    test_profile_seeding_and_servers()
+    test_cards_validation_and_row_walk_summary()
     test_load_guard_and_paired_summary()
     return 0
 

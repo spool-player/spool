@@ -76,7 +76,7 @@ def _bench_item(item_id: str, name: str, item_type: str, idx: int, series: str =
 
 
 @contextmanager
-def cards_fixture_servers():
+def cards_fixture_servers(poster_delay_ms: int = 0):
     """Run two loopback Jellyfin fixtures for multi-source badges, posters, ticks, progress and search."""
     posters = [make_png(240, 360, i) for i in range(8)]
     thumbs = [make_png(320, 180, i + 8) for i in range(4)]
@@ -134,6 +134,8 @@ def cards_fixture_servers():
                     lim = max(0, int(qs.get("Limit", [str(len(pool))])[0]))
                     return self.reply(200, json.dumps({"Items": pool[s:s + lim], "TotalRecordCount": len(pool), "StartIndex": s}).encode())
                 if "/Images/" in path:
+                    if poster_delay_ms > 0:
+                        time.sleep(poster_delay_ms / 1000.0)
                     segs = path.strip("/").split("/")
                     iid, kind = (segs[1] if len(segs) > 2 else "0"), (segs[3] if len(segs) > 3 else "Primary")
                     idx = sum(ord(ch) for ch in iid)
@@ -198,6 +200,38 @@ def seed_cards_profile(data_dir: Path, cred_dir: Path, servers: list[tuple[str, 
         conn.executemany("INSERT INTO kv VALUES (?, ?)", [("state/accountSaved", "1"), ("providers/accounts/2", env_json)])
 
 
+def _num(val, *, positive: bool = False, integer: bool = False) -> bool:
+    if isinstance(val, bool) or not isinstance(val, int if integer else (int, float)):
+        return False
+    return math.isfinite(val) and (val > 0 if positive else val >= 0)
+
+
+def percentile(values: list[float], fraction: float) -> float:
+    ordered = sorted(values)
+    pos = fraction * (len(ordered) - 1)
+    lo = int(pos)
+    hi = min(len(ordered) - 1, lo + 1)
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
+
+
+def summarise_row_walk(walk: dict) -> dict:
+    frames = walk["frameSamples"]
+    all_ms = [float(f["frameMs"]) for f in frames]
+    act_ms = [float(f["activeMs"]) for f in frames]
+    key_ms = [float(f["frameMs"]) for f in frames if f.get("first")]
+    return {
+        "rows": walk["rows"], "frames": len(frames),
+        "startIndex": walk["startIndex"], "endIndex": walk["endIndex"],
+        "medianFrameMs": percentile(all_ms, 0.5), "p95FrameMs": percentile(all_ms, 0.95),
+        "medianKeyToSwapMs": percentile(key_ms, 0.5), "p95KeyToSwapMs": percentile(key_ms, 0.95),
+        "medianActiveMs": percentile(act_ms, 0.5), "p95ActiveMs": percentile(act_ms, 0.95),
+        "framesOver16_7ms": sum(1 for v in all_ms if v > 16.7),
+        "delegatesCreated": walk["delegatesCreated"],
+        "decodeMsDelta": walk.get("decodeMsDelta", 0.0),
+        "decodedImagesDelta": walk.get("decodedImagesDelta", 0),
+    }
+
+
 def check_load(max_load: float, read_load=None) -> None:
     if max_load <= 0:
         return
@@ -206,12 +240,12 @@ def check_load(max_load: float, read_load=None) -> None:
         raise ValueError(f"too busy, load {load:.2f} (limit {max_load:g})")
 
 
-def summarise_run(name: str, mode: str, report: dict, cards: bool, side: str | None = None) -> dict:
+def summarise_run(name: str, mode: str, report: dict, cards: bool, side: str | None = None,
+                  load: float | None = None) -> dict:
     routes = REPORT.summarise(report)
     entry = {
         "report": name, "mode": mode,
         "overallMs": sum(route["wallMs"] for route in routes.values()),
-        "overallCpuMs": sum(route["guiCpuMs"] for route in routes.values()),
         "routes": routes,
         "idleMedianMs": statistics.median(report["idleGapsMs"]),
         "idleMaxMs": max(report["idleGapsMs"]),
@@ -219,43 +253,45 @@ def summarise_run(name: str, mode: str, report: dict, cards: bool, side: str | N
     }
     if side:
         entry["side"] = side
+    if load is not None:
+        entry["load"] = round(load, 2)
+    if cards or side is not None:
+        entry["overallCpuMs"] = sum(route["guiCpuMs"] for route in routes.values())
     if cards:
         for route in routes:
             rs = [s for s in report["samples"] if s["routeTo"] == route]
-            routes[route]["fullDrawMs"] = statistics.median(s["fullDrawMs"] for s in rs)
+            routes[route]["fullDrawMs"] = statistics.median(s["requestToSampleMs"] for s in rs)
             routes[route]["delegatesTotal"] = statistics.median(s.get("delegatesTotal", 0) for s in rs)
         entry["overallFullDrawMs"] = sum(r["fullDrawMs"] for r in routes.values())
-        entry["rowWalk"] = {k: v for k, v in report["rowWalk"].items() if k != "frameSamples"}
+        entry["rowWalk"] = summarise_row_walk(report["rowWalk"])
     return entry
 
 
 def summarise_pairs(pairs: list[tuple[dict, dict]], cards: bool) -> dict:
-    metrics = [("overallMs", lambda r: r["overallMs"]), ("overallCpuMs", lambda r: r["overallCpuMs"])]
+    metrics = [("overallMs", lambda r: r["overallMs"], True), ("overallCpuMs", lambda r: r["overallCpuMs"], True)]
     if cards:
         metrics += [
-            ("overallFullDrawMs", lambda r: r["overallFullDrawMs"]),
-            ("rowMedMs", lambda r: r["rowWalk"]["medianFrameMs"]),
-            ("rowP95Ms", lambda r: r["rowWalk"]["p95FrameMs"]),
-            ("rowActMedMs", lambda r: r["rowWalk"]["medianActiveMs"]),
-            ("framesOver16_7ms", lambda r: r["rowWalk"]["framesOver16_7ms"]),
-            ("rowDelegatesCreated", lambda r: r["rowWalk"]["delegatesCreated"]),
+            ("overallFullDrawMs", lambda r: r["overallFullDrawMs"], True),
+            ("rowMedMs", lambda r: r["rowWalk"]["medianFrameMs"], True),
+            ("rowP95Ms", lambda r: r["rowWalk"]["p95FrameMs"], True),
+            ("rowKeyMedMs", lambda r: r["rowWalk"]["medianKeyToSwapMs"], True),
+            ("rowActMedMs", lambda r: r["rowWalk"]["medianActiveMs"], True),
+            ("framesOver16_7ms", lambda r: r["rowWalk"]["framesOver16_7ms"], False),
+            ("rowFrames", lambda r: r["rowWalk"]["frames"], False),
+            ("rowDelegatesCreated", lambda r: r["rowWalk"]["delegatesCreated"], False),
         ]
     out = {"count": len(pairs), "metrics": {}}
-    for key, get in metrics:
+    for key, get, is_ratio in metrics:
         a_vals = [float(get(a)) for a, _ in pairs]
         b_vals = [float(get(b)) for _, b in pairs]
         deltas = [b - a for a, b in zip(a_vals, b_vals)]
-        pcts = [((b / a) - 1.0) * 100.0 for a, b in zip(a_vals, b_vals) if a > 0]
         entry = {
             "medianA": statistics.median(a_vals), "medianB": statistics.median(b_vals),
-            "medianDelta": statistics.median(deltas),
-            "minDelta": min(deltas), "maxDelta": max(deltas),
+            "medianDelta": statistics.median(deltas), "minDelta": min(deltas), "maxDelta": max(deltas),
         }
-        if pcts:
-            entry.update({
-                "medianDeltaPct": statistics.median(pcts),
-                "minDeltaPct": min(pcts), "maxDeltaPct": max(pcts),
-            })
+        if is_ratio and all(a > 0 for a in a_vals):
+            pcts = [((b / a) - 1.0) * 100.0 for a, b in zip(a_vals, b_vals)]
+            entry.update({"medianDeltaPct": statistics.median(pcts), "minDeltaPct": min(pcts), "maxDeltaPct": max(pcts)})
         out["metrics"][key] = entry
     return out
 
@@ -263,23 +299,27 @@ def summarise_pairs(pairs: list[tuple[dict, dict]], cards: bool) -> dict:
 def validate_cards_report(report: dict, cold: bool, scroll_rows: int) -> None:
     if not {"home", "libraryGrid", "search"}.issubset({s["routeTo"] for s in report["samples"]}):
         raise ValueError("cards benchmark did not measure home, libraryGrid and search")
-    if any(isinstance(s.get("fullDrawMs"), bool) or not isinstance(s.get("fullDrawMs"), (int, float))
-           or not math.isfinite(s["fullDrawMs"]) or s["fullDrawMs"] <= 0 for s in report["samples"]):
-        raise ValueError("cards sample missing valid fullDrawMs")
-    if cold and any(not any(isinstance(s.get("delegatesTotal"), int) and s["delegatesTotal"] > 0
+    if any(not _num(s.get("requestToSampleMs"), positive=True) for s in report["samples"]):
+        raise ValueError("cards sample missing valid requestToSampleMs")
+    if cold and any(not any(_num(s.get("delegatesTotal"), positive=True, integer=True)
                             for s in report["samples"] if s["routeTo"] == r)
                     for r in ("home", "libraryGrid", "search")):
         raise ValueError("cards eviction run created no card delegates on a required page")
     walk = report.get("rowWalk")
-    if not isinstance(walk, dict) or walk.get("rows") != scroll_rows or walk.get("frames") != scroll_rows:
-        raise ValueError(f"cards benchmark did not record {scroll_rows} row-walk frames")
-    if any(isinstance(walk.get(k), bool) or not isinstance(walk.get(k), (int, float))
-           or not math.isfinite(walk[k]) or walk[k] < 0
-           for k in ("medianFrameMs", "p95FrameMs", "medianActiveMs", "p95ActiveMs")):
-        raise ValueError("cards rowWalk missing valid frame timings")
-    if any(isinstance(walk.get(k), bool) or not isinstance(walk.get(k), int) or walk[k] < 0
-           for k in ("framesOver16_7ms", "delegatesCreated")):
-        raise ValueError("cards rowWalk missing valid frame/delegate counts")
+    frames = walk.get("frameSamples") if isinstance(walk, dict) else None
+    if (not isinstance(walk, dict) or walk.get("rows") != scroll_rows or not isinstance(frames, list)
+            or len(frames) < scroll_rows):
+        raise ValueError(f"cards benchmark did not record at least {scroll_rows} row-walk frames")
+    if not _num(walk.get("delegatesCreated"), positive=True, integer=True):
+        raise ValueError("cards rowWalk created no card delegates")
+    if (not _num(walk.get("startIndex"), integer=True) or not _num(walk.get("endIndex"), integer=True)
+            or walk["endIndex"] <= walk["startIndex"]):
+        raise ValueError("cards rowWalk focus did not advance")
+    first_rows = {f.get("row") for f in frames if f.get("first") is True}
+    if len(first_rows) != scroll_rows:
+        raise ValueError("cards rowWalk missing first swap for some rows")
+    if any(not isinstance(f, dict) or not _num(f.get("frameMs")) or not _num(f.get("activeMs")) for f in frames):
+        raise ValueError("cards rowWalk has invalid frame sample")
 
 
 def stop_group(process: subprocess.Popen) -> None:
@@ -416,24 +456,29 @@ def main() -> int:
     parser.add_argument("--iterations", type=int, default=4, help="measured walks per app process")
     parser.add_argument("--warmup", type=int, default=1, help="unmeasured walks (at least one)")
     parser.add_argument("--scroll-rows", type=int, default=30, help="rows walked in cards mode")
-    parser.add_argument("--max-load", type=float, default=12.0,
-                        help="abort immediately if 1-min load >= limit (0 disables)")
+    parser.add_argument("--max-load", type=float, default=None,
+                        help="abort at start if 1-min load >= limit (default: 12 for cards, 0 for empty)")
     parser.add_argument("--timeout", type=float, default=120, help="total seconds per run including display startup")
     parser.add_argument("--step-timeout-ms", type=int, default=8000)
     parser.add_argument("--settle-ms", type=int, default=120)
     args = parser.parse_args()
+    cards = args.workload == "cards"
+    max_load = (12.0 if cards else 0.0) if args.max_load is None else args.max_load
     if sys.platform != "linux":
         parser.error("this driver requires Linux's private graphics session; it never uses the host desktop")
     if (min(args.repeats, args.iterations, args.warmup, args.scroll_rows, args.step_timeout_ms, args.settle_ms) < 1
             or not math.isfinite(args.timeout) or args.timeout <= 0
-            or not math.isfinite(args.max_load) or args.max_load < 0):
+            or not math.isfinite(max_load) or max_load < 0):
         parser.error("counts/timings must be positive and finite")
     app = args.app.resolve()
     if not app.is_file() or not os.access(app, os.X_OK):
         parser.error("--app must name an existing executable; build the native release first")
     compare_app = args.compare_app.resolve() if args.compare_app else None
-    if compare_app is not None and (not compare_app.is_file() or not os.access(compare_app, os.X_OK)):
-        parser.error("--compare-app must name an existing executable")
+    if compare_app is not None:
+        if not compare_app.is_file() or not os.access(compare_app, os.X_OK):
+            parser.error("--compare-app must name an existing executable")
+        if args.repeats % 2 != 0:
+            parser.error("--compare-app requires an even --repeats count for balanced AB/BA pairs")
     if any(not os.environ.get(key) for key in GRAPHICS_ENV):
         parser.error("missing pinned graphics environment; run through nix develop .#native -c python3")
     output = args.output.resolve()
@@ -444,7 +489,10 @@ def main() -> int:
         parser.error("--output must be a writable new directory (existing artifacts are never overwritten)")
     signal.signal(signal.SIGTERM, cancel)
     signal.signal(signal.SIGINT, cancel)
-    cards = args.workload == "cards"
+    config = {key: getattr(args, key) for key in (
+        "mode", "repeats", "iterations", "warmup", "timeout", "step_timeout_ms", "settle_ms")}
+    if cards:
+        config.update({"workload": "cards", "scroll_rows": args.scroll_rows, "max_load": max_load})
     summary = {
         "schemaVersion": 1, "complete": False,
         "scope": "isolated-cards-profile-routes-and-row-walk" if cards else "isolated-empty-profile-route-transitions",
@@ -452,18 +500,14 @@ def main() -> int:
             "display": "private-weston-x11", "apiSelection": "opengl",
             "driverSelection": "Mesa llvmpipe", "softwareRendering": True,
         },
-        "appSha256": None,
-        "configuration": {key: getattr(args, key) for key in (
-            "workload", "mode", "repeats", "iterations", "warmup", "scroll_rows",
-            "max_load", "timeout", "step_timeout_ms", "settle_ms")},
-        "runs": [], "modes": {},
+        "appSha256": None, "configuration": config, "runs": [], "modes": {},
     }
     if compare_app is not None:
         summary["compareAppSha256"] = None
         summary["pairs"] = {}
     write_json(output / "summary.json", summary)
     try:
-        check_load(args.max_load)
+        check_load(max_load)
         with app.open("rb") as handle:
             summary["appSha256"] = hashlib.file_digest(handle, "sha256").hexdigest()
         if compare_app is not None:
@@ -474,27 +518,31 @@ def main() -> int:
             for mode in modes:
                 reference = None
                 mode_pairs: list[tuple[dict, dict]] = []
+                if compare_app is not None:
+                    # Discard one unmeasured run per binary so cold disk/shader caches do not bias pair 1.
+                    with tempfile.TemporaryDirectory(prefix="sp-warm-", dir="/tmp") as warm_dir:
+                        for side, binary in (("a", app), ("b", compare_app)):
+                            measure(binary, Path(warm_dir) / f"{side}.json", mode == "eviction", args, servers)
                 for repeat in range(1, args.repeats + 1):
-                    check_load(args.max_load)
                     if compare_app is None:
                         name = f"{mode}-{repeat:02d}.json"
+                        load = os.getloadavg()[0] if cards else None
                         report = measure(app, output / name, mode == "eviction", args, servers)
                         if reference is not None and not REPORT.comparable(report, reference):
                             raise ValueError("rendering environment changed between repeats; refusing to aggregate")
                         reference = report
-                        summary["runs"].append(summarise_run(name, mode, report, cards))
+                        summary["runs"].append(summarise_run(name, mode, report, cards, load=load))
                     else:
                         order = (("a", app), ("b", compare_app)) if repeat % 2 == 1 else (("b", compare_app), ("a", app))
-                        pair_reports: dict[str, dict] = {}
                         pair_entries: dict[str, dict] = {}
                         for side, binary in order:
                             name = f"{mode}-{side}-{repeat:02d}.json"
+                            load = os.getloadavg()[0]
                             rep = measure(binary, output / name, mode == "eviction", args, servers)
                             if reference is not None and not REPORT.comparable(rep, reference):
                                 raise ValueError("rendering environment changed between paired runs; refusing to aggregate")
                             reference = rep
-                            pair_reports[side] = rep
-                            entry = summarise_run(name, mode, rep, cards, side=side)
+                            entry = summarise_run(name, mode, rep, cards, side=side, load=load)
                             entry["pair"] = repeat
                             pair_entries[side] = entry
                             summary["runs"].append(entry)
@@ -502,52 +550,35 @@ def main() -> int:
                     write_json(output / "summary.json", summary)
                 runs = [run for run in summary["runs"] if run["mode"] == mode and run.get("side", "a") == "a"]
                 totals = [run["overallMs"] for run in runs]
-                mode_entry = {
+                summary["modes"][mode] = {
                     "medianOverallMs": statistics.median(totals),
-                    "medianCpuMs": statistics.median(r["overallCpuMs"] for r in runs),
                     "minOverallMs": min(totals), "maxOverallMs": max(totals),
                 }
-                if cards:
-                    mode_entry.update({
-                        "medianFullDrawMs": statistics.median(r["overallFullDrawMs"] for r in runs),
-                        "medianRowFrameMs": statistics.median(r["rowWalk"]["medianFrameMs"] for r in runs),
-                        "medianRowP95Ms": statistics.median(r["rowWalk"]["p95FrameMs"] for r in runs),
-                        "medianFramesOver16_7ms": statistics.median(r["rowWalk"]["framesOver16_7ms"] for r in runs),
-                        "medianRowDelegatesCreated": statistics.median(r["rowWalk"]["delegatesCreated"] for r in runs),
-                    })
-                summary["modes"][mode] = mode_entry
                 if compare_app is not None:
                     summary["pairs"][mode] = summarise_pairs(mode_pairs, cards)
         summary["complete"] = True
         lines = [f"# Native {'cards' if cards else 'route'} profile{' (paired A/B)' if compare_app else ''}", "",
-                 "Fresh profiles on private Weston/Mesa llvmpipe, not hardware/display pacing.",
+                 f"Fresh {'populated' if cards else 'empty'} profiles on private Weston/Mesa llvmpipe, not hardware/display pacing.",
                  "Overall = sum of per-route median wall times within each app run.",
                  "Eviction requests app memory-pressure eviction, not a cold OS/disk cache.", ""]
         if compare_app is not None:
             for mode, pair_summary in summary["pairs"].items():
-                lines += [f"## Paired {mode} ({pair_summary['count']} alternating pairs)", "",
+                lines += [f"## Paired {mode} ({pair_summary['count']} balanced AB/BA pairs)", "",
                           "| metric | median A | median B | median pair delta | range |", "|---|---:|---:|---:|---:|"]
                 for key, stat in pair_summary["metrics"].items():
-                    delta = f"{stat['medianDeltaPct']:+.1f}%" if "medianDeltaPct" in stat else f"{stat['medianDelta']:+.2f}"
+                    delta = f"{stat['medianDeltaPct']:+.1f}%" if "medianDeltaPct" in stat else f"{stat['medianDelta']:+.1f}"
                     span = (f"{stat['minDeltaPct']:+.1f}%..{stat['maxDeltaPct']:+.1f}%" if "minDeltaPct" in stat
-                            else f"{stat['minDelta']:+.2f}..{stat['maxDelta']:+.2f}")
+                            else f"{stat['minDelta']:+.1f}..{stat['maxDelta']:+.1f}")
                     lines.append(f"| {key} | {stat['medianA']:.2f} | {stat['medianB']:.2f} | {delta} | {span} |")
                 lines.append("")
-        elif cards:
-            lines += ["| mode | runs | median cpu | median full draw | row median | row p95 | >16.7 ms | delegates |",
-                      "|---|---:|---:|---:|---:|---:|---:|---:|"]
-            for mode, totals in summary["modes"].items():
-                lines.append(
-                    f"| {mode} | {args.repeats} | {totals['medianCpuMs']:.2f} ms | {totals['medianFullDrawMs']:.2f} ms | "
-                    f"{totals['medianRowFrameMs']:.2f} ms | {totals['medianRowP95Ms']:.2f} ms | "
-                    f"{totals['medianFramesOver16_7ms']:.1f} | {totals['medianRowDelegatesCreated']:.0f} |"
-                )
         else:
             lines += ["| mode | runs | median overall | min | max |", "|---|---:|---:|---:|---:|"]
             for mode, totals in summary["modes"].items():
                 lines.append(f"| {mode} | {args.repeats} | {totals['medianOverallMs']:.2f} ms | "
                              f"{totals['minOverallMs']:.2f} ms | {totals['maxOverallMs']:.2f} ms |")
         lines += ["", "Per-route timings, swap callbacks and idle timer noise are in summary.json."]
+        if not cards:
+            lines.append("No accounts, playback/provider pipeline, panel presentation, RSS or allocations are measured.")
         (output / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
         print("\n".join(lines))
         return 0

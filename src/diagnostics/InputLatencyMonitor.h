@@ -249,7 +249,7 @@ public:
     double frameBudgetMs() const;
     QString lastRouteSample() const;
     QVariantMap lastRouteMetrics() const;
-    quint64 totalDelegatesCreated() const;
+    quint64 totalCardDelegatesCreated() const;
 
     Q_INVOKABLE void clearStatistics();
     Q_INVOKABLE quint64 beginUiTransition(
@@ -337,7 +337,7 @@ private:
     // thread only while a transition is actually being measured.
     std::atomic_bool m_uiTransitionActive { false };
     std::atomic_bool m_hasPresentedFrame { false };
-    quint64 m_totalDelegatesCreated = 0;
+    quint64 m_totalCardDelegatesCreated = 0;
 };
 
 } // namespace Spool
