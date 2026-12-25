@@ -833,6 +833,11 @@ bool SourceHub::accountEnabled(const QString& accountId) const
     return !m_registry->removingAccount(accountId) && (found == accounts.end() || found->enabled);
 }
 
+std::optional<qint64> SourceHub::serverClockOffset(const QString& accountId) const
+{
+    return m_registry->serverClockOffset(accountId);
+}
+
 // Choosing another user of a server promotes an account that was already
 // running for search, and sets the previous one aside.
 void SourceHub::syncBrowse()

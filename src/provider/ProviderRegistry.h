@@ -224,6 +224,8 @@ public:
         return m_removingAccounts.contains(id);
     }
     int inFlightOperations() const;
+    // The server's clock minus this device's, in ms, where it is known.
+    std::optional<qint64> serverClockOffset(const QString& accountId) const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
     QString deviceId() const
     {

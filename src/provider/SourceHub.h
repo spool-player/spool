@@ -137,6 +137,7 @@ public:
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
     bool accountEnabled(const QString& accountId) const;
+    std::optional<qint64> serverClockOffset(const QString& accountId) const;
     QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;

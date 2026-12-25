@@ -4,6 +4,7 @@
 #include "provider/ScriptRuntime.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QHash>
@@ -19,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <utility>
 
 namespace {
@@ -372,6 +374,10 @@ SPOOL_TEST_MAIN("script-runtime-network")
                     status = "302 Found";
                     extra += "Location: /must-not-follow\r\n";
                 }
+                if (request.startsWith("GET /dated "))
+                    extra += "Date: Fri, 01 Jan 2100 00:00:00 GMT\r\n";
+                if (request.startsWith("GET /cached "))
+                    extra += "Date: Fri, 01 Jan 2010 00:00:00 GMT\r\nAge: 60\r\n";
                 if (request.startsWith("GET /headers-large ")) {
                     extra.clear();
                     for (int i = 0; i < 16; ++i)
@@ -417,6 +423,14 @@ SPOOL_TEST_MAIN("script-runtime-network")
     const QVariantMap metadata { { "responseHeaders",
         QVariantList { "ETag", "X-PLEX-Client-Identifier", "missing" } } };
     require(!QCoro::waitFor(http("draft", "/")).contains("headers"), "ordinary responses have no extra headers map");
+    require(!runtime.serverClockOffset("draft"), "a server that does not say its time has none");
+    QCoro::waitFor(http("draft", "/dated"));
+    QCoro::waitFor(http("draft", "/cached"));
+    const qint64 ahead = QDateTime::fromString("2100-01-01T00:00:00Z", Qt::ISODate).toMSecsSinceEpoch()
+        - QDateTime::currentMSecsSinceEpoch();
+    require(std::abs(runtime.serverClockOffset("draft").value_or(0) - ahead) < 60'000
+            && !runtime.serverClockOffset("other") && !runtime.serverClockOffset("missing"),
+        "each server's own clock is known, and a cache's older answer does not count");
     const auto headers = QCoro::waitFor(http("draft", "/", metadata)).value("headers").toMap();
     require(headers == QVariantMap { { "etag", "fixture-etag" }, { "x-plex-client-identifier", "companion" } },
         "only requested present headers are returned with lowercase names");
