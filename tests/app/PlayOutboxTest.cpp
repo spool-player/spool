@@ -493,7 +493,7 @@ void errorKinds()
     QTemporaryDir directory;
     Server server;
     Run run(directory, server);
-    for (const int status : { 403, 404, 405, 409, 410 }) {
+    for (const int status : { 403, 404, 410 }) {
         server.refuses = { { "item", status } };
         run.outbox().add(run.at("gone", 30, now() - kMinuteMs));
         run.backUntil([&] { return run.waiting().isEmpty(); }, "a refusal for good ends it");

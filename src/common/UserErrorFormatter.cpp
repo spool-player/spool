@@ -173,8 +173,7 @@ UserErrorFormatter::Family UserErrorFormatter::classify(const QString& detail, C
 
 bool UserErrorFormatter::mayPass(Family family)
 {
-    return family != Family::Permission && family != Family::NotFound && family != Family::BadRequest
-        && family != Family::Conflict && family != Family::Unsupported;
+    return family != Family::Permission && family != Family::NotFound && family != Family::BadRequest;
 }
 
 QString UserErrorFormatter::format(const QString& detail, Context context)

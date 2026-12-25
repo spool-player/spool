@@ -97,11 +97,11 @@ classifier so every surface agrees on what they mean:
 | `auth_required` | `http_401` | Marks the account as needing sign-in again; keeps offline plays until signed in |
 | `forbidden` | `http_403` | Refuses without retrying or expiring sign-in; drops queued offline plays |
 | `not_found` | `http_404`, `http_410` | Treats the item as gone (authoritative lookup miss); drops queued offline plays |
-| `conflict` | `http_409` | Reports a state conflict (used by conditional writes); drops queued offline plays |
+| `conflict` | `http_409` | Reports a state conflict (used by conditional writes); queued offline plays are tried again |
 | `rate_limited` | `http_429` | Shows "Too many requests. Try again in a moment."; defers lookups and pauses outbox rounds |
 | `unavailable` | — | Marks the account's connection failed; defers lookups and keeps offline plays |
 | `timeout` | `http_408`, `http_504` | Reports a slow server; defers lookups and keeps offline plays |
-| `unsupported` | `http_405`, `http_501` | Treats the operation as unsupported; drops queued offline plays |
+| `unsupported` | `http_405`, `http_501` | Treats the operation as unsupported; queued offline plays are tried again |
 | `invalid_request` | `http_400`, `http_422` | Reports an unaccepted request; drops queued offline plays |
 | `cancelled` | — | Ignored as a cancelled action (neutral to account health and play failures) |
 

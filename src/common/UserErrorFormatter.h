@@ -35,7 +35,8 @@ public:
     // fall back on the context: Media, Update or Other.
     static Family classify(const QString& detail, Context context = Context::General);
     // Whether the same request may still succeed later: the server was away, busy
-    // or asks for a new sign-in, rather than lacking the item or refusing it.
+    // or asks for a new sign-in, rather than lacking the item or refusing it. A
+    // conflict passes, and an update can bring what is not supported today.
     static bool mayPass(Family family);
     // Stable names, as diagnostics count the families in a report.
     static QString familyName(Family family);

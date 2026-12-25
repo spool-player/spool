@@ -572,9 +572,9 @@ SPOOL_TEST_MAIN("user-error-formatter")
         { Family::Unreachable, true },
         { Family::RateLimited, true },
         { Family::BadRequest, false },
-        { Family::Conflict, false },
+        { Family::Conflict, true },
         { Family::NotFound, false },
-        { Family::Unsupported, false },
+        { Family::Unsupported, true },
         { Family::Media, true },
         { Family::UpdateCheck, true },
         { Family::Update, true },
@@ -587,11 +587,11 @@ SPOOL_TEST_MAIN("user-error-formatter")
             qPrintable(UserErrorFormatter::familyName(row.family)));
 
     for (const char *lasting :
-        { "http_400", "http_403", "http_404", "http_405", "http_409", "http_410", "http_501", "not_found", "forbidden",
-            "invalid_request", "conflict", "unsupported", "unsupported_operation", "unsupported_capability" })
+        { "http_400", "http_403", "http_404", "http_410", "not_found", "forbidden", "invalid_request" })
         require(!UserErrorFormatter::mayPass(UserErrorFormatter::classify(QString::fromLatin1(lasting))), lasting);
     for (const char *passing : { "network_error", "host_not_found", "operation_timeout", "unavailable", "rate_limited",
-             "timeout", "http_401", "http_429", "http_500", "http_503" })
+             "timeout", "http_401", "http_405", "http_409", "http_429", "http_500", "http_501", "http_503", "conflict",
+             "unsupported", "unsupported_operation", "unsupported_capability" })
         require(UserErrorFormatter::mayPass(UserErrorFormatter::classify(QString::fromLatin1(passing))), passing);
     QStringList names;
     for (int index = 0; index < UserErrorFormatter::FamilyCount; ++index)
