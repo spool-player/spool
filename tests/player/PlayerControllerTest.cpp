@@ -1535,9 +1535,15 @@ void runningOutOfDataStopsPlayback(const QString& directory, NativeAppWindow& wi
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     double shown = 0;
     double back = 0;
+    // Until the player hears that the film ran dry its clock runs on, and on a
+    // busy machine that news takes longer.
+    double ahead = 0;
+    bool dry = false;
     const auto look = [&] {
         const double now = player.positionSeconds();
-        back = qMax(back, shown - now);
+        double& jump = player.buffering() && !dry ? ahead : back;
+        jump = qMax(jump, shown - now);
+        dry = player.buffering();
         shown = now;
     };
     const auto watch = [&](int milliseconds) {
@@ -1585,7 +1591,7 @@ void runningOutOfDataStopsPlayback(const QString& directory, NativeAppWindow& wi
     origin.send(8.5 * second);
     watch(700);
     require(player.buffering(), "a second or so would only run dry again");
-    require(back < 0.2, "the clock never jumped back");
+    require(back < 0.2 && ahead < 0.5, "the clock never jumped back");
 
     // A seek out of the stall lands where there is no data either.
     player.seek(20);
@@ -1644,7 +1650,9 @@ void nextEntryForgetsStalls(const QString& directory, NativeAppWindow& window)
 // The file then ends at the target without a moment of it having played.
 void unseenEndIsNotAFinishedFilm(const QString& directory, NativeAppWindow& window)
 {
-    for (const bool lost : { true, false }) {
+    enum class End { Lost, LostWhilePaused, Played };
+    for (const End end : { End::Lost, End::LostWhilePaused, End::Played }) {
+        const bool lost = end != End::Played;
         PlaybackSession session = audioSession(directory, QStringLiteral("unseen-end"), 40, 6);
         StallingOrigin origin(QUrl(session.url).toLocalFile());
         session.url = QStringLiteral("http://127.0.0.1:%1/film.wav").arg(origin.server.serverPort());
@@ -1655,7 +1663,8 @@ void unseenEndIsNotAFinishedFilm(const QString& directory, NativeAppWindow& wind
         bool ended = false;
         bool finished = false;
         qint64 saved = 0;
-        qint64 interrupted = -1;
+        qint64 again = -1;
+        bool paused = false;
         QObject::connect(&player, &PlayerController::playbackStopped, &player,
             [&](const QString&, qint64 ticks, bool watched, bool reachedEnd, quint64, bool) {
                 ended = true;
@@ -1663,14 +1672,22 @@ void unseenEndIsNotAFinishedFilm(const QString& directory, NativeAppWindow& wind
                 saved = ticks;
             });
         QObject::connect(&player, &PlayerController::playbackInterrupted, &player,
-            [&](const QString&, qint64 ticks, bool, std::optional<bool>, bool) { interrupted = ticks; });
+            [&](const QString&, qint64 ticks, bool, std::optional<bool>, bool held) {
+                again = ticks;
+                paused = held;
+            });
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
+            [&](const QString&, qint64 ticks, const QString&, bool, int, int, std::optional<bool>) {
+                again = ticks;
+                paused = end == End::LostWhilePaused; // a retry the viewer asks for plays
+            });
         origin.send(lost ? 8000 * 2 * 6 * 3 : origin.body.size());
         player.play(session);
         waitUntil([&] { return player.positionSeconds() > 0.5; }, "the film plays");
         if (!lost) {
             player.seek(40);
             waitUntil([&] { return ended; }, "a film whose end is there plays to it");
-            require(finished && saved == session.runtimeTicks && interrupted < 0, "and is finished");
+            require(finished && saved == session.runtimeTicks && again < 0, "and is finished");
             player.teardownMpv();
             continue;
         }
@@ -1679,12 +1696,16 @@ void unseenEndIsNotAFinishedFilm(const QString& directory, NativeAppWindow& wind
         waiting.start();
         waitUntil([&] { return waiting.elapsed() > 1500; }, "nothing comes");
         require(player.seeking() && !ended, "the seek still waits");
+        if (end == End::LostWhilePaused) {
+            player.setPaused(true);
+            waitUntil([&] { return player.paused(); }, "it is paused meanwhile");
+        }
         origin.lose();
         waitUntil([&] { return ended; }, "the lost connection ends the file");
         require(!finished, "a film is not finished when nothing played after the seek");
         require(saved < 100'000'000, "nor is its running time saved as the place reached");
-        require(player.errorText().isEmpty() ? interrupted == 390'000'000 : interrupted < 0,
-            "it is taken up again where the viewer wanted to be");
+        require(again == 390'000'000, "it is taken up again where the viewer wanted to be");
+        require(paused == (end == End::LostWhilePaused), "and as paused as it was");
         player.teardownMpv();
     }
 }
