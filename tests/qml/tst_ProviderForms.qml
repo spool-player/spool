@@ -13,6 +13,10 @@ TestCase {
 
     QtObject {
         id: provider
+        property string moduleId: "spool.local"
+        property string component: ""
+        property string role: "settings"
+        signal finished(var result, bool cancelled)
         property bool closed: false
         property var capabilities: ({
                                         discovery: true
@@ -145,6 +149,54 @@ TestCase {
     Component {
         id: surface
         ProviderSurface {}
+    }
+    Component {
+        id: providerPage
+        KeyRouter {
+            id: keys
+            activeTarget: page
+            textInputActive: InputKeys.isTextInputItem(keys.Window.activeFocusItem)
+            ProviderScreenPage {
+                id: page
+                anchors.fill: parent
+                shell: ({
+                            routeArgs: {
+                                context: testCase.providerContext
+                            }
+                        })
+            }
+        }
+    }
+    function test_headerBack_data() {
+        return [
+                    {
+                        tag: "folders",
+                        path: "pages/LocalFolders.qml"
+                    },
+                    {
+                        tag: "login",
+                        path: "shell/ServerLogin.qml"
+                    }
+                ]
+    }
+    function test_headerBack(data) {
+        const previous = Metrics.keyboardFocusActive
+        Metrics.keyboardFocusActive = true
+        try {
+            provider.component = "qrc:/qt/qml/Spool/qml/" + data.path
+            const keys = form(providerPage)
+            const back = accessibleItem(keys, "Back")
+            verify(back)
+            tryVerify(() => keys.activeFocus && keys.Window.activeFocusItem !== keys)
+            settleLoginCallbacks()
+            for (let i = 0; !back.activeFocus && i < 30; ++i)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(back.activeFocus)
+            keyClick(Qt.Key_Return)
+            compare(provider.closes, 1)
+        } finally {
+            Metrics.keyboardFocusActive = previous
+        }
     }
     Component {
         id: forwardingParent
