@@ -54,5 +54,30 @@ SPOOL_TEST_MAIN("native-window-input")
         "synthesized Back release is consumed");
     require(backRequests == 1, "synthesized touch Back does not navigate");
 
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_DARWIN)
+    window.showNormal();
+    window.toggleFullScreen();
+    window.toggleFullScreen();
+    // Simulate the compositor acknowledging the first press after the second.
+    window.showFullScreen();
+    QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+    require(!window.fullScreen(), "a late fullscreen reply cannot undo a rapid exit");
+
+    int changes = 0;
+    QObject::connect(&window, &Spool::NativeAppWindow::fullScreenChanged, [&] { ++changes; });
+    window.showFullScreen();
+    QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+    require(window.fullScreen() && changes == 1, "a repeated window manager action wins and notifies the player");
+    window.showNormal();
+    require(!window.fullScreen() && changes == 2, "window manager exit notifies the player");
+
+    window.toggleFullScreen();
+    window.toggleFullScreen();
+    window.showFullScreen();
+    window.toggleFullScreen();
+    QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+    require(window.fullScreen(), "a press during a late reply toggles the requested state");
+#endif
+
     return 0;
 }
