@@ -1913,7 +1913,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set(SPOOL_CURL_TEST_MPV "${pkgcfg_lib_MPV_mpv}")
             # About 415 s of real playback, dealt out to parts that run side by
             # side. Each has its own HTTP server thread beside libmpv's threads.
-            foreach(part RANGE 2)
+            foreach(part 0 1 2 alone)
                 add_test(NAME curl-transport-${part}
                     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/curl_shard.py"
                         ${part} 3 "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
@@ -1921,6 +1921,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set_tests_properties(curl-transport-${part} PROPERTIES
                     LABELS traditional PROCESSORS 2 COST 160 TIMEOUT 400)
             endforeach()
+            # Its limits in seconds only hold while nothing else runs.
+            set_tests_properties(curl-transport-alone PROPERTIES RUN_SERIAL TRUE COST 5)
             add_test(NAME transport-protocols COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/protocols.py"
                 --transport-helper "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
