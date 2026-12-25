@@ -527,6 +527,22 @@ TestCase {
         }
     }
 
+    // Search is no form whose text would be lost: typing there leaves Open on,
+    // while a drop still waits.
+    function test_openWhileTypingInSearch() {
+        const shell = openShell(true)
+        const bar = findChild(shell, "shellNavigationBar")
+        shell.pushRoute("search")
+        tryCompare(shell, "chromeRoute", "search")
+        const stack = findChild(shell, "shellRouteStack")
+        tryVerify(() => findChild(stack, "fieldTrailingButton") !== null)
+        const field = findChild(stack, "fieldTrailingButton").parent
+        field.focusField()
+        tryCompare(shell, "textInputActive", true)
+        compare(shell.fileInputBlocked, true)
+        compare(bar.openFilesEnabled, true)
+    }
+
     // Folded into More on a narrow screen, Open is a row of a menu, and an
     // open menu is one of the things that keep files away.
     function test_openInTheMoreMenu() {

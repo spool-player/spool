@@ -240,8 +240,11 @@ KeyRouter {
     readonly property bool unrelatedFileInputOwned: overlayInputOwned || formInputOwned
     readonly property bool fileInputBlocked: unrelatedFileInputOwned || installInputOwned
     // On a narrow screen Open is a row of the bar's More menu, which cannot be
-    // what keeps it away.
-    readonly property bool openEntryBlocked: layerInputOwned || conflictPrompt.active || formInputOwned
+    // what keeps it away. Typing in Search does not either: no form is lost.
+    readonly property bool openEntryBlocked: layerInputOwned || conflictPrompt.active || (formInputOwned && (
+                                                                                              shortcutsHelpOpen
+                                                                                              || chromeRoute
+                                                                                              !== "search"))
                                              || installInputOwned || (navBar.menuOpen && !navBar.moreMenuOpen)
     readonly property bool itemMenuOpen: itemContextMenuLoader.item ? itemContextMenuLoader.item.opened : false
     readonly property bool tlsTrustPending: TlsTrust.pending
