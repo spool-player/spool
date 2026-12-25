@@ -263,6 +263,14 @@ the two rows refresh from the server. Older home/cache requests and eventually
 consistent responses cannot restore the completed episode or erase a newer local
 resume update.
 
+`Item.unplayedCount` (and `UserState.unplayedCount`) is an optional non-negative
+integer for `Series`, `Season` and `BoxSet` giving how many playable descendants
+remain unwatched (`0` means all are played; omit when unknown). Containers with
+no countable children (`childCount` absent or `0`) never show a watched tick.
+Local episode watched changes update loaded parent series, seasons and collections
+immediately through `ItemStateLedger`, and the source's later read replaces the
+estimate.
+
 Search dedupes same-server item IDs, then dedupes across independent sources using
 database identifiers scoped to the media type. Identifier namespaces are case-insensitive;
 IMDb, TMDb and TVDb values normalize whitespace, supported URL/protocol forms and numeric
@@ -431,7 +439,8 @@ while torrent choices require a configured external Stremio-compatible streaming
 server. Spool does not embed a torrent engine. Connection origins are approved
 explicitly, including discovered add-on catalogue redirects, without wildcard
 grants. Stremio offers Original downloads only for finite files, not HLS/DASH
-playlists or server-converted quality options.
+playlists or server-converted quality options. Stremio series leave `played` and
+`unplayedCount` unset and carry no watched mark.
 
 Downloaded code is interpreted JS and QML in the app's process, not a sandbox. No store forbids
 the interpreter itself (Qt runs QML without a JIT on iOS), but store review decides what downloaded
