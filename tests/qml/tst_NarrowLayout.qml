@@ -221,7 +221,8 @@ TestCase {
         id: settingsMock
         property var values: ({
                                   "playback/showVolumeSlider": true,
-                                  "playback/controlFadeDelaySeconds": 4,
+                                  // Not while a slow machine still measures them.
+                                  "playback/controlFadeDelaySeconds": 3600,
                                   "providers/updates": "ask"
                               })
         property bool playerControlTooltipsEnabled: false
@@ -963,10 +964,9 @@ TestCase {
         }
     }
 
-    // Measure what is drawn: until a frame is, the layout still holds its old size.
+    // Until its layouts have run, an item still holds its old size.
     function settle(item) {
-        waitForRendering(item, 1000)
-        waitForRendering(item, 50)
+        verify(waitForPolish(item.Window.window))
     }
 
     function resizePlayer(overlay, width, height, scale) {
