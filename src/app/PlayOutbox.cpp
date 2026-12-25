@@ -54,10 +54,9 @@ PlayOutbox::PlayOutbox(
     m_retry.start();
     connect(&m_retry, &QTimer::timeout, this, &PlayOutbox::send);
     connect(sources, &SourceHub::sourceAvailable, this, &PlayOutbox::send);
-    // A removal has scrubbed the saved copy already.
-    connect(sources, &SourceHub::homeOwnersChanged, this, [this](const QSet<QString>& owners) {
-        if (std::erase_if(m_entries, [&](const Entry& entry) { return !owners.contains(entry.account); }) > 0)
-            save();
+    // Never save this window's older list over a different viewer's plays.
+    connect(sources, &SourceHub::accountRemoved, this, [this](const QString& id) {
+        std::erase_if(m_entries, [&](const Entry& entry) { return entry.account == id; });
     });
     if (m_database) {
         Async::runScoped(
@@ -72,7 +71,7 @@ void PlayOutbox::begin(const QStringList& itemIds)
     if (itemIds.isEmpty())
         return;
     Async::runScoped(
-        this, m_sources->fetchSourceItems(itemIds),
+        this, m_sources->glanceAtItems(itemIds),
         [this](const std::vector<MovieItem>& items) {
             for (const MovieItem& item : items)
                 m_before.insert(item.id, stateOf(item));

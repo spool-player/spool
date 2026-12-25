@@ -297,5 +297,9 @@ FocusScope {
                 wrapMode: Text.Wrap
             }
         }
+
+        TouchScroll {
+            view: noticesFlick
+        }
     }
 }

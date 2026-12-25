@@ -5,6 +5,7 @@
 #include "ItemStateLedger.h"
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
+#include "ScriptBridge.h"
 
 #include <QCborArray>
 #include <QDateTime>
@@ -403,7 +404,8 @@ public:
         m_source.clear();
     }
 
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode, bool autoAdvance) override
+    QCoro::Task<PlaybackSession> resolvePlayback(
+        MovieItem item, bool forceTranscode, bool autoAdvance, StreamChoice streams) override
     {
         const QString account = m_hub->accountOf(item.id);
         const QPointer<Provider> provider(m_hub->owner(item.id));
@@ -421,10 +423,7 @@ public:
         point(account);
         if (!current())
             throw std::runtime_error("source_changed");
-        const SeriesTrackScope scope
-            = item.itemType == QLatin1String("Episode") && m_hub->accountOf(item.seriesId) == account
-            ? SeriesTrackScope { account, item.seriesId }
-            : SeriesTrackScope {};
+        const SeriesTrackScope scope = m_hub->seriesTrackScope(item);
         item.id = rawId(item.id);
         item.seriesId = rawId(item.seriesId);
         item.seasonId = rawId(item.seasonId);
@@ -444,7 +443,8 @@ public:
         else if (!m_hub->m_registry->accountOriginAllowed(account, wanted))
             wanted.clear();
         emit mediaOriginWanted(wanted, item.itemType);
-        PlaybackSession session = co_await playback->resolvePlayback(std::move(item), forceTranscode, autoAdvance);
+        PlaybackSession session
+            = co_await playback->resolvePlayback(std::move(item), forceTranscode, autoAdvance, std::move(streams));
         if (!current() || hub->m_playbackAccount != account) {
             // A newer play, perhaps on another account, superseded this one.
             // A live stream it opened on the server holds a tuner until its
@@ -583,6 +583,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
             owners.insert(entry.accountId);
         emit homeOwnersChanged(owners);
     };
+    connect(registry, &ProviderRegistry::accountRemoved, this, &SourceHub::accountRemoved);
     connect(registry, &ProviderRegistry::accountRemoved, this, updateHomeOwners);
     connect(registry, &ProviderRegistry::restoredChanged, this, updateHomeOwners);
     connect(registry, &ProviderRegistry::startupSourcesReady, this, &SourceHub::startupSourcesReady);
@@ -902,6 +903,14 @@ void SourceHub::refresh()
 QString SourceHub::scoped(const QString& accountId, const QString& rawId)
 {
     return rawId.isEmpty() ? QString() : prefixOf(accountId) + QLatin1Char(':') + rawId;
+}
+
+SeriesTrackScope SourceHub::seriesTrackScope(const MovieItem& item) const
+{
+    const QString account = accountOf(item.id);
+    return item.itemType == QLatin1String("Episode") && accountOf(item.seriesId) == account
+        ? SeriesTrackScope { account, item.seriesId }
+        : SeriesTrackScope {};
 }
 
 QString SourceHub::accountOf(const QString& scopedId) const
@@ -2178,6 +2187,23 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchSourceItems(QStringList item
     for (MovieItem& item : items)
         item = scopedItem(std::move(item), account);
     co_return items;
+}
+
+QCoro::Task<std::vector<MovieItem>> SourceHub::glanceAtItems(QStringList itemIds)
+{
+    const QString account = accountOf(itemIds.value(0));
+    for (QString& id : itemIds)
+        id = rawId(id);
+    const int count = std::min(int(itemIds.size()), 100);
+    const QVariantMap arguments { { QStringLiteral("ids"), itemIds }, { QStringLiteral("limit"), count } };
+    const QPointer<SourceHub> guard(this);
+    auto page
+        = co_await m_registry->callSourceMediaPage(account, QStringLiteral("items"), arguments, count, SingleTryScope);
+    if (!guard)
+        throw std::runtime_error("source_changed");
+    for (MovieItem& item : page.items)
+        item = scopedItem(std::move(item), account);
+    co_return std::move(page.items);
 }
 
 QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemIds)

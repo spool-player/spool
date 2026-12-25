@@ -162,6 +162,29 @@ TestCase {
         page.activate()
     }
 
+    function test_aFingerNeedNotHitASmallChip() {
+        const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0)
+        browse.clearFilters()
+        ThemeModule.Metrics.pixelsPerMm = 6.3
+        ThemeModule.Metrics.coarsePointer = true
+        const target = ThemeModule.Metrics.touchTargetPx
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        const page = createTemporaryObject(component, testCase, {
+                                               width: 412,
+                                               height: testCase.height
+                                           })
+        browse.setQueryListValue("genres", "Drama", true)
+        const chips = findChild(page, "libraryFilterChips")
+        const button = findChild(page, "libraryFilterButton")
+        tryVerify(() => chips.width > 0 && chips.height >= target)
+        verify(button.height >= target && button.width >= 48)
+        // Above the chip itself, still in its row.
+        mouseClick(chips, 20, 3)
+        tryCompare(browse, "filterActiveCount", 0)
+        ThemeModule.Metrics.coarsePointer = false
+        ThemeModule.Metrics.pixelsPerMm = 3.8
+    }
+
     function test_composeSortAndRemoveUsingFocus() {
         failOnWarning(/.*/)
         const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0)

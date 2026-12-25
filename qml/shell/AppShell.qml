@@ -14,6 +14,7 @@ KeyRouter {
     // A rail across the top of a viewport this narrow is a reach rather than
     // a glance, so it moves to the bottom where a thumb already is.
     readonly property bool navBarAtBottom: lane === "compact"
+    readonly property bool navBarAtSide: Platform.touchscreen && !navBarAtBottom
 
     // The chrome frames the page that is on screen, not the one just asked
     // for. A route change lands on `route` at once, but the page it names
@@ -110,14 +111,20 @@ KeyRouter {
     // Which kind of pointer last touched the app, watched rather than
     // declared: the same build runs on a television with no pointer at all,
     // a desktop with a mouse, and a phone with neither. Both handlers are
-    // passive, so nothing here takes an event away from what is under it.
-    PointHandler {
-        acceptedDevices: PointerDevice.TouchScreen
-        onActiveChanged: if (active) {
-                             Metrics.coarsePointer = true
-                             Metrics.keyboardFocusActive = false
-                             Metrics.pointerActive = false
-                         }
+    // passive, so nothing here takes an event away from what is under it. This
+    // one is on top: a control that takes the touch hides it from what is below.
+    Item {
+        anchors.fill: parent
+        z: 1001
+
+        PointHandler {
+            acceptedDevices: PointerDevice.TouchScreen
+            onActiveChanged: if (active) {
+                                 Metrics.coarsePointer = true
+                                 Metrics.keyboardFocusActive = false
+                                 Metrics.pointerActive = false
+                             }
+        }
     }
 
     // Android dp and iOS points are distance-corrected logical pixels. Android
@@ -166,7 +173,7 @@ KeyRouter {
     // Routes that stand outside browsing: no rail, no now-playing chrome.
     readonly property bool setupRoute: chromeRoute === "addProvider" || chromeRoute === "providerScreen"
     readonly property bool signedIn: Providers.hasAccounts || Downloads.jobs.some(job => job.state === "complete")
-    onRouteChanged: root.exitArmedAt = 0
+    onRouteChanged: pageBack.exitArmedAt = 0
     // One title's page after another is the same route. A Play still on its
     // way, or why it failed, belongs to the page it was pressed on.
     readonly property string pageKey: [route, routeArgs.itemId || "", routeArgs.personId || ""].join(" ")
@@ -181,8 +188,29 @@ KeyRouter {
     // Nowhere else asks for this. A desktop window is closed, not exited, and
     // webOS has its own way home that does not come through here.
     readonly property bool backExitsAtRoot: Platform.isAndroid
-    property int exitConfirmWindowMs: 3000
-    property double exitArmedAt: 0
+    // Nothing left for Back to close, on a handset: the system may take the
+    // gesture and show the home screen behind the app. Every layer back()
+    // knows is named here; one missed would close the app instead of itself.
+    readonly property bool backLeavesApp: backExitsAtRoot && Platform.touchscreen && signedIn && route === "home" &&
+                                          !overlayInputOwned && !shortcutsHelpOpen && !providerInstallDialog.visible &&
+                                          !(fileDropDialog && fileDropDialog.visible) &&
+                                          !remoteGroupConfirmationPending && !providerReviewLoader.item &&
+                                          !providerOverlay && !Downloads.opened && !textInputActive && !navBar.menuOpen
+                                          && !diagnosticsVisible && !itemMenuOpen && !mediaInfoVisible &&
+                                          !updatePrompt.visibleNow && !playerExpanded && !routeStack.loadFailed &&
+                                          !pageInputOwned && !(activePage && activePage.holdsBack) &&
+                                          !App.playbackStarting && !App.playbackTransition &&
+                                          !RemoteTargets.commandBusy && !toast.retryActionVisible
+    onBackLeavesAppChanged: NativeWindow.setBackLeavesApp(backLeavesApp)
+    PageBack {
+        id: pageBack
+        routes: routeStack
+        signedIn: root.signedIn
+        exitsAtRoot: root.backExitsAtRoot
+        onHomeRequested: root.goHome()
+        onPopRequested: fallback => root.popRoute(fallback)
+        onExitHinted: toast.show("Press back again to exit", toast.briefDurationMs)
+    }
     readonly property bool diagnosticsVisible: Boolean(Settings.values["shell/diagnostics"])
     property bool mediaInfoVisible: false
     property bool itemMenuLoaded: false
@@ -197,22 +225,24 @@ KeyRouter {
                                                                   || activePage.resetVisible || activePage.editingKey))
     readonly property bool startupFailurePending: App.startupError.length > 0
     readonly property bool overlayInputOwned: otherOverlayInputOwned || conflictPrompt.active
-    readonly property bool otherOverlayInputOwned: startupFailurePending || Providers.startupChoicePending
-                                                   || startupSplash.visible || updateDialog.open || tlsTrustPending
-                                                   || networkConsentPending || remoteGroupConfirmationPending
-                                                   || providerOverlay !== null || playProblemPending
-                                                   || Downloads.opened || itemMenuOpen || mediaInfoVisible
-                                                   || navBar.menuOpen || pageInputOwned || (videoSurface.active
-                                                                                            && videoSurface.modalInputActive)
-                                                   || openMenu.opened
+    readonly property bool otherOverlayInputOwned: navBar.menuOpen || layerInputOwned
+    readonly property bool layerInputOwned: startupFailurePending || Providers.startupChoicePending
+                                            || startupSplash.visible || updateDialog.open || tlsTrustPending
+                                            || networkConsentPending || remoteGroupConfirmationPending
+                                            || providerOverlay !== null || playProblemPending || Downloads.opened
+                                            || itemMenuOpen || mediaInfoVisible || pageInputOwned || (
+                                                videoSurface.active && videoSurface.modalInputActive) || openMenu.opened
     // Something opened from another app plays over a form; a drop waits for it.
-    readonly property bool unrelatedFileInputOwned: overlayInputOwned || shortcutsHelpOpen || (!(fileDropDialog
-                                                                                                 && fileDropDialog.openingFromOutside)
-                                                                                               && (textInputActive
-                                                                                                   || setupRoute))
-    readonly property bool fileInputBlocked: unrelatedFileInputOwned || (providerInstallDialog.visible && (
-                                                                             !fileDropDialog || fileDropDialog.phase
-                                                                             !== "installing"))
+    readonly property bool formInputOwned: shortcutsHelpOpen || (!(fileDropDialog && fileDropDialog.openingFromOutside)
+                                                                 && (textInputActive || setupRoute))
+    readonly property bool installInputOwned: providerInstallDialog.visible && (!fileDropDialog || fileDropDialog.phase
+                                                                                !== "installing")
+    readonly property bool unrelatedFileInputOwned: overlayInputOwned || formInputOwned
+    readonly property bool fileInputBlocked: unrelatedFileInputOwned || installInputOwned
+    // On a narrow screen Open is a row of the bar's More menu, which cannot be
+    // what keeps it away.
+    readonly property bool openEntryBlocked: layerInputOwned || conflictPrompt.active || formInputOwned
+                                             || installInputOwned || (navBar.menuOpen && !navBar.moreMenuOpen)
     readonly property bool itemMenuOpen: itemContextMenuLoader.item ? itemContextMenuLoader.item.opened : false
     readonly property bool tlsTrustPending: TlsTrust.pending
     readonly property var networkConsent: Providers.networkConsent || ({})
@@ -273,8 +303,12 @@ KeyRouter {
                                                                                                                 || providerReviewLoader.item
                                                                                                                 || conflictPrompt.item
                                                                                                                 || navigationTarget
-    backHandler: function () {
-        return root.back()
+    backFirst: function (target) {
+        return target === navigationTarget && !textInputActive && !navBar.menuOpen && (App.callOffPlay()
+                                                                                       || root.callOffNextItem())
+    }
+    backHandler: function (asked) {
+        return root.back(asked === routeStack)
     }
     globalHandler: function (key, phase, repeat, modifiers) {
         return root.globalShortcut(key, phase, repeat, modifiers)
@@ -304,7 +338,12 @@ KeyRouter {
 
     // Playback takes the whole panel; everything else leaves the system's
     // bars visible and stays clear of them.
-    onInterfaceSharesScreenChanged: NativeWindow.setImmersive(!interfaceSharesScreen)
+    onInterfaceSharesScreenChanged: {
+        NativeWindow.setImmersive(!interfaceSharesScreen)
+        // A brightness set with a finger was for the picture.
+        if (interfaceSharesScreen)
+            NativeWindow.setScreenBrightness(-1)
+    }
 
     function refreshKeyboardAvoidance() {
         if (!Qt.inputMethod.visible) {
@@ -638,11 +677,35 @@ KeyRouter {
                 root.preparePlaybackBackNavigation(PlayQueue.currentEntry)
                 root.focusPlayerInput()
             } else if (!miniPlayer.localMinimized && !App.playbackTransition) {
-                root.finishPlaybackBackNavigation()
-                root.navigationTarget = routeStack
-                InputKeys.focus(routeStack)
+                root.playerClosed()
             }
         }
+    }
+
+    function playerClosed() {
+        finishPlaybackBackNavigation()
+        navigationTarget = routeStack
+        InputKeys.focus(routeStack)
+    }
+
+    // The next item covers the screen while it loads, and so does what a group
+    // starts here. Back is about that one, not about the page nobody sees, and
+    // closes the player as it always does: music goes on in the mini player.
+    function callOffNextItem() {
+        const betweenItems = App.playbackTransition
+        if (playerExpanded || miniPlayer.localMinimized || !(betweenItems || App.playbackStarting && busyValue))
+            return false
+        if (miniPlayer.canMinimize) {
+            minimizeAudioPlayback()
+            return true
+        }
+        if (!App.cancelPendingPlayback())
+            return false
+        if (betweenItems) {
+            preparePlaybackBackNavigation(PlayQueue.currentEntry)
+            playerClosed()
+        }
+        return true
     }
 
     function focusPlayerInput() {
@@ -838,7 +901,7 @@ KeyRouter {
             return
         }
         if (action === "fullscreen") {
-            if (!Platform.isTV && !Platform.isAndroid)
+            if (!Platform.isTV && Platform.hasDesktopPointer)
                 NativeWindow.toggleFullScreen()
             return
         }
@@ -938,8 +1001,10 @@ KeyRouter {
             navBar.back()
         if (openMenu.opened)
             openMenu.close()
-        if (textInputActive)
-            releaseTextInput()
+        if (textInputActive && !releaseTextInput()) {
+            Qt.inputMethod.hide()
+            InputKeys.focus(routeStack)
+        }
         fileDropDialog.submitUrls(urls, true)
     }
 
@@ -974,7 +1039,7 @@ KeyRouter {
         return keyboardOpen
     }
 
-    function back() {
+    function back(pageAsked = false) {
         if (conflictPrompt.item)
             return conflictPrompt.item.back()
         if (updateDialog.open)
@@ -1038,51 +1103,14 @@ KeyRouter {
                 root.minimizeAudioPlayback()
                 return true
             }
-            if (root.player.backAllowed) {
+            if (root.player.backAllowed || Platform.touchscreen || (Platform.isTV && App.playbackStarting)) {
                 root.preparePlaybackBackNavigation(PlayQueue.currentIndex >= 0 ? PlayQueue.get(PlayQueue.currentIndex) :
                                                                                  ({}))
                 root.player.stopWithReason("shell-back-fallback", true)
             }
             return true
         }
-        // A Play still on its way would start over whatever Back went to.
-        if (App.callOffPlay())
-            return true
-        if (routeStack.back())
-            return true
-        if (route === "itemDetails") {
-            popRoute(String(routeArgs.returnRoute || "libraryGrid"))
-            return true
-        }
-        if (route === "libraryGrid") {
-            // A genre or studio opened from a title goes back to the title.
-            const below = Router.stack[Router.stack.length - 1]
-            if (below && below.route === "itemDetails")
-                popRoute("home")
-            else
-                goHome()
-            return true
-        }
-        if (route === "home" || (!root.signedIn && !Router.canPop && (route === "addProvider" || route === "accounts")))
-            return backAtRoot()
-        if (Router.canPop) {
-            popRoute(route === "personDetails" ? "itemDetails" : "home")
-            return true
-        }
-        return false
-    }
-
-    function backAtRoot() {
-        if (!backExitsAtRoot)
-            return false
-        if (exitArmedAt > 0 && Date.now() - exitArmedAt <= exitConfirmWindowMs) {
-            exitArmedAt = 0
-            NativeWindow.exitToLauncher()
-            return true
-        }
-        exitArmedAt = Date.now()
-        toast.show("Press back again to exit", toast.briefDurationMs)
-        return true
+        return callOffNextItem() || pageBack.back(pageAsked)
     }
 
     function forward() {
@@ -1108,6 +1136,8 @@ KeyRouter {
     }
 
     function openItemMenu(item, anchorItem, context) {
+        if (Metrics.coarsePointer)
+            NativeWindow.hapticLongPress()
         itemMenuLoaded = true
         return itemContextMenuLoader.item ? itemContextMenuLoader.item.openForItem(item || ({}), anchorItem || null,
                                                                                    context || ({})) : false
@@ -1125,13 +1155,18 @@ KeyRouter {
         Downloads.open(itemId || "", DownloadStatus.about(item))
     }
 
+    readonly property var viewDownloads: () => openDownloads("")
+
     Connections {
         target: Downloads
         function onAnnounced(message) {
-            toast.showAction(message, "View", () => root.openDownloads(""), toast.actionDurationMs, true)
+            // The open list says it itself.
+            if (!Downloads.opened)
+                toast.showAction(message, "View", root.viewDownloads, toast.actionDurationMs, true)
         }
         function onOpenedChanged() {
             if (Downloads.opened) {
+                toast.withdraw(root.viewDownloads)
                 if (!root.downloadsReturnFocus)
                     root.downloadsReturnFocus = root.navigationTarget
             } else {
@@ -1330,6 +1365,8 @@ KeyRouter {
         z: 1000
 
         PointHandler {
+            // The bar shields the page from a finger while a menu is open.
+            enabled: !Metrics.coarsePointer
             acceptedButtons: Qt.LeftButton
             onActiveChanged: if (active) {
                                  if (navBar.moreMenuOpen && !navBar.containsMorePoint(root, point.position.x,
@@ -1374,17 +1411,22 @@ KeyRouter {
                 openFilesAvailable: openMenu.available && !root.playerHoldsScreen
                 downloadsAvailable: !Downloads.empty
                 onDownloadsRequested: root.openDownloads("", navBar)
-                openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
+                openFilesEnabled: !root.openEntryBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left
-                anchors.right: parent.right
+                width: !root.navBarAtSide ? parent.width : root.setupRoute || Providers.startupChoicePending ? 0 :
+                                                                                                               Math.max(Metrics.topBarHeightPx,
+                                                                                                                        Metrics.touchTargetPx
+                                                                                                                        + Metrics.scaled(
+                                                                                                                            10))
                 // Keep this as ordinary geometry. Conditional anchor bindings are
                 // not ordered when the initial compact lane settles to the real
                 // window lane; top and bottom can briefly coexist and leave the
                 // bar stretched across the viewport.
                 y: root.navBarAtBottom ? Math.max(0, parent.height - height) : 0
-                height: root.setupRoute || Providers.startupChoicePending ? 0 : Metrics.topBarHeightPx
-                edge: root.navBarAtBottom ? "bottom" : "top"
+                height: root.setupRoute || Providers.startupChoicePending ? 0 : root.navBarAtSide ? parent.height :
+                                                                                                    Metrics.topBarHeightPx
+                edge: root.navBarAtSide ? "left" : root.navBarAtBottom ? "bottom" : "top"
                 visible: !root.setupRoute && !Providers.startupChoicePending
                 z: 1
                 // Same reason as the height above: the rail marks where you are,
@@ -1412,8 +1454,10 @@ KeyRouter {
                 objectName: "shellRouteStack"
                 anchors.left: parent.left
                 anchors.right: parent.right
-                y: root.navBarAtBottom ? 0 : navBar.height
-                height: Math.max(0, parent.height - navBar.height - miniPlayer.height - tvRemoteMini.height)
+                anchors.leftMargin: root.navBarAtSide ? navBar.width : 0
+                y: root.navBarAtBottom || root.navBarAtSide ? 0 : navBar.height
+                height: Math.max(0, parent.height - (root.navBarAtSide ? 0 : navBar.height) - miniPlayer.height
+                                 - tvRemoteMini.height)
                 route: root.route
                 shell: root
                 startupReady: App.initialized
@@ -1427,6 +1471,7 @@ KeyRouter {
                 objectName: "shellMiniPlayer"
                 anchors.left: parent.left
                 anchors.right: parent.right
+                anchors.leftMargin: root.navBarAtSide ? navBar.width : 0
                 bottomInset: root.navBarAtBottom ? navBar.height : 0
                 player: root.player
                 remote: RemoteTargets
@@ -1504,6 +1549,8 @@ KeyRouter {
         anchors.fill: parent
         active: root.playerExpanded
         canMinimize: miniPlayer.canMinimize
+        dialogOpen: root.overlayInputOwned || root.shortcutsHelpOpen || providerInstallDialog.visible || Boolean(
+                        root.fileDropDialog && root.fileDropDialog.visible)
         mediaInfoVisible: root.mediaInfoVisible
         diagnosticsVisible: root.diagnosticsVisible
         onPlaybackBackRequested: item => root.preparePlaybackBackNavigation(item)
@@ -1643,12 +1690,14 @@ KeyRouter {
 
         Loader {
             id: busyOverlayLoader
+            objectName: "shellBusyOverlay"
             anchors.fill: parent
             z: 40
             // Stepping to the next item is the one case where the busy state should
             // show over the player: the surface is being held deliberately and
             // would otherwise be a frozen last frame with no sign of progress.
-            active: App.playbackTransition || (root.busyValue && !root.playerHoldsScreen)
+            // The mini player has its own word for it and leaves the page alone.
+            active: App.playbackTransition ? root.playerHoldsScreen : root.busyValue && !root.playerHoldsScreen
             asynchronous: true
             source: active ? "BusyOverlay.qml" : ""
 
@@ -1817,7 +1866,8 @@ KeyRouter {
             sourceComponent: DiagnosticsOverlay {
                 route: root.route
                 focusedItemId: RoutePolicy.itemIdFor(root.currentMediaItem())
-                topInset: !root.navBarAtBottom && navBar.visible ? navBar.height + root.safeTopPx : root.safeTopPx
+                topInset: !root.navBarAtBottom && !root.navBarAtSide && navBar.visible ? navBar.height + root.safeTopPx :
+                                                                                         root.safeTopPx
             }
         }
         Rectangle {

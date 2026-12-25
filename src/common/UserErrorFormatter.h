@@ -23,6 +23,7 @@ public:
         Conflict,
         NotFound,
         Unsupported,
+        Track,
         Media,
         UpdateCheck,
         Update,

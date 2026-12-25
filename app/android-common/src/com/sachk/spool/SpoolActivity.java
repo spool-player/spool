@@ -1,10 +1,12 @@
 package com.sachk.spool;
 
+import android.app.UiModeManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
@@ -16,6 +18,14 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
+import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.WindowManager;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -23,8 +33,9 @@ import java.util.List;
 import org.qtproject.qt.android.bindings.QtActivity;
 
 /**
- * The activity takes the launch screen's exit into our own hands, and what
- * other apps ask this one to open.
+ * The activity takes the launch screen's exit into our own hands, takes what
+ * other apps ask this one to open, and does the few things only an activity can
+ * ask of a handset.
  *
  * From Android 12 the platform animates its launch frame away while the
  * activity's window comes up behind it. Both frames here are the same picture,
@@ -34,6 +45,30 @@ import org.qtproject.qt.android.bindings.QtActivity;
  * frame the moment it offers hands over on a single frame instead.
  */
 public class SpoolActivity extends QtActivity {
+    private static VelocityTracker touchTracker;
+    private static volatile float[] liftedTouch = { 0, 0 };
+
+    /** Pixels per second, across and down, at which the last finger lifted. */
+    public static float[] liftedTouchVelocity()
+    {
+        return liftedTouch;
+    }
+
+    /** Qt is told of one move a frame; here is where the finger really went. */
+    @Override public boolean dispatchTouchEvent(MotionEvent event)
+    {
+        if (touchTracker == null)
+            touchTracker = VelocityTracker.obtain();
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN)
+            touchTracker.clear();
+        touchTracker.addMovement(event);
+        if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            touchTracker.computeCurrentVelocity(1000);
+            liftedTouch = new float[] { touchTracker.getXVelocity(), touchTracker.getYVelocity() };
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
     public static String[] mediaAudioRoute(Context context)
     {
         AudioManager manager = context.getSystemService(AudioManager.class);
@@ -73,8 +108,7 @@ public class SpoolActivity extends QtActivity {
         return "";
     }
 
-    @Override
-    public void onCreate(Bundle savedInstanceState)
+    @Override public void onCreate(Bundle savedInstanceState)
     {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // Registered before the base class starts anything, so the platform
@@ -84,13 +118,11 @@ public class SpoolActivity extends QtActivity {
         super.onCreate(savedInstanceState);
         // A restored activity, or one reopened from the recents list, still
         // carries the intent it was first started with.
-        if (savedInstanceState == null
-            && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)
+        if (savedInstanceState == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)
             requestOpen(getIntent());
     }
 
-    @Override
-    public void onNewIntent(Intent intent)
+    @Override public void onNewIntent(Intent intent)
     {
         super.onNewIntent(intent);
         requestOpen(intent);
@@ -196,5 +228,129 @@ public class SpoolActivity extends QtActivity {
         } catch (UnsatisfiedLinkError notLoaded) {
             // The app takes what is waiting when it starts.
         }
+    }
+
+    /** The way back into the app that belongs to this kind of device. */
+    static Intent launchIntent(Context context)
+    {
+        PackageManager packages = context.getPackageManager();
+        UiModeManager modes = context.getSystemService(UiModeManager.class);
+        boolean television = packages.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+            || (modes != null && modes.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION);
+        Intent launch = television ? packages.getLeanbackLaunchIntentForPackage(context.getPackageName()) : null;
+        return launch != null ? launch : packages.getLaunchIntentForPackage(context.getPackageName());
+    }
+
+    // Qt keeps a Back callback registered for as long as the activity is up,
+    // and while there is one the system cannot show where Back leads. Where it
+    // leads out of the app, Qt's is taken away and the system does it all: the
+    // preview of the home screen under the finger, and the leaving.
+    private OnBackInvokedCallback qtBack;
+    private boolean takingQtBack;
+    private boolean backLeavesApp;
+
+    @Override public OnBackInvokedDispatcher getOnBackInvokedDispatcher()
+    {
+        OnBackInvokedDispatcher system = super.getOnBackInvokedDispatcher();
+        if (!takingQtBack)
+            return system;
+        return new OnBackInvokedDispatcher() {
+            @Override public void registerOnBackInvokedCallback(int priority, OnBackInvokedCallback callback)
+            {
+                qtBack = callback;
+            }
+
+            @Override public void unregisterOnBackInvokedCallback(OnBackInvokedCallback callback)
+            {
+                system.unregisterOnBackInvokedCallback(callback);
+            }
+        };
+    }
+
+    @Override protected void onResume()
+    {
+        takingQtBack = Build.VERSION.SDK_INT >= 33;
+        super.onResume();
+        takingQtBack = false;
+        applyBack();
+    }
+
+    private void applyBack()
+    {
+        if (Build.VERSION.SDK_INT < 33 || qtBack == null)
+            return;
+        OnBackInvokedDispatcher system = super.getOnBackInvokedDispatcher();
+        system.unregisterOnBackInvokedCallback(qtBack);
+        if (!backLeavesApp)
+            system.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, qtBack);
+    }
+
+    public void setBackLeavesApp(boolean leaves)
+    {
+        runOnUiThread(() -> {
+            backLeavesApp = leaves;
+            applyBack();
+        });
+    }
+
+    // Back from a navigation button or a keyboard is a key as well. Once the
+    // system has answered it through the callback it passes the key on anyway,
+    // marked as cancelled, which Qt does not read: one Back would close two
+    // things. So the press waits for its release to say which it was. Before
+    // Android 13 there is no callback, and the press goes straight through.
+    private KeyEvent heldBack;
+
+    protected boolean backMayBeAnswered()
+    {
+        return Build.VERSION.SDK_INT >= 33;
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event)
+    {
+        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK || !backMayBeAnswered())
+            return super.dispatchKeyEvent(event);
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (event.getRepeatCount() == 0)
+                heldBack = new KeyEvent(event);
+            return true;
+        }
+        KeyEvent press = heldBack;
+        heldBack = null;
+        if (!event.isCanceled() && press != null) {
+            super.dispatchKeyEvent(press);
+            super.dispatchKeyEvent(event);
+        }
+        return true;
+    }
+
+    // The system keeps an app that was opened from the home screen and finishes
+    // one that was not, such as from the installer. Music and the viewer's
+    // place should outlast Back either way.
+    @Override public void finishAfterTransition()
+    {
+        if (!backLeavesApp || !moveTaskToBack(true))
+            super.finishAfterTransition();
+    }
+
+    public void hapticLongPress()
+    {
+        runOnUiThread(() -> getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
+    }
+
+    /** What the slider in the shade says, close enough to start a drag from. */
+    public float systemBrightness()
+    {
+        return Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128) / 255f;
+    }
+
+    public void setScreenBrightness(float level)
+    {
+        runOnUiThread(() -> {
+            WindowManager.LayoutParams attributes = getWindow().getAttributes();
+            // Zero is a black panel on some handsets.
+            attributes.screenBrightness = level < 0 ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                                                    : Math.max(0.01f, Math.min(1f, level));
+            getWindow().setAttributes(attributes);
+        });
     }
 }

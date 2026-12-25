@@ -63,7 +63,8 @@ FocusScope {
     readonly property bool posterCard: cardKind === "poster" || cardKind === "person"
     readonly property bool squareCard: cardKind === "square"
     readonly property real cardAspect: squareCard ? 1 : posterCard ? 1.5 : 9 / 16
-    readonly property int headerHeight: Metrics.scaled(44)
+    readonly property int headerHeight: Math.max(moveMode || hasHeaderAction ? Metrics.touchTargetPx : 0, Metrics.scaled(
+                                                     44))
     readonly property int cardHeight: Math.round(cardWidth * cardAspect + Metrics.scaled(60))
     readonly property int focusPadding: Math.max(2, Metrics.scaled(2))
     readonly property int pageStep: Math.max(1, Math.floor((listView.width + cardGap) / (cardWidth + cardGap)))
@@ -498,6 +499,7 @@ FocusScope {
             useSeriesPoster: root.useSeriesPoster
             preferEpisodeTitle: root.preferEpisodeTitle
             focused: root.keyboardFocusActive && root.focusVisible && card.index === listView.currentIndex
+            pressed: cardTap.showPressed && cardTap.pressedIndex === card.index
             moving: (root.moveMode && card.index === root.currentIndex) || (root.dragActive && card.index
                                                                             === root.dragTargetIndex)
             opacity: root.dragActive && card.index === root.dragSourceIndex ? 0.3 : 1
@@ -517,7 +519,7 @@ FocusScope {
 
         anchors.top: parent.top
         height: root.headerHeight
-        title: root.moveMode ? "Move · Left/Right · OK or Back to finish" : root.title
+        title: root.moveMode ? Metrics.coarsePointer ? "Move" : "Move · Left/Right · OK or Back to finish" : root.title
         badgeIcon: root.headerBadge ? root.headerBadge.iconUrl : ""
         badgeText: root.headerBadge ? String(root.headerBadge.text || "") : ""
     }
@@ -546,7 +548,8 @@ FocusScope {
         anchors.right: parent.right
         height: root.headerHeight
         spacing: Metrics.scaled(4)
-        visible: !root.moveMode && root.count > root.pageStep
+        // A finger pages by swiping, and a phone needs the width for the title.
+        visible: !root.moveMode && !Metrics.mobileLayout && root.count > root.pageStep
 
         IconButton {
             width: root.headerHeight
@@ -672,6 +675,9 @@ FocusScope {
 
         // Removing cards must not leave the row a stale pending card.
         PendingRowGuard {}
+        TouchScroll {
+            view: listView
+        }
 
         highlightFollowsCurrentItem: true
         highlightMoveDuration: 16
@@ -711,11 +717,11 @@ FocusScope {
             height: listView.height
             z: 3
 
-            TapHandler {
+            TouchTapHandler {
+                id: cardTap
                 enabled: !root.moveMode
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                gesturePolicy: TapHandler.DragThreshold
-                longPressThreshold: 0.52
+                longPressThreshold: Metrics.longPressSeconds
                 property int pressedIndex: -1
                 property string pressedIdentity: ""
                 property bool pressedWhileMoving: false
@@ -745,7 +751,7 @@ FocusScope {
                         root.shell.finishItemMenuOpeningGesture()
                     }
                 }
-                onTapped: (eventPoint, button) => {
+                onActivated: (eventPoint, button) => {
                     if (held || pressedWhileMoving || listView.moving || !stillPressedCard())
                         return
                     root.pointerSelected()

@@ -282,6 +282,10 @@ SPOOL_TEST_MAIN("portable-provider")
         "a play the viewer opened resolves with exactly the arguments it had before autoAdvance");
     QCoro::waitFor(provider->playback()->resolvePlayback(film, false, true));
     require(lastArgs().value("autoAdvance") == true, "a play Spool moved on to says so");
+    const auto chosen = QCoro::waitFor(provider->playback()->resolvePlayback(film, false, false, { 2, -1 }));
+    require(lastArgs().value("audioStreamIndex") == 2 && lastArgs().value("subtitleStreamIndex") == -1
+            && chosen.requestedStreams == StreamChoice { 2, -1 },
+        "the chosen tracks reach the source by their numbers, Off included");
 
     // Reports: what a source without the new fields is sent, and what `{}` does.
     configure("report", { { "result", QVariantMap {} } });

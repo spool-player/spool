@@ -9,8 +9,13 @@ FocusScope {
     property var activeTarget: null
     property bool textInputActive: false
     property bool backspaceNavigatesInTextInput: false
+    // Tells a sheet, which moves above everything, how far up it may go.
+    readonly property bool routesKeys: true
     property bool webOsScanCodes: false
     property bool tvOsRemote: false
+    // What Back closes ahead of the page or bar in `target`.
+    property var backFirst: null
+    // What is left once `target` had no use for it. Is told whom it asked.
     property var backHandler: null
     property var globalHandler: null
     property var shortcutsHelp: null
@@ -208,6 +213,19 @@ FocusScope {
                            }, key, "release", false)
     }
 
+    // Steps out of the field being typed into. False when no field had
+    // anything to step out to: the walk ends here, short of the router, whose
+    // own function of this name it would otherwise call without end.
+    function releaseTextInput() {
+        let item = router.Window.window ? router.Window.window.activeFocusItem : null
+        while (item && item !== router) {
+            if (item.releaseTextInput && item.releaseTextInput())
+                return true
+            item = item.parent
+        }
+        return false
+    }
+
     function backspaceNavigates() {
         if (textInputActive)
             return backspaceNavigatesInTextInput
@@ -375,11 +393,14 @@ FocusScope {
             return claimed
         }
         const target = inputTarget
-        let claimed = router.deliver(target, Qt.Key_Back, phase, repeat)
-        if (!claimed && target && target.back)
+        let asked = null
+        let claimed = Boolean(backFirst && backFirst(target)) || router.deliver(target, Qt.Key_Back, phase, repeat)
+        if (!claimed && target && target.back) {
+            asked = target
             claimed = Boolean(target.back())
+        }
         if (!claimed && backHandler)
-            claimed = Boolean(backHandler())
+            claimed = Boolean(backHandler(asked))
         if (phase !== "release")
             backClaimed = claimed
         return claimed
@@ -474,7 +495,9 @@ FocusScope {
             }
             return dispatchNormalized(event, key, phase, repeat)
         }
-        Metrics.keyboardFocusActive = true
+        // A handset's Back is a gesture, not a keyboard being picked up.
+        if (!(Metrics.coarsePointer && key === Qt.Key_Back))
+            Metrics.keyboardFocusActive = true
         return dispatchNormalized(event, key, phase, repeat || pressContinuesHold(key))
     }
 

@@ -22,13 +22,17 @@
 #include "provider/SourceHub.h"
 
 #include <QElapsedTimer>
+#include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include <algorithm>
 #include <clocale>
@@ -64,7 +68,7 @@ public:
     QString account;
     int errorToasts = 0;
 
-    explicit Fixture(bool reporting = true, bool secondSource = false)
+    explicit Fixture(bool reporting = true, bool secondSource = false, const QString& origin = {})
     {
         require(directory.isValid(), "fixture directory");
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -80,6 +84,8 @@ public:
         if (!reporting)
             capabilities.removeAt(capabilities.toVariantList().indexOf(QStringLiteral("reporting")));
         manifest.insert(QStringLiteral("capabilities"), capabilities);
+        if (!origin.isEmpty())
+            manifest.insert(QStringLiteral("origins"), QJsonArray { origin });
         package.files[QStringLiteral("manifest.json")] = QJsonDocument(manifest).toJson();
         package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
@@ -93,7 +99,7 @@ export function createSource(configuration, sourceHost) {
     // Replies the test holds back, by call ('items:m1', 'resolve:m1'), so it
     // decides which of two requests finishes first.
     const held = {};
-    let media = '';
+    let media = '', playable = [];
     function gated(call, reply) {
         if (!held[call])
             return reply();
@@ -131,12 +137,15 @@ export function createSource(configuration, sourceHost) {
             return {};
         },
         libraries() {
-            if (listing === 'failed') throw new Error('offline');
-            return {items: listing === 'empty' ? [] : [{id: 'films', title: 'Films', collectionType: 'movies'}]};
+            return gated('libraries', () => {
+                if (listing === 'failed') throw new Error('offline');
+                return {items: listing === 'empty' ? [] : [{id: 'films', title: 'Films', collectionType: 'movies'}]};
+            });
         },
         setMissingPage(args) { missingPage = args.enabled; return {}; },
         browse(args) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
+            if (offline) throw new Error('offline');
             const all = Object.values(items).filter(item => item.type !== 'TvChannel');
             if (missingPage) return {items: [], total: all.length, exhausted: true};
             const start = Number(args.offset || args.cursor || 0);
@@ -197,7 +206,7 @@ export function createSource(configuration, sourceHost) {
                 waiting[call] = held[call].length;
             return {reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
-        details(args) { return asAsked('details', () => ({item: items[args.itemId]})); },
+        details(args) { return gated('details:' + args.itemId, () => asAsked('details', () => ({item: items[args.itemId]}))); },
         played(args) {
             return gated('played:' + args.itemId, () => { played.push(args.itemId); return {}; });
         },
@@ -220,15 +229,17 @@ export function createSource(configuration, sourceHost) {
         },
         setMedia(args) {
             media = args.url;
-            items.m1.type = 'Audio';
+            playable = args.items;
+            if (args.music)
+                playable.forEach(id => items[id].type = 'Audio');
             return {};
         },
         resolve(args) {
             starts.push(args.positionTicks);
             advances.push(args.itemId + (args.autoAdvance ? ' advance' : ''));
             resolved.push(args.itemId + '@' + String(args.positionTicks));
-            if (media && args.itemId === 'm1')
-                return {url: media, playMethod: 'DirectPlay'};
+            if (media && playable.includes(args.itemId))
+                return {url: media, playMethod: 'DirectPlay', streams: [{index: 0, type: 'Audio'}]};
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
             return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
@@ -387,9 +398,15 @@ export function createSource(configuration, sourceHost) {
         return stats().value(QStringLiteral("reports")).toStringList();
     }
 
-    void setMedia(const QString& url)
+    // A Play that did not come to anything says why in a dialog of its own.
+    bool toldWhy() const
     {
-        QCoro::waitFor(hub->call(account, "setMedia", { { "url", url } }));
+        return !app->property("playProblem").toMap().isEmpty();
+    }
+
+    void setMedia(const QString& url, const QStringList& items = { QStringLiteral("m1") }, bool music = true)
+    {
+        QCoro::waitFor(hub->call(account, "setMedia", { { "url", url }, { "items", items }, { "music", music } }));
     }
 
     QString enableAudio()
@@ -828,6 +845,258 @@ void itemChangesRefreshOpenDetails()
     f.changeItems({ QStringLiteral("m2") });
     waitUntil([&] { return f.app->content()->detailItem().title == QStringLiteral("Renamed"); },
         "the open details follow the change");
+}
+
+// Pulling Home down fetches it again, though everything on it has loaded.
+void pullingHomeDownReloadsIt()
+{
+    Fixture f;
+    const auto reads = [&f] { return f.stats().value(QStringLiteral("reads")).toInt(); };
+    auto *home = f.app->home();
+    waitUntil([&] { return !home->loading() && reads() > 0; }, "Home loads");
+    const int before = reads();
+    f.position(100'000'000);
+    f.app->goHome();
+    turn(300);
+    require(reads() == before, "coming back to a loaded Home asks for nothing");
+    f.app->refreshHome();
+    require(home->loading(), "the pull is seen to be under way");
+    waitUntil([&] { return !home->loading(); }, "the refresh ends");
+    require(reads() > before && home->resumeItems()->rowCount() == 1, "a refresh shows what is new on the server");
+
+    f.position(100'000'000, true);
+    f.app->refreshHome();
+    waitUntil([&] { return !home->loading(); }, "a refresh that fails ends too");
+    require(home->resumeItems()->rowCount() == 1, "and keeps the row it could not replace");
+}
+
+// A playlist or a folder belongs to no library, and is refreshed all the same.
+void refreshOfflineKeepsTheListing()
+{
+    Fixture f;
+    f.openLibrary();
+    f.app->content()->loadItemDetail(f.scoped(QStringLiteral("m2")));
+    waitUntil([&] { return !f.app->content()->detailItem().title.isEmpty(); }, "the film with the genre opens");
+    f.app->openNamedCollection(QStringLiteral("genre"), QStringLiteral("Drama"), QStringLiteral("movies"));
+    waitUntil([&] { return !f.app->browse()->loadingMore() && f.app->browse()->rowCount() > 0; }, "the listing shows");
+    const int rows = f.app->browse()->rowCount();
+    f.position(0, true);
+    f.app->refreshLibrary();
+    require(f.app->browse()->rowCount() == rows, "the listing stays while it is fetched again");
+    waitUntil([&] { return !f.app->browse()->loadingMore(); }, "the refresh fails");
+    require(f.app->browse()->rowCount() == rows, "a refresh without a connection keeps what is there");
+}
+
+// Back while something is on its way to playing calls it off, whichever step
+// it has reached, and leaves a stream that is only changing alone.
+void backCallsOffAPendingPlay()
+{
+    for (const QString step : { QStringLiteral("details:m1"), QStringLiteral("resolve:m1") }) {
+        Fixture f;
+        f.hold(step);
+        require(!f.app->cancelPendingPlayback(), "with nothing pending Back is not taken");
+        f.app->playItemId(f.scoped(QStringLiteral("m1")));
+        waitUntil([&] { return f.heldCalls(step) == 1; }, "the server is slow to answer");
+        require(f.app->cancelPendingPlayback() && !f.busy(), "Back ends the wait");
+        f.release(step);
+        turn(300);
+        require(!f.busy() && !f.player->sessionActive() && f.errorToasts == 0 && !f.toldWhy(),
+            "the late answer starts nothing");
+    }
+
+    // Between two items, with the player already gone.
+    Fixture f;
+    MovieGridModel model { nullptr };
+    model.setMovies(f.movies(2));
+    f.app->playModel(&model, false);
+    waitUntil([&] { return f.toldWhy(); }, "the first item ends");
+    f.hold(QStringLiteral("resolve:m1"));
+    emit f.player->playbackStopped(f.scoped(QStringLiteral("m0")), 600'000'000, true, true, 0, true);
+    waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "the next item is being resolved");
+    require(f.app->cancelPendingPlayback(), "Back is taken between items");
+    require(!f.app->property("playbackTransition").toBool() && !f.busy(), "and ends the gap");
+    f.release(QStringLiteral("resolve:m1"));
+    turn(300);
+    require(f.errorToasts == 0 && !f.player->sessionActive(), "the next item does not come after it");
+    require(f.queue().size() == 2, "and the queue is still there");
+
+    // What a group plays next opens here on the group's word.
+    Fixture g;
+    g.app->group()->joinGroup(g.scoped("room"));
+    waitUntil([&] { return g.app->group()->enabled(); }, "the fixture joins the group");
+    g.app->playQueue()->playNow(g.movies(2), 1, false);
+    g.hold(QStringLiteral("resolve:m1"));
+    emit g.app->group()->queuePlaybackRequested(0);
+    waitUntil([&] { return g.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "the group's next film is resolved");
+    require(g.app->cancelPendingPlayback() && !g.busy(), "Back is taken there too");
+    g.release(QStringLiteral("resolve:m1"));
+    turn(300);
+    require(!g.player->sessionActive() && !g.toldWhy(), "nothing plays here");
+    // That the group stops waiting for it is GroupPlaybackControllerTest's.
+    require(g.app->group()->enabled() && g.queue().size() == 2, "and the member and the queue stay in the group");
+}
+
+// The library list and a page of films were asked for before the play, and
+// answer while it is still being negotiated. They say nothing about the play.
+void otherRepliesLeaveAPendingPlay()
+{
+    for (const QString reply : { QStringLiteral("libraries"), QStringLiteral("browse") }) {
+        Fixture f;
+        f.openLibrary();
+        f.hold(reply);
+        f.hold(QStringLiteral("resolve:m1"));
+        if (reply == QStringLiteral("browse"))
+            f.app->refreshLibrary();
+        else
+            f.app->refreshHome();
+        waitUntil([&] { return f.heldCalls(reply) == 1; }, "the list is asked for");
+        f.app->playItemId(f.scoped(QStringLiteral("m1")));
+        waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "the film is being negotiated");
+        f.release(reply);
+        turn(300);
+        require(f.busy(), "the list's reply leaves the film's message up");
+        require(f.app->cancelPendingPlayback() && !f.busy(), "and Back still calls the film off");
+        f.release(QStringLiteral("resolve:m1"));
+        turn(300);
+        require(!f.player->sessionActive() && f.errorToasts == 0 && !f.toldWhy(), "so it does not start later");
+    }
+}
+
+// Negotiated is not playing yet: the first bytes of the file can take seconds.
+void backCallsOffAPlayUntilItsFirstPicture()
+{
+    QTcpServer origin;
+    require(origin.listen(QHostAddress::LocalHost), "the slow server listens");
+    const QString address = QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort());
+    Fixture f(true, false, address);
+    QFile audio(QUrl(f.enableAudio()).toLocalFile());
+    require(audio.open(QIODevice::ReadOnly), "the audio reads");
+    const QByteArray body = audio.readAll();
+    QList<QPointer<QTcpSocket>> waiting;
+    QObject::connect(&origin, &QTcpServer::newConnection, &origin, [&] {
+        while (auto *socket = origin.nextPendingConnection())
+            waiting.append(socket);
+    });
+    const auto playSlowly = [&] {
+        waiting.clear();
+        f.app->playItemId(f.scoped(QStringLiteral("m1")));
+        waitUntil([&] { return f.player->sessionActive() && !waiting.isEmpty(); }, "the player waits for the file");
+    };
+    f.setMedia(address + QStringLiteral("/slow.wav"));
+
+    playSlowly();
+    require(f.app->cancelPendingPlayback(), "Back calls off a film whose file has not come");
+    require(!f.player->sessionActive() && !f.player->visible(), "and the player goes");
+    require(!f.app->cancelPendingPlayback(), "once");
+
+    playSlowly();
+    const auto answer = [&](QTcpSocket *socket) {
+        socket->write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: " + QByteArray::number(body.size())
+            + "\r\nConnection: close\r\n\r\n" + body);
+        socket->disconnectFromHost();
+    };
+    waitUntil(
+        [&] {
+            for (auto& socket : waiting) {
+                if (socket && socket->bytesAvailable() > 0) {
+                    socket->readAll();
+                    answer(socket);
+                }
+            }
+            return f.player->fileLoaded() && f.player->sampledPositionSeconds().value_or(0) > 0;
+        },
+        "the file comes and plays");
+    require(!f.app->cancelPendingPlayback() && f.player->sessionActive(), "what plays is no longer on its way");
+    f.app->stopPlayback();
+}
+
+// A swipe over the picture is about what is on now: the next episode as well,
+// but not the film after the player was closed.
+void levelsForNowEndWithThePlayer()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { QStringLiteral("m1"), QStringLiteral("m2") });
+    f.player->setVolume(70);
+    f.player->setMuted(true);
+    f.remotePlay({ QStringLiteral("m1"), QStringLiteral("m2") }, QStringLiteral("now"));
+    waitUntil([&] { return f.current() == QStringLiteral("m1") && f.player->positionSeconds() > 0; }, "m1 plays");
+
+    // The player answers for each step of a swipe, later than the next one.
+    QList<int> heard;
+    const auto listening = QObject::connect(
+        f.player.get(), &PlayerController::volumeChanged, f.player.get(), [&] { heard.append(f.player->volume()); });
+    for (int level = 60; level >= 30; --level) {
+        f.player->setLevelsForNow(level, false);
+        QThread::msleep(5);
+    }
+    turn(200);
+    QObject::disconnect(listening);
+    require(std::is_sorted(heard.crbegin(), heard.crend()) && f.player->volume() == 30 && !f.player->muted(),
+        "an answer to an earlier step takes nothing back");
+
+    f.player->seek(f.player->durationSeconds() - 0.5);
+    waitUntil([&] { return f.current() == QStringLiteral("m2") && f.player->fileLoaded(); }, "m2 follows by itself");
+    turn(200);
+    require(f.player->volume() == 30 && !f.player->muted(), "the next one is as loud");
+    f.app->stopPlayback();
+    waitUntil([&] { return f.player->volume() == 70 && f.player->muted(); }, "closing the player ends it");
+
+    // So does a next one that cannot be played: the player closes then.
+    f.remotePlay({ QStringLiteral("m1"), QStringLiteral("m3") }, QStringLiteral("now"));
+    waitUntil([&] { return f.current() == QStringLiteral("m1") && f.player->positionSeconds() > 0; }, "m1 plays");
+    f.player->setLevelsForNow(30, false);
+    f.player->seek(f.player->durationSeconds() - 0.5);
+    waitUntil([&] { return !f.player->visible() && f.player->volume() == 70; }, "m3 fails and the player closes");
+
+    // Anything set elsewhere is meant to stay, for the part it sets.
+    f.app->playItemId(f.scoped(QStringLiteral("m1")));
+    waitUntil([&] { return f.player->fileLoaded() && !f.busy(); }, "m1 plays again");
+    f.player->setLevelsForNow(20, false);
+    f.player->setVolume(55);
+    f.app->stopPlayback();
+    waitUntil([&] { return !f.player->sessionActive() && f.player->muted(); }, "the mute comes back");
+    turn(100);
+    require(f.player->volume() == 55, "the volume somebody chose stays");
+
+    // Also when it is what the swipe had already reached.
+    f.app->playItemId(f.scoped(QStringLiteral("m1")));
+    waitUntil([&] { return f.player->fileLoaded() && !f.busy(); }, "m1 plays once more");
+    f.player->setLevelsForNow(20, false);
+    int asked = 0;
+    const auto asking
+        = QObject::connect(f.player.get(), &PlayerController::volumeRequested, f.player.get(), [&] { ++asked; });
+    f.player->setVolume(20);
+    QObject::disconnect(asking);
+    require(asked == 1, "a swipe still going on hears of it");
+    f.app->stopPlayback();
+    waitUntil([&] { return !f.player->sessionActive() && f.player->muted(); }, "the mute comes back again");
+    turn(100);
+    require(f.player->volume() == 20, "and stays");
+}
+
+void backLeavesTheCurrentStreamAlone()
+{
+    Fixture f;
+    f.enableAudio();
+    f.app->playItemId(f.scoped(QStringLiteral("m1")));
+    waitUntil([&] { return f.player->fileLoaded() && !f.app->playbackStarting(); }, "music plays");
+    f.setMedia({});
+    f.hold(QStringLiteral("resolve:m1"));
+    f.app->selectStreamingQuality(1'000'000, 0);
+    waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "its quality is changing");
+    require(!f.app->cancelPendingPlayback() && f.player->sessionActive(), "Back is not about the music's quality");
+    f.release(QStringLiteral("resolve:m1"));
+    waitUntil([&] { return !f.busy(); }, "the change ends");
+
+    // Something else being looked up behind it is called off; the music is not.
+    f.hold(QStringLiteral("details:m2"));
+    f.app->playItemId(f.scoped(QStringLiteral("m2")));
+    waitUntil([&] { return f.heldCalls(QStringLiteral("details:m2")) == 1; }, "a film is looked up");
+    require(f.app->cancelPendingPlayback() && !f.busy() && f.player->sessionActive(), "the music plays on");
+    f.release(QStringLiteral("details:m2"));
+    turn(300);
+    require(f.current() == QStringLiteral("m1") && f.player->sessionActive(), "and stays what is playing");
+    f.app->stopPlayback();
 }
 
 // A change that carries the item's state needs no fetch; one that does not, or
@@ -2169,6 +2438,57 @@ void lifecycle(QGuiApplication& application)
         "application exit stops playback and drains the held stop");
 }
 
+void sleepTimerDeadlines()
+{
+    PlaybackStopPolicy timer;
+    require(timer.setDuration(240, 1000) && !timer.setDuration(241, 1000), "the longest preset is four hours");
+    require(timer.extend(2250) && timer.remainingSeconds(2250) == 15299, "add fifteen minutes to the running timer");
+    require(!timer.takeExpired(15300999) && !timer.extend(15301000) && timer.takeExpired(15301000),
+        "extension keeps the original fractional second and cannot revive an expired timer");
+    require(!timer.extend(0) && timer.setAfterCurrent("item") && !timer.extend(0) && timer.takeCompleted("item"),
+        "only elapsed-time timers can be extended");
+}
+
+void episodeDelays()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(),
+        { QStringLiteral("m0"), QStringLiteral("m1"), QStringLiteral("m2"), QStringLiteral("m3") }, false);
+    auto items = f.movies(4);
+    for (int i = 0; i < 3; ++i) {
+        items[i].itemType = "Episode";
+        items[i].seriesId = f.scoped(i < 2 ? "series" : "another");
+    }
+    f.app->playQueue()->playNow(items, 0);
+    const auto start = [&](int index) {
+        f.app->playQueueItem(index);
+        waitUntil([&] { return f.player->fileLoaded() && f.player->playbackItemId() == items[index].id; },
+            "the next file loads");
+    };
+    start(0);
+    f.player->setFileAudioDelayMs(125);
+    f.player->setSubtitleDelayMs(-350);
+    start(1);
+    require(f.player->fileAudioDelayMs() == 125 && f.player->subtitleDelayMs() == -350,
+        "both delays follow episodes of one series");
+    f.app->stopPlayback();
+    start(0);
+    require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "stopping ends the session");
+    f.player->setFileAudioDelayMs(90);
+    f.player->setSubtitleDelayMs(-220);
+    f.player->seek(59.5);
+    waitUntil([&] { return f.player->fileLoaded() && f.player->playbackItemId() == items[1].id; },
+        "the first episode ends and the second starts");
+    require(f.player->fileAudioDelayMs() == 90 && f.player->subtitleDelayMs() == -220,
+        "automatic advance keeps both delays after the previous player closes");
+    start(2);
+    require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "another series starts in sync");
+    f.player->setFileAudioDelayMs(-50);
+    f.player->setSubtitleDelayMs(100);
+    start(3);
+    require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "a film starts in sync");
+}
+
 void failedQualityChangeKeepsPlaying()
 {
     Fixture f;
@@ -2196,17 +2516,22 @@ void retryUsesTrackDefaults(bool failLoad)
 {
     Fixture f;
     const auto media = f.enableAudio();
+    f.setMedia(media, { QStringLiteral("m1"), QStringLiteral("m2") });
+    // What another film played says nothing about this one.
+    f.app->playItemId(f.scoped("m2"));
+    waitUntil([&] { return f.player->fileLoaded() && !f.busy(); }, "another film plays");
+    f.player->awaitTracks({ 3, 7 });
     f.setMedia(failLoad ? QUrl::fromLocalFile(f.directory.filePath("missing.wav")).toString() : QString());
     f.set("m1", { { "played", true } });
-    emit f.player->streamSelectionChanged(3, 7);
     f.app->playQueue()->playNow(f.movies(2), 1, false);
     f.app->playQueueItem(1);
     waitUntil([&] { return !f.retryMessage().isEmpty(); }, "failed negotiation or load offers retry");
     f.setMedia(media);
     f.app->retryPlayback();
-    waitUntil([&] { return f.player->sessionActive(); }, "the retry negotiates successfully");
+    waitUntil([&] { return f.player->sessionActive() && f.player->playbackItemId() == f.scoped("m1"); },
+        "the retry negotiates successfully");
     const auto& session = AppControllerTestAccess::session(*f.player);
-    require(!session.restoreStreamSelection && session.audioStreamIndex == -1 && session.subtitleStreamIndex == -1,
+    require(!session.restoreStreams.any() && session.audioStreamIndex == -1 && session.subtitleStreamIndex == -1,
         "retry before track selection leaves both indexes to defaults and remembered preferences");
     require(session.played, "a session knows the mark its item had");
     f.app->stopPlayback();
@@ -2260,7 +2585,7 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
 
     // A break further into the same item supersedes its original resume point.
     emit f.player->playbackLoadFailed(
-        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Stream lost"), false, -1, -1, std::nullopt);
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Stream lost"), false, std::nullopt);
     require(!f.app->playbackRetrying() && !f.retryMessage().isEmpty(), "a broken stream offers a manual retry");
     require(QMetaObject::invokeMethod(f.app.get(), "retryPlayback"), "AppController exposes retryPlayback()");
     waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "manual retry re-resolves the failed item");
@@ -2277,7 +2602,7 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
         = QObject::connect(f.app.get(), &AppController::toastMessage, [&](const QString&, bool) { ++extraToasts; });
     f.hold(QStringLiteral("resolve:m1"));
     emit f.player->playbackLoadFailed(
-        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Unsupported codec"), true, -1, -1, std::nullopt);
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Unsupported codec"), true, std::nullopt);
     waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "codec fallback auto-retry started");
     require(f.app->property("playbackRetrying").toBool(), "playbackRetrying is true while Spool retries on its own");
     QObject::disconnect(notice);
@@ -2350,6 +2675,8 @@ SPOOL_TEST_MAIN("app-controller")
         db = {};
         QSqlDatabase::removeDatabase("startup-read");
     }
+    sleepTimerDeadlines();
+    episodeDelays();
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();
@@ -2360,6 +2687,13 @@ SPOOL_TEST_MAIN("app-controller")
     editedPlaylistRefreshesInPlace();
     backShowsTheListingLeft();
     itemChangesRefreshOpenDetails();
+    pullingHomeDownReloadsIt();
+    refreshOfflineKeepsTheListing();
+    backCallsOffAPendingPlay();
+    otherRepliesLeaveAPendingPlay();
+    backCallsOffAPlayUntilItsFirstPicture();
+    backLeavesTheCurrentStreamAlone();
+    levelsForNowEndWithThePlayer();
     sourceStatesReplaceFetches();
     sourceStatesRefreshTheGridTheyDecide();
     stateReachesEveryCopy();

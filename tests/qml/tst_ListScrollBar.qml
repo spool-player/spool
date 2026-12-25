@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../qml/primitives" as Primitives
+import "../../qml/theme"
 
 TestCase {
     id: testCase
@@ -55,6 +56,35 @@ TestCase {
         grid.model = 400
         grid.contentY = 0
         testCase.delegatePresses = 0
+    }
+    function cleanup() {
+        Metrics.coarsePointer = false
+    }
+
+    // A finger moves the list itself: the bar only tells where it is.
+    function test_underAFingerItShowsOnlyWhileMoving() {
+        const handle = findChild(bar, "scrollBarHandle")
+        const track = findChild(bar, "scrollBarTrack")
+        compare(handle.color, Theme.accent)
+        verify(track.visible)
+        Metrics.coarsePointer = true
+        tryCompare(handle, "opacity", 0, 2000)
+        verify(!track.visible)
+        verify(handle.width <= 4, "thin, got " + handle.width)
+        verify(!Qt.colorEqual(handle.color, Theme.accent), "neutral")
+
+        grid.flick(0, -1500)
+        tryCompare(handle, "opacity", 1)
+        tryVerify(() => !grid.moving, 5000)
+        tryCompare(handle, "opacity", 0, 2000)
+
+        const before = grid.contentY
+        testCase.delegatePresses = 0
+        mouseClick(grid, barX(), 300)
+        compare(testCase.delegatePresses, 1, "a row under it gets the tap")
+        compare(grid.contentY, before)
+        Metrics.coarsePointer = false
+        compare(handle.opacity, 1, "a mouse has its bar back")
     }
 
     function test_pressOnEmptyTrackJumpsAndDoesNotReachDelegates() {

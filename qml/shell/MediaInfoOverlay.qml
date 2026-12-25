@@ -436,5 +436,9 @@ OverlayDialog {
                 }
             }
         }
+
+        TouchScroll {
+            view: infoFlick
+        }
     }
 }

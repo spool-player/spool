@@ -302,6 +302,189 @@ TestCase {
         Spool.Platform.isTV = wasTV
     }
 
+    // The shell with its startup screen gone, on a television or a phone.
+    property var platformBefore: null
+    property string routeBefore: ""
+    // What the shell of a phone leaves behind.
+    property var metricsBefore: []
+    function openShell(phone) {
+        tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
+        platformBefore = [Spool.Platform.isTV, Spool.Platform.isMobile, Spool.Platform.hasDesktopPointer]
+        routeBefore = Router.route
+        metricsBefore = ["mobileLayout", "coarsePointer", "baselinePx", "keyboardFocusActive"].map(name => [name,
+        Metrics[name]])
+        Spool.Platform.isTV = !phone
+        Spool.Platform.isMobile = phone
+        Spool.Platform.hasDesktopPointer = false
+        App.initialized = true
+        shellLoader.active = true
+        const stack = findChild(shellLoader.item, "shellRouteStack")
+        tryVerify(() => stack.activeItem)
+        stack.startupSettled = true
+        tryCompare(shellLoader.item, "overlayInputOwned", false)
+        tryCompare(shellLoader.item, "activeTarget", stack)
+        return shellLoader.item
+    }
+    function cleanup() {
+        if (!platformBefore)
+            return
+        shellLoader.active = false
+        App.initialized = false
+        App.startingPlayItemId = ""
+        App.cancelPendingPlayback()
+        PlayQueue.currentEntry = {}
+        Router.reset(routeBefore)
+        Downloads.close()
+        testCase.width = 1280
+        Spool.Platform.isTV = platformBefore[0]
+        Spool.Platform.isMobile = platformBefore[1]
+        Spool.Platform.hasDesktopPointer = platformBefore[2]
+        Spool.Platform.touchscreen = false
+        platformBefore = null
+        metricsBefore.forEach(([name, value]) => Metrics[name] = value)
+    }
+
+    // The page would otherwise take Back for itself and leave the film coming.
+    function test_backCallsOffAPlayBeforeThePageHasIt() {
+        const shell = openShell(false)
+        shell.pushRoute("settingsSync")
+        tryVerify(() => shell.activePage && shell.activePage.advancedExpanded === false)
+        const page = shell.activePage
+        page.advancedExpanded = true
+        App.startingPlayItemId = "den:film"
+        keyClick(Qt.Key_Back)
+        compare(App.startingPlayItemId, "", "Back is for the film")
+        compare(page.advancedExpanded, true, "and leaves the page alone")
+        keyClick(Qt.Key_Back)
+        compare(page.advancedExpanded, false, "the next one is the page's")
+    }
+
+    // The next item covers the screen while it loads, so Back is about that
+    // one, and not about the page nobody sees.
+    function test_backWhileTheNextItemLoads_data() {
+        return [
+                    {
+                        tag: "film on a television",
+                        phone: false,
+                        type: "Movie",
+                        gap: true,
+                        route: "itemDetails"
+                    },
+                    {
+                        tag: "film on a phone",
+                        phone: true,
+                        type: "Movie",
+                        gap: true,
+                        route: "itemDetails"
+                    },
+                    {
+                        tag: "film the group plays next",
+                        phone: true,
+                        type: "Movie",
+                        gap: false,
+                        route: "settings"
+                    },
+                    {
+                        tag: "music on a television",
+                        phone: false,
+                        type: "Audio",
+                        gap: true,
+                        route: "itemDetails"
+                    },
+                    {
+                        tag: "music on a phone",
+                        phone: true,
+                        type: "Audio",
+                        gap: true,
+                        playsOn: true,
+                        route: "settings"
+                    },
+                    {
+                        tag: "music in the mini player",
+                        phone: true,
+                        type: "Audio",
+                        gap: true,
+                        minimized: true,
+                        playsOn: true,
+                        route: "home"
+                    }
+                ]
+    }
+    function test_backWhileTheNextItemLoads(data) {
+        const shell = openShell(data.phone)
+        Router.reset("home")
+        Router.push("settings")
+        const mini = findChild(shell, "shellMiniPlayer")
+        PlayQueue.currentEntry = {
+            "movieId": "den:next",
+            "title": "Next",
+            "itemType": data.type
+        }
+        App.playbackTransition = data.gap
+        mini.localMinimized = Boolean(data.minimized)
+        App.playbackStarting = true
+        App.busy = true
+        compare(findChild(shell, "shellBusyOverlay").active, !data.minimized, "the mini player says it itself")
+        keyClick(Qt.Key_Back)
+        compare(App.playbackStarting, Boolean(data.playsOn), "only music goes on")
+        compare(Router.route, data.route)
+        compare(mini.localMinimized, Boolean(data.playsOn))
+        verify(!shell.playerHoldsScreen, "and nothing holds the screen any more")
+    }
+
+    // The message leads to the list, and would only cover its last rows there.
+    function test_downloadNewsStaysOffItsList() {
+        const shell = openShell(true)
+        const message = findChild(shell, "toastMessage")
+        Downloads.announced("Downloading 12 episodes")
+        compare(message.text, "Downloading 12 episodes")
+        shell.openDownloads("")
+        compare(message.text, "", "opening the list takes it away")
+        Downloads.announced("Den: 12 episodes downloaded")
+        compare(message.text, "", "and the open list says the rest itself")
+        Downloads.close()
+        App.toastMessage("Something else", false)
+        shell.openDownloads("")
+        compare(message.text, "Something else", "other messages stay")
+    }
+
+    // One key, typed in the search say, is not a keyboard picked up for good,
+    // also where the thing under the finger takes the touch for itself.
+    function test_aFingerEndsKeyboardMode() {
+        Spool.Platform.touchscreen = true
+        const shell = openShell(true)
+        const button = findChild(shell, "shellOpenFiles")
+        verify(button && button.visible)
+        for (const target of [shell, button, button]) {
+            keyClick(Qt.Key_Down)
+            compare(Metrics.keyboardFocusActive, true)
+            const touch = touchEvent(shell)
+            touch.press(0, target, 10, 10).commit()
+            compare(Metrics.keyboardFocusActive, false, String(target))
+            touch.move(0, shell, 300, 300).commit()
+            touch.release(0, shell, 300, 300).commit()
+        }
+    }
+
+    // Folded into More on a narrow screen, Open is a row of a menu, and an
+    // open menu is one of the things that keep files away.
+    function test_openInTheMoreMenu() {
+        const shell = openShell(true)
+        const bar = findChild(shell, "shellNavigationBar")
+        testCase.width = 280
+        tryCompare(bar, "overflowToMore", true)
+        compare(bar.openFilesEnabled, true)
+        bar.openMoreMenu()
+        compare(bar.moreMenuOpen, true)
+        compare(shell.fileInputBlocked, true, "a drop still waits for the menu")
+        const index = bar.moreEntries.findIndex(entry => entry.id === "openFiles")
+        verify(index >= 0)
+        compare(bar.moreEntries[index].enabled, true)
+        bar.activateMoreEntry(index)
+        compare(bar.moreMenuOpen, false)
+        verify(findChild(shell, "openChoice"), "the Open menu takes its place")
+    }
+
     function test_conflictsTogether() {
         tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
         const keys = ["subtitles/textColor", "theme/accent", "theme/technicalMetadata"]

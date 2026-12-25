@@ -140,6 +140,10 @@ OverlayDialog {
                 font.pixelSize: Metrics.bodySizePx
                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             }
+
+            TouchScroll {
+                view: reportView
+            }
         }
     }
 

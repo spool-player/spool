@@ -1,6 +1,5 @@
 #include "ProviderRegistry.h"
 
-#include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/CredentialStore.h"
@@ -718,6 +717,14 @@ QStringList ProviderRegistry::moduleIds() const
     return m_modules.keys();
 }
 
+void ProviderRegistry::finishRemoval(const QString& id)
+{
+    const bool removed = !keepSyncState(id);
+    if (removed)
+        emit accountRemoved(id);
+    m_database->finishAccountRemoval(id, removed);
+}
+
 QSet<QString> ProviderRegistry::keptAccountIds() const
 {
     QSet<QString> ids;
@@ -936,11 +943,11 @@ QCoro::Task<void> ProviderRegistry::restore()
         m_invalidAccountList = copied;
         root = {};
     }
-    const auto backups = co_await m_database->backedUpAccountIds();
+    const auto pending = co_await m_database->pendingRemovals();
     if (!guard)
         co_return;
-    m_backupsReadable = backups.has_value();
-    m_backupAccounts = backups.value_or(QSet<QString>());
+    m_backupsReadable = pending.has_value();
+    m_backupAccounts = pending ? pending->backedUp : BackupAccountOrigins();
     if (accountListUnreadable())
         reportProblem(keptAccountsNotice());
     m_accountListSaved = root.value(QStringLiteral("accounts")).isArray();
@@ -1022,6 +1029,9 @@ QCoro::Task<void> ProviderRegistry::restore()
     // Accounts first: the shell picks its first route when restored changes,
     // from bindings on the account list.
     emit accountsChanged();
+    if (pending && retainedAccountsKnown())
+        for (const auto& id : pending->ids)
+            finishRemoval(id);
     emit restoredChanged();
     QHash<QString, QStringList> modules;
     for (const ProviderAccount& account : m_accounts) {
@@ -1638,6 +1648,35 @@ void ProviderRegistry::restartModule(const QString& moduleId, bool retryInterrup
     Async::runScoped(this, startRestored(ids), [] { }, [](const std::exception_ptr&) { }, "provider restart");
 }
 
+void ProviderRegistry::forgetRemovedOrigins(const AccountRemoval& removal, const QSet<QString>& live)
+{
+    QList<QUrl> removedOrigins, keptOrigins;
+    const auto collect = [&](const ProviderAccount& entry) {
+        (removal.ids.contains(entry.id) ? removedOrigins : keptOrigins).append(entry.origins);
+        // Setup omits servers already declared by the provider.
+        if (const auto *owner = module(entry.module); owner && live.contains(entry.id))
+            for (const auto& origin : owner->manifest.origins)
+                if (origin != QLatin1String("*"))
+                    keptOrigins.append(QUrl(origin));
+    };
+    for (const auto& entry : m_accounts)
+        collect(entry);
+    for (const auto& row : m_unloadedAccounts)
+        collect(fromJson(row));
+    // Match retireAccounts for earlier sign-ins and the last removal.
+    for (const auto& [id, copy] : std::as_const(m_backupAccounts).asKeyValueRange()) {
+        const bool gone = live.isEmpty() || removal.ids.contains(id)
+            || (!live.contains(id) && copy.identities.intersects(removal.identities));
+        (gone ? removedOrigins : keptOrigins).append(copy.origins);
+    }
+    removedOrigins.removeIf([&](const auto& url) {
+        return std::ranges::any_of(
+            keptOrigins, [&](const auto& other) { return domainCovers(grantedDomain(other), url); });
+    });
+    if (!removedOrigins.isEmpty())
+        emit accountOriginsRemoving(removedOrigins, keptOrigins);
+}
+
 QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<AccountRemoval> removal)
 {
     if (m_restoreFailed)
@@ -1683,6 +1722,10 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
         rows.append(row);
         ids.insert(row.value(QStringLiteral("id")).toString());
     }
+    // An interrupted save can prompt again, but cannot leave trust behind
+    // for a removed account. Other hosts may belong to no account at all.
+    if (removal && retainedAccountsKnown())
+        forgetRemovedOrigins(*removal, ids);
     QFuture<bool> saved = m_database->commitSetting(kAccountsKey,
         QString::fromUtf8(
             QJsonDocument(QJsonObject { { QStringLiteral("format"), 2 }, { QStringLiteral("accounts"), rows },
@@ -3438,43 +3481,26 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
     if (!guard)
         co_return false;
     if (committed) {
-        // Publish the durable list and retire its identities in one turn.
-        // Observers of accountSaved() must never see a half-applied removal.
-        m_savedAccountIds = kept;
-        for (const auto& id : removal->ids) {
-            m_savedAccountIds.remove(id);
-            m_database->clearSeriesTrackPreferences(id);
-        }
+        // Publish the whole committed list before notifying observers.
+        m_savedAccountIds = kept - m_removingAccounts;
         // The removal read every damaged copy, even if this launch could not.
         m_backupAccounts = removal->backedUp;
+        if (!m_backupsReadable)
+            forgetRemovedOrigins(*removal, m_savedAccountIds);
         m_backupsReadable = true;
         m_accountListSaved = true;
         m_invalidAccountList = false;
-        QList<QUrl> removedOrigins;
-        QList<QUrl> keptOrigins;
-        const auto collect = [&](const ProviderAccount& entry) {
-            (ids.contains(entry.id) ? removedOrigins : keptOrigins).append(entry.origins);
-        };
-        for (const auto& entry : m_accounts)
-            collect(entry);
-        for (const auto& row : m_unloadedAccounts)
-            collect(fromJson(row));
-        // The commit also retired viewers that only damaged copies named. They
-        // are no accounts, so no transition tells of them, but their Home,
-        // local progress and library choices go too.
+        // Include earlier sign-ins named only in damaged copies.
         for (const auto& id : removal->ids) {
             forgetAccount(id, signOut);
-            emit accountRemoved(id);
+            finishRemoval(id);
         }
-        if (!removedOrigins.isEmpty())
-            emit accountOriginsRemoved(removedOrigins, keptOrigins);
         if (keptAccountIds().isEmpty())
             emit lastAccountRemoved();
     } else {
         reportProblem(tr("The account could not be removed. Try again."));
     }
-    for (const auto& id : ids)
-        m_removingAccounts.remove(id);
+    m_removingAccounts.clear();
     m_removalSave = {};
     emit accountsChanged();
     if (!committed) {
