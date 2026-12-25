@@ -104,6 +104,26 @@ class ValidateTest(unittest.TestCase):
             with self.subTest(module=module):
                 self.rejects(files(**{"ui/Login.qml": f"import {module}\nItem {{}}\n".encode()}), "imports")
 
+    def test_weak_collections_are_named_with_file_and_line(self):
+        for name in ("WeakSet", "WeakMap", "WeakRef", "FinalizationRegistry"):
+            for path in ("logic/provider.mjs", "logic/helper.js", "ui/Login.qml"):
+                with self.subTest(name=name, path=path):
+                    source = f"// a note\nconst url = 'https://example.org'; const seen = new {name}();\n"
+                    self.rejects(files(**{path: source.encode()}), f"{path}:2: {name}")
+        self.rejects(files(**{"logic/provider.mjs": b"/* one\ntwo */\n\nglobal['WeakMap'];\nnew WeakSet();\n"}),
+                     "logic/provider.mjs:4: WeakMap, logic/provider.mjs:5: WeakSet")
+        self.rejects(files(**{"logic/provider.mjs": b"const text = `\n${new WeakSet()}`;"}),
+                     "logic/provider.mjs:2: WeakSet")
+
+    def test_words_and_comments_like_weak_collections_are_fine(self):
+        tool.validate(files(**{"logic/provider.mjs": b"// not a WeakMap: Qt crashes\n/* nor a\nWeakSet */\n"
+                                                    b"const myWeakSet = new Set(), WeakSets = '/* ';\n",
+                               "README.md": b"WeakSet"}))
+
+    def test_worker_scripts_run_outside_the_engine_spool_prepares(self):
+        self.rejects(files(**{"ui/Login.qml": b"import QtQuick\nItem {\n    WorkerScript { source: 'w.mjs' }\n}\n"}),
+                     "ui/Login.qml:3: WorkerScript")
+
 
 @unittest.skipUnless(HAVE_ZSTD, "needs Python 3.14 or the zstd command")
 class PackageTest(unittest.TestCase):

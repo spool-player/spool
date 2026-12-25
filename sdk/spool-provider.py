@@ -46,6 +46,12 @@ NATIVE_MAGIC = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\
 ID = re.compile(r"[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+")
 CAPABILITY = re.compile(r"[a-z][A-Za-z0-9]{0,47}")
 VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
+# Qt's garbage collector leaves dead entries in these, and the next lookup would
+# crash all of Spool, so the engines that run providers do not have them. A page's
+# WorkerScript would start an engine Spool cannot prepare.
+UNAVAILABLE = re.compile(r"\b(?:WeakSet|WeakMap|WeakRef|FinalizationRegistry|WorkerScript)\b")
+COMMENT_OR_STRING = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`""",
+                               re.DOTALL)
 
 
 def fail(message: str) -> NoReturn:
@@ -58,6 +64,13 @@ def valid_path(name: str) -> bool:
     return (0 < len(name) <= 200 and "\\" not in name and ":" not in name
             and all(part and not part.startswith(".") and not part.endswith(" ") for part in parts)
             and (suffix in EXTENSIONS or parts[-1] in {"LICENSE", "NOTICE"}))
+
+
+def unavailable_names(name: str, data: bytes) -> list[str]:
+    """Where a script or page uses something its engine lacks. Comments may name it; strings may not (global['WeakMap'])."""
+    code = COMMENT_OR_STRING.sub(lambda match: re.sub(r"[^\n]", " ", match[0]) if match[0].startswith("/") else match[0],
+                                 data.decode("utf-8", "replace"))
+    return [f"{name}:{code.count(chr(10), 0, match.start()) + 1}: {match[0]}" for match in UNAVAILABLE.finditer(code)]
 
 
 def validate(files: dict[str, bytes]) -> dict:
@@ -136,6 +149,10 @@ def validate(files: dict[str, bytes]) -> dict:
             imports = set(re.findall(r"^\s*import\s+([A-Za-z][\w.]*)", data.decode("utf-8"), re.MULTILINE))
             if not imports <= QML_IMPORTS:
                 fail(f"{name} imports modules Spool does not provide: {sorted(imports - QML_IMPORTS)}")
+    unavailable = [use for name, data in sorted(files.items())
+                   if name.lower().endswith((".mjs", ".js", ".qml")) for use in unavailable_names(name, data)]
+    if unavailable:
+        fail(f"not available to providers: {', '.join(unavailable)}")
     return manifest
 
 
