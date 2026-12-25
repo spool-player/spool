@@ -3,12 +3,14 @@
 #include <QChronoTimer>
 #include <QElapsedTimer>
 #include <QObject>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 #include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <algorithm>
 #include <atomic>
 #include <functional>
 
@@ -16,6 +18,98 @@ class QQuickWindow;
 class QQuickItem;
 
 namespace Spool {
+namespace RenderBenchmarkDetail {
+
+    struct RowFrameSample {
+        double frameMs = 0.0;
+        double keyToSwapMs = -1.0;
+        double activeMs = 0.0;
+        double guiMs = 0.0;
+        double syncMs = 0.0;
+        double renderMs = 0.0;
+        double swapWaitMs = 0.0;
+    };
+
+    inline RowFrameSample computeRowFrameSample(bool first, qint64 stepStartNs, qint64 prevSwappedNs,
+        qint64 syncBeginNs, qint64 syncEndNs, qint64 renderEndNs, qint64 swappedNs)
+    {
+        const auto toMs = [](qint64 ns) { return static_cast<double>(std::max<qint64>(0, ns)) / 1000000.0; };
+        const qint64 originNs = first ? stepStartNs : (prevSwappedNs >= stepStartNs ? prevSwappedNs : syncBeginNs);
+        RowFrameSample out;
+        out.frameMs = toMs(swappedNs - originNs);
+        out.keyToSwapMs = first ? toMs(swappedNs - stepStartNs) : -1.0;
+        out.activeMs = toMs((renderEndNs >= originNs ? renderEndNs : swappedNs) - originNs);
+        out.guiMs = syncBeginNs >= originNs ? toMs(syncBeginNs - originNs) : 0.0;
+        out.syncMs = syncBeginNs >= 0 && syncEndNs >= syncBeginNs ? toMs(syncEndNs - syncBeginNs) : 0.0;
+        out.renderMs = syncEndNs >= 0 && renderEndNs >= syncEndNs ? toMs(renderEndNs - syncEndNs) : 0.0;
+        out.swapWaitMs = renderEndNs >= 0 && swappedNs >= renderEndNs ? toMs(swappedNs - renderEndNs) : 0.0;
+        return out;
+    }
+
+    struct CardsReadinessSnapshot {
+        bool ready = false;
+        int visibleCount = 0;
+        qint64 decodedImages = 0;
+    };
+
+    // Unlatches whenever readiness drops or visible/decoded poster counts change,
+    // requiring a fresh beforeSynchronizing >= readyAtNs + frameSwapped afterwards.
+    struct CardsReadinessLatch {
+        qint64 readyAtNs = 0;
+        bool postReadySwapped = false;
+        int visibleCount = 0;
+        qint64 decodedImages = 0;
+
+        void reset()
+        {
+            *this = {};
+        }
+
+        // Returns true when the caller should request a fresh frame update.
+        bool observe(const CardsReadinessSnapshot& snap, qint64 nowNs)
+        {
+            if (!snap.ready) {
+                reset();
+                return false;
+            }
+            if (readyAtNs == 0 || snap.visibleCount != visibleCount || snap.decodedImages != decodedImages) {
+                readyAtNs = nowNs;
+                postReadySwapped = false;
+                visibleCount = snap.visibleCount;
+                decodedImages = snap.decodedImages;
+                return true;
+            }
+            return false;
+        }
+
+        bool noteSwap(qint64 syncBeginNs, const CardsReadinessSnapshot& snap, qint64 nowNs, bool *needsUpdate = nullptr)
+        {
+            const bool changed = observe(snap, nowNs);
+            if (needsUpdate)
+                *needsUpdate = changed;
+            if (changed)
+                return false;
+            if (readyAtNs > 0) {
+                if (syncBeginNs >= readyAtNs) {
+                    postReadySwapped = true;
+                } else if (needsUpdate) {
+                    *needsUpdate = true;
+                }
+            }
+            return postReadySwapped;
+        }
+
+        bool settled(const CardsReadinessSnapshot& snap, qint64 nowNs, bool *needsUpdate = nullptr)
+        {
+            const bool changed = observe(snap, nowNs);
+            if (needsUpdate)
+                *needsUpdate = changed;
+            return !changed && readyAtNs > 0 && postReadySwapped;
+        }
+    };
+
+} // namespace RenderBenchmarkDetail
+
 class InputLatencyMonitor;
 class LibraryListModel;
 class RouterController;
@@ -87,8 +181,9 @@ private:
     void beginIdleProbe();
     void finishIdleProbe();
     void connectCardsFrameSignals();
-    bool visibleCardsReady() const;
+    RenderBenchmarkDetail::CardsReadinessSnapshot visibleCardsSnapshot() const;
     int gridCurrentIndex() const;
+    QSet<const QObject *> liveGridItems() const;
     void finalizeRouteSample();
     void beginRowWalk();
     void rowWalkStep();
@@ -124,6 +219,7 @@ private:
     bool m_listMode = false;
     bool m_viewModeApplied = false;
     int m_scrollSteps = 0;
+    int m_scrollUpSteps = 0;
     int m_scrollPosition = 0;
     bool m_scrolling = false;
     qint64 m_scrollWorstGapNs = 0;
@@ -133,10 +229,11 @@ private:
     QTimer *m_scrollPoll = nullptr;
     QVariantList m_scrollSamples;
 
-    // Populated-cards full-draw and 30-row focus walk state.
+    // Populated-cards full-draw and row focus walk state.
     std::atomic_bool m_firstFrameSeen { false };
     std::atomic_bool m_waitingArtwork { false };
-    std::atomic<qint64> m_artworkReadyAtNs { 0 };
+    std::atomic_bool m_routeReadyActive { false };
+    RenderBenchmarkDetail::CardsReadinessLatch m_routeLatch;
     QVariantMap m_pendingSample;
     quint64 m_stepDelegatesBefore = 0;
     bool m_enteringRowWalk = false;
@@ -148,13 +245,18 @@ private:
     std::atomic<qint64> m_rowStepStartNs { 0 };
     std::atomic_bool m_rowCaptureFrames { false };
     bool m_rowFirstSwapped = false;
-    qint64 m_rowArtworkReadyAtNs = 0;
-    bool m_rowPostReadySwapped = false;
+    qint64 m_rowPrevSwappedNs = -1;
+    int m_rowIndexBefore = -1;
+    qint64 m_rowCpuBeforeNs = 0;
+    quint64 m_rowDelegatesBefore = 0;
+    QSet<const QObject *> m_rowItemsBefore;
+    RenderBenchmarkDetail::CardsReadinessLatch m_rowLatch;
     QTimer *m_rowPoll = nullptr;
     std::atomic<qint64> m_frameSyncBeginNs { -1 };
     std::atomic<qint64> m_frameSyncEndNs { -1 };
     std::atomic<qint64> m_frameRenderEndNs { -1 };
     QVariantList m_rowFrames;
+    QVariantList m_rowSteps;
 
     QStringList m_script;
     QString m_outputPath;

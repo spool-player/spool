@@ -60,9 +60,13 @@ def make_png(width: int, height: int, seed: int) -> bytes:
             + chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b""))
 
 
-def _bench_item(item_id: str, name: str, item_type: str, idx: int, series: str = "") -> dict:
-    watched = idx % 3 == 0
-    progress = 0 if watched or idx % 3 == 2 else (25 + (idx * 17) % 60) * 600_000_000
+def _bench_item(item_id: str, name: str, item_type: str, idx: int, series: str = "", alternating: bool = False) -> dict:
+    if alternating:
+        watched = idx % 4 == 0
+        progress = (25 + (idx * 17) % 60) * 600_000_000 if idx % 4 == 2 else 0
+    else:
+        watched = idx % 3 == 0
+        progress = 0 if watched or idx % 3 == 2 else (25 + (idx * 17) % 60) * 600_000_000
     item = {
         "Id": item_id, "Name": name, "SortName": name, "Type": item_type,
         "MediaType": "Video", "IsFolder": item_type == "Series", "LocationType": "FileSystem",
@@ -76,7 +80,7 @@ def _bench_item(item_id: str, name: str, item_type: str, idx: int, series: str =
 
 
 @contextmanager
-def cards_fixture_servers(poster_delay_ms: int = 0):
+def cards_fixture_servers(poster_delay_ms: int = 0, alternating: bool = False):
     """Run two loopback Jellyfin fixtures for multi-source badges, posters, ticks, progress and search."""
     posters = [make_png(240, 360, i) for i in range(8)]
     thumbs = [make_png(320, 180, i + 8) for i in range(4)]
@@ -151,7 +155,7 @@ def cards_fixture_servers(poster_delay_ms: int = 0):
         th.start()
         return srv, th, f"http://127.0.0.1:{srv.server_port}"
 
-    a_movies = [_bench_item(f"m-{i:03d}", f"Bench Film {i:03d}", "Movie", i) for i in range(360)]
+    a_movies = [_bench_item(f"m-{i:03d}", f"Bench Film {i:03d}", "Movie", i, alternating=alternating) for i in range(360)]
     a_shows = [_bench_item(f"s-{i:02d}", f"Bench Series {i:02d}", "Series", i) for i in range(24)]
     a_resume = [_bench_item(f"m-{i:03d}", f"Bench Film {i:03d}", "Movie", 1 + i * 3) for i in range(12)]
     a_next = [_bench_item(f"e-{i:02d}", f"Bench Episode {i + 1:02d}", "Episode", i, f"Bench Series {i:02d}") for i in range(12)]
@@ -218,7 +222,11 @@ def summarise_row_walk(walk: dict) -> dict:
     frames = walk["frameSamples"]
     all_ms = [float(f["frameMs"]) for f in frames]
     act_ms = [float(f["activeMs"]) for f in frames]
-    key_ms = [float(f["frameMs"]) for f in frames if f.get("first")]
+    key_ms = [float(f.get("keyToSwapMs", f["frameMs"])) for f in frames if f.get("first")]
+    steps = walk.get("rowSteps") or []
+    row_cpu = [float(s["guiCpuMs"]) for s in steps] if steps else [0.0]
+    row_created = [int(s["itemsCreated"]) for s in steps] if steps else [0]
+    row_destroyed = [int(s["itemsDestroyed"]) for s in steps] if steps else [0]
     return {
         "rows": walk["rows"], "frames": len(frames),
         "startIndex": walk["startIndex"], "endIndex": walk["endIndex"],
@@ -229,6 +237,11 @@ def summarise_row_walk(walk: dict) -> dict:
         "delegatesCreated": walk["delegatesCreated"],
         "decodeMsDelta": walk.get("decodeMsDelta", 0.0),
         "decodedImagesDelta": walk.get("decodedImagesDelta", 0),
+        "medianRowCpuMs": percentile(row_cpu, 0.5), "p95RowCpuMs": percentile(row_cpu, 0.95),
+        "totalRowCpuMs": sum(row_cpu),
+        "medianItemsCreatedPerRow": percentile([float(v) for v in row_created], 0.5),
+        "medianItemsDestroyedPerRow": percentile([float(v) for v in row_destroyed], 0.5),
+        "totalItemsCreated": sum(row_created), "totalItemsDestroyed": sum(row_destroyed),
     }
 
 
@@ -276,6 +289,10 @@ def summarise_pairs(pairs: list[tuple[dict, dict]], cards: bool) -> dict:
             ("rowP95Ms", lambda r: r["rowWalk"]["p95FrameMs"], True),
             ("rowKeyMedMs", lambda r: r["rowWalk"]["medianKeyToSwapMs"], True),
             ("rowActMedMs", lambda r: r["rowWalk"]["medianActiveMs"], True),
+            ("rowCpuMedMs", lambda r: r["rowWalk"].get("medianRowCpuMs", 0.0), True),
+            ("rowCpuTotalMs", lambda r: r["rowWalk"].get("totalRowCpuMs", 0.0), True),
+            ("rowItemsCreated", lambda r: r["rowWalk"].get("totalItemsCreated", 0), False),
+            ("rowItemsDestroyed", lambda r: r["rowWalk"].get("totalItemsDestroyed", 0), False),
             ("framesOver16_7ms", lambda r: r["rowWalk"]["framesOver16_7ms"], False),
             ("rowFrames", lambda r: r["rowWalk"]["frames"], False),
             ("rowDelegatesCreated", lambda r: r["rowWalk"]["delegatesCreated"], False),
@@ -296,7 +313,7 @@ def summarise_pairs(pairs: list[tuple[dict, dict]], cards: bool) -> dict:
     return out
 
 
-def validate_cards_report(report: dict, cold: bool, scroll_rows: int) -> None:
+def validate_cards_report(report: dict, cold: bool, scroll_rows: int, scroll_up_rows: int = 0) -> None:
     if not {"home", "libraryGrid", "search"}.issubset({s["routeTo"] for s in report["samples"]}):
         raise ValueError("cards benchmark did not measure home, libraryGrid and search")
     if any(not _num(s.get("requestToSampleMs"), positive=True) for s in report["samples"]):
@@ -305,18 +322,28 @@ def validate_cards_report(report: dict, cold: bool, scroll_rows: int) -> None:
                             for s in report["samples"] if s["routeTo"] == r)
                     for r in ("home", "libraryGrid", "search")):
         raise ValueError("cards eviction run created no card delegates on a required page")
+    total_rows = scroll_rows + scroll_up_rows
     walk = report.get("rowWalk")
     frames = walk.get("frameSamples") if isinstance(walk, dict) else None
-    if (not isinstance(walk, dict) or walk.get("rows") != scroll_rows or not isinstance(frames, list)
-            or len(frames) < scroll_rows):
-        raise ValueError(f"cards benchmark did not record at least {scroll_rows} row-walk frames")
+    if (not isinstance(walk, dict) or walk.get("rows") != total_rows or not isinstance(frames, list)
+            or len(frames) < total_rows):
+        raise ValueError(f"cards benchmark did not record at least {total_rows} row-walk frames")
     if not _num(walk.get("delegatesCreated"), positive=True, integer=True):
         raise ValueError("cards rowWalk created no card delegates")
-    if (not _num(walk.get("startIndex"), integer=True) or not _num(walk.get("endIndex"), integer=True)
-            or walk["endIndex"] <= walk["startIndex"]):
-        raise ValueError("cards rowWalk focus did not advance")
+    steps = walk.get("rowSteps")
+    if not isinstance(steps, list) or len(steps) != total_rows:
+        raise ValueError(f"cards rowWalk did not record per-key movement for all {total_rows} rows")
+    for idx, st in enumerate(steps, 1):
+        expected_dir = "up" if idx > scroll_rows else "down"
+        if (not isinstance(st, dict) or st.get("row") != idx or st.get("direction") != expected_dir
+                or not _num(st.get("indexBefore"), integer=True) or not _num(st.get("indexAfter"), integer=True)):
+            raise ValueError(f"cards rowWalk step {idx} is malformed")
+        moved_ok = (st["indexAfter"] < st["indexBefore"]) if expected_dir == "up" else (st["indexAfter"] > st["indexBefore"])
+        if not moved_ok or st.get("moved") is not True:
+            raise ValueError(f"cards rowWalk step {idx} ({expected_dir}) did not move focus "
+                             f"({st['indexBefore']} -> {st['indexAfter']})")
     first_rows = {f.get("row") for f in frames if f.get("first") is True}
-    if len(first_rows) != scroll_rows:
+    if len(first_rows) != total_rows:
         raise ValueError("cards rowWalk missing first swap for some rows")
     if any(not isinstance(f, dict) or not _num(f.get("frameMs")) or not _num(f.get("activeMs")) for f in frames):
         raise ValueError("cards rowWalk has invalid frame sample")
@@ -372,6 +399,7 @@ def measure(app: Path, output: Path, cold: bool, args,
         environment.update({
             "SPOOL_BENCH_LIBRARY": "Movies",
             "SPOOL_BENCH_SCROLL_STEPS": str(args.scroll_rows),
+            "SPOOL_BENCH_SCROLL_UP_STEPS": str(args.scroll_up_rows),
             "NO_PROXY": "127.0.0.1,localhost",
             "no_proxy": "127.0.0.1,localhost",
         })
@@ -440,7 +468,7 @@ def measure(app: Path, output: Path, cold: bool, args,
                    or not math.isfinite(value) or value < 0 for value in idle)):
         raise ValueError("benchmark did not record a valid idle noise floor beside every route sample")
     if cards:
-        validate_cards_report(report, cold, args.scroll_rows)
+        validate_cards_report(report, cold, args.scroll_rows, args.scroll_up_rows)
     return report
 
 
@@ -455,7 +483,10 @@ def main() -> int:
     parser.add_argument("--repeats", type=int, default=3, help="fresh app/display runs per mode (or A/B pairs)")
     parser.add_argument("--iterations", type=int, default=4, help="measured walks per app process")
     parser.add_argument("--warmup", type=int, default=1, help="unmeasured walks (at least one)")
-    parser.add_argument("--scroll-rows", type=int, default=30, help="rows walked in cards mode")
+    parser.add_argument("--scroll-rows", type=int, default=30, help="rows walked down in cards mode")
+    parser.add_argument("--scroll-up-rows", type=int, default=0, help="rows walked back up in cards mode")
+    parser.add_argument("--cards-pattern", choices=("default", "alternating"), default="default",
+                        help="card state pattern in the 360-item Movies library")
     parser.add_argument("--max-load", type=float, default=None,
                         help="abort at start if 1-min load >= limit (default: 12 for cards, 0 for empty)")
     parser.add_argument("--timeout", type=float, default=120, help="total seconds per run including display startup")
@@ -467,6 +498,7 @@ def main() -> int:
     if sys.platform != "linux":
         parser.error("this driver requires Linux's private graphics session; it never uses the host desktop")
     if (min(args.repeats, args.iterations, args.warmup, args.scroll_rows, args.step_timeout_ms, args.settle_ms) < 1
+            or args.scroll_up_rows < 0
             or not math.isfinite(args.timeout) or args.timeout <= 0
             or not math.isfinite(max_load) or max_load < 0):
         parser.error("counts/timings must be positive and finite")
@@ -514,7 +546,7 @@ def main() -> int:
             with compare_app.open("rb") as handle:
                 summary["compareAppSha256"] = hashlib.file_digest(handle, "sha256").hexdigest()
         modes = ("warm", "eviction") if args.mode == "both" else (args.mode,)
-        with (cards_fixture_servers() if cards else contextmanager(lambda: (yield None))()) as servers:
+        with (cards_fixture_servers(alternating=args.cards_pattern == "alternating") if cards else contextmanager(lambda: (yield None))()) as servers:
             for mode in modes:
                 reference = None
                 mode_pairs: list[tuple[dict, dict]] = []

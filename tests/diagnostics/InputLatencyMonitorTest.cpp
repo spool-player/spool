@@ -1,4 +1,5 @@
 #include "diagnostics/InputLatencyMonitor.h"
+#include "diagnostics/RenderBenchmark.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -496,6 +497,54 @@ void testUiLatencyFormatter()
         "UI latency line should identify the content presentation stage");
 }
 
+void testRowFrameConsecutiveSwapsIncludeGuiStall()
+{
+    using Spool::RenderBenchmarkDetail::computeRowFrameSample;
+    const qint64 t0 = ms(1000).count();
+    // First swap after keypress at +12 ms: 7 ms GUI, 1 ms sync, 3 ms render, 1 ms swapWait.
+    const auto first = computeRowFrameSample(
+        true, t0, -1, t0 + ms(7).count(), t0 + ms(8).count(), t0 + ms(11).count(), t0 + ms(12).count());
+    require(first.frameMs == 12.0 && first.keyToSwapMs == 12.0 && first.guiMs == 7.0,
+        "first row swap reports keypress-to-swap and GUI time");
+
+    // Second swap after a 40 ms GUI stall + 5 ms sync/render/swap: must report 45 ms frame and 40 ms GUI.
+    const qint64 prev = t0 + ms(12).count();
+    const auto second = computeRowFrameSample(
+        false, t0, prev, prev + ms(40).count(), prev + ms(41).count(), prev + ms(44).count(), prev + ms(45).count());
+    require(second.frameMs == 45.0 && second.guiMs == 40.0 && second.keyToSwapMs < 0.0,
+        "consecutive swaps measure swap-to-swap time including GUI stalls and leave key latency separate");
+}
+
+void testCardsReadinessUnlatchesWhenNewPosterEnters()
+{
+    using Spool::RenderBenchmarkDetail::CardsReadinessLatch;
+    using Spool::RenderBenchmarkDetail::CardsReadinessSnapshot;
+    CardsReadinessLatch latch;
+    bool needsUpdate = false;
+
+    // Initial visible posters ready at 40 ms, then swapped after sync at 50 ms.
+    require(latch.observe({ true, 24, 100 }, ms(40).count()), "first ready snapshot requests update");
+    require(latch.noteSwap(ms(50).count(), { true, 24, 100 }, ms(55).count(), &needsUpdate),
+        "post-ready swap settles latch");
+
+    // A new poster enters mid-scroll at 70 ms: latch must unlatch and block advancing.
+    require(!latch.settled({ false, 32, 100 }, ms(70).count(), &needsUpdate),
+        "entering unready poster unlatches readiness");
+    require(!latch.postReadySwapped && latch.readyAtNs == 0, "latch cleared while loading");
+
+    // New poster finishes decoding at 110 ms: must require a fresh sync >= 110 ms before settling.
+    require(!latch.settled({ true, 32, 108 }, ms(110).count(), &needsUpdate) && needsUpdate,
+        "freshly ready posters demand a new frame update");
+    require(!latch.noteSwap(ms(105).count(), { true, 32, 108 }, ms(115).count(), &needsUpdate) && needsUpdate,
+        "stale sync started before readyAtNs cannot settle latch");
+    require(latch.noteSwap(ms(118).count(), { true, 32, 108 }, ms(122).count(), &needsUpdate),
+        "fresh post-ready sync settles latch");
+
+    // Even if another poster enters AND decodes between polls, changed visibleCount/decodedImages re-arms the latch.
+    require(!latch.settled({ true, 36, 112 }, ms(135).count(), &needsUpdate) && needsUpdate,
+        "changed visible or decoded count requires a fresh post-change swap");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("input-latency-monitor")
@@ -513,5 +562,7 @@ SPOOL_TEST_MAIN("input-latency-monitor")
     testMissStatsFormatterAndClear();
     testPointerMoveWarningPolicy();
     testUiLatencyFormatter();
+    testRowFrameConsecutiveSwapsIncludeGuiStall();
+    testCardsReadinessUnlatchesWhenNewPosterEnters();
     return 0;
 }

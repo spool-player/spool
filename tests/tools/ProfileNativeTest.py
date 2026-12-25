@@ -39,25 +39,55 @@ def test_profile_seeding_and_servers() -> None:
 
 
 def test_cards_validation_and_row_walk_summary() -> None:
-    frames = [{"row": r, "first": True, "frameMs": 10.0 + r * 0.2, "activeMs": 7.0} for r in range(1, 31)]
+    frames = [{"row": r, "first": True, "frameMs": 10.0 + r * 0.2, "keyToSwapMs": 10.0 + r * 0.2, "activeMs": 7.0}
+              for r in range(1, 31)]
     # Follow-up poster-upload swaps increase total frame count past row count.
     frames.append({"row": 5, "first": False, "frameMs": 19.5, "activeMs": 14.0})
+    steps = [{"row": r, "direction": "down", "indexBefore": (r - 1) * 8, "indexAfter": r * 8,
+              "moved": True, "guiCpuMs": 2.0, "itemsCreated": 1, "itemsDestroyed": 0}
+             for r in range(1, 31)]
     good = {
         "samples": [{"routeTo": r, "requestToSampleMs": 40.0, "delegatesTotal": 18}
                     for r in ("home", "libraryGrid", "search")],
-        "rowWalk": {"rows": 30, "startIndex": 0, "endIndex": 240, "delegatesCreated": 90, "frameSamples": frames},
+        "rowWalk": {"rows": 30, "startIndex": 0, "endIndex": 240, "delegatesCreated": 90,
+                    "frameSamples": frames, "rowSteps": steps},
     }
     PROFILE.validate_cards_report(good, cold=True, scroll_rows=30)
     walk = PROFILE.summarise_row_walk(good["rowWalk"])
     assert walk["frames"] == 31 and walk["framesOver16_7ms"] == 1
     assert walk["medianKeyToSwapMs"] < walk["p95FrameMs"]
+    assert walk["totalItemsCreated"] == 30 and walk["totalRowCpuMs"] == 60.0
+
+    # Down-and-up scroll validation: up rows must decrease currentIndex.
+    up_frames = frames + [{"row": r, "first": True, "frameMs": 11.0, "keyToSwapMs": 11.0, "activeMs": 6.0}
+                          for r in range(31, 36)]
+    up_steps = steps + [{"row": r, "direction": "up", "indexBefore": (61 - r) * 8, "indexAfter": (60 - r) * 8,
+                         "moved": True, "guiCpuMs": 1.5, "itemsCreated": 0, "itemsDestroyed": 0}
+                        for r in range(31, 36)]
+    good_up = {**good, "rowWalk": {**good["rowWalk"], "rows": 35, "frameSamples": up_frames, "rowSteps": up_steps}}
+    PROFILE.validate_cards_report(good_up, cold=True, scroll_rows=30, scroll_up_rows=5)
+
+    # Point 4: 60 keys on a 45-row grid where the last 16 keys sit stuck at index 352 must fail.
+    stuck_frames = [{"row": r, "first": True, "frameMs": 11.0, "keyToSwapMs": 11.0, "activeMs": 7.0} for r in range(1, 61)]
+    stuck_steps = [{"row": r, "direction": "down", "indexBefore": min(352, (r - 1) * 8),
+                    "indexAfter": min(352, r * 8), "moved": r <= 44, "guiCpuMs": 1.0,
+                    "itemsCreated": 0, "itemsDestroyed": 0} for r in range(1, 61)]
+    stuck_report = {**good, "rowWalk": {**good["rowWalk"], "rows": 60, "endIndex": 352,
+                                        "frameSamples": stuck_frames, "rowSteps": stuck_steps}}
+    try:
+        PROFILE.validate_cards_report(stuck_report, cold=True, scroll_rows=60)
+    except ValueError as err:
+        assert "did not move focus" in str(err), str(err)
+    else:
+        raise AssertionError("expected ValueError when bottom rows did not move focus")
 
     # Reject missing delegates, unmoved focus, missing row swaps, or zero cards on eviction.
     bad_cases = [
         {**good, "samples": good["samples"][:2]},
         {**good, "samples": [{**good["samples"][0], "delegatesTotal": 0}, *good["samples"][1:]]},
         {**good, "rowWalk": {**good["rowWalk"], "delegatesCreated": 0}},
-        {**good, "rowWalk": {**good["rowWalk"], "endIndex": 0}},
+        {**good, "rowWalk": {**good["rowWalk"], "rowSteps": steps[:29]}},
+        {**good, "rowWalk": {**good["rowWalk"], "rowSteps": [*steps[:29], {**steps[29], "indexAfter": steps[29]["indexBefore"]}]}},
         {**good, "rowWalk": {**good["rowWalk"], "frameSamples": frames[:29]}},
         {**good, "rowWalk": {**good["rowWalk"], "frameSamples": [{**f, "first": False} for f in frames]}},
     ]
@@ -92,6 +122,8 @@ def test_load_guard_and_paired_summary() -> None:
             "overallMs": val, "overallCpuMs": val, "overallFullDrawMs": val * 2.0,
             "rowWalk": {"medianFrameMs": val / 8.0, "p95FrameMs": val / 5.0,
                         "medianKeyToSwapMs": val / 9.0, "medianActiveMs": val / 10.0,
+                        "medianRowCpuMs": val / 20.0, "totalRowCpuMs": val / 2.0,
+                        "totalItemsCreated": over, "totalItemsDestroyed": over,
                         "framesOver16_7ms": over, "frames": 35, "delegatesCreated": 111},
         }
 

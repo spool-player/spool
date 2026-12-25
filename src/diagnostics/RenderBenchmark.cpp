@@ -26,9 +26,24 @@
 
 #include <algorithm>
 #include <chrono>
+#ifndef Q_OS_WIN
+#include <time.h>
+#endif
 
 namespace Spool {
 namespace {
+
+    qint64 threadCpuNowNs()
+    {
+#ifdef Q_OS_WIN
+        return 0;
+#else
+        timespec value {};
+        return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &value) == 0
+            ? static_cast<qint64>(value.tv_sec) * 1000000000LL + value.tv_nsec
+            : 0;
+#endif
+    }
 
     // Routes that stand up without a library behind them, so the same script runs
     // on a developer's machine against a real server and in CI against nothing.
@@ -92,6 +107,7 @@ RenderBenchmark::RenderBenchmark(RenderBenchmarkHooks hooks, RouterController *r
     , m_libraryName(qEnvironmentVariable("SPOOL_BENCH_LIBRARY").trimmed())
     , m_listMode(qEnvironmentVariableIntValue("SPOOL_BENCH_LIST_MODE") != 0)
     , m_scrollSteps(envInt("SPOOL_BENCH_SCROLL_STEPS", 0))
+    , m_scrollUpSteps(std::max(0, envInt("SPOOL_BENCH_SCROLL_UP_STEPS", 0)))
     , m_script(kDefaultScript)
     , m_outputPath(qEnvironmentVariable("SPOOL_BENCH_OUT"))
     , m_iterations(envInt("SPOOL_BENCH_ITERATIONS", 3))
@@ -105,7 +121,9 @@ RenderBenchmark::RenderBenchmark(RenderBenchmarkHooks hooks, RouterController *r
     // diagnostics overlay shows rather than a stopwatch of its own.
     connect(m_latency, &InputLatencyMonitor::routeSampleChanged, this, [this] {
         if (m_enteringRowWalk && m_router->route() == QLatin1String("libraryGrid")) {
-            m_artworkReadyAtNs.store(visibleCardsReady() ? steadyNowNs() : 0, std::memory_order_release);
+            m_routeLatch.reset();
+            m_routeLatch.observe(visibleCardsSnapshot(), steadyNowNs());
+            m_routeReadyActive.store(m_routeLatch.readyAtNs > 0, std::memory_order_release);
             m_waitingArtwork.store(true, std::memory_order_release);
             if (m_window)
                 m_window->update();
@@ -124,7 +142,7 @@ RenderBenchmark::RenderBenchmark(RenderBenchmarkHooks hooks, RouterController *r
         // QWindow::requestUpdate() does not dirty a clean Qt Quick scene graph,
         // so a content_ready mark that raced an in-flight frame can stall until
         // timeout. Keep empty routes untouched; only cards mode forces update().
-        if (m_cardsMode && (m_awaitingSample || m_artworkReadyAtNs.load(std::memory_order_acquire) > 0))
+        if (m_cardsMode && (m_awaitingSample || m_routeReadyActive.load(std::memory_order_acquire)))
             m_window->update();
         else
             m_window->requestUpdate();
@@ -498,16 +516,16 @@ void RenderBenchmark::connectCardsFrameSignals()
                     [this, sb] {
                         if (!m_waitingArtwork.load(std::memory_order_acquire))
                             return;
-                        const qint64 readyAt = m_artworkReadyAtNs.load(std::memory_order_acquire);
-                        if (readyAt > 0) {
-                            if (sb < readyAt) {
-                                if (m_window)
-                                    m_window->update();
-                                return;
-                            }
+                        bool needsUpdate = false;
+                        const bool done
+                            = m_routeLatch.noteSwap(sb, visibleCardsSnapshot(), steadyNowNs(), &needsUpdate);
+                        m_routeReadyActive.store(m_routeLatch.readyAtNs > 0, std::memory_order_release);
+                        if (done) {
                             if (m_enteringRowWalk) {
                                 m_enteringRowWalk = false;
                                 m_waitingArtwork.store(false, std::memory_order_release);
+                                m_routeReadyActive.store(false, std::memory_order_release);
+                                m_routeLatch.reset();
                                 m_stepDeadline->stop();
                                 m_pump->stop();
                                 QTimer::singleShot(m_settleMs, this, [this] { beginRowWalk(); });
@@ -516,11 +534,8 @@ void RenderBenchmark::connectCardsFrameSignals()
                             }
                             return;
                         }
-                        if (visibleCardsReady()) {
-                            m_artworkReadyAtNs.store(steadyNowNs(), std::memory_order_release);
-                            if (m_window)
-                                m_window->update();
-                        }
+                        if (needsUpdate && m_window)
+                            m_window->update();
                     },
                     Qt::QueuedConnection);
             }
@@ -531,14 +546,17 @@ void RenderBenchmark::connectCardsFrameSignals()
     connect(m_rowPoll, &QTimer::timeout, this, &RenderBenchmark::pollRowSettle);
 }
 
-bool RenderBenchmark::visibleCardsReady() const
+RenderBenchmarkDetail::CardsReadinessSnapshot RenderBenchmark::visibleCardsSnapshot() const
 {
+    RenderBenchmarkDetail::CardsReadinessSnapshot snap;
+    if (m_hooks.artworkDecodeTotals)
+        snap.decodedImages = m_hooks.artworkDecodeTotals().value(QStringLiteral("decodedImagesTotal")).toLongLong();
     if (m_hooks.outstandingArtworkRequests && m_hooks.outstandingArtworkRequests() > 0)
-        return false;
+        return snap;
     QQuickItem *stack = m_window ? m_window->findChild<QQuickItem *>(QStringLiteral("shellRouteStack")) : nullptr;
     auto *page = stack ? stack->property("activeItem").value<QQuickItem *>() : nullptr;
     if (!page || !m_window)
-        return false;
+        return snap;
     const QRectF viewport(0, 0, m_window->width(), m_window->height());
     int visibleCount = 0;
     bool allReady = true;
@@ -558,7 +576,41 @@ bool RenderBenchmark::visibleCardsReady() const
             self(self, child);
     };
     walk(walk, page);
-    return allReady && visibleCount > 0;
+    snap.visibleCount = visibleCount;
+    snap.ready = allReady && visibleCount > 0;
+    return snap;
+}
+
+QSet<const QObject *> RenderBenchmark::liveGridItems() const
+{
+    QSet<const QObject *> seen;
+    QQuickItem *stack = m_window ? m_window->findChild<QQuickItem *>(QStringLiteral("shellRouteStack")) : nullptr;
+    auto *page = stack ? stack->property("activeItem").value<QQuickItem *>() : nullptr;
+    if (!page)
+        return seen;
+    QQuickItem *grid = nullptr;
+    const auto findGrid = [&](auto&& self, QQuickItem *node) -> void {
+        if (grid || !node)
+            return;
+        if (node->objectName() == QLatin1String("libraryResultsGrid")) {
+            grid = node;
+            return;
+        }
+        for (QQuickItem *child : node->childItems())
+            self(self, child);
+    };
+    findGrid(findGrid, page);
+    if (!grid)
+        return seen;
+    const auto collect = [&](auto&& self, QQuickItem *node) -> void {
+        if (!node || seen.contains(node))
+            return;
+        seen.insert(node);
+        for (QQuickItem *child : node->childItems())
+            self(self, child);
+    };
+    collect(collect, grid);
+    return seen;
 }
 
 int RenderBenchmark::gridCurrentIndex() const
@@ -592,7 +644,9 @@ void RenderBenchmark::recordSample()
     m_awaitingSample = false;
     m_pendingSample = std::move(metrics);
     if (m_cardsMode) {
-        m_artworkReadyAtNs.store(visibleCardsReady() ? steadyNowNs() : 0, std::memory_order_release);
+        m_routeLatch.reset();
+        m_routeLatch.observe(visibleCardsSnapshot(), steadyNowNs());
+        m_routeReadyActive.store(m_routeLatch.readyAtNs > 0, std::memory_order_release);
         m_waitingArtwork.store(true, std::memory_order_release);
         if (m_window)
             m_window->update();
@@ -604,7 +658,8 @@ void RenderBenchmark::recordSample()
 void RenderBenchmark::finalizeRouteSample()
 {
     m_waitingArtwork.store(false, std::memory_order_release);
-    m_artworkReadyAtNs.store(0, std::memory_order_release);
+    m_routeReadyActive.store(false, std::memory_order_release);
+    m_routeLatch.reset();
     m_stepDeadline->stop();
     m_pump->stop();
     if (!m_pendingSample.isEmpty() && m_pass >= 0) {
@@ -639,7 +694,8 @@ void RenderBenchmark::beginRowWalk()
 
 void RenderBenchmark::rowWalkStep()
 {
-    if (m_rowWalkPosition >= m_scrollSteps) {
+    const int totalRows = m_scrollSteps + m_scrollUpSteps;
+    if (m_rowWalkPosition >= totalRows) {
         m_rowWalkActive = false;
         m_rowCaptureFrames.store(false, std::memory_order_release);
         if (m_rowPoll)
@@ -648,9 +704,14 @@ void RenderBenchmark::rowWalkStep()
         return;
     }
     ++m_rowWalkPosition;
+    const bool goingUp = m_rowWalkPosition > m_scrollSteps;
     m_rowFirstSwapped = false;
-    m_rowArtworkReadyAtNs = 0;
-    m_rowPostReadySwapped = false;
+    m_rowPrevSwappedNs = -1;
+    m_rowLatch.reset();
+    m_rowIndexBefore = gridCurrentIndex();
+    m_rowCpuBeforeNs = threadCpuNowNs();
+    m_rowDelegatesBefore = m_latency ? m_latency->totalCardDelegatesCreated() : 0;
+    m_rowItemsBefore = liveGridItems();
     m_frameSyncBeginNs.store(-1, std::memory_order_relaxed);
     m_frameSyncEndNs.store(-1, std::memory_order_relaxed);
     m_frameRenderEndNs.store(-1, std::memory_order_relaxed);
@@ -658,8 +719,9 @@ void RenderBenchmark::rowWalkStep()
     m_rowCaptureFrames.store(true, std::memory_order_release);
     m_stepDeadline->start(m_stepTimeoutMs);
     if (m_window) {
-        QKeyEvent press(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
-        QKeyEvent release(QEvent::KeyRelease, Qt::Key_Down, Qt::NoModifier);
+        const Qt::Key key = goingUp ? Qt::Key_Up : Qt::Key_Down;
+        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+        QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
         QCoreApplication::sendEvent(m_window, &press);
         QCoreApplication::sendEvent(m_window, &release);
         m_window->requestUpdate();
@@ -674,40 +736,69 @@ void RenderBenchmark::recordRowWalkFrame(qint64 syncBeginNs, qint64 syncEndNs, q
         return;
     const bool first = !std::exchange(m_rowFirstSwapped, true);
     const qint64 stepStartNs = m_rowStepStartNs.load(std::memory_order_acquire);
-    const qint64 originNs = first ? stepStartNs : syncBeginNs;
-    const auto toMs = [](qint64 ns) { return static_cast<double>(std::max<qint64>(0, ns)) / 1000000.0; };
-    m_rowFrames.append(QVariantMap { { QStringLiteral("row"), m_rowWalkPosition }, { QStringLiteral("first"), first },
-        { QStringLiteral("frameMs"), toMs(swappedNs - originNs) },
-        { QStringLiteral("activeMs"), toMs((renderEndNs >= originNs ? renderEndNs : swappedNs) - originNs) },
-        { QStringLiteral("guiMs"), first && syncBeginNs >= stepStartNs ? toMs(syncBeginNs - stepStartNs) : 0.0 },
-        { QStringLiteral("syncMs"),
-            syncBeginNs >= 0 && syncEndNs >= syncBeginNs ? toMs(syncEndNs - syncBeginNs) : 0.0 },
-        { QStringLiteral("renderMs"),
-            syncEndNs >= 0 && renderEndNs >= syncEndNs ? toMs(renderEndNs - syncEndNs) : 0.0 },
-        { QStringLiteral("swapWaitMs"),
-            renderEndNs >= 0 && swappedNs >= renderEndNs ? toMs(swappedNs - renderEndNs) : 0.0 } });
-    if (m_rowArtworkReadyAtNs > 0 && syncBeginNs >= m_rowArtworkReadyAtNs)
-        m_rowPostReadySwapped = true;
+    const auto timing = RenderBenchmarkDetail::computeRowFrameSample(
+        first, stepStartNs, m_rowPrevSwappedNs, syncBeginNs, syncEndNs, renderEndNs, swappedNs);
+    m_rowPrevSwappedNs = swappedNs;
+    QVariantMap entry { { QStringLiteral("row"), m_rowWalkPosition }, { QStringLiteral("first"), first },
+        { QStringLiteral("frameMs"), timing.frameMs }, { QStringLiteral("activeMs"), timing.activeMs },
+        { QStringLiteral("guiMs"), timing.guiMs }, { QStringLiteral("syncMs"), timing.syncMs },
+        { QStringLiteral("renderMs"), timing.renderMs }, { QStringLiteral("swapWaitMs"), timing.swapWaitMs } };
+    if (timing.keyToSwapMs >= 0.0)
+        entry.insert(QStringLiteral("keyToSwapMs"), timing.keyToSwapMs);
+    m_rowFrames.append(entry);
+
+    bool needsUpdate = false;
+    m_rowLatch.noteSwap(syncBeginNs, visibleCardsSnapshot(), steadyNowNs(), &needsUpdate);
+    if (needsUpdate && m_window)
+        m_window->update();
 }
 
 void RenderBenchmark::pollRowSettle()
 {
     if (!m_rowWalkActive || !m_rowFirstSwapped)
         return;
-    if (m_rowArtworkReadyAtNs == 0) {
-        if (visibleCardsReady()) {
-            m_rowArtworkReadyAtNs = steadyNowNs();
-            if (m_window)
-                m_window->update();
-        }
+    bool needsUpdate = false;
+    const bool settled = m_rowLatch.settled(visibleCardsSnapshot(), steadyNowNs(), &needsUpdate);
+    if (needsUpdate && m_window)
+        m_window->update();
+    if (!settled)
         return;
-    }
     // Keep below LibraryGridPage's fast-scroll threshold (3*height/s) so every
     // row decodes and draws its posters rather than deferring them.
-    if (m_rowPostReadySwapped && steadyNowNs() >= m_rowStepStartNs.load(std::memory_order_acquire) + 140'000'000LL) {
+    if (steadyNowNs() >= m_rowStepStartNs.load(std::memory_order_acquire) + 140'000'000LL) {
         m_stepDeadline->stop();
         m_rowPoll->stop();
         m_rowCaptureFrames.store(false, std::memory_order_release);
+        const bool goingUp = m_rowWalkPosition > m_scrollSteps;
+        const int indexAfter = gridCurrentIndex();
+        const bool moved = goingUp ? (indexAfter < m_rowIndexBefore) : (indexAfter > m_rowIndexBefore);
+        const double rowCpuMs = static_cast<double>(std::max<qint64>(0, threadCpuNowNs() - m_rowCpuBeforeNs)) / 1e6;
+        const QSet<const QObject *> afterItems = liveGridItems();
+        int itemsCreated = 0;
+        for (const QObject *item : afterItems) {
+            if (!m_rowItemsBefore.contains(item))
+                ++itemsCreated;
+        }
+        int itemsDestroyed = 0;
+        for (const QObject *item : m_rowItemsBefore) {
+            if (!afterItems.contains(item))
+                ++itemsDestroyed;
+        }
+        const quint64 delDelta = m_latency ? m_latency->totalCardDelegatesCreated() - m_rowDelegatesBefore : 0;
+        m_rowSteps.append(QVariantMap { { QStringLiteral("row"), m_rowWalkPosition },
+            { QStringLiteral("direction"), goingUp ? QStringLiteral("up") : QStringLiteral("down") },
+            { QStringLiteral("indexBefore"), m_rowIndexBefore }, { QStringLiteral("indexAfter"), indexAfter },
+            { QStringLiteral("moved"), moved }, { QStringLiteral("guiCpuMs"), rowCpuMs },
+            { QStringLiteral("itemsCreated"), itemsCreated }, { QStringLiteral("itemsDestroyed"), itemsDestroyed },
+            { QStringLiteral("delegatesCreated"), static_cast<qint64>(delDelta) } });
+        if (!moved) {
+            m_failures.append(QVariantMap { { QStringLiteral("route"), QStringLiteral("libraryGrid") },
+                { QStringLiteral("row"), m_rowWalkPosition },
+                { QStringLiteral("reason"), QStringLiteral("row_no_movement") } });
+            m_rowWalkActive = false;
+            finish();
+            return;
+        }
         rowWalkStep();
     }
 }
@@ -772,8 +863,13 @@ void RenderBenchmark::finish()
         QJsonArray framesJson;
         for (const QVariant& entry : std::as_const(m_rowFrames))
             framesJson.append(QJsonObject::fromVariantMap(entry.toMap()));
+        QJsonArray stepsJson;
+        for (const QVariant& entry : std::as_const(m_rowSteps))
+            stepsJson.append(QJsonObject::fromVariantMap(entry.toMap()));
         QJsonObject walk;
         walk.insert(QStringLiteral("rows"), m_rowWalkPosition);
+        walk.insert(QStringLiteral("rowsDown"), std::min(m_rowWalkPosition, m_scrollSteps));
+        walk.insert(QStringLiteral("rowsUp"), std::max(0, m_rowWalkPosition - m_scrollSteps));
         walk.insert(QStringLiteral("startIndex"), m_rowWalkStartIndex);
         walk.insert(QStringLiteral("endIndex"), gridCurrentIndex());
         walk.insert(QStringLiteral("delegatesCreated"),
@@ -790,6 +886,7 @@ void RenderBenchmark::finish()
                         - m_rowWalkDecodeBefore.value(QStringLiteral("decodedImagesTotal")).toLongLong()));
         }
         walk.insert(QStringLiteral("frameSamples"), framesJson);
+        walk.insert(QStringLiteral("rowSteps"), stepsJson);
         report.insert(QStringLiteral("rowWalk"), walk);
     }
     report.insert(QStringLiteral("library"), m_libraryName);
