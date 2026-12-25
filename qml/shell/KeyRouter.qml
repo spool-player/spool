@@ -31,9 +31,10 @@ FocusScope {
     property var armedActivationKey
     property bool longPressHandled: false
     property bool pressActivated: false
+    // The focused control asked to act when OK comes up.
+    property bool awaitsRelease: false
     // null means no press was seen, so a release-only remote can still go Back.
     property var backClaimed: null
-    property bool focusLent: false
     property bool foreignBackRelease: false
     // Backspace keeps the meaning of its press: closing a menu with it can
     // re-enable the playback shortcut before the release arrives.
@@ -112,13 +113,14 @@ FocusScope {
     }
     // A window that loses focus never sends the release for whatever was down
     // when it went away. A dialog in this window gets it instead, and the
-    // Back that closes the dialog is released here.
+    // Back that closes the dialog is released here. webOS has no such dialog,
+    // and remotes that send Back's release alone.
     onActiveFocusChanged: {
-        if (activeFocus) {
-            foreignBackRelease = focusLent
+        if (activeFocus)
             return
-        }
-        focusLent = Boolean(Window.activeFocusItem)
+        foreignBackRelease = Boolean(Window.activeFocusItem) && !webOsScanCodes
+        if (foreignBackRelease)
+            backClaimed = null
         flushHeldRelease()
         stopSustaining()
         clearAccept()
@@ -132,6 +134,10 @@ FocusScope {
                 router.backClaimed = null
                 router.backspaceBack = null
             }
+        }
+        function onActiveFocusItemChanged() {
+            if (router.awaitsRelease)
+                router.clearAccept()
         }
     }
     Keys.priority: Keys.BeforeItem
@@ -347,6 +353,7 @@ FocusScope {
         armedKey = 0
         longPressHandled = false
         pressActivated = false
+        awaitsRelease = false
     }
 
     function pressAccept(key, repeat) {
@@ -360,9 +367,10 @@ FocusScope {
         armedKey = key
         longPressHandled = false
         pressActivated = false
+        awaitsRelease = Window.activeFocusItem?.activatesOnRelease === true
         if (target.longPress) {
             longPressTimer.restart()
-        } else if (!(Window.activeFocusItem && Window.activeFocusItem.activatesOnRelease === true)) {
+        } else if (!awaitsRelease) {
             // Nothing to disambiguate without a long-press gesture: fire on
             // press so activation doesn't wait out the physical key release.
             pressActivated = true
@@ -372,9 +380,9 @@ FocusScope {
     }
 
     function releaseAccept(key, repeat) {
-        if (repeat)
-            return true
         const target = armedTarget
+        if (repeat || (target && key !== armedKey))
+            return true
         if (!target)
             return router.deliver(inputTarget, key, "release", false)
         longPressTimer.stop()
@@ -396,6 +404,8 @@ FocusScope {
         // webOS can lose the key on release. A fresh press must still work.
         if (phase === "press" && backClaimed !== null && !webOsScanCodes)
             return backClaimed === true
+        if (phase === "press")
+            foreignBackRelease = false
         if (phase === "release" && backClaimed !== null) {
             const claimed = backClaimed
             backClaimed = null
@@ -508,7 +518,6 @@ FocusScope {
             }
             return dispatchNormalized(event, key, phase, repeat)
         }
-        foreignBackRelease = false
         // A handset's Back is a gesture, not a keyboard being picked up.
         if (!(Metrics.coarsePointer && key === Qt.Key_Back))
             Metrics.keyboardFocusActive = true

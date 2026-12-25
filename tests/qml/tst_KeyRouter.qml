@@ -379,6 +379,65 @@ TestCase {
         compare(backCalls, 1, "the next one is")
     }
 
+    // Held keys repeat, and others may go down and up meanwhile.
+    function test_aHeldBackThatClosedADialogIsNotOurs() {
+        routeResult = false
+        keyRouter.forceActiveFocus()
+        textRow.forceActiveFocus()
+        keyPress(Qt.Key_Escape)
+        keyRouter.forceActiveFocus()
+        const repeat = {
+            key: Qt.Key_Escape,
+            modifiers: Qt.NoModifier,
+            text: "",
+            isAutoRepeat: true
+        }
+        keyRouter.dispatch(repeat, "release")
+        keyRouter.dispatch(repeat, "press")
+        keyClick(Qt.Key_Shift)
+        keyRelease(Qt.Key_Escape)
+        compare(backCalls, 0)
+        keyClick(Qt.Key_Escape)
+        compare(backCalls, 1)
+    }
+
+    // The dialog had the release, and was closed with the pointer.
+    function test_aBackReleasedInADialogIsOver() {
+        routeResult = false
+        keyRouter.forceActiveFocus()
+        keyPress(Qt.Key_Escape)
+        compare(backCalls, 1)
+        textRow.forceActiveFocus()
+        keyRelease(Qt.Key_Escape)
+        keyRouter.forceActiveFocus()
+        keyClick(Qt.Key_Escape)
+        compare(backCalls, 2)
+    }
+
+    // No dialog of ours opens on webOS, whose remotes may send a release alone.
+    function test_focusThatWasAwayCostsNoReleaseOnlyBack() {
+        routeResult = false
+        keyRouter.webOsScanCodes = true
+        keyRouter.forceActiveFocus()
+        textRow.forceActiveFocus()
+        keyRouter.forceActiveFocus()
+        keyRelease(Qt.Key_Back)
+        compare(backCalls, 1)
+    }
+
+    function test_aHeldOkEndsWithItsControlAndItsKey() {
+        textRow.forceActiveFocus()
+        keyRouter.pressAccept(Qt.Key_Return, false)
+        keyRouter.releaseAccept(Qt.Key_Space, false)
+        compare(activateCalls, 0, "another key came up")
+        keyRouter.releaseAccept(Qt.Key_Return, false)
+        compare(activateCalls, 1)
+        keyRouter.pressAccept(Qt.Key_Return, false)
+        pageFieldInput.forceActiveFocus()
+        keyRouter.releaseAccept(Qt.Key_Return, false)
+        compare(activateCalls, 1, "the focus went elsewhere")
+    }
+
     // OK opened a dialog, which had the release: the next OK is a new one.
     function test_acceptThatOpensADialogDoesNotSwallowTheNextOne() {
         typeAheadResult = false
