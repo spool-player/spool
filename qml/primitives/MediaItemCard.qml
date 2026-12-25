@@ -178,6 +178,7 @@ Item {
             width: art.width * root.effectiveProgress
             height: Metrics.scaled(4)
             visible: root.showsProgressBar
+            Accessible.ignored: !visible
             color: Theme.accent
         }
     }
@@ -191,6 +192,7 @@ Item {
             anchors.top: parent.top
             anchors.margins: Metrics.scaled(8)
             overlay: true
+            Accessible.ignored: !visible
             iconSize: root.badgeIconSize
             maximumWidth: Math.max(0, art.width - Metrics.scaled(16) - (root.stateBadgeItem
                                                                         && root.stateBadgeItem.visible
@@ -205,12 +207,14 @@ Item {
         id: stateBadgeComponent
 
         OverlayPill {
+            id: stateBadge
             objectName: "mediaCardStateBadge"
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: Metrics.scaled(8)
             overlay: true
             visible: root.showsStateBadge
+            Accessible.ignored: !visible
             height: Math.max(root.badgeIconSize, stateMark.implicitHeight) + Metrics.scaled(10)
             // One icon sits in a circle; a count, or two icons, stretch it.
             width: stateMark.counts || root.watchedMarkShown && root.downloadMark.length > 0 ? Math.max(height, Math.ceil(
@@ -223,6 +227,7 @@ Item {
                 id: stateMark
                 objectName: "mediaCardStateLabel"
                 anchors.centerIn: parent
+                Accessible.ignored: !stateBadge.visible
                 // Only titles with a file of their own are downloaded, and only titles that hold others have a count.
                 readonly property bool counts: root.unplayedLabel.length > 0
                 readonly property bool downloaded: root.downloadMark === "done"
@@ -251,9 +256,11 @@ Item {
         id: movingComponent
 
         Item {
+            id: moveOverlay
             objectName: "mediaCardMoveOverlay"
             anchors.fill: parent
             visible: root.moving
+            Accessible.ignored: !visible
 
             Rectangle {
                 anchors.fill: parent
@@ -276,6 +283,7 @@ Item {
                 AppText {
                     id: moveLabel
                     anchors.centerIn: parent
+                    Accessible.ignored: !moveOverlay.visible
                     text: "↔ Move"
                     color: Theme.accent
                     font.pixelSize: Metrics.metaSizePx

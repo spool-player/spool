@@ -994,8 +994,11 @@ TestCase {
                               }
                           })
         compare(list.itemAtIndex(0), delegate)
-        compare(isShown(findByObjectName(delegate, "mediaCardStateBadge")), false,
-                "tick disappears when marked unplayed")
+        const hiddenBadge = findByObjectName(delegate, "mediaCardStateBadge")
+        const hiddenLabel = findByObjectName(delegate, "mediaCardStateLabel")
+        compare(isShown(hiddenBadge), false, "tick disappears when marked unplayed")
+        compare(hiddenBadge.Accessible.ignored, true, "hidden kept state badge is ignored by accessibility")
+        compare(hiddenLabel.Accessible.ignored, true, "hidden kept state label is ignored by accessibility")
     }
 
     function test_mediaListRowWatchedMarkAndProgress() {
@@ -1360,10 +1363,22 @@ TestCase {
         compare(plainCard.height, 330)
         compare(plainCard.artHeight, expectedArtHeight)
         compare(plainCard.focusOutlineHeight, expectedFocusHeight)
-        compare(isShown(findByObjectName(plainCard, "mediaCardSourceBadge")), false)
-        compare(isShown(findByObjectName(plainCard, "mediaCardStateBadge")), false)
+        const recycledState = findByObjectName(plainCard, "mediaCardStateBadge")
+        const recycledStateLabel = findByObjectName(plainCard, "mediaCardStateLabel")
+        const recycledSource = findByObjectName(plainCard, "mediaCardSourceBadge")
+        const recycledMove = findByObjectName(plainCard, "mediaCardMoveOverlay")
+        compare(isShown(recycledSource), false)
+        compare(isShown(recycledState), false)
         compare(isShown(findByObjectName(plainCard, "mediaCardProgressBar")), false)
-        compare(isShown(findByObjectName(plainCard, "mediaCardMoveOverlay")), false)
+        compare(isShown(recycledMove), false)
+        if (recycledState) {
+            compare(recycledState.Accessible.ignored, true)
+            compare(recycledStateLabel.Accessible.ignored, true)
+        }
+        if (recycledSource)
+            compare(recycledSource.Accessible.ignored, true)
+        if (recycledMove)
+            compare(recycledMove.Accessible.ignored, true)
 
         // Scroll further onto count+badged series cards.
         grid.contentY = 9 * grid.cellHeight
