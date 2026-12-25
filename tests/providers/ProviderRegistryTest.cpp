@@ -754,6 +754,29 @@ export function createSource(config, sourceHost) {
     QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
     QCoro::waitFor(registry.callSource(bob, QStringLiteral("libraries")));
 
+    QCoro::waitFor(
+        registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("forbidden") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries forbidden");
+    require(issueOf(registry, bob, QStringLiteral("libraries_failing")).value(QStringLiteral("details")).toStringList()
+            == QStringList { QStringLiteral("Libraries: this profile isn't allowed to see it.") },
+        "forbidden uses the shared permission classification in library health");
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("too_many_requests") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries rate limited");
+    require(issueOf(registry, bob, QStringLiteral("libraries_failing")).value(QStringLiteral("details")).toStringList()
+            == QStringList { QStringLiteral("Libraries: the server asked Spool to slow down.") },
+        "too_many_requests uses the shared rate-limited classification in library health");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("libraries")));
+
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("unavailable") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries unavailable");
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("connection_failed") },
+        "unavailable raises the connection failure issue");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("libraries")));
+
     QCoro::waitFor(registry.callSource(
         bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("network_error") } }));
     require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries cannot connect");
@@ -2004,13 +2027,15 @@ export function createSource() {
     const QString anywhere = registry.finishSetup({},
         { { QStringLiteral("module"), QStringLiteral("fixture.wildcard") },
             { QStringLiteral("account"), QStringLiteral("default") },
-            { QStringLiteral("label"), QStringLiteral("Any\n\nwhere\u202e") } });
+            { QStringLiteral("label"), QStringLiteral("Any\u200D\n\nwhere\u200C\u00ad\ufeff\u202e") } });
     waitUntil([&] { return registry.sourceRunning(anywhere); }, "the any-origin account starts");
-    require(find(registry, "Any where"), "a provider's account label loses line breaks and direction overrides");
+    const QString cleanAnywhere = QStringLiteral("Any\u200D where\u200C");
+    require(find(registry, cleanAnywhere),
+        "a provider's account label drops line breaks, format and bidi controls while keeping joiners");
     const auto cdn = play(anywhere, QStringLiteral("https://cdn.example.invalid/film.mp4"));
     require(cdn->settled && cdn->error.isEmpty() && cdn->url == "https://cdn.example.invalid/film.mp4"
             && registry.networkConsent().isEmpty()
-            && !find(registry, "Any where")->origins.contains(QUrl("https://cdn.example.invalid")),
+            && !find(registry, cleanAnywhere)->origins.contains(QUrl("https://cdn.example.invalid")),
         "a public HTTPS host plays under `*` without asking or granting");
     for (const QString& refused :
         { QStringLiteral("http://cdn.example.invalid/film.mp4"), QStringLiteral("https://192.168.1.20/film.mp4"),
@@ -2021,7 +2046,7 @@ export function createSource() {
             "`*` does not cover plain HTTP or the local network, including CGNAT and NAT64 forms");
     }
     registry.removeAccount(anywhere);
-    waitUntil([&] { return !find(registry, QStringLiteral("Any where")); }, "the any-origin account is removed");
+    waitUntil([&] { return !find(registry, cleanAnywhere); }, "the any-origin account is removed");
     QCoro::waitFor(registry.uninstall(QStringLiteral("fixture.wildcard")));
 
     auto *lanDraft = qobject_cast<ProviderUiContext *>(registry.beginSetup("fixture.test"));

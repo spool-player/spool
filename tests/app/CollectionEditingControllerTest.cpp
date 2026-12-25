@@ -178,9 +178,16 @@ SPOOL_TEST_MAIN("collection-editing")
     open();
     editor.removeEntry(QStringLiteral("second"));
     settled();
-    require(
-        entryIds(editor) == QStringList({ "first", "second" }) && !editor.removable() && !editor.problem().isEmpty(),
+    require(entryIds(editor) == QStringList({ "first", "second" }) && !editor.removable()
+            && editor.problem().contains(QStringLiteral("does not have permission")),
         "permission failure reloads policy and preserves authoritative entries");
+    setup(QStringLiteral("forbidden"));
+    open();
+    editor.removeEntry(QStringLiteral("second"));
+    settled();
+    require(entryIds(editor) == QStringList({ "first", "second" }) && !editor.removable()
+            && editor.problem().contains(QStringLiteral("does not have permission")),
+        "forbidden counts as a permission refusal in the collection editor");
 
     for (const auto& mode :
         { QStringLiteral("missing"), QStringLiteral("repeat"), QStringLiteral("duplicate-entry") }) {
@@ -244,7 +251,12 @@ SPOOL_TEST_MAIN("collection-editing")
     require(toastIsError && stats().value("mutations").toList().isEmpty(), "a read-only list is not asked to change");
     setup(QStringLiteral("denied"));
     remove("same", "second");
-    require(toastIsError && left().contains("second"), "a refused removal says so");
+    require(toastIsError && toast.contains(QStringLiteral("cannot remove")) && left().contains("second"),
+        "a refused removal says so");
+    setup(QStringLiteral("forbidden"));
+    remove("same", "second");
+    require(toastIsError && toast.contains(QStringLiteral("cannot remove")) && left().contains("second"),
+        "forbidden counts as a refusal for item-menu removal");
     setup(QStringLiteral("uncertain"));
     remove("same", "second");
     require(toastIsError && refreshed == QStringList({ container }) && stats().value("mutations").toList().size() == 1,
@@ -353,13 +365,24 @@ SPOOL_TEST_MAIN("collection-editing")
     require(menuProblem.isEmpty() && actions.size() == 2 && actions[0].toMap().value("id").toString() == "allowed"
             && !actions[1].toMap().value("enabled").toBool(),
         "negotiated account policy replaces the manifest action list and retains disabled reasons");
+    QString hubToast;
     bool denied = false;
-    QObject::connect(&hub, &Provider::toastRequested, [&](const QString&, bool isError) { denied = isError; });
+    QObject::connect(&hub, &Provider::toastRequested, [&](const QString& message, bool isError) {
+        hubToast = message;
+        denied = isError;
+    });
     hub.runItemAction(QStringLiteral("denied"), item, QStringLiteral("Movie"), container, QStringLiteral("second"));
     waitUntil([&] { return denied; }, "disabled action is rejected with an error toast");
     require(stats().value("actionRuns").toInt() == 0, "disabled actions never invoke provider execution");
     hub.runItemAction(QStringLiteral("allowed"), item, QStringLiteral("Movie"), container, QStringLiteral("second"));
     waitUntil([&] { return stats().value("actionRuns").toInt() == 1; }, "allowed action executes");
+    setup(QStringLiteral("forbidden"));
+    hubToast.clear();
+    denied = false;
+    hub.runItemAction(QStringLiteral("allowed"), item, QStringLiteral("Movie"), container, QStringLiteral("second"));
+    waitUntil([&] { return denied; }, "forbidden item action is rejected with an error toast");
+    require(hubToast.contains(QStringLiteral("not permitted")),
+        "forbidden counts as a permission refusal for item actions");
 
     setup(QStringLiteral("slow"));
     const int stale = hub.requestItemActions(item, QStringLiteral("Movie"));

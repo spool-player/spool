@@ -151,7 +151,11 @@ export interface OperationHost extends ProviderHost {
  */
 export type CreateSource = (configuration: Record<string, Value>, host: SourceHost) => Source;
 
-/** Throw `new Error('code')` with a short snake_case code; Spool shows no provider text. `http_401` marks the account as needing sign-in. */
+/** Throw `new Error('code')` with a short snake_case code; Spool shows no provider text.
+ * Reserved codes: `auth_required`, `forbidden`, `not_found`, `conflict`, `rate_limited`,
+ * `unavailable`, `timeout`, `unsupported`, `invalid_request`, `cancelled`, and `http_NNN`.
+ * Any other snake_case code is legal and classified as `Other`.
+ */
 export type Operation<A, R> = (args: A, host: OperationHost) => R | Promise<R>;
 
 export interface Page { items: Item[]; cursor: string | null; total?: number | null; exhausted: boolean;

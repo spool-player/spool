@@ -677,7 +677,7 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
             write.told->setException(error);
         write.told->finish();
     } else if (error && write.reportId && revisionCurrent && !edited
-        && UserErrorFormatter::mayPass(exceptionMessage(error))) {
+        && UserErrorFormatter::mayPass(UserErrorFormatter::classify(exceptionMessage(error)))) {
         // The play is kept, to be told later.
         m_unacceptedStops.insert(itemId, write.reportId);
     } else if (error) {

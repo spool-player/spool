@@ -41,16 +41,22 @@ namespace {
                     "(?:408|504)") R"(|\b(?:timeout|timed out|timed_out|etimedout|operation_timeout|request_timeout|gateway_timeout)\b)") },
             { Family::Unreachable,
                 pattern(
-                    R"(\b(?:offline|network_error|network_offline|provider_offline|connection_error|connection_failed|connection_refused|connection_reset|econnrefused|econnreset|server_unreachable|host_not_found|enotfound|eai_again|dns_error|dns_failed|dns_failure|connection refused|connection reset|host not found|network is unreachable|could not resolve|couldn't connect|failed to connect|network request failed|no network|not connected)\b)") },
+                    R"(\Aunavailable\z|\b(?:offline|network_error|network_offline|provider_offline|connection_error|connection_failed|connection_refused|connection_reset|econnrefused|econnreset|server_unreachable|host_not_found|enotfound|eai_again|dns_error|dns_failed|dns_failure|service_unavailable|temporarily_unavailable|connection refused|connection reset|host not found|network is unreachable|could not resolve|couldn't connect|failed to connect|network request failed|no network|not connected)\b)") },
+            { Family::RateLimited,
+                pattern(SPOOL_STATUS("429") R"(|\b(?:429\s+too many requests|rate_limited|too_many_requests)\b)") },
             { Family::BadRequest,
                 pattern(SPOOL_STATUS(
-                    "(?:400|422)") R"(|\b(?:400\s+bad request|422\s+unprocessable|bad request|validation failed|validation_error)\b)") },
+                    "(?:400|422)") R"(|\b(?:400\s+bad request|422\s+unprocessable|bad request|validation failed|validation_error|invalid_request)\b)") },
+            { Family::Conflict, pattern(SPOOL_STATUS("409") R"(|\b409\s+conflict\b|\Aconflict\z)") },
             { Family::NotFound,
                 pattern(SPOOL_STATUS(
-                    "(?:404|410)") R"(|\b(?:404\s+not found|not_found|media unavailable|media_unavailable|item_not_found|file not found)\b)") },
+                    "(?:404|410)") R"(|\b(?:404\s+not found|410\s+gone|not_found|media unavailable|media_unavailable|item_not_found|item not found|file not found)\b)") },
             { Family::Media,
                 pattern(
                     R"(\b(?:decoder|decoder_error|decoding|decode failed|decode_error|render_error|render failure|render failed|rendering failure|rendering failed|video output|audio output|unsupported codec|failed to initialize.*render)\b)") },
+            { Family::Unsupported,
+                pattern(SPOOL_STATUS(
+                    "(?:405|501)") R"(|\b(?:unsupported_operation|unsupported_capability)\b|\Aunsupported\z)") },
             { Family::UpdateCheck,
                 pattern(
                     R"(\b(?:update[_ -]check[_ -](?:failed|failure|error)|failed to check for updates|could not check for updates)\b)") },
@@ -165,10 +171,10 @@ UserErrorFormatter::Family UserErrorFormatter::classify(const QString& detail, C
     return Family::Other;
 }
 
-bool UserErrorFormatter::mayPass(const QString& detail)
+bool UserErrorFormatter::mayPass(Family family)
 {
-    const Family family = classify(detail);
-    return family != Family::Permission && family != Family::NotFound && family != Family::BadRequest;
+    return family != Family::Permission && family != Family::NotFound && family != Family::BadRequest
+        && family != Family::Conflict && family != Family::Unsupported;
 }
 
 QString UserErrorFormatter::format(const QString& detail, Context context)
@@ -196,6 +202,8 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
         return QStringLiteral("The server took too long to respond. Check your connection and try again.");
     case Family::Unreachable:
         return QStringLiteral("Spool could not reach the server. Check your connection and try again.");
+    case Family::RateLimited:
+        return QStringLiteral("Too many requests. Try again in a moment.");
     case Family::BadRequest:
         return QStringLiteral("The server could not accept this request. Check your choices and try again.");
     case Family::NotFound:
@@ -206,6 +214,8 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
         return QStringLiteral("Spool could not check for updates. Try again later.");
     case Family::Update:
         return QStringLiteral("Spool could not complete the update. Try again later.");
+    case Family::Conflict:
+    case Family::Unsupported:
     case Family::Other:
         break;
     }
@@ -241,10 +251,16 @@ QString UserErrorFormatter::familyName(Family family)
         return QStringLiteral("timeout");
     case Family::Unreachable:
         return QStringLiteral("unreachable");
+    case Family::RateLimited:
+        return QStringLiteral("rate_limited");
     case Family::BadRequest:
         return QStringLiteral("bad_request");
+    case Family::Conflict:
+        return QStringLiteral("conflict");
     case Family::NotFound:
         return QStringLiteral("media_unavailable");
+    case Family::Unsupported:
+        return QStringLiteral("unsupported");
     case Family::Media:
         return QStringLiteral("playback");
     case Family::UpdateCheck:
