@@ -2927,11 +2927,51 @@ void PlayerController::cycleAudio()
 
 QString PlayerController::playbackMethod() const
 {
-    if (m_session.playMethod == QLatin1String("DirectStream"))
-        return tr("Remux");
-    if (m_session.playMethod == QLatin1String("Transcode"))
-        return m_session.codecFallback ? tr("Transcode (codec fallback)") : tr("Transcode");
-    return m_session.playMethod == QLatin1String("DirectPlay") ? tr("Direct play") : QString {};
+    if (!m_session.converted())
+        return tr("Playing directly");
+    const bool remux = m_session.playMethod == QLatin1String("DirectStream");
+    if (!remux && m_session.playMethod != QLatin1String("Transcode"))
+        return {};
+
+    const QString reason = [this]() -> QString {
+        if (m_session.codecFallback)
+            return tr("direct play failed");
+        for (const auto& name : m_session.conversionReasons) {
+            if (name == "videoCodec")
+                return tr("can't play this video");
+            if (name == "audioCodec") {
+                const auto sent = m_session.deliveredStreams.audio;
+                const MediaStreamInfo *audio = nullptr;
+                for (const auto& stream : m_session.mediaStreams) {
+                    if (stream.type != "Audio" || (sent && stream.index != *sent))
+                        continue;
+                    if (audio)
+                        return tr("can't play this audio");
+                    audio = &stream;
+                }
+                static const QSet<QString> formats { "AAC", "AC3", "EAC3", "DTS", "FLAC", "MP3", "OPUS", "TRUEHD" };
+                if (audio && formats.contains(audio->codec.toUpper()))
+                    return tr("can't play %1 audio").arg(audio->codec.toUpper());
+                return tr("can't play this audio");
+            }
+            if (name == "container")
+                return tr("unsupported file type");
+            if (name == "bitrateLimit")
+                return tr("bitrate limit");
+            if (name == "resolution")
+                return tr("resolution limit");
+            if (name == "subtitlesBurnedIn")
+                return tr("subtitles added to video");
+            if (name == "audioChannels")
+                return tr("too many audio channels");
+            if (name == "hdrFormat")
+                return tr("unsupported HDR");
+        }
+        return {};
+    }();
+    if (reason.isEmpty())
+        return remux ? tr("Repackaged") : tr("Converted");
+    return (remux ? tr("Repackaged: %1") : tr("Converted: %1")).arg(reason);
 }
 
 bool PlayerController::pictureModeAvailable() const

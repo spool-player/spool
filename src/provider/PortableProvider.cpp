@@ -300,6 +300,17 @@ public:
         session.mediaSourceId = result.value(QStringLiteral("variantId")).toString();
         session.playSessionId = result.value(QStringLiteral("playSessionId")).toString();
         session.playMethod = result.value(QStringLiteral("playMethod"), QStringLiteral("DirectPlay")).toString();
+        if (session.converted()) {
+            static const QSet<QString> known { "videoCodec", "audioCodec", "container", "bitrateLimit", "resolution",
+                "subtitlesBurnedIn", "audioChannels", "hdrFormat", "other" };
+            for (const QVariant& value : result.value(QStringLiteral("conversionReasons")).toList()) {
+                if (value.typeId() != QMetaType::QString || value.toString().isEmpty())
+                    continue;
+                const QString reason = known.contains(value.toString()) ? value.toString() : QStringLiteral("other");
+                if (!session.conversionReasons.contains(reason))
+                    session.conversionReasons.append(reason);
+            }
+        }
         session.loudness = resolvedLoudness(result.value(QStringLiteral("loudness")).toMap());
         session.container = result.value(QStringLiteral("container")).toString();
         session.startTimeTicks = item.resumeTicks;

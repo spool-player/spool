@@ -2755,14 +2755,48 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, sidecars.path() });
     player.play(audioSession(directory, QStringLiteral("options"), 30), true);
     waitUntil([&] { return player.fileLoaded(); }, "the silent options fixture loads");
-    require(!player.pictureModeAvailable() && player.playbackMethod() == QStringLiteral("Direct play"),
+    require(!player.pictureModeAvailable() && player.playbackMethod() == QStringLiteral("Playing directly"),
         "direct audio has no picture controls");
     player.m_session.playMethod = QStringLiteral("DirectStream");
-    require(player.playbackMethod() == QStringLiteral("Remux"), "direct stream label");
+    require(player.playbackMethod() == QStringLiteral("Repackaged"), "direct stream label");
+    player.m_session.conversionReasons = { "container" };
+    require(player.playbackMethod() == "Repackaged: unsupported file type", "remux explains the file type");
     player.m_session.playMethod = QStringLiteral("Transcode");
-    require(player.playbackMethod() == QStringLiteral("Transcode"), "transcode without a known reason");
+    player.m_session.conversionReasons.clear();
+    require(player.playbackMethod() == "Converted", "transcode without a known reason");
+    player.m_session.conversionReasons = { "other", "audioCodec", "resolution" };
+    require(player.playbackMethod() == "Converted: can't play this audio", "show the first specific reason");
+    MediaStreamInfo dts;
+    dts.type = "Audio";
+    dts.codec = "dts";
+    dts.index = 1;
+    player.m_session.mediaStreams = { dts };
+    require(player.playbackMethod() == "Converted: can't play DTS audio", "one known audio format");
+    MediaStreamInfo aac = dts;
+    aac.index = 2;
+    aac.codec = "aac";
+    player.m_session.mediaStreams.append(aac);
+    require(player.playbackMethod() == "Converted: can't play this audio", "do not guess the chosen track");
+    player.m_session.deliveredStreams.audio = 1;
+    require(player.playbackMethod() == "Converted: can't play DTS audio", "use the confirmed source track");
+    player.m_session.deliveredStreams.audio.reset();
+    player.m_session.mediaStreams.clear();
+    player.m_session.conversionReasons = { "bitrateLimit" };
+    require(player.playbackMethod() == "Converted: bitrate limit", "name the bitrate setting");
+    player.m_session.conversionReasons = { "resolution" };
+    require(player.playbackMethod() == "Converted: resolution limit", "name the resolution setting");
+    player.m_session.conversionReasons = { "videoCodec" };
+    require(player.playbackMethod() == "Converted: can't play this video", "video format");
+    player.m_session.conversionReasons = { "hdrFormat" };
+    require(player.playbackMethod() == "Converted: unsupported HDR", "HDR format");
+    player.m_session.conversionReasons = { "subtitlesBurnedIn" };
+    require(player.playbackMethod() == "Converted: subtitles added to video", "burned-in subtitles");
+    player.m_session.conversionReasons = { "audioChannels" };
+    require(player.playbackMethod() == "Converted: too many audio channels", "audio channel limit");
+    player.m_session.conversionReasons = { "other" };
+    require(player.playbackMethod() == "Converted", "an unknown reason adds no detail");
     player.m_session.codecFallback = true;
-    require(player.playbackMethod() == QStringLiteral("Transcode (codec fallback)"), "known transcode reason");
+    require(player.playbackMethod() == "Converted: direct play failed", "known transcode reason");
 
     // Exercise libmpv's option parser without opening a video window or hardware plane.
     player.m_mediaKind = QStringLiteral("video");
