@@ -2206,8 +2206,14 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_activeSourceHeight = session.sourceHeight;
     m_activeSourceWidth = session.sourceWidth;
     m_activePlayMethod = session.playMethod;
-    const int fileAudioDelayMs = restartActive ? m_player->fileAudioDelayMs() : 0;
-    const int subtitleDelayMs = restartActive ? m_player->subtitleDelayMs() : 0;
+    // Both file delays survive a quality change and follow episodes of the same
+    // series until playback stops. At EOF the player closes before the next start.
+    const bool keepDelays = restartActive
+        || ((m_player->sessionActive() || (m_attempt && m_attempt->afterEnd))
+            && m_player->playbackItemId() == m_historyPlaybackItem.id && playItem.itemType == QStringLiteral("Episode")
+            && !playItem.seriesId.isEmpty() && playItem.seriesId == m_historyPlaybackItem.seriesId);
+    const int fileAudioDelayMs = keepDelays ? m_player->fileAudioDelayMs() : 0;
+    const int subtitleDelayMs = keepDelays ? m_player->subtitleDelayMs() : 0;
     // Network replies may run before the timer event after a blocked loop.
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation) || stopIfSleepTimerExpired())
         co_return;
@@ -2249,7 +2255,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     emit playbackSourcesChanged();
     m_historyPlaybackAccount = m_playingAccountId;
     m_historyPlaybackItem = playItem;
-    if (restartActive) {
+    if (keepDelays) {
         m_player->setFileAudioDelayMs(fileAudioDelayMs);
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return;
