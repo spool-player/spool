@@ -2294,6 +2294,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     const QPointer<AppController> guard(this);
     const RequestGeneration::Token generation = m_playbackLoadGeneration.next();
     const bool restartActive = start != PlayStart::Fresh && start != PlayStart::Rejoin;
+    const bool parkedSeek = start == PlayStart::Seek && m_player->pauseRequested();
     const auto quiet = asking(m_provider->accountOf(playItem.id));
 
     if (!forceTranscode)
@@ -2468,7 +2469,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_retryStart = PlayStart::Rejoin;
     const bool starting = attemptPlays(playItem.id);
     m_openingReplaced = false;
-    m_player->play(session, startPaused, restartActive);
+    m_player->play(session, startPaused, start != PlayStart::Fresh, parkedSeek);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty()) {

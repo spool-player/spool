@@ -492,13 +492,17 @@ void datedPlays()
     server.pastPlays = [&](const QJsonArray& plays) {
         batches.append(plays);
         QJsonArray results;
-        if (batches.size() == 2)
+        if (batches.size() == 2) {
+            server.refuses["pastPlays"] = 403; // from the next call on, whoever causes it
             return QJsonArray { "applied", "superseded", "rejected" }; // last answer lost
+        }
         for (qsizetype i = 0; i < plays.size(); ++i)
             results.append("applied");
         return results;
     };
     Run run(directory, server);
+    // The app reads its libraries as it starts, and each such read sends what waits.
+    waitUntil([&] { return !run.hub->inFlightRequests(); }, "the app has started");
     MovieGridModel page(run.hub->itemStates());
     page.setMovies(QCoro::waitFor(run.hub->fetchItemsByIds({ run.id("51") })));
     server.items["51"] = { 40 * kSecond };
@@ -519,7 +523,6 @@ void datedPlays()
     }
     waitUntil(
         [&] { return page.movies().front().resumeTicks == 40 * kSecond; }, "superseded shows the server position");
-    server.refuses["pastPlays"] = 403;
     run.outbox().send();
     waitUntil([&] { return batches.size() == 3 && !run.hub->inFlightRequests(); }, "the next call failed");
     require(run.waiting() == QStringList { "53" } && server.writes.empty(), "even a permanent error is not a verdict");
