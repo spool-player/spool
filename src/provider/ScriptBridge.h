@@ -112,12 +112,15 @@ struct ScriptAccess {
 
 class SpeedTest;
 
+// The scope of an operation whose failed requests are not tried again.
+inline constexpr QLatin1StringView SingleTryScope("single-try");
+
 // Native requests a JS caller owns: HTTP, timers and LAN discovery, all
 // cancelled together when the owner releases them.
 class ScriptRequests final : public QObject {
     Q_OBJECT
 public:
-    ScriptRequests(ScriptAccess *access, QObject *parent);
+    ScriptRequests(ScriptAccess *access, QObject *parent, bool tryAgain = true);
     ~ScriptRequests() override;
     void http(const QString& address, const QVariantMap& options, QJSValue resolve, QJSValue reject);
     void speedTest(const QVariantMap& options, QJSValue resolve, QJSValue reject);
@@ -139,6 +142,7 @@ private:
     void sendHttp(const std::shared_ptr<HttpCall>& call);
     void startQueuedHttp();
     ScriptAccess *m_access;
+    const bool m_tryAgain;
     const char *m_networkCause = nullptr;
     QSet<QNetworkReply *> m_replies;
     QSet<QTimer *> m_httpRetries;

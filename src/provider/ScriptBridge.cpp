@@ -414,9 +414,10 @@ bool ScriptAccess::allows(const QUrl& url) const
     });
 }
 
-ScriptRequests::ScriptRequests(ScriptAccess *access, QObject *parent)
+ScriptRequests::ScriptRequests(ScriptAccess *access, QObject *parent, bool tryAgain)
     : QObject(parent)
     , m_access(access)
+    , m_tryAgain(tryAgain)
 {
 }
 
@@ -613,7 +614,7 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
             emit overflowed();
             return rejectWith(engine, call->reject, "response_limit");
         }
-        const auto delay = call->replayable ? Http::retryDelay(reply, call->attempts) : std::nullopt;
+        const auto delay = call->replayable && m_tryAgain ? Http::retryDelay(reply, call->attempts) : std::nullopt;
         if (delay && call->deadline.remainingTime() > *delay) {
             ++call->attempts;
             auto *timer = new QTimer(this);
@@ -815,7 +816,7 @@ ScriptOperation::ScriptOperation(ScriptAccess *access, std::shared_ptr<ScriptRes
     , m_access(access)
     , m_sink(std::move(sink))
     , m_scope(std::move(scope))
-    , m_requests(access, this)
+    , m_requests(access, this, m_scope != SingleTryScope)
     , m_activationOperation(activationOperation)
 {
     m_deadline.setSingleShot(true);

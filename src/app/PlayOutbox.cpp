@@ -71,7 +71,7 @@ void PlayOutbox::begin(const QStringList& itemIds)
     if (itemIds.isEmpty())
         return;
     Async::runScoped(
-        this, m_sources->fetchSourceItems(itemIds),
+        this, m_sources->glanceAtItems(itemIds),
         [this](const std::vector<MovieItem>& items) {
             for (const MovieItem& item : items)
                 m_before.insert(item.id, stateOf(item));
