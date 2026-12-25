@@ -82,6 +82,10 @@ public:
     };
 
     static NetworkProfile networkProfile(Platform platform);
+    // Queued behind what was asked before; the GUI thread never waits for mpv.
+    // The player logs what mpv refuses.
+    static constexpr quint64 QueuedSetReply = 0x7173000000000000ULL;
+    static bool queueProperty(mpv_handle *handle, const char *name, const QByteArray& value);
     static bool applyRequestHeaders(mpv_handle *handle, QByteArray headers, bool async = false);
     static QByteArray renderQualityName(RenderQuality quality);
     static RenderQuality renderQualityFromName(const QString& name);

@@ -16,6 +16,7 @@
 
 #include <QByteArray>
 #include <QByteArrayList>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
@@ -67,6 +68,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(bool seekable READ seekable NOTIFY playbackStateChanged)
     Q_PROPERTY(bool live READ live NOTIFY playbackStateChanged)
     Q_PROPERTY(bool debugOsdVisible READ debugOsdVisible NOTIFY playbackStateChanged)
+    Q_PROPERTY(QString mpvStatsPage READ mpvStatsPage NOTIFY mpvStatsPageChanged)
     Q_PROPERTY(bool embeddedVideoOutput READ embeddedVideoOutput NOTIFY playbackStateChanged)
     Q_PROPERTY(qint64 decoderDroppedFrames READ decoderDroppedFrames NOTIFY performanceStatsChanged)
     Q_PROPERTY(qint64 outputDroppedFrames READ outputDroppedFrames NOTIFY performanceStatsChanged)
@@ -309,7 +311,12 @@ public:
     // in flight, so chained gestures compound instead of cancelling out.
     Q_INVOKABLE double seekAnchorSeconds();
     // mpv's own stats page as text, for a window that has to paint it itself.
-    Q_INVOKABLE QString mpvStatsPage();
+    // Asks mpv for the page; mpvStatsPage changes when it answers.
+    Q_INVOKABLE void requestMpvStatsPage();
+    QString mpvStatsPage() const
+    {
+        return m_mpvStatsPage;
+    }
     void prepareForBackground();
     void teardownForBackground();
     void resyncForForeground();
@@ -532,6 +539,7 @@ signals:
     // Another title from here on, not the same one at another quality.
     void titleReplaced();
     void playbackSpeedChanged();
+    void mpvStatsPageChanged();
     void effectivePlaybackSpeedChanged();
     void localPlaylistChanged();
     void localEntrySkipped(const QString& message);
@@ -566,15 +574,22 @@ private:
     void completePlaySessionLoad(
         const PlaybackSession& session, const QList<LocalFile>& localFiles, quint64 generation);
     void refreshLocalPlaylist();
-    void releaseLentFiles(const QSet<QByteArray>& listed);
+    static QVariantList readLocalPlaylist(mpv_handle *handle);
+    static bool commandLocalEntry(mpv_handle *handle, const char *command, const QString& entryId);
+    // False without a local playlist to edit.
+    bool editLocalPlaylist(std::function<bool(mpv_handle *)> edit = {}, std::function<void(bool)> done = {});
+    void releaseLentFiles(const QByteArray& playing);
     void beginLocalEntry(qint64 entryId);
-    bool loadLocalFiles(const QList<LocalFile>& files, double startSeconds = 0);
+    bool loadLocalFiles(const QList<LocalFile>& files, double startSeconds = 0, std::function<void(bool)> done = {});
     void setMediaKind(const QString& kind);
     bool m_localPlaylist = false;
     bool m_liveStreamReleased = false;
     bool m_localEntryStarted = false;
     qint64 m_localEntryId = -1;
     QVariantList m_localPlaylistEntries;
+    // mpv's own list, as it was last read.
+    QVariantList m_mpvPlaylist;
+    int m_localPlaylistEdits = 0;
     static void logColorDiagnostics(mpv_handle *handle);
     bool usesUserMpvConfig() const;
     void restoreSubtitleRow(int row, bool overrideSubtitleDefaults);
@@ -631,6 +646,8 @@ private:
         bool hdrPlayback = false;
         bool userConfig = false;
         QVariantMap transportCapabilities;
+        QByteArray audioDevice {};
+        QByteArray audioSpdif {};
     };
     // False when a core of this kind is already being built, and is kept.
     bool prepareMpvAsync(bool needsVideoSurface, bool embeddedVideo);
@@ -653,7 +670,9 @@ private:
     void setRejectedAudioFilter(QByteArray filter);
     void recoverFailedAudioFilter();
     void restoreAudioTrackAfterFilterFailure();
-    void refreshAudioFilterOutputs();
+    void selectAudioTrackAgain();
+    void audioFilterRefused(quint64 serial);
+    void noteAudioOutput(const QByteArray& option, const QString& driver, const QVariantMap& devices);
     void scheduleMpvTeardown();
     void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle);
     bool mpvPauseRequestPending() const;
@@ -677,7 +696,7 @@ private:
     void refreshPositionThenReport(const char *cause, const QString& reason);
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
-    bool sampleSettledPlaybackPosition();
+    bool playbackPositionSettled() const;
     bool mpvCommand(QByteArrayList command, quint64 replyId = 0);
     bool beginSeekCommand(double targetSeconds, const QByteArray& flags);
     QByteArrayList buildSeekCommand(double targetSeconds, const QByteArray& flags) const;
@@ -760,6 +779,7 @@ private:
     std::shared_ptr<MpvPreparation> m_mpvPreparation;
     // Until the last core has unloaded; preparation waits for it.
     std::shared_future<void> m_retiringMpv;
+    QDeadlineTimer m_retiringLimit;
     std::function<void()> m_mpvPreparationContinuation;
     QTimer m_progressTimer;
     quint64 m_positionRefreshSerial = 0;
@@ -774,7 +794,6 @@ private:
     QTimer m_idleStreamingMemoryTimer;
     QVariantMap m_networkMetrics;
     QVariantMap m_transportCapabilities;
-    void refreshTransportCapabilities(mpv_handle *handle);
     QVariantMap m_streamingPerformanceMetrics;
     QUrl m_networkOrigin;
     QByteArray m_sessionRequestHeaders;
@@ -808,6 +827,9 @@ private:
     QTimer m_seekWatchdogTimer;
     QTimer m_backgroundTeardownTimer;
     QTimer m_mpvTeardownTimer;
+    void checkMpvAnswers();
+    QTimer m_aliveTimer;
+    int m_aliveMisses = 0;
     bool m_visible = false;
     bool m_sessionActive = false;
     bool m_fileLoaded = false;
@@ -872,15 +894,15 @@ private:
     bool m_demuxerUsageKnown = false;
     bool m_demuxerUsagePending = false;
     std::function<PlatformStreamingMemoryState()> m_memoryProbe = platformStreamingMemoryState;
-    std::function<int(mpv_handle *, quint64, const char *, qint64, bool)> m_cachePropertyWriter;
+    std::function<int(mpv_handle *, quint64, const char *, qint64)> m_cachePropertyWriter;
     quint64 m_memorySampleSerial = 0;
     bool m_memorySamplePending = false;
     void updateStreamingMemoryGrant();
     void sampleStreamingMemory();
     void applyStreamingMemory(const PlatformStreamingMemoryState& memory, const PlatformMemoryPolicy& policy);
     void applyDemuxerCacheTarget(const StreamingCacheTarget& target, bool applyLive);
-    int writeDemuxerCacheProperty(mpv_handle *handle, quint64 reply, const char *name, qint64 bytes, bool async);
-    bool applyInitialDemuxerCacheTarget(mpv_handle *handle);
+    int writeDemuxerCacheProperty(mpv_handle *handle, quint64 reply, const char *name, qint64 bytes);
+    void writeDemuxerCacheTarget(mpv_handle *handle);
     void completeDemuxerCacheWrite(quint64 serial, int error);
     // The opening seconds are where a device that cannot keep up says so:
     // the picture is being scaled and tone-mapped from the first frame, and
@@ -908,6 +930,9 @@ private:
     MpvOptionProfile::Platform m_mpvOptionPlatform;
     std::optional<QString> m_audioFilterOutputLayout;
     QString m_mpvAudioDevice;
+    // As mpv last reported them.
+    QByteArray m_mpvAudioDeviceOption;
+    QByteArray m_mpvAudioSpdif;
     QString m_mpvAudioDriver;
     QVariantMap m_mpvAudioDevices;
     QString m_platformAudioRoute;
@@ -917,6 +942,7 @@ private:
     bool m_audioPassthroughEnabled = false;
     QByteArray m_appliedAudioFilter;
     QByteArray m_rejectedAudioFilter;
+    quint64 m_audioFilterSerial = 0;
     bool m_restoreAudioTrackAfterFilterFailure = false;
     qint64 m_audioFilterRetryEntry = -1;
     std::atomic_bool m_toneMappingVisualizationEnabled = false;
@@ -943,6 +969,8 @@ private:
     std::optional<quint64> m_volumePendingGeneration;
     quint64 m_trackSetSerial = 0;
     double m_playbackSpeed = 1.0;
+    quint64 m_speedSerial = 0;
+    QString m_mpvStatsPage;
     double m_syncPlaybackSpeed = 1.0;
     bool m_syncPlaybackSpeedActive = false;
     QString m_audioOutputMode = QStringLiteral("auto");
@@ -967,6 +995,7 @@ private:
     QByteArray m_targetTransfer;
     PlaybackPositionTracker m_positionTracker;
     double m_notifiedDuration = 0.0;
+    bool m_mpvDurationKnown = false;
     PlaybackTimeline m_timeline;
     MediaSegmentTracker m_segmentTracker;
     std::optional<MediaSegmentTracker::Action> m_segmentPrompt;

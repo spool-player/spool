@@ -144,6 +144,7 @@ struct PlayerControllerTestAccess {
     static void holdRetiringCore(PlayerController& player, std::promise<void>& retired)
     {
         player.m_retiringMpv = retired.get_future().share();
+        player.m_retiringLimit = QDeadlineTimer(QDeadlineTimer::Forever);
     }
 
     static std::weak_ptr<MpvCore> core(const PlayerController& player)
@@ -540,6 +541,9 @@ struct PlayerControllerTestAccess {
     static QByteArray mpvProperty(const PlayerController& player, const char *name)
     {
         auto *handle = player.m_mpvLifecycle.handle();
+        // A direct read overtakes what the player has queued.
+        if (handle)
+            mpv_wait_async_requests(handle);
         char *value = handle ? mpv_get_property_string(handle, name) : nullptr;
         const QByteArray result(value);
         mpv_free(value);
@@ -600,7 +604,9 @@ struct PlayerControllerTestAccess {
         const auto readPair = [&](StreamingCacheTarget expected) {
             int64_t forward = 0, back = 0;
             auto *core = player.m_mpvLifecycle.handle();
-            require(core && mpv_get_property(core, "demuxer-max-bytes", MPV_FORMAT_INT64, &forward) >= 0
+            require(core, "the prepared core is adopted");
+            mpv_wait_async_requests(core);
+            require(mpv_get_property(core, "demuxer-max-bytes", MPV_FORMAT_INT64, &forward) >= 0
                     && mpv_get_property(core, "demuxer-max-back-bytes", MPV_FORMAT_INT64, &back) >= 0
                     && forward == expected.forwardBytes && back == expected.backBytes,
                 "actual adopted core limits match the latest pair before media load");
@@ -636,20 +642,22 @@ struct PlayerControllerTestAccess {
                 && mpv_initialize(handle) >= 0,
             "cache application fixture initializes an idle core");
         player.applyDemuxerCacheTarget({ 512 * mib, 128 * mib }, false);
-        require(player.applyInitialDemuxerCacheTarget(handle), "initial limits apply before core adoption");
+        player.writeDemuxerCacheTarget(handle);
         player.applyDemuxerCacheTarget({ 32 * mib, 16 * mib }, false);
-        require(player.applyInitialDemuxerCacheTarget(handle), "adoption refreshes both limits after idle pressure");
+        player.writeDemuxerCacheTarget(handle);
+        mpv_wait_async_requests(handle);
         int64_t forward = 0, back = 0;
         require(mpv_get_property(handle, "demuxer-max-bytes", MPV_FORMAT_INT64, &forward) >= 0
                 && mpv_get_property(handle, "demuxer-max-back-bytes", MPV_FORMAT_INT64, &back) >= 0
                 && forward == 32 * mib && back == 16 * mib,
             "the adopted core reports the current pair without a later memory sample");
+        for (int reply = 0; reply < 2; ++reply)
+            player.completeDemuxerCacheWrite(player.m_demuxerCacheSerial, 0);
         require(player.m_mpvLifecycle.adopt(MpvCore::own(handle), [](mpv_event *) { }), "test adopts cache core");
         int writes = 0;
         bool rejectBack = true;
-        player.m_cachePropertyWriter = [&](mpv_handle *, quint64, const char *name, qint64, bool async) {
+        player.m_cachePropertyWriter = [&](mpv_handle *, quint64, const char *name, qint64) {
             ++writes;
-            require(async, "live cache writes stay asynchronous");
             return rejectBack && QByteArray(name) == "demuxer-max-back-bytes" ? MPV_ERROR_PROPERTY_ERROR : 0;
         };
         player.applyDemuxerCacheTarget({ 64 * mib, 32 * mib }, true);
@@ -2099,7 +2107,8 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
     const auto entry = [&](int index) {
         return player.localPlaylistEntries().value(index).toMap().value(QStringLiteral("id")).toString();
     };
-    require(player.localPlaylistEntries().size() == 3 && lender.closed == 1, "the queue holds every file it lists");
+    waitUntil([&] { return player.localPlaylistEntries().size() == 3; }, "the queue lists the files that joined it");
+    require(lender.closed == 1, "the queue holds every file it lists");
     const QString first = player.playbackItemId();
     QString ended;
     const auto endConnection = QObject::connect(
@@ -2117,7 +2126,7 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
             .toUtf8();
     };
     player.removeLocalPlaylistEntry(entry(2));
-    require(player.localPlaylistEntries().size() == 2, describeQueue().constData());
+    waitUntil([&] { return player.localPlaylistEntries().size() == 2; }, "a file leaves the queue", describeQueue);
     waitUntil([&] { return lender.closed == 2; }, "a file taken off the queue is given back", describeQueue);
     require(lender.lastClosed.load()->name == QStringLiteral("next-9.wav") && player.sessionActive()
             && player.fileLoaded() && player.playbackItemId() == first,
@@ -2595,8 +2604,8 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
             && mpvProperty(player, "af").contains("volume=0.5"),
         "a valid filter graph applies during playback");
     player.setAudioFilterChain({ QStringLiteral("no_such_live_filter=1"), {} });
-    require(player.m_appliedAudioFilter.isEmpty() && player.audioFilterBypassed()
-            && !mpvProperty(player, "af").contains("spool-audio"),
+    waitUntil([&] { return player.audioFilterBypassed(); }, "mpv refuses a failing live filter graph");
+    require(player.m_appliedAudioFilter.isEmpty() && !mpvProperty(player, "af").contains("spool-audio"),
         "a failing live filter graph drops the active filter instead of keeping stale or broken state");
     player.refreshAudioFilters();
     require(player.m_appliedAudioFilter.isEmpty() && player.audioFilterBypassed() && mpvProperty(player, "aid") != "no",
@@ -3186,7 +3195,8 @@ void Spool::PlayerControllerTestAccess::runAudioOutputObservationContract(
         require(observers.size() == 1, "the player hears each change of the audio driver once");
     }
     require(driverLogs == 1, "the player logs the audio driver it opened");
-    player.refreshAudioFilterOutputs();
+    player.noteAudioOutput(QByteArray(player.m_mpvAudioDeviceOption), QString(player.m_mpvAudioDriver),
+        QVariantMap(player.m_mpvAudioDevices));
     require(driverLogs == 1, "an audio refresh with the same driver does not log it again");
     player.teardownMpv();
     qInstallMessageHandler(forward);

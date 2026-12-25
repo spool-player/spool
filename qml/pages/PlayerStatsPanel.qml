@@ -13,10 +13,11 @@ Item {
     id: root
 
     readonly property bool live: Player.sessionActive && Player.debugOsdVisible
-    property string page: ""
+    readonly property string page: live ? Player.mpvStatsPage : ""
 
     function refresh() {
-        page = live ? Player.mpvStatsPage() : ""
+        if (live)
+            Player.requestMpvStatsPage()
     }
 
     onLiveChanged: refresh()

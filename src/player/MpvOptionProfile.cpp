@@ -1,5 +1,6 @@
 #include "MpvOptionProfile.h"
 
+#include <QDebug>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
@@ -16,6 +17,15 @@ extern "C" {
 }
 
 namespace Spool {
+
+bool MpvOptionProfile::queueProperty(mpv_handle *handle, const char *name, const QByteArray& value)
+{
+    const char *raw = value.constData();
+    const int error = mpv_set_property_async(handle, QueuedSetReply, name, MPV_FORMAT_STRING, &raw);
+    if (error < 0)
+        qWarning() << "player: failed to queue mpv property" << name << mpv_error_string(error);
+    return error >= 0;
+}
 
 bool MpvOptionProfile::applyRequestHeaders(mpv_handle *handle, QByteArray headers, bool async)
 {
