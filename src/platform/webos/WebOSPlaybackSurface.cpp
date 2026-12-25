@@ -13,7 +13,6 @@
 namespace Spool {
 namespace {
     QMetaObject::Connection g_renderErrorConnection;
-
 }
 
 bool platformIdleMpvPreparationEnabled()
