@@ -302,16 +302,61 @@ export function createSource(config) {
     }
 };
 
-void downloadFilm(const QTemporaryDir& directory, const QString& itemId)
+// One finished download for each list: the items its file holds.
+void download(const QTemporaryDir& directory, const std::vector<QStringList>& files)
 {
-    const QString path = directory.filePath("film.wav");
-    SpoolTests::audioSession(directory.path(), "film", 60);
-    const QJsonObject job { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", itemId },
-        { "title", "Film" }, { "destination", directory.path() }, { "path", path }, { "state", "complete" },
-        { "metadata", QJsonObject { { "title", "Film" }, { "type", "Movie" }, { "runtimeTicks", "600000000" } } } };
+    QJsonArray jobs;
+    for (const QStringList& ids : files) {
+        const QString name = "film" + QString::number(jobs.size());
+        SpoolTests::audioSession(directory.path(), name, 60);
+        jobs.append(QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) },
+            { "itemId", ids.front() }, { "title", "Film" }, { "destination", directory.path() },
+            { "path", directory.filePath(name + ".wav") }, { "state", "complete" }, { "batch", "season" },
+            { "metadata",
+                QJsonObject { { "title", "Film" }, { "type", "Movie" }, { "runtimeTicks", "600000000" },
+                    { "coveredItemIds", QJsonArray::fromStringList(ids) } } } });
+    }
     QFile list(directory.filePath("downloads.json"));
     require(list.open(QIODevice::WriteOnly), "the download list opens");
-    list.write(QJsonDocument(QJsonObject { { "version", 1 }, { "jobs", QJsonArray { job } } }).toJson());
+    list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson());
+}
+
+// A season is several files, and one of them may hold two episodes.
+void season()
+{
+    QTemporaryDir directory;
+    Server server;
+    QString account;
+    {
+        Run run(directory, server);
+        account = run.account;
+    }
+    const auto id = [&](const char *raw) { return SourceHub::scoped(account, raw); };
+    download(directory, { { id("e1") }, { id("e2") }, { id("e3"), id("e4") } });
+    server.away = true;
+    Run run(directory, server);
+    const auto file = [&](const char *raw) {
+        return run.downloads->offlineItemId(run.downloads->statusFor(id(raw)).value("id").toString());
+    };
+    require(run.downloads->jobs().size() == 3 && file("e1") != file("e2") && file("e3") == file("e4"),
+        "the season is three files");
+    run.watchSome(file("e1"));
+    run.player->stop();
+    run.watchSome(file("e3"));
+    run.player->stop();
+    require(run.waiting() == QStringList { "e1", "e3" }, "each file is kept as its own first episode");
+    int ended = 0;
+    QObject::connect(run.player.get(), &PlayerController::playbackStopped,
+        [&](const QString&, qint64, bool watched) { ended += watched; });
+    run.watch(file("e3"), 56);
+    waitUntil([&] { return ended == 1; }, "the double episode ends");
+    require(run.waiting() == QStringList { "e1", "e3", "e4" }, "and counts for both once it is watched");
+    server.away = false;
+    run.backUntil([&] { return run.waiting().isEmpty(); }, "the server hears of them");
+    require(server.items["e1"].position >= 29 * kSecond && !server.items["e1"].played && server.items["e3"].played
+            && server.items["e4"].played && !server.writes.contains("played:e2")
+            && !server.writes.contains("position:e2"),
+        "each episode as it was watched, and nothing of the one that was not");
 }
 
 // A download is watched on a plane, Spool is closed, and opened again at home.
@@ -324,7 +369,7 @@ void plane()
         Run run(directory, server);
         item = run.id("m1");
     }
-    downloadFilm(directory, item);
+    download(directory, { { item } });
     server.away = true;
     {
         Run run(directory, server);
@@ -781,5 +826,6 @@ SPOOL_TEST_MAIN("play-outbox")
     marksByHand();
     quitting(application);
     plane();
+    season();
     return 0;
 }
