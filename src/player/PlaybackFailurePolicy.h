@@ -15,12 +15,11 @@ public:
         {
             m_sinceMs = -1;
         }
-        bool update(qint64 nowMs, bool active, bool waiting, qint64 receivedBytes, qint64 retryAttempts,
-            qint64 failedRequests, double needBytesPerSecond);
+        bool update(qint64 nowMs, bool active, bool waiting, double positionSeconds, double cacheSeconds);
 
     private:
-        qint64 m_sinceMs = -1, m_lastByteMs = -1, m_startBytes = 0, m_lastBytes = 0, m_startRetries = 0,
-               m_startFailed = 0;
+        qint64 m_sinceMs = -1, m_lastTickMs = -1;
+        double m_anchorPosition = 0.0, m_furthestEnd = 0.0;
     };
 
     // mpv reports a clean end of file whenever the demuxer runs out of data,

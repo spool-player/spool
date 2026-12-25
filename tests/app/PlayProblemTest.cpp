@@ -1451,7 +1451,10 @@ void aStreamThatBreaksShowsTheDialog()
             PlayProblemTestAccess::tickBrokenStream(*f.player);
             const qint64 retriesAtStart
                 = f.player->networkMetrics().value(QStringLiteral("retry-attempts")).toLongLong();
-            clockMs += 30'000;
+            for (int s = 0; s < 30; ++s) {
+                clockMs += 1000;
+                PlayProblemTestAccess::tickBrokenStream(*f.player);
+            }
             waitUntil(
                 [&] {
                     PlayProblemTestAccess::pollNetwork(*f.player);
@@ -1459,19 +1462,22 @@ void aStreamThatBreaksShowsTheDialog()
                         >= retriesAtStart + 2;
                 },
                 "case A retries repeatedly while stalled");
-            clockMs += 30'000;
-            PlayProblemTestAccess::tickBrokenStream(*f.player);
+            for (int s = 0; s < 30; ++s) {
+                clockMs += 1000;
+                PlayProblemTestAccess::tickBrokenStream(*f.player);
+            }
         } else if (kind == Case::Silent) {
             waitUntil(
                 [&] {
                     PlayProblemTestAccess::pollNetwork(*f.player);
-                    return f.player->buffering()
-                        && f.player->networkMetrics().value(QStringLiteral("received-bytes")).toLongLong() > 0;
+                    return f.player->buffering();
                 },
                 "case C buffers silently");
             PlayProblemTestAccess::tickBrokenStream(*f.player);
-            clockMs += 60'000;
-            PlayProblemTestAccess::tickBrokenStream(*f.player);
+            for (int s = 0; s < 60; ++s) {
+                clockMs += 1000;
+                PlayProblemTestAccess::tickBrokenStream(*f.player);
+            }
         } else {
             origin.lose();
             waitUntil([&] { return !f.problem().isEmpty(); }, "case B opens the dialog");
@@ -1498,8 +1504,34 @@ void aStreamThatBreaksShowsTheDialog()
             f.configure(f.den, "setUrl", { { QStringLiteral("url"), healthy.url() } });
             f.app->retryPlay();
             f.playsAt(a, 23, 35, "Try again resumes from the same place");
+            require(f.app->playQueue()->count() == 2 && f.app->playQueue()->currentIndex() == 0
+                    && f.app->playQueue()->itemAt(0).id == a && f.app->playQueue()->itemAt(1).id == b,
+                "Try again keeps the queue and the place in it");
         }
         require(f.problem().isEmpty(), "playing closes the dialog");
+        f.app->stopPlayback();
+        f.player->teardownMpv();
+    }
+
+    // Opening another page or pressing Back while Reconnecting... must not stop
+    // a running track or film; it is getting playback back, not a fresh start.
+    {
+        StreamOrigin healthy(wavPath);
+        healthy.send(healthy.body.size());
+        Fixture f(false, false, false, { healthy.origin() });
+        const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+        f.mode(f.den, "play");
+        f.configure(f.den, "setUrl", { { QStringLiteral("url"), healthy.url() } });
+        f.app->playItemId(a);
+        waitUntil([&] { return f.player->playbackStarted() && !f.app->playbackStarting(); }, "track plays");
+        f.configure(f.den, "holdNext", {});
+        emit f.player->playbackInterrupted(a, 350'000'000, true, std::nullopt, false);
+        require(f.app->playbackRetrying(), "Spool begins reconnecting");
+        require(!f.app->callOffPlay(), "Back during Reconnecting must not call off playback");
+        leavePage(*f.app);
+        require(f.app->playbackRetrying(), "opening another page during Reconnecting must not stop playback");
+        f.configure(f.den, "release", {});
+        f.playsAt(a, 34, 45, "playback resumes after leaving the page during Reconnecting");
         f.app->stopPlayback();
         f.player->teardownMpv();
     }

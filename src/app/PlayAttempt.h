@@ -66,7 +66,8 @@ struct PlayAttempt {
 
     // Set as it goes.
     Stage stage = Stage::LookingUp;
-    bool grouped = false; // the group has it, or will; over with the group
+    bool grouped = false;
+    bool rejoining = false; // the group has it, or will; over with the group
     Destination destination = {};
     QString playedId = {}; // the item that plays for it, usually the same
     std::optional<qint64> startTicks = {}; // `position` within that item

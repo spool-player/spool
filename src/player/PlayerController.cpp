@@ -607,12 +607,6 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     });
     m_networkTimer.setInterval(1000);
     connect(&m_networkTimer, &QTimer::timeout, this, &PlayerController::updateNetworkTransport);
-    if (auto *application = qGuiApp) {
-        connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-            if (state <= Qt::ApplicationHidden)
-                m_streamStall.reset();
-        });
-    }
     m_streamingMemoryTimer.setInterval(5000);
     connect(&m_streamingMemoryTimer, &QTimer::timeout, this, &PlayerController::sampleStreamingMemory);
     // Measure spare headroom before playback as well: the startup sample can
@@ -2121,7 +2115,6 @@ void PlayerController::playSession(
     m_networkBufferSeconds = 0;
     m_networkVideoBitrate = 0;
     m_networkAudioBitrate = 0;
-    m_streamStall.reset();
     m_networkOrigin = localFiles.isEmpty() && m_api ? m_api->mediaOrigin() : QUrl();
     m_sessionRequestHeaders = localFiles.isEmpty() && m_api ? m_api->mediaRequestHeaders() : QByteArray();
     m_sessionNetworkProfile = localFiles.isEmpty() && m_api ? m_api->playbackNetworkProfile() : QVariantMap();
@@ -2702,8 +2695,6 @@ void PlayerController::setPaused(bool paused)
     qInfo() << "player: pause requested" << paused;
     m_pauseCommandSerial = (m_pauseCommandSerial + 1) & kMpvReplySerialMask;
     m_pauseCommandTarget = paused;
-    if (paused)
-        m_streamStall.reset();
     m_pauseCommandRetried = false;
     m_pauseCommandState.clear();
     if (m_mpvLifecycle.handle()) {
@@ -2752,8 +2743,6 @@ void PlayerController::applyMpvPauseState(bool paused)
         return;
     qInfo() << "player: pause state changed" << paused;
     m_paused = paused;
-    if (paused)
-        m_streamStall.reset();
     if (!paused)
         m_checkpointSeconds.reset();
     if (m_progressTimer.isActive())
@@ -2838,7 +2827,6 @@ void PlayerController::seek(double seconds)
 {
     if (!std::isfinite(seconds))
         return;
-    m_streamStall.reset();
     if (m_sessionActive)
         emit seekRequested();
     keepInStep(seconds);
@@ -2848,6 +2836,7 @@ void PlayerController::keepInStep(double seconds)
 {
     if (!std::isfinite(seconds))
         return;
+    m_streamStall.reset();
 
     const double clampedSeconds = m_positionTracker.clamp(seconds);
     // Use absolute+exact so a committed click lands on the requested frame.
@@ -4223,20 +4212,16 @@ void PlayerController::checkBrokenStream()
 {
     if (!m_sessionActive)
         return;
-    const qint64 bytes = m_networkMetrics.value(QStringLiteral("received-bytes")).toLongLong();
-    const qint64 retries = m_networkMetrics.value(QStringLiteral("retry-attempts")).toLongLong();
-    const qint64 failed = m_networkMetrics.value(QStringLiteral("failed-requests")).toLongLong();
     const bool active = !m_session.live && isHttpUrl(m_session.url) && !m_paused
         && !(mpvPauseRequestPending() && m_pauseCommandTarget) && !m_scrubbing
         && QGuiApplication::applicationState() > Qt::ApplicationHidden;
-    const bool waiting = !m_fileLoaded || !m_seekDispatchReady || m_buffering || m_seeking;
-    const double needBps = networkMediaBitrate() > 0.0 ? networkMediaBitrate() / 8.0
-                                                       : (m_mediaKind == QLatin1String("audio") ? 16'000.0 : 125'000.0);
+    const bool waiting
+        = !m_fileLoaded || !m_seekDispatchReady || m_buffering || m_seeking || m_networkBufferSeconds < 1.0;
     if (!m_streamStall.update(m_stallClock ? m_stallClock() : QDeadlineTimer::current().deadline(), active, waiting,
-            bytes, retries, failed, needBps))
+            m_positionTracker.confirmedPosition(), m_networkBufferSeconds))
         return;
-    qWarning() << "player: stream stopped coming through bytes=" << bytes << "retries=" << retries
-               << "failed=" << failed;
+    qWarning() << "player: stream stopped coming through pos=" << m_positionTracker.confirmedPosition()
+               << "cache=" << m_networkBufferSeconds;
     failLoad(QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage));
 }
 
@@ -4999,7 +4984,6 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     sample.insert(QStringLiteral("media-bitrate"), networkMediaBitrate());
                     m_api->updatePlaybackNetworkProfile(m_networkOrigin, sample);
                 }
-                checkBrokenStream();
             });
             break;
         }

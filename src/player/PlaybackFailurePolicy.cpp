@@ -12,39 +12,34 @@ namespace {
     constexpr double kEndToleranceSeconds = 2.0;
     constexpr double kResumeProgressSeconds = 30.0;
     constexpr qint64 kStallTimeoutMs = 60'000;
-    constexpr qint64 kMinStallBreaks = 2;
-    constexpr double kMinProgressShare = 0.25;
-    constexpr double kFallbackBytesPerSecond = 16'000.0;
+    constexpr qint64 kMaxTickGapMs = 5'000;
+    constexpr double kPositionAdvanceSeconds = 0.05;
+    constexpr double kCacheGrowthSeconds = 1.0;
 } // namespace
 
-bool PlaybackFailurePolicy::StreamStall::update(qint64 nowMs, bool active, bool waiting, qint64 receivedBytes,
-    qint64 retryAttempts, qint64 failedRequests, double needBytesPerSecond)
+bool PlaybackFailurePolicy::StreamStall::update(
+    qint64 nowMs, bool active, bool waiting, double positionSeconds, double cacheSeconds)
 {
     if (!active || !waiting) {
         m_sinceMs = -1;
         return false;
     }
-    if (m_sinceMs < 0 || nowMs < m_sinceMs || receivedBytes < m_startBytes || retryAttempts < m_startRetries
-        || failedRequests < m_startFailed) {
-        m_sinceMs = m_lastByteMs = nowMs;
-        m_startBytes = m_lastBytes = receivedBytes;
-        m_startRetries = retryAttempts;
-        m_startFailed = failedRequests;
+    const double pos = std::isfinite(positionSeconds) && positionSeconds > 0.0 ? positionSeconds : 0.0;
+    const double end = pos + (std::isfinite(cacheSeconds) && cacheSeconds > 0.0 ? cacheSeconds : 0.0);
+    if (m_sinceMs < 0 || nowMs < m_lastTickMs || nowMs - m_lastTickMs > kMaxTickGapMs
+        || std::abs(pos - m_anchorPosition) >= kPositionAdvanceSeconds) {
+        m_sinceMs = m_lastTickMs = nowMs;
+        m_anchorPosition = pos;
+        m_furthestEnd = end;
         return false;
     }
-    if (receivedBytes > m_lastBytes) {
-        m_lastBytes = receivedBytes;
-        m_lastByteMs = nowMs;
+    m_lastTickMs = nowMs;
+    if (end >= m_furthestEnd + kCacheGrowthSeconds) {
+        m_furthestEnd = end;
+        m_sinceMs = nowMs;
+        return false;
     }
-    const qint64 waitedMs = nowMs - m_sinceMs;
-    if (waitedMs < kStallTimeoutMs)
-        return false;
-    if (nowMs - m_lastByteMs >= kStallTimeoutMs)
-        return true;
-    if (std::max(retryAttempts - m_startRetries, failedRequests - m_startFailed) < kMinStallBreaks)
-        return false;
-    const double needBps = needBytesPerSecond > 0.0 ? needBytesPerSecond : kFallbackBytesPerSecond;
-    return static_cast<double>(receivedBytes - m_startBytes) < needBps * (waitedMs / 1000.0) * kMinProgressShare;
+    return nowMs - m_sinceMs >= kStallTimeoutMs;
 }
 
 PlaybackFailurePolicy::FileEnd PlaybackFailurePolicy::classifyFileEnd(

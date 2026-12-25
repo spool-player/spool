@@ -112,84 +112,97 @@ SPOOL_TEST_MAIN("playback-failure-policy")
         "fallback should preserve queue and selected stream state");
 
     using Stall = PlaybackFailurePolicy::StreamStall;
-    const auto update
-        = [](Stall& stall, qint64 nowMs, qint64 bytes, qint64 retries, bool waiting = true, bool active = true) {
-              return stall.update(nowMs, active, waiting, bytes, retries, retries, 225'000.0);
-          };
 
-    // Case A: server sends a little, breaks off repeatedly, no new picture for 60 s.
+    // Case A: breaks repeatedly and throws away the buffer (or trickles < 0.5 s in 60 s).
     {
         Stall stall;
-        require(!update(stall, 0, 100'000, 0), "waiting starts");
-        require(!update(stall, 20'000, 116'384, 1), "first break is too early");
-        require(!update(stall, 40'000, 132'768, 2), "40 s is still within the grace window");
-        require(!update(stall, 59'000, 149'152, 3), "just under 60 s does not fire");
-        require(update(stall, 60'000, 149'152, 3), "repeated breaks with tiny bytes fire at 60 s");
+        for (int s = 0; s < 60; ++s) {
+            const double cache = (s % 5 == 0) ? 0.0 : 0.25;
+            require(!stall.update(s * 1000LL, true, true, 12.0, cache), "under 60 s does not fire");
+        }
+        require(stall.update(60'000, true, true, 12.0, 0.25), "repeatedly thrown-away buffer fires at 60 s");
     }
 
-    // Case C: server stays silent for 60 s (zero bytes arriving).
+    // Case A (furthest end): grows once to 1.2 s, then drops and re-fetches 1.2 s repeatedly.
     {
         Stall stall;
-        require(!update(stall, 0, 500'000, 0), "silence starts");
-        require(!update(stall, 40'000, 500'000, 2), "40 s silent does not fire");
-        require(!update(stall, 59'999, 500'000, 3), "under 60 s silent does not fire");
-        require(update(stall, 60'000, 500'000, 3), "60 s silent fires");
+        require(!stall.update(0, true, true, 12.0, 0.0), "start");
+        require(!stall.update(1000, true, true, 12.0, 1.2), "first growth sets furthest end");
+        for (int s = 2; s <= 60; ++s) {
+            const double cache = (s % 4 == 0) ? 0.0 : 1.2;
+            require(!stall.update(s * 1000LL, true, true, 12.0, cache), "waiting 59 s after furthest end");
+        }
+        require(stall.update(61'000, true, true, 12.0, 1.2), "re-fetching the same stretch fires after 60 s");
     }
 
-    // Never: slow but steady link (0 breaks, bytes keep arriving even below bitrate).
+    // Case C: server stays silent for 60 s (cache stays flat).
     {
         Stall stall;
-        qint64 bytes = 100'000;
-        for (qint64 t = 0; t <= 120'000; t += 1000, bytes += 15'000)
-            require(!update(stall, t, bytes, 0), "a slow steady link never fires");
+        for (int s = 0; s < 60; ++s)
+            require(!stall.update(s * 1000LL, true, true, 12.0, 0.0), "under 60 s silent does not fire");
+        require(stall.update(60'000, true, true, 12.0, 0.0), "60 s silent fires");
     }
 
-    // Never: breaks once, then steady.
+    // Never: slow link playing in bursts (e.g. 80 Mbit film on 4 Mbit link: 4 s in 80 s = 0.05 s/s).
     {
         Stall stall;
-        require(!update(stall, 0, 100'000, 0), "start");
-        require(!update(stall, 5'000, 110'000, 1), "one break");
-        for (qint64 t = 10'000; t <= 120'000; t += 5000)
-            require(!update(stall, t, 110'000 + t * 2, 1), "a single break never fires");
-    }
-
-    // Never: enough bytes compared with what the film needs, even with retries.
-    {
-        Stall stall;
-        require(!update(stall, 0, 0, 0), "start");
-        require(!update(stall, 30'000, 2'000'000, 1), "halfway");
-        require(!update(stall, 60'000, 4'000'000, 2), "arrived >= 25% of need does not fire");
+        for (int s = 0; s <= 120; ++s)
+            require(!stall.update(s * 1000LL, true, true, 12.0, s * 0.05), "growing cache never fires");
     }
 
     // Never: 40 s gone, then picture resumes.
     {
         Stall stall;
-        require(!update(stall, 0, 500'000, 0), "start");
-        require(!update(stall, 40'000, 500'000, 2), "40 s gone");
-        require(!update(stall, 41'000, 1'000'000, 2, false), "resumed playback resets the wait");
-        require(!update(stall, 65'000, 1'000'000, 2, true), "a later wait starts from zero");
+        for (int s = 0; s <= 40; ++s)
+            require(!stall.update(s * 1000LL, true, true, 12.0, 0.0), "40 s silent does not fire");
+        require(!stall.update(41'000, true, false, 12.5, 2.0), "resumed playback resets the wait");
+        for (int s = 42; s <= 100; ++s)
+            require(!stall.update(s * 1000LL, true, true, 12.5, 0.0), "a later wait starts from zero");
+        require(stall.update(102'000, true, true, 12.5, 0.0), "and fires 60 s into the new wait");
+    }
+
+    // Never: waking from sleep (> 5 s gap between ticks resets the wait).
+    {
+        Stall stall;
+        for (int s = 0; s <= 55; ++s)
+            require(!stall.update(s * 1000LL, true, true, 12.0, 0.0), "55 s before sleep");
+        require(!stall.update(175'000, true, true, 12.0, 0.0), "first tick after 120 s sleep resets");
+        for (int s = 176; s <= 234; ++s)
+            require(!stall.update(s * 1000LL, true, true, 12.0, 0.0), "fresh 60 s window after waking");
+        require(stall.update(235'000, true, true, 12.0, 0.0), "fires 60 s after waking");
+    }
+
+    // webOS (cache-pause=no): waiting with low buffer while position advances never fires;
+    // once position stands still, fires at 60 s.
+    {
+        Stall stall;
+        for (int s = 0; s <= 120; ++s)
+            require(!stall.update(s * 1000LL, true, true, 10.0 + s, 0.2), "advancing position never fires");
+        for (int s = 121; s < 180; ++s)
+            require(!stall.update(s * 1000LL, true, true, 130.0, 0.0), "standstill under 60 s does not fire");
+        require(stall.update(180'000, true, true, 130.0, 0.0), "standstill fires at 60 s");
     }
 
     // Never: paused, background, live, or local (active == false) resets the wait.
     {
         Stall stall;
-        require(!update(stall, 0, 500'000, 0), "start");
-        require(!update(stall, 55'000, 500'000, 3), "nearly 60 s");
-        require(!update(stall, 56'000, 500'000, 3, true, false), "inactive resets");
-        require(!update(stall, 120'000, 500'000, 5, true, false), "stays quiet while inactive");
-        require(!update(stall, 121'000, 500'000, 5, true, true), "re-anchors when active again");
-        require(!update(stall, 180'000, 500'000, 5, true, true), "still under 60 s after resuming");
-        require(update(stall, 181'000, 500'000, 5, true, true), "fires 60 s after becoming active again");
+        for (int s = 0; s <= 55; ++s)
+            require(!stall.update(s * 1000LL, true, true, 12.0, 0.0), "55 s stalled");
+        require(!stall.update(56'000, false, true, 12.0, 0.0), "inactive resets");
+        require(!stall.update(120'000, false, true, 12.0, 0.0), "stays quiet while inactive");
+        for (int s = 121; s <= 180; ++s)
+            require(!stall.update(s * 1000LL, true, true, 12.0, 0.0), "under 60 s after active again");
+        require(stall.update(181'000, true, true, 12.0, 0.0), "fires 60 s after becoming active again");
     }
 
-    // Never: sought by hand a moment ago (reset() clears the anchor).
+    // Never: seek or group seek (reset() clears the anchor).
     {
         Stall stall;
-        require(!update(stall, 0, 500'000, 0), "start");
-        require(!update(stall, 55'000, 500'000, 3), "nearly 60 s");
+        for (int s = 0; s <= 55; ++s)
+            require(!stall.update(s * 1000LL, true, true, 12.0, 0.0), "55 s stalled");
         stall.reset();
-        require(!update(stall, 56'000, 500'000, 3), "seek re-anchors");
-        require(!update(stall, 70'000, 500'000, 4), "14 s after a seek does not fire");
+        for (int s = 56; s <= 70; ++s)
+            require(!stall.update(s * 1000LL, true, true, 20.0, 0.0), "14 s after a seek does not fire");
     }
 
     return EXIT_SUCCESS;

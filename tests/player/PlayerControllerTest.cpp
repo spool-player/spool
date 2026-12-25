@@ -1684,7 +1684,10 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
             "case A buffers");
         PlayerControllerTestAccess::tickBrokenStream(player);
         const qint64 retriesAtStart = player.networkMetrics().value(QStringLiteral("retry-attempts")).toLongLong();
-        clockMs += 20'000;
+        for (int s = 0; s < 20; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         waitUntil(
             [&] {
                 PlayerControllerTestAccess::pollNetwork(player);
@@ -1692,7 +1695,10 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
                     >= retriesAtStart + 1;
             },
             "case A first retry while stalled");
-        clockMs += 20'000;
+        for (int s = 0; s < 20; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         waitUntil(
             [&] {
                 PlayerControllerTestAccess::pollNetwork(player);
@@ -1700,10 +1706,11 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
                     >= retriesAtStart + 2;
             },
             "case A second retry while stalled");
-        PlayerControllerTestAccess::tickBrokenStream(player);
         require(failedMessage.isEmpty() && player.sessionActive(), "case A does not fire at 40 s");
-        clockMs += 20'000;
-        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 20; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         require(failedMessage == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage) && !player.sessionActive(),
             "case A fails with the broken-stream word at 60 s");
         require(!watched && !reachedEnd && savedTicks > 0, "case A keeps place and does not mark watched");
@@ -1756,11 +1763,15 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
             },
             "case C buffers on silence");
         PlayerControllerTestAccess::tickBrokenStream(player);
-        clockMs += 40'000;
-        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 40; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         require(failedMessage.isEmpty() && player.sessionActive(), "case C does not fire at 40 s");
-        clockMs += 20'000;
-        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 20; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         require(failedMessage == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage) && !watched && !reachedEnd,
             "case C fails at 60 s without marking watched");
         player.teardownMpv();
@@ -1781,8 +1792,10 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
         waitUntil([&] { return player.bufferingShown(); }, "40 s recovery shows Buffering sign");
         const double stopped = player.positionSeconds();
         PlayerControllerTestAccess::tickBrokenStream(player);
-        clockMs += 40'000;
-        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 40; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         require(!failed && player.sessionActive(), "40 s silent does not fail");
         origin.send(origin.body.size());
         waitUntil([&] { return !player.buffering() && player.positionSeconds() > stopped + 0.5; },
@@ -1824,17 +1837,19 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
                 "slow link buffers");
         }
         PlayerControllerTestAccess::tickBrokenStream(player);
-        for (int step = 0; step < 15; ++step) {
-            const qint64 before = player.networkMetrics().value(QStringLiteral("received-bytes")).toLongLong();
-            origin.send(origin.available + 1024);
+        for (int step = 0; step < 8; ++step) {
+            const double beforeEnd = player.bufferedUntil();
+            const double beforePos = player.positionSeconds();
+            origin.send(origin.available + static_cast<qint64>(0.8 * second));
             waitUntil(
                 [&] {
-                    PlayerControllerTestAccess::pollNetwork(player);
-                    return player.networkMetrics().value(QStringLiteral("received-bytes")).toLongLong() > before;
+                    return player.bufferedUntil() >= beforeEnd + 0.55 || player.positionSeconds() >= beforePos + 0.2;
                 },
-                "trickle bytes arrive");
-            clockMs += 5'000;
-            PlayerControllerTestAccess::tickBrokenStream(player);
+                "slow buffer grows or playback advances");
+            for (int s = 0; s < 10; ++s) {
+                clockMs += 1000;
+                PlayerControllerTestAccess::tickBrokenStream(player);
+            }
         }
         require(!failed && player.sessionActive(),
             breakOnce ? "a single break never triggers broken stream"
@@ -1861,20 +1876,26 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
         // Paused during break.
         player.setPaused(true);
         waitUntil([&] { return player.paused(); }, "paused during break");
-        clockMs += 120'000;
-        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 120; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         require(!failed && player.sessionActive(), "never fires while paused");
         player.setPaused(false);
         waitUntil([&] { return !player.paused(); }, "unpaused");
         PlayerControllerTestAccess::tickBrokenStream(player);
 
         // Sought by hand a moment ago (after 55 s stalled, seek resets the clock).
-        clockMs += 55'000;
-        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 55; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         require(!failed, "55 s does not fire");
         player.seek(20);
-        clockMs += 15'000;
-        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 15; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         require(!failed && player.sessionActive(), "never fires right after a manual seek");
 
         // In the background.
@@ -1883,8 +1904,10 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
             WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
         });
         WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationHidden);
-        clockMs += 120'000;
-        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 120; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         require(!failed && player.sessionActive(), "never fires in the background");
         WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
         player.stop();
@@ -1897,8 +1920,10 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
         waitUntil([&] { return player.positionSeconds() > 0.4; }, "live plays");
         waitUntil([&] { return player.buffering(); }, "live buffers");
         PlayerControllerTestAccess::tickBrokenStream(player);
-        clockMs += 120'000;
-        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 120; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         require(!failed && player.sessionActive(), "never fires for a live channel");
         player.stop();
         player.teardownMpv();
@@ -1908,10 +1933,130 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
         player.play(local);
         waitUntil([&] { return player.fileLoaded(); }, "local file loads");
         PlayerControllerTestAccess::tickBrokenStream(player);
-        clockMs += 120'000;
-        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 120; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
         require(!failed && player.sessionActive(), "never fires for files on this device");
         player.stop();
+        player.teardownMpv();
+    }
+
+    // Round 2 faults (1, 3, 6, group seek):
+    // 1. Optimized streaming OFF (FFmpeg HTTP) with a slow buffer fill must keep going.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        player.setThreadedStreaming(false);
+        qint64 clockMs = 10'000;
+        PlayerControllerTestAccess::setStallClock(player, [&] { return clockMs; });
+        bool failed = false;
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player, [&] { failed = true; });
+        player.play(makeSession(origin, QStringLiteral("ffmpeg-slow")));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "ffmpeg slow plays");
+        waitUntil([&] { return player.buffering(); }, "ffmpeg slow buffers");
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int step = 0; step < 8; ++step) {
+            const double beforeEnd = player.bufferedUntil();
+            const double beforePos = player.positionSeconds();
+            origin.send(origin.available + static_cast<qint64>(0.8 * second));
+            waitUntil(
+                [&] {
+                    return player.bufferedUntil() >= beforeEnd + 0.55 || player.positionSeconds() >= beforePos + 0.2;
+                },
+                "slow buffer grows or playback advances");
+            for (int s = 0; s < 10; ++s) {
+                clockMs += 1000;
+                PlayerControllerTestAccess::tickBrokenStream(player);
+            }
+        }
+        require(!failed && player.sessionActive(),
+            "a slow stream with Optimized streaming off keeps going while its buffer grows");
+        player.stop();
+        player.teardownMpv();
+    }
+
+    // 3 & group seek: a >5 s sleep gap and a group seek (keepInStep) both reset the wait.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        qint64 clockMs = 10'000;
+        PlayerControllerTestAccess::setStallClock(player, [&] { return clockMs; });
+        bool failed = false;
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player, [&] { failed = true; });
+        player.play(makeSession(origin, QStringLiteral("sleep-and-group-seek")));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "sleep/group plays");
+        waitUntil([&] { return player.buffering(); }, "sleep/group buffers");
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 55; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed, "55 s does not fire");
+        // Machine sleeps 120 s (> 5 s gap): resets wait instead of failing on wake.
+        clockMs += 120'000;
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 55; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed && player.sessionActive(), "waking from sleep does not fail a stalled stream");
+        // Watch group seek via keepInStep also resets the wait.
+        player.keepInStep(20);
+        for (int s = 0; s < 15; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed && player.sessionActive(), "a watch-group seek resets the wait");
+        player.stop();
+        player.teardownMpv();
+    }
+
+    // 6. cache-pause=no (as on webOS): mpv never reports paused-for-cache,
+    // yet a stream whose position stops moving with an empty buffer still fails at 60 s.
+    {
+        QTemporaryDir noPauseDir;
+        require(noPauseDir.isValid(), "no-pause config dir");
+        QFile conf(noPauseDir.filePath(QStringLiteral("mpv.conf")));
+        require(conf.open(QIODevice::WriteOnly) && conf.write("cache-pause=no\n") > 0, "write cache-pause=no");
+        conf.close();
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, noPauseDir.path() });
+        qint64 clockMs = 10'000;
+        PlayerControllerTestAccess::setStallClock(player, [&] { return clockMs; });
+        QString failedMessage;
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
+            [&](const QString&, qint64, const QString& msg, bool, std::optional<bool>) { failedMessage = msg; });
+        player.play(makeSession(origin, QStringLiteral("no-cache-pause")));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "cache-pause=no plays");
+        // Wait until the 3 s buffer has drained and mpv's real time-pos stands still.
+        waitUntil(
+            [&] {
+                const auto a = player.sampledPositionSeconds();
+                if (!a)
+                    return false;
+                QElapsedTimer pause;
+                for (pause.start(); pause.elapsed() < 200;)
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                const auto b = player.sampledPositionSeconds();
+                return b && std::abs(*b - *a) < 0.02
+                    && PlayerControllerTestAccess::mpvProperty(player, "demuxer-cache-duration").toDouble() < 0.2;
+            },
+            "cache-pause=no runs dry and stands still");
+        require(!player.buffering(), "cache-pause=no never sets m_buffering");
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 60; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(failedMessage == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage) && !player.sessionActive(),
+            "cache-pause=no standstill still ends with a word at 60 s");
         player.teardownMpv();
     }
 }
