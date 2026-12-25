@@ -39,61 +39,49 @@ def test_profile_seeding_and_servers() -> None:
 
 
 def test_cards_validation_and_row_walk_summary() -> None:
-    frames = [{"row": r, "first": True, "frameMs": 10.0 + r * 0.2, "keyToSwapMs": 10.0 + r * 0.2, "activeMs": 7.0}
-              for r in range(1, 31)]
-    # Follow-up poster-upload swaps increase total frame count past row count.
-    frames.append({"row": 5, "first": False, "frameMs": 19.5, "activeMs": 14.0})
-    steps = [{"row": r, "direction": "down", "indexBefore": (r - 1) * 8, "indexAfter": r * 8,
-              "moved": True, "guiCpuMs": 2.0, "itemsCreated": 1, "itemsDestroyed": 0}
+    # First swaps carry keyToSwapMs only; consecutive swaps carry frameMs only.
+    # Make keyToSwapMs huge (30 ms) while consecutive swaps are fast (12 ms) except one 19.5 ms swap:
+    # key latency must NEVER pollute medianFrameMs, p95FrameMs, or framesOver16_7ms.
+    frames = [{"row": r, "first": True, "keyToSwapMs": 30.0} for r in range(1, 31)]
+    frames += [{"row": r, "first": False, "frameMs": 12.0} for r in range(1, 31)]
+    frames.append({"row": 5, "first": False, "frameMs": 19.5})
+    steps = [{"row": r, "direction": "down", "indexBefore": (r - 1) * 8, "indexAfter": r * 8, "guiCpuMs": 2.0}
              for r in range(1, 31)]
     good = {
         "samples": [{"routeTo": r, "requestToSampleMs": 40.0, "delegatesTotal": 18}
                     for r in ("home", "libraryGrid", "search")],
-        "rowWalk": {"rows": 30, "startIndex": 0, "endIndex": 240, "delegatesCreated": 90,
-                    "frameSamples": frames, "rowSteps": steps},
+        "rowWalk": {"rows": 30, "delegatesCreated": 90, "frameSamples": frames, "rowSteps": steps},
     }
     PROFILE.validate_cards_report(good, cold=True, scroll_rows=30)
     walk = PROFILE.summarise_row_walk(good["rowWalk"])
     assert walk["frames"] == 31 and walk["framesOver16_7ms"] == 1
-    assert walk["medianKeyToSwapMs"] < walk["p95FrameMs"]
-    assert walk["totalItemsCreated"] == 30 and walk["totalRowCpuMs"] == 60.0
+    assert walk["medianFrameMs"] == 12.0 and walk["medianKeyToSwapMs"] == 30.0
+    assert walk["totalRowCpuMs"] == 60.0
 
     # Down-and-up scroll validation: up rows must decrease currentIndex.
-    up_frames = frames + [{"row": r, "first": True, "frameMs": 11.0, "keyToSwapMs": 11.0, "activeMs": 6.0}
-                          for r in range(31, 36)]
+    up_frames = frames + [{"row": r, "first": True, "keyToSwapMs": 11.0} for r in range(31, 36)]
     up_steps = steps + [{"row": r, "direction": "up", "indexBefore": (61 - r) * 8, "indexAfter": (60 - r) * 8,
-                         "moved": True, "guiCpuMs": 1.5, "itemsCreated": 0, "itemsDestroyed": 0}
-                        for r in range(31, 36)]
+                         "guiCpuMs": 1.5} for r in range(31, 36)]
     good_up = {**good, "rowWalk": {**good["rowWalk"], "rows": 35, "frameSamples": up_frames, "rowSteps": up_steps}}
     PROFILE.validate_cards_report(good_up, cold=True, scroll_rows=30, scroll_up_rows=5)
 
-    # Point 4: 60 keys on a 45-row grid where the last 16 keys sit stuck at index 352 must fail.
-    stuck_frames = [{"row": r, "first": True, "frameMs": 11.0, "keyToSwapMs": 11.0, "activeMs": 7.0} for r in range(1, 61)]
+    # Reject stuck bottom rows, mixed first/consecutive frame keys, missing delegates, or missing rows.
+    stuck_frames = [{"row": r, "first": True, "keyToSwapMs": 11.0} for r in range(1, 61)]
     stuck_steps = [{"row": r, "direction": "down", "indexBefore": min(352, (r - 1) * 8),
-                    "indexAfter": min(352, r * 8), "moved": r <= 44, "guiCpuMs": 1.0,
-                    "itemsCreated": 0, "itemsDestroyed": 0} for r in range(1, 61)]
-    stuck_report = {**good, "rowWalk": {**good["rowWalk"], "rows": 60, "endIndex": 352,
-                                        "frameSamples": stuck_frames, "rowSteps": stuck_steps}}
-    try:
-        PROFILE.validate_cards_report(stuck_report, cold=True, scroll_rows=60)
-    except ValueError as err:
-        assert "did not move focus" in str(err), str(err)
-    else:
-        raise AssertionError("expected ValueError when bottom rows did not move focus")
-
-    # Reject missing delegates, unmoved focus, missing row swaps, or zero cards on eviction.
+                    "indexAfter": min(352, r * 8), "guiCpuMs": 1.0} for r in range(1, 61)]
     bad_cases = [
-        {**good, "samples": good["samples"][:2]},
-        {**good, "samples": [{**good["samples"][0], "delegatesTotal": 0}, *good["samples"][1:]]},
-        {**good, "rowWalk": {**good["rowWalk"], "delegatesCreated": 0}},
-        {**good, "rowWalk": {**good["rowWalk"], "rowSteps": steps[:29]}},
-        {**good, "rowWalk": {**good["rowWalk"], "rowSteps": [*steps[:29], {**steps[29], "indexAfter": steps[29]["indexBefore"]}]}},
-        {**good, "rowWalk": {**good["rowWalk"], "frameSamples": frames[:29]}},
-        {**good, "rowWalk": {**good["rowWalk"], "frameSamples": [{**f, "first": False} for f in frames]}},
+        (good | {"samples": good["samples"][:2]}, 30),
+        (good | {"samples": [{**good["samples"][0], "delegatesTotal": 0}, *good["samples"][1:]]}, 30),
+        (good | {"rowWalk": {**good["rowWalk"], "delegatesCreated": 0}}, 30),
+        (good | {"rowWalk": {**good["rowWalk"], "rowSteps": steps[:29]}}, 30),
+        (good | {"rowWalk": {**good["rowWalk"], "rowSteps": [*steps[:29], {**steps[29], "indexAfter": steps[29]["indexBefore"]}]}}, 30),
+        (good | {"rowWalk": {**good["rowWalk"], "frameSamples": [{"row": r, "first": True, "keyToSwapMs": 10.0, "frameMs": 10.0} for r in range(1, 31)]}}, 30),
+        (good | {"rowWalk": {**good["rowWalk"], "frameSamples": frames[:29]}}, 30),
+        (good | {"rowWalk": {"rows": 60, "delegatesCreated": 90, "frameSamples": stuck_frames, "rowSteps": stuck_steps}}, 60),
     ]
-    for case in bad_cases:
+    for case, rows in bad_cases:
         try:
-            PROFILE.validate_cards_report(case, cold=True, scroll_rows=30)
+            PROFILE.validate_cards_report(case, cold=True, scroll_rows=rows)
         except ValueError:
             pass
         else:
@@ -110,21 +98,18 @@ def test_load_guard_and_paired_summary() -> None:
     else:
         raise AssertionError("expected too-busy error when load >= limit")
 
-    # Odd repeat count must be rejected in paired mode.
     res = subprocess.run([sys.executable, str(SCRIPT), "--app", sys.executable, "--compare-app", sys.executable,
                           "--repeats", "3", "--output", "/tmp/sp-never-created"],
                          capture_output=True, text=True, check=False)
     assert res.returncode == 2 and "even" in res.stderr
 
-    # Unequal drift across pairs where comparing raw medians gives -1.3% while paired deltas recover +10.0%.
     def run_entry(val: float, over: int) -> dict:
         return {
             "overallMs": val, "overallCpuMs": val, "overallFullDrawMs": val * 2.0,
             "rowWalk": {"medianFrameMs": val / 8.0, "p95FrameMs": val / 5.0,
-                        "medianKeyToSwapMs": val / 9.0, "medianActiveMs": val / 10.0,
-                        "medianRowCpuMs": val / 20.0, "totalRowCpuMs": val / 2.0,
-                        "totalItemsCreated": over, "totalItemsDestroyed": over,
-                        "framesOver16_7ms": over, "frames": 35, "delegatesCreated": 111},
+                        "medianKeyToSwapMs": val / 9.0, "medianRowCpuMs": val / 20.0,
+                        "totalRowCpuMs": val / 2.0, "framesOver16_7ms": over,
+                        "frames": 35, "delegatesCreated": 111},
         }
 
     pairs = [
@@ -136,9 +121,8 @@ def test_load_guard_and_paired_summary() -> None:
     summary = PROFILE.summarise_pairs(pairs, cards=True)
     assert summary["count"] == 4
     assert summary["metrics"]["overallMs"]["medianB"] < summary["metrics"]["overallMs"]["medianA"]
-    for key in ("overallMs", "overallCpuMs", "overallFullDrawMs", "rowMedMs", "rowP95Ms", "rowKeyMedMs", "rowActMedMs"):
+    for key in ("overallMs", "overallCpuMs", "overallFullDrawMs", "rowMedMs", "rowP95Ms", "rowKeyMedMs", "rowCpuMedMs", "rowCpuTotalMs"):
         assert abs(summary["metrics"][key]["medianDeltaPct"] - 10.0) < 1e-6, key
-    # Count metrics report plain differences even when A is 0 (0 -> 17 must not vanish).
     over = summary["metrics"]["framesOver16_7ms"]
     assert "medianDeltaPct" not in over and over["medianDelta"] == 17.0
 

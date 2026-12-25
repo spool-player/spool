@@ -499,20 +499,27 @@ void testUiLatencyFormatter()
 
 void testRowFrameConsecutiveSwapsIncludeGuiStall()
 {
-    using Spool::RenderBenchmarkDetail::computeRowFrameSample;
+    using Spool::RenderBenchmarkDetail::RowSwapTracker;
+    RowSwapTracker tracker;
     const qint64 t0 = ms(1000).count();
-    // First swap after keypress at +12 ms: 7 ms GUI, 1 ms sync, 3 ms render, 1 ms swapWait.
-    const auto first = computeRowFrameSample(
-        true, t0, -1, t0 + ms(7).count(), t0 + ms(8).count(), t0 + ms(11).count(), t0 + ms(12).count());
-    require(first.frameMs == 12.0 && first.keyToSwapMs == 12.0 && first.guiMs == 7.0,
-        "first row swap reports keypress-to-swap and GUI time");
 
-    // Second swap after a 40 ms GUI stall + 5 ms sync/render/swap: must report 45 ms frame and 40 ms GUI.
+    // Point 2: a queued swap whose sync started before the new key is rejected
+    // without marking firstSwapped.
+    const auto stale = tracker.record(t0, t0 - ms(4).count(), t0 + ms(2).count());
+    require(!stale.has_value() && !tracker.firstSwapped, "swaps whose sync started before the row key are rejected");
+
+    // Point 1: first swap after keypress reports keyToSwapMs only (never frameMs).
+    const auto first = tracker.record(t0, t0 + ms(7).count(), t0 + ms(12).count());
+    require(
+        first.has_value() && first->first && first->keyToSwapMs == 12.0 && first->frameMs < 0.0 && first->guiMs == 7.0,
+        "first row swap goes only into key latency, not frame percentiles");
+
+    // Second swap after a 40 ms GUI stall + 5 ms render/swap reports 45 ms frame and 40 ms GUI.
     const qint64 prev = t0 + ms(12).count();
-    const auto second = computeRowFrameSample(
-        false, t0, prev, prev + ms(40).count(), prev + ms(41).count(), prev + ms(44).count(), prev + ms(45).count());
-    require(second.frameMs == 45.0 && second.guiMs == 40.0 && second.keyToSwapMs < 0.0,
-        "consecutive swaps measure swap-to-swap time including GUI stalls and leave key latency separate");
+    const auto second = tracker.record(t0, prev + ms(40).count(), prev + ms(45).count());
+    require(second.has_value() && !second->first && second->frameMs == 45.0 && second->guiMs == 40.0
+            && second->keyToSwapMs < 0.0,
+        "consecutive swaps measure swap-to-swap time including GUI stalls");
 }
 
 void testCardsReadinessUnlatchesWhenNewPosterEnters()

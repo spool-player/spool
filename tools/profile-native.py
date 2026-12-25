@@ -45,9 +45,9 @@ def cancel(signum, _frame):
 
 
 def write_json(path: Path, value: dict) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
 
 
 def make_png(width: int, height: int, seed: int) -> bytes:
@@ -61,12 +61,8 @@ def make_png(width: int, height: int, seed: int) -> bytes:
 
 
 def _bench_item(item_id: str, name: str, item_type: str, idx: int, series: str = "", alternating: bool = False) -> dict:
-    if alternating:
-        watched = idx % 4 == 0
-        progress = (25 + (idx * 17) % 60) * 600_000_000 if idx % 4 == 2 else 0
-    else:
-        watched = idx % 3 == 0
-        progress = 0 if watched or idx % 3 == 2 else (25 + (idx * 17) % 60) * 600_000_000
+    watched = (idx % 4 == 0) if alternating else (idx % 3 == 0)
+    progress = ((25 + (idx * 17) % 60) * 600_000_000 if (idx % 4 == 2 if alternating else not watched and idx % 3 != 2) else 0)
     item = {
         "Id": item_id, "Name": name, "SortName": name, "Type": item_type,
         "MediaType": "Video", "IsFolder": item_type == "Series", "LocationType": "FileSystem",
@@ -220,28 +216,18 @@ def percentile(values: list[float], fraction: float) -> float:
 
 def summarise_row_walk(walk: dict) -> dict:
     frames = walk["frameSamples"]
-    all_ms = [float(f["frameMs"]) for f in frames]
-    act_ms = [float(f["activeMs"]) for f in frames]
-    key_ms = [float(f.get("keyToSwapMs", f["frameMs"])) for f in frames if f.get("first")]
-    steps = walk.get("rowSteps") or []
-    row_cpu = [float(s["guiCpuMs"]) for s in steps] if steps else [0.0]
-    row_created = [int(s["itemsCreated"]) for s in steps] if steps else [0]
-    row_destroyed = [int(s["itemsDestroyed"]) for s in steps] if steps else [0]
+    key_ms = [float(f["keyToSwapMs"]) for f in frames if f.get("first")]
+    swap_ms = [float(f["frameMs"]) for f in frames if not f.get("first")]
+    row_cpu = [float(s["guiCpuMs"]) for s in walk["rowSteps"]]
     return {
-        "rows": walk["rows"], "frames": len(frames),
-        "startIndex": walk["startIndex"], "endIndex": walk["endIndex"],
-        "medianFrameMs": percentile(all_ms, 0.5), "p95FrameMs": percentile(all_ms, 0.95),
+        "rows": walk["rows"], "frames": len(swap_ms),
+        "medianFrameMs": percentile(swap_ms, 0.5) if swap_ms else 0.0,
+        "p95FrameMs": percentile(swap_ms, 0.95) if swap_ms else 0.0,
         "medianKeyToSwapMs": percentile(key_ms, 0.5), "p95KeyToSwapMs": percentile(key_ms, 0.95),
-        "medianActiveMs": percentile(act_ms, 0.5), "p95ActiveMs": percentile(act_ms, 0.95),
-        "framesOver16_7ms": sum(1 for v in all_ms if v > 16.7),
+        "framesOver16_7ms": sum(1 for v in swap_ms if v > 16.7),
         "delegatesCreated": walk["delegatesCreated"],
-        "decodeMsDelta": walk.get("decodeMsDelta", 0.0),
-        "decodedImagesDelta": walk.get("decodedImagesDelta", 0),
         "medianRowCpuMs": percentile(row_cpu, 0.5), "p95RowCpuMs": percentile(row_cpu, 0.95),
         "totalRowCpuMs": sum(row_cpu),
-        "medianItemsCreatedPerRow": percentile([float(v) for v in row_created], 0.5),
-        "medianItemsDestroyedPerRow": percentile([float(v) for v in row_destroyed], 0.5),
-        "totalItemsCreated": sum(row_created), "totalItemsDestroyed": sum(row_destroyed),
     }
 
 
@@ -288,11 +274,8 @@ def summarise_pairs(pairs: list[tuple[dict, dict]], cards: bool) -> dict:
             ("rowMedMs", lambda r: r["rowWalk"]["medianFrameMs"], True),
             ("rowP95Ms", lambda r: r["rowWalk"]["p95FrameMs"], True),
             ("rowKeyMedMs", lambda r: r["rowWalk"]["medianKeyToSwapMs"], True),
-            ("rowActMedMs", lambda r: r["rowWalk"]["medianActiveMs"], True),
-            ("rowCpuMedMs", lambda r: r["rowWalk"].get("medianRowCpuMs", 0.0), True),
-            ("rowCpuTotalMs", lambda r: r["rowWalk"].get("totalRowCpuMs", 0.0), True),
-            ("rowItemsCreated", lambda r: r["rowWalk"].get("totalItemsCreated", 0), False),
-            ("rowItemsDestroyed", lambda r: r["rowWalk"].get("totalItemsDestroyed", 0), False),
+            ("rowCpuMedMs", lambda r: r["rowWalk"]["medianRowCpuMs"], True),
+            ("rowCpuTotalMs", lambda r: r["rowWalk"]["totalRowCpuMs"], True),
             ("framesOver16_7ms", lambda r: r["rowWalk"]["framesOver16_7ms"], False),
             ("rowFrames", lambda r: r["rowWalk"]["frames"], False),
             ("rowDelegatesCreated", lambda r: r["rowWalk"]["delegatesCreated"], False),
@@ -336,22 +319,27 @@ def validate_cards_report(report: dict, cold: bool, scroll_rows: int, scroll_up_
     for idx, st in enumerate(steps, 1):
         expected_dir = "up" if idx > scroll_rows else "down"
         if (not isinstance(st, dict) or st.get("row") != idx or st.get("direction") != expected_dir
-                or not _num(st.get("indexBefore"), integer=True) or not _num(st.get("indexAfter"), integer=True)):
+                or not _num(st.get("indexBefore"), integer=True) or not _num(st.get("indexAfter"), integer=True)
+                or not _num(st.get("guiCpuMs"))):
             raise ValueError(f"cards rowWalk step {idx} is malformed")
-        moved_ok = (st["indexAfter"] < st["indexBefore"]) if expected_dir == "up" else (st["indexAfter"] > st["indexBefore"])
-        if not moved_ok or st.get("moved") is not True:
+        if (st["indexAfter"] >= st["indexBefore"]) if expected_dir == "up" else (st["indexAfter"] <= st["indexBefore"]):
             raise ValueError(f"cards rowWalk step {idx} ({expected_dir}) did not move focus "
                              f"({st['indexBefore']} -> {st['indexAfter']})")
-    first_rows = {f.get("row") for f in frames if f.get("first") is True}
+    first_rows = set()
+    for f in frames:
+        if not isinstance(f, dict) or not isinstance(f.get("first"), bool):
+            raise ValueError("cards rowWalk has invalid frame sample")
+        if f["first"]:
+            if not _num(f.get("keyToSwapMs")) or "frameMs" in f:
+                raise ValueError("cards rowWalk first swap must carry keyToSwapMs only")
+            first_rows.add(f.get("row"))
+        elif not _num(f.get("frameMs")) or "keyToSwapMs" in f:
+            raise ValueError("cards rowWalk consecutive swap must carry frameMs only")
     if len(first_rows) != total_rows:
         raise ValueError("cards rowWalk missing first swap for some rows")
-    if any(not isinstance(f, dict) or not _num(f.get("frameMs")) or not _num(f.get("activeMs")) for f in frames):
-        raise ValueError("cards rowWalk has invalid frame sample")
 
 
 def stop_group(process: subprocess.Popen) -> None:
-    # Kill the entire launcher/compositor/app group, even if the group leader
-    # exited first. Only descendants of this invocation can be targeted.
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -372,51 +360,35 @@ def stop_group(process: subprocess.Popen) -> None:
 
 def measure(app: Path, output: Path, cold: bool, args,
             servers: list[tuple[str, str, str, str]] | None = None) -> dict:
-    environment = os.environ.copy()
-    for key in list(environment):
-        if (key.startswith("SPOOL_") and key not in GRAPHICS_ENV) or key in (
-            "QT_QPA_PLATFORM", "QT_QUICK_BACKEND", "QT_QPA_PLATFORMTHEME",
-            "QV4_FORCE_INTERPRETER", "QSG_RHI_BACKEND",
-        ):
-            environment.pop(key)
+    env = {k: v for k, v in os.environ.items()
+           if not (k.startswith("SPOOL_") and k not in GRAPHICS_ENV)
+           and k not in ("QT_QPA_PLATFORM", "QT_QUICK_BACKEND", "QT_QPA_PLATFORMTHEME",
+                         "QV4_FORCE_INTERPRETER", "QSG_RHI_BACKEND")}
     cards = args.workload == "cards"
-    environment.update({
+    env.update({
         "SPOOL_BENCH": "cards" if cards else "routes",
-        "SPOOL_BENCH_OUT": str(output),
-        "SPOOL_BENCH_COLD": "1" if cold else "0",
-        "SPOOL_BENCH_ITERATIONS": str(args.iterations),
-        "SPOOL_BENCH_WARMUP": str(args.warmup),
-        "SPOOL_BENCH_TIMEOUT_MS": str(args.step_timeout_ms),
-        "SPOOL_BENCH_SETTLE_MS": str(args.settle_ms),
-        "SPOOL_BENCH_PUMP_MS": "8",
-        "SPOOL_BENCH_DEVICE_LABEL": "native-private",
-        "SPOOL_WINDOW_SIZE": "1920x1080",
-        "SPOOL_TEST_DISPLAY_BACKEND": "weston",
-        "QSG_RHI_BACKEND": "opengl",
-        "QT_LOGGING_RULES": "*.debug=false",
+        "SPOOL_BENCH_OUT": str(output), "SPOOL_BENCH_COLD": "1" if cold else "0",
+        "SPOOL_BENCH_ITERATIONS": str(args.iterations), "SPOOL_BENCH_WARMUP": str(args.warmup),
+        "SPOOL_BENCH_TIMEOUT_MS": str(args.step_timeout_ms), "SPOOL_BENCH_SETTLE_MS": str(args.settle_ms),
+        "SPOOL_BENCH_PUMP_MS": "8", "SPOOL_BENCH_DEVICE_LABEL": "native-private",
+        "SPOOL_WINDOW_SIZE": "1920x1080", "SPOOL_TEST_DISPLAY_BACKEND": "weston",
+        "QSG_RHI_BACKEND": "opengl", "QT_LOGGING_RULES": "*.debug=false",
     })
     if cards:
-        environment.update({
-            "SPOOL_BENCH_LIBRARY": "Movies",
-            "SPOOL_BENCH_SCROLL_STEPS": str(args.scroll_rows),
+        env.update({
+            "SPOOL_BENCH_LIBRARY": "Movies", "SPOOL_BENCH_SCROLL_STEPS": str(args.scroll_rows),
             "SPOOL_BENCH_SCROLL_UP_STEPS": str(args.scroll_up_rows),
-            "NO_PROXY": "127.0.0.1,localhost",
-            "no_proxy": "127.0.0.1,localhost",
+            "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
         })
-    # Both app and compositor keep all caches/state/diagnostics under this run's
-    # temporary root, including on timeout. Do not retain potentially private
-    # logs (even startup failures), environment dumps or account databases.
     with tempfile.TemporaryDirectory(prefix="sp-", dir="/tmp") as directory:
-        environment["TMPDIR"] = directory
+        env["TMPDIR"] = directory
         if cards and servers:
-            data_dir = Path(directory) / "d"
-            cred_dir = Path(directory) / "c"
+            data_dir, cred_dir = Path(directory) / "d", Path(directory) / "c"
             seed_cards_profile(data_dir, cred_dir, servers)
-            environment["SPOOL_DATA_HOME"] = str(data_dir)
-            environment["SPOOL_CREDENTIAL_STORE_DIR"] = str(cred_dir)
+            env.update({"SPOOL_DATA_HOME": str(data_dir), "SPOOL_CREDENTIAL_STORE_DIR": str(cred_dir)})
         process = subprocess.Popen(
             ["bash", str(ROOT / "tools/launch-native-app.sh"), str(app)],
-            env=environment, cwd=ROOT, stdin=subprocess.DEVNULL,
+            env=env, cwd=ROOT, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
         )
         try:
@@ -426,7 +398,6 @@ def measure(app: Path, output: Path, cold: bool, args,
         except subprocess.TimeoutExpired:
             raise ValueError(f"benchmark exceeded {args.timeout:g}s deadline") from None
         finally:
-            # A second Ctrl-C must not interrupt teardown and orphan the app.
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             try:
@@ -439,22 +410,17 @@ def measure(app: Path, output: Path, cold: bool, args,
     report = REPORT.load(output)
     REPORT.validate_report(report)
     if (report.get("schemaVersion") != 2 or report.get("complete") is not True
-            or report.get("iterations") != args.iterations
-            or report.get("warmupPasses") != args.warmup
+            or report.get("iterations") != args.iterations or report.get("warmupPasses") != args.warmup
             or report.get("cold") != cold or report.get("qpaPlatform") != "wayland"
             or report.get("measurementScope") != "route-transition"):
         raise ValueError("app report does not describe the requested native route measurement")
     script = report.get("script")
     if not isinstance(script, list) or not script or any(not isinstance(route, str) for route in script):
-        raise ValueError("app report has no benchmark script")
-    # The warmup ends on the final route, so repeated identical routes are
-    # deliberately skipped by the real benchmark. Require every other step in
-    # every measured pass; a partial walk must never look like a faster walk.
-    previous = script[-1]
-    steps = []
-    for step, route in enumerate(script):
+        raise ValueError("benchmark report missing valid script")
+    steps, previous = [], None
+    for index, route in enumerate(script):
         if route != previous:
-            steps.append(step)
+            steps.append(index)
         previous = route
     expected = {(run, step) for run in range(args.iterations) for step in steps}
     observed = [(sample.get("pass"), sample.get("step")) for sample in report["samples"]]
@@ -463,9 +429,7 @@ def measure(app: Path, output: Path, cold: bool, args,
     if any(sample["routeTo"] != script[sample["step"]] for sample in report["samples"]):
         raise ValueError("benchmark samples do not match their script steps")
     idle = report.get("idleGapsMs")
-    if (not isinstance(idle, list) or len(idle) != len(observed)
-            or any(isinstance(value, bool) or not isinstance(value, (int, float))
-                   or not math.isfinite(value) or value < 0 for value in idle)):
+    if not isinstance(idle, list) or len(idle) != len(observed) or any(not _num(v) for v in idle):
         raise ValueError("benchmark did not record a valid idle noise floor beside every route sample")
     if cards:
         validate_cards_report(report, cold, args.scroll_rows, args.scroll_up_rows)
@@ -477,19 +441,16 @@ def main() -> int:
     parser.add_argument("--app", type=Path, default=ROOT / "build/linux-release/install/bin/spool")
     parser.add_argument("--compare-app", type=Path, help="second executable to run in alternating A/B pairs")
     parser.add_argument("--output", type=Path, required=True, help="new artifact directory; must not already exist")
-    parser.add_argument("--workload", choices=("empty", "cards"), default="empty",
-                        help="empty-profile routes, or populated Home/Library/Search with cards and 30-row walk")
+    parser.add_argument("--workload", choices=("empty", "cards"), default="empty")
     parser.add_argument("--mode", choices=("warm", "eviction", "both"), default="both")
-    parser.add_argument("--repeats", type=int, default=3, help="fresh app/display runs per mode (or A/B pairs)")
-    parser.add_argument("--iterations", type=int, default=4, help="measured walks per app process")
-    parser.add_argument("--warmup", type=int, default=1, help="unmeasured walks (at least one)")
-    parser.add_argument("--scroll-rows", type=int, default=30, help="rows walked down in cards mode")
-    parser.add_argument("--scroll-up-rows", type=int, default=0, help="rows walked back up in cards mode")
-    parser.add_argument("--cards-pattern", choices=("default", "alternating"), default="default",
-                        help="card state pattern in the 360-item Movies library")
-    parser.add_argument("--max-load", type=float, default=None,
-                        help="abort at start if 1-min load >= limit (default: 12 for cards, 0 for empty)")
-    parser.add_argument("--timeout", type=float, default=120, help="total seconds per run including display startup")
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--iterations", type=int, default=4)
+    parser.add_argument("--warmup", type=int, default=1)
+    parser.add_argument("--scroll-rows", type=int, default=30)
+    parser.add_argument("--scroll-up-rows", type=int, default=0)
+    parser.add_argument("--cards-pattern", choices=("default", "alternating"), default="default")
+    parser.add_argument("--max-load", type=float, default=None)
+    parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--step-timeout-ms", type=int, default=8000)
     parser.add_argument("--settle-ms", type=int, default=120)
     args = parser.parse_args()
@@ -498,8 +459,7 @@ def main() -> int:
     if sys.platform != "linux":
         parser.error("this driver requires Linux's private graphics session; it never uses the host desktop")
     if (min(args.repeats, args.iterations, args.warmup, args.scroll_rows, args.step_timeout_ms, args.settle_ms) < 1
-            or args.scroll_up_rows < 0
-            or not math.isfinite(args.timeout) or args.timeout <= 0
+            or args.scroll_up_rows < 0 or not math.isfinite(args.timeout) or args.timeout <= 0
             or not math.isfinite(max_load) or max_load < 0):
         parser.error("counts/timings must be positive and finite")
     app = args.app.resolve()
@@ -528,15 +488,12 @@ def main() -> int:
     summary = {
         "schemaVersion": 1, "complete": False,
         "scope": "isolated-cards-profile-routes-and-row-walk" if cards else "isolated-empty-profile-route-transitions",
-        "rendering": {
-            "display": "private-weston-x11", "apiSelection": "opengl",
-            "driverSelection": "Mesa llvmpipe", "softwareRendering": True,
-        },
+        "rendering": {"display": "private-weston-x11", "apiSelection": "opengl",
+                      "driverSelection": "Mesa llvmpipe", "softwareRendering": True},
         "appSha256": None, "configuration": config, "runs": [], "modes": {},
     }
     if compare_app is not None:
-        summary["compareAppSha256"] = None
-        summary["pairs"] = {}
+        summary.update({"compareAppSha256": None, "pairs": {}})
     write_json(output / "summary.json", summary)
     try:
         check_load(max_load)
@@ -546,46 +503,39 @@ def main() -> int:
             with compare_app.open("rb") as handle:
                 summary["compareAppSha256"] = hashlib.file_digest(handle, "sha256").hexdigest()
         modes = ("warm", "eviction") if args.mode == "both" else (args.mode,)
-        with (cards_fixture_servers(alternating=args.cards_pattern == "alternating") if cards else contextmanager(lambda: (yield None))()) as servers:
+        ctx = cards_fixture_servers(alternating=args.cards_pattern == "alternating") if cards else contextmanager(lambda: (yield None))()
+        with ctx as servers:
             for mode in modes:
-                reference = None
-                mode_pairs: list[tuple[dict, dict]] = []
+                reference, mode_pairs = None, []
                 if compare_app is not None:
-                    # Discard one unmeasured run per binary so cold disk/shader caches do not bias pair 1.
                     with tempfile.TemporaryDirectory(prefix="sp-warm-", dir="/tmp") as warm_dir:
                         for side, binary in (("a", app), ("b", compare_app)):
                             measure(binary, Path(warm_dir) / f"{side}.json", mode == "eviction", args, servers)
                 for repeat in range(1, args.repeats + 1):
                     if compare_app is None:
                         name = f"{mode}-{repeat:02d}.json"
-                        load = os.getloadavg()[0] if cards else None
                         report = measure(app, output / name, mode == "eviction", args, servers)
                         if reference is not None and not REPORT.comparable(report, reference):
                             raise ValueError("rendering environment changed between repeats; refusing to aggregate")
                         reference = report
-                        summary["runs"].append(summarise_run(name, mode, report, cards, load=load))
+                        summary["runs"].append(summarise_run(name, mode, report, cards, load=os.getloadavg()[0] if cards else None))
                     else:
                         order = (("a", app), ("b", compare_app)) if repeat % 2 == 1 else (("b", compare_app), ("a", app))
                         pair_entries: dict[str, dict] = {}
                         for side, binary in order:
                             name = f"{mode}-{side}-{repeat:02d}.json"
-                            load = os.getloadavg()[0]
                             rep = measure(binary, output / name, mode == "eviction", args, servers)
                             if reference is not None and not REPORT.comparable(rep, reference):
                                 raise ValueError("rendering environment changed between paired runs; refusing to aggregate")
                             reference = rep
-                            entry = summarise_run(name, mode, rep, cards, side=side, load=load)
+                            entry = summarise_run(name, mode, rep, cards, side=side, load=os.getloadavg()[0])
                             entry["pair"] = repeat
                             pair_entries[side] = entry
                             summary["runs"].append(entry)
                         mode_pairs.append((pair_entries["a"], pair_entries["b"]))
                     write_json(output / "summary.json", summary)
-                runs = [run for run in summary["runs"] if run["mode"] == mode and run.get("side", "a") == "a"]
-                totals = [run["overallMs"] for run in runs]
-                summary["modes"][mode] = {
-                    "medianOverallMs": statistics.median(totals),
-                    "minOverallMs": min(totals), "maxOverallMs": max(totals),
-                }
+                totals = [run["overallMs"] for run in summary["runs"] if run["mode"] == mode and run.get("side", "a") == "a"]
+                summary["modes"][mode] = {"medianOverallMs": statistics.median(totals), "minOverallMs": min(totals), "maxOverallMs": max(totals)}
                 if compare_app is not None:
                     summary["pairs"][mode] = summarise_pairs(mode_pairs, cards)
         summary["complete"] = True
@@ -615,13 +565,11 @@ def main() -> int:
         print("\n".join(lines))
         return 0
     except Cancelled as error:
-        summary["complete"] = False
-        summary["failure"] = "cancelled"
+        summary.update({"complete": False, "failure": "cancelled"})
         print("native profile: cancelled; owned child processes stopped", file=sys.stderr)
         return 128 + error.args[0]
     except (OSError, ValueError, TypeError) as error:
-        summary["complete"] = False
-        summary["failure"] = str(error)
+        summary.update({"complete": False, "failure": str(error)})
         print(f"native profile: {error}", file=sys.stderr)
         return 1
     finally:
