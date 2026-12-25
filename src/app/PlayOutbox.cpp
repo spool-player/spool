@@ -54,7 +54,7 @@ PlayOutbox::PlayOutbox(
     m_retry.start();
     connect(&m_retry, &QTimer::timeout, this, &PlayOutbox::send);
     connect(sources, &SourceHub::sourceAvailable, this, &PlayOutbox::send);
-    // Never save this window's older list over a different viewer's plays.
+    // Its plays went with the account, and are not told any more.
     connect(sources, &SourceHub::accountRemoved, this, [this](const QString& id) {
         std::erase_if(m_entries, [&](const Entry& entry) { return entry.account == id; });
     });
@@ -134,9 +134,12 @@ void PlayOutbox::load(const QVariantMap& values)
                 { known[0].isBool() ? std::optional(known[0].toBool()) : std::nullopt,
                     known[1].isDouble() ? std::optional(known[1].toInteger()) : std::nullopt, known[2].toString(),
                     known[3].toBool() } };
+            if (play.itemId.isEmpty())
+                continue;
+            m_saved.push_back({ account.key(), play });
             // What was played since the start is newer.
-            if (!play.itemId.isEmpty() && entryOf(play.itemId) == m_entries.end())
-                entries.push_back({ account.key(), play });
+            if (entryOf(play.itemId) == m_entries.end())
+                entries.push_back(m_saved.back());
         }
     }
     const bool changed = !m_entries.empty();
@@ -164,25 +167,50 @@ void PlayOutbox::save()
     prune();
     if (!m_loaded)
         return;
-    QHash<QString, QJsonArray> plays;
-    for (const Entry& entry : m_entries) {
-        const auto& known = entry.play.known;
-        plays[entry.account].append(QJsonObject { { QStringLiteral("itemId"), SourceHub::rawId(entry.play.itemId) },
-            { QStringLiteral("deviceAt"), entry.play.deviceAtMs },
-            { QStringLiteral("positionTicks"), entry.play.positionTicks },
-            { QStringLiteral("runtimeTicks"), entry.play.runtimeTicks },
-            { QStringLiteral("played"), entry.play.played },
-            { QStringLiteral("known"),
-                QJsonArray { known.played ? QJsonValue(*known.played) : QJsonValue(),
-                    known.resumeTicks ? QJsonValue(*known.resumeTicks) : QJsonValue(), known.datePlayed,
-                    known.stopped } } });
-    }
-    // By account, so that DatabaseManager can take an account's plays out as it
-    // commits its removal.
-    QJsonObject accounts;
-    for (auto account = plays.cbegin(); account != plays.cend(); ++account)
-        accounts.insert(account.key(), account.value());
-    m_database->saveSetting(PlayOutboxKey, QString::fromUtf8(QJsonDocument(accounts).toJson(QJsonDocument::Compact)));
+    const auto without = [](std::vector<Entry> entries, const std::vector<Entry>& others) {
+        std::erase_if(entries,
+            [&](const Entry& entry) { return std::ranges::find(others, entry.play, &Entry::play) != others.end(); });
+        return entries;
+    };
+    // Only what changed here: another window saves plays of its own.
+    m_database->updateSetting(
+        PlayOutboxKey, [gone = without(m_saved, m_entries), added = without(m_entries, m_saved)](const QString& saved) {
+            // By account, so that DatabaseManager can take an account's plays
+            // out as it commits its removal.
+            auto accounts = QJsonDocument::fromJson(saved.toUtf8()).object();
+            const auto change = [&](const Entry& entry, bool waits) {
+                const auto& play = entry.play;
+                const QString id = SourceHub::rawId(play.itemId);
+                auto rows = accounts.value(entry.account).toArray();
+                const auto held = std::ranges::find(
+                    rows, id, [](const QJsonValue& row) { return row[QStringLiteral("itemId")].toString(); });
+                if (held != rows.end()) {
+                    // The newer play of an item stays, whichever window saved it.
+                    if ((*held).toObject().value(QStringLiteral("deviceAt")).toInteger() > play.deviceAtMs)
+                        return;
+                    rows.erase(held);
+                }
+                if (waits)
+                    rows.append(
+                        QJsonObject { { QStringLiteral("itemId"), id }, { QStringLiteral("deviceAt"), play.deviceAtMs },
+                            { QStringLiteral("positionTicks"), play.positionTicks },
+                            { QStringLiteral("runtimeTicks"), play.runtimeTicks },
+                            { QStringLiteral("played"), play.played },
+                            { QStringLiteral("known"),
+                                QJsonArray { play.known.played ? QJsonValue(*play.known.played) : QJsonValue(),
+                                    play.known.resumeTicks ? QJsonValue(*play.known.resumeTicks) : QJsonValue(),
+                                    play.known.datePlayed, play.known.stopped } } });
+                accounts.insert(entry.account, rows);
+                if (rows.isEmpty())
+                    accounts.remove(entry.account);
+            };
+            for (const Entry& entry : gone)
+                change(entry, false);
+            for (const Entry& entry : added)
+                change(entry, true);
+            return QString::fromUtf8(QJsonDocument(accounts).toJson(QJsonDocument::Compact));
+        });
+    m_saved = m_entries;
 }
 
 void PlayOutbox::send()

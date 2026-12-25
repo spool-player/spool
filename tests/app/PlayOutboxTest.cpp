@@ -779,6 +779,64 @@ void unknownAccount()
     require(left.size() == 2 && left.contains("theirs") && left.contains("m3"), "only that one takes its plays along");
 }
 
+// Two open windows over one folder, each with plays of its own.
+void twoWindows()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.away = true;
+    const qint64 start = now() - kMinuteMs;
+    {
+        Run first(directory, server);
+        first.outbox().add(first.at("known", 30, start));
+        first.outbox().add(first.at("again", 10, start));
+        Run second(directory, server);
+        second.outbox().setHeld(true);
+        first.outbox().add(first.at("m1", 30, start));
+        second.outbox().add(second.at("m2", 30, start));
+        const auto waiting = [&] {
+            second.database.flush();
+            QStringList ids = first.waiting();
+            ids.sort(); // each window saves in its own time
+            return ids;
+        };
+        require(waiting() == QStringList { "again", "known", "m1", "m2" }, "both windows' plays are saved");
+
+        const auto savedAt = [&](const QString& raw) {
+            second.database.flush();
+            const auto saved = QCoro::waitFor(first.database.loadSettingAsync(PlayOutboxKey));
+            for (const auto& row : QJsonDocument::fromJson(saved.toUtf8()).object().value(first.account).toArray()) {
+                if (row.toObject().value("itemId") == raw)
+                    return row.toObject().value("deviceAt").toInteger();
+            }
+            return qint64(0);
+        };
+        first.outbox().add(first.at("both", 40, start + 2));
+        second.outbox().add(second.at("both", 20, start + 1));
+        require(savedAt("both") == start + 2, "the newer play of a film stays, though the older is saved later");
+        first.outbox().add(first.at("again", 20, start + 1));
+        second.outbox().remove(second.id("again"));
+        require(savedAt("again") == start + 1, "a window that is done with an older play leaves the newer one");
+
+        server.onRequest = [&](const QString& what) {
+            if (what == "position:known")
+                second.outbox().add(second.at("m3", 30, start));
+        };
+        server.away = false;
+        first.backUntil([&] { return server.items.contains("m1") && server.items.contains("again"); }, "one sends");
+        waitUntil([&] { return waiting() == QStringList { "m2", "m3" }; },
+            "what it sent goes, and what the other saved meanwhile stays");
+        second.outbox().add(second.at("m4", 30, start));
+        require(waiting() == QStringList { "m2", "m3", "m4" }, "nor does the other bring back what was sent");
+        server.onRequest = {};
+    }
+    Run run(directory, server);
+    waitUntil([&] { return run.waiting().isEmpty(); }, "the next start sends the rest");
+    require(server.items["m2"].position == 30 * kSecond && server.items["m3"].position == 30 * kSecond
+            && server.items["m4"].position == 30 * kSecond && server.items["both"].position == 40 * kSecond,
+        "and the server holds each");
+}
+
 void marksByHand()
 {
     QTemporaryDir directory;
@@ -883,6 +941,7 @@ SPOOL_TEST_MAIN("play-outbox")
     bounds();
     accountLeaves();
     unknownAccount();
+    twoWindows();
     marksByHand();
     quitting(application);
     plane();

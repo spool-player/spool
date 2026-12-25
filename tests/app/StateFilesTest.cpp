@@ -667,10 +667,10 @@ struct Window : Connection {
     }
 };
 
-void queuePlay(PlayOutbox& outbox, const QString& id)
+void queuePlay(PlayOutbox& outbox, const QString& id, const QString& item = "film")
 {
     PastPlay play;
-    play.itemId = SourceHub::scoped(id, "film");
+    play.itemId = SourceHub::scoped(id, item);
     play.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     play.played = true;
     outbox.add(play);
@@ -1022,7 +1022,8 @@ void quitDuringRemoval(const QString& directory)
         }
         queuePlay(outbox, account);
         registry.removeAccount(account);
-        queuePlay(outbox, off); // a late save still includes the play of the removed viewer
+        queuePlay(outbox, account, "late"); // saved after the removal
+        queuePlay(outbox, off);
         // Quit before the event loop delivers the result of the removal.
     }
     const auto traces = [&](const QString& id) {
@@ -1030,7 +1031,9 @@ void quitDuringRemoval(const QString& directory)
             settings.contains(view(id)), QDir(localStateDirectory(directory, id)).exists() };
     };
     const auto plays = [&] { return QCoro::waitFor(database.loadSettingAsync(PlayOutboxKey)); };
-    require(plays().contains(account) && plays().contains(off), "the late outbox save reached disk");
+    require(
+        plays().contains(account) && plays().contains("late") && plays().contains(off), "the late play reached disk");
+    require(plays().count("\"film\"") == 1, "a late save does not bring back what the removal cleared");
     require(!traces(account).contains(false), "the removal did not get its cleanup turn");
     database.saveSetting(QString(ProviderAccountsKey) + "/invalid/copy",
         QString::fromUtf8(QJsonDocument(QJsonArray { row(backup, backupOrigin) }).toJson()));
