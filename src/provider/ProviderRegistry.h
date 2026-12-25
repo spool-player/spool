@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../cache/DatabaseManager.h"
+#include "../common/SavedChanges.h"
 #include "AccountState.h"
 #include "ProviderExtensionData.h"
 #include "ProviderMediaPage.h"
@@ -419,7 +420,8 @@ private:
     QString profileSet(const ProviderAccount& candidate) const;
     bool sameProfile(const ProviderAccount& a, const ProviderAccount& b) const;
     bool startupDefault(const ProviderAccount& candidate) const;
-    void applyStartupChoices();
+    // For every source, or the one just installed.
+    void applyStartupChoices(const QString& moduleId = {});
     void clearGrants(const QString& moduleId, const QString& family = {});
     QCoro::Task<void> startRestored(QStringList ids);
     // Adds the stored configuration to each account, or marks it unavailable.
@@ -440,6 +442,7 @@ private:
     };
     QCoro::Task<void> loadApprovals();
     void saveApprovals();
+    QJsonObject approvalList() const;
     void handleEvent(const QString& sourceId, const QString& type, const QVariantMap& payload);
     void handleInterrupted(const QString& moduleId);
     ProviderUiContext *createContext(const QString& sourceId, const QString& role, const QString& moduleId);
@@ -467,6 +470,7 @@ private:
     QHash<QString, ProviderModule> m_modules;
     QHash<QString, quint64> m_installRevisions;
     QHash<QString, Approval> m_approvals;
+    SavedChanges::Object m_savedApprovals;
     bool m_approvalsLoaded = false;
     // Installs and removals serialize per module so a pending directory
     // removal can never land on top of a newer explicit install.
@@ -549,6 +553,9 @@ private:
     };
     static constexpr int kMaxOperationFailures = 16;
     QHash<QString, QList<OperationFailure>> m_operationFailures;
+    // By account, what this window last read from the credential store or put
+    // there. Only the credential thread uses it.
+    std::shared_ptr<QHash<QString, QString>> m_storedSecrets = std::make_shared<QHash<QString, QString>>();
     QThreadPool m_credentialPool;
 };
 

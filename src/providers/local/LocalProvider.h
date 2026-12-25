@@ -139,6 +139,7 @@ private:
     bool setRecords(ScanResult result);
     void persistState(const Record& record);
     void savePendingStates();
+    void saveFailed();
     const Record *record(const QString& itemId) const;
     Record *record(const QString& itemId);
     std::vector<MovieItem> items(int startIndex, int limit) const;
@@ -154,6 +155,8 @@ private:
     QHash<QString, size_t> m_index;
     QJsonObject m_states;
     QJsonObject m_pendingStates;
+    QJsonObject m_savingStates;
+    bool m_saveFailed = false;
 #ifdef Q_OS_WIN
     struct WindowsWatch;
     void syncWindowsWatches();

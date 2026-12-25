@@ -157,6 +157,7 @@ void WatchHistoryModel::record(const QString& accountId, const MovieItem& item, 
     entry.completed = completed;
     entry.watchedAt = watchedAt.toUTC();
 
+    const auto lock = StateFile::lock(m_filePath);
     auto entries = latest();
     const auto previous
         = std::ranges::find_if(entries, [&](const Entry& old) { return old.matches(accountId, item.id); });
@@ -188,6 +189,7 @@ void WatchHistoryModel::remove(const QString& accountId, const QString& itemId)
 {
     if (!accountVisible(accountId))
         return;
+    const auto lock = StateFile::lock(m_filePath);
     auto entries = latest();
     if (std::erase_if(entries, [&](const Entry& entry) { return entry.matches(accountId, itemId); }))
         replace(std::move(entries));
@@ -195,6 +197,7 @@ void WatchHistoryModel::remove(const QString& accountId, const QString& itemId)
 
 bool WatchHistoryModel::clearAccount(const QString& accountId)
 {
+    const auto lock = StateFile::lock(m_filePath);
     auto entries = latest();
     const bool found = std::erase_if(entries, [&](const Entry& entry) { return entry.accountId == accountId; });
     return (!found || replace(std::move(entries))) && !locked();
@@ -210,6 +213,7 @@ void WatchHistoryModel::setCompleted(const QString& accountId, const QString& it
 {
     if (!accountVisible(accountId))
         return;
+    const auto lock = StateFile::lock(m_filePath);
     auto entries = latest();
     for (auto& entry : entries) {
         if (!entry.matches(accountId, itemId))

@@ -205,10 +205,9 @@ bool LibraryListModel::hideLibrary(const QString& libraryId)
         // Snapshot the full order before hiding, even if it was never moved.
         saveOrder();
         beginRemoveRows({}, row, row);
-        m_hiddenIds.append(libraryId);
+        setHidden(libraryId, true);
         m_visibleIndices.erase(m_visibleIndices.begin() + row);
         endRemoveRows();
-        QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
         emit countChanged();
         emit hiddenLibrariesChanged();
         emit hiddenLibraryIdsChanged();
@@ -233,23 +232,31 @@ bool LibraryListModel::showLibrary(const QString& libraryId)
     const auto position = std::lower_bound(m_visibleIndices.begin(), m_visibleIndices.end(), sourceIndex);
     const int row = static_cast<int>(position - m_visibleIndices.begin());
     beginInsertRows({}, row, row);
-    m_hiddenIds.removeAll(libraryId);
+    setHidden(libraryId, false);
     m_visibleIndices.insert(position, sourceIndex);
     endInsertRows();
-    QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
     emit countChanged();
     emit hiddenLibrariesChanged();
     emit hiddenLibraryIdsChanged();
     return true;
 }
 
+void LibraryListModel::setHidden(const QString& libraryId, bool hidden)
+{
+    // Another window can have hidden or shown others since this model loaded.
+    QSettings settings;
+    auto saved = settings.value(QLatin1String(hiddenLibrariesKey)).toStringList();
+    for (auto *ids : { &saved, &m_hiddenIds }) {
+        ids->removeAll(libraryId);
+        if (hidden)
+            ids->append(libraryId);
+    }
+    settings.setValue(QLatin1String(hiddenLibrariesKey), saved);
+}
+
 void LibraryListModel::setHomeOnlyHidden(const QString& libraryId, bool hidden)
 {
-    if (hidden)
-        m_hiddenIds.append(libraryId);
-    else
-        m_hiddenIds.removeAll(libraryId);
-    QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
+    setHidden(libraryId, hidden);
     emit hiddenLibrariesChanged();
     emit hiddenLibraryIdsChanged();
 }

@@ -66,4 +66,13 @@ StateFile StateFile::open(const QString& path, int newestVersion, int unversione
     return { moved ? Status::Missing : Status::Unavailable, {} };
 }
 
+std::unique_ptr<QLockFile> StateFile::lock(const QString& path)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    auto lock = std::make_unique<QLockFile>(path + QStringLiteral(".lock"));
+    if (!lock->tryLock(2000) && lock->error() == QLockFile::LockFailedError)
+        qWarning() << "state: saving without a lock:" << QFileInfo(path).fileName();
+    return lock;
+}
+
 } // namespace Spool

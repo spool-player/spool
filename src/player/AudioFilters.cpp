@@ -1,4 +1,5 @@
 #include "AudioFilters.h"
+#include "common/SavedChanges.h"
 
 #include <QCoreApplication>
 #include <QHash>
@@ -417,6 +418,20 @@ std::optional<Filter> Filter::fromDefinition(const QJsonObject& object, QString&
     if (!error.isEmpty())
         return std::nullopt;
     return result;
+}
+
+QString applyChanges(const QString& saved, const QString& before, const QString& now)
+{
+    const auto parse = [](const QString& json) { return QJsonDocument::fromJson(json.toUtf8()).object(); };
+    const auto there = parse(saved), old = parse(before), here = parse(now);
+    const auto filters = QStringLiteral("filters");
+    auto merged = SavedChanges::apply(there, old, here, true);
+    merged.insert(filters,
+        SavedChanges::apply(
+            there.value(filters).toArray(), old.value(filters).toArray(), here.value(filters).toArray()));
+    QString error;
+    const auto profile = decodeProfile(QString::fromUtf8(QJsonDocument(merged).toJson(QJsonDocument::Compact)), error);
+    return profile ? encodeProfile(*profile) : now;
 }
 
 QString outputKey(const QString& device)

@@ -39,6 +39,7 @@ inline constexpr QLatin1StringView ServerOverridesKey("playback/serverOverrides-
 
 // Makes a value from the one saved now. No answer leaves that one alone.
 using SettingChange = std::function<std::optional<QString>(const QString& saved)>;
+using SettingChanges = QMap<QString, SettingChange>;
 
 struct BackupAccount {
     QSet<std::pair<QString, QString>> identities;
@@ -113,7 +114,8 @@ public:
     // `change` runs on the database thread.
     // For the account list, retire removed viewers' private data in the same transaction.
     QFuture<bool> updateSetting(const QString& key, SettingChange change, std::shared_ptr<AccountRemoval> removal = {});
-    QCoro::Task<void> saveSettings(QVariantMap serializedValues);
+    // One transaction; a key in `changes` is saved as updateSetting would.
+    QCoro::Task<void> saveSettings(QVariantMap serializedValues, SettingChanges changes = {});
     // Returns once every write queued so far has run.
     void flush();
 

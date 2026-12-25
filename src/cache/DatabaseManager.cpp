@@ -62,8 +62,6 @@ namespace {
     // database that never had a sign-in.
     constexpr QLatin1StringView AccountSavedKey("state/accountSaved");
 
-    constexpr QLatin1StringView StorageFullNotice("Storage is full. Spool could not save; free space and restart.");
-
     // A database is its main file, the WAL holding every commit since the
     // last checkpoint, and the WAL index. A set moves in this order, WAL first,
     // so no step leaves a stale WAL beside a fresh database.
@@ -301,16 +299,16 @@ public:
 
     bool updateValue(const QString& key, const SettingChange& change, AccountRemoval *removal = nullptr)
     {
-        return writeValues({ { key, {} } }, change, removal);
+        return writeValues({}, { { key, change } }, removal);
     }
 
-    void setValues(const QVariantMap& values)
+    void setValues(const QVariantMap& values, const SettingChanges& changes)
     {
-        if (values.isEmpty())
+        if (values.isEmpty() && changes.isEmpty())
             return;
         if (!m_unsavedReason.isEmpty())
             throw std::runtime_error(m_unsavedReason.toStdString());
-        if (!writeValues(values))
+        if (!writeValues(values, changes))
             throw std::runtime_error(
                 m_unsavedReason.isEmpty() ? "Could not persist settings transaction" : m_unsavedReason.toStdString());
     }
@@ -476,7 +474,7 @@ private:
         qWarning() << "database: durable write failed; not saving the rest of this session; sqlite code" << code
                    << error.text();
         setUnsaved(code == SqliteFull || StorageSpace::isLow(m_database.databaseName())
-                ? QString(StorageFullNotice)
+                ? QString(StorageSpace::FullNotice)
                 : QStringLiteral("Spool could not save its data and will not save changes. Restart to try again."));
         if (m_initialized)
             emit savingStopped(m_unsavedReason);
@@ -577,10 +575,10 @@ private:
     }
 
     // Writes values in one transaction, with the account marker when they
-    // save a sign-in, so neither lands without the other. With `change`, the
-    // one value named is made from what is saved. False when they did not
-    // reach durable state.
-    bool writeValues(QVariantMap values, const SettingChange& change = {}, AccountRemoval *removal = nullptr)
+    // save a sign-in, so neither lands without the other. The values named in
+    // `changes` are made from what is saved. False when they did not reach
+    // durable state.
+    bool writeValues(QVariantMap values, const SettingChanges& changes = {}, AccountRemoval *removal = nullptr)
     {
         if (!m_unsavedReason.isEmpty())
             return false;
@@ -593,18 +591,24 @@ private:
             stopSavingAfter(error);
             return false;
         }
-        if (change) {
+        bool same = values.isEmpty() && !removal;
+        for (auto it = changes.cbegin(); it != changes.cend() && !error.isValid(); ++it) {
             QSqlQuery query(m_database);
             query.prepare(QStringLiteral("SELECT value FROM kv WHERE key = ?"));
-            query.addBindValue(values.firstKey());
+            query.addBindValue(it.key());
             const auto saved = query.exec() && query.next() ? query.value(0).toString() : QString();
             error = query.lastError();
-            const auto changed = error.isValid() ? std::nullopt : change(saved);
-            if (!error.isValid() && (!changed || (*changed == saved && !removal))) {
+            const auto changed = error.isValid() ? QString() : it.value()(saved);
+            if (!changed) {
                 runStatement(m_database, QStringLiteral("ROLLBACK"));
-                return changed.has_value();
+                return false;
             }
-            values.first() = changed.value_or(QString());
+            same &= *changed == saved;
+            values.insert(it.key(), *changed);
+        }
+        if (same && !error.isValid()) {
+            runStatement(m_database, QStringLiteral("ROLLBACK"));
+            return true;
         }
         if (const auto accounts = values.constFind(QString(ProviderAccountsKey));
             accounts != values.cend() && holdsAccounts(accounts.value().toString()))
@@ -806,7 +810,7 @@ private:
             return QStringLiteral("Saved data is from a newer version of Spool and was left unchanged. "
                                   "Changes will not be saved until Spool is updated.");
         if (state.code == SqliteFull || StorageSpace::isLow(path))
-            return QString(StorageFullNotice);
+            return QString(StorageSpace::FullNotice);
         return QStringLiteral("Spool could not open its saved data and will not save changes. Restart to try again.");
     }
 
@@ -1552,15 +1556,15 @@ void DatabaseManager::flush()
         QMetaObject::invokeMethod(m_worker, [] { }, Qt::BlockingQueuedConnection);
 }
 
-QCoro::Task<void> DatabaseManager::saveSettings(QVariantMap serializedValues)
+QCoro::Task<void> DatabaseManager::saveSettings(QVariantMap serializedValues, SettingChanges changes)
 {
     if (!co_await awaitInitialization())
         throw std::runtime_error("Settings database is unavailable");
     DatabaseWorker *worker = m_worker;
-    co_await workerTask(worker, [worker, values = std::move(serializedValues)] {
+    co_await workerTask(worker, [worker, values = std::move(serializedValues), changes = std::move(changes)] {
         if (!worker)
             throw std::runtime_error("Settings database is closed");
-        worker->setValues(values);
+        worker->setValues(values, changes);
         return true;
     });
 }

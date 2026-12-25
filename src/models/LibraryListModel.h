@@ -72,6 +72,7 @@ private:
     QStringList m_hiddenIds;
     void rebuildVisibleIndices();
     void saveOrder() const;
+    void setHidden(const QString& libraryId, bool hidden);
     void setHomeOnlyHidden(const QString& libraryId, bool hidden);
 };
 

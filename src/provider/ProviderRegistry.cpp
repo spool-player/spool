@@ -1,6 +1,7 @@
 #include "ProviderRegistry.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/SavedChanges.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/CredentialStore.h"
 #include "MediaDomain.h"
@@ -428,12 +429,23 @@ namespace {
         return row.toObject().value(QStringLiteral("id")).toString();
     }
 
-    QJsonObject byId(const QJsonArray& rows)
+    QSet<QString> rowIds(const QJsonArray& rows)
     {
-        QJsonObject entries;
+        QSet<QString> ids;
         for (const auto& row : rows)
-            entries.insert(rowId(row), row);
-        return entries;
+            ids.insert(rowId(row));
+        return ids;
+    }
+
+    // What the credential store holds for an account. The stamp is for later
+    // versions; a source never sees it.
+    const QString CredentialVersion = QStringLiteral("spool.credentialVersion");
+
+    QString secretOf(const QVariantMap& configuration)
+    {
+        auto body = QJsonObject::fromVariantMap(configuration);
+        body.insert(CredentialVersion, 1);
+        return QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Compact));
     }
 
     // Makes in the saved list what changed here between `before`, as this
@@ -448,19 +460,11 @@ namespace {
         if (list.value(QStringLiteral("format")).toInt(2) != 2)
             return std::nullopt;
         if (list.value(accounts).isArray()) {
-            const auto merge = [](QJsonObject entries, const QJsonObject& old, const QJsonObject& now) {
-                for (const auto& key : old.keys() + now.keys()) {
-                    if (!now.contains(key))
-                        entries.remove(key);
-                    else if (now.value(key) != old.value(key))
-                        entries.insert(key, now.value(key));
-                }
-                return entries;
-            };
             for (const auto& name : { QStringLiteral("activationOptions"), QStringLiteral("startup"),
                      QStringLiteral("networkProfiles"), QStringLiteral("networkEndpoints") })
                 list.insert(name,
-                    merge(list.value(name).toObject(), before.value(name).toObject(), after.value(name).toObject()));
+                    SavedChanges::apply(
+                        list.value(name).toObject(), before.value(name).toObject(), after.value(name).toObject()));
             // Approvals are only ever added.
             auto approved = list.value(lan).toArray();
             for (const auto& module : after.value(lan).toArray())
@@ -468,23 +472,15 @@ namespace {
                     approved.append(module);
             list.insert(lan, approved);
 
-            const auto there = list.value(accounts).toArray(), here = after.value(accounts).toArray();
-            const auto known = byId(before.value(accounts).toArray()), current = byId(there);
-            auto entries = merge(current, known, byId(here));
-            QJsonArray rows;
-            for (const auto& source : { there, here }) {
-                for (const auto& row : source) {
-                    const auto id = rowId(row);
-                    const auto entry = entries.take(id);
-                    if (entry.isObject() && (current.contains(id) || !known.contains(id) || signedIn.contains(id)))
-                        rows.append(entry);
-                }
-            }
-            list.insert(accounts, rows);
+            const auto there = list.value(accounts).toArray(), known = before.value(accounts).toArray();
+            auto here = after.value(accounts).toArray();
+            const auto removed = rowIds(known) - rowIds(there) - signedIn;
+            for (auto row = here.begin(); row != here.end();)
+                row = removed.contains(rowId(*row)) ? here.erase(row) : row + 1;
+            list.insert(accounts, SavedChanges::apply(there, known, here));
             after = list;
         }
-        for (const auto& row : after.value(accounts).toArray())
-            ids.insert(rowId(row));
+        ids = rowIds(after.value(accounts).toArray());
         return QString::fromUtf8(QJsonDocument(after).toJson(QJsonDocument::Compact));
     }
 } // namespace
@@ -648,6 +644,7 @@ QCoro::Task<void> ProviderRegistry::loadApprovals()
         if (it.value().toObject().value(QStringLiteral("channel")) == QStringLiteral("official"))
             m_approvals[it.key()].official = true;
     }
+    m_savedApprovals.read(approvalList());
     for (auto it = installed.cbegin(); it != installed.cend(); ++it)
         m_approvals.insert(it.key(), *it);
     m_approvalsLoaded = true;
@@ -658,8 +655,12 @@ QCoro::Task<void> ProviderRegistry::loadApprovals()
 void ProviderRegistry::saveApprovals()
 {
     // Before the saved ones are read, writing would drop them.
-    if (!m_approvalsLoaded)
-        return;
+    if (m_approvalsLoaded)
+        m_database->updateSetting(kApprovalsKey, m_savedApprovals.save(approvalList()));
+}
+
+QJsonObject ProviderRegistry::approvalList() const
+{
     QJsonObject root;
     for (auto it = m_approvals.cbegin(); it != m_approvals.cend(); ++it) {
         if (it->approved)
@@ -667,7 +668,7 @@ void ProviderRegistry::saveApprovals()
                 QJsonObject { { QStringLiteral("approved"), QJsonArray::fromStringList(*it->approved) },
                     { QStringLiteral("declined"), QJsonArray::fromStringList(it->declined) } });
     }
-    m_database->saveSetting(kApprovalsKey, QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
+    return root;
 }
 
 QStringList ProviderRegistry::grantedCapabilities(const QString& moduleId) const
@@ -965,15 +966,17 @@ QCoro::Task<std::vector<ProviderAccount>> ProviderRegistry::withConfigurations(s
         QSet<QString> unavailable;
     };
     auto loaded = co_await Async::background(
-        [accounts = std::move(accounts)]() mutable {
+        [accounts = std::move(accounts), stored = m_storedSecrets]() mutable {
             Loaded result { std::move(accounts), {} };
             for (ProviderAccount& account : result.accounts) {
                 const QJsonDocument configuration = QJsonDocument::fromJson(CredentialStore::load(account.id).toUtf8());
                 // An empty object is valid provider configuration; only missing,
                 // malformed, or non-object records are unavailable.
-                if (configuration.isObject())
+                if (configuration.isObject()) {
                     account.configuration = configuration.object().toVariantMap();
-                else
+                    account.configuration.remove(CredentialVersion);
+                    stored->insert(account.id, secretOf(account.configuration));
+                } else
                     result.unavailable.insert(account.id);
             }
             return result;
@@ -1196,10 +1199,13 @@ bool ProviderRegistry::startupDefault(const ProviderAccount& candidate) const
 // Startup choices decide which viewer each set opens before anything starts:
 // a pinned profile replaces whoever was last selected, and a set that asks
 // starts no one until a viewer is chosen.
-void ProviderRegistry::applyStartupChoices()
+void ProviderRegistry::applyStartupChoices(const QString& moduleId)
 {
-    m_awaitingChoice.clear();
     for (auto it = m_startupChoices.begin(); it != m_startupChoices.end();) {
+        if (!moduleId.isEmpty() && QJsonDocument::fromJson(it.key().toUtf8()).array().first() != moduleId) {
+            ++it;
+            continue;
+        }
         const auto choice = it.value().toMap();
         const QString mode = choice.value(QStringLiteral("mode")).toString();
         const ProviderAccount *pinned = account(choice.value(QStringLiteral("account")).toString());
@@ -1801,9 +1807,7 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
         // another account starts, changes settings, or is removed.
         if (m_unavailableConfigurations.contains(account.id))
             continue;
-        secrets.insert(account.id,
-            QString::fromUtf8(
-                QJsonDocument(QJsonObject::fromVariantMap(account.configuration)).toJson(QJsonDocument::Compact)));
+        secrets.insert(account.id, secretOf(account.configuration));
     }
     for (const QJsonObject& row : m_unloadedAccounts) {
         if (!removed.isEmpty() && omit(fromJson(row)))
@@ -1866,17 +1870,25 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
                 return;
             // One thread, so saves land in the order they were made.
             Async::background(
-                [this, guard, saving, removing] {
+                [this, guard, saving, removing, signedIn, known = m_storedSecrets] {
                     QStringList succeeded;
                     QStringList failed;
                     for (auto it = saving.cbegin(); it != saving.cend(); ++it) {
-                        if (CredentialStore::save(it.key(), it.value()))
+                        // Another window may have renewed one unchanged here.
+                        if (known->value(it.key()) == it.value() && !signedIn.contains(it.key()))
+                            continue;
+                        if (CredentialStore::save(it.key(), it.value())) {
+                            known->insert(it.key(), it.value());
                             succeeded.append(it.key());
-                        else
+                        } else {
+                            known->remove(it.key());
                             failed.append(it.key());
+                        }
                     }
-                    for (const QString& id : removing)
+                    for (const QString& id : removing) {
+                        known->remove(id);
                         CredentialStore::remove(id);
+                    }
                     if (succeeded.isEmpty() && failed.isEmpty())
                         return;
                     QMetaObject::invokeMethod(
@@ -2196,14 +2208,12 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
     const auto kept = keptAccountIds();
     std::erase_if(returning, [&](const auto& entry) { return !kept.contains(entry.id); });
     std::erase_if(m_unloadedAccounts, isKept);
-    for (ProviderAccount& account : returning) {
-        // Who is watching is asked at the next start, so nobody is chosen now.
-        if (m_startupChoices.value(profileSet(account)).toMap().value(QStringLiteral("mode")).toString()
-            == QStringLiteral("ask"))
-            account.enabled = false;
-        m_accounts.push_back(std::move(account));
-    }
-    if (before || m_modules[id].runtime || !returning.empty())
+    // They come back as at a start, with the same answer to who is watching.
+    const bool back = !returning.empty();
+    std::ranges::move(returning, std::back_inserter(m_accounts));
+    if (back)
+        applyStartupChoices(id);
+    if (before || m_modules[id].runtime || back)
         restartModule(id);
     emit modulesChanged();
     emit accountsChanged();

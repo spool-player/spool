@@ -2,7 +2,9 @@
 
 #include "../../app/BrowseIndex.h"
 #include "../../common/AsyncTask.h"
+#include "../../common/SavedChanges.h"
 #include "../../common/StateFile.h"
+#include "../../common/StorageSpace.h"
 #include "../../common/VariantUtils.h"
 #include <QCoroFuture>
 #include <QCryptographicHash>
@@ -240,11 +242,10 @@ LocalProvider::LocalProvider(
         if (!m_saveInFlight)
             return;
         m_saveInFlight = false;
-        if (!m_saveWatcher.result()) {
-            m_stateDirty = true;
-            m_pendingStates = m_states;
-            emit errorOccurred(QStringLiteral("Could not save local playback progress."));
-        }
+        if (m_saveWatcher.result())
+            m_saveFailed = false;
+        else
+            saveFailed();
         if (m_stateDirty)
             m_saveTimer.start();
     });
@@ -275,21 +276,28 @@ void LocalProvider::shutdown()
     // An older snapshot must finish before the final snapshot replaces it.
     if (m_saveWatcher.future().isValid())
         m_saveWatcher.waitForFinished();
-    const bool failed = m_saveWatcher.future().isValid() && !m_saveWatcher.result();
-    const bool needsFlush = m_stateDirty || (m_saveInFlight && failed);
+    if (m_saveInFlight && !m_saveWatcher.result())
+        saveFailed();
     // Ignore a queued completion after this synchronous flush, including on
     // a retired source waiting for deleteLater(). Shutdown is idempotent.
     m_saveInFlight = false;
-    if (needsFlush) {
-        if (!saveStates(m_stateRoot, failed ? m_states : m_pendingStates)) {
-            m_stateDirty = true;
-            m_pendingStates = m_states;
-            emit errorOccurred(QStringLiteral("Could not save local playback progress."));
-        } else {
-            m_stateDirty = false;
-            m_pendingStates = {};
-        }
+    if (m_stateDirty) {
+        m_savingStates = std::exchange(m_pendingStates, {});
+        m_stateDirty = false;
+        if (!saveStates(m_stateRoot, m_savingStates))
+            saveFailed();
     }
+}
+
+// What was not saved waits for the next try, below any newer change. The rest
+// of the library stays as it is on disk.
+void LocalProvider::saveFailed()
+{
+    m_stateDirty = true;
+    m_pendingStates = SavedChanges::apply(m_savingStates, {}, m_pendingStates, true);
+    // Said once until a save works again; a full disk has its own notice.
+    if (!std::exchange(m_saveFailed, true) && !StorageSpace::isFull(m_stateRoot))
+        emit errorOccurred(QStringLiteral("Could not save local playback progress."));
 }
 
 QString LocalProvider::id() const
@@ -506,12 +514,19 @@ void LocalProvider::restoreState(MovieItem& item, const QJsonObject& state)
 
 void LocalProvider::persistState(const Record& record)
 {
-    const auto& item = record.item;
-    m_states.insert(item.id,
-        QJsonObject { { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) },
+    const auto stateOf = [](const MovieItem& item) {
+        return QJsonObject { { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) },
             { QStringLiteral("played"), item.played }, { QStringLiteral("favorite"), item.favorite },
-            { QStringLiteral("playCount"), item.playCount } });
-    m_pendingStates.insert(item.id, m_states.value(item.id));
+            { QStringLiteral("playCount"), item.playCount } };
+    };
+    const auto& item = record.item;
+    MovieItem before;
+    restoreState(before, m_states.value(item.id).toObject());
+    const auto now = stateOf(item);
+    m_states.insert(item.id, now);
+    // Only what changed: the rest may be newer in the file, from another window.
+    m_pendingStates.insert(
+        item.id, SavedChanges::apply(m_pendingStates.value(item.id).toObject(), stateOf(before), now));
     m_stateDirty = true;
     // A fixed batch window also saves during uninterrupted progress reports.
     if (!m_saveTimer.isActive())
@@ -524,13 +539,15 @@ void LocalProvider::savePendingStates()
         return;
     m_stateDirty = false;
     m_saveInFlight = true;
-    m_saveWatcher.setFuture(Async::background(
-        [root = m_stateRoot, states = std::exchange(m_pendingStates, {})] { return saveStates(root, states); }));
+    m_savingStates = std::exchange(m_pendingStates, {});
+    m_saveWatcher.setFuture(
+        Async::background([root = m_stateRoot, states = m_savingStates] { return saveStates(root, states); }));
 }
 
 bool LocalProvider::saveStates(const QString& stateRoot, const QJsonObject& states)
 {
-    if (!QDir().mkpath(stateRoot))
+    const auto lock = StateFile::lock(QDir(stateRoot).filePath(QStringLiteral("states")));
+    if (!QFileInfo(stateRoot).isDir())
         return false;
     for (auto it = states.constBegin(); it != states.constEnd(); ++it) {
         const QString path = QDir(stateRoot).filePath(it.key() + QStringLiteral(".json"));
