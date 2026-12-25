@@ -66,6 +66,7 @@ enum class SettingTarget {
     AudioOutput,
     AlsaBuffer,
     AudioPassthrough,
+    VolumeLevelling,
     UiScale,
     ArtworkFormat,
     ArtworkWebpQuality,

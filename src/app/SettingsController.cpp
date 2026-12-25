@@ -1704,6 +1704,10 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
         if (m_player && (apply || !m_localSettingsLoaded))
             m_player->setAlsaBufferMs(value.toInt());
         break;
+    case SettingTarget::VolumeLevelling:
+        if (m_player && (apply || !m_localSettingsLoaded))
+            m_player->setVolumeLevelling(value.toBool());
+        break;
     case SettingTarget::AudioPassthrough:
         if (m_player && (apply || !m_localSettingsLoaded))
             m_player->setAudioPassthrough(value.toString());
