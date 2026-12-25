@@ -36,6 +36,9 @@ public:
     // `reportId`: the stop report this play could not be told with, if any.
     void add(PastPlay play, quint64 reportId = 0);
     void remove(const QString& itemId);
+    // Its removal is saved. One that is only missing from the list may be
+    // another window's, which saves here too.
+    void forgetAccount(const QString& accountId);
     // Tells every source that can be asked now.
     void send();
     // Nothing is sent while something plays, whose own play may still be here.

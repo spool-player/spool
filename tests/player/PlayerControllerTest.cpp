@@ -1634,14 +1634,13 @@ void nextEntryForgetsStalls(const QString& directory, NativeAppWindow& window)
     first.send(5 * secondBytes);
     waitUntil([&] { return !player.buffering(); }, "it goes on");
     waitUntil([&] { return player.buffering(); }, "and runs dry again");
-    QCoreApplication::processEvents();
-    require(gather() == 4.0, "stopping again gathers more");
+    // mpv takes the new value in its own time.
+    waitUntil([&] { return gather() == 4.0; }, "stopping again gathers more");
     const QString entry = player.playbackItemId();
     first.send(first.body.size());
     waitUntil([&] { return player.playbackItemId() != entry && player.fileLoaded(); }, "the second entry starts");
     waitUntil([&] { return player.buffering() && player.positionSeconds() > 0.5; }, "it runs dry too");
-    QCoreApplication::processEvents();
-    require(gather() == 1.0, "which is its first time");
+    waitUntil([&] { return gather() == 1.0; }, "which is its first time");
     player.stop();
     player.teardownMpv();
 }
