@@ -287,11 +287,12 @@ void SearchController::setResults(SearchSource::Results& results)
         QStringList capped, missing;
         for (auto [account, count] : it.value().asKeyValueRange())
             (m_grid && count == kGridLimit ? capped : missing).append(m_api->searchSourceName(account));
+        const auto kind = it.key() == "other" || it.key() == "music" ? it.key() + " results" : it.key();
         if (!capped.isEmpty())
             notices.append(
-                QStringLiteral("Showing the first %1 results from %2.").arg(kGridLimit).arg(capped.join(", ")));
+                QStringLiteral("Showing the first %1 %2 from %3.").arg(kGridLimit).arg(kind, capped.join(", ")));
         if (!missing.isEmpty())
-            notices.append(QStringLiteral("Some %1 from %2 may be missing.").arg(it.key(), missing.join(", ")));
+            notices.append(QStringLiteral("Some %1 from %2 may be missing.").arg(kind, missing.join(", ")));
     }
     m_limitNotice = notices.join(' ');
 }

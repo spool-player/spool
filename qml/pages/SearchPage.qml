@@ -44,6 +44,7 @@ FocusScope {
                 if (query !== Search.query)
                     return
                 preferredKind = kind
+                returnRow = results.currentRow()
                 App.openSearchKind(query, kind, qsTr("%1 · %2").arg(title).arg(query))
                 if (shell)
                     shell.pushRoute("libraryGrid", {
@@ -62,6 +63,13 @@ FocusScope {
     }
     // Keep the last result kind while the search page is resident.
     property string preferredKind: "movies"
+    // Touch Back leaves keyboard mode off. Restore the card without focusing the text field.
+    property Item returnRow: null
+    onVisibleChanged: if (visible && returnRow) {
+                          if (returnRow.trailingFocused)
+                              returnRow.forceActiveFocus()
+                          returnRow = null
+                      }
 
     focus: true
 

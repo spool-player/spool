@@ -156,6 +156,7 @@ TestCase {
 
     function cleanup() {
         host.active = false
+        Spool.Platform.touchscreen = false
         if (Providers === accounts.providers) {
             wait(0)
             SurfaceFixture.install("Providers", registry)
@@ -393,6 +394,7 @@ TestCase {
     }
 
     function test_searchGrid(data) {
+        Spool.Platform.touchscreen = data.tag === "touch"
         SurfaceFixture.installSearchGrid(App)
         Router.reset("home")
         App.initialized = true
@@ -450,7 +452,8 @@ TestCase {
         compare(Search.query, "Pilot")
         tryCompare(row, "contentX", x)
         compare(page.results.contentY, y)
-        tryVerify(() => row.activeFocus && row.currentCard() === card)
+        tryCompare(row, "activeFocus", true)
+        compare(row.currentCard(), card)
     }
 
     function test_pageFocus(data) {

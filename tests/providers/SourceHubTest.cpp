@@ -187,7 +187,7 @@ SPOOL_TEST_MAIN("source-hub")
         BrowseSessionController grid(&mixed.ledger, nullptr);
         grid.enterSearch(&mixed.hub, "Pilot", "movies", "Movies");
         waitUntil([&] { return !grid.loadingMore(); }, "all films settle");
-        require(grid.rowCount() == 300 && grid.gridSearch()->limitNotice().contains("first 300")
+        require(grid.rowCount() == 300 && grid.gridSearch()->limitNotice().contains("first 300 movies")
                 && grid.gridSearch()->limitNotice().contains("Study")
                 && !grid.gridSearch()->limitNotice().contains("Kitchen"),
             "only the source with more than 300 films is named");
