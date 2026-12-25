@@ -10,8 +10,6 @@ namespace {
     struct SecretResult {
         bool success = false;
         QByteArray output;
-        // It ran and named no error. `clear` fails like that when nothing is stored.
-        bool quiet = false;
     };
 
     SecretResult runSecretTool(const QStringList& arguments, const QByteArray& input = {})
@@ -34,9 +32,8 @@ namespace {
             process.waitForFinished();
             return {};
         }
-        const bool ran = process.exitStatus() == QProcess::NormalExit;
-        return { ran && process.exitCode() == 0, process.readAllStandardOutput(),
-            ran && process.readAllStandardError().isEmpty() };
+        return { process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+            process.readAllStandardOutput() };
     }
 
     QStringList attributes(const QString& profileId)
@@ -74,8 +71,10 @@ bool remove(const QString& profileId)
         return true;
     if (FileBackend::enabled())
         return FileBackend::remove(profileId);
-    const SecretResult result = runSecretTool(QStringList { QStringLiteral("clear") } + attributes(profileId));
-    return result.success || result.quiet;
+    runSecretTool(QStringList { QStringLiteral("clear") } + attributes(profileId));
+    // A locked keyring clears nothing, and answers as if nothing were stored.
+    const SecretResult left = runSecretTool(QStringList { QStringLiteral("search") } + attributes(profileId));
+    return left.success && left.output.isEmpty();
 }
 
 void clear()
