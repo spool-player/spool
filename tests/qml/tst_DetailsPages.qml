@@ -782,6 +782,85 @@ TestCase {
         }
     }
 
+    // The icons stay together: beside Play where a phone has the room, else
+    // under it.
+    function test_phoneActionsShareALine_data() {
+        return [
+                    {
+                        tag: "season, 360",
+                        type: "Season",
+                        width: 360,
+                        oneLine: true
+                    },
+                    {
+                        tag: "episode, 384",
+                        type: "Episode",
+                        width: 384,
+                        oneLine: true
+                    },
+                    {
+                        tag: "begun episode, 360",
+                        type: "Episode",
+                        width: 360,
+                        begun: true,
+                        oneLine: true
+                    },
+                    {
+                        tag: "season, 320",
+                        type: "Season",
+                        width: 320,
+                        oneLine: false
+                    }
+                ]
+    }
+    function test_phoneActionsShareALine(data) {
+        ThemeModule.Metrics.mobileLayout = true
+        ThemeModule.Metrics.coarsePointer = true
+        const baseline = ThemeModule.Metrics.baselinePx
+        ThemeModule.Metrics.baselinePx = 640
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        openDetails({
+                        "movieId": "01234567:phone",
+                        "itemType": data.type,
+                        "title": "Harbor Lights",
+                        "seriesId": "01234567:series",
+                        "seriesName": "Harbor Lights TV",
+                        "seasonId": "01234567:season",
+                        "playable": true,
+                        "playActionLabel": data.begun ? "Resume" : "Play",
+                        "resumeTicks": data.begun ? 6000000000 : 0,
+                        "runtimeTicks": 15000000000
+                    }, data.width, 800)
+        const play = findChild(page, "detailPrimaryAction")
+        tryVerify(() => findChild(page, "detailDownloadAction").visible)
+        const icons = page.orderedActions().filter(action => action.iconRatio !== undefined)
+        compare(icons.length, 4)
+        waitForRendering(page)
+        const place = action => action.mapToItem(page, 0, 0)
+        tryVerify(() => icons.every(icon => Math.abs(place(icon).y - place(icons[0]).y) < 1), 1000,
+        "no icon stands alone")
+        for (let i = 1; i < icons.length; ++i)
+            compare(place(icons[i]).x - place(icons[i - 1]).x, 48)
+        verify(play.width >= play.implicitWidth, "Play has room for its text, got " + play.width)
+        const right = place(icons[3]).x + icons[3].width
+        verify(right <= data.width - page.contentMargin + 0.5, "the last icon ends at " + right)
+        if (data.oneLine) {
+            compare(place(play).y, place(icons[0]).y)
+            fuzzyCompare(right, data.width - page.contentMargin, 1, "Play takes what the icons leave")
+        } else {
+            verify(place(icons[0]).y >= place(play).y + play.height, "Play has a line of its own")
+        }
+        const restart = findChild(page, "detailRestartAction")
+        compare(restart.visible, Boolean(data.begun))
+        if (data.begun)
+            verify(place(restart).y >= place(play).y + play.height, "the longer action stands under them")
+        ThemeModule.Metrics.baselinePx = baseline
+    }
+
     function test_downloadButton() {
         openDetails(downloadFilm())
         const button = findChild(page, "detailDownloadAction")
@@ -856,9 +935,9 @@ TestCase {
         compare(heading.text, "Season 1")
         verify(heading.visible && !heading.truncated && heading.contentWidth > 40 && heading.width <= page.width,
                "the season's name is there to read")
-        const actions = page.orderedActions()
-        for (let index = 1; index < actions.length; ++index)
-            verify(actions[index].x > actions[index - 1].x || actions[index].y > actions[index - 1].y,
+        const places = page.orderedActions().map(action => action.mapToItem(page, 0, 0))
+        for (let index = 1; index < places.length; ++index)
+            verify(places[index].x > places[index - 1].x || places[index].y > places[index - 1].y,
                    "every action has a place of its own")
     }
 

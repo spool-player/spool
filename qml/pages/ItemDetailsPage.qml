@@ -421,8 +421,8 @@ FocusScope {
         property bool enabledButton: true
         signal activated
 
-        width: Metrics.controlHeightPx
-        height: width
+        width: Metrics.sheetMenus ? Math.max(48, Metrics.scaled(48)) : Metrics.controlHeightPx
+        height: Metrics.controlHeightPx
         chromeless: true
         selected: checked
         enabled: enabledButton
@@ -1382,10 +1382,13 @@ FocusScope {
     }
 
     function orderedActions() {
-        return [lookupOtherAction, lookupFixAction, primaryAction, restartAction, sourceAction, playedAction,
-                favoriteAction, downloadAction, menuAction, problemFixAction].filter(function (action) {
-                    return action.visible
-                })
+        const icons = [playedAction, favoriteAction, downloadAction, menuAction]
+        const longer = [restartAction, sourceAction]
+        return [lookupOtherAction, lookupFixAction, primaryAction].concat(Metrics.sheetMenus ? icons.concat(longer) :
+                                                                                               longer.concat(icons),
+                                                                          problemFixAction).filter(function (action) {
+                                                                              return action.visible
+                                                                          })
     }
 
     function focusActionIndex(index) {
@@ -2390,22 +2393,36 @@ FocusScope {
                         Layout.topMargin: root.lookupOnly ? 4 : root.compactEpisodicDetail ? 8 : 18
                         spacing: Metrics.scaled(10)
 
-                        DetailAction {
-                            id: primaryAction
-                            captionObjectName: root.routeActive ? "detailPrimaryCaption" : ""
-                            objectName: "detailPrimaryAction"
-                            iconName: starting ? "" : "play_arrow"
-                            label: root.primaryLabel()
-                            primary: true
-                            visible: root.showPrimaryAction && !root.lookupOnly
-                            enabledButton: visible && !App.busy
-                            starting: root.playStarting && root.pressedAction === primaryAction
-                            // Cold route activation can select Play before it is
-                            // enabled. Keep its local focus aligned with the
-                            // action Enter will activate once loading finishes.
-                            focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
-                                   && Metrics.keyboardFocusActive && enabled
-                            onActivated: root.activatePrimary(false)
+                        // On a phone the icons stand beside Play, or under it
+                        // where it has no room, and the longer actions last.
+                        Flow {
+                            id: playLine
+                            readonly property real besideIcons: width - iconActions.width - spacing
+                            width: Metrics.sheetMenus ? actionRow.width : primaryAction.width
+                            spacing: actionRow.spacing
+
+                            DetailAction {
+                                id: primaryAction
+                                Binding on width {
+                                    when: Metrics.sheetMenus
+                                    value: playLine.besideIcons >= primaryAction.implicitWidth ? playLine.besideIcons :
+                                                                                                 playLine.width
+                                }
+                                captionObjectName: root.routeActive ? "detailPrimaryCaption" : ""
+                                objectName: "detailPrimaryAction"
+                                iconName: starting ? "" : "play_arrow"
+                                label: root.primaryLabel()
+                                primary: true
+                                visible: root.showPrimaryAction && !root.lookupOnly
+                                enabledButton: visible && !App.busy
+                                starting: root.playStarting && root.pressedAction === primaryAction
+                                // Cold route activation can select Play before it is
+                                // enabled. Keep its local focus aligned with the
+                                // action Enter will activate once loading finishes.
+                                focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
+                                       && Metrics.keyboardFocusActive && enabled
+                                onActivated: root.activatePrimary(false)
+                            }
                         }
 
                         DetailAction {
@@ -2431,49 +2448,56 @@ FocusScope {
                             onActivated: root.openSourcePicker(false, sourceAction)
                         }
 
-                        IconAction {
-                            id: playedAction
-                            objectName: "detailPlayedAction"
-                            iconName: root.playedState ? "visibility" : "visibility_off"
-                            label: root.playedState ? "Mark unwatched" : "Mark watched"
-                            checked: root.playedState
-                            visible: root.canMarkWatched && String(root.item.movieId || "").length > 0
-                            enabledButton: visible && Boolean(root.item.movieId)
-                            onActivated: root.togglePlayed()
-                        }
+                        // One piece, so that none of them wraps alone.
+                        Row {
+                            id: iconActions
+                            parent: Metrics.sheetMenus ? playLine : actionRow
+                            spacing: Metrics.sheetMenus ? 0 : actionRow.spacing
 
-                        IconAction {
-                            id: favoriteAction
-                            iconName: root.favoriteState ? "favorite" : "favorite_border"
-                            label: root.favoriteState ? "Remove favourite" : "Add favourite"
-                            checked: root.favoriteState
-                            enabledButton: Boolean(root.item.movieId)
-                            onActivated: root.toggleFavorite()
-                        }
-
-                        IconAction {
-                            id: downloadAction
-                            objectName: "detailDownloadAction"
-                            iconName: DownloadStatus.icon(root.downloadJob)
-                            label: root.item.itemType === "Season" ? "Download season" : DownloadStatus.label(
-                                                                         root.downloadJob)
-                            checked: DownloadStatus.phase(root.downloadJob) === "done"
-                            Binding on iconColor {
-                                when: DownloadStatus.phase(root.downloadJob) === "failed"
-                                value: Theme.errorText
+                            IconAction {
+                                id: playedAction
+                                objectName: "detailPlayedAction"
+                                iconName: root.playedState ? "visibility" : "visibility_off"
+                                label: root.playedState ? "Mark unwatched" : "Mark watched"
+                                checked: root.playedState
+                                visible: root.canMarkWatched && String(root.item.movieId || "").length > 0
+                                enabledButton: visible && Boolean(root.item.movieId)
+                                onActivated: root.togglePlayed()
                             }
-                            visible: root.showDownload
-                            onActivated: root.activateDownload()
-                        }
 
-                        IconAction {
-                            id: menuAction
-                            iconName: "menu"
-                            label: "More"
-                            checked: root.overflowOpen
-                            visible: String(root.item.movieId || "").length > 0
-                            enabledButton: Boolean(root.item.movieId)
-                            onActivated: root.toggleOverflow()
+                            IconAction {
+                                id: favoriteAction
+                                iconName: root.favoriteState ? "favorite" : "favorite_border"
+                                label: root.favoriteState ? "Remove favourite" : "Add favourite"
+                                checked: root.favoriteState
+                                enabledButton: Boolean(root.item.movieId)
+                                onActivated: root.toggleFavorite()
+                            }
+
+                            IconAction {
+                                id: downloadAction
+                                objectName: "detailDownloadAction"
+                                iconName: DownloadStatus.icon(root.downloadJob)
+                                label: root.item.itemType === "Season" ? "Download season" : DownloadStatus.label(
+                                                                             root.downloadJob)
+                                checked: DownloadStatus.phase(root.downloadJob) === "done"
+                                Binding on iconColor {
+                                    when: DownloadStatus.phase(root.downloadJob) === "failed"
+                                    value: Theme.errorText
+                                }
+                                visible: root.showDownload
+                                onActivated: root.activateDownload()
+                            }
+
+                            IconAction {
+                                id: menuAction
+                                iconName: "menu"
+                                label: "More"
+                                checked: root.overflowOpen
+                                visible: String(root.item.movieId || "").length > 0
+                                enabledButton: Boolean(root.item.movieId)
+                                onActivated: root.toggleOverflow()
+                            }
                         }
                     }
 
