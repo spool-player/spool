@@ -1561,4 +1561,84 @@ TestCase {
         row.suppressDefaultSubtitle = true
         compare(row.subtitleText(), "")
     }
+
+    function test_seasonDetailsShowsWrappedHeadingAndPickerLink() {
+        seasonOptionsModel.append({
+                                      "movieId": "01234567:detail-s1",
+                                      "itemType": "Season",
+                                      "title": "Season 1: The Northern Coastal Spur Beyond the Strait"
+                                  })
+        seasonOptionsModel.append({
+                                      "movieId": "01234567:detail-s2",
+                                      "itemType": "Season",
+                                      "title": "Season 2"
+                                  })
+        const season = {
+            "movieId": "01234567:detail-s1",
+            "itemType": "Season",
+            "title": "Season 1: The Northern Coastal Spur Beyond the Strait",
+            "seriesId": "01234567:detail-series",
+            "seriesName": "Harbor Line: An Unusually Long Multi-Part Documentary Series",
+            "seasonNumber": 1,
+            "year": 2023,
+            "overview": "Season 1 overview.",
+            "posterTag": "poster",
+            "playable": true
+        }
+        openDetails(season, 400, 920, 100)
+
+        for (const vp of [[400, 920], [850, 760], [1920, 1080]]) {
+            setViewport(vp[0], vp[1], 100)
+            waitForRendering(page)
+            const seriesLink = findChild(page, "detailSeriesLink")
+            const seasonLink = findChild(page, "detailSeasonLink")
+            verify(seriesLink !== null && seriesLink.visible, "series link visible at " + vp[0] + "x" + vp[1])
+            verify(seasonLink !== null && seasonLink.visible, "season heading link visible at " + vp[0] + "x" + vp[1])
+            verify(seasonLink.width > 40 && seasonLink.width <= page.copyWidth + 40,
+                   "season link width must stay bounded at " + vp[0] + "x" + vp[1] + " (got " + seasonLink.width + ")")
+            compare(seasonLink.dropdown, true)
+
+            const heroTexts = visibleTexts(findChild(page, "detailHeroCopy"))
+            const heading = heroTexts.find(t => t.text === season.title)
+            verify(heading !== undefined && heading.width > 40, "season heading text must render at " + vp[0] + "x"
+                   + vp[1])
+            verify(heading.font.pixelSize >= page.detailTitlePx - 1, "season heading uses title font size")
+            compare(heading.maximumLineCount, 2, "season heading wraps up to two lines")
+            if (vp[0] === 400)
+                compare(heading.lineCount, 2, "long season title wraps to two lines on narrow screen")
+
+            const seriesBottom = seriesLink.mapToItem(page, 0, seriesLink.height).y
+            const seasonTop = seasonLink.mapToItem(page, 0, 0).y
+            const seasonBottom = seasonLink.mapToItem(page, 0, seasonLink.height).y
+            const metaText = heroTexts.find(t => t.text.indexOf("2023") >= 0)
+            verify(metaText !== undefined, "metadata line visible")
+            const metaTop = metaText.mapToItem(page, 0, 0).y
+            verify(seasonTop >= seriesBottom - 4, "season heading sits below series breadcrumb at " + vp[0] + "x"
+                   + vp[1] + " (seriesBottom=" + seriesBottom + ", seasonTop=" + seasonTop + ")")
+            verify(metaTop >= seasonBottom - 2 && metaTop - seasonBottom <= 32, "no empty gap above metadata line (gap="
+                   + (metaTop - seasonBottom) + ")")
+        }
+
+        // Activating the multi-season heading opens the season picker.
+        const seasonLink = findChild(page, "detailSeasonLink")
+        page.focusDefaultAction()
+        press(page, Qt.Key_Up)
+        verify(seasonLink.activeFocus, "Up from actions reaches season heading link")
+        page.activate()
+        tryCompare(page, "seasonPickerOpen", true)
+        page.closeSeasonPicker()
+        tryCompare(page, "seasonPickerOpen", false)
+
+        // Single-season series shows the heading text without a picker link.
+        seasonOptionsModel.clear()
+        seasonOptionsModel.append({
+                                      "movieId": "01234567:detail-s1",
+                                      "itemType": "Season",
+                                      "title": "Season 1: The Northern Coastal Spur Beyond the Strait"
+                                  })
+        tryCompare(seasonLink, "visible", false)
+        const titleItem = findChild(page, "detailTitle")
+        verify(titleItem !== null && titleItem.visible, "single-season page shows plain heading")
+        compare(titleItem.maximumLineCount, 2)
+    }
 }
