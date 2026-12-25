@@ -3,6 +3,7 @@ import QtTest
 import "ScreenshotUtils.js" as Screens
 import Spool
 import "../../qml/pages" as Pages
+import "../../qml/shell" as Shell
 import "../../qml/theme" as ThemeModule
 
 TestCase {
@@ -505,6 +506,38 @@ TestCase {
         compare(source.plays, 1)
         compare(source.playedId, "acct:ch-0")
         verify(!findChild(page, "programmeSheet").visible)
+    }
+
+    Component {
+        id: guideKeys
+        Shell.KeyRouter {
+            activeTarget: toast.retryActionVisible ? toast : testCase.page
+            Shell.ToastLayer {
+                id: toast
+                fallbackTarget: testCase.page
+                Component.onCompleted: {
+                    showAction("The channel stopped broadcasting.", "Try again", () => testCase.source.playChannel(0))
+                    playbackNotice = true
+                }
+            }
+        }
+    }
+
+    function test_channelDigitsDuringRetryToast() {
+        openGuide()
+        const keys = createTemporaryObject(guideKeys, testCase)
+        verify(keys.activeTarget.retryActionVisible)
+        for (const key of [Qt.Key_1, Qt.Key_2, Qt.Key_5]) {
+            const event = {
+                key,
+                modifiers: Qt.NoModifier
+            }
+            verify(keys.dispatch(event, "press"))
+            verify(keys.dispatch(event, "release"))
+        }
+        compare(rows.currentIndex, 24)
+        compare(keys.activeTarget, page)
+        compare(source.plays, 0)
     }
 
     function test_digitsFocusWithoutTuning() {

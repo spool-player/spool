@@ -216,6 +216,8 @@ SPOOL_TEST_MAIN("playback-source-switch")
     f.app->switchPlaybackSource(b);
     waitUntil([&] { return !f.resolves(f.second).isEmpty() && !f.app->property("busy").toBool(); },
         "the failed switch finishes");
+    require(f.player->sessionActive() && f.app->playbackRetryMessage().isEmpty(),
+        "a failed source switch cannot offer to restart the original copy");
     // Quality settings are read for the account playback requests go to.
     QString preferencesAccount;
     f.hub->setPlaybackPreferenceResolver([&](const QString& account) {

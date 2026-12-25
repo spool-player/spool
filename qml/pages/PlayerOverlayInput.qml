@@ -68,6 +68,11 @@ Item {
         onTriggered: root.speedFeedback = ""
     }
 
+    function showSpeedFeedback(message) {
+        speedFeedback = message
+        speedFeedbackTimer.restart()
+    }
+
     function pressed(key, repeat) {
         // These actions run on release, but their press belongs to Spool too.
         // Otherwise an unhandled press could also trigger the user's mpv binding.
@@ -107,12 +112,24 @@ Item {
         const visibleActions = overlay.barActions !== undefined ? overlay.barActions : overlay.actions
         const timelineFocusable = overlay.canSeek
         if (key === Qt.Key_Up) {
+            if (zone === "errorRetry") {
+                overlay.showControls("actions")
+                return true
+            }
             overlay.showControls(zone === "actions" ? (timelineFocusable ? "timeline" : (overlay.segmentPromptVisible
                                                                                          ? "skip" : "back")) : zone
                                                       === "timeline" && overlay.segmentPromptVisible ? "skip" : "back")
             return true
         }
         if (key === Qt.Key_Down) {
+            if (zone === "errorRetry") {
+                overlay.showControls("errorRetry")
+                return true
+            }
+            if (zone === "actions" && overlay.retryButtonVisible) {
+                overlay.showControls("errorRetry")
+                return true
+            }
             if (zone === "actions" && visibleActions[overlay.actionIndex] === "pause") {
                 overlay.openAudioSync()
                 return true
@@ -126,6 +143,10 @@ Item {
             return true
         }
         if (key === Qt.Key_Left) {
+            if (overlay.focusZone === "errorRetry") {
+                overlay.showControls("errorRetry")
+                return true
+            }
             if (overlay.focusZone === "skipDismiss") {
                 overlay.focusZone = "skip"
             } else if (overlay.focusZone === "timeline") {
@@ -141,6 +162,10 @@ Item {
             return true
         }
         if (key === Qt.Key_Right) {
+            if (overlay.focusZone === "errorRetry") {
+                overlay.showControls("errorRetry")
+                return true
+            }
             if (overlay.focusZone === "skip")
                 overlay.focusZone = "skipDismiss"
             else if (overlay.focusZone === "timeline")
@@ -208,6 +233,11 @@ Item {
             break
         case "queueNext":
             overlay.playNext()
+            break
+        case "guide":
+            if (!overlay.guideAvailable)
+                return false
+            overlay.openGuide()
             break
         case "showInfo":
             overlay.toggleDebugStats()
@@ -325,14 +355,13 @@ Item {
         if (phase === "press" && speedAction !== Shortcuts.NoAction && overlay.playbackSpeedShortcutsEnabled) {
             if (!repeat) {
                 if (overlay.playbackSpeedLocked) {
-                    speedFeedback = qsTr("Playback speed is controlled by SyncPlay")
+                    showSpeedFeedback(qsTr("Playback speed is controlled by SyncPlay"))
                 } else {
                     const direction = speedAction === Shortcuts.DecreaseSpeed ? -1 : speedAction
                                                                                 === Shortcuts.IncreaseSpeed ? 1 : 0
                     const speed = overlay.player.stepPlaybackSpeed(direction)
-                    speedFeedback = qsTr("Playback speed %1").arg(overlay.formatPlaybackSpeed(speed))
+                    showSpeedFeedback(qsTr("Playback speed %1").arg(overlay.formatPlaybackSpeed(speed)))
                 }
-                speedFeedbackTimer.restart()
             }
             return true
         }
