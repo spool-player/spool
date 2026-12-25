@@ -1362,7 +1362,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         endforeach()
     else()
     find_package(Threads REQUIRED)
-    find_package(Qt6 REQUIRED COMPONENTS QuickTest)
+    find_package(Qt6 REQUIRED COMPONENTS QuickTest QuickTestPrivate)
     # Packaged libmpv disables Meson's test executables. Keep its standalone
     # policy and accounting contracts in the native application's CI suite.
     foreach(transport_module IN ITEMS budget controller policy)
@@ -1592,7 +1592,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     if(SPOOL_TEST_RENDER_BACKEND STREQUAL "opengl")
         target_compile_definitions(spool-e2e-tests PRIVATE SPOOL_TEST_OPENGL_ONLY=1)
     endif()
-    target_link_libraries(spool-e2e-tests PRIVATE spool-core Qt6::QuickTest)
+    target_link_libraries(spool-e2e-tests PRIVATE spool-core Qt6::QuickTest Qt6::QuickTestPrivate)
     # tests/CrashReport.cpp names frames: Windows symbols come from DbgHelp,
     # Linux dladdr() sees only the dynamic symbol table.
     foreach(crash_reporting_target spool-tests spool-e2e-tests)
