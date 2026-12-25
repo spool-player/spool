@@ -163,8 +163,12 @@ FocusScope {
             InputKeys.focus(channelsTab)
         else if (InputKeys.isVertical(key))
             channelList.moveBy(key === Qt.Key_Up ? -channelList.columns : channelList.columns)
-        else if (channelList.columns > 1)
-            channelList.moveBy(key === Qt.Key_Left ? -1 : 1)
+        else {
+            // To the end of its row and no further.
+            const column = channelList.currentIndex % channelList.columns + (key === Qt.Key_Left ? -1 : 1)
+            if (column >= 0 && column < channelList.columns)
+                channelList.moveBy(key === Qt.Key_Left ? -1 : 1)
+        }
         return true
     }
 
@@ -464,26 +468,13 @@ FocusScope {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             spacing: Metrics.scaled(2)
-                            RowLayout {
+                            AppText {
                                 Layout.fillWidth: true
-                                spacing: Metrics.scaled(6)
-                                AppText {
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    Layout.maximumWidth: channelList.columns === 1 ? Number.POSITIVE_INFINITY :
-                                                                                     Math.ceil(implicitWidth)
-                                    text: String(channelRow.item.title || "")
-                                    font.pixelSize: Metrics.bodySizePx
-                                    maximumLineCount: 1
-                                    elide: Text.ElideRight
-                                }
-                                // At the end of the row it would sit on the fold.
-                                MaterialIcon {
-                                    visible: channelList.columns > 1 && Boolean(channelRow.item.favorite)
-                                    name: "favorite"
-                                    iconColor: Theme.textMuted
-                                    iconSize: Metrics.bodySizePx
-                                }
+                                Layout.minimumWidth: 0
+                                text: String(channelRow.item.title || "")
+                                font.pixelSize: Metrics.bodySizePx
+                                maximumLineCount: 1
+                                elide: Text.ElideRight
                             }
                             SecondaryText {
                                 Layout.fillWidth: true
@@ -491,7 +482,8 @@ FocusScope {
                                 text: String(channelRow.item.airingTitle || "")
                                 visible: text.length > 0
                                 font.pixelSize: Metrics.metaSizePx
-                                maximumLineCount: 1
+                                wrapMode: channelList.columns > 1 ? Text.Wrap : Text.NoWrap
+                                maximumLineCount: channelList.columns
                                 elide: Text.ElideRight
                             }
                             Rectangle {
@@ -508,7 +500,7 @@ FocusScope {
                             }
                         }
                         Item {
-                            visible: channelList.columns === 1
+                            visible: channelList.columns === 1 || Boolean(channelRow.item.favorite)
                             Layout.preferredWidth: Metrics.iconSizePx
                             Layout.preferredHeight: Metrics.iconSizePx
                             MaterialIcon {
