@@ -2,6 +2,7 @@
 #include "platform/NativeAppWindow.h"
 
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QDebug>
 #include <QKeyEvent>
 #include <QMetaObject>
@@ -9,6 +10,8 @@
 #include <QMutexLocker>
 #include <QPlatformSurfaceEvent>
 #include <QQuickImageProvider>
+#include <QQuickItem>
+#include <QResizeEvent>
 
 namespace Spool {
 
@@ -100,6 +103,12 @@ bool NativeAppWindow::event(QEvent *event)
         const auto *surfaceEvent = static_cast<const QPlatformSurfaceEvent *>(event);
         if (surfaceEvent->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated)
             handlePlatformSurfaceCreated();
+    }
+    // On Android a new display size changes the ratio alone: Qt sends no resize event,
+    // and the interface would keep the size it had until the next rotation.
+    if (event->type() == QEvent::DevicePixelRatioChange && contentItem()->size() != QSizeF(size())) {
+        QResizeEvent resize(size(), contentItem()->size().toSize());
+        QCoreApplication::sendEvent(this, &resize);
     }
     finishInput();
     return handled;

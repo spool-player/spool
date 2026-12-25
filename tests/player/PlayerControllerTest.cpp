@@ -3141,6 +3141,162 @@ void writeFixture(const QString& path, const QByteArray& contents)
         "player fixture file writes");
 }
 
+// The renderer takes longer than mpv's first, still empty track list.
+void filmStartsWithItsSubtitle()
+{
+    NativeAppWindow window(QStringLiteral("subtitle-window"));
+    window.resize(320, 180);
+    MpvVideoItem video(window.contentItem());
+    video.setSize(QSizeF(window.size()));
+    window.show();
+    QTemporaryDir films;
+    const QString film = films.filePath(QStringLiteral("film.mkv"));
+    require(QFile::copy(SpoolTests::fixturePath("tests/fixtures/local-thumbnail.mkv"), film), "the film is copied");
+    writeFixture(films.filePath(QStringLiteral("film.srt")), "1\n00:00:00,000 --> 00:00:05,000\nHello\n\n");
+    // Without a personal mpv.conf: with one, Spool leaves the choice to it.
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.playLocalFiles({ QUrl::fromLocalFile(film) });
+    waitUntil([&] { return player.fileLoaded() && player.subtitleTracks().size() == 2; }, "the film has a subtitle");
+    waitUntil([&] { return player.selectedSubtitleIndex() == 1; }, "mpv selects the only subtitle by itself");
+    player.stop();
+}
+
+// A film with English sound and two subtitles, German and English.
+QByteArray filmWithSubtitles(const char *german, const char *english, bool languages)
+{
+    QFile file(SpoolTests::fixturePath("tests/fixtures/two-subtitles.mkv"));
+    require(file.open(QIODevice::ReadOnly), "the film opens");
+    QByteArray film = file.readAll();
+    // Matroska's FlagDefault and FlagForced. The sound is English too, before both of them.
+    const QByteArray defaultFlag("\x88\x81\x00", 3);
+    const QByteArray forcedFlag("\x55\xaa\x81\x01", 4);
+    const QByteArray language("\x22\xb5\x9c\x83", 4);
+    qsizetype at = film.indexOf(language + "ger");
+    for (const QByteArrayView mark : { german, english }) {
+        const qsizetype isDefault = film.indexOf(defaultFlag, at);
+        const qsizetype isForced = film.indexOf(forcedFlag, at);
+        require(at > 0 && isDefault > at && isForced > at, "the film has the marks to change");
+        film[isDefault + 2] = mark == "default";
+        film[isForced + 3] = mark == "forced";
+        if (!languages)
+            film.replace(at + language.size(), 3, "und");
+        at = film.indexOf(language, isForced);
+    }
+    return film;
+}
+
+void fileMarksDecideAboutSubtitles()
+{
+    NativeAppWindow window(QStringLiteral("marked-subtitles-window"));
+    window.resize(320, 180);
+    MpvVideoItem video(window.contentItem());
+    video.setSize(QSizeF(window.size()));
+    window.show();
+    PlayerController player(&window, nullptr, nullptr, {});
+    constexpr int Off = 0, German = 1, English = 2, Beside = 3;
+    const SeriesTrackPreference rememberedGerman { QStringLiteral("lang:de"), 1, false };
+    const SeriesTrackPreference rememberedOff;
+    const struct {
+        const char *about;
+        const char *mode, *preferred, *german, *english;
+        int expected;
+        const char *beside = nullptr;
+        bool languages = true;
+        std::optional<SeriesTrackPreference> remembered = {};
+        bool hidden = false;
+    } films[] = {
+        { "a track marked default comes on", "Default", "", "", "default", English },
+        { "a track marked forced comes on", "Default", "", "forced", "", German },
+        { "a marked track without a language comes on", "Default", "", "", "forced", English, nullptr, false },
+        { "unmarked tracks stay off", "Default", "", "", "", Off },
+        { "unmarked tracks stay off in the preferred language", "Default", "eng", "", "", Off },
+        { "unmarked tracks without a language stay off", "Default", "", "", "", Off, nullptr, false },
+        { "a file beside the film comes on", "Default", "eng", "", "", Beside, "srt" },
+        { "a file beside the film goes before a mark", "Default", "eng", "", "default", Beside, "srt" },
+        { "a mark goes before the preferred language", "Default", "eng", "default", "", German },
+        { "Smart is off when the sound is understood", "Smart", "eng", "", "default", Off },
+        { "Smart needs no mark for the preferred language", "Smart", "ger", "", "", German },
+        { "Smart shows a forced track when the sound is understood", "Smart", "eng", "", "forced", English },
+        { "Smart prefers a full track when the sound is not understood", "Smart", "ger", "", "forced", German },
+        { "Smart leaves a forced track in a third language off", "Smart", "eng", "forced", "", Off },
+        { "Smart leaves a forced file in a third language off", "Smart", "eng", "", "", Off, "es.forced.srt" },
+        { "Only forced leaves a default track off", "OnlyForced", "", "", "default", Off },
+        { "Only forced shows a track in the language of the sound", "OnlyForced", "", "", "forced", English },
+        { "Only forced shows that track in the preferred language too", "OnlyForced", "eng", "", "forced", English },
+        { "Only forced prefers it to a full track in the preferred language", "OnlyForced", "ger", "", "forced",
+            English },
+        { "Only forced prefers it to a full file beside the film", "OnlyForced", "eng", "", "forced", English, "srt" },
+        { "Only forced shows a forced file beside the film", "OnlyForced", "eng", "", "", Beside, "en.forced.srt" },
+        { "Only forced shows a forced file without a language", "OnlyForced", "eng", "", "", Beside, "forced.srt" },
+        { "Only forced goes by the preferred language first", "OnlyForced", "ger", "forced", "forced", German },
+        { "Only forced goes by the sound without a preferred language", "OnlyForced", "", "forced", "forced", English },
+        { "Only forced leaves a track in a third language off", "OnlyForced", "", "forced", "", Off },
+        // Its pictures may be forced one by one. Text has nothing of the kind.
+        { "Only forced shows nothing of a full track", "OnlyForced", "eng", "", "", English, nullptr, true, {}, true },
+        { "Always needs no mark", "Always", "eng", "", "", English },
+        { "Off ignores the marks", "None", "eng", "default", "default", Off },
+        { "a remembered track wins", "Default", "eng", "", "default", German, nullptr, true, rememberedGerman },
+        { "a remembered full track wins over Only forced", "OnlyForced", "eng", "", "forced", German, nullptr, true,
+            rememberedGerman },
+        { "remembered Off wins", "Default", "eng", "", "default", Off, nullptr, true, rememberedOff },
+        { "the preferred language decides between marks", "Default", "eng", "default", "default", English },
+    };
+    const auto sid = [&] { return PlayerControllerTestAccess::mpvProperty(player, "sid"); };
+    const auto shows = [&](int track) {
+        return sid() == (track ? QByteArray::number(track) : QByteArrayLiteral("no"))
+            && player.selectedSubtitleIndex() == track;
+    };
+    // The film is grey, its lines are white.
+    const auto showsText = [&] {
+        const QImage image = window.grabWindow();
+        for (int y = image.height() / 2; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                if (qGray(image.pixel(x, y)) > 170)
+                    return true;
+        return false;
+    };
+    SubtitlePreferences preferences;
+    QTemporaryDir directory;
+    for (const auto& film : films) {
+        const QDir folder(directory.filePath(QString::fromLatin1(film.about)));
+        require(folder.mkpath(QStringLiteral(".")), "the film has its own folder");
+        const QString path = folder.filePath(QStringLiteral("film.mkv"));
+        writeFixture(path, filmWithSubtitles(film.german, film.english, film.languages));
+        if (film.beside)
+            writeFixture(folder.filePath(QStringLiteral("film.") + QLatin1String(film.beside)),
+                "1\n00:00:00,000 --> 00:00:05,000\nHi\n\n");
+        preferences.mode = QString::fromLatin1(film.mode);
+        preferences.language = QString::fromLatin1(film.preferred);
+        player.setSubtitlePreferences(preferences);
+        PlaybackSession session;
+        session.itemId = session.title = QString::fromLatin1(film.about);
+        session.itemType = QStringLiteral("Movie");
+        session.url = QUrl::fromLocalFile(path).toString();
+        session.playMethod = QStringLiteral("DirectPlay");
+        // A source switch carries the track of the old copy over.
+        session.switchingSource = film.remembered.has_value();
+        session.seriesTrackPreferences.subtitle = film.remembered;
+        player.play(session);
+        waitUntil([&] { return player.fileLoaded() && player.subtitleTracks().size() == (film.beside ? 4 : 3); },
+            "the film lists its subtitles");
+        mpv_set_property_string(PlayerControllerTestAccess::core(player).lock()->handle(), "loop-file", "inf");
+        // The player asks mpv for the tracks once the film is loaded. mpv answers in order.
+        sid();
+        processFor(50);
+        const bool text = film.expected && !film.hidden;
+        waitUntil([&] { return shows(film.expected) && showsText() == text; }, film.about, sid);
+        if (film.hidden) {
+            processFor(300);
+            require(!showsText(), film.about);
+        }
+    }
+    // That film goes on with another setting.
+    preferences.language = QStringLiteral("ger");
+    player.setSubtitlePreferences(preferences);
+    waitUntil([&] { return shows(German) && showsText(); }, "a new preferred language takes effect at once", sid);
+    player.stop();
+}
+
 // mpv plays the sound on over black when it cannot open its video output again.
 // The picture of a film is not missed in the song that follows it, however late
 // Spool hears of the change.
@@ -3544,6 +3700,8 @@ SPOOL_TEST_MAIN("player-controller")
     liveLinkKeepsUpWithItsPlaylist(directory.path(), window);
     linkTitlesHoldNoCredentials(directory.path(), window);
     userConfigCannotOverrideAppVolumeOrVerification(directory.path(), window);
+    filmStartsWithItsSubtitle();
+    fileMarksDecideAboutSubtitles();
     songAfterAFilmNeedsNoPicture(directory.path());
     filmWithoutItsPictureStartsAnewOnce(directory.path());
     offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(directory.path(), window);

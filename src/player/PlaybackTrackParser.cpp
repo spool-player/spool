@@ -138,16 +138,9 @@ namespace {
 
     void appendTrackPreference(QList<SeriesTrackPreference>& preferences, const mpv_node *track, bool forced)
     {
-        QString language = nodeString(mapValue(track, "lang")).trimmed().toLower();
-        language.replace(QLatin1Char('_'), QLatin1Char('-'));
-        language = language.section(QLatin1Char('-'), 0, 0);
-        const auto localeLanguage = QLocale::codeToLanguage(language);
-        if (localeLanguage != QLocale::AnyLanguage)
-            language = QLocale::languageToCode(localeLanguage);
-        if (language == QLatin1String("und"))
-            language.clear();
+        const QString language = PlaybackTrackParser::languageKey(nodeString(mapValue(track, "lang")));
         const QString title = cleanTrackTitle(nodeString(mapValue(track, "title"))).toCaseFolded();
-        const QString key = !language.isEmpty() ? QStringLiteral("lang:") + language
+        const QString key = !language.isEmpty() ? language
             : !title.isEmpty()                  ? QStringLiteral("title:") + title
                                                 : QString();
         // A wholly untagged track cannot be safely identified on another file.
@@ -161,6 +154,17 @@ namespace {
 
 } // namespace
 
+QString PlaybackTrackParser::languageKey(QString language)
+{
+    language = language.trimmed().toLower();
+    language.replace(QLatin1Char('_'), QLatin1Char('-'));
+    language = language.section(QLatin1Char('-'), 0, 0);
+    const auto localeLanguage = QLocale::codeToLanguage(language);
+    if (localeLanguage != QLocale::AnyLanguage)
+        language = QLocale::languageToCode(localeLanguage);
+    return language.isEmpty() || language == QLatin1String("und") ? QString() : QStringLiteral("lang:") + language;
+}
+
 ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
 {
     ParsedPlaybackTracks result;
@@ -168,6 +172,7 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
         return result;
 
     const mpv_node_list *tracks = node->u.list;
+    QList<int> forcedSubtitles;
     for (int i = 0; i < tracks->num; ++i) {
         const mpv_node *track = &tracks->values[i];
         const QString type = nodeString(mapValue(track, "type"));
@@ -195,6 +200,12 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
             result.subtitleLabels.push_back(label);
             result.subtitleIds.push_back(id);
             appendTrackPreference(result.subtitlePreferences, track, nodeFlag(mapValue(track, "forced")));
+            if (!nodeFlag(mapValue(track, "external"))) {
+                if (nodeFlag(mapValue(track, "default")))
+                    result.markedSubtitles.push_back(result.subtitleIds.size() - 1);
+                else if (nodeFlag(mapValue(track, "forced")))
+                    forcedSubtitles.push_back(result.subtitleIds.size() - 1);
+            }
             if (nodeFlag(mapValue(track, "selected"))) {
                 // Both tracks are selected. Their order in the file is unrelated to their role.
                 if (nodeInt(mapValue(track, "main-selection")) == 1)
@@ -229,6 +240,7 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
                 result.selectedAudioIndex = result.audioIds.size() - 1;
         }
     }
+    result.markedSubtitles += forcedSubtitles;
 
     return result;
 }

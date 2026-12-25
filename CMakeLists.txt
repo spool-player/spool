@@ -1838,7 +1838,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set_target_properties(${test_target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF
                 INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL OFF)
         endforeach()
-        set_tests_properties(provider-sdk-tool local-provider-overrides ffmpeg-capability-generator module-seam toolchain-versions
+        set_tests_properties(provider-sdk-tool local-provider-overrides chain-check-tool ffmpeg-capability-generator module-seam toolchain-versions
             network-shaper streaming-candidates render-benchmark-report altstore-source player-setup-report test-driver-ordering PROPERTIES LABELS traditional)
         # Account for nested CMake/build work (toolchain-versions) and the
         # nested ctest --parallel 2 run inside test-driver-ordering; schedule
@@ -1846,13 +1846,15 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         set_tests_properties(toolchain-versions PROPERTIES PROCESSORS 2 COST 20)
         set_tests_properties(test-driver-ordering PROPERTIES PROCESSORS 2 COST 15)
         if(UNIX)
+            set_tests_properties(build-metadata-tools module-seam-guard release-helpers prereq-cache
+                PROPERTIES LABELS traditional)
             add_test(NAME streaming-dependencies COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/StreamingDependenciesTest.py")
             # Schedule early on macOS (27-46 s) so it does not form a late tail.
             set_tests_properties(streaming-dependencies PROPERTIES LABELS traditional PROCESSORS 2 COST 30 TIMEOUT 120)
         endif()
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            set_tests_properties(package-audit webos-tooling PROPERTIES LABELS traditional)
+            set_tests_properties(package-audit webos-tooling bigalloc-table PROPERTIES LABELS traditional)
             # Exercise the actual curl scheduler/counters, not just its exposed
             # option values. Meson tests are disabled in packaged native builds.
             set(SPOOL_CURL_TEST_MPV "${pkgcfg_lib_MPV_mpv}")
@@ -1908,6 +1910,14 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 RESOURCE_LOCK transport-network TIMEOUT 90 SKIP_RETURN_CODE 77)
         endif()
     endif()
+    # The test driver selects by phase. An unlabelled test silently skips CI.
+    get_property(spool_tests DIRECTORY PROPERTY TESTS)
+    foreach(test_name IN LISTS spool_tests)
+        get_test_property("${test_name}" LABELS test_labels)
+        if(NOT test_labels MATCHES "(^|;)(traditional|e2e|performance)(;|$)")
+            message(FATAL_ERROR "Test '${test_name}' is missing a phase label (traditional, e2e or performance)")
+        endif()
+    endforeach()
     if(SPOOL_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         foreach(test_target IN ITEMS spool-tests spool-e2e-tests)
             target_compile_options(${test_target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)

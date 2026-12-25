@@ -2962,7 +2962,8 @@ void PlayerController::selectSecondarySubtitle(int index)
         // mpv's forced-event filter covers both subtitles. Left on, it would hide
         // every ordinary line of a translation the viewer has just chosen.
         if (prefs.mode == QLatin1String("OnlyForced") && !m_tracks.explicitlySelected(TrackKind::Subtitle))
-            setAsyncMpvProperty(handle, "sub-forced-events-only", index > 0 ? "no" : "yes");
+            setAsyncMpvProperty(handle, "sub-forced-events-only",
+                index > 0 || m_tracks.isForcedSubtitle(selectedSubtitleIndex()) ? "no" : "yes");
     }
     if (index > 0) {
         setAsyncMpvProperty(handle, "secondary-sub-visibility", "yes");
@@ -3036,10 +3037,13 @@ bool PlayerController::applyTrackSelection(TrackKind kind, int index, bool overr
         m_tracks.applySubtitleSelection(index);
         if (!m_tracks.subtitlesEnabled()) {
             m_window->clearOverlay();
-        } else if (overrideSubtitleDefaults) {
+        } else {
             // An explicit track must be visible even under global None/OnlyForced.
-            mpvCommand({ "no-osd", "set", "sub-visibility", "yes" });
-            mpvCommand({ "no-osd", "set", "sub-forced-events-only", "no" });
+            if (overrideSubtitleDefaults)
+                mpvCommand({ "no-osd", "set", "sub-visibility", "yes" });
+            // All of a forced track is meant to be seen. Within one, mpv only knows forced pictures, and no text.
+            if (overrideSubtitleDefaults || m_tracks.isForcedSubtitle(index))
+                mpvCommand({ "no-osd", "set", "sub-forced-events-only", "no" });
         }
     }
     return true;
@@ -3086,9 +3090,37 @@ void PlayerController::restoreInitialTrackSelection()
         if (rememberedSubtitle)
             applyTrackSelection(TrackKind::Subtitle, *rememberedSubtitle, true);
     }
+    if (!m_session.restoreStreamSelection && !rememberedSubtitle)
+        chooseSubtitle();
     const int secondary = m_tracks.takeSecondarySubtitleTarget();
     if (secondary > 0)
         selectSecondarySubtitle(secondary);
+}
+
+// Whether mpv's options alone cannot say which subtitle the setting means.
+bool PlayerController::choosesSubtitle() const
+{
+    return !usesUserMpvConfig() && m_subtitlePreferences.mode != QLatin1String("None")
+        && m_subtitlePreferences.mode != QLatin1String("Always");
+}
+
+void PlayerController::chooseSubtitle()
+{
+    if (!choosesSubtitle() || m_tracks.explicitlySelected(TrackKind::Subtitle))
+        return;
+    const auto& preferences = m_subtitlePreferences;
+    const bool onlyForced = preferences.mode == QLatin1String("OnlyForced");
+    const int chosen = m_tracks.selectedSubtitleIndex();
+    std::optional<int> target;
+    if (MpvOptionProfile::choosesMarkedSubtitles(preferences))
+        target = m_tracks.markedSubtitleTarget(preferences.language);
+    else if (onlyForced || m_tracks.isForcedSubtitle(chosen)) // Smart may want a full one.
+        target = m_tracks.forcedSubtitleTarget(preferences.language);
+    // The film before may have shown a forced track.
+    if (onlyForced)
+        setAsyncMpvProperty(m_mpvLifecycle.handle(), "sub-forced-events-only", "yes");
+    if (target && (onlyForced || *target != chosen))
+        applyTrackSelection(TrackKind::Subtitle, *target, false);
 }
 
 int PlayerController::uiTrackIndexForStream(const QString& type, int streamIndex, int firstUiIndex) const
@@ -3724,6 +3756,8 @@ void PlayerController::setSubtitlePreferences(const SubtitlePreferences& prefere
     if (auto *handle = m_mpvLifecycle.handle()) {
         applyMpvSubtitleOptions(MpvOptionApplyMode::Runtime, handle, preserveTrackSelection,
             preserveTrackSelection || usesUserMpvConfig() ? &previousPreferences : nullptr);
+        if (!preserveTrackSelection && m_fileLoaded && !m_initialTrackSelectionPending && choosesSubtitle())
+            requestInitialTrackList();
     } else {
         discardPreparedMpvForRuntimeOptionChange("subtitle preferences change");
     }
@@ -4350,7 +4384,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     && reply)
                     ++m_initialSubtitleAdds;
             }
-            if (m_initialTrackSelectionPending && m_initialSubtitleAdds == 0)
+            if (m_initialSubtitleAdds == 0 && (m_initialTrackSelectionPending || choosesSubtitle()))
                 requestInitialTrackList();
             if (std::exchange(m_restoreAudioTrackAfterFilterFailure, false))
                 restoreAudioTrackAfterFilterFailure();
@@ -4607,7 +4641,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             postMpvEvent(generation, [this, tracks] {
                 if (tracks) {
                     applyParsedTracks(*tracks);
-                    restoreInitialTrackSelection();
+                    if (m_initialTrackSelectionPending)
+                        restoreInitialTrackSelection();
+                    else
+                        chooseSubtitle();
                     emit tracksChanged();
                 } else {
                     m_initialTrackSelectionPending = false;
