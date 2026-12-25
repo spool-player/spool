@@ -7,6 +7,8 @@
 
 namespace Spool {
 
+class ProviderRegistry;
+
 class RouterController final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString route READ route NOTIFY routeChanged)
@@ -35,6 +37,9 @@ public:
     void requestRecoveryOnNextLaunch(const QString& reason);
     void markCleanShutdown();
 
+    // Whoever was watching leaves with their account, and so does where they
+    // were.
+    void followAccounts(ProviderRegistry *registry);
     void resetForViewerChange(bool active);
     Q_INVOKABLE void reset(const QString& route = QStringLiteral("home"), const QVariantMap& args = {});
     Q_INVOKABLE void push(const QString& route, const QVariantMap& args = {});
@@ -67,6 +72,9 @@ private:
     // Focus checkpoints wait here and are written together; route changes
     // are written at once.
     QTimer m_checkpointTimer;
+    // Several accounts can change in one go; the page is chosen once.
+    QTimer m_viewerTimer;
+    bool m_viewerLeft = false;
 };
 
 } // namespace Spool

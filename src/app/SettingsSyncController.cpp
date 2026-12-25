@@ -107,7 +107,6 @@ SettingsSyncController::SettingsSyncController(SettingsController *settings, Dat
             --m_pendingLocalCommits;
     });
     connect(registry, &ProviderRegistry::accountsChanged, this, &SettingsSyncController::reconcileAccounts);
-    connect(registry, &ProviderRegistry::accountRemoved, this, &SettingsSyncController::reconcileAccounts);
     connect(registry, &ProviderRegistry::restoredChanged, this, &SettingsSyncController::reconcileAccounts);
     connect(registry, &ProviderRegistry::capabilitiesChanged, this, [this](const QString& account) {
         if (account == m_accountId) {
@@ -819,7 +818,9 @@ bool SettingsSyncController::needsChoice(const QString& key, QVariantMap& row, c
         changed = native ? previous != observed.value : Doc::compareStamps(observed, m_replica.value(key)) > 0;
     if (!native && row.value(QStringLiteral("sent")).toMap() == entryMap(observed))
         changed = false;
-    if (local == observed.value || (changed && local == previous)) {
+    // A pending edit can deliberately return to the last observed value
+    // while an intervening upload is still awaiting its readback.
+    if (local == observed.value) {
         row.remove(QStringLiteral("intent"));
         return false;
     }

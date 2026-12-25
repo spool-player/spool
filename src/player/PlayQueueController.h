@@ -87,7 +87,8 @@ public:
     void flushPersistence();
     void discardPersistedQueue();
     // Removes the owned items from the queue and from what is saved of it.
-    void forgetItems(const std::function<bool(const QString&)>& owned);
+    // Whether this queue, or what waits to join it, had any.
+    bool forgetItems(const std::function<bool(const QString&)>& owned);
     struct ResolvedItems {
         std::vector<MovieItem> items;
         bool hadTransientFailures = false;

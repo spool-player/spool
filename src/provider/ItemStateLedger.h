@@ -125,6 +125,9 @@ public:
     {
         return m_ownerOf ? m_ownerOf(itemId) : QString();
     }
+    // The digits have to do once neither a source nor a saved account is left
+    // to name the owner.
+    bool owns(const QString& accountId, const QString& itemId) const;
     void setOwnerLookup(std::function<QString(const QString& itemId)> ownerOf);
 
 signals:

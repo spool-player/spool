@@ -112,9 +112,11 @@ SPOOL_TEST_MAIN("provider-activation")
             picker = qobject_cast<ProviderUiContext *>(context);
             ++prompts;
         });
-        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, [&](const QString& id) {
-            require(hub.source(id), "revocation precedes source detachment");
-            revoked.append(id);
+        QObject::connect(&registry, &ProviderRegistry::accountChanged, [&](const AccountTransition& change) {
+            if (change.data < AccountData::Suspend)
+                return;
+            require(hub.source(change.accountId), "revocation precedes source detachment");
+            revoked.append(change.accountId);
         });
         a = link(registry, "a", "one", origin);
         const auto initial = QCoro::waitFor(registry.callSource(a, "state"));
@@ -319,11 +321,13 @@ SPOOL_TEST_MAIN("provider-activation")
         QObject::connect(&registry, &ProviderRegistry::sourceStarted, [&](Provider *) { ++publications; });
         QObject::connect(&registry, &ProviderRegistry::componentRequested,
             [&](QObject *context) { picker = qobject_cast<ProviderUiContext *>(context); });
-        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, [&](const QString& id, bool temporary) {
-            require(hub.source(id), "destructive revocation is delivered before old identity detaches");
-            if (temporary)
-                restarting.append(id);
-            revoked.append(id);
+        QObject::connect(&registry, &ProviderRegistry::accountChanged, [&](const AccountTransition& change) {
+            if (change.data < AccountData::Suspend)
+                return;
+            require(hub.source(change.accountId), "destructive revocation is delivered before old identity detaches");
+            if (change.data == AccountData::Suspend)
+                restarting.append(change.accountId);
+            revoked.append(change.accountId);
         });
         QCoro::waitFor(registry.restore());
         const auto authorizeSaved = [&] {

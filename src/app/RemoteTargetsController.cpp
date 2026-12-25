@@ -78,18 +78,6 @@ RemoteTargetsController::RemoteTargetsController(
             failTarget(
                 m_selection, tr("Remote control is unavailable for this account. Choose This device to play locally."));
     });
-    connect(registry, &ProviderRegistry::sourceStarted, this, [this](Provider *) {
-        emit availableChanged();
-        if (m_chooserVisible && m_foreground)
-            refreshTargets();
-    });
-    connect(registry, &ProviderRegistry::sourceStopped, this, [this](const QString& account) {
-        if (m_trickplay && m_selection.accountId == account) {
-            m_trickplay->clear();
-            m_state.remove("preview");
-            emit stateChanged();
-        }
-    });
     connect(hub, &SourceHub::accountEvent, this,
         [this](const QString& account, const QString& type, const QVariantMap& payload) {
             if (type != "remoteChanged" || account != m_selection.accountId || !m_foreground

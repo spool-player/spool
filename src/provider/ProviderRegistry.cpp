@@ -1210,10 +1210,11 @@ void ProviderRegistry::commitSelection(const ProviderAccount& candidate)
             retired.append(other.id);
         }
     }
+    // All of them, before any source goes.
     for (const auto& id : revoked)
-        emit accountIdentityRevoked(id, true);
+        announceStop(id, AccountData::Suspend);
     for (const auto& id : retired)
-        stop(id, revoked.contains(id) ? AccountData::Suspend : AccountData::Keep);
+        stop(id);
     // Those not in use were being asked about, or were still opening.
     transitionAll();
 }
@@ -1586,14 +1587,19 @@ void ProviderRegistry::stopPublished(const QString& sourceId, bool signOut)
     emit accountsChanged();
 }
 
-void ProviderRegistry::stop(const QString& sourceId, AccountData data)
+void ProviderRegistry::announceStop(const QString& sourceId, AccountData data)
 {
     stopPublished(m_preparing.value(sourceId));
-    if (data != AccountData::Keep && account(sourceId)) {
-        if (const auto running = m_running.find(sourceId); running != m_running.end())
-            running->leaving = true;
-        transition(sourceId, data);
-    }
+    if (data == AccountData::Keep || !account(sourceId))
+        return;
+    if (const auto running = m_running.find(sourceId); running != m_running.end())
+        running->leaving = true;
+    transition(sourceId, data);
+}
+
+void ProviderRegistry::stop(const QString& sourceId, AccountData data)
+{
+    announceStop(sourceId, data);
     stopPublished(sourceId);
 }
 
@@ -1606,11 +1612,7 @@ void ProviderRegistry::stopForReplacement(const QString& sourceId)
         return;
     }
     // Its viewer may have to prove who they are before the replacement opens.
-    const bool protectedIdentity = !entry->activationFamily.isEmpty();
-    emit sourceRestarting(sourceId);
-    if (protectedIdentity)
-        emit accountIdentityRevoked(sourceId, true);
-    stop(sourceId, protectedIdentity ? AccountData::Suspend : AccountData::Hold);
+    stop(sourceId, entry->activationFamily.isEmpty() ? AccountData::Hold : AccountData::Suspend);
 }
 
 void ProviderRegistry::restartModule(const QString& moduleId, bool retryInterrupted)
@@ -3323,8 +3325,6 @@ void ProviderRegistry::setAccountEnabled(const QString& accountId, bool enabled)
     if (ProviderAccount *entry = account(accountId)) {
         const bool wasEnabled = std::exchange(entry->enabled, false);
         clearGrants(entry->module, entry->activationFamily);
-        if (wasEnabled)
-            emit accountIdentityRevoked(accountId, true);
         stop(accountId, wasEnabled ? AccountData::Suspend : AccountData::Keep);
         transition(accountId);
         persist();
@@ -3345,8 +3345,6 @@ void ProviderRegistry::forgetAccount(const QString& accountId, bool signOut)
         gone = fromJson(*waiting);
     }
     clearGrants(gone.module, gone.activationFamily);
-    // Even a stopped or waiting account can own saved queue entries.
-    emit accountIdentityRevoked(accountId);
     std::erase_if(m_accounts, [&](const auto& entry) { return entry.id == accountId; });
     std::erase_if(
         m_unloadedAccounts, [&](const auto& row) { return row.value(QStringLiteral("id")).toString() == accountId; });
@@ -3361,6 +3359,7 @@ void ProviderRegistry::forgetAccount(const QString& accountId, bool signOut)
     m_onboarding.remove(accountId);
     m_unavailableConfigurations.remove(accountId);
     // The source outlives the account by one report: where playback stopped.
+    // Even a stopped or waiting account can own saved queue entries.
     transition(accountId, AccountData::Forget);
     stopPublished(accountId, signOut);
 }
@@ -3426,7 +3425,6 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         m_removingAccounts.insert(id);
         if (const auto prepared = m_preparing.value(id); !prepared.isEmpty())
             stopPublished(prepared);
-        emit accountRemovalStarted(id);
         transition(id, AccountData::Hide);
     }
     emit accountsChanged();
@@ -3481,10 +3479,8 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
     m_removalSave = {};
     emit accountsChanged();
     if (!committed) {
-        for (const auto& id : ids) {
-            emit accountRemovalFailed(id);
+        for (const auto& id : ids)
             transition(id);
-        }
     }
     if (std::exchange(m_saveAgain, false))
         persist(true);

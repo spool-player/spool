@@ -540,8 +540,12 @@ void PlayQueueController::suspendItems(const std::function<bool(const QString&)>
     armDeferredRestore(std::move(resolve), {});
 }
 
-void PlayQueueController::forgetItems(const std::function<bool(const QString&)>& owned)
+bool PlayQueueController::forgetItems(const std::function<bool(const QString&)>& owned)
 {
+    const auto rows = [this] {
+        return m_waiting ? m_waiting->saved.value(QStringLiteral("items")).toArray().size() : qsizetype(count());
+    };
+    const qsizetype before = rows();
     // A restore that read the queue before this must not bring the items back.
     ++m_persistenceGeneration;
     if (m_deferredRestorePending)
@@ -555,12 +559,13 @@ void PlayQueueController::forgetItems(const std::function<bool(const QString&)>&
         if (owned(m_entries[static_cast<size_t>(row)].id))
             removeItem(row);
     }
-    if (!known)
-        return;
-    if (m_waiting)
-        rebuildWaitingQueue(owned);
-    m_persistenceDirty = true;
-    flushPersistence();
+    if (known) {
+        if (m_waiting)
+            rebuildWaitingQueue(owned);
+        m_persistenceDirty = true;
+        flushPersistence();
+    }
+    return rows() != before;
 }
 
 void PlayQueueController::clearDeferredRestore()

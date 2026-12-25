@@ -136,28 +136,19 @@ struct Launch {
                 closing || (phases.value(id) != AccountPhase::Running && phases.value(id) != AccountPhase::Removing),
                 "an account's listeners are told before its source goes");
         });
-        listen(&ProviderRegistry::sourceRestarting, "sourceRestarting");
-        listen(&ProviderRegistry::accountRemovalStarted, "accountRemovalStarted");
-        listen(&ProviderRegistry::accountRemovalFailed, "accountRemovalFailed");
         listen(&ProviderRegistry::accountRemoved, "accountRemoved");
-        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, &registry,
-            [this](const QString& id, bool restarting) {
-                // Playback is stopped from here, and its last report needs the source.
-                require(hub->source(id) || !registry.sourceRunning(id), "revocation precedes source detachment");
-                add(restarting ? QStringLiteral("accountIdentityRevoked(restarting)")
-                               : QStringLiteral("accountIdentityRevoked"),
-                    id);
-            });
         QObject::connect(
             &registry, &ProviderRegistry::accountChanged, &registry, [this](const AccountTransition& change) {
                 const auto& id = change.accountId;
                 require(
                     change.from == phases.value(id, AccountPhase::Gone), "each transition starts where the last ended");
                 require(change.to == registry.phase(id), "a transition says where the account stands");
+                // Playback is stopped from here, and its last report needs the source.
+                require(change.data < AccountData::Suspend || hub->source(id) || !registry.sourceRunning(id),
+                    "revocation precedes source detachment");
                 phases.insert(id, change.to);
                 transitionLog.append({ id, change });
-                if (change.data != AccountData::Keep)
-                    announced[id].append(change.data);
+                addRequest(change);
             });
         QObject::connect(&registry, &ProviderRegistry::lastAccountRemoved, &registry,
             [this] { signalLog.append({ {}, QStringLiteral("lastAccountRemoved") }); });
@@ -172,21 +163,25 @@ struct Launch {
 
     void add(const QString& signal, const QString& id)
     {
-        // What the older signals make their listeners do with the account's data.
-        auto& data = signalled[id];
-        if (signal == QLatin1StringView("sourceRestarting"))
-            data.append(AccountData::Hold);
-        else if (signal == QLatin1StringView("accountRemovalStarted"))
-            data.append(AccountData::Hide);
-        // Also said of a viewer only a damaged copy named, who never was an account here.
-        else if (signal == QLatin1StringView("accountRemoved") && phases.contains(id))
-            data.append(AccountData::Forget);
-        else if (signal == QLatin1StringView("accountIdentityRevoked(restarting)")) {
-            if (!signalLog.isEmpty() && signalLog.last() == qMakePair(id, QStringLiteral("sourceRestarting")))
-                data.removeLast();
-            data.append(AccountData::Suspend);
-        }
         signalLog.append({ id, signal });
+    }
+
+    // What a transition asks of its listeners, by the names of the signals that
+    // once asked for it, so that the log shows it between the other signals.
+    void addRequest(const AccountTransition& change)
+    {
+        const auto& id = change.accountId;
+        const bool replaced = change.to == AccountPhase::Starting || change.to == AccountPhase::Failed;
+        if (change.from == AccountPhase::Removing && change.to != AccountPhase::Gone)
+            add(QStringLiteral("accountRemovalFailed"), id);
+        if (change.data == AccountData::Hold || (change.data == AccountData::Suspend && replaced))
+            add(QStringLiteral("sourceRestarting"), id);
+        if (change.data == AccountData::Hide)
+            add(QStringLiteral("accountRemovalStarted"), id);
+        else if (change.data == AccountData::Suspend)
+            add(QStringLiteral("accountIdentityRevoked(restarting)"), id);
+        else if (change.data == AccountData::Forget)
+            add(QStringLiteral("accountIdentityRevoked"), id);
     }
 
     // Signs in as the provider's login screen would.
@@ -245,8 +240,6 @@ struct Launch {
         transitionLog.clear();
         for (const QString& id : registry.keptAccountIds())
             require(registry.phase(id) == phases.value(id, AccountPhase::Gone), "no account moves unannounced");
-        for (const QString& id : names.keys())
-            require(announced.value(id) == signalled.value(id), "transitions ask for what the older signals did");
     }
 
     static void expect(const QStringList& actual, const QStringList& expected, const char *message)
@@ -263,9 +256,6 @@ struct Launch {
     QList<QPair<QString, AccountTransition>> transitionLog;
     QHash<QString, AccountPhase> phases;
     bool closing = false;
-    // By account, in order: what each kind of signal asks of listeners.
-    QHash<QString, QList<AccountData>> signalled;
-    QHash<QString, QList<AccountData>> announced;
     ProviderRegistry registry;
     std::optional<SourceHub> hub;
 };

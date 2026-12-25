@@ -5,7 +5,6 @@
 #include "../provider/Catalog.h"
 #include "../provider/ItemStateLedger.h"
 #include "../provider/LiveTvSource.h"
-#include "../provider/SourceHub.h"
 
 #include <QPointer>
 
@@ -88,14 +87,14 @@ void LiveTvController::dropOnNow(const QString& accountId)
 {
     m_onNowGeneration.invalidate();
     std::vector<MovieItem> onNow = m_onNow.movies();
-    if (std::erase_if(onNow, [&](const MovieItem& item) { return SourceHub::belongsTo(item.id, accountId); }) > 0)
+    if (std::erase_if(onNow, [&](const MovieItem& item) { return m_ledger->owns(accountId, item.id); }) > 0)
         m_onNow.setMovies(std::move(onNow));
 }
 
 void LiveTvController::dropAccount(const QString& accountId)
 {
     dropOnNow(accountId);
-    const auto owned = [&](const MovieItem& item) { return SourceHub::belongsTo(item.id, accountId); };
+    const auto owned = [&](const MovieItem& item) { return m_ledger->owns(accountId, item.id); };
     if (owned(targetChannel()))
         cancelPending();
     if (owned(m_previous))

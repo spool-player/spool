@@ -297,8 +297,7 @@ public:
 
 signals:
     // An account changed phase, or its data needs handling in the phase it is
-    // in. Follows whichever of the older signals below say part of the same.
-    // One is told at a time, in order, and stays true until everybody has heard
+    // in. One is told at a time, in order, and stays true until everybody has heard
     // it: an account a listener asks to change does so in a turn of its own. A
     // source this takes away goes only then, so it still takes a last report.
     void accountChanged(const Spool::AccountTransition& change);
@@ -311,11 +310,7 @@ signals:
     void networkConsentChanged();
     void sourceStarted(Spool::Provider *provider);
     void sourceStopped(const QString& accountId);
-    void sourceRestarting(const QString& accountId);
-    void accountRemovalStarted(const QString& accountId);
-    void accountRemovalFailed(const QString& accountId);
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
-    void accountIdentityRevoked(const QString& accountId, bool restarting = false);
     void activationConfigurationChanged(const QString& accountId);
     void accountAdded(const QString& accountId);
     // A deliberate removal, once the new account list is on disk.
@@ -383,7 +378,8 @@ private:
     // a listener must not wait for it. Begins every request that can add, move
     // or remove an account.
     bool postponed(std::function<void()> request);
-    // Listeners who have more to do than keep the data are told before the source goes.
+    // Tells listeners who have more to do than keep the data, while the source is there.
+    void announceStop(const QString& sourceId, AccountData data);
     void stop(const QString& sourceId, AccountData data = AccountData::Keep);
     // Stops a source whose code is being replaced, or stopped responding.
     void stopForReplacement(const QString& sourceId);

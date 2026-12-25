@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AccountState.h"
 #include "ArtworkSource.h"
 #include "Catalog.h"
 #include "DownloadSource.h"
@@ -332,10 +333,9 @@ public:
 
 signals:
     void startupSourcesReady();
+    void accountChanged(const Spool::AccountTransition& change);
     void sourceAvailable(const QString& accountId);
-    void sourceRestarting(const QString& accountId);
-    void accountRemovalStarted(const QString& accountId);
-    void accountRemovalFailed(const QString& accountId);
+    void sourceStopped(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
     // Every account a saved Home may still name.
@@ -407,6 +407,8 @@ private:
     template <typename Fetch> QCoro::Task<std::vector<MovieItem>> gatherHome(HomeQuery query, Fetch fetch, int limit);
     ProviderRegistry *m_registry;
     ItemStateLedger *m_ledger;
+    // Whether pages browsed it.
+    bool detachSource(const QString& accountId);
     QHash<QString, Entry> m_entries; // by prefix
     QHash<QString, QString> m_homeAccountModules; // every account's module ID, by account ID
     QSet<QString> m_homeUnavailableAccounts;

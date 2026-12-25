@@ -591,10 +591,9 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         if (m_settled.isActive())
             m_settled.start(0);
     });
-    connect(registry, &ProviderRegistry::accountRemovalStarted, this, &SourceHub::accountRemovalStarted);
-    connect(registry, &ProviderRegistry::accountRemovalFailed, this, &SourceHub::accountRemovalFailed);
-    connect(registry, &ProviderRegistry::sourceRestarting, this, &SourceHub::sourceRestarting);
+    connect(registry, &ProviderRegistry::accountChanged, this, &SourceHub::accountChanged);
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::removeSource);
+    connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::sourceStopped);
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {
         updateHomeAccounts();
         syncBrowse();
@@ -789,11 +788,11 @@ void SourceHub::addSource(Provider *provider)
     }
 }
 
-void SourceHub::removeSource(const QString& accountId)
+bool SourceHub::detachSource(const QString& accountId)
 {
     m_transientlyUnavailableAccounts.remove(accountId);
     if (m_entries.value(prefixOf(accountId)).accountId != accountId)
-        return;
+        return false;
     m_playback->clear(accountId);
     const Entry entry = m_entries.take(prefixOf(accountId));
     if (m_speedTestAccount == accountId)
@@ -802,35 +801,25 @@ void SourceHub::removeSource(const QString& accountId)
         m_playbackAccount.clear();
         emit m_playback->credentialsChanged();
     }
-    if (entry.browse) {
-        emit browseSourcesChanged();
-        refresh();
-    }
+    return entry.browse;
+}
+
+void SourceHub::removeSource(const QString& accountId)
+{
+    if (!detachSource(accountId))
+        return;
+    emit browseSourcesChanged();
+    refresh();
 }
 
 void SourceHub::replaceSource(const QString& accountId, const std::function<Provider *()>& rebuild)
 {
-    const QString prefix = prefixOf(accountId);
-    const bool hadEntry = m_entries.value(prefix).accountId == accountId;
-    bool hadBrowse = false;
-    if (hadEntry) {
-        m_playback->clear(accountId);
-        const Entry entry = m_entries.take(prefix);
-        hadBrowse = entry.browse;
-        if (entry.provider)
-            disconnect(entry.provider, nullptr, this, nullptr);
-        if (m_speedTestAccount == accountId)
-            cancelSpeedTest();
-        if (m_playbackAccount == accountId) {
-            m_playbackAccount.clear();
-            emit m_playback->credentialsChanged();
-        }
-    }
+    if (Provider *old = source(accountId))
+        disconnect(old, nullptr, this, nullptr);
+    const bool browsed = detachSource(accountId);
     if (Provider *next = rebuild ? rebuild() : nullptr) {
         addSource(next);
-        return;
-    }
-    if (hadBrowse) {
+    } else if (browsed) {
         emit browseSourcesChanged();
         refresh();
     }

@@ -106,7 +106,7 @@ export function createSource(configuration, sourceHost) {
     }
     const browses = [];
     const remoteCommands = [];
-    const played = [], reports = [], starts = [], advances = [], resolved = [], asked = [];
+    const played = [], positions = [], reports = [], starts = [], advances = [], resolved = [], asked = [];
     let answers = {};
     let offline = false;
     let listing = 'full';
@@ -152,7 +152,8 @@ export function createSource(configuration, sourceHost) {
             return {};
         },
         announce(args) { sourceHost.emit(args.type, args.payload); return {}; },
-        // What each kind of report is answered with, by event.
+        // What each kind of report is answered with, by event. `keeps`: items
+        // remember their position, in whole seconds. `refuses`: this event has no good answer.
         answerReports(args) { answers = args; return {}; },
         position(args) {
             items[args.id].resumeTicks = String(args.ticks);
@@ -172,6 +173,10 @@ export function createSource(configuration, sourceHost) {
                 reports.push(args.event);
                 if (args.event === 'stop')
                     stopped.push(args.itemId);
+                if (answers.keeps && args.event !== 'start')
+                    items[args.itemId].resumeTicks = String(Math.floor(args.positionTicks / 1e7) * 1e7);
+                if (answers.refuses === args.event)
+                    throw new Error('http_500');
                 return answers[args.event] || {};
             });
         },
@@ -190,14 +195,22 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {reports, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {reports, positions, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return asAsked('details', () => ({item: items[args.itemId]})); },
         played(args) {
             return gated('played:' + args.itemId, () => { played.push(args.itemId); return {}; });
         },
         favorite(args) { return gated('favorite:' + args.itemId, () => ({})); },
-        progress() { reports.push('clear'); return {}; },
+        progress(args) {
+            return gated('position:' + args.itemId, () => {
+                if (answers.refuses === 'position')
+                    throw new Error('http_500');
+                reports.push('clear');
+                positions.push(args.itemId + '@' + args.positionTicks);
+                return {};
+            });
+        },
         expire(args) { expired = args.enabled; return {}; },
         items(args) {
             asked.push(args.ids.join(','));
@@ -268,8 +281,10 @@ export function createSource(configuration, sourceHost) {
             if (!retryMessage().isEmpty())
                 ++errorToasts;
         });
-        QObject::connect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(),
-            &AppController::revokeAccountIdentity);
+        QObject::connect(app.get(), &AppController::errorTextChanged, [this] {
+            if (!app->property("errorText").toString().isEmpty())
+                ++errorToasts;
+        });
         // Phones default to refusing other devices; these tests are about what they send.
         app->settings()->setValue(QStringLiteral("remote/acceptCommands"), true);
         QObject::connect(app.get(), &AppController::toastMessage, [this](const QString&, bool isError) {
@@ -278,15 +293,11 @@ export function createSource(configuration, sourceHost) {
         });
     }
 
-    // Stops playback from the account transitions instead of the older signal.
-    void followTransitions()
+    // An account goes for good, or steps aside for someone else.
+    void leaves(const QString& id, AccountData data)
     {
-        QObject::disconnect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(), nullptr);
-        QObject::connect(
-            registry.get(), &ProviderRegistry::accountChanged, app.get(), [this](const AccountTransition& change) {
-                if (change.data >= AccountData::Suspend)
-                    app->revokeAccountIdentity(change.accountId, change.data == AccountData::Suspend);
-            });
+        emit hub->accountChanged(
+            { id, AccountPhase::Running, data == AccountData::Forget ? AccountPhase::Gone : AccountPhase::Off, data });
     }
 
     QString scoped(const QString& id) const
@@ -310,6 +321,31 @@ export function createSource(configuration, sourceHost) {
     qsizetype browses()
     {
         return stats().value(QStringLiteral("browses")).toList().size();
+    }
+
+    // Another version of the provider: its sources restart.
+    void update()
+    {
+        auto manifest = QJsonDocument::fromJson(package.files.value("manifest.json")).object();
+        manifest.insert("version", "1.1.0");
+        package.files["manifest.json"] = QJsonDocument(manifest).toJson();
+        package.manifest = *ProviderManifest::parse(package.files.value("manifest.json"));
+        QCoro::waitFor(registry->install(package));
+        waitUntil([this] { return registry->sourceRunning(account); }, "the source restarts");
+    }
+
+    // Plays a film past a restart of its source. The server still has what it was
+    // told by then, in whole seconds.
+    void playThroughUpdate(int from = 10)
+    {
+        answerReports({ { "keeps", true } });
+        set("m1", { { "resumeTicks", QString::number(from * 10'000'000LL) } });
+        play(from + 0.6, QStringLiteral("Movie"));
+        const auto now = QCoro::waitFor(hub->fetchSourceItems({ scoped("m1") })).front().resumeTicks;
+        update();
+        set("m1", { { "resumeTicks", QString::number(now) } });
+        player->seek(from + 10);
+        waitUntil([&] { return player->sampledPositionSeconds().value_or(0) >= from + 10; }, "playback moves on");
     }
 
     // Until release(call), the provider keeps its reply to `call` back.
@@ -373,14 +409,19 @@ export function createSource(configuration, sourceHost) {
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
     }
 
-    void play()
+    void play(double from = 10, const QString& type = QStringLiteral("Audio"))
     {
         configureSilentPlayback();
         auto session = SpoolTests::audioSession(directory.path(), QStringLiteral("audio"), 60);
         session.itemId = scoped(QStringLiteral("m1"));
-        session.startTimeTicks = 100'000'000;
+        session.itemType = type;
+        // Sound alone needs no surface to play on.
+        MediaStreamInfo sound;
+        sound.type = QStringLiteral("Audio");
+        session.mediaStreams = { sound };
+        session.startTimeTicks = playbackPositionTicks(from);
         player->play(session);
-        waitUntil([&] { return player->sampledPositionSeconds().value_or(0) >= 9; }, "playback starts at ten seconds");
+        waitUntil([&] { return player->sampledPositionSeconds().value_or(0) >= from - 1; }, "playback starts");
     }
 
     void remotePlay(const QStringList& ids, const QString& mode)
@@ -1028,12 +1069,7 @@ void keptStateStaysWithItsAccount()
     f.package.files["logic/provider.mjs"]
         .replace("let expired = false", "let expired = true")
         .replace("if (expired) throw new Error('http_401')", "if (expired) throw new Error('offline')");
-    auto manifest = QJsonDocument::fromJson(f.package.files.value("manifest.json")).object();
-    manifest.insert("version", "1.1.0");
-    f.package.files["manifest.json"] = QJsonDocument(manifest).toJson();
-    f.package.manifest = *ProviderManifest::parse(f.package.files.value("manifest.json"));
-    QCoro::waitFor(f.registry->install(f.package));
-    waitUntil([&] { return f.registry->sourceRunning(f.account); }, "the source restarts");
+    f.update();
     turn(900);
     require(shows(), "a source that restarts and does not answer changes nothing");
 
@@ -1453,13 +1489,43 @@ void signOutTakesOnlyItsOwnItems()
     items.push_back(last);
     const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")); };
     f.app->playQueue()->playNow(items, 0);
+    f.app->playQueue()->setRepeatMode("RepeatAll");
     f.app->playQueue()->flushPersistence();
-    f.app->revokeAccountIdentity(other);
+    f.leaves(other, AccountData::Forget);
     require(!saved().contains(last.id) && saved().contains(f.scoped("m1")), "only that account leaves the saved queue");
     require(f.queue().size() == 3, "signing out of another account leaves the queue alone");
-    f.app->revokeAccountIdentity(f.account);
+    require(f.app->playQueue()->repeatMode() == "RepeatNone", "a queue that lost a row does not start over");
+    f.leaves(f.account, AccountData::Forget);
     require(f.queue().isEmpty(), "signing out takes the account's own items out of the queue");
     require(saved().isEmpty(), "the last sign-out also clears the saved queue");
+
+    MovieItem file;
+    file.id = "local-playlist:1";
+    file.itemType = "Video";
+    f.app->playQueue()->playNow(std::vector { file }, 0);
+    emit f.hub->homeOwnersChanged({});
+    require(f.app->playQueue()->count() == 1, "a file opened from this device belongs to no account");
+}
+
+// An account whose source is not installed can share the digits an item ID starts
+// with. It has no say over the running one's.
+void lookalikeLeaves()
+{
+    Fixture f;
+    const QString lookalike = f.account.first(8) + QStringLiteral("-0000-4000-8000-000000000009");
+    f.app->playQueue()->playNow(f.movies(2), 0);
+    f.app->playQueue()->setRepeatMode("RepeatAll");
+    f.app->playQueue()->flushPersistence();
+    f.app->liveTv()->refreshOnNow();
+    waitUntil([&] { return f.app->liveTv()->onNow()->count() == 1; }, "something is on now");
+    f.play();
+    for (const auto data : { AccountData::Hide, AccountData::Suspend, AccountData::Forget }) {
+        f.leaves(lookalike, data);
+        require(f.player->sessionActive() && f.queue().size() == 2 && f.app->liveTv()->onNow()->count() == 1
+                && f.app->playQueue()->repeatMode() == "RepeatAll"
+                && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
+            "another account with the same digits stops nothing and takes nothing");
+    }
 }
 
 void queueWaitsForSignIn()
@@ -1488,20 +1554,19 @@ void queueWaitsForSignIn()
         "renewed sign-in restores the saved row once playback stops");
 }
 
-void watchedWriteSurvivesUpdate()
+void watchedWriteSurvivesRestart(bool update)
 {
     Fixture f;
     f.hold("played:m1");
     f.app->itemState()->setPlayed(f.scoped("m1"), true);
     waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "the old instance has not acknowledged the mark");
-    auto manifest = QJsonDocument::fromJson(f.package.files.value("manifest.json")).object();
-    manifest.insert("version", "1.1.0");
-    f.package.files["manifest.json"] = QJsonDocument(manifest).toJson();
-    f.package.manifest = *ProviderManifest::parse(f.package.files.value("manifest.json"));
-    QCoro::waitFor(f.registry->install(f.package));
-    waitUntil([&] { return f.registry->sourceRunning(f.account) && !f.app->itemState()->writesPending(); },
-        "the replacement account acknowledges the mark");
-    require(f.stats().value("played").toStringList() == QStringList { "m1" }, "the new source received the mark once");
+    if (update)
+        f.update();
+    else
+        f.registry->restartAccount(f.account, { { "address", "another" } });
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the replacement account acknowledges the mark");
+    require(f.stats().value("played").toStringList() == QStringList { "m1" } && !f.errorToasts,
+        "the new source received the mark once");
 }
 
 void restartingAccountWaitsForAuthorization()
@@ -1510,14 +1575,14 @@ void restartingAccountWaitsForAuthorization()
     auto *queue = f.app->playQueue();
     queue->playNow(f.movies(3), 1);
     queue->setRepeatMode("RepeatAll");
-    f.app->revokeAccountIdentity(f.account, true);
+    f.leaves(f.account, AccountData::Suspend);
     const auto stored = [&] { return QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")); };
     require(!queue->count() && queue->hasDeferredRestore() && stored().contains(f.scoped("m1")),
         "a restart hides locked titles immediately and keeps their saved IDs");
     emit f.hub->sourceAvailable(f.account);
     waitUntil([&] { return queue->count() == 3; }, "an authorized source restores its queue");
     require(queue->currentIndex() == 1 && queue->repeatMode() == "RepeatAll", "restart keeps the cursor and repeat");
-    f.app->revokeAccountIdentity(f.account, true);
+    f.leaves(f.account, AccountData::Suspend);
     f.registry->setAccountEnabled(f.account, false);
     require(!queue->count() && stored().contains(f.scoped("m1")), "turning off hides and keeps a queue");
     emit f.hub->sourceAvailable("another");
@@ -1566,11 +1631,9 @@ void switchProfiles()
         "clearing a queue does not clear another profile's queue");
 }
 
-void failedRemovalKeepsViewer(bool followTransitions)
+void failedRemovalKeepsViewer()
 {
     Fixture f;
-    if (followTransitions)
-        f.followTransitions();
     const auto witness = f.registry->finishSetup({},
         { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "b" }, { "label", "b" },
             { "configuration", QVariantMap {} } });
@@ -1836,12 +1899,241 @@ void stopAcceptance(bool reporting)
     }
 }
 
+// A source can restart, as for an update, while its item plays on. The one that
+// takes its place never saw that play begin.
+void stopOutlivesItsSource(bool watched)
+{
+    Fixture f;
+    f.player->setWatchedThresholdPercent(50);
+    f.playThroughUpdate(watched ? 40 : 10);
+    MovieItem item = f.movies(2).at(1);
+    f.player->stop();
+    require(f.ledger->overlay(item) && item.played == watched && (item.resumeTicks > 0) != watched,
+        "the viewer sees where playback ended");
+    const auto told = [&](const char *kind) { return f.stats().value(kind).toStringList(); };
+    waitUntil([&] { return !told(watched ? "played" : "positions").isEmpty(); }, "the new source hears of it");
+    f.set("m1", { { "played", watched }, { "resumeTicks", QString::number(item.resumeTicks) } });
+    waitUntil([&] { return !f.ledger->overlay(item); }, "and then answers for the item again");
+    require(told(watched ? "played" : "positions")
+                == QStringList { watched ? QStringLiteral("m1") : "m1@" + QString::number(item.resumeTicks) }
+            && told(watched ? "positions" : "played").isEmpty() && !f.reports().contains("stop") && !f.errorToasts,
+        "it heard it once");
+
+    // Seen on another device since.
+    f.app->content()->loadItemDetail(item.id);
+    waitUntil([&] { return !f.app->content()->detailItemBusy(); }, "its details load");
+    f.set("m1", { { "played", false }, { "resumeTicks", "450000000" } });
+    f.changeItems({ "m1" });
+    waitUntil(
+        [&] {
+            const MovieItem now = f.app->content()->detailItem();
+            return !now.played && now.resumeTicks == 450'000'000;
+        },
+        "a later change from elsewhere shows");
+}
+
+// Where playback ended is the weakest word on an item once the source it was
+// meant for has gone. The question to the next one is held back here, so each
+// newer word comes before its answer.
+void lostStopGivesWay()
+{
+    const auto check = [](const char *rule, const std::function<void(Fixture&)>& newer, const QStringList& told = {}) {
+        Fixture f;
+        f.playThroughUpdate();
+        f.hold("items:m1");
+        f.player->stop();
+        newer(f);
+        f.release("items:m1");
+        waitUntil([&] { return !f.app->itemState()->writesPending(); }, "what is left to say is said");
+        turn(50);
+        require(f.stats().value("positions").toStringList() == told && !f.errorToasts, rule);
+    };
+    const auto elsewhere = [](const QVariantMap& state) { return [state](Fixture& f) { f.set("m1", state); }; };
+    check("progress cleared at once stays cleared",
+        [](Fixture& f) { f.app->itemState()->clearProgress(f.scoped("m1")); }, { "m1@0" });
+    check("a replay has the last word", [](Fixture& f) {
+        f.play(30, "Movie");
+        f.player->stop();
+        waitUntil([&] { return f.reports().endsWith("stop"); }, "the replay is reported");
+    });
+    check("so has an announcement", [](Fixture& f) {
+        waitUntil([&] { return f.heldCalls("items:m1") == 1; }, "the next source is asked");
+        turn(2100); // Longer than anything is given to settle.
+        f.announceState("m1", { { "resumeTicks", "450000000" } });
+    });
+    check("so has a position from another device", elsewhere({ { "resumeTicks", "50000000" } }));
+    check("so has a mark from another device", elsewhere({ { "played", true } }));
+    check("a source that takes no position is no news",
+        [](Fixture& f) { f.answerReports({ { "refuses", "position" } }); });
+    check("an item the source no longer has is left alone",
+        [](Fixture& f) { QCoro::waitFor(f.hub->call(f.account, "drop", { { "id", "m1" } })); });
+}
+
+// The same while the item has an edit on its way, or the source is away.
+void lostStopWaits()
+{
+    const auto positions = [](Fixture& f) { return f.stats().value("positions").toStringList(); };
+    const auto pause = [](Fixture& f) {
+        emit f.hub->accountChanged({ f.account, AccountPhase::Running, AccountPhase::Starting, AccountData::Hold });
+    };
+    {
+        Fixture f;
+        f.playThroughUpdate();
+        f.hold("favorite:m1");
+        f.app->itemState()->setFavorite(f.scoped("m1"), true);
+        f.player->stop();
+        f.play(30, "Movie");
+        f.player->stop();
+        waitUntil([&] { return f.reports().endsWith("stop"); }, "the replay is reported");
+        f.release("favorite:m1");
+        waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the favourite is saved");
+        require(positions(f).isEmpty(), "a stop cannot wait behind an edit and then undo a replay");
+    }
+    for (const bool changed : { false, true }) {
+        Fixture f;
+        f.playThroughUpdate();
+        pause(f);
+        f.player->stop();
+        turn(50);
+        require(
+            positions(f).isEmpty() && f.asked().filter("m1").size() <= 1, "nobody is asked while the source is away");
+        if (changed)
+            f.set("m1", { { "resumeTicks", "450000000" } });
+        emit f.hub->sourceAvailable(f.account);
+        waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the source that is back is asked");
+        require(positions(f).size() == (changed ? 0 : 1), "and is told unless another device was there first");
+    }
+    {
+        Fixture f;
+        f.playThroughUpdate();
+        f.hold("items:m1");
+        f.player->stop();
+        waitUntil([&] { return f.heldCalls("items:m1") == 1; }, "the source is asked");
+        pause(f);
+        f.release("items:m1");
+        turn(50);
+        f.set("m1", { { "resumeTicks", "450000000" } });
+        emit f.hub->sourceAvailable(f.account);
+        waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the source is back");
+        require(positions(f).isEmpty(), "an answer from before a pause is too old to act on");
+    }
+    {
+        Fixture f;
+        f.playThroughUpdate();
+        pause(f);
+        f.player->stop();
+        turn(50);
+        f.app->itemState()->forgetAccount(f.account);
+        emit f.hub->sourceAvailable(f.account);
+        turn(100);
+        require(positions(f).isEmpty(), "nothing is left to say for an account that was removed");
+    }
+    {
+        Fixture f;
+        f.playThroughUpdate();
+        f.hold("position:m1");
+        f.player->stop();
+        waitUntil([&] { return f.heldCalls("position:m1") == 1; }, "the position is on its way");
+        pause(f);
+        f.set("m1", { { "resumeTicks", "450000000" } });
+        emit f.hub->sourceAvailable(f.account);
+        f.release("position:m1");
+        turn(100);
+        require(positions(f).size() == 1 && !f.app->itemState()->writesPending(), "and is not sent a second time");
+    }
+}
+
+// The server has the stop, but its answer never came.
+void refusedStopIsNotRepeated()
+{
+    Fixture f;
+    f.answerReports({ { "keeps", true }, { "refuses", "stop" } });
+    f.play(20, "Movie");
+    f.player->setPaused(true); // So the stop repeats what was told before.
+    waitUntil([&] { return f.player->paused() && f.reports().contains("progress"); }, "the pause is reported");
+    f.player->stop();
+    waitUntil([&] { return f.reports().contains("stop"); }, "the stop arrives");
+    const auto kept = QCoro::waitFor(f.hub->fetchSourceItems({ f.scoped("m1") })).front().resumeTicks;
+    f.update();
+    f.set("m1", { { "resumeTicks", QString::number(kept) } });
+    turn(5500); // The second attempt.
+    require(kept >= 200'000'000 && f.stats().value("positions").toList().isEmpty() && !f.reports().contains("stop"),
+        "a stop its server has already is not sent again");
+}
+
+void failedPlaybackLeavesWithItsAccount()
+{
+    Fixture f;
+    waitUntil([&] { return f.registry->accountSaved(f.account); }, "the account is saved");
+    f.app->playItemId(f.scoped("m1"));
+    waitUntil([&] { return !f.retryMessage().isEmpty(); }, "a failed play can be tried again");
+    f.hub->replaceSource(f.account, {}); // As when the source breaks down.
+    require(!f.retryMessage().isEmpty() && f.app->playingItemId() == f.scoped("m1"), "its source may come back");
+    QString shown = f.app->playingItemId();
+    QObject::connect(f.app.get(), &AppController::playbackSourcesChanged, [&] { shown = f.app->playingItemId(); });
+    f.registry->removeAccount(f.account);
+    waitUntil([&] { return f.registry->phase(f.account) == AccountPhase::Gone; }, "the account is removed");
+    require(f.retryMessage().isEmpty() && shown.isEmpty(), "nothing of the play outlives the account");
+}
+
+// The app can be gone before the removal is saved. Another viewer is off, so
+// the queue as a whole cannot be restored next time either.
+void quitDuringRemoval()
+{
+    Fixture f;
+    const auto other = f.registry->finishSetup({},
+        { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "b" }, { "label", "b" },
+            { "configuration", QVariantMap {} } });
+    waitUntil(
+        [&] {
+            return f.registry->sourceRunning(other) && f.registry->accountSaved(other)
+                && f.registry->accountSaved(f.account);
+        },
+        "both accounts are saved");
+    const auto kept = SourceHub::scoped(other, "m2");
+    const auto items = QCoro::waitFor(f.hub->fetchItemsByIds({ f.scoped("m1"), kept }));
+    const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")); };
+    f.app->playQueue()->playNow(items, 0);
+    f.registry->setAccountEnabled(other, false);
+    f.registry->removeAccount(f.account);
+    f.app->shutdown();
+    f.app.reset();
+    f.player.reset();
+    f.hub.reset();
+    f.registry.reset();
+    require(saved().contains(f.scoped("m1")), "nobody was left to clean the queue");
+
+    ProviderRegistry registry(&f.database);
+    registry.setInstallDirectory(f.directory.filePath("providers"));
+    registry.loadModules();
+    SourceHub hub(&registry);
+    PlayerController player(f.window.get(), hub.playback(), nullptr, QString());
+    AppController app(&f.database, &hub, nullptr, &player);
+    QCoro::waitFor(registry.restore());
+    turn(100);
+    require(registry.keptAccountIds() == QSet<QString> { other }, "the removal was saved");
+    require(!saved().contains(f.scoped("m1")) && saved().contains(kept),
+        "the next start takes the removed viewer's rows out, and only theirs");
+}
+
+void groupKeepsItsQueue()
+{
+    Fixture f;
+    f.app->group()->joinGroup(f.scoped("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the fixture joins the group");
+    f.app->playQueue()->playNow(f.movies(2), 1, false);
+    f.leaves(f.account, AccountData::Hide);
+    require(f.app->group()->enabled() && f.queue().size() == 2, "a group's queue waits for the removal to be saved");
+    f.leaves(f.account, AccountData::Forget);
+    require(!f.app->group()->enabled() && f.queue().isEmpty(), "and goes with the group");
+}
+
 void removalStopsOwnedPlayback()
 {
     Fixture f;
     f.play();
     f.app->setSleepTimerMinutes(5);
-    f.app->revokeAccountIdentity("another-account");
+    f.leaves("another-account", AccountData::Forget);
     require(f.player->sessionActive() && f.app->sleepTimerMode() == "timed", "unrelated playback keeps its timer");
     QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
     require(!f.player->sessionActive() && f.app->sleepTimerMode() == "off", "uninstall stops playback and its timer");
@@ -1849,6 +2141,15 @@ void removalStopsOwnedPlayback()
 
 void lifecycle(QGuiApplication& application)
 {
+    {
+        Fixture f;
+        f.playThroughUpdate();
+        QTimer::singleShot(0, &application, &QCoreApplication::quit);
+        application.exec();
+        f.app.reset(); // Asking the source would run what was left undone.
+        require(f.stats().value("positions").toList().size() == 1,
+            "application exit tells a source that took over where playback ended");
+    }
     Fixture f;
     f.play();
     f.app->playQueue()->addToQueue(f.movies(3).back());
@@ -1894,6 +2195,7 @@ void retryUsesTrackDefaults(bool failLoad)
     Fixture f;
     const auto media = f.enableAudio();
     f.setMedia(failLoad ? QUrl::fromLocalFile(f.directory.filePath("missing.wav")).toString() : QString());
+    f.set("m1", { { "played", true } });
     emit f.player->streamSelectionChanged(3, 7);
     f.app->playItemId(f.scoped("m1"));
     waitUntil([&] { return !f.retryMessage().isEmpty(); }, "failed negotiation or load offers retry");
@@ -1903,6 +2205,7 @@ void retryUsesTrackDefaults(bool failLoad)
     const auto& session = AppControllerTestAccess::session(*f.player);
     require(!session.restoreStreamSelection && session.audioStreamIndex == -1 && session.subtitleStreamIndex == -1,
         "retry before track selection leaves both indexes to defaults and remembered preferences");
+    require(session.played, "a session knows the mark its item had");
     f.app->stopPlayback();
 }
 
@@ -1998,7 +2301,7 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
     f.release("resolve:ch1");
     f.app->playItemId(f.scoped("m2"));
     waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "the new playback attempt fails");
-    f.app->revokeAccountIdentity(f.account);
+    f.leaves(f.account, AccountData::Forget);
     require(f.retryMessage().isEmpty(), "signing out dismisses retry");
     f.app->retryPlayback();
     require(!f.busy(), "a dismissed retry cannot reopen a signed-out source");
@@ -2070,12 +2373,13 @@ SPOOL_TEST_MAIN("app-controller")
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();
+    lookalikeLeaves();
     queueWaitsForSignIn();
-    watchedWriteSurvivesUpdate();
+    watchedWriteSurvivesRestart(true);
+    watchedWriteSurvivesRestart(false);
     switchProfiles();
     restartingAccountWaitsForAuthorization();
-    failedRemovalKeepsViewer(false);
-    failedRemovalKeepsViewer(true);
+    failedRemovalKeepsViewer();
     uninstallForgetsQueue();
     confirmEmptyLibraries();
     filteredFirstPage();
@@ -2085,6 +2389,14 @@ SPOOL_TEST_MAIN("app-controller")
     editAfterFailedStop();
     stopAcceptance(true);
     stopAcceptance(false);
+    stopOutlivesItsSource(false);
+    stopOutlivesItsSource(true);
+    lostStopGivesWay();
+    lostStopWaits();
+    refusedStopIsNotRepeated();
+    failedPlaybackLeavesWithItsAccount();
+    quitDuringRemoval();
+    groupKeepsItsQueue();
     retryUsesTrackDefaults(false);
     retryUsesTrackDefaults(true);
     failedQualityChangeKeepsPlaying();
