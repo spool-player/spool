@@ -68,6 +68,8 @@ private:
     bool leadsOver(const PastPlay& play, const MovieItem& held) const;
     std::vector<Entry>::iterator entryOf(const QString& itemId);
     void settle(const PastPlay& play);
+    // Its source took nothing: asks again after a pause, longer each time.
+    void postpone(const QString& account);
 
     DatabaseManager *m_database;
     SourceHub *m_sources;
@@ -82,7 +84,12 @@ private:
     QFuture<bool> m_lastSave;
     QTimer m_retry;
     std::function<qint64()> m_now = [] { return QDeadlineTimer::current().deadline(); };
-    QHash<QString, qint64> m_retryAfter;
+    struct Pause {
+        int ms = 0;
+        qint64 until = 0;
+    };
+    // By account, while it keeps failing.
+    QHash<QString, Pause> m_pauses;
     bool m_sending = false;
     bool m_sendAgain = false;
     bool m_held = false;

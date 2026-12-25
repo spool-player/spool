@@ -541,6 +541,69 @@ void datedPlays()
         "only the unanswered play is retried, with exactly the same identity");
 }
 
+// The source answers, but takes no writes: nothing tells when it does again.
+void refusedWrites(bool dated)
+{
+    QTemporaryDir directory;
+    Server server;
+    qint64 ms = 0;
+    QList<qint64> calls;
+    if (dated) {
+        server.pastPlays = [&](const QJsonArray& plays) {
+            QJsonArray results;
+            for (qsizetype i = 0; i < plays.size(); ++i)
+                results.append("applied");
+            return results;
+        };
+    }
+    server.onRequest = [&](const QString& request) {
+        // One write is a few requests: a 503 is tried again at once.
+        if (request.startsWith(dated ? "pastPlays" : "position") && !calls.contains(ms))
+            calls.append(ms);
+    };
+    const auto refuse = [&](bool refused) {
+        server.batchError = refused ? "http_503" : "";
+        server.refuses = { { "position", refused ? 503 : 200 } };
+    };
+    refuse(true);
+    Run run(directory, server);
+    auto& box = run.outbox();
+    PlayOutboxTestAccess::clock(box, ms);
+    auto& timer = PlayOutboxTestAccess::retry(box);
+    const auto idle = [&] { waitUntil([&] { return !PlayOutboxTestAccess::sending(box); }, "the send finishes"); };
+    const auto tick = [&] {
+        ms += timer.interval();
+        require(QMetaObject::invokeMethod(&timer, "timeout"), "the retry timer fires");
+        idle();
+    };
+    for (const auto& item : { "a", "b", "c" })
+        box.add(run.at(item, 30, now()));
+    box.send();
+    idle();
+    for (int i = 0; i < 3; ++i)
+        tick();
+    server.writes.removeDuplicates();
+    require(calls == QList<qint64> { 0, 10'000, 30'000, 70'000 } && run.waiting().size() == 3
+            && server.writes.size() == (dated ? 0 : 1),
+        "one write at a time finds out whether they are taken again, after 10, 20 and 40 seconds");
+    refuse(false);
+    tick();
+    require(ms == 150'000 && run.waiting().isEmpty() && timer.interval() == 15 * kMinuteMs, "then all of them go");
+    refuse(true);
+    calls.clear();
+    box.add(run.at("d", 30, now()));
+    box.send();
+    idle();
+    tick();
+    tick();
+    require(
+        calls == QList<qint64> { 150'000, 160'000, 180'000 }, "after a success the pause starts again at 10 seconds");
+    emit run.hub->sourceAvailable(run.account);
+    idle();
+    tick();
+    require(calls.last() == 190'000, "and also when the source comes back");
+}
+
 void cannotCreateLock()
 {
     QTemporaryDir directory;
@@ -682,10 +745,13 @@ void retryTimer(RetryCase reason)
     idle();
     require(calls == QList<qint64> { 0 } && run.waiting() == QStringList { "film" }, "the first attempt waits");
     if (reason == RetryCase::StaysAway) {
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < 9; ++i)
             tick();
-        require(ms == 60 * kMinuteMs && calls.size() == 5 && !run.waiting().isEmpty(),
-            "a quiet hour offline costs only the four usual retries");
+        require(calls
+                    == QList<qint64> { 0, 10'000, 30'000, 70'000, 150'000, 310'000, 630'000, 1'270'000, 2'170'000,
+                        3'070'000 }
+                && !run.waiting().isEmpty(),
+            "an account that stays away is asked ever less often, down to every 15 minutes");
         return;
     }
     ms = 5000;
@@ -1245,6 +1311,8 @@ SPOOL_TEST_MAIN("play-outbox")
     retryTimer(RetryCase::StaysAway);
     retryTimer(RetryCase::Timeout);
     retryTimer(RetryCase::Later);
+    refusedWrites(true);
+    refusedWrites(false);
     silentAccount();
     serverRetry(false);
     serverRetry(true);
