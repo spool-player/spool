@@ -814,6 +814,11 @@ std::vector<MpvOption> MpvOptionProfile::pictureOptions(const QString& mode)
         { "video-aspect-override", forced ? mode.toLatin1() : QByteArrayLiteral("no") } };
 }
 
+bool MpvOptionProfile::choosesMarkedSubtitles(const SubtitlePreferences& preferences)
+{
+    return preferences.mode.isEmpty() || preferences.mode == QLatin1String("Default");
+}
+
 std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback, bool dual)
 {
@@ -822,7 +827,7 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const bool noSubtitles = subtitleMode == QStringLiteral("None");
     const bool onlyForced = subtitleMode == QStringLiteral("OnlyForced");
     const bool alwaysPlay = subtitleMode == QStringLiteral("Always");
-    const bool smart = subtitleMode == QStringLiteral("Smart");
+    const bool byMarks = choosesMarkedSubtitles(prefs);
     const QString audioLanguage
         = prefs.audioLanguage.trimmed().isEmpty() ? prefs.language.trimmed() : prefs.audioLanguage.trimmed();
     const bool smartAudio = prefs.audioMode == QStringLiteral("Smart") && !audioLanguage.isEmpty();
@@ -842,13 +847,14 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
 
     std::vector<MpvOption> options {
         { "sid", !subtitlesEnabled || noSubtitles ? QByteArrayLiteral("no") : QByteArrayLiteral("auto") },
-        { "slang", prefs.language.toUtf8() },
+        // mpv would also show an unmarked track in this language. Spool picks among the marked ones itself.
+        { "slang", byMarks ? QByteArray() : prefs.language.toUtf8() },
         { "alang", smartAudio ? audioLanguage.toUtf8() : QByteArray() },
         { "sub-auto", "all" },
         { "sub-visibility", mpvBool(!noSubtitles) },
         { "sub-forced-events-only", mpvBool(onlyForced) },
-        { "subs-with-matching-audio", mpvBool(alwaysPlay) },
-        { "subs-fallback", mpvBool(!noSubtitles && !onlyForced && !smart) },
+        { "subs-with-matching-audio", mpvBool(alwaysPlay || byMarks) },
+        { "subs-fallback", byMarks ? QByteArrayLiteral("default") : mpvBool(alwaysPlay) },
         { "subs-fallback-forced", "yes" },
         { "sub-ass", "yes" },
         // With two languages, authored ASS positioning and image signs can occupy

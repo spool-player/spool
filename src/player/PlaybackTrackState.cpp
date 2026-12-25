@@ -1,5 +1,6 @@
 #include "PlaybackTrackState.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace Spool {
@@ -60,6 +61,7 @@ void PlaybackTrackState::resetForPlayback(
     m_subtitlePreferences = { SeriesTrackPreference {} };
     m_subtitleTracks = { QStringLiteral("Off") };
     m_subtitleIds = { -1 };
+    m_markedSubtitles.clear();
     m_selectedSubtitleIndex = 0;
     m_secondarySubtitleIndex = 0;
     m_subtitlesEnabled = true;
@@ -95,6 +97,24 @@ std::optional<int> PlaybackTrackState::takeRememberedTrackTarget(TrackKind kind)
         return std::nullopt;
     const int index = trackPreferences(kind).indexOf(*preference);
     return index >= 0 ? std::optional<int>(index) : std::nullopt;
+}
+
+std::optional<int> PlaybackTrackState::markedSubtitleTarget(const QString& preferredLanguage) const
+{
+    // A subtitle on without a mark is a file beside the film: it stays.
+    if (m_explicitSubtitle || m_markedSubtitles.isEmpty()
+        || (m_selectedSubtitleIndex > 0 && !m_markedSubtitles.contains(m_selectedSubtitleIndex)))
+        return std::nullopt;
+    const QString language = PlaybackTrackParser::languageKey(preferredLanguage);
+    const auto preferred
+        = [&](int index) { return !language.isEmpty() && m_subtitlePreferences.value(index).key == language; };
+    if (m_selectedSubtitleIndex > 0 && (language.isEmpty() || preferred(m_selectedSubtitleIndex)))
+        return std::nullopt;
+    const auto match = std::find_if(m_markedSubtitles.cbegin(), m_markedSubtitles.cend(), preferred);
+    if (match != m_markedSubtitles.cend())
+        return *match;
+    // mpv leaves a forced track off when the sound is in another language.
+    return m_selectedSubtitleIndex > 0 ? std::nullopt : std::optional<int>(m_markedSubtitles.first());
 }
 
 std::optional<SeriesTrackPreference> PlaybackTrackState::explicitTrackPreference(TrackKind kind, int index)
@@ -135,6 +155,7 @@ void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
 {
     m_subtitleTracks = tracks.subtitleLabels;
     m_subtitleIds = tracks.subtitleIds;
+    m_markedSubtitles = tracks.markedSubtitles;
     m_subtitlePreferences = tracks.subtitlePreferences;
     m_selectedSubtitleIndex = tracks.selectedSubtitleIndex;
     m_secondarySubtitleIndex = tracks.secondarySubtitleIndex;

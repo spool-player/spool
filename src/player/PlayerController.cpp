@@ -3072,9 +3072,24 @@ void PlayerController::restoreInitialTrackSelection()
         if (rememberedSubtitle)
             applyTrackSelection(TrackKind::Subtitle, *rememberedSubtitle, true);
     }
+    if (!m_session.restoreStreamSelection && !rememberedSubtitle)
+        chooseMarkedSubtitle();
     const int secondary = m_tracks.takeSecondarySubtitleTarget();
     if (secondary > 0)
         selectSecondarySubtitle(secondary);
+}
+
+bool PlayerController::choosesMarkedSubtitles() const
+{
+    return !usesUserMpvConfig() && MpvOptionProfile::choosesMarkedSubtitles(m_subtitlePreferences);
+}
+
+void PlayerController::chooseMarkedSubtitle()
+{
+    if (!choosesMarkedSubtitles())
+        return;
+    if (const auto marked = m_tracks.markedSubtitleTarget(m_subtitlePreferences.language))
+        applyTrackSelection(TrackKind::Subtitle, *marked, false);
 }
 
 int PlayerController::uiTrackIndexForStream(const QString& type, int streamIndex, int firstUiIndex) const
@@ -3709,6 +3724,8 @@ void PlayerController::setSubtitlePreferences(const SubtitlePreferences& prefere
     if (auto *handle = m_mpvLifecycle.handle()) {
         applyMpvSubtitleOptions(MpvOptionApplyMode::Runtime, handle, preserveTrackSelection,
             preserveTrackSelection || usesUserMpvConfig() ? &previousPreferences : nullptr);
+        if (!preserveTrackSelection && m_fileLoaded && !m_initialTrackSelectionPending && choosesMarkedSubtitles())
+            requestInitialTrackList();
     } else {
         discardPreparedMpvForRuntimeOptionChange("subtitle preferences change");
     }
@@ -4331,7 +4348,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     && reply)
                     ++m_initialSubtitleAdds;
             }
-            if (m_initialTrackSelectionPending && m_initialSubtitleAdds == 0)
+            if (m_initialSubtitleAdds == 0 && (m_initialTrackSelectionPending || choosesMarkedSubtitles()))
                 requestInitialTrackList();
             if (std::exchange(m_restoreAudioTrackAfterFilterFailure, false))
                 restoreAudioTrackAfterFilterFailure();
@@ -4578,7 +4595,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             postMpvEvent(generation, [this, tracks] {
                 if (tracks) {
                     applyParsedTracks(*tracks);
-                    restoreInitialTrackSelection();
+                    if (m_initialTrackSelectionPending)
+                        restoreInitialTrackSelection();
+                    else
+                        chooseMarkedSubtitle();
                     emit tracksChanged();
                 } else {
                     m_initialTrackSelectionPending = false;

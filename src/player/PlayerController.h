@@ -506,6 +506,8 @@ private:
     void requestInitialTrackList();
     void applyParsedTracks(const ParsedPlaybackTracks& tracks);
     void restoreInitialTrackSelection();
+    bool choosesMarkedSubtitles() const;
+    void chooseMarkedSubtitle();
     enum class MpvOptionApplyMode {
         Initial,
         Runtime,
