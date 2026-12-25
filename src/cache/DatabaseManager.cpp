@@ -642,7 +642,8 @@ private:
         for (const QString& pragma : { QStringLiteral("PRAGMA journal_mode = WAL"),
                  durable ? QStringLiteral("PRAGMA synchronous = FULL") : QStringLiteral("PRAGMA synchronous = NORMAL"),
                  QStringLiteral("PRAGMA temp_store = MEMORY"), QStringLiteral("PRAGMA busy_timeout = 5000") }) {
-            if (!query.exec(pragma))
+            // Busy: another window is creating this file, and turns WAL on for both.
+            if (!query.exec(pragma) && (query.lastError().nativeErrorCode().toInt() & 0xff) != SqliteBusy)
                 return query.lastError();
         }
         return {};

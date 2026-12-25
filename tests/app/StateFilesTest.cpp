@@ -604,7 +604,6 @@ struct Connection {
     explicit Connection(const QString& directory)
     {
         require(database.initialize(QDir(directory).filePath("cache.sqlite")), "the shared database opens");
-        database.flush(); // Nobody else opens it while it is being created.
     }
 };
 
@@ -750,6 +749,20 @@ void newerViewerSurvives(const QString& directory, OlderList scenario)
     require(settings.contains(view) && settings.value("home/libraryOrder").toStringList().contains(library)
             && settings.value("home/hiddenLibraries").toStringList().contains(library) && QDir(progress).exists(),
         "an older list cannot retire the newer viewer's views, library slots or progress");
+}
+
+// Two first starts at the same moment create the same files.
+void createdTogether(const QString& directory)
+{
+    for (int i = 0; i < 30; ++i) {
+        const QString folder = QDir(directory).filePath(QString::number(i));
+        require(QDir().mkpath(folder), "a new folder");
+        Connection first(folder), second(folder);
+        first.database.flush();
+        second.database.flush();
+        require(first.database.unsavedReason().isEmpty() && second.database.unsavedReason().isEmpty(),
+            "both windows save what they are told");
+    }
 }
 
 void twoWindows(const QString& directory)
@@ -1480,6 +1493,7 @@ SPOOL_TEST_MAIN("state-files")
     certificateRemoval(directory(u"certificate-removal"_s));
     quitDuringRemoval(directory(u"quit-during-removal"_s));
     viewerReturns(directory("returned"));
+    createdTogether(directory("created-together"));
     twoWindows(directory("two-windows"));
     waitsForAnotherProcess(directory("another-process"));
     cleanupIsRepeated(directory("repeated-cleanup"));
