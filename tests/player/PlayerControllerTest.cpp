@@ -3024,6 +3024,10 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     require(
         player.m_appliedSubtitleViewport == SubtitleViewport(window.width() / 2, window.height(), window.height() / 2),
         "and sized for what a panel leaves");
+    player.m_videoWidth = 2400;
+    player.m_videoHeight = 1000;
+    require(player.subtitleViewport().bar > 0, "a wide film beside a panel has bars");
+    player.m_videoWidth = player.m_videoHeight = 0;
     player.m_embeddedVideoOutput = false;
     require(player.subtitleViewport() == SubtitleViewport(window.width(), window.height(), window.height() / 2),
         "a direct output that takes over with a panel open has the whole window");

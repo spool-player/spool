@@ -3017,6 +3017,7 @@ void PlayerController::setPictureMode(const QString& mode)
         return;
     if (m_pictureMode != mode) {
         m_pictureMode = mode;
+        updateSubtitleViewport();
         emit playbackStateChanged();
     }
 }
@@ -3049,7 +3050,8 @@ void PlayerController::selectSecondarySubtitle(int index)
                     m_savedSubtitleLayout.push_back({ option.name, QByteArray(value) });
                     mpv_free(value);
                 }
-                if (primary || option.name.startsWith("secondary-sub-"))
+                const bool bars = !usesUserMpvConfig() && option.name.endsWith("-margins");
+                if (primary || bars || option.name.startsWith("secondary-sub-"))
                     setAsyncMpvProperty(handle, option.name.constData(), option.value.constData());
             }
         }
@@ -4033,7 +4035,8 @@ SubtitleViewport PlayerController::subtitleViewport() const
     const QMargins insets = m_embeddedVideoOutput ? m_videoInsets : QMargins();
     const QSize size = m_window->size().shrunkBy(insets);
     // Image subtitles stay where the film has them, also behind the controls.
-    return { size.width(), size.height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance - insets.bottom() };
+    return { size.width(), size.height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance - insets.bottom(),
+        insets.isNull() ? 0 : videoAspect() };
 }
 
 void PlayerController::setVideoInsets(int top, int right, int bottom)
@@ -5201,14 +5204,17 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 (isWidth ? m_videoWidth : m_videoHeight) = value;
                 if (m_videoWidth > 0 && m_videoHeight > 0) {
                     platformVideoSizeChanged(m_videoWidth, m_videoHeight);
+                    updateSubtitleViewport();
                     emit playbackStateChanged();
                 }
             });
         } else if (strcmp(property->name, "video-out-params/rotate") == 0 && property->format == MPV_FORMAT_INT64) {
             const auto rotation = static_cast<int>(*static_cast<int64_t *>(property->data));
             postMpvEvent(generation, [this, rotation]() {
-                if (std::exchange(m_videoRotation, rotation) != rotation)
+                if (std::exchange(m_videoRotation, rotation) != rotation) {
+                    updateSubtitleViewport();
                     emit playbackStateChanged();
+                }
             });
         } else if (strcmp(property->name, "video-params/transfer") == 0 && property->format == MPV_FORMAT_STRING) {
             const auto *transferValue = static_cast<char **>(property->data);

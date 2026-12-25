@@ -984,6 +984,35 @@ SPOOL_TEST_MAIN("mpv-option-profile")
             "a subtitle already above the HUD is not pushed down");
         require(SubtitleViewport(915, 412, 350).lowestPosition == 25,
             "very short windows clamp lifted sub-pos away from the top edge");
+
+        // Fitted beside a panel, two lines stand whole in the bar or whole on the picture.
+        const auto fitted = [&](int height, int clearance, bool dual = false, int scale = 100) {
+            SubtitlePreferences prefs = base;
+            prefs.scalePercent = scale;
+            return MpvOptionProfile::subtitleOptions(
+                prefs, true, false, dual, { 1600, height, clearance, 1600.0 / 900 });
+        };
+        const auto wide = fitted(1000, 0);
+        require(valueFor(wide, "sub-use-margins") == "no" && valueFor(wide, "sub-ass-force-margins") == "no",
+            "a bar lower than two lines takes no subtitles");
+        require(valueFor(wide, "sub-pos") == "95", "they rest on the picture where they would rest in the window");
+        // 5% of bar at each end: 60% of the window is 61% of the picture.
+        require(valueFor(fitted(1000, 400), "sub-pos") == "61", "the controls are cleared on the picture's own scale");
+        const auto tall = fitted(1500, 0, true);
+        require(valueFor(tall, "sub-use-margins") == "yes", "a bar that holds two lines may have them");
+        // The picture is 60% of 1500 high, and so is the text: 4.6% a line.
+        const double bottom = valueFor(tall, "sub-pos").toDouble();
+        require(bottom > 80 + 2 * 60 * 55.0 / 720 && bottom < 80 + 3 * 60 * 55.0 / 720,
+            "they stand close under the picture, not at the end of the bar");
+        const double top = valueFor(tall, "secondary-sub-pos").toDouble();
+        require(top > 18 && top <= 20, "and the second ones close above it");
+        require(valueFor(fitted(1500, 0, false, 200), "sub-use-margins") == "no", "larger ones need a higher bar");
+        SubtitlePreferences never = base;
+        never.allowSubtitlesInBlackBars = false;
+        require(valueFor(MpvOptionProfile::subtitleOptions(never, true, false, false, { 1600, 1500, 0, 1600.0 / 900 }),
+                    "sub-use-margins")
+                == "no",
+            "the viewer's own choice against bars stands");
     }
     return 0;
 }
