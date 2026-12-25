@@ -111,6 +111,7 @@ SPOOL_TEST_MAIN("portable-provider")
     rejects(disabled->setItemFavorite("film", true), "unsupported_capability");
     rejects(disabled->setItemPlayed("film", true), "unsupported_capability");
     rejects(disabled->setItemPlaybackPosition("film", 42), "unsupported_capability");
+    rejects(disabled->call("pastPlays"), "unsupported_capability");
     rejects(disabled->negotiateDownload({ "film" }, "download"), "unsupported_capability");
     rejects(disabled->playback()->fetchMediaSegments("film"), "unsupported_capability");
     require(QCoro::waitFor(disabled->call("state")).value("calls").toList().isEmpty(),
@@ -120,6 +121,9 @@ SPOOL_TEST_MAIN("portable-provider")
         { { "search", true }, { "userState", true }, { "reporting", true }, { "downloads", true },
             { "suggestions", true }, { "segments", true } });
     require(provider->search() && provider->downloads(), "offered capabilities expose interfaces");
+    require(provider->capabilities().testFlag(Provider::PastPlays)
+            && !disabled->capabilities().testFlag(Provider::PastPlays),
+        "the optional dated write needs userState");
     int changes = 0;
     QObject::connect(provider, &Provider::capabilitiesChanged, &app, [&] { ++changes; });
     const auto capabilities = provider->capabilities();
@@ -254,6 +258,20 @@ SPOOL_TEST_MAIN("portable-provider")
 
     require(
         !session.loudness.trackGainDb && !session.loudness.albumGainDb, "absent loudness leaves file tags available");
+    require(session.conversionReasons.isEmpty(), "absent reasons add nothing");
+    const auto reasons = [&](const QVariant& value, const QString& method = "Transcode") {
+        configure("resolve",
+            { { "result",
+                QVariantMap { { "url", "https://fixture.invalid/file" }, { "playMethod", method },
+                    { "conversionReasons", value } } } });
+        return QCoro::waitFor(provider->playback()->resolvePlayback(film, false)).conversionReasons;
+    };
+    require(reasons("audioCodec").isEmpty(), "a single string is not a reason list");
+    require(reasons(QVariantList { "audioCodec" }, "DirectPlay").isEmpty(), "direct playback has no conversion");
+    require(reasons(QVariantList { "future", 3, "audioCodec", "other", "audioCodec", "hdrFormat" }, "DirectStream")
+            == QStringList { "future", "audioCodec", "other", "hdrFormat" },
+        "keep distinct names in order and skip non-strings");
+
     const auto resolveGain = [&](const QVariantMap& fields) {
         configure("resolve",
             { { "result",

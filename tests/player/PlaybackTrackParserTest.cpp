@@ -137,8 +137,12 @@ SPOOL_TEST_MAIN("playback-track-parser")
 
     const ParsedPlaybackTracks tracks = PlaybackTrackParser::parseTracks(&tracksNode);
     require(tracks.subtitleIds == QList<int>({ -1, 3 }), "subtitle ids were not parsed");
+    require(tracks.imageSubtitle, "the PGS subtitle shown is an image");
     require(tracks.subtitleLabels == QStringList({ QStringLiteral("Off"), QStringLiteral("English (Forced) - PGS") }),
         "subtitle labels were not normalized");
+    subtitleValues[4] = stringNode("subrip");
+    require(!PlaybackTrackParser::parseTracks(&tracksNode).imageSubtitle, "SRT is not an image");
+    subtitleValues[4] = stringNode("hdmv_pgs_subtitle");
     require(tracks.selectedSubtitleIndex == 1, "selected subtitle was not preserved");
     require(tracks.audioIds == QList<int>({ 7 }), "audio ids were not parsed");
     require(tracks.audioLabels == QStringList({ QStringLiteral("Japanese (Main) - 6ch, AAC") }),

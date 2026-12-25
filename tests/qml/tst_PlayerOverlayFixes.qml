@@ -107,6 +107,8 @@ TestCase {
     QtObject {
         id: settings
         property var settingsSchema: []
+        property int subtitleLanguageIndex: 0
+        property string subtitleAppearancePreset: ""
         property var values: ({
                                   "playback/showVolumeSlider": true
                               })
@@ -183,6 +185,10 @@ TestCase {
     QtObject {
         id: player
         property bool hdrPlayback: false
+        property int subtitleBottomClearance: 0
+        function setSubtitleBottomClearance(clearancePx) {
+            subtitleBottomClearance = clearancePx
+        }
         property bool embeddedVideoOutput: false
         property bool sessionActive: true
         property bool fileLoaded: true
@@ -2386,6 +2392,87 @@ TestCase {
             player.seekable = true
             player.playbackSpeed = 1
             player.effectivePlaybackSpeed = 1
+        }
+    }
+
+    function test_controlsLiftAndRestoreSubtitleClearance() {
+        player.subtitleBottomClearance = 0
+        const overlay = createTemporaryObject(overlayComponent, testCase, {
+                                                  width: 400,
+                                                  height: 920
+                                              })
+        verify(overlay)
+        overlay.controlsVisible = false
+        waitForRendering(overlay)
+        compare(player.subtitleBottomClearance, 0, "hidden controls leave subtitles at resting position")
+
+        overlay.controlsVisible = true
+        waitForRendering(overlay)
+        verify(player.subtitleBottomClearance > 150, "visible controls push HUD clearance to player (got "
+               + player.subtitleBottomClearance + ")")
+
+        overlay.subtitleSettingsVisible = true
+        waitForRendering(overlay)
+        compare(player.subtitleBottomClearance, 0, "subtitle settings preview clears HUD lift")
+
+        overlay.subtitleSettingsVisible = false
+        waitForRendering(overlay)
+        verify(player.subtitleBottomClearance > 150, "closing subtitle settings restores HUD lift")
+
+        overlay.controlsVisible = false
+        waitForRendering(overlay)
+        compare(player.subtitleBottomClearance, 0, "hiding controls restores resting subtitle position")
+
+        overlay.controlsVisible = true
+        verify(player.subtitleBottomClearance > 150)
+        overlay.visible = false
+        compare(player.subtitleBottomClearance, 0, "leaving the player takes the lift along")
+        overlay.visible = true
+        verify(player.subtitleBottomClearance > 150, "the next film starts with its controls up")
+        const wasTv = Platform.isTV
+        Platform.isTV = true
+        const onTv = player.subtitleBottomClearance
+        Platform.isTV = wasTv
+        compare(onTv, 0, "a television leaves its subtitles where they are")
+    }
+
+    function test_restingPointerDoesNotHighlightControlsWhilePanelIsOpen() {
+        const previousPointer = Metrics.pointerActive
+        Metrics.pointerActive = true
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase, {
+                                                      width: 850,
+                                                      height: 760
+                                                  })
+            verify(overlay)
+            overlay.controlsVisible = true
+            overlay.focusZone = "actions"
+            overlay.actionIndex = overlay.barActions.indexOf("queue")
+            waitForRendering(overlay)
+
+            const bar = Utils.find(overlay, it => it.objectName === "playerTransportBar")
+            const fsBtn = bar.actionTarget("fullscreen")
+            const backBtn = Utils.find(overlay, it => it.objectName === "playerBackButton")
+            verify(fsBtn && backBtn)
+
+            mouseMove(fsBtn, fsBtn.width / 2, fsBtn.height / 2)
+            waitForRendering(overlay)
+            compare(fsBtn.emphasized, true, "pointer over transport button highlights it while no panel is open")
+
+            overlay.queuePanelVisible = true
+            waitForRendering(overlay)
+            compare(fsBtn.emphasized, false, "resting pointer must not highlight transport button while panel is open")
+            compare(fsBtn.border.width, 0)
+
+            mouseMove(backBtn, backBtn.width / 2, backBtn.height / 2)
+            waitForRendering(overlay)
+            compare(backBtn.highlighted, false, "resting pointer must not highlight back button while panel is open")
+
+            overlay.queuePanelVisible = false
+            waitForRendering(overlay)
+            compare(backBtn.highlighted, true, "closing panel restores pointer highlight")
+        } finally {
+            Metrics.pointerActive = previousPointer
         }
     }
 }

@@ -79,6 +79,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QString pictureMode READ pictureMode NOTIFY playbackStateChanged)
     Q_PROPERTY(bool pictureModeAvailable READ pictureModeAvailable NOTIFY playbackStateChanged)
     Q_PROPERTY(QString playbackMethod READ playbackMethod NOTIFY playbackStateChanged)
+    Q_PROPERTY(QString conversionExplanation READ conversionExplanation NOTIFY playbackStateChanged)
     Q_PROPERTY(QStringList audioTracks READ audioTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedAudioIndex READ selectedAudioIndex NOTIFY tracksChanged)
     Q_PROPERTY(bool backAllowed READ backAllowed NOTIFY playbackStateChanged)
@@ -344,6 +345,7 @@ public:
     bool pictureModeAvailable() const;
     Q_INVOKABLE void setPictureMode(const QString& mode);
     QString playbackMethod() const;
+    QString conversionExplanation() const;
     // Tracks the viewer chose and does not have yet, by stream number: the one
     // place that says so. A choice replaces the one of its kind; it ends when
     // it plays, when the viewer returns to what plays, or when it fails.
@@ -452,6 +454,7 @@ public:
     void clearSyncPlaybackSpeed();
     void setSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
     void previewSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
+    Q_INVOKABLE void setSubtitleBottomClearance(int clearancePx);
     void setDemuxerBudget(StreamingCacheTarget target);
     void setForwardCacheSizeMiB(int sizeMiB);
     void setThreadedStreaming(bool enabled);
@@ -548,6 +551,7 @@ public:
 private:
     friend struct GroupPlaybackControllerTestAccess;
     friend struct LiveTvAppTestAccess;
+    friend struct PlaybackSourceSwitchTestAccess;
     QHash<int, QByteArray> m_mpvKeys;
     struct LocalFile {
         QUrl url;
@@ -622,6 +626,7 @@ private:
         int subtitleDelayMs = 0;
         double playbackSpeed = 1.0;
         SubtitlePreferences subtitlePreferences;
+        SubtitleViewport subtitleViewport;
         bool subtitlesEnabled = false;
         bool hdrPlayback = false;
         bool userConfig = false;
@@ -696,7 +701,7 @@ private:
     void resetRenderStrain();
     bool applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionApplyMode mode, mpv_handle *handle);
     bool applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_handle *handle, bool preserveTrackSelection = false,
-        const SubtitlePreferences *previousPreferences = nullptr);
+        const SubtitlePreferences *previousPreferences = nullptr, const SubtitleViewport *previousViewport = nullptr);
     bool applyMpvRuntimeOptions(MpvOptionApplyMode mode, mpv_handle *handle);
     void discardPreparedMpvForOptionChange(const char *reason);
     void discardPreparedMpvForRuntimeOptionChange(const char *reason);
@@ -708,6 +713,8 @@ private:
     qint64 resumeTicks() const;
     void changePlaybackSpeed(double speed, bool syncOverride, bool clearSyncOverride = false);
     void updateHdrOutput(bool applySubtitleOptions);
+    SubtitleViewport subtitleViewport() const;
+    void updateSubtitleViewport();
     // Ask the window what it is presenting into and tell mpv, once a session
     // is under way and the scene graph therefore has a swapchain to ask.
     void updateRenderTarget();
@@ -934,6 +941,7 @@ private:
     quint64 m_volumeSerial = 0;
     // The core that has yet to answer for the last level set.
     std::optional<quint64> m_volumePendingGeneration;
+    quint64 m_trackSetSerial = 0;
     double m_playbackSpeed = 1.0;
     double m_syncPlaybackSpeed = 1.0;
     bool m_syncPlaybackSpeedActive = false;
@@ -947,6 +955,9 @@ private:
     int m_forwardCacheSizeMiB = 0;
     SubtitlePreferences m_subtitlePreferences;
     std::optional<SubtitlePreferences> m_previewSubtitlePreferences;
+    int m_subtitleBottomClearance = 0;
+    bool m_imageSubtitle = false;
+    SubtitleViewport m_appliedSubtitleViewport;
     bool m_hdrPlayback = false;
     bool m_hdrInput = false;
     RenderTargetProfile m_renderTarget;

@@ -42,6 +42,7 @@ struct ParsedPlaybackTracks {
     QList<int> markedSubtitles;
     int selectedSubtitleIndex = 0;
     int secondarySubtitleIndex = 0;
+    bool imageSubtitle = false; // the main one mpv shows
     QStringList audioLabels;
     QList<int> audioIds;
     QList<int> audioStreams;

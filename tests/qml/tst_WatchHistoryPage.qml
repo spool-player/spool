@@ -155,6 +155,11 @@ TestCase {
         tryCompare(control("historyList"), "count", 0)
         tryCompare(control("historyEmpty"), "visible", true)
         tryCompare(control("historyFilter0"), "activeFocus", true)
+        // Nothing is left to clear, so the button is dimmed and passed over.
+        verify(!control("clearHistory").enabled)
+        compare(control("clearHistory").iconColor, Theme.textDisabled)
+        keyClick(Qt.Key_Up)
+        tryCompare(control("pageBack"), "activeFocus", true)
         keyClick(Qt.Key_Up)
         compare(navigationRequests, 1)
         compare(played.length, 0)

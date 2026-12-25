@@ -104,6 +104,26 @@ class ValidateTest(unittest.TestCase):
             with self.subTest(module=module):
                 self.rejects(files(**{"ui/Login.qml": f"import {module}\nItem {{}}\n".encode()}), "imports")
 
+    def test_plain_uses_of_what_the_engine_lacks_are_named_with_file_and_line(self):
+        for name in ("WeakSet", "WeakMap", "WeakRef", "FinalizationRegistry"):
+            for path in ("logic/provider.mjs", "logic/helper.js", "ui/Login.qml"):
+                with self.subTest(name=name, path=path):
+                    source = f"/* a\nnote */ const url = `one\ntwo`;\nconst seen = new {name}();\n"
+                    self.rejects(files(**{path: source.encode()}), f"{path}:4: {name}")
+        self.rejects(files(**{"ui/Login.qml": b"import QtQuick\nItem {\n    WorkerScript { source: 'w.mjs' }\n}\n"}),
+                     "ui/Login.qml:3: WorkerScript")
+
+    def test_comments_strings_and_other_names_are_no_uses(self):
+        for source in ("// new WeakMap() crashes Qt", "/* no\nnew WeakSet()\nWorkerScript {\n*/",
+                       "/**\n * new WeakMap()\n */", "const quote = /['\"]/; // don't use new WeakMap()",
+                       'const title = "WeakMap";', "const help = 'call new WeakMap()';", "log('it\\'s new WeakSet()');",
+                       "const help = `\n\\`new WeakMap()\n`;", "const glob = '/*'; const quote = /`/;",
+                       "const seen = new MyWeakSet(), WeakSets = new Set();", "const kind = typeof WeakRef;",
+                       '// WorkerScript { source: "old.js" }'):
+            for path in ("logic/helper.js", "ui/Login.qml"):
+                with self.subTest(source=source, path=path):
+                    tool.validate(files(**{path: source.encode()}))
+
 
 @unittest.skipUnless(HAVE_ZSTD, "needs Python 3.14 or the zstd command")
 class PackageTest(unittest.TestCase):

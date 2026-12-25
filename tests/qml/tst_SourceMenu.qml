@@ -77,6 +77,19 @@ TestCase {
         property string playingItemId: "den:film"
         property var bufferingPrompt: ({})
         property real upNextRemainingSeconds: 0
+        property string chosenQuality: "Original"
+        function streamingQualityOptions() {
+            return [
+                        {
+                            "label": "Auto",
+                            "selected": false
+                        },
+                        {
+                            "label": chosenQuality,
+                            "selected": true
+                        }
+                    ]
+        }
         function switchPlaybackSource(itemId) {
             testCase.plays.push(["switchPlaybackSource", itemId])
         }
@@ -158,19 +171,24 @@ TestCase {
         property bool seeking: false
         property string mediaKind: "video"
         property var audioTracks: []
+        property bool hasChapters: false
+        property bool bufferingShown: false
         property var chapters: []
         property bool trickplayAvailable: false
         property real volume: 80
         signal playbackStateChanged
         property string title: "The Glass Estuary"
         property string errorText: ""
-        property string playbackMethod: "Remux"
+        readonly property string playbackMethod: conversionExplanation || "Repackaged"
+        property string conversionExplanation: ""
         property bool pictureModeAvailable: true
         property string pictureMode: "fit"
         property var subtitleTracks: ["Off", "English - PGS", "French - SRT", "Spanish - DVD"]
         property int secondarySubtitleIndex: 0
         property int leftOutSubtitle: -1
         function releaseMpvKeys() {
+        }
+        function setSubtitleBottomClearance() {
         }
         function setPictureMode(mode) {
             pictureMode = mode
@@ -271,6 +289,43 @@ TestCase {
         compare(overlay.focusZone, "timeline")
     }
 
+    function test_qualityDetail() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const action = name => overlay.debugOptions.findIndex(row => row.action === name)
+        const reason = "Converted: can't play DTS audio"
+        try {
+            capabilities.streamQuality = true
+            overlay.openMenu("debug")
+            verify(action("quality") >= 0)
+            compare(overlay.menuDetail(action("quality")), "Original")
+            compare(overlay.menuDetail(action("stats")), "")
+            for (const method of ["Converted", "Repackaged"]) {
+                player.conversionExplanation = method
+                compare(overlay.menuDetail(action("quality")), "Original · " + method)
+            }
+            player.conversionExplanation = reason
+            const qualityRow = () => Utils.find(overlay, item => item.rowDebugAction === "quality")
+            tryVerify(() => qualityRow() && qualityRow().detail === "Original · " + reason)
+            overlay.closeMenu()
+            overlay.width = 412
+            app.chosenQuality = "1080p HD · 20 Mbps"
+            overlay.openMenu("debug")
+            tryVerify(() => qualityRow() && qualityRow().detail === reason)
+            const text = Utils.text(qualityRow(), reason)
+            verify(text && !text.truncated)
+            player.conversionExplanation = ""
+            tryCompare(qualityRow(), "detail", app.chosenQuality)
+            player.conversionExplanation = reason
+            capabilities.streamQuality = false
+            compare(action("quality"), -1)
+            compare(overlay.menuDetail(action("stats")), reason)
+        } finally {
+            capabilities.streamQuality = false
+            player.conversionExplanation = ""
+            app.chosenQuality = "Original"
+        }
+    }
+
     function test_playerOptions() {
         const primary = player.selectedSubtitleIndex
         const secondary = player.secondarySubtitleIndex
@@ -299,7 +354,7 @@ TestCase {
             overlay.activate()
             compare(overlay.menuKind, action)
         }
-        compare(overlay.menuDetail(findAction("stats")), "Remux")
+        compare(overlay.menuDetail(findAction("stats")), "Repackaged")
         chooseWithRemote("picture")
         tryCompare(menu, "currentIndex", 2)
         verify(overlay.menuItemSelected(2))

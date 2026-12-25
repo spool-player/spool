@@ -15,6 +15,7 @@ FocusScope {
     readonly property bool contentReady: !LiveTv.loading || LiveTv.channels.count > 0
     readonly property bool showingLoadError: LiveTv.channels.count === 0 && !LiveTv.loading && Boolean(
                                                  LiveTv.loadFailed)
+    readonly property string loadErrorText: showingLoadError ? String(LiveTv.loadError || "") : ""
     property string tab: shell && shell.routeArgs && shell.routeArgs.tab === "channels" ? "channels" : "guide"
     readonly property var accountChoices: LiveTv.accounts || []
     readonly property int accountIndex: accountChoices.findIndex(account => account.id === LiveTv.accountId)
@@ -345,7 +346,7 @@ FocusScope {
                 width: Math.min(parent.width - 2 * Metrics.pageMarginPx, Metrics.scaled(480))
                 error: true
                 title: qsTr("Couldn't load Live TV")
-                detail: String(LiveTv.loadError || "")
+                detail: root.loadErrorText
                 actionText: qsTr("Try again")
                 actionObjectName: "liveTvRetryButton"
                 onActionTriggered: LiveTv.refresh()

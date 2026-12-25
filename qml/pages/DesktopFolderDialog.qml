@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Dialogs
 
 Item {
@@ -29,8 +30,17 @@ Item {
         active: false
         sourceComponent: FolderDialog {
             title: root.title
+            // As in DesktopFileDialog.
+            popupType: Popup.Item
             onAccepted: root.folderSelected(selectedFolder)
             onRejected: root.dismissed()
         }
+    }
+
+    Shortcut {
+        sequences: ["Back"]
+        context: Qt.ApplicationShortcut
+        enabled: Boolean(picker.item && picker.item.visible)
+        onActivated: picker.item.reject()
     }
 }

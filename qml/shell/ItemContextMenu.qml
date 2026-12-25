@@ -129,7 +129,7 @@ FocusScope {
     }
 
     function seasonTitle() {
-        return item && item.seasonNumber > 0 ? "Season " + item.seasonNumber : "Season"
+        return item && item.seasonNumber > 0 ? qsTr("Season %1").arg(item.seasonNumber) : qsTr("Season")
     }
 
     function rebuildMenu() {
@@ -144,7 +144,7 @@ FocusScope {
                                      action: "unhide",
                                      libraryId: String(library.libraryId),
                                      icon: "visibility",
-                                     label: "Show " + String(library.name || "library"),
+                                     label: qsTr("Show %1").arg(String(library.name || qsTr("library"))),
                                      reason: Sources.multipleSources && origin ? String(origin.serverName
                                                                                         || origin.providerName || "") :
                                                                                  ""
@@ -154,30 +154,30 @@ FocusScope {
                     options.push({
                                      action: "empty",
                                      icon: "check",
-                                     label: "No hidden libraries",
+                                     label: qsTr("No hidden libraries"),
                                      enabled: false
                                  })
                 options.push({
                                  action: "done",
                                  icon: "check",
-                                 label: "Done"
+                                 label: qsTr("Done")
                              })
             } else {
                 if (context.row)
                     options.push({
                                      action: "moveLibrary",
                                      icon: "swap_horiz",
-                                     label: "Move"
+                                     label: qsTr("Move")
                                  })
                 options.push({
                                  action: "hideLibrary",
                                  icon: "visibility_off",
-                                 label: "Hide library"
+                                 label: qsTr("Hide library")
                              })
                 options.push({
                                  action: "hiddenLibraries",
                                  icon: "visibility",
-                                 label: "Show hidden libraries"
+                                 label: qsTr("Show hidden libraries")
                              })
             }
             menuOptions = options
@@ -189,7 +189,7 @@ FocusScope {
             options.push({
                              action: "play",
                              icon: "play_arrow",
-                             label: resumable ? "Resume" : "Play",
+                             label: resumable ? qsTr("Resume") : qsTr("Play"),
                              checked: false
                          })
             // A show or season plays whichever episode is next.
@@ -197,7 +197,7 @@ FocusScope {
                 options.push({
                                  action: "playFromStart",
                                  icon: "replay",
-                                 label: "Play from beginning",
+                                 label: qsTr("Play from beginning"),
                                  checked: false
                              })
         }
@@ -205,14 +205,14 @@ FocusScope {
             options.push({
                              action: "details",
                              icon: "description",
-                             label: "Go to details",
+                             label: qsTr("Go to details"),
                              checked: false
                          })
         if (episodeOrSeason && item.seriesId)
             options.push({
                              action: "series",
                              icon: "live_tv",
-                             label: "Go to series",
+                             label: qsTr("Go to series"),
                              checked: false
                          })
         if ((itemType === "Episode" && item.seriesId && item.seasonId) || (itemType === "Season" && item.seriesId
@@ -220,7 +220,7 @@ FocusScope {
             options.push({
                              action: "season",
                              icon: "video_library",
-                             label: "Go to season",
+                             label: qsTr("Go to season"),
                              checked: false
                          })
         if (actionable) {
@@ -228,13 +228,13 @@ FocusScope {
                 options.push({
                                  action: "playNext",
                                  icon: "playlist_play",
-                                 label: "Play next",
+                                 label: qsTr("Play next"),
                                  checked: false
                              })
                 options.push({
                                  action: "addQueue",
                                  icon: "queue_music",
-                                 label: "Add to queue",
+                                 label: qsTr("Add to queue"),
                                  checked: false
                              })
             }
@@ -242,14 +242,14 @@ FocusScope {
                 options.push({
                                  action: "unwatched",
                                  icon: "visibility_off",
-                                 label: "Mark unwatched",
+                                 label: qsTr("Mark unwatched"),
                                  checked: false
                              })
             else {
                 options.push({
                                  action: "played",
                                  icon: playedState ? "visibility" : "visibility_off",
-                                 label: playedState ? "Mark unwatched" : "Mark watched",
+                                 label: playedState ? qsTr("Mark unwatched") : qsTr("Mark watched"),
                                  checkable: true,
                                  checked: playedState
                              })
@@ -257,14 +257,14 @@ FocusScope {
                     options.push({
                                      action: "clear",
                                      icon: "replay",
-                                     label: "Clear progress",
+                                     label: qsTr("Clear progress"),
                                      checked: false
                                  })
             }
             options.push({
                              action: "favorite",
                              icon: favoriteState ? "favorite" : "favorite_border",
-                             label: favoriteState ? "Remove favourite" : "Add favourite",
+                             label: favoriteState ? qsTr("Remove favourite") : qsTr("Add favourite"),
                              checkable: true,
                              checked: favoriteState
                          })
@@ -277,15 +277,16 @@ FocusScope {
                 options.push({
                                  action: "download",
                                  icon: "download",
-                                 label: itemType === "Season" ? "Download season…" : itemType === "Series"
-                                                                ? "Download all episodes…" : "Download…",
+                                 label: itemType === "Season" ? qsTr("Download season…") : itemType === "Series" ? qsTr(
+                                                                                                                       "Download all episodes…") :
+                                                                                                                   qsTr("Download…"),
                                  checked: false
                              })
             if (editorContainerId && Sources.collectionEditingAvailable(editorContainerId))
                 options.push({
                                  action: "collectionEditor",
                                  icon: "edit",
-                                 label: "Manage entries",
+                                 label: qsTr("Manage entries"),
                                  checked: false
                              })
             for (const action of providerActions) {
@@ -305,7 +306,7 @@ FocusScope {
                 options.push({
                                  action: "providerStatus",
                                  icon: "more_horiz",
-                                 label: actionsLoading ? "Loading provider actions…" : actionsProblem,
+                                 label: actionsLoading ? qsTr("Loading provider actions…") : actionsProblem,
                                  enabled: false
                              })
         }
@@ -325,8 +326,8 @@ FocusScope {
                                                              action: "removeEntry",
                                                              destructive: Metrics.mobileLayout,
                                                              icon: "remove_circle_outline",
-                                                             label: inPlaylist ? "Remove from playlist" :
-                                                                                 "Remove from collection",
+                                                             label: inPlaylist ? qsTr("Remove from playlist") : qsTr(
+                                                                                     "Remove from collection"),
                                                              checked: false
                                                          })
         if (itemType !== "Series" && itemType !== "Season" && item && (item.movieId || item.id || item.title || item.displayTitle
@@ -334,7 +335,7 @@ FocusScope {
             options.push({
                              action: "info",
                              icon: "info",
-                             label: "Media info",
+                             label: qsTr("Media info"),
                              checked: false
                          })
         menuOptions = options.concat(last)
