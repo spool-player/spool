@@ -1016,7 +1016,7 @@ void SettingsSyncController::schedule(int delay, bool manual)
         || m_persistenceFailed || m_controlWrites || m_pendingLocalCommits || m_busy)
         return;
     if (!m_manualRequested)
-        delay = std::max(delay, int(std::max<qint64>(0, 30000 - (m_clock.elapsed() - m_lastFailure))));
+        delay = std::max(delay, int(std::max<qint64>(0, FailurePause - (m_clock.elapsed() - m_lastFailure))));
     m_debounce.start(delay);
 }
 
@@ -1101,8 +1101,8 @@ void SettingsSyncController::finishCycle(Token token, bool success)
     if (m_generation.isCurrent(token)) {
         if (!success)
             m_problem = tr("Settings could not be synchronized. Retry.");
-        if (!m_problem.isEmpty() || !m_nativeProblem.isEmpty() || !m_storageProblem.isEmpty())
-            m_lastFailure = m_clock.elapsed();
+        const bool failed = !m_problem.isEmpty() || !m_nativeProblem.isEmpty() || !m_storageProblem.isEmpty();
+        m_lastFailure = failed ? m_clock.elapsed() : NoFailure;
     }
     emit changed();
     emit cycleFinished();
@@ -1928,6 +1928,7 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
         return document.entries;
     };
     auto observed = decode(response);
+    bool accountAgrees = false;
     for (int attempt = 0; attempt != 2; ++attempt) {
         observeDocument(observed, readGenerations);
         QVariantMap candidates;
@@ -2013,14 +2014,19 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
         for (const auto& key : acknowledged)
             if (captured.value(key) == keyGeneration(key))
                 m_confirmed.insert(key);
-        const auto repaired = Doc::encode(documentToWrite(observed), retainDocumentKey, maximum);
-        if (!conflict && repaired == Doc::encode(observed, retainDocumentKey, maximum))
+        const auto stored = Doc::encode(observed, retainDocumentKey, maximum);
+        if (!conflict && Doc::encode(documentToWrite(observed), retainDocumentKey, maximum) == stored)
             co_return;
+        accountAgrees = !conflict && stored == encoded;
         if (m_pendingLocalCommits) {
             m_requested = true;
             co_return;
         }
     }
+    // The account keeps what it is sent, so what is left was changed here
+    // meanwhile. The round that change asked for sends it.
+    if (accountAgrees && m_requested)
+        co_return;
     throw std::runtime_error("Settings changed concurrently. Pending changes are retained; Retry to converge.");
 }
 
