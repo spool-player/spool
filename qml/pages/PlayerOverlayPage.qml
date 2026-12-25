@@ -154,8 +154,9 @@ FocusScope {
         const panel = browsePanelVisible ? browsePanel : queuePanelVisible ? queuePanel : chaptersPanelVisible
                                                                              ? chaptersPanel : null
         const room = panel ? panel.room : chrome.menuRoom
-        // A panel as wide as the window leaves nothing worth moving to.
-        if (!fitsVideo || room.width < width * 0.4)
+        // A panel as wide as the window leaves nothing worth moving to. Judged
+        // with the gutters, or one of two like panels would lose the picture.
+        if (!fitsVideo || room.width + 2 * room.x < width * 0.4)
             return {
                 area: Qt.rect(0, 0, 1, 1),
                 clear: false

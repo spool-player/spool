@@ -1784,6 +1784,35 @@ TestCase {
         }
     }
 
+    function test_pictureStaysFittedFromQueueToBrowse() {
+        const touch = Platform.touchscreen
+        try {
+            Platform.touchscreen = false
+            player.embeddedVideoOutput = true
+            ThemeModule.Theme.reducedMotion = PlayerTheme.Theme.reducedMotion = true
+            timeProfile(640, 480, 100)
+            const page = createTemporaryObject(routedPlayer, testCase).activeTarget
+            const overlay = page.requireOverlay()
+            const video = videoOf(page)
+            overlay.openQueuePanel()
+            waitForRendering(overlay)
+            const beside = video.width
+            verify(beside < page.width / 2, "the picture makes room for the queue")
+            overlay.openBrowsePanel()
+            waitForRendering(overlay)
+            verify(video.width <= beside, "and for the wider panel to add from")
+            overlay.back()
+            verify(!overlay.browsePanelVisible && overlay.queuePanelVisible)
+            compare(video.width, beside, "and still on the way back")
+        } finally {
+            player.embeddedVideoOutput = false
+            ThemeModule.Theme.reducedMotion = PlayerTheme.Theme.reducedMotion = false
+            Platform.touchscreen = touch
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
+    }
+
     function test_pictureShapesAboveSheet() {
         const touch = Platform.touchscreen
         try {
