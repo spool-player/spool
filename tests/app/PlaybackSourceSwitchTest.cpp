@@ -18,6 +18,8 @@
 #include <QThread>
 #include <QUrl>
 
+#include <mpv/client.h>
+
 #include <clocale>
 #include <cmath>
 #include <functional>
@@ -41,12 +43,25 @@ struct PlaybackSourceSwitchTestAccess {
     {
         app.m_offeredSourcePrompts.clear();
     }
-    // Nothing is under way: every request has its answer, and the stream that
-    // plays has listed its tracks and brought what was chosen.
+    // Nothing is under way: every request has its answer, the stream that plays
+    // brought what was chosen, and the player shows what mpv has selected.
     static bool settled(const AppController& app, const PlayerController& player)
     {
-        return !app.m_busy && player.m_fileLoaded && !player.m_initialTrackSelectionPending
-            && player.m_initialSubtitleAdds == 0 && !player.audioTracks().isEmpty() && !player.awaitedTracks().any();
+        if (app.m_busy || !player.m_fileLoaded || player.m_initialTrackSelectionPending
+            || player.m_initialSubtitleAdds > 0 || player.awaitedTracks().any())
+            return false;
+        mpv_node node {};
+        if (mpv_get_property(player.m_mpvLifecycle.handle(), "track-list", MPV_FORMAT_NODE, &node) < 0)
+            return false;
+        ParsedPlaybackTracks tracks = PlaybackTrackParser::parseTracks(&node);
+        mpv_free_node_contents(&node);
+        const bool listed = tracks.selectedAudioIndex >= 0;
+        PlaybackTrackParser::addSourceStreams(tracks, player.m_session);
+        PlaybackTrackState mpv;
+        mpv.applyParsedTracks(tracks);
+        return listed && player.audioTracks() == mpv.audioTracks() && player.subtitleTracks() == mpv.subtitleTracks()
+            && player.selectedAudioIndex() == mpv.selectedAudioIndex()
+            && player.selectedSubtitleIndex() == mpv.selectedSubtitleIndex();
     }
 };
 } // namespace Spool
