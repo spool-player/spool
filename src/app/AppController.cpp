@@ -268,6 +268,7 @@ AppController::AppController(
         qInfo() << "app: the source ended playback" << issue.value(QStringLiteral("code")).toString();
         showPlaybackFailure(issue.value(QStringLiteral("summary")).toString());
     });
+    connect(m_player, &PlayerController::pictureFailed, this, &AppController::showPlaybackFailure);
     connect(m_player, &PlayerController::visibleChanged, m_itemState,
         [this] { m_itemState->setRefreshHeld(m_player->visible()); });
     // Changes made elsewhere while the app was away may never be announced: a
@@ -519,7 +520,8 @@ AppController::AppController(
     // marked played and the next one started. Pick up where the stream broke
     // instead, holding the surface as a queue advance would.
     connect(m_player, &PlayerController::playbackInterrupted, this,
-        [this](const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute) {
+        [this](
+            const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute, bool paused) {
             if (itemId.isEmpty() || itemId != m_activePlaybackItem.id)
                 return;
             if (!m_activePlaybackLive && positionTicks > 0)
@@ -546,10 +548,10 @@ AppController::AppController(
             setPlaybackTransition(true);
             setPlaybackRetrying(true);
             setBusy(true, QStringLiteral("Reconnecting…"));
-            auto reconnect = [this, resumeItem, retryMute] {
+            auto reconnect = [this, resumeItem, retryMute, paused] {
                 Async::runScoped(
                     this,
-                    startPlayback(resumeItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex,
+                    startPlayback(resumeItem, paused, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex,
                         false, retryMute),
                     []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                     "interrupted playback resume");
@@ -2197,6 +2199,8 @@ void AppController::shutdown()
     m_playQueue->flushPersistence();
     m_playQueue->setPersistenceEnabled(false);
     cancelSleepTimer();
+    // Before the player stops, so that the others do not wait for this member.
+    m_group->leaveGroup();
     m_player->prepareForShutdown();
     m_prefetch->stop();
     m_libraryRetry.stop();
@@ -2206,7 +2210,9 @@ void AppController::shutdown()
 
 void AppController::finishReports(int timeoutMs)
 {
-    const auto busy = [this] { return m_player->reporter()->stopInFlight() || m_itemState->writesPending(); };
+    const auto busy = [this] {
+        return m_player->reporter()->stopInFlight() || m_itemState->writesPending() || m_group->leaveInFlight();
+    };
     if (!busy())
         return;
     QEventLoop loop;

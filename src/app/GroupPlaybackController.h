@@ -200,6 +200,11 @@ public:
     // `groupId` is scoped to its account, as refreshGroups() lists it.
     Q_INVOKABLE void joinGroup(const QString& groupId) override;
     Q_INVOKABLE void leaveGroup() override;
+    // Whether the server has yet to answer a leave.
+    bool leaveInFlight() const
+    {
+        return m_leavesInFlight > 0;
+    }
     Q_INVOKABLE void requestTogglePause() override;
     Q_INVOKABLE void requestSeek(double positionSeconds) override;
     Q_INVOKABLE void requestRelativeSeek(double deltaSeconds) override;
@@ -264,6 +269,7 @@ private:
     QVariantList m_groups;
     QSet<QString> m_loadingGroups;
     quint64 m_refreshGeneration = 0;
+    int m_leavesInFlight = 0;
     GroupClock m_clock;
     QTimer m_timeSyncTimer;
     QTimer m_commandTimer;

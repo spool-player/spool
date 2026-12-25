@@ -1,6 +1,7 @@
 #include "platform/PlatformPlaybackSurface.h"
 
 #include "platform/NativeAppWindow.h"
+#include "player/MpvCore.h"
 #include "player/MpvVideoItem.h"
 
 #include <QDebug>
@@ -49,10 +50,11 @@ QString platformPlaybackBackendName(bool embeddedVideo)
 }
 
 bool configurePlatformMpvSurface(
-    mpv_handle *handle, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage)
+    MpvCore& core, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage)
 {
     if (!needsVideoSurface || embeddedVideo)
         return true;
+    mpv_handle *handle = core.handle();
     if (setRequiredProperty(handle, "vo-starfish-window-id", window.windowId().toUtf8())
         && setRequiredProperty(handle, "vo-starfish-window-width", QByteArray::number(window.width()))
         && setRequiredProperty(handle, "vo-starfish-window-height", QByteArray::number(window.height()))) {
@@ -62,8 +64,8 @@ bool configurePlatformMpvSurface(
     return false;
 }
 
-bool attachPlatformMpvSurface(mpv_handle *handle, bool needsVideoSurface, bool embeddedVideo, QObject& context,
-    std::function<void(const QString&)> errorHandler, QString& errorMessage)
+bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVideoSurface, bool embeddedVideo,
+    QObject& context, std::function<void(const QString&)> errorHandler, QString& errorMessage)
 {
     if (!needsVideoSurface || !embeddedVideo)
         return true;
@@ -77,7 +79,7 @@ bool attachPlatformMpvSurface(mpv_handle *handle, bool needsVideoSurface, bool e
     QObject::disconnect(g_renderErrorConnection);
     g_renderErrorConnection = QObject::connect(videoItem, &MpvVideoItem::renderError, &context,
         [errorHandler = std::move(errorHandler)](const QString& message) { errorHandler(message); });
-    videoItem->setMpvHandle(handle);
+    videoItem->setMpvHandle(core);
     return true;
 }
 
@@ -102,12 +104,17 @@ void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QOb
     });
 }
 
-bool releasePlatformMpvSurface(bool embeddedVideo)
+void releasePlatformMpvSurface(bool embeddedVideo)
 {
     if (!embeddedVideo)
-        return true;
-    auto *videoItem = MpvVideoItem::instance();
-    return !videoItem || videoItem->releaseMpvHandle();
+        return;
+    if (auto *videoItem = MpvVideoItem::instance())
+        videoItem->releaseMpvHandle();
+}
+
+bool platformVideoSurfaceThere()
+{
+    return true;
 }
 
 bool applyPlatformSubtitlePreload(

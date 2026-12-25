@@ -234,6 +234,8 @@ set(SPOOL_PLATFORM_SOURCES
 set(SPOOL_PLAYER_SOURCES
     src/player/AndroidZeroCopyPolicy.cpp
     src/player/AndroidZeroCopyPolicy.h
+    src/player/MpvCore.cpp
+    src/player/MpvCore.h
     src/player/MpvLifecycle.cpp
     src/player/MpvLifecycle.h
     src/player/MpvOptionProfile.cpp
@@ -1219,7 +1221,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         playback-position-tracker tests/player/PlaybackPositionTrackerTest.cpp
         audio-route-lookup tests/platform/AudioRouteLookupTest.cpp
         audio-sync-policy tests/player/AudioSyncPolicyTest.cpp
+        android-direct-output tests/player/AndroidDirectOutputTest.cpp
         android-zero-copy-policy tests/player/AndroidZeroCopyPolicyTest.cpp
+        mpv-core tests/player/MpvCoreTest.cpp
         mpv-option-profile tests/player/MpvOptionProfileTest.cpp
         render-target-profile tests/player/RenderTargetProfileTest.cpp
         playback-failure-policy tests/player/PlaybackFailurePolicyTest.cpp
@@ -1553,6 +1557,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_E2E_SOURCES tests/TestRunner.cpp tests/CrashReport.cpp tests/QmlTestRunner.cpp
         tests/ExtensionIntegration.h tests/ArtworkIntegration.h tests/HomeSearchFixture.h
         tests/player/MpvVideoItemTest.cpp tests/player/MpvFullscreenTest.cpp tests/player/PlayerControllerTest.cpp
+        tests/player/PlayerQuitHiddenTest.cpp
         tests/player/PlayerSetupBenchmark.cpp tests/e2e/AppJourneyTest.cpp tests/e2e/AppJourneyEmbyTest.cpp
         tests/e2e/AppJourneyQuitCrashTest.cpp
         tests/e2e/MediaBrowserFixture.cpp)
@@ -1808,6 +1813,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         find_package(Threads REQUIRED)
         add_executable(mpv-lifecycle-tests
             tests/player/MpvLifecycleTest.cpp
+            src/player/MpvCore.cpp
             src/player/MpvLifecycle.cpp)
         target_include_directories(mpv-lifecycle-tests PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/src"

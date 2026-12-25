@@ -92,6 +92,8 @@ public:
 export function createSource(configuration, host) {
     const actions = [];
     let refusing = false;
+    let heldLeave = null;
+    let releaseHeldLeave = null;
     let held = false;
     let heldGroups = false;
     let groupItems = [{id: 'room', name: 'Movie night', participants: ['Alice']}];
@@ -115,7 +117,12 @@ export function createSource(configuration, host) {
         },
         groupJoin() { return {}; },
         groupCreate() { return {}; },
-        groupLeave() { actions.push({action: 'leave'}); return {}; },
+        groupLeave() {
+            const leave = () => { actions.push({action: 'leave'}); return {}; };
+            return heldLeave ? heldLeave.then(leave) : leave();
+        },
+        holdLeave() { heldLeave = new Promise(resolve => releaseHeldLeave = resolve); return {}; },
+        releaseLeave() { releaseHeldLeave(); return {}; },
         groupSend(args) {
             actions.push(args);
             if (refusing) throw new Error('http_403');
@@ -581,6 +588,23 @@ void appRemoteAppendGoesToGroup()
         "a remote add-to-queue in a group is the group's to apply");
 }
 
+// Quitting tells the group, and waits for the server to hear it.
+void quittingLeavesTheGroup()
+{
+    Fixture f;
+    f.group.reset();
+    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    app.group()->joinGroup(f.hub->scoped(f.account, QStringLiteral("room")));
+    waitUntil([&] { return app.group()->enabled(); }, "app group joins");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdLeave")));
+    app.shutdown();
+    app.finishReports(50);
+    require(f.actionCount(QStringLiteral("leave")) == 0, "a server that does not answer cannot hold the app open");
+    QTimer::singleShot(100, &app, [&f] { QCoro::waitFor(f.hub->call(f.account, QStringLiteral("releaseLeave"))); });
+    app.finishReports(20000);
+    require(f.actionCount(QStringLiteral("leave")) == 1, "quitting waits for the group to hear it");
+}
+
 void lateQueueAndDestruction()
 {
     Fixture f;
@@ -626,6 +650,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     appRoutesRepeatAndSuppressesSleep();
     groupRestartOfThePlayingItem();
     appRemoteAppendGoesToGroup();
+    quittingLeavesTheGroup();
     lateQueueAndDestruction();
     std::cout
         << "group-playback-controller: lifecycle, commands, queues, drift, group policy and local policy passed\n";

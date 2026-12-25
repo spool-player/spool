@@ -1,4 +1,5 @@
 #include "player/MpvVideoItem.h"
+#include "player/MpvCore.h"
 
 #include "platform/PlatformDisplayOutput.h"
 #include "player/MpvOptionProfile.h"
@@ -20,7 +21,6 @@
 #endif
 #include <QSurfaceFormat>
 #include <QTemporaryFile>
-#include <QThread>
 #include <QTimer>
 #include <algorithm>
 #include <atomic>
@@ -31,7 +31,9 @@
 #include <clocale>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <new>
 
 extern "C" {
@@ -264,6 +266,18 @@ SPOOL_TEST_MAIN("mpv-video-item")
 #ifdef Q_OS_ANDROID
     QSurfaceFormat::setDefaultFormat(format);
 #endif
+    // The core lends this out until mpv is gone. The renderer goes with the
+    // window, and the application waits for the core that it kept.
+    struct HiddenCore {
+        std::weak_ptr<int> lent;
+        ~HiddenCore()
+        {
+            if (!lent.expired()) {
+                std::fprintf(stderr, "the mpv core outlived the application\n");
+                std::_Exit(1);
+            }
+        }
+    } hiddenCore;
     QGuiApplication app(argc, argv);
     const QDir fonts(SpoolTests::fixturePath("qml/fonts"));
     if (!fonts.exists()) {
@@ -292,10 +306,6 @@ SPOOL_TEST_MAIN("mpv-video-item")
     QObject::connect(window.contentItem(), &QQuickItem::widthChanged, &videoItem, fitSurface);
     QObject::connect(window.contentItem(), &QQuickItem::heightChanged, &videoItem, fitSurface);
     fitSurface();
-    std::atomic_bool threadedRendering { false };
-    QObject::connect(
-        &window, &QQuickWindow::beforeRendering, &videoItem,
-        [&] { threadedRendering = QThread::currentThread() != app.thread(); }, Qt::DirectConnection);
 #ifdef Q_OS_WIN
     std::atomic_bool cpuOpenGLProven { false };
     QObject::connect(
@@ -422,14 +432,14 @@ SPOOL_TEST_MAIN("mpv-video-item")
         }
 
         videoItem.setRenderBackend(qgetenv("SPOOL_TEST_RENDER_BACKEND"));
-        videoItem.setMpvHandle(handle);
+        auto core = Spool::MpvCore::own(handle);
+        videoItem.setMpvHandle(core);
         if (!videoItem.waitForRenderContext()) {
             std::fprintf(stderr, "render context was not ready before media load\n");
             const QImage frame = captureItem();
             if (!frame.isNull())
                 frame.save(QDir::tempPath() + QStringLiteral("/mpv-video-item-failure.png"));
-            if (videoItem.releaseMpvHandle())
-                mpv_terminate_destroy(handle);
+            videoItem.releaseMpvHandle();
             return 1;
         }
 
@@ -438,7 +448,6 @@ SPOOL_TEST_MAIN("mpv-video-item")
         if (mpv_command(handle, command) < 0) {
             std::fprintf(stderr, "failed to load test video\n");
             videoItem.releaseMpvHandle();
-            mpv_terminate_destroy(handle);
             return 1;
         }
 
@@ -539,8 +548,7 @@ SPOOL_TEST_MAIN("mpv-video-item")
         nestedReleaseTimer.start(0);
         const bool released = videoItem.releaseMpvHandle();
         QCoreApplication::processEvents();
-        if (released && nestedRelease)
-            mpv_terminate_destroy(handle);
+        core.reset();
         if (!rendered || !upright || !released || !nestedRelease || !neutralOsd
 #if SPOOL_MPV_ITEM_RHI
             || !sdrTarget
@@ -570,22 +578,62 @@ SPOOL_TEST_MAIN("mpv-video-item")
         std::memset(storage, 0xbf, sizeof(storage));
         window.grabWindow();
     }
+    // What goes wrong while one film is drawn must not end the next one.
+    {
+        Spool::MpvVideoItem item;
+        int errors = 0;
+        QObject::connect(&item, &Spool::MpvVideoItem::renderError, &item, [&] { ++errors; });
+        const auto attach = [&] {
+            item.setMpvHandle(Spool::MpvCore::own(mpv_create()));
+            return item.takePendingHandle().serial;
+        };
+        const quint64 previous = attach();
+        const quint64 current = attach();
+        item.reportRenderError(previous, QStringLiteral("previous"));
+        const int fromPrevious = errors;
+        item.reportRenderError(current, QStringLiteral("current"));
+        if (fromPrevious != 0 || errors != 1) {
+            std::fprintf(stderr, "render errors: previous film=%d both=%d\n", fromPrevious, errors);
+            return 1;
+        }
+    }
     // A hidden window draws no frame to free the render context in, and mpv
-    // aborts when its core goes first. Qt's single-threaded render loop keeps
-    // the scene graph of a hidden window, so there only a frame can free it.
-    if (threadedRendering) {
+    // aborts when its core goes first. The renderer then keeps the core until
+    // the window draws again or, the second time here, goes itself.
+    for (const bool drawsAgain : { true, false }) {
+        // Qt cannot show a hidden Vulkan window again on Wayland, where its
+        // swapchain keeps the surface busy.
+        if (drawsAgain && api == "vulkan")
+            continue;
         mpv_handle *handle = mpv_create();
         if (!handle || mpv_set_option_string(handle, "vo", "libmpv") < 0 || mpv_initialize(handle) < 0)
             return 1;
-        videoItem.setMpvHandle(handle);
+        auto core = Spool::MpvCore::own(handle);
+        const std::weak_ptr<Spool::MpvCore> owned = core;
+        const auto lent = std::make_shared<int>();
+        hiddenCore.lent = lent;
+        core->keep(lent);
+        videoItem.setMpvHandle(std::move(core));
         const bool attached = videoItem.waitForRenderContext();
         window.hide();
-        const bool released = videoItem.releaseMpvHandle(1000);
-        if (!attached || !released || videoItem.m_renderLink->context.load()) {
-            std::fprintf(stderr, "hidden window: attached=%d released=%d\n", attached, released);
+        while (window.isExposed())
+            QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+        // Runs if the release waits, which it does in an event loop.
+        bool waited = false;
+        QMetaObject::invokeMethod(&window, [&] { waited = true; }, Qt::QueuedConnection);
+        const bool released = videoItem.releaseMpvHandle();
+        const bool waitedForFrame = waited;
+        QCoreApplication::sendPostedEvents(&window);
+        const bool kept = !owned.expired();
+        if (drawsAgain) {
+            window.show();
+            waitForPresentedFrame([&](const QImage&) { return owned.expired(); });
+        }
+        if (!attached || released || waitedForFrame || !kept || owned.expired() != drawsAgain) {
+            std::fprintf(stderr, "hidden window: attached=%d released=%d waited=%d kept=%d let go=%d\n", attached,
+                released, waitedForFrame, kept, owned.expired());
             return 1;
         }
-        mpv_terminate_destroy(handle);
     }
 #ifdef Q_OS_WIN
     if (qEnvironmentVariable("SPOOL_TEST_RENDER_BACKEND") == "opengl" && !cpuOpenGLProven.load()) {

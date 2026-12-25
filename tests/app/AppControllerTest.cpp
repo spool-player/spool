@@ -2317,7 +2317,7 @@ void groupOwnsPlaybackRetry()
     require(f.retryMessage().isEmpty(), "joining the group dismisses a previous solo retry");
     f.app->retryPlayback();
     require(!f.busy() && !f.app->playbackRetrying(), "group playback cannot be retried independently");
-    emit f.player->playbackInterrupted(f.scoped("m1"), 150'000'000, true, std::nullopt);
+    emit f.player->playbackInterrupted(f.scoped("m1"), 150'000'000, true, std::nullopt, false);
     require(!f.app->playbackRetrying() && f.retryMessage().isEmpty() && f.errorToasts == 2,
         "group interruptions show a plain error without a local retry");
 }
