@@ -215,6 +215,11 @@ public:
         return m_fileLoaded && m_seekDispatchReady;
     }
     double positionSeconds() const;
+    Q_INVOKABLE double bufferedUntil() const
+    {
+        return m_sessionActive && !m_seeking && m_networkBufferSeconds > 0 ? positionSeconds() + m_networkBufferSeconds
+                                                                           : 0;
+    }
     double estimatedPositionSeconds() const;
     double durationSeconds() const;
     bool positionAdvancing() const;

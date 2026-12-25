@@ -102,7 +102,19 @@ Item {
             syncPlayMenu.item.activate()
     }
 
+    function selectTimeRow(index) {
+        menuList.currentIndex = index
+        menuList.positionViewAtIndex(index, ListView.Contain)
+    }
+
     function routeMenuKey(key, repeat) {
+        if (overlay.menuKind === "goTo") {
+            overlay.firstDigit = -1
+            if (InputKeys.isHorizontal(key) && menuList.currentIndex < 3) {
+                overlay.editTime(menuList.currentIndex, key === Qt.Key_Left ? -1 : 1)
+                return true
+            }
+        }
         const action = overlay.debugAction(menuList.currentIndex)
         if (action === "speed" && InputKeys.isHorizontal(key)) {
             overlay.adjustPlaybackSpeed(key === Qt.Key_Left ? -1 : 1)
@@ -723,7 +735,7 @@ Item {
             const stepperW = Math.max(Metrics.touchTargetPx, Metrics.scaled(34)) * 2 + Math.max(Metrics.touchTargetPx,
                                                                                                 Metrics.scaled(54))
                   + Metrics.scaled(12)
-            let widest = root.dp(220)
+            let widest = root.overlay.menuKind === "goTo" ? Metrics.scaled(340) : root.dp(220)
             for (let i = 0; i < options.length; ++i) {
                 const label = String(root.overlay.menuLabel(options[i]) || "")
                 const detail = String(root.overlay.menuDetail(i) || "")
@@ -854,14 +866,16 @@ Item {
                         Accessible.checked: checked
                         Accessible.onPressAction: root.overlay.activateMenuItem(index)
                         highlighted: menuList.currentIndex === index
-                        stepperVisible: rowDebugAction === "speed" || rowDebugAction === "volume"
-                        stepperEnabled: rowDebugAction === "speed" ? !root.overlay.syncPlayActive :
-                                                                     root.overlay.appVolumeAvailable
-                        stepperText: rowDebugAction === "volume" ? (root.overlay.hasPlayer ? Math.round(
-                                                                                                 root.overlay.player.volume)
-                                                                                             + "%" : "100%") :
-                                                                   root.overlay.formatPlaybackSpeed(
-                                                                       root.overlay.player.effectivePlaybackSpeed)
+                        readonly property bool timeField: root.overlay.menuKind === "goTo" && index < 3
+                        stepperVisible: timeField || rowDebugAction === "speed" || rowDebugAction === "volume"
+                        stepperEnabled: timeField || (rowDebugAction === "speed" ? !root.overlay.syncPlayActive :
+                                                                                   root.overlay.appVolumeAvailable)
+                        stepperText: timeField ? String(root.overlay.jumpTime[index]).padStart(2, "0") : rowDebugAction
+                                                 === "volume" ? (root.overlay.hasPlayer ? Math.round(
+                                                                                              root.overlay.player.volume)
+                                                                                          + "%" : "100%") :
+                                                                root.overlay.formatPlaybackSpeed(
+                                                                    root.overlay.player.effectivePlaybackSpeed)
                         stepperEditText: Number(root.overlay.player.effectivePlaybackSpeed || 1).toFixed(2)
                         stepperEditable: rowDebugAction === "speed" && root.overlay.desktopControlsAvailable
                         onStepperAccepted: text => {
@@ -871,14 +885,18 @@ Item {
                         }
                         onDecreaseRequested: {
                             menuList.currentIndex = index
-                            if (rowDebugAction === "volume")
+                            if (timeField)
+                                root.overlay.editTime(index, -1)
+                            else if (rowDebugAction === "volume")
                                 root.overlay.adjustAppVolume(-1)
                             else
                                 root.overlay.adjustPlaybackSpeed(-1)
                         }
                         onIncreaseRequested: {
                             menuList.currentIndex = index
-                            if (rowDebugAction === "volume")
+                            if (timeField)
+                                root.overlay.editTime(index, 1)
+                            else if (rowDebugAction === "volume")
                                 root.overlay.adjustAppVolume(1)
                             else
                                 root.overlay.adjustPlaybackSpeed(1)

@@ -220,6 +220,10 @@ TestCase {
         property bool muted: false
         property double positionSeconds: 15
         property double durationSeconds: 90
+        property double bufferedEnd: 0
+        function bufferedUntil() {
+            return bufferedEnd
+        }
         property double activeSegmentEndSeconds: 30
         property string activeSegmentType: "Intro"
         property real playbackSpeed: 1
@@ -1585,6 +1589,71 @@ TestCase {
         verify(!overlay.debugOptions.some(o => o.action === "shuffle"), "group session hides Shuffle")
     }
 
+    function test_goToTime() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        player.durationSeconds = 4000
+        function openTime() {
+            overlay.openMenu("debug")
+            const row = overlay.menuOptions.findIndex(o => o.action === "goTo")
+            verify(row >= 0)
+            overlay.activateMenuItem(row)
+            tryCompare(overlay, "menuKind", "goTo")
+            wait(1)
+        }
+        openTime()
+        for (const digit of "010230")
+            verify(overlay.routeKey(Qt.Key_0 + Number(digit), "press", false, Qt.NoModifier))
+        overlay.activate()
+        compare(player.positionSeconds, 3750)
+        openTime()
+        overlay.routeKey(Qt.Key_Right, "press", false)
+        for (let i = 0; i < 3; ++i)
+            overlay.routeKey(Qt.Key_Down, "press", false)
+        overlay.activate()
+        compare(player.positionSeconds, 4000)
+        overlay.openMenu("debug")
+        overlay.activateMenuItem(overlay.menuOptions.findIndex(o => o.action === "beginning"))
+        compare(player.positionSeconds, 0)
+        player.live = true
+        player.seekable = false
+        verify(!overlay.debugOptions.some(o => ["goTo", "beginning"].includes(o.action)))
+    }
+
+    function test_goToByTouch() {
+        const previous = Platform.touchscreen
+        try {
+            Platform.touchscreen = true
+            ThemeModule.Metrics.coarsePointer = true
+            ThemeModule.Metrics.viewportWidth = testCase.width = 412
+            ThemeModule.Metrics.viewportHeight = testCase.height = 915
+            ThemeModule.Metrics.zoomPercent = 150
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            overlay.openMenu("goTo")
+            const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
+            tryVerify(() => menu.itemAtIndex(3) !== null)
+            const plus = findChild(menu.itemAtIndex(1), "menuRowStepperIncrease")
+            verify(plus.width >= 48 && plus.height >= 48)
+            mouseClick(plus)
+            compare(overlay.jumpTime[1], 1)
+            mouseClick(menu.itemAtIndex(3))
+            tryCompare(player, "positionSeconds", 60)
+        } finally {
+            Platform.touchscreen = previous
+        }
+    }
+
+    function test_bufferedRange() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.showControls("timeline")
+        const range = findChild(overlay, "bufferedRange")
+        verify(range && !range.visible)
+        player.bufferedEnd = 45
+        tryVerify(() => range.visible, 2000)
+        fuzzyCompare(range.x + range.width, range.parent.width / 2, 1)
+        player.bufferedEnd = 0
+        tryVerify(() => !range.visible, 2000)
+    }
+
     function test_sleepChoicesAndRunningTimer() {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         overlay.openMenu("sleep")
@@ -1921,6 +1990,20 @@ TestCase {
         }
 
         try {
+            for (const [w, h, tv, touch] of [[412, 915, false, true], [1920, 1080, true, false]]) {
+                for (const zoom of [100, 150]) {
+                    capture("go-to-" + w + "-" + zoom, w, h, zoom, tv, touch, function (ov) {
+                        player.durationSeconds = 7200
+                        player.bufferedEnd = 4050
+                        player.positionSeconds = 2210
+                        ov.openMenu("goTo")
+                        ov.jumpTime = [1, 2, 30]
+                    })
+                }
+            }
+            player.durationSeconds = 90
+            player.positionSeconds = 15
+            player.bufferedEnd = 0
             // Item 2 & 3: Touch & TV settings menus with Volume, Mute, Shuffle
             capture("menu-touch-412x915", 412, 915, 100, false, true, function (ov) {
                 player.volume = 80

@@ -173,6 +173,27 @@ Item {
         color: Theme.borderStrong
 
         Rectangle {
+            id: buffered
+            objectName: "bufferedRange"
+            property double until: 0
+            x: track.width * root.ratio
+            width: root.duration > 0 ? Math.max(0, track.width * Math.min(1, until / root.duration) - x) : 0
+            height: parent.height
+            visible: width > 0 && sample.running
+            color: Theme.textSecondary
+            opacity: 0.62
+
+            Timer {
+                id: sample
+                running: track.visible && !root.liveMode && root.hasPlayer && root.overlay.controlsVisible
+                interval: 1000
+                triggeredOnStart: true
+                repeat: true
+                onTriggered: buffered.until = root.overlay.player.bufferedUntil?.() || 0
+            }
+        }
+
+        Rectangle {
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom

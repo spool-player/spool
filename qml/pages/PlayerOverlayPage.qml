@@ -20,6 +20,8 @@ FocusScope {
     readonly property bool chaptersAvailable: hasPlayer && canSeek && player.hasChapters
     readonly property string defaultZone: canSeek ? "timeline" : "actions"
     onCanSeekChanged: {
+        if (!canSeek && menuKind === "goTo")
+            closeMenu()
         if (!canSeek && focusZone === "timeline") {
             input.reset()
             remoteScrubbing = false
@@ -61,6 +63,22 @@ FocusScope {
     property string focusZone: "timeline"
     property int actionIndex: 1
     property string menuKind: ""
+    property var jumpTime: [0, 0, 0]
+    property int firstDigit: -1
+    readonly property int jumpSeconds: jumpTime[0] * 3600 + jumpTime[1] * 60 + jumpTime[2]
+
+    function editTime(index, step, digit = -1) {
+        const next = jumpTime.slice()
+        const limit = index === 0 ? 99 : 59
+        const value = digit < 0 ? next[index] + step : Math.max(0, firstDigit) * 10 + digit
+        next[index] = Math.max(0, Math.min(limit, value))
+        jumpTime = next
+        const advance = digit >= 0 && (firstDigit >= 0 || digit * 10 > limit)
+        firstDigit = advance ? -1 : digit
+        if (advance)
+            chrome.selectTimeRow(index + 1)
+    }
+
     property bool audioSyncVisible: false
     property bool subtitleSettingsVisible: false
     property bool subtitleSettingsLoaded: false
@@ -326,6 +344,14 @@ FocusScope {
                         "action": "speed",
                         "label": "Playback speed"
                     })
+        if (canSeek)
+            values.push({
+                            "action": "goTo",
+                            "label": qsTr("Go to…")
+                        }, {
+                            "action": "beginning",
+                            "label": qsTr("Play from the beginning")
+                        })
         if (appVolumeAvailable) {
             values.push({
                             "action": "volume",
@@ -416,6 +442,8 @@ FocusScope {
     }
     property int sourceOptionsRequest: 0
     readonly property var menuOptions: {
+        if (menuKind === "goTo")
+            return [qsTr("Hours"), qsTr("Minutes"), qsTr("Seconds"), qsTr("Go")]
         if (menuKind === "picture")
             return pictureOptions
         if (menuKind === "secondary")
@@ -750,6 +778,8 @@ FocusScope {
     }
 
     function menuTitle() {
+        if (menuKind === "goTo")
+            return qsTr("Go to…")
         if (menuKind === "picture")
             return qsTr("Picture size")
         if (menuKind === "secondary")
@@ -789,6 +819,8 @@ FocusScope {
     }
 
     function menuDetail(index) {
+        if (menuKind === "goTo" && index === 3)
+            return formatClock(clampSeconds(jumpSeconds))
         if (menuKind === "quality")
             return String(qualityOptions[index] && qualityOptions[index].detail || "")
         if (menuKind === "source") {
@@ -927,7 +959,15 @@ FocusScope {
 
     function activateMenuItem(index) {
         const kind = menuKind
-        if (kind === "picture" && menuOptions[index])
+        if (kind === "goTo") {
+            if (index < 3) {
+                firstDigit = -1
+                chrome.selectTimeRow(index + 1)
+                return
+            }
+            if (canSeek)
+                seekTo(jumpSeconds)
+        } else if (kind === "picture" && menuOptions[index])
             player.setPictureMode(menuOptions[index].mode)
         else if (kind === "secondary" && menuOptions[index])
             player.selectSecondarySubtitle(menuOptions[index].track)
@@ -974,6 +1014,18 @@ FocusScope {
                 return
             }
             menuKind = ""
+            if (action === "goTo" && canSeek) {
+                const at = Math.floor(positionSeconds())
+                jumpTime = [Math.floor(at / 3600), Math.floor(at / 60) % 60, at % 60]
+                firstDigit = -1
+                openMenu(action)
+                return
+            }
+            if (action === "beginning" && canSeek) {
+                seekTo(0)
+                showControls("timeline")
+                return
+            }
             if (action === "queue") {
                 openQueuePanel()
                 return
@@ -1539,6 +1591,12 @@ FocusScope {
             return queuePanel.routeKey(key, phase, repeat)
         if (syncPlayMenuOpen && InputKeys.isDirection(key))
             return phase === "press" ? chrome.routeSyncPlayMenuKey(key, repeat) : true
+        if (menuKind === "goTo" && key >= Qt.Key_0 && key <= Qt.Key_9) {
+            const row = chrome.menuCurrentIndex()
+            if (!repeat && phase === "press" && row >= 0 && row < 3)
+                editTime(row, 0, key - Qt.Key_0)
+            return true
+        }
         if (menuKind.length > 0 && InputKeys.isDirection(key))
             return phase === "press" ? chrome.routeMenuKey(key, repeat) : true
         if (audioSyncVisible && InputKeys.isDirection(key))
