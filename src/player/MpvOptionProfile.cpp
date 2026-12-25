@@ -850,24 +850,15 @@ bool MpvOptionProfile::choosesMarkedSubtitles(const SubtitlePreferences& prefere
     return preferences.mode.isEmpty() || preferences.mode == QLatin1String("Default");
 }
 
-double MpvOptionProfile::subtitleViewportScale(int viewportWidth, int viewportHeight)
+SubtitleViewport::SubtitleViewport(int width, int height, int bottomClearance)
 {
-    if (viewportWidth <= 0 || viewportHeight <= 0)
-        return 1.0;
-    const double wideHeight = viewportWidth * 9.0 / 16.0;
-    if (viewportHeight <= wideHeight)
-        return 1.0;
-    const double minHeight = 18.0 * 720.0 / SubtitleTextStyle::fontSize;
-    return std::min<double>(viewportHeight, std::max(wideHeight, minHeight)) / viewportHeight;
-}
-
-int MpvOptionProfile::subtitleVerticalPosition(int basePosition, int viewportHeight, int bottomClearance, bool dual)
-{
-    const int resting = dual ? qMax(75, qBound(0, basePosition, 100)) : qBound(0, basePosition, 100);
-    if (viewportHeight <= 0 || bottomClearance <= 0)
-        return resting;
-    const int cleared = static_cast<int>(std::floor(100.0 * (viewportHeight - bottomClearance) / viewportHeight));
-    return qMin(resting, qMax(dual ? 35 : 25, cleared));
+    if (width <= 0 || height <= 0)
+        return;
+    // No larger than in a 16:9 window of this width, but at least 18 dp.
+    const double tallest = qMax(width * 9.0 / 16.0, 18.0 * 720.0 / SubtitleTextStyle::fontSize);
+    textScale = qMin(100, qRound(100.0 * tallest / height));
+    if (bottomClearance > 0)
+        lowestPosition = qMax(25, 100 * (height - bottomClearance) / height);
 }
 
 std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferences& preferences, bool subtitlesEnabled,
@@ -898,13 +889,12 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferenc
     const QByteArray disabledColor = QByteArrayLiteral("#00000000");
     // Scale libass text geometry rather than sub-scale so PGS image subtitles
     // keep their picture-relative size while viewer scale still multiplies text.
-    const double viewportScale = subtitleViewportScale(viewport.width, viewport.height);
-    const bool compactViewport = viewportScale < 0.999;
     const auto scaled = [&](auto value) {
-        return compactViewport ? QByteArray::number(value * viewportScale, 'f', 2) : QByteArray::number(value);
+        return viewport.textScale < 100 ? QByteArray::number(value * viewport.textScale / 100.0, 'f', 2)
+                                        : QByteArray::number(value);
     };
-    const int verticalPosition
-        = subtitleVerticalPosition(style.verticalPosition, viewport.height, viewport.bottomClearance, dual);
+    const int verticalPosition = dual ? qMin(qMax(75, style.verticalPosition), qMax(35, viewport.lowestPosition))
+                                      : qMin(style.verticalPosition, viewport.lowestPosition);
 
     std::vector<MpvOption> options {
         { "sid", !subtitlesEnabled || noSubtitles ? QByteArrayLiteral("no") : QByteArrayLiteral("auto") },
@@ -932,7 +922,7 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferenc
         { "sub-scale-with-window", "yes" },
         // mpv sizes styled ASS by the window or by the picture, nothing between.
         // Near 16:9 the window is the closer of the two.
-        { "sub-ass-scale-with-window", mpvBool(viewportScale >= 0.8) },
+        { "sub-ass-scale-with-window", mpvBool(viewport.textScale >= 80) },
         { "sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) },
         { "sub-gauss", "0.0" },
         { "sub-sdf-softness", bitmapSoftness },

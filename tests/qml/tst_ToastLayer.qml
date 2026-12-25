@@ -36,6 +36,7 @@ TestCase {
         toast = createTemporaryObject(toastComponent, testCase)
         verify(toast)
         announcements.clear()
+        failedPage.loadErrorText = ""
     }
 
     function checkAnnouncement(index, message, politeness) {
@@ -306,19 +307,25 @@ TestCase {
         compare(toast.message, "Signed in")
     }
 
+    QtObject {
+        id: failedPage
+        property string loadErrorText: ""
+    }
+
     function test_toastGivesWayToTheSameErrorOnThePage() {
         const sentence = "Spool could not complete this action. Try again."
 
+        toast.page = failedPage
         // The source reports the failure just before the page shows it.
         toast.show(sentence, 0, true)
-        toast.pageError = sentence
+        failedPage.loadErrorText = sentence
         compare(toast.message, "")
 
         // Also while it still waits behind another message.
-        toast.pageError = ""
+        failedPage.loadErrorText = ""
         toast.show("Signed in")
         toast.show(sentence, 0, true)
-        toast.pageError = sentence
+        failedPage.loadErrorText = sentence
         compare(toast.message, "Signed in")
         toast.showNext()
         compare(toast.message, "")
@@ -328,9 +335,38 @@ TestCase {
         compare(toast.message, sentence)
         toast.showNext()
 
-        toast.pageError = ""
+        failedPage.loadErrorText = ""
         toast.show("Could not save watch history.", 0, true)
-        toast.pageError = sentence
+        failedPage.loadErrorText = sentence
         compare(toast.message, "Could not save watch history.")
+    }
+
+    function test_comingBackToTheFailedPageKeepsNewerErrors() {
+        const sentence = "Spool could not complete this action. Try again."
+        failedPage.loadErrorText = sentence
+        toast.page = failedPage
+        toast.app = fakeApp
+        for (const away of ["page", "pageCovered"]) {
+            toast[away] = away === "page" ? null : true
+            fakeApp.playbackRetryMessage = sentence
+            compare(toast.actionText, "Try again")
+            toast[away] = away === "page" ? failedPage : false
+            compare(toast.actionText, "Try again", away)
+            fakeApp.playbackRetryMessage = ""
+            compare(toast.message, "")
+
+            toast[away] = away === "page" ? null : true
+            toast.show(sentence, 0, true)
+            toast[away] = away === "page" ? failedPage : false
+            compare(toast.message, sentence, away)
+            toast.showNext()
+        }
+
+        // Not even a page failing now takes the film's "Try again" away.
+        failedPage.loadErrorText = ""
+        fakeApp.playbackRetryMessage = sentence
+        failedPage.loadErrorText = sentence
+        compare(toast.actionText, "Try again")
+        fakeApp.playbackRetryMessage = ""
     }
 }

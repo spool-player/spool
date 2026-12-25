@@ -14,10 +14,9 @@ Item {
     property bool playbackNotice: false
     property bool retryInPlayer: false
     property var fallbackTarget: null
-    // What the page on screen says itself. Its source reports the same failure
-    // just before, so that toast goes when the page's own message comes up.
-    property string pageError: ""
-    onPageErrorChanged: dismissErrors(entry => entry.isError && entry.text === pageError)
+    // The page on screen, and whether the player hides it.
+    property var page: null
+    property bool pageCovered: false
     property bool actionFocused: retryActionVisible
     readonly property bool retryActionVisible: playbackNotice && actionText.length > 0
     property var app: typeof App !== "undefined" ? App : null
@@ -171,11 +170,11 @@ Item {
 
     function dismissErrors(superseded) {
         pending = pending.filter(entry => !superseded(entry))
-        if (message.length > 0 && superseded({
-                                                 "text": message,
-                                                 "isError": isError,
-                                                 "pageScoped": pageScoped
-                                             })) {
+        if (message.length > 0 && !actionText && superseded({
+                                                                "text": message,
+                                                                "isError": isError,
+                                                                "pageScoped": pageScoped
+                                                            })) {
             timer.stop()
             message = ""
             isError = false
@@ -196,6 +195,17 @@ Item {
         }
         function onPageErrorToast(message) {
             root.show(message, 0, true, true)
+        }
+    }
+
+    // A source reports a failure just before the page shows it: that toast goes
+    // as the page's message comes up. Coming back to the page is no new failure.
+    Connections {
+        target: root.page
+        ignoreUnknownSignals: true
+        function onLoadErrorTextChanged() {
+            if (!root.pageCovered)
+                root.dismissErrors(entry => entry.isError && entry.text === root.page.loadErrorText)
         }
     }
 

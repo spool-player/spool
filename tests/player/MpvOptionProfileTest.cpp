@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <set>
 
 extern "C" {
 #include <mpv/client.h>
@@ -927,21 +928,21 @@ SPOOL_TEST_MAIN("mpv-option-profile")
         base.scalePercent = 100;
         base.verticalPosition = 95;
         for (const auto& c : cases) {
-            const double scale = MpvOptionProfile::subtitleViewportScale(c.width, c.height);
+            const int scale = SubtitleViewport(c.width, c.height, 0).textScale;
             const auto opts = MpvOptionProfile::subtitleOptions(base, true, false, false, { c.width, c.height, 0 });
             const double fontSize = valueFor(opts, "sub-font-size").toDouble();
             const double renderedDp = fontSize * (static_cast<double>(c.height) / 720.0);
-            require(std::abs(renderedDp - c.expectedDpAt100) < 0.25,
+            require(std::abs(renderedDp - c.expectedDpAt100) < 0.5,
                 (QByteArray("unexpected rendered subtitle dp for ") + c.name).constData());
             require(valueFor(opts, "sub-scale") == "1.00",
                 (QByteArray("sub-scale must stay untouched for PGS on ") + c.name).constData());
             require(valueFor(opts, "sub-scale-by-window") == "yes" && valueFor(opts, "sub-scale-with-window") == "yes",
                 (QByteArray("window scaling flags stay consistent on ") + c.name).constData());
             // mpv offers styled ASS only the window's height or the picture's.
-            require(valueFor(opts, "sub-ass-scale-with-window") == (scale < 0.8 ? "no" : "yes"),
+            require(valueFor(opts, "sub-ass-scale-with-window") == (scale < 80 ? "no" : "yes"),
                 (QByteArray("ASS window scaling flag mismatch on ") + c.name).constData());
             if (!c.compact)
-                require(scale == 1.0 && valueFor(opts, "sub-font-size") == "55",
+                require(scale == 100 && valueFor(opts, "sub-font-size") == "55",
                     (QByteArray("wide viewport must match baseline on ") + c.name).constData());
 
             // Viewer's own size setting multiplies text scale and keeps secondary/PGS parity.
@@ -957,6 +958,13 @@ SPOOL_TEST_MAIN("mpv-option-profile")
                 (QByteArray("viewport font size does not depend on viewer scale on ") + c.name).constData());
         }
 
+        // Dragging a window reports every pixel. What mpv is told changes in steps.
+        std::set<QByteArray> fontSizes;
+        for (int width = 800; width <= 900; ++width)
+            fontSizes.insert(valueFor(
+                MpvOptionProfile::subtitleOptions(base, true, false, false, { width, 900, 0 }), "sub-font-size"));
+        require(fontSizes.size() > 1 && fontSizes.size() < 10, "a dragged window sends an option for every pixel");
+
         // Controls lift sub-pos above the HUD and restore it afterwards without
         // moving the secondary subtitle or pushing a high user position down.
         const auto lifted = MpvOptionProfile::subtitleOptions(base, true, false, false, { 400, 920, 280 });
@@ -966,9 +974,12 @@ SPOOL_TEST_MAIN("mpv-option-profile")
         const auto dualLifted = MpvOptionProfile::subtitleOptions(base, true, false, true, { 400, 920, 280 });
         require(valueFor(dualLifted, "sub-pos") == "69" && valueFor(dualLifted, "secondary-sub-pos") == "15",
             "controls lift primary subtitle while keeping secondary subtitle at top");
-        require(MpvOptionProfile::subtitleVerticalPosition(40, 920, 280, false) == 40,
+        SubtitlePreferences high = base;
+        high.verticalPosition = 40;
+        require(
+            valueFor(MpvOptionProfile::subtitleOptions(high, true, false, false, { 400, 920, 280 }), "sub-pos") == "40",
             "a subtitle already above the HUD is not pushed down");
-        require(MpvOptionProfile::subtitleVerticalPosition(95, 412, 350, false) == 25,
+        require(SubtitleViewport(915, 412, 350).lowestPosition == 25,
             "very short windows clamp lifted sub-pos away from the top edge");
     }
     return 0;

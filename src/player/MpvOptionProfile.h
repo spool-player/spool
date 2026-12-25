@@ -32,10 +32,14 @@ struct SubtitleTextStyle {
     bool backgroundBox;
 };
 
+// What the window asks of the subtitles, in whole percents: dragging it must
+// not send mpv new options for every pixel.
 struct SubtitleViewport {
-    int width = 0;
-    int height = 0;
-    int bottomClearance = 0;
+    SubtitleViewport() = default;
+    SubtitleViewport(int width, int height, int bottomClearance);
+
+    int textScale = 100;
+    int lowestPosition = 100; // the sub-pos just above the controls
 
     bool operator==(const SubtitleViewport&) const = default;
 };
@@ -118,8 +122,6 @@ public:
     static SubtitleTextStyle subtitleTextStyle(const SubtitlePreferences& preferences, bool hdrPlayback = false);
     // The setting that goes by what the file marks.
     static bool choosesMarkedSubtitles(const SubtitlePreferences& preferences);
-    static double subtitleViewportScale(int viewportWidth, int viewportHeight);
-    static int subtitleVerticalPosition(int basePosition, int viewportHeight, int bottomClearance, bool dual = false);
     static std::vector<MpvOption> subtitleOptions(const SubtitlePreferences& preferences, bool subtitlesEnabled,
         bool hdrPlayback = false, bool dual = false, SubtitleViewport viewport = {});
 };

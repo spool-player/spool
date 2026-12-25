@@ -2995,9 +2995,9 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     image.imageSubtitle = true;
     // Judged at once: mpv's own track list may still be on its way.
     player.applyParsedTracks(image);
-    require(player.m_appliedSubtitleViewport.bottomClearance == 0, "an image subtitle stays where the film has it");
+    require(player.m_appliedSubtitleViewport.lowestPosition == 100, "an image subtitle stays where the film has it");
     player.applyParsedTracks({});
-    require(player.m_appliedSubtitleViewport.bottomClearance > 0, "a text subtitle is lifted again");
+    require(player.m_appliedSubtitleViewport.lowestPosition == 50, "a text subtitle is lifted again");
     standsAt(50, "and mpv has it above the controls");
 
     player.setSubtitleBottomClearance(0);
