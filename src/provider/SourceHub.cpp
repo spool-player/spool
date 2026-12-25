@@ -843,6 +843,15 @@ qint64 SourceHub::serverClockOffset(const QString& accountId) const
     return m_registry->serverClockOffset(accountId);
 }
 
+bool SourceHub::accountExpected(const QString& scopedId) const
+{
+    if (!m_registry->restored())
+        return true;
+    const auto& accounts = m_registry->accountList();
+    return std::any_of(accounts.begin(), accounts.end(),
+        [&](const auto& account) { return belongsTo(scopedId, account.id) && accountEnabled(account.id); });
+}
+
 // Choosing another user of a server promotes an account that was already
 // running for search, and sets the previous one aside.
 void SourceHub::syncBrowse()

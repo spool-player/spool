@@ -299,6 +299,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/DownloadManager.h
     src/platform/AndroidDownloadStorage.cpp
     src/platform/AndroidDownloadStorage.h
+    src/platform/NetworkInUse.cpp
+    src/platform/NetworkInUse.h
     src/app/RemoteTargetsController.cpp
     src/app/RemoteTargetsController.h
     src/app/HomeModelController.cpp
@@ -820,6 +822,8 @@ qt_add_qml_module(spool
         qml/shell/GroupMenu.qml
         qml/shell/InputLatencyWarning.qml
         qml/shell/ItemContextMenu.qml
+        qml/shell/DownloadActionsSheet.qml
+        qml/shell/DownloadStatus.js
         qml/shell/DownloadsDialog.qml
         qml/shell/RememberedCertificatesDialog.qml
         qml/shell/MediaInfoOverlay.qml

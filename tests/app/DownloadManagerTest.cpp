@@ -3,6 +3,7 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "cache/DatabaseManager.h"
+#include "platform/NetworkInUse.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
 #include "provider/SourceHub.h"
@@ -15,6 +16,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QQmlComponent>
+#include <QQmlEngine>
 #include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -26,7 +29,13 @@
 #include <clocale>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <mpv/client.h>
+
+#ifdef Q_OS_LINUX
+#include <sys/inotify.h>
+#include <unistd.h>
+#endif
 
 namespace {
 using SpoolTests::require;
@@ -93,6 +102,49 @@ void decodeOffline(const QString& url)
                                   .toUtf8();
     require(loaded && decoded && ended && endReason == MPV_END_FILE_REASON_EOF && endError == 0, result.constData());
 }
+}
+
+namespace {
+// How often a file in this folder was replaced since the last count.
+class SavesOf {
+public:
+#ifdef Q_OS_LINUX
+    SavesOf(const QString& folder, const QByteArray& name)
+        : m_name(name)
+        , m_descriptor(inotify_init1(IN_NONBLOCK))
+    {
+        require(inotify_add_watch(m_descriptor, QFile::encodeName(folder).constData(), IN_MOVED_TO) >= 0,
+            "the download list folder can be watched");
+    }
+    ~SavesOf()
+    {
+        ::close(m_descriptor);
+    }
+    int count()
+    {
+        int saves = 0;
+        alignas(inotify_event) char buffer[4096];
+        for (ssize_t size = 0; (size = ::read(m_descriptor, buffer, sizeof buffer)) > 0;) {
+            for (ssize_t at = 0; at < size;) {
+                const auto *event = reinterpret_cast<const inotify_event *>(buffer + at);
+                saves += event->len > 0 && m_name == event->name;
+                at += ssize_t(sizeof(inotify_event)) + event->len;
+            }
+        }
+        return saves;
+    }
+
+private:
+    QByteArray m_name;
+    int m_descriptor;
+#else
+    SavesOf(const QString&, const QByteArray&) { }
+    int count()
+    {
+        return 1;
+    }
+#endif
+};
 }
 
 SPOOL_TEST_MAIN("download-manager")
@@ -216,7 +268,7 @@ SPOOL_TEST_MAIN("download-manager")
                     if (path.startsWith("/queue-")) {
                         queuedSockets[path] = socket;
                         queueRequests.push_back(QString::fromLatin1(path));
-                        socket->write(body.left(64));
+                        socket->write(body.mid(offset, 64));
                         return;
                     }
                     if (dropTransfers.remove(path)) {
@@ -286,11 +338,35 @@ export function createSource(config, sourceHost) {
                 return {item:{id:args.itemId,title:'Part One / Part Two',type:'Episode',seriesName:'Split Show',season:1,episode:1,episodeEnd:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
             if (args.itemId === 'multi-ep-2')
                 return {item:{id:args.itemId,title:'Part Two',type:'Episode',seriesName:'Split Show',season:1,episode:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
-            return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:'Movie',runtimeTicks:'10000000'}};
+            if (args.itemId === 'queue-episode')
+                return {item:{id:args.itemId,title:'Station Keeping',type:'Episode',seriesName:'Orbital Watch',season:1,episode:2}};
+            if (args.itemId === 'queue-film')
+                return {item:{id:args.itemId,title:'Fallen Garden',type:'Movie',year:2003}};
+            if (args.itemId === 'queue-track')
+                return {item:{id:args.itemId,title:'Prelude for Rain',type:'Audio',albumArtist:'Klara Lin'}};
+            const episode = args.itemId.indexOf('queue-show-') === 0;
+            return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:episode ? 'Episode' : 'Movie',seriesName:episode ? 'Orbital Watch' : '',runtimeTicks:'10000000'}};
+        },
+        episodes: function(args) {
+            // A special, a title without a file and an episode that will be
+            // refused stand among the ordinary ones.
+            const rows = [
+                {id:'queue-show-0',title:'Behind the Scenes',season:0,episode:1},
+                {id:'queue-show-1',title:'Pilot',season:1,episode:1},
+                {id:'queue-show-2',title:'Station Keeping',season:1,episode:2},
+                {id:'queue-show-3',title:'Unaired',season:1,episode:3,playable:false},
+                {id:'refused-download_forbidden',title:'Long Watch',season:1,episode:4},
+                {id:'queue-show-5',title:'Drift',season:2,episode:1}
+            ];
+            return {exhausted:true,items:rows.filter(function(row) { return !args.seasonId || args.seasonId === 'season-' + row.season; }).map(function(row) {
+                return Object.assign({type:'Episode',seriesName:'Orbital Watch',playable:true,variants:[{id:'file-' + row.id,sizeBytes:'1000'}]}, row);
+            })};
         },
         download: function(args, host) {
             if (args.itemId === 'resume-no-space')
                 return {url:config.origin + '/resume-no-space.mp4',container:'mp4',size:'9000000000000000',headers:{Authorization:'Download account-secret'},cleanup:{id:args.itemId}};
+            if (args.itemId.indexOf('refused-') === 0)
+                throw new Error(args.itemId.slice(8));
             if (args.itemId.indexOf('picker-') === 0) {
                 if (!args.variantId)
                     return {pick:{kind:'download',variants:[{id:'edition',label:'Edition'}]}};
@@ -410,7 +486,7 @@ export function createSource(config, sourceHost) {
         for (qsizetype index = 0; index < interruptedRows.size(); ++index) {
             auto row = interruptedRows[index].toObject();
             if (row.value("id").toString() == restartId) {
-                require(row.value("state") == "paused", "clean shutdown persists paused state");
+                require(row.value("state") == "queued", "a clean shutdown leaves the transfer to go on");
                 row.insert("received", "1");
                 row.insert("state", "downloading");
                 interruptedRows[index] = row;
@@ -423,14 +499,13 @@ export function createSource(config, sourceHost) {
             "interrupted ledger fixture writes");
         interruptedFile.close();
         downloads = std::make_unique<DownloadManager>(&hub, ledger);
-        require(downloads->statusFor(item).value("state") == "paused"
+        require(downloads->statusFor(item).value("state") == "queued"
                 && downloads->statusFor(item).value("received").toLongLong() == restartOffset,
-            "restart restores an interrupted transfer as paused using the actual file length");
-        downloads->resume(restartId);
+            "restart queues an interrupted transfer again using the actual file length");
         require(completedBytes(item) == media
                 && requests["/resume-restart.mp4"].back().value("range").toByteArray()
                     == "bytes=" + QByteArray::number(restartOffset) + '-',
-            "206 after restart resumes at the durable file length");
+            "a restarted transfer goes on by itself at the durable file length");
 
         item = start("resume-detached");
         const QString detachedId = idFor(item);
@@ -478,7 +553,10 @@ export function createSource(config, sourceHost) {
         downloads->start(noSpaceItem, hub.downloadOptions(noSpaceItem).front().toMap());
         waitUntil([&] { return downloads->statusFor(noSpaceItem).value("state") == "failed"; },
             "known oversized download fails its storage preflight");
-        require(downloads->statusFor(noSpaceItem).value("error").toString().contains("free space")
+        require(downloads->statusFor(noSpaceItem)
+                    .value("error")
+                    .toString()
+                    .startsWith("Not enough space: needs 8185.5 TB, ")
                 && requests["/resume-no-space.mp4"].isEmpty(),
             "storage preflight explains the problem before making a media request");
         downloads->remove(idFor(noSpaceItem));
@@ -506,15 +584,12 @@ export function createSource(config, sourceHost) {
 
         dropTransfers.insert("/resume-disconnect.mp4");
         item = start("resume-disconnect");
-        waitUntil([&] { return downloads->statusFor(item).value("state") == "failed"; },
-            "midstream disconnect exposes a resumable failure");
+        waitUntil([&] { return downloads->statusFor(item).value("waiting") == "network"; },
+            "a transfer that breaks off waits for a connection");
         require(downloads->statusFor(item).value("received").toLongLong() == 512, "disconnect retains bytes on disk");
-        downloads.reset();
-        downloads = std::make_unique<DownloadManager>(&hub, ledger);
-        downloads->retry(idFor(item));
         require(completedBytes(item) == media
                 && requests["/resume-disconnect.mp4"].back().value("range").toByteArray() == "bytes=512-",
-            "retry after disconnect and restart reuses the existing partial");
+            "a transfer that broke off goes on by itself from its partial");
 
         QStringList queueItems;
         for (int index = 0; index < 4; ++index) {
@@ -591,6 +666,313 @@ export function createSource(config, sourceHost) {
             unsaved.remove(unsaved.statusFor(item).value("id").toString());
             require(QDir(destination).entryList({ "*.mp4" }, QDir::Files).isEmpty(), "the kept file can be removed");
         }
+    }
+    // A server that goes away holds the queue, and everything finishes once it
+    // is back. A full disk stops what has not started.
+    {
+        DownloadManager downloads(&hub, root.filePath("away-ledger"));
+        downloads.setDestination(QUrl::fromLocalFile(destination));
+        QStringList toasts;
+        QObject::connect(&downloads, &DownloadManager::toastRequested, &downloads,
+            [&](const QString& message, bool) { toasts.append(message); });
+        const auto begin = [&](const QString& name) {
+            const QString item = hub.scoped(account, name);
+            downloads.start(item, hub.downloadOptions(item).front().toMap(), { { "title", name } });
+            return item;
+        };
+        const auto field = [&](const QString& item, const char *key) { return downloads.statusFor(item).value(key); };
+        QStringList items;
+        queueRequests.clear();
+        const quint16 port = server.serverPort();
+        for (int index = 0; index < 3; ++index)
+            items.append(begin(QStringLiteral("queue-away-%1").arg(index)));
+        waitUntil(
+            [&] {
+                return queueRequests.size() == 2 && field(items[0], "received").toLongLong() == 64
+                    && field(items[1], "received").toLongLong() == 64;
+            },
+            "two transfers run when the server goes away");
+        server.close();
+        queuedSockets.value("/queue-away-0.mp4")->abort();
+        queuedSockets.value("/queue-away-1.mp4")->abort();
+        waitUntil(
+            [&] {
+                return std::all_of(items.cbegin(), items.cend(),
+                    [&](const QString& item) { return field(item, "waiting") == "network"; });
+            },
+            "every download of the lost server says that it waits for a connection");
+        QEventLoop away;
+        QTimer::singleShot(2500, &away, &QEventLoop::quit);
+        away.exec();
+        require(toasts.isEmpty() && queueRequests.size() == 2 && field(items[2], "state") != "failed",
+            "a lost server fails nothing and reports nothing");
+        require(server.listen(QHostAddress::LocalHost, port), "the server comes back");
+        for (int index = 0; index < 3; ++index) {
+            const QByteArray path = "/queue-away-" + QByteArray::number(index) + ".mp4";
+            waitUntil([&] { return bool(queuedSockets.value(path)); }, "each download goes on by itself");
+            require(index == 2 || requests[path].back().value("range").toByteArray() == "bytes=64-",
+                "what had arrived is not fetched again");
+            queuedSockets.value(path)->write(media.mid(index == 2 ? 64 : 128));
+            queuedSockets.value(path)->disconnectFromHost();
+            waitUntil([&] { return field(items[index], "state") == "complete"; }, "each download finishes");
+        }
+        for (const QString& item : items)
+            downloads.remove(field(item, "id").toString());
+
+        toasts.clear();
+        const QString unreachable = begin("refused-network_error");
+        const QString reachable = begin("movie");
+        waitUntil([&] { return field(reachable, "state") == "complete"; },
+            "one title that cannot be reached does not hold the others for ever");
+        waitUntil([&] { return field(unreachable, "state") == "failed"; }, "and fails in the end");
+        require(field(unreachable, "error") == "Connection lost. Retry to carry on.", "with its reason");
+        downloads.remove(field(reachable, "id").toString());
+        downloads.remove(field(unreachable, "id").toString());
+
+        // On mobile data only what the viewer asks for goes ahead.
+        QStringList news;
+        QObject::connect(
+            &downloads, &DownloadManager::announced, &downloads, [&](const QString& message) { news.append(message); });
+        const QString atHome = begin("queue-wifi-0");
+        waitUntil([&] { return field(atHome, "received").toLongLong() == 64; }, "a transfer runs on Wi-Fi");
+        downloads.setMetered(true);
+        require(field(atHome, "waiting") == "wifi" && field(atHome, "received").toLongLong() == 64,
+            "a running transfer waits for Wi-Fi and keeps what it has");
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(
+            "import QtQml\nQtObject { property var downloads; property int rows: downloads.jobs.length }", {});
+        const std::unique_ptr<QObject> screen(
+            component.createWithInitialProperties({ { "downloads", QVariant::fromValue<QObject *>(&downloads) } }));
+        const int rows = screen->property("rows").toInt();
+        const QString onTheWay = begin("queue-wifi-1");
+        require(screen->property("rows").toInt() == rows + 1, "a screen shows a new download that only waits");
+        require(field(onTheWay, "waiting") == "wifi"
+                && news.back() == "queue-wifi-1 will download on Wi-Fi without a data limit",
+            "a new download says that it waits for Wi-Fi");
+        downloads.downloadNow(field(onTheWay, "id").toString());
+        waitUntil([&] { return field(onTheWay, "state") == "downloading"; }, "Download now does not wait");
+        require(field(atHome, "waiting") == "wifi", "and starts only the one asked for");
+        downloads.pause(field(onTheWay, "id").toString());
+        downloads.resume(field(onTheWay, "id").toString());
+        require(field(onTheWay, "waiting") == "wifi", "Download now ends with a pause");
+        downloads.downloadNow(field(onTheWay, "id").toString());
+        const QString refused = begin("refused-download_forbidden");
+        downloads.downloadNow(field(refused, "id").toString());
+        waitUntil([&] { return field(refused, "state") == "failed"; }, "a download asked for now can fail");
+        downloads.retry(field(refused, "id").toString());
+        require(field(refused, "waiting") == "wifi", "Download now ends with a failure");
+        require(!downloads.empty(), "a failure keeps the list in reach");
+        downloads.cancel(field(refused, "id").toString());
+        waitUntil([&] { return field(onTheWay, "state") == "downloading"; }, "the first one goes on");
+        downloads.setAllowMobileData(true);
+        waitUntil([&] { return field(atHome, "state") == "downloading"; }, "allowing mobile data starts the rest");
+        downloads.setAllowMobileData(false);
+        require(field(atHome, "waiting") == "wifi" && field(onTheWay, "state") == "downloading",
+            "forbidding it again holds the rest");
+        downloads.setMetered(false);
+        waitUntil([&] { return field(atHome, "state") == "downloading"; }, "Wi-Fi starts what waited for it");
+        downloads.cancelAll();
+        downloads.clearFinished();
+
+        toasts.clear();
+        const QString running = begin("queue-away-3");
+        const QString oversized = begin("resume-no-space");
+        const QStringList behind { begin("queue-away-4"), begin("queue-away-5") };
+        waitUntil([&] { return field(oversized, "state") == "failed"; }, "a download that cannot fit fails");
+        require(field(running, "state") == "downloading" && field(behind[0], "state") == "paused"
+                && field(behind[1], "state") == "paused",
+            "a full disk pauses what waits and leaves what runs");
+        require(toasts == QStringList { "Not enough space. 2 downloads paused." }, "a full disk is said once");
+        downloads.cancelAll();
+        downloads.clearFinished();
+    }
+    // What ran when Spool closed waits for Wi-Fi when it opens on mobile data.
+    {
+        const QString restartFolder = root.filePath("restart-ledger");
+        const QString item = hub.scoped(account, "queue-restart");
+        {
+            DownloadManager downloads(&hub, restartFolder);
+            downloads.setDestination(QUrl::fromLocalFile(destination));
+            downloads.start(item, hub.downloadOptions(item).front().toMap());
+            waitUntil([&] { return downloads.statusFor(item).value("received").toLongLong() == 64; },
+                "a transfer runs when Spool closes");
+        }
+        const qsizetype asked = requests["/queue-restart.mp4"].size();
+        DownloadManager downloads(&hub, restartFolder);
+        downloads.setMetered(true);
+        QEventLoop settled;
+        QTimer::singleShot(300, &settled, &QEventLoop::quit);
+        settled.exec();
+        require(downloads.statusFor(item).value("waiting") == "wifi"
+                && downloads.statusFor(item).value("received").toLongLong() == 64
+                && requests["/queue-restart.mp4"].size() == asked,
+            "a restart on mobile data asks the server for nothing");
+        downloads.cancelAll();
+    }
+    // A failed download that turns out to be here already takes its part along.
+    {
+        DownloadManager downloads(&hub, root.filePath("fold-ledger"));
+        downloads.setDestination(QUrl::fromLocalFile(destination));
+        const QString item = hub.scoped(account, "resume-fold");
+        const auto options = hub.downloadOptions(item);
+        const auto last = [&] { return downloads.jobs().back().toMap(); };
+        badRanges.insert("/resume-fold.mp4");
+        downloads.start(item, options.front().toMap());
+        waitUntil([&] { return last().value("received").toLongLong() > 0; }, "a part arrives");
+        const QString failed = last().value("id").toString();
+        downloads.pause(failed);
+        downloads.resume(failed);
+        waitUntil([&] { return last().value("state") == "failed"; }, "and its download fails");
+        badRanges.remove("/resume-fold.mp4");
+        downloads.start(item, options.front().toMap());
+        require(downloads.jobs().size() == 2, "a failed title can be downloaded again");
+        downloads.pause(last().value("id").toString());
+        downloads.retry(failed);
+        waitUntil([&] { return downloads.jobs().size() == 1; }, "the old row gives way to the new one");
+        const QStringList parts = QDir(destination).entryList({ "*.part" }, QDir::Files);
+        require(std::none_of(parts.cbegin(), parts.cend(), [&](const QString& part) { return part.contains(failed); }),
+            "and leaves no file behind");
+        downloads.cancelAll();
+    }
+    {
+        using Medium = QNetworkInformation::TransportMedium;
+        require(mayCostData(Medium::Unknown, false, true), "a phone takes a network without a name for mobile data");
+        require(!mayCostData(Medium::Unknown, false, false) && mayCostData(Medium::Unknown, true, false),
+            "anything else goes by its price");
+        require(mayCostData(Medium::Cellular, false, true) && !mayCostData(Medium::WiFi, false, true),
+            "a network with a name is what it is");
+    }
+    // The list a viewer reads: what each file is, why one failed, and a whole
+    // list called off or tidied in one save.
+    {
+        const QString listFolder = root.filePath("list-ledger");
+        DownloadManager downloads(&hub, listFolder);
+        downloads.setDestination(QUrl::fromLocalFile(destination));
+        const auto begin = [&](const QString& name) {
+            const QString item = hub.scoped(account, name);
+            downloads.start(item, hub.downloadOptions(item).front().toMap());
+            return item;
+        };
+        const QList<std::pair<QString, QString>> labels {
+            { "queue-episode", QString::fromUtf8("Orbital Watch · S01E02 · Station Keeping") },
+            { "queue-film", "Fallen Garden (2003)" },
+            { "queue-track", QString::fromUtf8("Klara Lin · Prelude for Rain") },
+        };
+        for (const auto& [name, label] : labels) {
+            const QString item = begin(name);
+            waitUntil([&] { return downloads.statusFor(item).value("state") == "downloading"; }, "a title starts");
+            require(downloads.statusFor(item).value("title") == label, "a row says what the file is without artwork");
+            downloads.cancel(downloads.statusFor(item).value("id").toString());
+        }
+        const QList<std::pair<QString, QString>> refusals {
+            { "refused-download_forbidden", "This server does not let this account download." },
+            { "refused-http_401", "Sign in again to download this." },
+        };
+        for (const auto& [name, sentence] : refusals) {
+            const QString item = begin(name);
+            waitUntil([&] { return downloads.statusFor(item).value("state") == "failed"; }, "a refusal fails");
+            require(downloads.statusFor(item).value("error") == sentence, "a refused download says why");
+        }
+        for (int index = 0; index < 4; ++index)
+            begin(QStringLiteral("queue-bulk-%1").arg(index));
+        int changes = 0;
+        QObject::connect(&downloads, &DownloadManager::changed, &downloads, [&] { ++changes; });
+        SavesOf saves(listFolder, "downloads.json");
+        downloads.cancelAll();
+        require(changes == 1 && saves.count() == 1, "cancelling every download saves and redraws once");
+        for (const auto& value : downloads.jobs())
+            require(value.toMap().value("state") == "cancelled" || value.toMap().value("state") == "failed",
+                "Cancel all ends what was unfinished and leaves failures as they are");
+        changes = 0;
+        downloads.clearFinished();
+        require(changes == 1 && saves.count() == 1 && downloads.jobs().isEmpty(),
+            "removing every failed download saves and redraws once");
+    }
+    // A whole series is asked for once and ends with one message.
+    {
+        const QString showLedger = root.filePath("show-ledger");
+        DownloadManager downloads(&hub, showLedger);
+        downloads.setDestination(QUrl::fromLocalFile(destination));
+        QStringList announced;
+        QStringList toasts;
+        int marked = 0;
+        QObject::connect(&downloads, &DownloadManager::marksChanged, &downloads, [&] { ++marked; });
+        QObject::connect(&downloads, &DownloadManager::announced, &downloads,
+            [&](const QString& message) { announced.append(message); });
+        QObject::connect(&downloads, &DownloadManager::toastRequested, &downloads,
+            [&](const QString& message, bool) { toasts.append(message); });
+        const auto item = [&](const char *name) { return hub.scoped(account, QString::fromLatin1(name)); };
+        const auto episodeState = [&](const char *name) { return downloads.statusFor(item(name)).value("state"); };
+        const auto finishEpisode = [&](const QByteArray& path) {
+            waitUntil([&] { return bool(queuedSockets.value(path)); }, "an episode's transfer starts");
+            queuedSockets.value(path)->write(media.mid(64));
+            queuedSockets.value(path)->disconnectFromHost();
+        };
+        const QVariantMap original = hub.downloadOptions(item("show")).front().toMap();
+        queueRequests.clear();
+        const QString pilot = item("queue-show-1");
+        require(downloads.markFor(pilot).isEmpty(), "an unknown title has no mark");
+        downloads.start(pilot, original);
+        require(marked == 1 && downloads.markFor(pilot) == "busy", "a title on its way is marked at once");
+        waitUntil([&] { return downloads.statusFor(pilot).value("received").toLongLong() == 64; }, "bytes arrive");
+        require(marked == 1, "bytes and states on the way leave the marks alone");
+        downloads.pause(downloads.statusFor(pilot).value("id").toString());
+        downloads.resume(downloads.statusFor(pilot).value("id").toString());
+        require(marked == 1 && downloads.markFor(pilot) == "busy", "pausing leaves the marks alone");
+        waitUntil([&] { return queueRequests.size() == 2; }, "the episode starts again");
+        queuedSockets.value("/queue-show-1.mp4")->write(media.mid(64));
+        queuedSockets.value("/queue-show-1.mp4")->disconnectFromHost();
+        waitUntil([&] { return episodeState("queue-show-1") == "complete"; }, "one episode is already here");
+        require(marked == 2 && downloads.markFor(pilot) == "done", "a title on this device is marked");
+        announced.clear();
+        toasts.clear();
+
+        const auto counted = [&] { return downloads.selectionEpisodes().value("total").toInt() > 0; };
+        downloads.open(item("season-1"), { { "type", "Season" }, { "seriesId", item("show") } });
+        waitUntil(counted, "a season's episodes are counted");
+        require(downloads.selectionEpisodes()
+                == QVariantMap { { "total", 3 }, { "present", 1 }, { "bytes", qint64(2000) } },
+            "a season says how many episodes it has, how many are here and what the rest needs");
+        downloads.open(item("show"), { { "type", "Series" } });
+        waitUntil([&] { return downloads.selectionEpisodes().value("total").toInt() == 5; }, "a series is counted");
+
+        SavesOf saves(showLedger, "downloads.json");
+        downloads.startEpisodes(original);
+        QStringList order;
+        for (const auto& job : downloads.jobs())
+            order.append(SourceHub::rawId(job.toMap().value("itemId").toString()));
+        require(order
+                == QStringList(
+                    { "queue-show-1", "queue-show-2", "refused-download_forbidden", "queue-show-5", "queue-show-0" }),
+            "a series queues one download per episode in watching order, specials last, without what is here");
+        const QVariantMap listed = downloads.statusFor(item("queue-show-2"));
+        require(listed.value("title").toString() == "Orbital Watch \u00B7 " + listed.value("titleInSeries").toString(),
+            "an episode has a name for the list under its series");
+        require(announced == QStringList { "Downloading 4 episodes of Orbital Watch" } && !downloads.opened(),
+            "the viewer is told once and is back on the page");
+        require(saves.count() <= 3, "a series is saved once, not once per episode");
+
+        const QString last = downloads.statusFor(item("queue-show-0")).value("id").toString();
+        downloads.pause(last);
+        for (const QByteArray path : { "/queue-show-2.mp4", "/queue-show-5.mp4" })
+            finishEpisode(path);
+        waitUntil(
+            [&] { return episodeState("queue-show-2") == "complete" && episodeState("queue-show-5") == "complete"; },
+            "the other episodes arrive");
+        require(announced.size() == 1, "a series with a paused episode has not ended");
+        downloads.resume(last);
+        finishEpisode("/queue-show-0.mp4");
+        waitUntil([&] { return announced.size() > 1; }, "the end of a series is announced");
+        require(
+            announced.size() == 2 && announced.back() == "Orbital Watch: 3 downloaded, 1 failed" && toasts.isEmpty(),
+            "a series ends with one message whatever failed in it");
+        require(episodeState("refused-download_forbidden") == "failed" && episodeState("queue-show-0") == "complete",
+            "one refused episode does not stop the others");
+        require(downloads.markFor(item("refused-download_forbidden")).isEmpty(), "a failed title has no mark");
+        for (const auto& job : downloads.jobs())
+            downloads.remove(job.toMap().value("id").toString());
+        require(downloads.markFor(pilot).isEmpty(), "deleting a title takes its mark");
     }
     const int resumableReleases = releases;
     const int resumableRequests = authenticated;
@@ -726,7 +1108,7 @@ export function createSource(config, sourceHost) {
                 "destruction in a transfer observer aborts the reply and releases the negotiation");
             DownloadManager restored(&hub, retiredLedger);
             const auto status = restored.statusFor(item);
-            require(retiredReleases == 1 && status.value("state") == "paused"
+            require(retiredReleases == 1 && status.value("state") == "queued"
                     && status.value("received").toLongLong() == 64 && restored.libraryFiles().isEmpty(),
                 "destruction releases exactly once and keeps the interrupted bytes resumable");
             restored.cancel(status.value("id").toString());
@@ -771,9 +1153,9 @@ export function createSource(config, sourceHost) {
             int jobsSeen = jobsBefore;
             const auto counter = QObject::connect(&downloads, &DownloadManager::changed, &app,
                 [&] { jobsSeen = std::max(jobsSeen, static_cast<int>(downloads.jobs().size())); });
-            downloads.open(multiEp1, {}, sharedFile);
+            downloads.open(multiEp1, { { "mediaFileId", sharedFile } });
             downloads.start(multiEp1, multiOption);
-            downloads.open(multiEp2, {}, sharedFile);
+            downloads.open(multiEp2, { { "mediaFileId", sharedFile } });
             downloads.start(multiEp2, multiOption);
             const QString joinedJobId = downloads.statusFor(multiEp1).value("id").toString();
             waitUntil([&] { return downloads.statusFor(multiEp1).value("state").toString() == "complete"; },
@@ -811,7 +1193,8 @@ export function createSource(config, sourceHost) {
             legacy.setEnabled(true);
             require(legacy.statusFor(multiEp1, { multiEp1, multiEp2 }).value("id").toString() == legacyJobId,
                 "a multi-episode row finds its file's download made before file IDs existed");
-            legacy.open(multiEp1, { multiEp1, multiEp2 }, sharedFile);
+            legacy.open(
+                multiEp1, { { "coveredItemIds", QStringList { multiEp1, multiEp2 } }, { "mediaFileId", sharedFile } });
             legacy.start(multiEp1, multiOption);
             legacy.close();
             require(legacy.jobs().size() == 1 && legacy.statusFor(multiEp1).value("id").toString() == legacyJobId,

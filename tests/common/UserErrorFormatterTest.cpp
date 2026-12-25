@@ -139,6 +139,26 @@ SPOOL_TEST_MAIN("user-error-formatter")
              QStringLiteral("Try again. ").repeated(16).trimmed() }) {
         require(UserErrorFormatter::format(safe) == safe, "bounded readable explanations should be preserved");
     }
+    const Case downloads[] {
+        { QStringLiteral("download_forbidden"), QStringLiteral("This server does not let this account download.") },
+        { QStringLiteral("http_403"), QStringLiteral("This server does not let this account download.") },
+        { QStringLiteral("http_401"), QStringLiteral("Sign in again to download this.") },
+        { QStringLiteral("download_unavailable"),
+            QStringLiteral(
+                "The server offers no download for this right now. A connection through a relay cannot download.") },
+        { QStringLiteral("download_transcode_unavailable"),
+            QStringLiteral("The server could not convert this. Download the original instead.") },
+        { QStringLiteral("server_unreachable"), QStringLiteral("Connection lost. Retry to carry on.") },
+        { QStringLiteral("operation_timeout"), QStringLiteral("Connection lost. Retry to carry on.") },
+        { QStringLiteral("something_new"),
+            QStringLiteral("Could not prepare this download. Check the account and server, then retry.") },
+    };
+    for (const auto& entry : downloads) {
+        const QString message = UserErrorFormatter::format(entry.detail, Context::Download);
+        require(message == entry.expected, "a refused download must say what the viewer can do about it");
+        require(UserErrorFormatter::format(message) == message, "download sentences must survive the toast guard");
+    }
+
     require(UserErrorFormatter::format(QStringLiteral("internal_error"), Context::Playback)
                 .contains(QStringLiteral("start playback")),
         "unknown playback errors must offer a playback-specific retry");

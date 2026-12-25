@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Spool
 import "../theme"
 import "../primitives"
+import "DownloadStatus.js" as DownloadStatus
 import "RoutePolicy.js" as RoutePolicy
 
 KeyRouter {
@@ -1112,16 +1113,23 @@ KeyRouter {
                                                                                    context || ({})) : false
     }
 
+    // For the cards, which know no service: see MediaItemCard.downloadMark.
+    function downloadMark(itemId) {
+        void Downloads.marksRevision
+        return Downloads.markFor(String(itemId || ""))
+    }
+
     function openDownloads(itemId, returnFocus, destination, item) {
         downloadsReturnFocus = returnFocus || navigationTarget
         downloadsDestinationRequested = Boolean(destination)
-        const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
-        const fileId = item && item.mediaFileId ? String(item.mediaFileId) : ""
-        Downloads.open(itemId || "", fileItems, fileId)
+        Downloads.open(itemId || "", DownloadStatus.about(item))
     }
 
     Connections {
         target: Downloads
+        function onAnnounced(message) {
+            toast.showAction(message, "View", () => root.openDownloads(""), toast.actionDurationMs, true)
+        }
         function onOpenedChanged() {
             if (Downloads.opened) {
                 if (!root.downloadsReturnFocus)
@@ -1364,6 +1372,8 @@ KeyRouter {
             TopBar {
                 id: navBar
                 openFilesAvailable: openMenu.available && !root.playerHoldsScreen
+                downloadsAvailable: !Downloads.empty
+                onDownloadsRequested: root.openDownloads("", navBar)
                 openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left
