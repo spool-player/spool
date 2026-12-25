@@ -5,6 +5,7 @@
 
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QDirIterator>
 #include <QHash>
 #include <QHttp1Configuration>
@@ -513,12 +514,16 @@ int getsAfterLateCancel(const QString& name)
     ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
     const QString url = server.url(name);
     const auto responses = request(service, { url });
-    require(SpoolTests::waitForEvent([&] { return server.total() == 1; }), "the poster is requested");
+    require(
+        SpoolTests::waitForEvent([&] { return server.total() == 1 && service.fetching(); }), "the poster is requested");
     responses[0]->cancel();
     server.release();
-    // The GUI thread does not run meanwhile, so the cancellation stays queued
-    // while the worker receives the response.
-    QThread::msleep(1000);
+    // Only the service's own events run meanwhile, so the cancellation stays
+    // queued at the tile until the worker says that it has the response.
+    for (QDeadlineTimer guard(SpoolTests::kHangGuardMs); service.fetching(); QThread::msleep(1)) {
+        require(!guard.hasExpired(), "the worker receives the response");
+        QCoreApplication::sendPostedEvents(&service, QEvent::MetaCall);
+    }
     finish(responses);
     finish(request(service, { url }));
     return server.gets(name);
