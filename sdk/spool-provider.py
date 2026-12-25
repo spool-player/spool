@@ -46,6 +46,11 @@ NATIVE_MAGIC = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\
 ID = re.compile(r"[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+")
 CAPABILITY = re.compile(r"[a-z][A-Za-z0-9]{0,47}")
 VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
+# Providers run without weak collections (they crash Qt's engine), and a page's WorkerScript would bring them back.
+# This only helps their authors: it names plain uses and rather misses one than objects to a comment or a string.
+UNAVAILABLE = re.compile(r"""^[^'"`/*\n]*\bnew\s+(WeakSet|WeakMap|WeakRef|FinalizationRegistry)\s*[(;]"""
+                         r"|^[ \t]*(WorkerScript)\s*\{", re.MULTILINE)
+COMMENT_OR_TEMPLATE = re.compile(r"/\*.*?(?:\*/|\Z)|`(?:[^`\\]|\\.?)*(?:`|\Z)", re.DOTALL)
 
 
 def fail(message: str) -> NoReturn:
@@ -136,6 +141,11 @@ def validate(files: dict[str, bytes]) -> dict:
             imports = set(re.findall(r"^\s*import\s+([A-Za-z][\w.]*)", data.decode("utf-8"), re.MULTILINE))
             if not imports <= QML_IMPORTS:
                 fail(f"{name} imports modules Spool does not provide: {sorted(imports - QML_IMPORTS)}")
+        if name.lower().endswith((".mjs", ".js", ".qml")):
+            code = COMMENT_OR_TEMPLATE.sub(lambda text: "\n" * text[0].count("\n"), data.decode("utf-8", "replace"))
+            for use in UNAVAILABLE.finditer(code):
+                line = code.count("\n", 0, use.start(use.lastindex)) + 1
+                fail(f"{name}:{line}: {use[use.lastindex]} is not available to providers")
     return manifest
 
 
