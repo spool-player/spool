@@ -339,6 +339,7 @@ TestCase {
         Spool.Platform.isTV = platformBefore[0]
         Spool.Platform.isMobile = platformBefore[1]
         Spool.Platform.hasDesktopPointer = platformBefore[2]
+        Spool.Platform.touchscreen = false
         platformBefore = null
         metricsBefore.forEach(([name, value]) => Metrics[name] = value)
     }
@@ -445,6 +446,24 @@ TestCase {
         App.toastMessage("Something else", false)
         shell.openDownloads("")
         compare(message.text, "Something else", "other messages stay")
+    }
+
+    // One key, typed in the search say, is not a keyboard picked up for good,
+    // also where the thing under the finger takes the touch for itself.
+    function test_aFingerEndsKeyboardMode() {
+        Spool.Platform.touchscreen = true
+        const shell = openShell(true)
+        const button = findChild(shell, "shellOpenFiles")
+        verify(button && button.visible)
+        for (const target of [shell, button, button]) {
+            keyClick(Qt.Key_Down)
+            compare(Metrics.keyboardFocusActive, true)
+            const touch = touchEvent(shell)
+            touch.press(0, target, 10, 10).commit()
+            compare(Metrics.keyboardFocusActive, false, String(target))
+            touch.move(0, shell, 300, 300).commit()
+            touch.release(0, shell, 300, 300).commit()
+        }
     }
 
     // Folded into More on a narrow screen, Open is a row of a menu, and an

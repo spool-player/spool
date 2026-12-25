@@ -111,14 +111,20 @@ KeyRouter {
     // Which kind of pointer last touched the app, watched rather than
     // declared: the same build runs on a television with no pointer at all,
     // a desktop with a mouse, and a phone with neither. Both handlers are
-    // passive, so nothing here takes an event away from what is under it.
-    PointHandler {
-        acceptedDevices: PointerDevice.TouchScreen
-        onActiveChanged: if (active) {
-                             Metrics.coarsePointer = true
-                             Metrics.keyboardFocusActive = false
-                             Metrics.pointerActive = false
-                         }
+    // passive, so nothing here takes an event away from what is under it. This
+    // one is on top: a control that takes the touch hides it from what is below.
+    Item {
+        anchors.fill: parent
+        z: 1001
+
+        PointHandler {
+            acceptedDevices: PointerDevice.TouchScreen
+            onActiveChanged: if (active) {
+                                 Metrics.coarsePointer = true
+                                 Metrics.keyboardFocusActive = false
+                                 Metrics.pointerActive = false
+                             }
+        }
     }
 
     // Android dp and iOS points are distance-corrected logical pixels. Android
