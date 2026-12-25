@@ -321,6 +321,30 @@ void download(const QTemporaryDir& directory, const std::vector<QStringList>& fi
     list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson());
 }
 
+// What the server holds is worth one request as a download opens, not more: it
+// may well be away, and the film plays without it.
+void opensOffline()
+{
+    QTemporaryDir directory;
+    Server server;
+    QString item;
+    {
+        Run run(directory, server);
+        item = run.id("m1");
+    }
+    download(directory, { { item } });
+    Run run(directory, server);
+    const QString film = run.downloads->offlineItemId(run.downloads->statusFor(item).value("id").toString());
+    server.refuses = { { "item", 503 } };
+    int asked = 0;
+    server.onRequest = [&](const QString& what) { asked += what == "item:m1"; };
+    run.app->playItemId(film);
+    waitUntil([&] { return asked > 0; }, "the server is asked as the download opens");
+    run.watchSome(film);
+    SpoolTests::waitForEvent([] { return false; }, 1500);
+    require(asked == 1 && run.player->sessionActive(), "once, and not again while it plays");
+}
+
 // A season is several files, and one of them may hold two episodes.
 void season()
 {
@@ -716,8 +740,43 @@ void accountLeaves()
     run.registry->removeAccount(run.account);
     waitUntil([&] { return removed == 1; }, "the account is removed");
     require(run.waiting().isEmpty(), "with its plays");
+    run.account = run.signIn(server);
+    run.outbox().add(run.at("m2", 30, now()));
+    require(run.waiting() == QStringList { "m2" }, "and the next play does not bring them back");
     db = {};
     QSqlDatabase::removeDatabase("witness");
+}
+
+// A second window saves its list of accounts over this one's.
+void unknownAccount()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.away = true;
+    {
+        Run run(directory, server);
+        run.outbox().add(run.at("m1", 30, now()));
+        auto saved
+            = QJsonDocument::fromJson(QCoro::waitFor(run.database.loadSettingAsync(PlayOutboxKey)).toUtf8()).object();
+        auto row = saved.value(run.account).toArray()[0].toObject();
+        row.insert("itemId", "theirs");
+        saved.insert(QUuid::createUuid().toString(QUuid::WithoutBraces), QJsonArray { row });
+        run.database.saveSetting(PlayOutboxKey, QString::fromUtf8(QJsonDocument(saved).toJson()));
+    }
+    Run run(directory, server);
+    run.outbox().add(run.at("m2", 30, now()));
+    const auto waiting = run.waiting();
+    require(waiting.size() == 3 && waiting.contains("theirs"),
+        "the plays of an account that is only missing from the list stay");
+    int removed = 0;
+    QObject::connect(run.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
+    run.registry->removeAccount(run.account);
+    waitUntil([&] { return removed == 1; }, "the other account is removed");
+    // Whatever is saved next, it is with what is held here.
+    run.account = run.signIn(server);
+    run.outbox().add(run.at("m3", 30, now()));
+    const auto left = run.waiting();
+    require(left.size() == 2 && left.contains("theirs") && left.contains("m3"), "only that one takes its plays along");
 }
 
 void marksByHand()
@@ -823,9 +882,11 @@ SPOOL_TEST_MAIN("play-outbox")
     signedOut();
     bounds();
     accountLeaves();
+    unknownAccount();
     marksByHand();
     quitting(application);
     plane();
+    opensOffline();
     season();
     return 0;
 }
