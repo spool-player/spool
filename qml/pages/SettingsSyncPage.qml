@@ -80,8 +80,9 @@ FocusScope {
     readonly property var modal: confirmation.item || libraryConfirmation.item || libraryPicker.item || picker.item
     readonly property bool modalVisible: Boolean(modal)
 
+    // Focus may have moved on by the time this runs.
     function focusEntry() {
-        if (!modal)
+        if (!modal && activeFocus)
             InputKeys.focus(recovery.visible ? recovery : list)
     }
     function openAccountPicker() {

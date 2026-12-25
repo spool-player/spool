@@ -173,7 +173,11 @@ KeyRouter {
     // Routes that stand outside browsing: no rail, no now-playing chrome.
     readonly property bool setupRoute: chromeRoute === "addProvider" || chromeRoute === "providerScreen"
     readonly property bool signedIn: Providers.hasAccounts || Downloads.jobs.some(job => job.state === "complete")
-    onRouteChanged: pageBack.exitArmedAt = 0
+    onRouteChanged: {
+        pageBack.exitArmedAt = 0
+        if (itemMenuOpen)
+            itemContextMenuLoader.item.closeMenu()
+    }
     // One title's page after another is the same route. A Play still on its
     // way, or why it failed, belongs to the page it was pressed on.
     readonly property string pageKey: [route, routeArgs.itemId || "", routeArgs.personId || ""].join(" ")
@@ -1596,6 +1600,7 @@ KeyRouter {
         anchors.fill: parent
         active: root.playerExpanded
         canMinimize: miniPlayer.canMinimize
+        shellFocused: root.activeFocus
         dialogOpen: root.overlayInputOwned || root.shortcutsHelpOpen || providerInstallDialog.visible || Boolean(
                         root.fileDropDialog && root.fileDropDialog.visible)
         mediaInfoVisible: root.mediaInfoVisible
