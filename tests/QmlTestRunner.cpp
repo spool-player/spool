@@ -31,10 +31,14 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlPropertyMap>
+#include <QQuickView>
 #include <QSettings>
 #include <QStyleHints>
 #include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
 #include <QUrl>
+#include <QtQuickTest/private/quicktest_p.h>
 #include <QtQuickTest/quicktest.h>
 #include <map>
 #include <stdexcept>
@@ -421,6 +425,7 @@ public slots:
 
     void applicationAvailable()
     {
+        qApp->installEventFilter(this);
         if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
             QCoreApplication::setOrganizationName(QStringLiteral("Spool Tests"));
             qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
@@ -487,6 +492,21 @@ public slots:
             m_componentArtwork = std::make_unique<Spool::ArtworkService>(m_settings.path(), 0, 1024 * 1024, 1, nullptr);
             qmlRegisterSingletonInstance("Spool", 1, 0, "Art", m_componentArtwork.get());
         }
+    }
+
+protected:
+    // Qt starts a selector only if its window is exposed at one moment, and
+    // Wayland withdraws that whenever a frame goes unanswered for 100 ms. Start
+    // it when the window is back; no event loop runs before that moment.
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        const auto *view = event->type() == QEvent::Expose ? qobject_cast<QQuickView *>(watched) : nullptr;
+        if (view && view->isExposed() && QThread::currentThread()->loopLevel() > 0)
+            QTimer::singleShot(0, [] {
+                if (auto *root = QTestRootObject::instance(); !root->windowShown())
+                    root->setWindowShown(true);
+            });
+        return QObject::eventFilter(watched, event);
     }
 
 private:
