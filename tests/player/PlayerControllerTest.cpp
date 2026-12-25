@@ -2397,6 +2397,11 @@ void Spool::PlayerControllerTestAccess::runSavedLevels(NativeAppWindow& window)
             [&] { return mpvProperty(player, "volume").toDouble() == 37 && mpvProperty(player, "mute") == "yes"; },
             "both fresh and prepared cores restore volume and mute");
     }
+    database.saveSetting(QStringLiteral("playback/audioPassthrough"), QStringLiteral("all"));
+    PlayerController player(&window, nullptr, nullptr, {});
+    SettingsController settings(&database, &player, nullptr);
+    QCoro::waitFor(settings.loadLocalAsync());
+    require(player.volume() == 100 && !player.muted(), "passthrough hides the controls so it skips saved levels");
 }
 
 void Spool::PlayerControllerTestAccess::runPreparedWebOSAudioContract(NativeAppWindow& window)

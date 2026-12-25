@@ -4,6 +4,7 @@
 #include "../common/AsyncTask.h"
 #include "../common/QrCode.h"
 #include "../diagnostics/InputLatencyMonitor.h"
+#include "../platform/PlatformCapabilities.h"
 #include "../platform/PlatformPaths.h"
 #include "../platform/PlatformSettingsPolicy.h"
 #include "../player/MpvOptionProfile.h"
@@ -78,6 +79,13 @@ namespace {
         return false;
     }
 
+    bool rememberLevels()
+    {
+        // Apple mobile builds also accept Desktop settings, but have no volume bar.
+        return platformCapabilities().hasDesktopPointer
+            && settingSupportedOnPlatform(*findSettingSpec(QStringLiteral("playback/volume")));
+    }
+
     bool externalStore(const SettingSpec& spec)
     {
         return spec.target == SettingTarget::Locale || spec.target == SettingTarget::LatencyGuard
@@ -112,7 +120,7 @@ SettingsController::SettingsController(
     , m_uiScalePercent(platformDefaultUiScalePercent())
 {
     connect(this, &SettingsController::audioFiltersChanged, this, &SettingsController::audioFilterCatalogChanged);
-    if (m_player) {
+    if (m_player && rememberLevels()) {
         m_saveLevels.setSingleShot(true);
         connect(&m_saveLevels, &QTimer::timeout, this, &SettingsController::flushLevels);
         // Record only explicit choices. A temporary level or a late mpv
@@ -125,6 +133,8 @@ SettingsController::SettingsController(
             m_pendingLevels.insert(QStringLiteral("playback/muted"), value);
             m_saveLevels.start(400);
         });
+    }
+    if (m_player) {
         connect(m_player, &PlayerController::audioFilterOutputChanged, this, [this] {
             refreshAudioFilterChain();
             emit audioFiltersChanged();
@@ -607,7 +617,8 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
         m_values.insert(key, normalized);
         applySchemaValue(spec, normalized, false);
     }
-    if (m_player && !m_localSettingsLoaded) {
+    if (m_player && !m_localSettingsLoaded && rememberLevels()
+        && value(QStringLiteral("playback/audioPassthrough")) == QLatin1String("off")) {
         const auto saved = [&](const QString& key) {
             return !storedValues.value(key).toString().isEmpty() && !m_unreadableSettings.contains(key);
         };

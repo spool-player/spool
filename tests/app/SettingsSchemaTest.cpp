@@ -418,6 +418,9 @@ void syncPolicyRejectsUnsafeAndUnsupportedValues()
         QStringLiteral("installed font values must require explicit consent"));
     require(settingSyncPolicy(font, QStringLiteral("interface")) == SettingSyncPolicy::PortableDefault,
         QStringLiteral("bundled font values should be portable"));
+    for (const QString& key : { QStringLiteral("playback/volume"), QStringLiteral("playback/muted") })
+        require(requiredSpec(key).platform == SettingPlatform::Desktop,
+            QStringLiteral("only computers remember %1").arg(key));
     for (const QString& key : { QStringLiteral("playback/volume"), QStringLiteral("playback/muted"),
              QStringLiteral("appearance/uiScalePercent"), QStringLiteral("remote/acceptCommands"),
              QStringLiteral("playback/mpvConfigMode"), QStringLiteral("playback/mpvConfigDirectory"),

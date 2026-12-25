@@ -3804,10 +3804,10 @@ void PlayerController::adjustVolume(int delta)
 void PlayerController::setMuted(bool muted)
 {
     m_muteBefore.reset();
-    m_restoreMute.reset();
     emit volumeRequested();
     applyMuted(muted);
-    emit muteChosen(muted);
+    if (!m_restoreMute)
+        emit muteChosen(muted);
 }
 
 void PlayerController::applyMuted(bool muted)
