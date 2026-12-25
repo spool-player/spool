@@ -24,6 +24,7 @@ TestCase {
     property var detailOpens: []
     property var collectionOpens: []
     property var menus: []
+    property var stateWrites: []
 
     QtObject {
         id: sources
@@ -134,6 +135,7 @@ TestCase {
         id: listing
         property var rows: []
         readonly property int count: rows.length
+        signal dataChanged(var first, var last)
         function get(index) {
             return rows[index]
         }
@@ -154,11 +156,11 @@ TestCase {
 
     QtObject {
         id: itemState
-        signal favoriteChanged(string itemId, bool favorite)
-        signal playedChanged(string itemId, bool played)
-        function setFavorite() {
+        function setFavorite(itemId, value) {
+            testCase.stateWrites.push(["favorite", itemId, value])
         }
-        function setPlayed() {
+        function setPlayed(itemId, value) {
+            testCase.stateWrites.push(["played", itemId, value])
         }
     }
 
@@ -285,6 +287,7 @@ TestCase {
         detailOpens = []
         collectionOpens = []
         menus = []
+        stateWrites = []
         listing.rows = []
         browse.items = null
         browse.containerId = ""
@@ -346,6 +349,56 @@ TestCase {
             return actions.length === 0 || actions[0].activeFocus
         })
         return page
+    }
+
+    function test_actionsFollowTheItem() {
+        const film = values => Object.assign({
+                                                 "movieId": "film",
+                                                 "itemType": "Movie",
+                                                 "title": "Film",
+                                                 "played": false,
+                                                 "favorite": false
+                                             }, values)
+        const offers = (played, favorite, message) => {
+            stateWrites = []
+            page.togglePlayed()
+            page.toggleFavorite()
+            compare(stateWrites, [["played", "film", !played], ["favorite", "film", !favorite]], message)
+            compare(findChild(page, "detailPlayedAction").label, played ? "Mark unwatched" : "Mark watched")
+            const labels = page.orderedActions().map(action => action.label)
+            verify(labels.includes(favorite ? "Remove favourite" : "Add favourite"), message)
+        }
+        openDetails(film({}))
+        offers(false, false, "as loaded")
+        content.detailItem = film({
+                                      "played": true,
+                                      "favorite": true
+                                  })
+        offers(true, true, "after a change on another device")
+
+        // Its full details could not be loaded: the row it was opened from is all there is.
+        page.destroy()
+        listing.rows = [film({})]
+        content.detailItem = ({})
+        shellFixture.routeArgs = {
+            "model": listing,
+            "itemId": "film",
+            "itemType": "Movie",
+            "focusIndex": 0
+        }
+        page = createTemporaryObject(detailsComponent, testCase)
+        offers(false, false, "from its row")
+        // As the app's own models say it: the row is a new copy, and nothing else tells.
+        listing.rows[0] = film({
+                                   "played": true,
+                                   "favorite": true
+                               })
+        listing.dataChanged({
+                                "row": 0
+                            }, {
+                                "row": 0
+                            })
+        offers(true, true, "after a change to that row")
     }
 
     function press(target, key) {

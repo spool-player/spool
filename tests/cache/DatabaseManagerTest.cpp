@@ -526,6 +526,26 @@ void testAccountMarkerSharesTheTransaction()
     database.shutdown();
 }
 
+// Whoever saves the account list acts on the answer, so there always is one,
+// even for a save the storage was closed on.
+void testCommitsAlwaysAnswer()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "commit directory should exist");
+    DatabaseManager closed;
+    require(!closed.commitSetting(QStringLiteral("key"), QStringLiteral("value")).result(),
+        "storage that was never opened refuses the save");
+    QFuture<bool> last;
+    {
+        DatabaseManager database;
+        require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "commit state should open");
+        for (int i = 0; i < 50; ++i)
+            last = database.commitSetting(QStringLiteral("key"), QString::number(i));
+    }
+    require(last.isFinished() && !last.isCanceled() && last.resultCount() == 1 && last.result(),
+        "a save still queued when the storage closes is made and answered");
+}
+
 // A move marker whose stamp another file already took (something wrote the
 // database again after the crash) is finished under a fresh stamp, so it
 // cannot fail on every launch: the session saves, nothing is overwritten,
@@ -1046,6 +1066,7 @@ SPOOL_TEST_MAIN("database-manager")
     testOlderSchemaStartsFresh();
     testSignedOutUpgraderStaysSignedOut();
     testAccountMarkerIsBackfilled();
+    testCommitsAlwaysAnswer();
     testAccountMarkerSharesTheTransaction();
     testClashingMoveTakesAFreshStamp();
     testEnvironmentalErrorsLeaveStateAlone();

@@ -17,6 +17,7 @@
 #include "platform/NativeAppWindow.h"
 #include "player/PlayQueueController.h"
 #include "player/PlayerController.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 
@@ -55,6 +56,7 @@ public:
     DatabaseManager database;
     std::unique_ptr<ProviderRegistry> registry;
     std::unique_ptr<SourceHub> hub;
+    ItemStateLedger *ledger = nullptr;
     std::unique_ptr<NativeAppWindow> window;
     std::unique_ptr<PlayerController> player;
     std::unique_ptr<AppController> app;
@@ -81,6 +83,8 @@ public:
         package.files[QStringLiteral("manifest.json")] = QJsonDocument(manifest).toJson();
         package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
+// Titles the server was told had stopped, for a viewer still there to ask about.
+const stopped = [];
 export function createSource(configuration, sourceHost) {
     const items = {};
     for (let i = 0; i < 20; ++i)
@@ -95,9 +99,14 @@ export function createSource(configuration, sourceHost) {
             return reply();
         return new Promise(function(resume) { held[call].push(resume); }).then(reply);
     }
+    // As it was when asked, however long the answer takes.
+    function asAsked(call, reply) {
+        const answer = JSON.stringify(reply());
+        return gated(call, () => JSON.parse(answer));
+    }
     const browses = [];
     const remoteCommands = [];
-    const played = [], reports = [], starts = [], advances = [], resolved = [];
+    const played = [], reports = [], starts = [], advances = [], resolved = [], asked = [];
     let answers = {};
     let offline = false;
     let listing = 'full';
@@ -106,12 +115,21 @@ export function createSource(configuration, sourceHost) {
     let reads = 0;
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     return {
-        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, groupPlayback: true}}; },
+        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, groupPlayback: true, search: true}}; },
         groupJoin() { return {}; },
         groupSend() { return {}; },
         clock() { return {received: Date.now(), sent: Date.now()}; },
-        channels() { return {items: [items['ch1']], exhausted: true}; },
+        channels() { return asAsked('channels', () => ({items: [items['ch1']], exhausted: true})); },
+        search(args) {
+            return asAsked('search', () => ({items: Object.values(items).filter(item => item.title === args.query), exhausted: true}));
+        },
+        onNow() { return asAsked('onNow', () => ({items: [items['ch1']], exhausted: true})); },
         setListing(args) { listing = args.state; return {}; },
+        fill(args) {
+            for (let i = 20; i < args.count; ++i)
+                items['m' + i] = {id: 'm' + i, title: 'Movie ' + i, type: 'Movie', runtimeTicks: '600000000'};
+            return {};
+        },
         libraries() {
             if (listing === 'failed') throw new Error('offline');
             return {items: listing === 'empty' ? [] : [{id: 'films', title: 'Films', collectionType: 'movies'}]};
@@ -121,9 +139,11 @@ export function createSource(configuration, sourceHost) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
             const all = Object.values(items).filter(item => item.type !== 'TvChannel');
             if (missingPage) return {items: [], total: all.length, exhausted: true};
-            const start = Number(args.startIndex || 0);
-            const limit = Number(args.limit || 100);
-            return {items: all.slice(start, start + limit), total: all.length, exhausted: start + limit >= all.length};
+            const start = Number(args.offset || args.cursor || 0);
+            const end = start + Number(args.limit || 100);
+            return asAsked('browse', () => end < all.length
+                ? {items: all.slice(start, end), total: all.length, exhausted: false, cursor: String(end), seekable: true}
+                : {items: all.slice(start), total: all.length, exhausted: true});
         },
         // What a server's user-data or session events turn into.
         poke(args) {
@@ -144,15 +164,21 @@ export function createSource(configuration, sourceHost) {
             if (offline) throw new Error('offline');
             return {items: Object.values(items).filter(item => Number(item.resumeTicks) > 0), exhausted: true};
         },
-        nextUp() { return {items: [], exhausted: true}; },
+        nextUp() { return asAsked('nextUp', () => ({items: [], exhausted: true})); },
+        latest() { return asAsked('latest', () => ({items: [items.m1], exhausted: true})); },
+        personItems() { return asAsked('person', () => ({items: [items.m1], exhausted: true})); },
         report(args) {
             return gated(args.event + ':' + args.itemId, () => {
                 reports.push(args.event);
+                if (args.event === 'stop')
+                    stopped.push(args.itemId);
                 return answers[args.event] || {};
             });
         },
         drop(args) { delete items[args.id]; return {}; },
         rename(args) { items[args.id].title = args.title; return {}; },
+        // What happened to an item elsewhere, without a word of it from here.
+        set(args) { Object.assign(items[args.id], args.fields); return {}; },
         hold(args) { held[args.call] = held[args.call] || []; return {}; },
         release(args) {
             const waiting = held[args.call] || [];
@@ -164,9 +190,9 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {reports, starts, advances, resolved, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {reports, stopped, starts, advances, resolved, asked, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
-        details(args) { return {item: items[args.itemId]}; },
+        details(args) { return asAsked('details', () => ({item: items[args.itemId]})); },
         played(args) {
             return gated('played:' + args.itemId, () => { played.push(args.itemId); return {}; });
         },
@@ -174,6 +200,7 @@ export function createSource(configuration, sourceHost) {
         progress() { reports.push('clear'); return {}; },
         expire(args) { expired = args.enabled; return {}; },
         items(args) {
+            asked.push(args.ids.join(','));
             if (expired) throw new Error('http_401');
             return gated('items:' + args.ids.join(','),
                 () => ({items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true}));
@@ -219,6 +246,7 @@ export function createSource(configuration, sourceHost) {
         registry->setInstallDirectory(installs);
         registry->loadModules();
         hub = std::make_unique<SourceHub>(registry.get());
+        ledger = hub->itemStates();
         hub->setPlaybackActive(true);
         QCoro::waitFor(registry->restore());
         account = registry->finishSetup({},
@@ -248,6 +276,17 @@ export function createSource(configuration, sourceHost) {
             if (isError)
                 ++errorToasts;
         });
+    }
+
+    // Stops playback from the account transitions instead of the older signal.
+    void followTransitions()
+    {
+        QObject::disconnect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(), nullptr);
+        QObject::connect(
+            registry.get(), &ProviderRegistry::accountChanged, app.get(), [this](const AccountTransition& change) {
+                if (change.data >= AccountData::Suspend)
+                    app->revokeAccountIdentity(change.accountId, change.data == AccountData::Suspend);
+            });
     }
 
     QString scoped(const QString& id) const
@@ -294,6 +333,17 @@ export function createSource(configuration, sourceHost) {
     {
         QCoro::waitFor(hub->call(
             account, QStringLiteral("position"), { { "id", "m1" }, { "ticks", ticks }, { "offline", offline } }));
+    }
+
+    void set(const QString& id, const QVariantMap& fields)
+    {
+        QCoro::waitFor(hub->call(account, QStringLiteral("set"), { { "id", id }, { "fields", fields } }));
+    }
+
+    // Every question asked for items by their ID, as the IDs in it.
+    QStringList asked()
+    {
+        return stats().value(QStringLiteral("asked")).toStringList();
     }
 
     QStringList reports()
@@ -380,6 +430,17 @@ export function createSource(configuration, sourceHost) {
         QCoro::waitFor(hub->call(account, QStringLiteral("announce"), { { "type", type }, { "payload", payload } }));
     }
 
+    // Returns once the app has heard it: the script answers first.
+    void announceState(const QString& id, const QVariantMap& state)
+    {
+        bool heard = false;
+        const auto connection
+            = QObject::connect(hub.get(), &SourceHub::userStateChanged, app.get(), [&] { heard = true; });
+        announce(QStringLiteral("changed"), { { "itemId", id }, { "userState", state } });
+        waitUntil([&] { return heard; }, "the hub delivers the announced state");
+        QObject::disconnect(connection);
+    }
+
     void answerReports(const QVariantMap& answers)
     {
         QCoro::waitFor(hub->call(account, QStringLiteral("answerReports"), answers));
@@ -414,7 +475,7 @@ void turn(int milliseconds)
 void shuffleStartsAnywhere()
 {
     Fixture f;
-    MovieGridModel model;
+    MovieGridModel model { nullptr };
     model.setMovies(f.movies(20));
     QList<int> starts;
     for (int trial = 0; trial < 8; ++trial) {
@@ -483,7 +544,7 @@ void remoteControlSwitchRefusesOtherDevices()
 void shuffleToRemoteKeepsLocalQueue()
 {
     Fixture f;
-    MovieGridModel model;
+    MovieGridModel model { nullptr };
     model.setMovies(f.movies(20));
     f.app->playModel(&model, false);
     waitUntil([&] { return !f.busy(); }, "the local play settles");
@@ -537,7 +598,7 @@ void remoteAppendKeepsPendingPlays()
 void failedResolveEndsLoading()
 {
     Fixture f;
-    MovieGridModel model;
+    MovieGridModel model { nullptr };
     model.setMovies(f.movies(2));
     f.hold(QStringLiteral("resolve:m1"));
     f.app->playModel(&model, false);
@@ -653,7 +714,7 @@ void openPlaylist(Fixture& f)
     item.id = f.scoped(QStringLiteral("list"));
     item.title = QStringLiteral("Road trip");
     item.itemType = QStringLiteral("Playlist");
-    MovieGridModel listing;
+    MovieGridModel listing(f.ledger);
     listing.setMovies({ item });
     f.app->playFromModel(&listing, 0);
 }
@@ -775,6 +836,17 @@ void sourceStatesReplaceFetches()
     f.position(0);
     f.release("played:m1");
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the mark lands");
+
+    // One that adds a row has the rows read, not the item again.
+    turn(3000); // Until the mark has settled and its own refresh is over.
+    require(!rows->count(), "the watched item is not in Continue Watching");
+    const auto asked = f.asked();
+    const int settledReads = reads();
+    f.position(300'000'000);
+    announcePosition();
+    waitUntil([&] { return rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000; },
+        "an announced position brings the item back");
+    require(settled() > settledReads && f.asked() == asked, "without a second question for the item");
 }
 
 // The grid on screen is fetched again for a state that decides what it lists or
@@ -805,6 +877,419 @@ void sourceStatesRefreshTheGridTheyDecide()
     turn(700);
     require(fetches(partway, true) == 1, "a grid sorted by when things were played follows each play");
     f.app->browse()->setSort("SortName", "Ascending");
+}
+
+// However a change to an item gets here, every copy of it the app holds shows it.
+void stateReachesEveryCopy()
+{
+    constexpr qint64 position = 200'000'000;
+    Fixture f;
+    const QString id = f.scoped("m1");
+    auto *home = f.app->home();
+    auto *content = f.app->content();
+    auto *search = f.app->search();
+    auto *queue = f.app->playQueue();
+    f.openLibrary();
+    waitUntil([&] { return !home->loading() && home->latestLibraryRows().size() == 1; }, "the library's row loads");
+    content->loadItemDetail(id);
+    content->loadPersonItems(f.scoped("somebody"));
+    waitUntil([&] { return !content->detailItemBusy() && content->personItemRows().size() == 1; }, "the details load");
+
+    const MovieItem item = content->detailItem();
+    const auto row = [](const QVariant& section) {
+        return qobject_cast<MovieGridModel *>(section.toMap().value(QStringLiteral("model")).value<QObject *>());
+    };
+    std::vector<MovieGridModel *> lists { f.app->browse()->items(), row(home->latestLibraryRows().front()),
+        row(content->personItemRows().front()) };
+    MovieGridModel anyOther(f.ledger);
+    for (auto *list :
+        { home->resumeItems(), home->nextUpItems(), content->detailSeasons(), content->detailSeasonOptions(),
+            content->detailSimilarItems(), content->detailTrailers(), content->detailExtras(), content->linkedItems(),
+            search->movieResults(), search->seriesResults(), search->episodeResults(), search->otherResults(),
+            search->suggestions(), f.app->liveTv()->channels(), f.app->liveTv()->onNow(), &anyOther }) {
+        list->setMovies({ item });
+        lists.push_back(list);
+    }
+    require(queue->playNow(std::vector { item }, 0), "the item is queued");
+    f.app->itemState()->setMenuItem(QVariant::fromValue(item));
+
+    const auto everywhere = [&](const UserState& expected, qsizetype holding) {
+        const auto agrees = [&](const MovieItem& copy) {
+            return copy.played == expected.played && copy.favorite == expected.favorite
+                && copy.resumeTicks == expected.resumeTicks;
+        };
+        return agrees(content->detailItem()) && agrees(queue->itemAt(0)) && agrees(f.app->itemState()->menuItem())
+            && holding == std::count_if(lists.cbegin(), lists.cend(), [&](const MovieGridModel *list) {
+                   const auto& rows = list->movies();
+                   const auto copy = std::find_if(
+                       rows.cbegin(), rows.cend(), [&](const MovieItem& candidate) { return candidate.id == id; });
+                   return copy != rows.cend() && agrees(*copy);
+               });
+    };
+    const auto all = std::ssize(lists);
+    auto *state = f.app->itemState();
+    state->keep(id, { .favorite = true });
+    require(everywhere({ .played = false, .favorite = true, .resumeTicks = 0 }, all), "a favourite shows everywhere");
+    home->resumeItems()->setMovies({ content->detailItem() });
+    state->keep(id, { .resumeTicks = position });
+    require(
+        everywhere({ .played = false, .favorite = true, .resumeTicks = position }, all), "a position shows everywhere");
+    state->keep(id, { .played = true });
+    require(everywhere({ .played = true, .favorite = true, .resumeTicks = 0 }, all - 2) && !home->resumeItems()->count()
+            && !home->nextUpItems()->count(),
+        "a watched item shows it everywhere, and leaves Continue Watching and Next Up");
+    state->keep(id, { .resumeTicks = position });
+    require(everywhere({ .played = true, .favorite = true, .resumeTicks = position }, all - 2),
+        "beginning a watched item again leaves it watched everywhere");
+    emit f.hub->userStateChanged(id, { .played = false, .resumeTicks = 2 * position });
+    require(everywhere({ .played = false, .favorite = true, .resumeTicks = 2 * position }, all - 2),
+        "marked unwatched elsewhere and begun again, it shows both");
+
+    // Then another device has its say, of this item and one that only the grid shows.
+    f.set("m1", { { "played", false }, { "favorite", false }, { "resumeTicks", "150000000" } });
+    auto before = f.asked().size();
+    f.changeItems({ "m1", "m2", "m1" });
+    const UserState changed { .played = false, .favorite = false, .resumeTicks = 150'000'000 };
+    waitUntil([&] { return everywhere(changed, all - 1); }, "a change made elsewhere shows everywhere");
+    require(f.asked().mid(before) == QStringList { "m1,m2" }, "one question covers the burst and every copy");
+
+    state->setFavorite(id, true);
+    waitUntil([&] { return !state->writesPending(); }, "the source accepts a heart");
+    before = f.asked().size();
+    f.changeItems({ "m1" });
+    turn(1000);
+    require(f.asked().size() == before, "nothing is asked of an item whose own change still settles");
+    f.set("m1", { { "favorite", true }, { "resumeTicks", "250000000" } });
+    waitUntil([&] { return everywhere({ .played = false, .favorite = true, .resumeTicks = 250'000'000 }, all - 1); },
+        "that waits until it has");
+
+    // The library's first page is kept for its return.
+    f.app->goHome();
+    f.app->browse()->setShowing(false);
+    turn(1000);
+    f.set("m1", { { "played", true }, { "favorite", false }, { "resumeTicks", "0" } });
+    f.changeItems({ "m1" });
+    waitUntil([&] { return f.app->browse()->items()->movieAt(1).played; }, "a change arrives away from the library");
+    f.hold("items:m1");
+    require(f.app->openLibraryById(f.app->libraries()->libraryAt(0).id), "the library opens again");
+    const MovieItem kept = f.app->browse()->items()->movieAt(1);
+    require(kept.id == id && kept.played && !kept.favorite, "its kept page shows the change from the start");
+}
+
+// After a while away anything may have changed. What is asked for then has a
+// limit, begins with the short lists and leaves out those that are fetched
+// again anyway.
+void largeChangesAreBounded()
+{
+    Fixture f;
+    f.openLibrary();
+    MovieGridModel wall(f.ledger);
+    std::vector<MovieItem> many(500);
+    for (size_t i = 0; i < many.size(); ++i)
+        many[i].id = f.scoped(QStringLiteral("x%1").arg(i));
+    wall.setMovies(many);
+    MovieGridModel shelf(f.ledger);
+    shelf.setMovies(f.movies(2));
+    f.set("m2", { { "played", true } });
+    const auto before = f.asked().size();
+    const auto ids = [&] { return f.asked().mid(before).join(',').split(',', Qt::SkipEmptyParts); };
+    f.announce("userStateStale");
+    waitUntil([&] { return !ids().isEmpty(); }, "a stale account is asked for its items");
+    turn(1500);
+    const QStringList first = ids();
+    require(first.size() == 200 && QSet(first.cbegin(), first.cend()).size() == 200, "a limited number of them, once");
+    require(first.contains("m0") && first.contains("m1"), "with the short list among them");
+    require(!first.contains("m2") && f.app->browse()->items()->movieAt(2).played, "the grid was fetched again instead");
+}
+
+// What was done here stays with the account it was done in, until that
+// account's own source has answered for the item.
+void keptStateStaysWithItsAccount()
+{
+    Fixture f(true, true);
+    const QString id = f.scoped("m1");
+    const MovieItem movie = f.movies(2).back();
+    f.app->itemState()->setFavorite(id, true);
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the source accepts the heart");
+    // Its lists never say so.
+    const auto shows = [&] { return QCoro::waitFor(f.hub->fetchItemDetails(id)).favorite; };
+    require(shows(), "an accepted heart outranks the source's lists");
+
+    int removed = 0;
+    QObject::connect(f.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
+    for (Provider *source : f.hub->sources())
+        if (source->id() != f.account)
+            f.registry->removeAccount(source->id());
+    require(shows(), "staging another account's removal leaves this one's heart");
+    waitUntil([&] { return removed == 1; }, "the other account is removed");
+    require(shows(), "and so does its end");
+
+    turn(2200); // Until its own write is trusted.
+    f.package.files["logic/provider.mjs"]
+        .replace("let expired = false", "let expired = true")
+        .replace("if (expired) throw new Error('http_401')", "if (expired) throw new Error('offline')");
+    auto manifest = QJsonDocument::fromJson(f.package.files.value("manifest.json")).object();
+    manifest.insert("version", "1.1.0");
+    f.package.files["manifest.json"] = QJsonDocument(manifest).toJson();
+    f.package.manifest = *ProviderManifest::parse(f.package.files.value("manifest.json"));
+    QCoro::waitFor(f.registry->install(f.package));
+    waitUntil([&] { return f.registry->sourceRunning(f.account); }, "the source restarts");
+    turn(900);
+    require(shows(), "a source that restarts and does not answer changes nothing");
+
+    f.app->itemState()->setMenuItem(QVariant::fromValue(movie));
+    f.app->liveTv()->onNow()->setMovies({ movie });
+    // Home keeps a row like this even when no source lists it.
+    auto *resume = f.app->home()->resumeItems();
+    f.app->home()->upsertResumeItem(movie, 200'000'000);
+    f.app->itemState()->keep(id, { .resumeTicks = 200'000'000 });
+    require(resume->count() == 1, "the first viewer has begun the film");
+    const auto second = f.registry->finishSetup({},
+        { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "a" }, { "label", "b" },
+            { "configuration", QVariantMap {} } });
+    waitUntil([&] { return f.registry->sourceRunning(second); }, "another viewer signs in and takes over");
+    f.app->home()->refreshPlaybackRows();
+    turn(200);
+    require(f.app->itemState()->menuItem().id.isEmpty() && !f.app->liveTv()->onNow()->count() && !resume->count(),
+        "who sees nothing of the first");
+    f.registry->useAccount(f.account);
+    waitUntil([&] { return f.registry->sourceRunning(f.account) && shows(); }, "which is there on the first's return");
+
+    QCoro::waitFor(f.hub->call(f.account, "expire", { { "enabled", false } }));
+    f.app->itemState()->refreshFromSource();
+    waitUntil([&] { return !shows(); }, "the source's first answer for the item counts");
+}
+
+// One change made on another device, answered once: every page shows it.
+void firstAnswerCountsEverywhere()
+{
+    Fixture f;
+    const QString id = f.scoped("m1");
+    f.set("m1", { { "favorite", true }, { "resumeTicks", "100000000" } });
+    f.app->home()->refreshPlaybackRows();
+    f.openLibrary();
+    auto *rows = f.app->home()->resumeItems();
+    const auto grid = [&] { return f.app->browse()->items()->movieAt(1); };
+    waitUntil([&] { return rows->count() == 1 && !f.app->home()->loading(); }, "resume shelf loaded");
+    require(grid().id == id && grid().favorite && rows->get(0).favorite, "the item starts as a favourite");
+    f.app->itemState()->setFavorite(id, false);
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the heart is removed here");
+    require(!grid().favorite && !rows->get(0).favorite, "and nowhere left");
+    turn(2200); // Until its own write is trusted.
+
+    f.set("m1", { { "favorite", true }, { "resumeTicks", "300000000" } });
+    f.changeItems({ "m1" });
+    waitUntil([&] { return rows->get(0).resumeTicks == 300'000'000 && grid().resumeTicks == 300'000'000; },
+        "progress made elsewhere arrives");
+    require(rows->get(0).favorite && grid().favorite, "together with the heart put back there");
+}
+
+// An answer asked for before a change arrives with it.
+void answersCarryLaterChanges()
+{
+    Fixture f(true, true);
+    const auto other = [&] {
+        for (Provider *source : f.hub->sources())
+            if (source->id() != f.account)
+                return source->id();
+        return QString();
+    }();
+    const QStringList ids { f.scoped("m1"), SourceHub::scoped(other, "quick") };
+    f.hold("items:m1");
+    auto answer = f.hub->fetchItemsByIds(ids);
+    waitUntil([&] { return f.heldCalls("items:m1") == 1; }, "one account keeps the other waiting");
+    turn(100);
+    for (const QString& id : ids) {
+        f.app->itemState()->keep(id, { .favorite = true });
+        f.app->itemState()->keep(id, { .played = true });
+    }
+    f.release("items:m1");
+    const auto items = QCoro::waitFor(std::move(answer));
+    require(
+        items.size() == 2 && std::ranges::all_of(items, [](const auto& item) { return item.played && item.favorite; }),
+        "every item carries what was done while the answer was on its way");
+}
+
+// A source announces a change while a page waits for an answer it was asked for
+// before that, and answers with the older state.
+void olderAnswersGetWhatWasAnnounced()
+{
+    Fixture f;
+    auto *home = f.app->home();
+    auto *content = f.app->content();
+    auto *browse = f.app->browse();
+    auto *search = f.app->search();
+    waitUntil([&] { return !home->loading() && home->latestLibraryRows().size() == 1; }, "Home loads");
+    const auto firstRow = [](const QVariantList& rows) {
+        const auto *model
+            = qobject_cast<MovieGridModel *>(rows.value(0).toMap().value(QStringLiteral("model")).value<QObject *>());
+        return model && model->count() ? model->movieAt(0) : MovieItem();
+    };
+    const auto inList
+        = [](const MovieGridModel *model, int row) { return row < model->count() ? model->movieAt(row) : MovieItem(); };
+    struct Page {
+        const char *name;
+        QString call;
+        QString item;
+        std::function<void()> open;
+        std::function<bool()> loading;
+        std::function<MovieItem()> shown;
+    };
+    const std::vector<Page> pages {
+        { "details", "details", "m2", [&] { content->loadItemDetail(f.scoped("m2")); },
+            [&] { return content->detailItemBusy(); }, [&] { return content->detailItem(); } },
+        { "a person", "person", "m1", [&] { content->loadPersonItems(f.scoped("somebody")); },
+            [&] { return content->personItemsBusy(); }, [&] { return firstRow(content->personItemRows()); } },
+        { "Home's library row", "latest", "m1", [&] { emit f.hub->contentChanged({}); },
+            [&] { return home->loading(); }, [&] { return firstRow(home->latestLibraryRows()); } },
+        { "a grid", "browse", "m3",
+            [&, visit = 0]() mutable {
+                f.app->openNamedCollection("genre", QStringLiteral("Drama %1").arg(++visit), "movies");
+            },
+            [&] { return browse->loadingMore(); }, [&] { return inList(browse->items(), 3); } },
+        { "search", "search", "m4", [&] { search->search("Movie 4"); }, [&] { return search->busy(); },
+            [&] { return inList(search->movieResults(), 0); } },
+        { "Live TV", "channels", "ch1", [&] { f.app->liveTv()->refresh(); }, [&] { return f.app->liveTv()->loading(); },
+            [&] { return inList(f.app->liveTv()->channels(), 0); } },
+    };
+    const auto asked = [&](const Page& page, const char *change, const QVariantMap& state) {
+        f.hold(page.call);
+        page.open();
+        waitUntil([&] { return f.heldCalls(page.call) > 0; }, page.name);
+        f.set(page.item, state);
+        f.announceState(page.item, state);
+        f.release(page.call);
+        waitUntil([&] { return !page.loading(); }, page.name);
+        const MovieItem shown = page.shown();
+        const std::string rule = std::string(page.name) + change;
+        require(shown.id == f.scoped(page.item) && shown.played == state.value("played").toBool()
+                && shown.favorite == state.value("favorite").toBool(),
+            rule.c_str());
+    };
+    for (const Page& page : pages) {
+        asked(page, " shows a mark announced meanwhile", { { "played", true }, { "favorite", true } });
+        asked(page, " shows it taken back", { { "played", false }, { "favorite", false } });
+    }
+}
+
+// Told only that an item changed, the app has to ask, also when no page has the
+// item yet.
+void searchShowsWhatChangedMeanwhile()
+{
+    Fixture f;
+    f.hold("search");
+    f.app->search()->search("Movie 5");
+    waitUntil([&] { return f.heldCalls("search") > 0; }, "a search is on its way");
+    f.set("m5", { { "played", true } });
+    f.changeItems({ "m5" });
+    waitUntil([&] { return f.asked().contains("m5"); }, "an item that no page has yet is asked for");
+    f.release("search");
+    const auto *results = f.app->search()->movieResults();
+    waitUntil([&] { return results->count() == 1 && results->movieAt(0).played; },
+        "a result shows what changed while it was on its way");
+}
+
+// The next launch begins with what Home saved.
+void homeSavesWhatWasAnnounced()
+{
+    Fixture f;
+    auto *home = f.app->home();
+    waitUntil([&] { return !home->loading() && home->latestLibraryRows().size() == 1; }, "Home loads");
+    f.hold("latest");
+    f.hold("nextUp");
+    emit f.hub->contentChanged({});
+    waitUntil([&] { return f.heldCalls("latest") && f.heldCalls("nextUp"); }, "its shelves are on their way");
+    f.release("latest"); // Home waits for the other one with it.
+    f.announceState("m1", { { "played", true } });
+    f.release("nextUp");
+    waitUntil([&] { return !home->loading(); }, "they arrive");
+    const auto saved = QCoro::waitFor(f.database.loadHomePayloadAsync(f.hub->homeScopeKey({}), 16));
+    const auto row = saved.value("latestRows").toArray().at(0).toObject().value("items").toArray();
+    require(row.size() == 1 && row.at(0).toObject().value("played").toBool(), "Home is saved as it is shown");
+}
+
+// The rows of a long library come in parts, as they are scrolled to.
+void laterRowsGetWhatWasAnnounced()
+{
+    Fixture f;
+    QCoro::waitFor(f.hub->call(f.account, "fill", { { "count", 1500 } }));
+    f.openLibrary();
+    auto *browse = f.app->browse();
+    waitUntil([&] { return browse->items()->isLoaded(1499); }, "the far end is fetched for the letters");
+    int refreshes = 0;
+    QObject::connect(browse, &BrowseSessionController::refreshRequested, browse, [&] { ++refreshes; });
+    const auto before = f.browses();
+    f.hold("browse");
+    browse->prefetchVisibleRange(610, 640);
+    waitUntil([&] { return f.heldCalls("browse") == 3; }, "rows further down are on their way, and their neighbours");
+    const QVariantMap mark { { "played", true }, { "favorite", true } };
+    f.set("m622", mark);
+    f.announceState("m622", mark);
+    waitUntil([&] { return f.heldCalls("browse") == 4; }, "a mark has the first page fetched again");
+    for (const int wanted : { 2, 3 }) {
+        f.announceState("m1", { { "favorite", wanted == 2 } });
+        waitUntil([&] { return refreshes == wanted; }, "and so do the next ones");
+    }
+    require(f.heldCalls("browse") == 4, "which wait for that page instead of beginning anew");
+    f.release("browse");
+    waitUntil([&] { return browse->items()->isLoaded(622); }, "the rows arrive");
+    const MovieItem shown = browse->items()->movieAt(622);
+    require(
+        shown.id == f.scoped("m622") && shown.played && shown.favorite, "with the mark that was announced meanwhile");
+    waitUntil([&] { return refreshes == 4 && !browse->loadingMore(); }, "one refresh follows for all the others");
+    require(f.browses() == before + 5, "and nothing was asked for twice");
+
+    // Too many to ask about one by one, and nothing said of what they are now.
+    QStringList changed;
+    for (int i = 900; i < 1200; ++i)
+        changed.append(QStringLiteral("m%1").arg(i));
+    f.hold("browse");
+    browse->prefetchVisibleRange(1010, 1040);
+    waitUntil([&] { return f.heldCalls("browse") == 3; }, "more rows are on their way");
+    for (const QString& id : std::as_const(changed))
+        f.set(id, { { "played", true } });
+    f.changeItems(changed);
+    f.release("browse");
+    waitUntil(
+        [&] {
+            for (int row = 900; row < 1200; ++row)
+                if (!browse->items()->movieAt(row).played)
+                    return false;
+            return true;
+        },
+        "rows that were on their way show a change nobody described");
+}
+
+// The shelves of Home land together, so one waits for another.
+void continueWatchingWaitsWithWhatWasAnnounced()
+{
+    Fixture f;
+    f.position(100'000'000);
+    auto *home = f.app->home();
+    auto *rows = home->resumeItems();
+    home->refreshPlaybackRows();
+    waitUntil([&] { return rows->count() == 1 && !home->loading(); }, "Continue Watching loads");
+    // Each answer brings a film more, which tells that it has arrived.
+    f.set("m2", { { "resumeTicks", "100000000" } });
+    f.hold("nextUp");
+    home->refreshPlaybackRows();
+    waitUntil([&] { return f.heldCalls("nextUp") > 0; }, "the other shelf keeps it waiting");
+    f.announceState("m1", { { "played", false }, { "resumeTicks", "300000000" } });
+    require(rows->get(0).resumeTicks == 300'000'000, "the announced position shows at once");
+    f.release("nextUp");
+    waitUntil([&] { return rows->count() == 2; }, "the older answer arrives");
+    require(rows->get(0).resumeTicks == 300'000'000, "and leaves it");
+    f.set("m3", { { "resumeTicks", "100000000" } });
+    f.hold("nextUp");
+    home->refreshPlaybackRows();
+    waitUntil([&] { return f.heldCalls("nextUp") > 0; }, "it waits once more");
+    f.announceState("m1", { { "played", true }, { "resumeTicks", "0" } });
+    f.release("nextUp");
+    const auto lists = [&](const char *id) {
+        return std::ranges::any_of(rows->movies(), [&](const MovieItem& item) { return item.id == f.scoped(id); });
+    };
+    waitUntil([&] { return lists("m3"); }, "the next one arrives");
+    require(!lists("m1"), "nor does one bring back what was watched to the end meanwhile");
 }
 
 // What a source answers to a report reaches the cards like anything else it
@@ -980,7 +1465,7 @@ void signOutTakesOnlyItsOwnItems()
 void queueWaitsForSignIn()
 {
     Fixture f;
-    PlayQueueController before;
+    PlayQueueController before(nullptr);
     before.setPersistenceDatabase(&f.database);
     before.playNow(f.movies(2), 1);
     before.flushPersistence();
@@ -1081,9 +1566,15 @@ void switchProfiles()
         "clearing a queue does not clear another profile's queue");
 }
 
-void failedRemovalKeepsViewer()
+void failedRemovalKeepsViewer(bool followTransitions)
 {
     Fixture f;
+    if (followTransitions)
+        f.followTransitions();
+    const auto witness = f.registry->finishSetup({},
+        { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "b" }, { "label", "b" },
+            { "configuration", QVariantMap {} } });
+    waitUntil([&] { return f.hub->source(witness); }, "someone else watches from another server");
     auto *queue = f.app->playQueue();
     queue->playNow(f.movies(2), 1);
     queue->flushPersistence();
@@ -1107,10 +1598,46 @@ void failedRemovalKeepsViewer()
     f.app->setSleepTimerMinutes(5);
     int removed = 0;
     QObject::connect(f.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
+    MovieItem favourite;
+    favourite.id = f.scoped("m2");
+    f.app->itemState()->keep(favourite.id, { .favorite = true });
+    const auto kept = [&] {
+        MovieItem copy = favourite;
+        f.ledger->overlay(copy);
+        return copy.favorite;
+    };
+    // As Home's page does.
+    const auto *onNow = f.app->liveTv()->onNow();
+    QObject::connect(f.app->home(), &HomeModelController::loadingChanged, f.app->liveTv(), [&] {
+        if (!f.app->home()->loading())
+            f.app->liveTv()->refreshOnNow();
+    });
+    f.app->liveTv()->refreshOnNow();
+    waitUntil([&] { return onNow->count() == 2; }, "both servers have something on now");
+    f.hold("items:m0");
+    f.remotePlay({ "m0" }, "last");
+    waitUntil([&] { return f.heldCalls("items:m0") == 1; }, "another device adds to the queue");
+    f.hold("onNow");
+    auto question = f.hub->fetchOnNow(20);
+    waitUntil([&] { return f.heldCalls("onNow") == 1; }, "both servers are asked something");
+    execute("BEGIN IMMEDIATE"); // The removal waits to be saved until this ends.
     f.registry->removeAccount(f.account);
-    require(!queue->count() && !f.app->itemState()->writesPending(), "removal immediately hides the viewer's state");
+    require(!queue->count() && !f.app->itemState()->writesPending() && onNow->count() == 1
+            && onNow->get(0).id == SourceHub::scoped(witness, "ch1"),
+        "removal immediately hides the viewer's state");
+    f.release("onNow");
+    const auto answer = QCoro::waitFor(std::move(question));
+    require(answer.size() == 1 && answer.front().id == SourceHub::scoped(witness, "ch1"),
+        "what both were asked before is answered without them");
+    const int refused = f.errorToasts;
+    f.release("items:m0");
+    waitUntil([&] { return queue->count() || f.errorToasts > refused; }, "what the other device added is answered");
+    require(f.registry->removingAccount(f.account) && !queue->count(), "and does not bring the queue back");
+    execute("COMMIT");
     waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
         "a rejected removal restores the viewer and queue in the same session");
+    waitUntil([&] { return onNow->count() == 2; }, "and what is on now at their server");
+    require(kept(), "with what was done in it");
     require(f.player->sessionActive() && f.app->sleepTimerMode() == "timed",
         "a rejected removal leaves playback and its sleep timer running");
     require(!removed && queue->currentIndex() == 1 && f.registry->accountSaved(f.account)
@@ -1138,9 +1665,13 @@ void failedRemovalKeepsViewer()
     execute("DROP TRIGGER fail_removal");
     db = {};
     QSqlDatabase::removeDatabase("fail-removal");
+    const auto stops
+        = [&] { return QCoro::waitFor(f.hub->call(witness, "stats")).value("stopped").toStringList().size(); };
+    const auto before = stops();
     f.registry->removeAccount(f.account);
     waitUntil([&] { return removed == 1; }, "the same removal can be retried");
     require(!f.player->sessionActive() && f.app->sleepTimerMode() == "off", "the saved removal stops playback");
+    waitUntil([&] { return stops() == before + 1; }, "the removed viewer's server hears where playback stopped");
     require(!queue->count() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty()
             && !QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle,
         "a saved retry removes the queue and track choice");
@@ -1157,8 +1688,8 @@ void uninstallForgetsQueue()
     f.registry->setAccountEnabled(f.account, false);
     QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
     int published = 0;
-    QObject::connect(f.app->itemState(), &UserItemStateController::playedChanged, [&] { ++published; });
-    f.app->itemState()->resumeAccount(f.account);
+    QObject::connect(f.ledger, &ItemStateLedger::changed, [&] { ++published; });
+    f.app->itemState()->keepAccount(f.account);
     turn(50);
     require(!published && !f.app->itemState()->writesPending() && !f.errorToasts,
         "a removed account never retries or publishes its held mark");
@@ -1219,18 +1750,18 @@ void failedFeedPreservesState()
     auto *rows = f.app->home()->resumeItems();
     waitUntil([&] { return rows->count() == 1; }, "resume shelf loaded");
     auto item = rows->get(0);
-    f.app->itemState()->applyResumeTicks(item.id, 200'000'000);
+    f.app->itemState()->keep(item.id, { .resumeTicks = 200'000'000 });
     f.position(0, true);
     const int before = f.stats().value("reads").toInt();
     f.app->itemState()->refreshFromSource();
     waitUntil([&] { return f.stats().value("reads").toInt() > before; }, "offline refresh attempted");
     turn(200);
-    require(rows->count() == 1 && f.hub->applyLocalPlaybackState(item) && item.resumeTicks == 200'000'000,
+    require(rows->count() == 1 && f.ledger->overlay(item) && item.resumeTicks == 200'000'000,
         "a failed feed retains its rows and local override");
     f.position(0);
     f.app->itemState()->refreshFromSource();
     waitUntil([&] { return !rows->count(); }, "a successful empty feed clears the old row");
-    require(!f.hub->applyLocalPlaybackState(item), "successful feed releases local state");
+    require(!f.ledger->overlay(item), "successful feed releases local state");
 }
 
 void sourceHiddenFromHomeStillReconciles()
@@ -1241,10 +1772,10 @@ void sourceHiddenFromHomeStillReconciles()
     auto item = f.movies(2).at(1);
     require(f.app->home()->setProviderShown(QStringLiteral("fixture.app-controller"), false), "the source is hidden");
     require(!f.app->home()->includesItem(item.id), "the account is hidden from Home");
-    f.app->itemState()->applyResumeTicks(item.id, 200'000'000);
+    f.app->itemState()->keep(item.id, { .resumeTicks = 200'000'000 });
     f.changeItems({ "m1" });
-    waitUntil([&] { return !f.hub->applyLocalPlaybackState(item); },
-        "a change elsewhere reaches an account that Home does not show");
+    waitUntil(
+        [&] { return !f.ledger->overlay(item); }, "a change elsewhere reaches an account that Home does not show");
 }
 
 void stopAndEdit()
@@ -1277,10 +1808,9 @@ void editAfterFailedStop()
     f.changeItems({ "m1", "m0" });
     MovieItem probe;
     probe.id = item.id;
-    waitUntil([&] { return !f.hub->applyLocalPlaybackState(probe); },
-        "a successful edit supersedes a failed stop for that item");
+    waitUntil([&] { return !f.ledger->overlay(probe); }, "a successful edit supersedes a failed stop for that item");
     probe.id = other;
-    require(f.hub->applyLocalPlaybackState(probe), "the other covered item remains protected");
+    require(f.ledger->overlay(probe), "the other covered item remains protected");
 }
 
 void stopAcceptance(bool reporting)
@@ -1290,19 +1820,19 @@ void stopAcceptance(bool reporting)
     f.play();
     f.hold("stop:m1");
     f.player->stop();
-    require(f.hub->applyLocalPlaybackState(item) && item.resumeTicks > 0, "the stop protects a local resume point");
+    require(f.ledger->overlay(item) && item.resumeTicks > 0, "the stop protects a local resume point");
     if (reporting) {
         waitUntil([&] { return f.heldCalls("stop:m1") == 1; }, "stop held for acceptance");
         f.changeItems({ "m1" });
         turn(700);
-        require(f.hub->applyLocalPlaybackState(item), "an echo cannot release an in-flight stop");
+        require(f.ledger->overlay(item), "an echo cannot release an in-flight stop");
         f.release("stop:m1");
-        waitUntil([&] { return !f.hub->applyLocalPlaybackState(item); }, "a real accepted stop releases the override");
+        waitUntil([&] { return !f.ledger->overlay(item); }, "a real accepted stop releases the override");
     } else {
         turn(2700);
         f.app->itemState()->refreshFromSource();
         turn(800);
-        require(f.hub->applyLocalPlaybackState(item), "a non-reporting account keeps its local resume point");
+        require(f.ledger->overlay(item), "a non-reporting account keeps its local resume point");
     }
 }
 
@@ -1523,6 +2053,16 @@ SPOOL_TEST_MAIN("app-controller")
     itemChangesRefreshOpenDetails();
     sourceStatesReplaceFetches();
     sourceStatesRefreshTheGridTheyDecide();
+    stateReachesEveryCopy();
+    largeChangesAreBounded();
+    keptStateStaysWithItsAccount();
+    firstAnswerCountsEverywhere();
+    answersCarryLaterChanges();
+    olderAnswersGetWhatWasAnnounced();
+    searchShowsWhatChangedMeanwhile();
+    homeSavesWhatWasAnnounced();
+    laterRowsGetWhatWasAnnounced();
+    continueWatchingWaitsWithWhatWasAnnounced();
     reportAnswersReachTheCards();
     staleSourcesAreReadOnceABurst();
     advancingSaysSo();
@@ -1534,7 +2074,8 @@ SPOOL_TEST_MAIN("app-controller")
     watchedWriteSurvivesUpdate();
     switchProfiles();
     restartingAccountWaitsForAuthorization();
-    failedRemovalKeepsViewer();
+    failedRemovalKeepsViewer(false);
+    failedRemovalKeepsViewer(true);
     uninstallForgetsQueue();
     confirmEmptyLibraries();
     filteredFirstPage();

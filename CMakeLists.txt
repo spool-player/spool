@@ -421,6 +421,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/ItemStateLedger.cpp
+    src/provider/ItemStateLedger.h
     src/provider/PlaybackReply.cpp
     src/provider/PlaybackReply.h
     src/provider/ProviderIssue.cpp
@@ -433,6 +435,7 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderQmlCache.h
     src/provider/MediaDomain.cpp
     src/provider/ProviderRegistry.cpp
+    src/provider/AccountState.h
     src/provider/ProviderRegistry.h
     src/provider/ProviderStore.cpp
     src/provider/ProviderStore.h
@@ -1094,6 +1097,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         state-files tests/app/StateFilesTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
         home-model-controller tests/app/HomeModelControllerTest.cpp
+        item-state-ledger tests/app/ItemStateLedgerTest.cpp
         live-tv-models tests/app/LiveTvModelsTest.cpp
         live-tv-app tests/app/LiveTvAppTest.cpp
         app-controller tests/app/AppControllerTest.cpp
@@ -1178,6 +1182,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         provider-issue tests/providers/ProviderIssueTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
+        account-transitions tests/providers/AccountTransitionsTest.cpp
         artwork-authentication tests/providers/ArtworkAuthenticationTest.cpp
         provider-extension-data tests/providers/ProviderExtensionDataTest.cpp
         source-hub tests/providers/SourceHubTest.cpp

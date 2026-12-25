@@ -11,6 +11,7 @@
 #include "../player/PlayerController.h"
 #include "../provider/Catalog.h"
 #include "../provider/GroupPlayback.h"
+#include "../provider/ItemStateLedger.h"
 #include "../provider/PlaybackSource.h"
 #include "../provider/SourceHub.h"
 #include "../provider/StreamQualityControl.h"
@@ -45,6 +46,7 @@
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
@@ -95,13 +97,14 @@ AppController::AppController(
     , m_database(database)
     , m_provider(provider)
     , m_catalog(provider->catalog())
+    , m_ledger(provider->itemStates())
     , m_playback(provider->playback())
     , m_quality(provider->streamQuality())
     , m_artwork(artwork)
     , m_player(player)
     , m_watchHistory(persistentDataRoot() + QStringLiteral("/watch-history.json"))
 {
-    m_playQueue = new PlayQueueController(m_playback, this);
+    m_playQueue = new PlayQueueController(m_ledger, m_playback, this);
     m_playQueue->setPersistenceDatabase(database, [provider](const QString& id) {
         // A different viewer may replace or clear their own queue.
         const auto owner = provider->accountOf(id);
@@ -216,10 +219,10 @@ AppController::AppController(
         if (key == QStringLiteral("playback/watchedThresholdPercent"))
             applyWatchedThreshold();
     });
-    m_prefetch = new LibraryPrefetchController(m_catalog, artwork, this);
-    m_browse = new BrowseSessionController(m_prefetch, this);
-    m_home = new HomeModelController(database, m_catalog, m_prefetch, m_libraries, this);
-    m_liveTv = new LiveTvController(provider,
+    m_prefetch = new LibraryPrefetchController(m_catalog, m_ledger, artwork, this);
+    m_browse = new BrowseSessionController(m_ledger, m_prefetch, this);
+    m_home = new HomeModelController(database, m_catalog, m_ledger, m_prefetch, m_libraries, this);
+    m_liveTv = new LiveTvController(provider, m_ledger,
         { [provider] { return provider->liveTvAccounts(); },
             [provider](const QString& id) { return provider->accountOf(id); },
             [this](const MovieItem& channel) { playQueuedItem(channel, true, userPlayDestination()); } },
@@ -227,16 +230,21 @@ AppController::AppController(
     connect(m_liveTv, &LiveTvController::loadErrorToast, this, &AppController::showPageErrorToast);
     m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
-    m_content = new ContentModelController(m_catalog, m_prefetch, this);
-    m_search = new SearchController(provider->search(), m_prefetch, this);
-    m_itemState = new UserItemStateController(
-        provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
+    m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
+    m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);
+    m_itemState = new UserItemStateController(provider->itemState(), m_ledger, m_catalog, this, player->reporter());
+    connect(m_itemState, &UserItemStateController::playbackStopped, m_home, &HomeModelController::notePlaybackStopped);
+    connect(
+        m_itemState, &UserItemStateController::playbackRowsStale, m_home, &HomeModelController::refreshPlaybackRows);
+    connect(m_itemState, &UserItemStateController::itemsRead, m_content, &ContentModelController::refreshItems);
+    connect(m_content, &ContentModelController::loadedDuringChange, m_itemState,
+        &UserItemStateController::noteSourceChanges);
     // A rejected save can reveal the queue again. Leave playback, its
     // timer and the group alone until the registry commits the removal.
     connect(provider, &SourceHub::accountRemovalStarted, this, [this](const QString& id) {
         if (m_shuttingDown)
             return;
-        suspendAccountItems(id);
+        hideAccountItems(id);
         resetVisibleModels();
     });
     connect(provider, &SourceHub::accountRemovalFailed, this, [this, retryQueue](const QString& id) {
@@ -245,13 +253,13 @@ AppController::AppController(
         if (m_player->sessionActive() && m_provider->accountEnabled(id) && m_provider->source(id))
             retryQueue(id, true);
     });
-    connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
+    connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::holdAccount);
     connect(provider, &SourceHub::sourceAvailable, this, [this, retryQueue](const QString& id) {
         // A request from the previous viewer can finish after the switch.
         if (!m_provider->accountEnabled(id) || !m_provider->source(id))
             return;
         retryQueue(id);
-        m_itemState->resumeAccount(id);
+        m_itemState->keepAccount(id);
     });
     m_libraryRetry.setSingleShot(true);
     connect(&m_libraryRetry, &QTimer::timeout, this, [this] {
@@ -302,14 +310,12 @@ AppController::AppController(
             }
             const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
             if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs) {
-                for (const auto& entry : m_playQueue->nowPlayingQueue())
-                    m_staleQueueItems.insert(entry.itemId);
                 m_itemState->refreshFromSource();
-                m_browse->noteContentChanged();
+                m_prefetch->expirePages();
+                m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
             }
         });
     }
-    connect(m_itemState, &UserItemStateController::playedChanged, m_playQueue, &PlayQueueController::updatePlayed);
     m_group = new GroupPlaybackController(provider, player, m_playQueue, this);
     connect(m_player, &PlayerController::positionChanged, this, &AppController::scheduleUpNextUpdate);
     connect(m_player, &PlayerController::playbackStateChanged, this, &AppController::scheduleUpNextUpdate);
@@ -335,6 +341,8 @@ AppController::AppController(
                     qInfo() << "remote: refused, remote control is off";
             } else if (type == QStringLiteral("userStateStale")) {
                 m_itemState->refreshAccount(accountId);
+                m_prefetch->expirePages();
+                m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
             } else if (type == QStringLiteral("playbackQueueStatus")
                 && payload.value(QStringLiteral("state")).toString() == QStringLiteral("unavailable"))
                 showToast(
@@ -455,9 +463,8 @@ AppController::AppController(
         // item, so the grid refreshes once a burst while it is on screen and
         // once on its return otherwise.
         if (!changedItemId.isEmpty()) {
-            markQueueItemStale(changedItemId);
             m_itemState->noteSourceChange(changedItemId);
-            m_browse->noteContentChanged();
+            m_browse->noteContentChanged(BrowseSessionController::Outdated::OnTheirWay);
             return;
         }
         // No item: an account came or went, or a whole library changed, so
@@ -467,15 +474,25 @@ AppController::AppController(
         refreshBrowse();
     });
     connect(m_provider, &Provider::userStateChanged, this, [this](const QString& itemId, const UserState& state) {
-        markQueueItemStale(itemId);
-        // The cards show it already; only rows it may join or leave are asked
-        // for. A grid may list favourites through a filter or because its
-        // source says so.
-        const bool rowsKept = m_itemState->noteSourceState(itemId, state);
+        // Every copy shows it already; only rows it may join or leave are
+        // asked for. A grid may list favourites through a filter or because
+        // its source says so.
+        const bool shown = m_itemState->applySourceState(itemId, state);
+        const bool rowsKept = shown && m_home->keepsPlaybackRows(itemId, state);
+        if (!shown)
+            m_itemState->noteSourceChange(itemId);
+        else if (!rowsKept)
+            m_itemState->notePlaybackRowsChanged();
         if (!rowsKept || state.favorite || libraryQueryFollowsPlays(m_browse->query()))
             m_browse->noteContentChanged();
     });
-    connect(m_browse, &BrowseSessionController::refreshRequested, this, &AppController::refreshBrowse);
+    connect(m_browse, &BrowseSessionController::refreshRequested, this, [this] {
+        // Beginning anew for every change would never let a slow answer in.
+        if (m_firstPageLoad && m_libraryLoadGeneration.isCurrent(*m_firstPageLoad))
+            m_refreshBrowseAgain = true;
+        else
+            refreshBrowse();
+    });
     connect(m_provider, &Provider::sessionStarted, this, [this]() {
         m_home->loadCachedPayload();
         loadLibraries();
@@ -759,7 +776,6 @@ void AppController::resetVisibleModels()
     m_home->reset();
     m_content->reset();
     m_search->reset();
-    m_staleQueueItems.clear();
     m_libraryLoadGeneration.invalidate();
     m_libraryFilterOptionsGeneration.invalidate();
     m_catalog->cancelRequests(BrowseScope);
@@ -769,9 +785,10 @@ void AppController::resetVisibleModels()
     setErrorText({});
 }
 
-void AppController::suspendAccountItems(const QString& accountId)
+void AppController::hideAccountItems(const QString& accountId)
 {
-    m_itemState->suspendAccount(accountId);
+    m_itemState->hideAccount(accountId);
+    m_liveTv->dropOnNow(accountId);
     m_playQueue->suspendItems([accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); },
         [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
 }
@@ -795,7 +812,7 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
         clearPlaybackRetry();
     }
     if (restarting) {
-        suspendAccountItems(accountId);
+        hideAccountItems(accountId);
     } else {
         m_itemState->forgetAccount(accountId);
         // Compared by the id itself: an account that did not start owns waiting rows.
@@ -803,6 +820,7 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
         m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     }
     m_group->forgetAccount(accountId);
+    m_liveTv->dropAccount(accountId);
     resetVisibleModels();
 }
 
@@ -1591,12 +1609,11 @@ void AppController::loadBrowseBlock(int start)
         m_browse->blockFailed(start);
         return;
     }
-    const RequestGeneration::Token loadGeneration = m_libraryLoadGeneration.current();
     const QString cacheKey = m_browse->cacheKey();
     const QVariantMap query = m_libraryQueryPlan.providerQuery;
     Async::runLatest(
         this, m_catalog->fetchBrowsePage(descriptor, start, m_browse->blockSize(), query, std::nullopt),
-        m_libraryLoadGeneration, loadGeneration,
+        m_browse->listing(), m_browse->listing().current(),
         [this, start, cacheKey](const PagedMovieItems& page) { m_browse->applyBlock(start, page, cacheKey); },
         [this, start](const std::exception_ptr& error) {
             if (const QString message = exceptionMessage(error); message != QLatin1String("action_cancelled"))
@@ -1729,8 +1746,6 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
             setBusy(false);
             if (!destinationIsCurrent(destination))
                 return;
-            for (MovieItem& episode : episodes)
-                m_catalog->applyLocalPlaybackState(episode);
             const int startIndex = episodicPlaybackStartIndex(episodes);
             if (startIndex < 0) {
                 setBusy(false);
@@ -1816,8 +1831,6 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
             setBusy(false);
             if (!destinationIsCurrent(destination) || (explicitPositionTicks && inGroup()))
                 return;
-            for (MovieItem& item : episodes)
-                m_catalog->applyLocalPlaybackState(item);
             auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
                 return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
             });
@@ -1841,7 +1854,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                     current->resumeTicks = episode.resumeTicks;
                 if (current->id == episode.id)
                     current->played = episode.played;
-                m_catalog->applyLocalPlaybackState(*current);
+                m_ledger->overlay(*current);
             }
 
             int targetIndex = static_cast<int>(std::distance(episodes.begin(), current));
@@ -1902,9 +1915,7 @@ void AppController::startQueuedPlayback(
     for (const PlaybackQueueItem& item : queue)
         itemIds.push_back(item.itemId);
 
-    MovieItem item = m_playQueue->currentItem();
-    if (!explicitPositionTicks && !fromStart)
-        m_catalog->applyLocalPlaybackState(item);
+    const MovieItem item = m_playQueue->currentItem();
     const qint64 startPositionTicks = explicitPositionTicks.value_or(
         fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks) ? 0 : item.resumeTicks);
     setBusy(true, QStringLiteral("Updating SyncPlay queue…"));
@@ -1931,13 +1942,10 @@ void AppController::playQueueCurrent(
     MovieItem item = m_playQueue->currentItem();
     if (item.id.isEmpty())
         return;
-    if (explicitPositionTicks) {
+    if (explicitPositionTicks)
         item.resumeTicks = std::max<qint64>(0, *explicitPositionTicks);
-    } else {
-        m_catalog->applyLocalPlaybackState(item);
-        if (fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks))
-            item.resumeTicks = 0;
-    }
+    else if (fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks))
+        item.resumeTicks = 0;
     m_upNextPolicy = {};
     m_activePlaybackItem = item;
     if (item.itemType == QStringLiteral("Movie") && item.people.isEmpty()) {
@@ -1999,18 +2007,14 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 co_return;
             session = std::move(*opened);
         } else {
-            if (resumeQueueItem && m_staleQueueItems.contains(playItem.id)) {
-                auto rows = co_await m_catalog->fetchItemsByIds(itemCoveredIds(playItem));
+            if (resumeQueueItem && m_itemState->awaitsSource(playItem)) {
+                co_await m_itemState->readNow(itemCoveredIds(playItem));
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     co_return;
-                if (rows.empty())
-                    throw std::runtime_error("source_unavailable");
-                const auto fresh = collapseMultiEpisodeItems(std::move(rows)).front();
-                playItem.resumeTicks = normalizedResumeTicks(fresh.resumeTicks, playItem.runtimeTicks);
+                const MovieItem current = m_playQueue->currentItem();
+                playItem.resumeTicks = normalizedResumeTicks(current.resumeTicks, playItem.runtimeTicks);
                 m_activePlaybackItem.resumeTicks = playItem.resumeTicks;
                 m_retryPositionTicks = playItem.resumeTicks;
-                m_staleQueueItems.remove(playItem.id);
-                m_playQueue->updateResumeTicks(playItem.id, playItem.resumeTicks);
             }
             session = co_await m_playback->resolvePlayback(playItem, forceTranscode, autoAdvance);
         }
@@ -2279,15 +2283,6 @@ void AppController::showPageErrorToast(const QString& message)
         emit pageErrorToast(message);
 }
 
-void AppController::markQueueItemStale(const QString& itemId)
-{
-    for (int row = 0; row < m_playQueue->count(); ++row) {
-        const auto item = m_playQueue->itemAt(row);
-        if (itemCoversId(item, itemId))
-            m_staleQueueItems.insert(item.id);
-    }
-}
-
 void AppController::showFailure(const QString& detail, UserErrorFormatter::Context context)
 {
     showErrorToast(Diagnostics::userError(detail, context));
@@ -2436,8 +2431,6 @@ QCoro::Task<AppController::BrowsePageResult> AppController::fetchCurrentBrowsePa
                 throw std::runtime_error("invalid_pagination");
             seen.insert(*page.nextCursor);
         }
-        for (MovieItem& item : page.items)
-            m_catalog->applyLocalPlaybackState(item);
         std::erase_if(
             page.items, [&](const MovieItem& item) { return !matchesLibraryFilters(item, plan.localFilters); });
         if (page.exhausted || !page.items.empty()) {
@@ -2512,17 +2505,26 @@ void AppController::beginBrowse(BrowseLoad mode)
         m_browse->setLoadingMore(true);
     }
 
+    m_firstPageLoad = generation;
+    m_refreshBrowseAgain = false;
+    const auto loaded = [this] {
+        m_firstPageLoad.reset();
+        if (std::exchange(m_refreshBrowseAgain, false))
+            m_browse->noteContentChanged();
+    };
     Async::runLatest(
         this, fetchCurrentBrowsePage(descriptor, m_libraryQueryPlan, 0, 0, std::nullopt, generation),
         m_libraryLoadGeneration, generation,
-        [this, cacheKey](const BrowsePageResult& result) {
+        [this, cacheKey, loaded](const BrowsePageResult& result) {
             m_librarySourceOffset = result.nextSourceOffset;
             showCurrentItemsPage(result.page, cacheKey, false);
+            loaded();
         },
-        [this](const std::exception_ptr& error) {
+        [this, loaded](const std::exception_ptr& error) {
             const QString message = Diagnostics::userError(exceptionMessage(error));
             if (!m_browse->failLoad(message))
                 showPageErrorToast(message);
+            loaded();
         });
 }
 
@@ -2756,7 +2758,6 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
         ? m_playQueue->nextUnplayedEpisode(m_activePlaybackItem)
         : MovieItem {};
     m_itemState->recordPlaybackStopped(m_activePlaybackItem, itemId, positionTicks, watched, successor, reportId);
-    m_playQueue->updateResumeTicks(itemId, watched ? 0 : positionTicks);
     if (itemId == m_activePlaybackItem.id && !m_activePlaybackLive && positionTicks > 0)
         m_retryPositionTicks = watched ? 0 : positionTicks;
     if (!reachedEnd || m_activePlaybackItem.id != itemId || m_playbackLookupPending || inGroup()) {

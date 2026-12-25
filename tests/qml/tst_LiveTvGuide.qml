@@ -489,6 +489,22 @@ TestCase {
         verify(!findChild(page, "programmeSheet").visible)
     }
 
+    function test_accountChangeClosesSheet() {
+        openGuide()
+        const first = source.channels.raw[0]
+        page.activate()
+        const sheet = findChild(page, "programmeSheet")
+        verify(sheet.visible)
+        source.channels.clear()
+        source.accountId = "other"
+        verify(!sheet.visible, "the last account's programme goes with its channels")
+        compare(source.cancels, 1)
+        source.channels.append({
+                                   item: first
+                               })
+        tryVerify(() => rows.activeFocus, 1000, "the next account's lineup takes the focus")
+    }
+
     function test_sheetCancelAndWatch() {
         openGuide()
         page.activate()

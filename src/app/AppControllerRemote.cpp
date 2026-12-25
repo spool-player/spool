@@ -56,12 +56,7 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
     }
     qint64 ticks = positionTicks.value_or(0);
     if (!positionTicks && !fromStart) {
-        const MovieItem& selected = items[size_t(startIndex)];
-        MovieItem item;
-        item.id = selected.id;
-        item.runtimeTicks = selected.runtimeTicks;
-        item.resumeTicks = selected.resumeTicks;
-        m_catalog->applyLocalPlaybackState(item);
+        const MovieItem& item = items[size_t(startIndex)];
         ticks = isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks) ? item.resumeTicks : 0;
     }
     const auto selection = *destination;

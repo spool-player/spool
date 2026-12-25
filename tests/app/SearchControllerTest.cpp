@@ -97,7 +97,7 @@ SPOOL_TEST_MAIN("search-controller")
 {
     QCoreApplication app(argc, argv);
     PendingSearch source;
-    SearchController controller(&source, nullptr);
+    SearchController controller(&source, nullptr, nullptr);
     int errors = 0;
     QObject::connect(&controller, &SearchController::errorOccurred, &app, [&](const QString&) { ++errors; });
 

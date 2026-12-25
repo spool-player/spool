@@ -48,6 +48,7 @@ class PlaybackSource;
 class SourceHub;
 class SettingsSyncController;
 class StreamQualityControl;
+class ItemStateLedger;
 class UserItemStateController;
 class TlsTrustController;
 // The composition root: it owns the source-agnostic controllers, wires them
@@ -345,7 +346,7 @@ private:
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetVisibleModels();
-    void suspendAccountItems(const QString& accountId);
+    void hideAccountItems(const QString& accountId);
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
     bool hasMissingSourceLibraries() const;
@@ -402,8 +403,6 @@ private:
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
     bool restorePreviousQuality();
-    // Its saved position is asked for again before the queue resumes it.
-    void markQueueItemStale(const QString& itemId);
     void playbackStartFailed(const std::exception_ptr& error);
     void showPlaybackFailure(const QString& message);
     // Whether the end of the playing item may move the queue on, and whether
@@ -452,6 +451,7 @@ private:
     DatabaseManager *m_database = nullptr;
     SourceHub *m_provider = nullptr;
     Catalog *m_catalog = nullptr;
+    ItemStateLedger *m_ledger = nullptr;
     PlaybackSource *m_playback = nullptr;
     // Null when the provider lacks the matching capability.
     StreamQualityControl *m_quality = nullptr;
@@ -460,7 +460,6 @@ private:
     ArtworkService *m_artwork = nullptr;
     PlayerController *m_player = nullptr;
     PlayQueueController *m_playQueue = nullptr;
-    QSet<QString> m_staleQueueItems;
     ContentModelController *m_content = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;
@@ -535,6 +534,9 @@ private:
     QString m_startupError;
     ToastCooldown m_problemCooldown;
     RequestGeneration m_libraryLoadGeneration;
+    // The first page of the grid, while it is on its way.
+    std::optional<RequestGeneration::Token> m_firstPageLoad;
+    bool m_refreshBrowseAgain = false;
     RequestGeneration m_libraryFilterOptionsGeneration;
     LibraryQueryPlan m_libraryQueryPlan;
     int m_librarySourceOffset = 0;

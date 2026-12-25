@@ -120,6 +120,64 @@ inline Spool::ProviderPackageContents withManifest(Spool::ProviderPackageContent
     return contents;
 }
 
+// Viewers who may have to prove who they are: accounts with an activation family.
+inline Spool::ProviderPackageContents activationPackage(
+    const QString& id = QStringLiteral("fixture.activation"), const QString& version = QStringLiteral("1.0.0"))
+{
+    auto result = package(id, version);
+    auto manifest = QJsonDocument::fromJson(result.files.value("manifest.json")).object();
+    auto ui = manifest.value("ui").toObject();
+    ui.insert("settings", "ui/Selection.qml");
+    manifest.insert("ui", ui);
+    manifest.insert("capabilities", QJsonArray { "accountActivation", "suggestions", "settingsStorage" });
+    result.files["manifest.json"] = QJsonDocument(manifest).toJson();
+    result.manifest = *Spool::ProviderManifest::parse(result.files.value("manifest.json"));
+    result.files["logic/provider.mjs"] = R"JS(
+export function createSource(config, host) {
+    let active = false, reason = '', lastUsed = false, hadGrant = false;
+    let denied = false, socket = 0;
+    let background = Promise.resolve();
+    if (config.origin) {
+        background = host.http(config.origin + '/must-not-start', {}).then(function() {}, function(e) {
+            denied = String(e).indexOf('account_locked') >= 0;
+        });
+        try { host.socket(config.origin.replace('http:', 'ws:') + '/must-not-open', {}); socket = 1; }
+        catch (error) { socket = String(error).indexOf('socket_denied') >= 0 ? 0 : -1; }
+    }
+    function check() { if (!active) throw new Error('account_locked'); }
+    return {
+        describe: function() {
+            return {activation: {familyId: config.family || 'home', identityId: active && config.changeIdentity ? 'changed' : config.identity || 'draft'},
+                capabilities: {accountActivation:true, suggestions:true, settingsStorage:true},
+                artwork: active ? 'https://art.invalid/' + config.identity + '/{itemId}' : ''};
+        },
+        activate: function(args, operation) {
+            reason = args.reason; lastUsed = args.lastUsed; hadGrant = !!args.grant;
+            host.emit('configuration', {token:'candidate-' + config.identity});
+            host.emit('changed', {itemId:'private-change'});
+            if (config.activationFailure) throw new Error(config.activationFailure);
+            if (args.reason !== 'linked' && args.reason !== 'family' && !config.unprotected
+                && !(args.reason === 'startup' && args.lastUsed && config.automaticSignIn)) {
+                if (!args.answers) return {pick:{kind:'activationPin'}};
+                if (args.answers.pin !== '1234') throw new Error('invalid_pin');
+            }
+            if (args.reason === 'family' && (!args.grant || args.grant.identity !== config.identity))
+                throw new Error('invalid_grant');
+            active = true;
+            return {grant: config.largeGrant ? new Array(16386).join('x') : {identity:config.identity, proof:'memory-only-grant-proof'}};
+        },
+        state: function() { check(); return background.then(function() { return {reason:reason,lastUsed:lastUsed,hadGrant:hadGrant,backgroundDenied:denied,socket:socket}; }); },
+        suggestions: function() { check(); return {items:[],cursor:null,exhausted:true}; },
+        dataInfo: function() { check(); return {maxBytes:65536,conditionalWrites:false}; },
+        familyOption: function(args) { check(); host.emit('activationConfiguration', {configuration:{automaticSignIn:args.enabled !== false}}); return {}; },
+        hang: function() { check(); while (true) {} },
+        signOut: function() { return {}; }
+    };
+}
+)JS";
+    return result;
+}
+
 // The package as the store serves it.
 inline QByteArray archive(const Spool::ProviderPackageContents& contents)
 {

@@ -235,14 +235,16 @@ namespace {
             { QStringLiteral("playable"), isPlayableItem(item) },
             { QStringLiteral("resumeTicks"), item.resumeTicks },
             { QStringLiteral("played"), item.played },
+            { QStringLiteral("favorite"), item.favorite },
             { QStringLiteral("runtimeTicks"), item.runtimeTicks },
         };
     }
 
 } // namespace
 
-PlayQueueController::PlayQueueController(PlaybackSource *api, QObject *parent)
+PlayQueueController::PlayQueueController(ItemStateLedger *ledger, PlaybackSource *api, QObject *parent)
     : QAbstractListModel(parent)
+    , ItemStateFollower(ledger)
     , m_api(api)
     , m_outline(new PlayQueueOutlineModel(this, this))
 {
@@ -890,41 +892,19 @@ MovieItem PlayQueueController::nextUnplayedEpisode(const MovieItem& episode) con
     return successor ? *successor : MovieItem {};
 }
 
-bool PlayQueueController::updateResumeTicks(const QString& itemId, qint64 resumeTicks)
+void PlayQueueController::applyUserState(const QString& itemId, const UserState& state)
 {
-    if (itemId.isEmpty())
-        return false;
-
-    bool updated = false;
     for (int row = 0; row < rowCount(); ++row) {
-        MovieItem& item = m_entries[static_cast<size_t>(row)];
-        const qint64 normalizedTicks = normalizedResumeTicks(resumeTicks, item.runtimeTicks);
-        if (!itemCoversId(item, itemId) || item.resumeTicks == normalizedTicks)
+        if (!setItemUserState(m_entries[static_cast<size_t>(row)], itemId, state))
             continue;
-        item.resumeTicks = normalizedTicks;
-        updated = true;
-        // The queue is a visible list now, so a silent write leaves stale
-        // progress on screen until something else rebuilds the delegates.
         const QModelIndex changed = index(row);
         emit dataChanged(changed, changed, { ItemRole, ProgressRole });
     }
-    return updated;
 }
 
-bool PlayQueueController::updatePlayed(const QString& itemId, bool played)
+void PlayQueueController::visitItems(const ItemVisitor& visit) const
 {
-    if (itemId.isEmpty())
-        return false;
-    bool updated = false;
-    for (int row = 0; row < rowCount(); ++row) {
-        MovieItem& item = m_entries[static_cast<size_t>(row)];
-        if (!setItemPlayedState(item, itemId, played))
-            continue;
-        updated = true;
-        const QModelIndex changed = index(row);
-        emit dataChanged(changed, changed, { ItemRole, ProgressRole });
-    }
-    return updated;
+    std::for_each(m_entries.cbegin(), m_entries.cend(), visit);
 }
 
 bool PlayQueueController::updatePeople(const QString& itemId, const QList<PersonItem>& people)
@@ -1115,7 +1095,7 @@ bool PlayQueueController::replaceQueue(
         const auto existing = std::find_if(nextEntries.begin(), nextEntries.end(),
             [&candidate](const MovieItem& entry) { return shouldCollapseQueueEpisodes(entry, candidate); });
         if (existing != nextEntries.end()) {
-            *existing = mergeMultiEpisodeItems(*existing, candidate);
+            *existing = joined(*existing, candidate);
             if (i == startIndex)
                 nextCurrent = static_cast<int>(std::distance(nextEntries.begin(), existing));
             continue;
@@ -1147,6 +1127,14 @@ bool PlayQueueController::replaceQueue(
 bool PlayQueueController::playNow(const MovieItem& item, bool userQueued)
 {
     return playNow(std::vector<MovieItem> { item }, 0, userQueued);
+}
+
+MovieItem PlayQueueController::joined(const MovieItem& left, const MovieItem& right) const
+{
+    MovieItem row = mergeMultiEpisodeItems(left, right);
+    if (ledger())
+        ledger()->overlay(row);
+    return row;
 }
 
 int PlayQueueController::mergeTargetRow(const MovieItem& item) const
@@ -1188,7 +1176,7 @@ bool PlayQueueController::playNext(const MovieItem& item)
 
     MovieItem entry = item;
     if (const int target = mergeTargetRow(item); target >= 0) {
-        entry = mergeMultiEpisodeItems(m_entries[static_cast<size_t>(target)], item);
+        entry = joined(m_entries[static_cast<size_t>(target)], item);
         const int position = static_cast<int>(std::find(m_order.cbegin(), m_order.cend(), target) - m_order.cbegin());
         if (target == currentIndex() || position == m_orderIndex + 1) {
             replaceEntry(target, entry);
@@ -1232,7 +1220,7 @@ bool PlayQueueController::addToQueue(const MovieItem& item)
         return playNow(item, true);
 
     if (const int target = mergeTargetRow(item); target >= 0) {
-        replaceEntry(target, mergeMultiEpisodeItems(m_entries[static_cast<size_t>(target)], item));
+        replaceEntry(target, joined(m_entries[static_cast<size_t>(target)], item));
         return true;
     }
 
@@ -1258,7 +1246,7 @@ bool PlayQueueController::addToQueue(const std::vector<MovieItem>& items, bool n
             continue;
         if (const int row = mergeTargetRow(item); row >= 0) {
             MovieItem& existing = m_entries[static_cast<size_t>(row)];
-            existing = mergeMultiEpisodeItems(existing, item);
+            existing = joined(existing, item);
             const QModelIndex changed = index(row);
             emit dataChanged(changed, changed);
             if (row == currentIndex())
@@ -1269,7 +1257,7 @@ bool PlayQueueController::addToQueue(const std::vector<MovieItem>& items, bool n
         const auto existingIncoming = std::find_if(queueable.begin(), queueable.end(),
             [&item](const MovieItem& entry) { return shouldCollapseQueueEpisodes(entry, item); });
         if (existingIncoming != queueable.end()) {
-            *existingIncoming = mergeMultiEpisodeItems(*existingIncoming, item);
+            *existingIncoming = joined(*existingIncoming, item);
             continue;
         }
         queueable.push_back(item);
@@ -1392,7 +1380,8 @@ void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode)
                         return false;
                     return true;
                 });
-            successors = collapseMultiEpisodeItems(std::move(successors));
+            successors = ledger() ? ledger()->joinEpisodes(std::move(successors))
+                                  : collapseMultiEpisodeItems(std::move(successors));
             const bool ready = replaceQueue(successors, 0, false, true);
             emit successorLookupFinished(ready);
         },

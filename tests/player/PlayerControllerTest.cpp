@@ -14,6 +14,7 @@
 #include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderStore.h"
 #include "provider/SourceHub.h"
@@ -1096,7 +1097,8 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     require(items.size() == 1, "real local provider supplies the watched-policy item");
     const MovieItem item = items.front();
     const auto details = [&] { return QCoro::waitFor(provider.fetchItemDetails(item.id)); };
-    UserItemStateController itemState(&provider, nullptr, nullptr, nullptr, nullptr);
+    ItemStateLedger ledger;
+    UserItemStateController itemState(&provider, &ledger);
     PlayerController player(&window, provider.playback(), nullptr, {});
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     bool watched = false;
