@@ -54,8 +54,48 @@ Item {
                                                                                        + titleLabel.implicitHeight)
                                                         + Metrics.scaled(7))
 
-    Component.onCompleted: InputLatency.noteDelegate("media_card", 1)
-    Component.onDestruction: InputLatency.noteDelegate("media_card", -1)
+    readonly property int badgeIconSize: Metrics.scaled(18)
+    readonly property bool showsProgressBar: effectiveProgress > 0
+    readonly property bool showsSourceBadge: badgeText.length > 0
+    readonly property bool showsStateBadge: downloadMark.length > 0 || (showsState && (ItemTypes.unplayedLabel(
+                                                                                           item).length > 0
+                                                                                       || ItemTypes.isWatched(item)))
+    property Item progressBarItem: null
+    property Item stateBadgeItem: null
+    property Item sourceBadgeItem: null
+    property Item movingOverlayItem: null
+
+    function syncOverlay(current, needed, component, parentItem) {
+        if (!needed) {
+            if (current) {
+                current.visible = false
+                current.parent = null
+                current.destroy()
+            }
+            return null
+        }
+        return current || (parentItem ? component.createObject(parentItem) : null)
+    }
+
+    onShowsProgressBarChanged: progressBarItem = syncOverlay(progressBarItem, showsProgressBar, progressBarComponent,
+                                                             art)
+    onShowsStateBadgeChanged: stateBadgeItem = syncOverlay(stateBadgeItem, showsStateBadge, stateBadgeComponent, art)
+    onShowsSourceBadgeChanged: sourceBadgeItem = syncOverlay(sourceBadgeItem, showsSourceBadge, sourceBadgeComponent,
+                                                             art)
+    onMovingChanged: movingOverlayItem = syncOverlay(movingOverlayItem, moving, movingComponent, root)
+
+    Component.onCompleted: {
+        progressBarItem = syncOverlay(progressBarItem, showsProgressBar, progressBarComponent, art)
+        stateBadgeItem = syncOverlay(stateBadgeItem, showsStateBadge, stateBadgeComponent, art)
+        sourceBadgeItem = syncOverlay(sourceBadgeItem, showsSourceBadge, sourceBadgeComponent, art)
+        movingOverlayItem = syncOverlay(movingOverlayItem, moving, movingComponent, root)
+        if (typeof InputLatency !== "undefined")
+            InputLatency.noteDelegate("media_card", 1)
+    }
+    Component.onDestruction: {
+        if (typeof InputLatency !== "undefined")
+            InputLatency.noteDelegate("media_card", -1)
+    }
 
     function text(field) {
         return item && item[field] !== undefined && item[field] !== null ? String(item[field]) : ""
@@ -131,39 +171,50 @@ Item {
                                                      ? ItemTypes.icon(root.text("itemType")) : ""
         fallbackTint: root.fallbackTint
         artworkVisible: root.artworkVisible
+    }
+
+    Component {
+        id: progressBarComponent
 
         Rectangle {
             objectName: "mediaCardProgressBar"
-            anchors.left: parent.left
-            anchors.bottom: parent.bottom
+            anchors.left: parent ? parent.left : undefined
+            anchors.bottom: parent ? parent.bottom : undefined
             width: art.width * root.effectiveProgress
             height: Metrics.scaled(4)
-            visible: root.effectiveProgress > 0
             color: Theme.accent
         }
+    }
+
+    Component {
+        id: sourceBadgeComponent
 
         SourceBadge {
-            id: sourceBadge
             objectName: "mediaCardSourceBadge"
-            anchors.left: parent.left
-            anchors.top: parent.top
+            anchors.left: parent ? parent.left : undefined
+            anchors.top: parent ? parent.top : undefined
             anchors.margins: Metrics.scaled(8)
             overlay: true
-            maximumWidth: Math.max(0, art.width - Metrics.scaled(16) - (stateBadge.visible ? stateBadge.width + Metrics.scaled(
-                                                                                                 6) : 0))
+            iconSize: root.badgeIconSize
+            maximumWidth: Math.max(0, art.width - Metrics.scaled(16) - (root.stateBadgeItem
+                                                                        && root.stateBadgeItem.visible
+                                                                        ? root.stateBadgeItem.width + Metrics.scaled(6) :
+                                                                          0))
             iconUrl: root.badgeIcon
             text: root.badgeText
         }
+    }
+
+    Component {
+        id: stateBadgeComponent
 
         OverlayPill {
-            id: stateBadge
             objectName: "mediaCardStateBadge"
-            anchors.right: parent.right
-            anchors.top: parent.top
+            anchors.right: parent ? parent.right : undefined
+            anchors.top: parent ? parent.top : undefined
             anchors.margins: Metrics.scaled(8)
             overlay: true
-            visible: stateMark.text.length > 0
-            height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
+            height: Math.max(root.badgeIconSize, stateMark.implicitHeight) + Metrics.scaled(10)
             // One icon sits in a circle; a count, or two icons, stretch it.
             width: stateMark.counts || root.watchedMarkShown && root.downloadMark.length > 0 ? Math.max(height, Math.ceil(
                                                                                                             stateMark.implicitWidth)
@@ -191,7 +242,7 @@ Item {
                 color: downloaded && !counts ? Theme.accent : Theme.textPrimary
                 renderType: counts ? Theme.normalTextRenderType : Text.QtRendering
                 font.family: counts ? Typography.sans : Typography.material
-                font.pixelSize: Math.max(1, counts ? Metrics.metaSizePx : sourceBadge.iconSize)
+                font.pixelSize: Math.max(1, counts ? Metrics.metaSizePx : root.badgeIconSize)
                 font.weight: counts ? Font.DemiBold : Font.Normal
                 font.hintingPreference: counts ? Typography.sansHinting : Font.PreferNoHinting
                 font.preferTypoLineMetrics: counts
@@ -199,33 +250,39 @@ Item {
         }
     }
 
-    Rectangle {
-        anchors.fill: parent
-        anchors.bottomMargin: root.height - root.focusOutlineHeight
-        visible: root.moving
-        color: "transparent"
-        radius: Theme.radiusMedium
-        border.width: Theme.focusBorderWidth
-        border.color: Theme.accent
-    }
+    Component {
+        id: movingComponent
 
-    Rectangle {
-        anchors.right: art.right
-        anchors.bottom: art.bottom
-        anchors.margins: Metrics.scaled(8)
-        width: moveLabel.implicitWidth + Metrics.scaled(16)
-        height: moveLabel.implicitHeight + Metrics.scaled(8)
-        radius: Theme.radiusSmall
-        color: Theme.bgPanel
-        visible: root.moving
+        Item {
+            anchors.fill: parent ? parent : undefined
 
-        AppText {
-            id: moveLabel
-            anchors.centerIn: parent
-            text: "↔ Move"
-            color: Theme.accent
-            font.pixelSize: Metrics.metaSizePx
-            font.weight: Font.DemiBold
+            Rectangle {
+                anchors.fill: parent
+                anchors.bottomMargin: root.height - root.focusOutlineHeight
+                color: "transparent"
+                radius: Theme.radiusMedium
+                border.width: Theme.focusBorderWidth
+                border.color: Theme.accent
+            }
+
+            Rectangle {
+                anchors.right: parent.right
+                anchors.rightMargin: Metrics.scaled(8)
+                y: art.height - height - Metrics.scaled(8)
+                width: moveLabel.implicitWidth + Metrics.scaled(16)
+                height: moveLabel.implicitHeight + Metrics.scaled(8)
+                radius: Theme.radiusSmall
+                color: Theme.bgPanel
+
+                AppText {
+                    id: moveLabel
+                    anchors.centerIn: parent
+                    text: "↔ Move"
+                    color: Theme.accent
+                    font.pixelSize: Metrics.metaSizePx
+                    font.weight: Font.DemiBold
+                }
+            }
         }
     }
 

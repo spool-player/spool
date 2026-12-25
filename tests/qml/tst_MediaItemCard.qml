@@ -422,6 +422,39 @@ TestCase {
         }
     }
 
+    function countItems(rootItem) {
+        if (!rootItem)
+            return 0
+        let total = 1
+        const kids = rootItem.children || []
+        for (let i = 0; i < kids.length; ++i)
+            total += countItems(kids[i])
+        return total
+    }
+
+    function countQObjects(rootObj) {
+        const seen = []
+        function walk(obj) {
+            if (!obj || seen.indexOf(obj) >= 0)
+                return
+            seen.push(obj)
+            const lists = [obj.data, obj.children, obj.resources]
+            for (let l = 0; l < lists.length; ++l) {
+                const arr = lists[l]
+                if (!arr || arr.length === undefined)
+                    continue
+                for (let i = 0; i < arr.length; ++i)
+                    walk(arr[i])
+            }
+        }
+        walk(rootObj)
+        return seen.length
+    }
+
+    function isShown(item) {
+        return Boolean(item && item.visible)
+    }
+
     function findByObjectName(rootItem, targetName) {
         if (!rootItem)
             return null
@@ -562,10 +595,9 @@ TestCase {
             const bar = findByObjectName(card, "mediaCardProgressBar")
             verify(badge !== null, "state badge exists on " + shapes[i])
             verify(label !== null, "state label exists on " + shapes[i])
-            verify(bar !== null, "progress bar exists on " + shapes[i])
             compare(badge.visible, true, "played movie shows tick on " + shapes[i])
             compare(label.text, "check", "tick uses Material check glyph on " + shapes[i])
-            compare(bar.visible, false, "played movie hides progress bar on " + shapes[i])
+            compare(isShown(bar), false, "played movie hides progress bar on " + shapes[i])
         }
 
         const supportedTypes = ["Movie", "Episode", "Video", "MusicVideo", "Series", "Season", "BoxSet"]
@@ -600,9 +632,9 @@ TestCase {
                                                })
             const badge = findByObjectName(card, "mediaCardStateBadge")
             const bar = findByObjectName(card, "mediaCardProgressBar")
-            verify(badge !== null && bar !== null)
+            verify(bar !== null)
             compare(bar.visible, true, "in-progress movie shows progress bar on " + shapes[i])
-            compare(badge.visible, false, "in-progress movie suppresses tick on " + shapes[i])
+            compare(isShown(badge), false, "in-progress movie suppresses tick on " + shapes[i])
         }
 
         // Below 5 seconds is not a meaningful resume position.
@@ -616,8 +648,8 @@ TestCase {
                                                          "runtimeTicks": hourTicks
                                                      }
                                                  })
-        compare(findByObjectName(tinyResume, "mediaCardProgressBar").visible, false)
-        compare(findByObjectName(tinyResume, "mediaCardStateBadge").visible, false)
+        compare(isShown(findByObjectName(tinyResume, "mediaCardProgressBar")), false)
+        compare(isShown(findByObjectName(tinyResume, "mediaCardStateBadge")), false)
 
         // At or past runtime is not in progress; played shows tick.
         const finishedResume = createTemporaryObject(cardComponent, testCase, {
@@ -630,8 +662,8 @@ TestCase {
                                                              "runtimeTicks": hourTicks
                                                          }
                                                      })
-        compare(findByObjectName(finishedResume, "mediaCardProgressBar").visible, false)
-        compare(findByObjectName(finishedResume, "mediaCardStateBadge").visible, true)
+        compare(isShown(findByObjectName(finishedResume, "mediaCardProgressBar")), false)
+        compare(isShown(findByObjectName(finishedResume, "mediaCardStateBadge")), true)
     }
 
     function test_unplayedAndUnknownShowNothing() {
@@ -652,8 +684,8 @@ TestCase {
                                                    "kind": "poster",
                                                    "item": cases[i]
                                                })
-            compare(findByObjectName(card, "mediaCardProgressBar").visible, false)
-            compare(findByObjectName(card, "mediaCardStateBadge").visible, false)
+            compare(isShown(findByObjectName(card, "mediaCardProgressBar")), false)
+            compare(isShown(findByObjectName(card, "mediaCardStateBadge")), false)
         }
     }
 
@@ -671,9 +703,9 @@ TestCase {
                                                        "runtimeTicks": hourTicks
                                                    }
                                                })
-            compare(findByObjectName(card, "mediaCardStateBadge").visible, false, excludedTypes[i]
+            compare(isShown(findByObjectName(card, "mediaCardStateBadge")), false, excludedTypes[i]
                     + " never shows tick")
-            compare(findByObjectName(card, "mediaCardProgressBar").visible, false, excludedTypes[i]
+            compare(isShown(findByObjectName(card, "mediaCardProgressBar")), false, excludedTypes[i]
                     + " never shows bar")
         }
 
@@ -687,8 +719,8 @@ TestCase {
                                                         "runtimeTicks": hourTicks
                                                     }
                                                 })
-        compare(findByObjectName(audiobook, "mediaCardStateBadge").visible, false)
-        verify(findByObjectName(audiobook, "mediaCardProgressBar").visible, "an audiobook keeps its progress bar")
+        compare(isShown(findByObjectName(audiobook, "mediaCardStateBadge")), false)
+        verify(isShown(findByObjectName(audiobook, "mediaCardProgressBar")), "an audiobook keeps its progress bar")
 
         const trailer = createTemporaryObject(cardComponent, testCase, {
                                                   "kind": "landscape",
@@ -699,7 +731,7 @@ TestCase {
                                                       "runtimeTicks": 120 * ticksPerSecond
                                                   }
                                               })
-        verify(findByObjectName(trailer, "mediaCardProgressBar").visible, "a trailer keeps its progress bar")
+        verify(isShown(findByObjectName(trailer, "mediaCardProgressBar")), "a trailer keeps its progress bar")
 
         const liveCard = createTemporaryObject(cardComponent, testCase, {
                                                    "kind": "landscape",
@@ -712,24 +744,18 @@ TestCase {
                                                        "runtimeTicks": hourTicks
                                                    }
                                                })
-        compare(findByObjectName(liveCard, "mediaCardStateBadge").visible, false)
-        compare(findByObjectName(liveCard, "mediaCardProgressBar").visible, false)
+        compare(isShown(findByObjectName(liveCard, "mediaCardStateBadge")), false)
+        compare(isShown(findByObjectName(liveCard, "mediaCardProgressBar")), false)
 
         const libraryRow = createTemporaryObject(libraryMediaRowComponent, testCase)
         waitForRendering(libraryRow)
-        const libraryBadge = findByObjectName(libraryRow, "mediaCardStateBadge")
-        const libraryBar = findByObjectName(libraryRow, "mediaCardProgressBar")
-        verify(libraryBadge !== null && libraryBar !== null)
-        compare(libraryBadge.visible, false, "library card never shows tick")
-        compare(libraryBar.visible, false, "library card never shows bar")
+        compare(isShown(findByObjectName(libraryRow, "mediaCardStateBadge")), false, "library card never shows tick")
+        compare(isShown(findByObjectName(libraryRow, "mediaCardProgressBar")), false, "library card never shows bar")
 
         const personRow = createTemporaryObject(personMediaRowComponent, testCase)
         waitForRendering(personRow)
-        const personBadge = findByObjectName(personRow, "mediaCardStateBadge")
-        const personBar = findByObjectName(personRow, "mediaCardProgressBar")
-        verify(personBadge !== null && personBar !== null)
-        compare(personBadge.visible, false, "person card never shows tick")
-        compare(personBar.visible, false, "person card never shows bar")
+        compare(isShown(findByObjectName(personRow, "mediaCardStateBadge")), false, "person card never shows tick")
+        compare(isShown(findByObjectName(personRow, "mediaCardProgressBar")), false, "person card never shows bar")
     }
 
     function test_narrowPosterPillsDoNotOverlap() {
@@ -839,8 +865,8 @@ TestCase {
         const card = createTemporaryObject(cardComponent, testCase, {
                                                "item": item
                                            })
-        compare(findByObjectName(card, "mediaCardProgressBar").visible, false)
-        compare(findByObjectName(card, "mediaCardStateBadge").visible, true)
+        compare(isShown(findByObjectName(card, "mediaCardProgressBar")), false)
+        compare(isShown(findByObjectName(card, "mediaCardStateBadge")), true)
         const row = createTemporaryObject(rowComponent, testCase, {
                                               "item": item
                                           })
@@ -909,12 +935,16 @@ TestCase {
                                            })
         const badge = findByObjectName(card, "mediaCardStateBadge")
         const label = findByObjectName(card, "mediaCardStateLabel")
-        compare(badge.visible, data.glyphs !== "")
-        compare(label.text, data.glyphs)
-        compare(label.Accessible.name, data.spoken)
-        compare(label.color, data.mark === "done" ? Theme.accent : Theme.textPrimary,
-                "colour tells downloaded from watched")
-        verify(label.implicitWidth <= badge.width, "both marks fit in the pill")
+        compare(isShown(badge), data.glyphs !== "")
+        if (data.glyphs !== "") {
+            compare(label.text, data.glyphs)
+            compare(label.Accessible.name, data.spoken)
+            compare(label.color, data.mark === "done" ? Theme.accent : Theme.textPrimary,
+                    "colour tells downloaded from watched")
+            verify(label.implicitWidth <= badge.width, "both marks fit in the pill")
+        } else {
+            compare(badge, null)
+        }
 
         const row = createTemporaryObject(rowComponent, testCase, {
                                               "item": item,
@@ -932,10 +962,7 @@ TestCase {
         waitForRendering(list)
         const delegate = list.itemAtIndex(0)
         verify(delegate !== null)
-        const badge = findByObjectName(delegate, "mediaCardStateBadge")
-        const label = findByObjectName(delegate, "mediaCardStateLabel")
-        verify(badge !== null && label !== null)
-        compare(badge.visible, false)
+        compare(findByObjectName(delegate, "mediaCardStateBadge"), null)
 
         list.model.setRow(0, {
                               "item": {
@@ -949,6 +976,9 @@ TestCase {
                               }
                           })
         compare(list.itemAtIndex(0), delegate, "delegate instance is preserved")
+        const badge = findByObjectName(delegate, "mediaCardStateBadge")
+        const label = findByObjectName(delegate, "mediaCardStateLabel")
+        verify(badge !== null && label !== null)
         compare(badge.visible, true, "tick appears on live model update")
         compare(label.text, "check")
 
@@ -964,7 +994,7 @@ TestCase {
                               }
                           })
         compare(list.itemAtIndex(0), delegate)
-        compare(badge.visible, false, "tick disappears when marked unplayed")
+        compare(findByObjectName(delegate, "mediaCardStateBadge"), null, "tick disappears when marked unplayed")
     }
 
     function test_mediaListRowWatchedMarkAndProgress() {
@@ -1066,7 +1096,7 @@ TestCase {
                                                       "played": false
                                                   }
                                               })
-        compare(findByObjectName(unknown, "mediaCardStateBadge").visible, false)
+        compare(isShown(findByObjectName(unknown, "mediaCardStateBadge")), false)
 
         // A container without childCount still shows a tick when played is true.
         const withoutChildCount = createTemporaryObject(cardComponent, testCase, {
@@ -1131,8 +1161,6 @@ TestCase {
         const list = createTemporaryObject(dynamicListComponent, testCase)
         waitForRendering(list)
         const delegate = list.itemAtIndex(0)
-        const badge = findByObjectName(delegate, "mediaCardStateBadge")
-        const label = findByObjectName(delegate, "mediaCardStateLabel")
         list.model.setRow(0, {
                               "item": {
                                   "movieId": "aaaaaaaa:s1",
@@ -1144,6 +1172,9 @@ TestCase {
                               }
                           })
         compare(list.itemAtIndex(0), delegate)
+        const badge = findByObjectName(delegate, "mediaCardStateBadge")
+        const label = findByObjectName(delegate, "mediaCardStateLabel")
+        verify(badge !== null && label !== null)
         compare(badge.visible, true)
         compare(label.text, "1")
         list.model.setRow(0, {
@@ -1159,6 +1190,194 @@ TestCase {
         compare(list.itemAtIndex(0), delegate)
         compare(badge.visible, true)
         compare(label.text, "check")
+    }
+
+    Component {
+        id: reuseGridComponent
+
+        GridView {
+            id: reuseGrid
+            property int reusedCount: 0
+            width: 380
+            height: 330
+            cellWidth: 190
+            cellHeight: 330
+            cacheBuffer: 0
+            reuseItems: true
+            delegate: Primitives.MediaItemCard {
+                required property int index
+                required property var modelData
+                width: 180
+                height: 330
+                kind: "poster"
+                item: modelData.item
+                badgeText: modelData.badgeText || ""
+                downloadMark: modelData.downloadMark || ""
+                moving: Boolean(modelData.moving)
+                imageOverride: modelData.imageOverride || ""
+                GridView.onReused: reuseGrid.reusedCount += 1
+            }
+        }
+    }
+
+    function test_plainCardSkipsHiddenOverlays() {
+        const artUrl = "qrc:/qt/qml/Spool/app/icons/png/spool/64.png"
+        const plain = createTemporaryObject(cardComponent, testCase, {
+                                                "imageOverride": artUrl,
+                                                "item": {
+                                                    "itemType": "Movie",
+                                                    "title": "Plain Film",
+                                                    "year": 2024,
+                                                    "played": false
+                                                }
+                                            })
+        const watched = createTemporaryObject(cardComponent, testCase, {
+                                                  "imageOverride": artUrl,
+                                                  "item": {
+                                                      "itemType": "Movie",
+                                                      "title": "Watched Film",
+                                                      "year": 2024,
+                                                      "played": true
+                                                  }
+                                              })
+        const progress = createTemporaryObject(cardComponent, testCase, {
+                                                   "imageOverride": artUrl,
+                                                   "item": {
+                                                       "itemType": "Movie",
+                                                       "title": "Midway Film",
+                                                       "year": 2024,
+                                                       "resumeTicks": 1800 * ticksPerSecond,
+                                                       "runtimeTicks": hourTicks
+                                                   }
+                                               })
+        const badged = createTemporaryObject(cardComponent, testCase, {
+                                                 "imageOverride": artUrl,
+                                                 "badgeText": "Den",
+                                                 "item": {
+                                                     "itemType": "Movie",
+                                                     "title": "Badged Film",
+                                                     "year": 2024,
+                                                     "played": false
+                                                 }
+                                             })
+        const movingCard = createTemporaryObject(cardComponent, testCase, {
+                                                     "imageOverride": artUrl,
+                                                     "moving": true,
+                                                     "item": {
+                                                         "itemType": "Movie",
+                                                         "title": "Moving Film",
+                                                         "year": 2024,
+                                                         "played": false
+                                                     }
+                                                 })
+        for (const c of [plain, watched, progress, badged, movingCard])
+            tryCompare(c, "artworkReady", true)
+        console.info("CARD_COUNTS plain items=" + countItems(plain) + " objs=" + countQObjects(plain)
+                     + " watched items=" + countItems(watched) + " objs=" + countQObjects(watched) + " progress items="
+                     + countItems(progress) + " objs=" + countQObjects(progress) + " badged items=" + countItems(badged)
+                     + " objs=" + countQObjects(badged) + " moving items=" + countItems(movingCard) + " objs=" + countQObjects(
+                         movingCard))
+        compare(findByObjectName(plain, "mediaCardSourceBadge"), null)
+        compare(findByObjectName(plain, "mediaCardStateBadge"), null)
+        compare(findByObjectName(plain, "mediaCardProgressBar"), null)
+        verify(countItems(plain) <= 6, "plain card should create at most 6 visual items, got " + countItems(plain))
+    }
+
+    function test_reusedCardClearsOverlaysAndKeepsGeometry() {
+        const artUrl = "qrc:/qt/qml/Spool/app/icons/png/spool/64.png"
+        const entries = []
+        for (let i = 0; i < 24; ++i) {
+            if (i < 4) {
+                entries.push({
+                                 "item": {
+                                     "itemType": "Movie",
+                                     "title": "Rich " + i,
+                                     "year": 2024,
+                                     "played": true
+                                 },
+                                 "badgeText": "Living Room",
+                                 "downloadMark": "done",
+                                 "moving": i === 0,
+                                 "imageOverride": artUrl
+                             })
+            } else if (i < 8) {
+                entries.push({
+                                 "item": {
+                                     "itemType": "Movie",
+                                     "title": "Progress " + i,
+                                     "year": 2024,
+                                     "resumeTicks": 1800 * ticksPerSecond,
+                                     "runtimeTicks": hourTicks
+                                 },
+                                 "imageOverride": artUrl
+                             })
+            } else if (i < 16) {
+                entries.push({
+                                 "item": {
+                                     "itemType": "Movie",
+                                     "title": "Plain " + i,
+                                     "year": 2024,
+                                     "played": false
+                                 },
+                                 "imageOverride": artUrl
+                             })
+            } else {
+                entries.push({
+                                 "item": {
+                                     "itemType": "Series",
+                                     "title": "Count " + i,
+                                     "year": 2024,
+                                     "recursiveItemCount": 12,
+                                     "unplayedCount": 7,
+                                     "played": false
+                                 },
+                                 "badgeText": "Attic",
+                                 "imageOverride": artUrl
+                             })
+            }
+        }
+        const grid = createTemporaryObject(reuseGridComponent, testCase, {
+                                               "model": entries
+                                           })
+        verify(grid !== null)
+        waitForRendering(grid)
+        const richCard = grid.itemAtIndex(0)
+        verify(richCard !== null)
+        const expectedArtHeight = richCard.artHeight
+        const expectedFocusHeight = richCard.focusOutlineHeight
+        verify(isShown(findByObjectName(richCard, "mediaCardSourceBadge")))
+        verify(isShown(findByObjectName(richCard, "mediaCardStateBadge")))
+        verify(textItem(richCard, "↔ Move") !== null)
+
+        // Scroll past the rich rows onto plain rows so GridView pools & reuses delegates.
+        grid.contentY = 5 * grid.cellHeight
+        waitForRendering(grid)
+        tryVerify(() => grid.reusedCount > 0)
+        const plainCard = grid.itemAtIndex(10)
+        verify(plainCard !== null)
+        compare(plainCard.width, 180)
+        compare(plainCard.height, 330)
+        compare(plainCard.artHeight, expectedArtHeight)
+        compare(plainCard.focusOutlineHeight, expectedFocusHeight)
+        compare(findByObjectName(plainCard, "mediaCardSourceBadge"), null)
+        compare(findByObjectName(plainCard, "mediaCardStateBadge"), null)
+        compare(findByObjectName(plainCard, "mediaCardProgressBar"), null)
+        compare(textItem(plainCard, "↔ Move"), null)
+
+        // Scroll further onto count+badged series cards.
+        grid.contentY = 9 * grid.cellHeight
+        waitForRendering(grid)
+        const countCard = grid.itemAtIndex(18)
+        verify(countCard !== null)
+        const countSource = findByObjectName(countCard, "mediaCardSourceBadge")
+        const countState = findByObjectName(countCard, "mediaCardStateBadge")
+        const countLabel = findByObjectName(countCard, "mediaCardStateLabel")
+        verify(isShown(countSource))
+        compare(countSource.text, "Attic")
+        verify(isShown(countState))
+        compare(countLabel.text, "7")
+        compare(findByObjectName(countCard, "mediaCardProgressBar"), null)
+        compare(textItem(countCard, "↔ Move"), null)
     }
 
     function test_captureVisualReviewScreenshots() {
