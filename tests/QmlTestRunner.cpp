@@ -39,6 +39,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QtQuickTest/private/quicktest_p.h>
+#include <QtQuickTest/private/quicktestresult_p.h>
 #include <QtQuickTest/quicktest.h>
 #include <map>
 #include <stdexcept>
@@ -383,12 +384,25 @@ private:
     Spool::PlayQueueController m_queue { nullptr };
 };
 
+// Qt prints this when one QML timer stops while another starts at the wrong
+// moment in the same turn; both still work. It must not fail the tests that
+// refuse every warning.
+QtMessageHandler s_testLog = nullptr;
+void logExceptQtTimerNoise(QtMsgType type, const QMessageLogContext& context, const QString& message)
+{
+    if (message != QLatin1String("QUnifiedTimer::stopAnimationDriver: driver is not running"))
+        s_testLog(type, context, message);
+}
+
 class QmlTestSetup final : public QObject {
     Q_OBJECT
 
 public slots:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
+        // Ahead of the test log's own handler, so once that is in place.
+        QuickTestResult().startLogging();
+        s_testLog = qInstallMessageHandler(&logExceptQtTimerNoise);
         // tests/qml/ScreenshotUtils.js saves pictures here when it is set.
         engine->rootContext()->setContextProperty(
             "testScreenshotDirectory", qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
