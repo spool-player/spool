@@ -108,7 +108,7 @@ RenderBenchmark::RenderBenchmark(RenderBenchmarkHooks hooks, RouterController *r
             m_artworkReadyAtNs.store(visibleCardsReady() ? steadyNowNs() : 0, std::memory_order_release);
             m_waitingArtwork.store(true, std::memory_order_release);
             if (m_window)
-                m_window->requestUpdate();
+                m_window->update();
             return;
         }
         if (m_awaitingSample)
@@ -119,7 +119,14 @@ RenderBenchmark::RenderBenchmark(RenderBenchmarkHooks hooks, RouterController *r
     m_pumpIntervalMs = std::clamp(envInt("SPOOL_BENCH_PUMP_MS", 8), 0, 1000);
     m_pump->setInterval(std::max(1, m_pumpIntervalMs));
     connect(m_pump, &QTimer::timeout, this, [this] {
-        if (m_window)
+        if (!m_window)
+            return;
+        // QWindow::requestUpdate() does not dirty a clean Qt Quick scene graph,
+        // so a content_ready mark that raced an in-flight frame can stall until
+        // timeout. Keep empty routes untouched; only cards mode forces update().
+        if (m_cardsMode && (m_awaitingSample || m_artworkReadyAtNs.load(std::memory_order_acquire) > 0))
+            m_window->update();
+        else
             m_window->requestUpdate();
     });
 
@@ -395,7 +402,7 @@ void RenderBenchmark::start()
             && (!m_window || (m_window->isExposed() && m_firstFrameSeen.load(std::memory_order_acquire)));
         if (!ready && QDateTime::currentMSecsSinceEpoch() < deadline) {
             if (m_window)
-                m_window->requestUpdate();
+                m_window->update();
             return;
         }
         waiter->stop();
@@ -495,7 +502,7 @@ void RenderBenchmark::connectCardsFrameSignals()
                         if (readyAt > 0) {
                             if (sb < readyAt) {
                                 if (m_window)
-                                    m_window->requestUpdate();
+                                    m_window->update();
                                 return;
                             }
                             if (m_enteringRowWalk) {
@@ -512,7 +519,7 @@ void RenderBenchmark::connectCardsFrameSignals()
                         if (visibleCardsReady()) {
                             m_artworkReadyAtNs.store(steadyNowNs(), std::memory_order_release);
                             if (m_window)
-                                m_window->requestUpdate();
+                                m_window->update();
                         }
                     },
                     Qt::QueuedConnection);
@@ -588,7 +595,7 @@ void RenderBenchmark::recordSample()
         m_artworkReadyAtNs.store(visibleCardsReady() ? steadyNowNs() : 0, std::memory_order_release);
         m_waitingArtwork.store(true, std::memory_order_release);
         if (m_window)
-            m_window->requestUpdate();
+            m_window->update();
         return;
     }
     finalizeRouteSample();
@@ -691,7 +698,7 @@ void RenderBenchmark::pollRowSettle()
         if (visibleCardsReady()) {
             m_rowArtworkReadyAtNs = steadyNowNs();
             if (m_window)
-                m_window->requestUpdate();
+                m_window->update();
         }
         return;
     }
