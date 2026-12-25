@@ -428,6 +428,71 @@ namespace {
         account.activationIdentity = row.value(QStringLiteral("activationIdentity")).toString();
         return account;
     }
+
+    QString rowId(const QJsonValue& row)
+    {
+        return row.toObject().value(QStringLiteral("id")).toString();
+    }
+
+    QJsonObject byId(const QJsonArray& rows)
+    {
+        QJsonObject entries;
+        for (const auto& row : rows)
+            entries.insert(rowId(row), row);
+        return entries;
+    }
+
+    // Makes in the saved list what changed here between `before`, as this
+    // window last read or saved it, and `after`. The rest is another window's:
+    // a viewer removed there stays removed unless they signed in here again.
+    // `ids` receives everyone the list then names.
+    std::optional<QString> changedAccountList(
+        const QString& saved, const QJsonObject& before, QJsonObject after, const QString& signedIn, QSet<QString>& ids)
+    {
+        const auto accounts = QStringLiteral("accounts"), lan = QStringLiteral("lanApproved");
+        auto list = QJsonDocument::fromJson(saved.toUtf8()).object();
+        if (list.value(QStringLiteral("format")).toInt(2) != 2)
+            return std::nullopt;
+        if (list.value(accounts).isArray()) {
+            const auto merge = [](QJsonObject entries, const QJsonObject& old, const QJsonObject& now) {
+                for (const auto& key : old.keys() + now.keys()) {
+                    if (!now.contains(key))
+                        entries.remove(key);
+                    else if (now.value(key) != old.value(key))
+                        entries.insert(key, now.value(key));
+                }
+                return entries;
+            };
+            for (const auto& name : { QStringLiteral("activationOptions"), QStringLiteral("startup"),
+                     QStringLiteral("networkProfiles"), QStringLiteral("networkEndpoints") })
+                list.insert(name,
+                    merge(list.value(name).toObject(), before.value(name).toObject(), after.value(name).toObject()));
+            // Approvals are only ever added.
+            auto approved = list.value(lan).toArray();
+            for (const auto& module : after.value(lan).toArray())
+                if (!approved.contains(module))
+                    approved.append(module);
+            list.insert(lan, approved);
+
+            const auto there = list.value(accounts).toArray(), here = after.value(accounts).toArray();
+            const auto known = byId(before.value(accounts).toArray()), current = byId(there);
+            auto entries = merge(current, known, byId(here));
+            QJsonArray rows;
+            for (const auto& source : { there, here }) {
+                for (const auto& row : source) {
+                    const auto id = rowId(row);
+                    const auto entry = entries.take(id);
+                    if (entry.isObject() && (current.contains(id) || !known.contains(id) || id == signedIn))
+                        rows.append(entry);
+                }
+            }
+            list.insert(accounts, rows);
+            after = list;
+        }
+        for (const auto& row : after.value(accounts).toArray())
+            ids.insert(rowId(row));
+        return QString::fromUtf8(QJsonDocument(after).toJson(QJsonDocument::Compact));
+    }
 } // namespace
 
 namespace {
@@ -725,12 +790,17 @@ QStringList ProviderRegistry::moduleIds() const
     return m_modules.keys();
 }
 
-void ProviderRegistry::finishRemoval(const QString& id)
+void ProviderRegistry::finishRemoval(const QString& id, bool starting)
 {
     const bool removed = !keepSyncState(id);
-    if (removed)
-        emit accountRemoved(id);
-    m_database->finishAccountRemoval(id, removed);
+    // Another window can still write for this viewer, so only a start is the
+    // last to clean up, and only if everything went.
+    bool done = starting || !removed;
+    if (removed) {
+        emit accountRemoved(id, &done);
+        Async::background([id] { CredentialStore::remove(id); }, &m_credentialPool);
+    }
+    m_database->finishAccountRemoval(id, removed, done);
 }
 
 QSet<QString> ProviderRegistry::keptAccountIds() const
@@ -959,6 +1029,7 @@ QCoro::Task<void> ProviderRegistry::restore()
     if (accountListUnreadable())
         reportProblem(keptAccountsNotice());
     m_accountListSaved = root.value(QStringLiteral("accounts")).isArray();
+    m_savedList = std::make_shared<QJsonObject>(root);
     m_activationOptions = root.value(QStringLiteral("activationOptions")).toObject().toVariantMap();
     m_startupChoices = root.value(QStringLiteral("startup")).toObject().toVariantMap();
     m_networkProfiles = root.value(QStringLiteral("networkProfiles")).toObject().toVariantMap();
@@ -1039,7 +1110,7 @@ QCoro::Task<void> ProviderRegistry::restore()
     emit accountsChanged();
     if (pending && retainedAccountsKnown())
         for (const auto& id : pending->ids)
-            finishRemoval(id);
+            finishRemoval(id, true);
     emit restoredChanged();
     QHash<QString, QStringList> modules;
     for (const ProviderAccount& account : m_accounts) {
@@ -1516,7 +1587,7 @@ QCoro::Task<void> ProviderRegistry::start(
     m_unavailableConfigurations.remove(accountId);
     m_expired.remove(accountId);
     m_accountErrors.remove(accountId);
-    persist(true);
+    persist(true, {}, select && replacement ? accountId : QString());
     emit sourceStarted(m_running[accountId].provider);
     transition(accountId);
     emit capabilitiesChanged(accountId);
@@ -1685,7 +1756,8 @@ void ProviderRegistry::forgetRemovedOrigins(const AccountRemoval& removal, const
         emit accountOriginsRemoving(removedOrigins, keptOrigins);
 }
 
-QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<AccountRemoval> removal)
+QFuture<bool> ProviderRegistry::persist(
+    bool credentials, std::shared_ptr<AccountRemoval> removal, const QString& signedIn)
 {
     if (m_restoreFailed)
         return {};
@@ -1734,15 +1806,17 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
     // for a removed account. Other hosts may belong to no account at all.
     if (removal && retainedAccountsKnown())
         forgetRemovedOrigins(*removal, ids);
-    QFuture<bool> saved = m_database->commitSetting(kAccountsKey,
-        QString::fromUtf8(
-            QJsonDocument(QJsonObject { { QStringLiteral("format"), 2 }, { QStringLiteral("accounts"), rows },
-                              { QStringLiteral("activationOptions"), QJsonObject::fromVariantMap(options) },
-                              { QStringLiteral("startup"), QJsonObject::fromVariantMap(startup) },
-                              { QStringLiteral("networkProfiles"), QJsonObject::fromVariantMap(m_networkProfiles) },
-                              { QStringLiteral("networkEndpoints"), QJsonObject::fromVariantMap(endpoints) },
-                              { QStringLiteral("lanApproved"), QJsonArray::fromStringList(m_lanApprovedModules) } })
-                .toJson(QJsonDocument::Compact)),
+    const QJsonObject list { { QStringLiteral("format"), 2 }, { QStringLiteral("accounts"), rows },
+        { QStringLiteral("activationOptions"), QJsonObject::fromVariantMap(options) },
+        { QStringLiteral("startup"), QJsonObject::fromVariantMap(startup) },
+        { QStringLiteral("networkProfiles"), QJsonObject::fromVariantMap(m_networkProfiles) },
+        { QStringLiteral("networkEndpoints"), QJsonObject::fromVariantMap(endpoints) },
+        { QStringLiteral("lanApproved"), QJsonArray::fromStringList(m_lanApprovedModules) } };
+    const auto named = std::make_shared<QSet<QString>>();
+    QFuture<bool> saved = m_database->updateSetting(
+        kAccountsKey,
+        [before = m_savedList, list, signedIn, named](
+            const QString& stored) { return changedAccountList(stored, *before, list, signedIn, *named); },
         removal);
     // The credential store follows the account list, never leads it: only
     // once the list is committed is a credential saved for an account it
@@ -1755,13 +1829,16 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
     // credentials can change: a removal acts on what the list now says.
     const QPointer<ProviderRegistry> guard(this);
     saved.then(QtFuture::Launch::Sync,
-        [this, guard, credentials, ids, secrets, removal, stored = m_savedAccountIds](QFuture<bool> result) {
+        [this, guard, credentials, before = m_savedList, list, named, secrets, removal, stored = m_savedAccountIds](
+            QFuture<bool> result) {
             const bool committed = result.result();
+            if (committed)
+                *before = list;
             if (committed && !removal)
                 QMetaObject::invokeMethod(
                     this,
-                    [this, ids] {
-                        m_savedAccountIds = ids;
+                    [this, named] {
+                        m_savedAccountIds = *named;
                         m_accountListSaved = true;
                         m_invalidAccountList = false;
                     },
@@ -1771,9 +1848,8 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
             QHash<QString, QString> saving = secrets;
             // The transaction also found earlier sign-ins in damaged copies.
             const QStringList removing = committed && removal ? removal->ids : QStringList {};
-            if (!committed)
-                saving.removeIf(
-                    [&stored](QHash<QString, QString>::iterator entry) { return !stored.contains(entry.key()); });
+            saving.removeIf([&held = committed ? *named : stored](
+                                QHash<QString, QString>::iterator entry) { return !held.contains(entry.key()); });
             if (saving.isEmpty() && removing.isEmpty())
                 return;
             // One thread, so saves land in the order they were made.
@@ -3490,7 +3566,7 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         co_return false;
     if (committed) {
         // Publish the whole committed list before notifying observers.
-        m_savedAccountIds = kept - m_removingAccounts;
+        m_savedAccountIds = removal->live;
         // The removal read every damaged copy, even if this launch could not.
         m_backupAccounts = removal->backedUp;
         if (!m_backupsReadable)
@@ -3501,9 +3577,9 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         // Include earlier sign-ins named only in damaged copies.
         for (const auto& id : removal->ids) {
             forgetAccount(id, signOut);
-            finishRemoval(id);
+            finishRemoval(id, false);
         }
-        if (keptAccountIds().isEmpty())
+        if (m_savedAccountIds.isEmpty())
             emit lastAccountRemoved();
     } else {
         reportProblem(tr("The account could not be removed. Try again."));

@@ -294,9 +294,14 @@ public:
     }
 
     // Whether the value reached durable state.
-    bool setValue(const QString& key, const QVariant& value, AccountRemoval *removal = nullptr)
+    bool setValue(const QString& key, const QVariant& value)
     {
-        return writeValues({ { key, value } }, removal);
+        return writeValues({ { key, value } });
+    }
+
+    bool updateValue(const QString& key, const SettingChange& change, AccountRemoval *removal = nullptr)
+    {
+        return writeValues({ { key, {} } }, change, removal);
     }
 
     void setValues(const QVariantMap& values)
@@ -364,22 +369,28 @@ public:
         }
     }
 
-    void finishAccountRemoval(const QString& id, bool removed)
+    void finishAccountRemoval(const QString& id, bool removed, bool done)
     {
         if (!m_unsavedReason.isEmpty())
             return;
         QSqlQuery query(m_database);
         if (removed) {
-            // A final outbox save may have followed the removal transaction.
-            auto plays = QJsonDocument::fromJson(value(PlayOutboxKey).toString().toUtf8()).object();
-            if (!plays.take(id).isUndefined()
-                && !setValue(PlayOutboxKey, QString::fromUtf8(QJsonDocument(plays).toJson(QJsonDocument::Compact))))
+            // This window or another may have saved after the removal transaction.
+            const auto forget = [&id](const QString& saved) {
+                auto rows = QJsonDocument::fromJson(saved.toUtf8()).object();
+                return rows.take(id).isUndefined()
+                    ? saved
+                    : QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact));
+            };
+            if (!updateValue(PlayOutboxKey, forget) || !updateValue(ServerOverridesKey, forget))
                 return;
             query.prepare(QStringLiteral("DELETE FROM series_track_preferences WHERE account_id = ?"));
             query.addBindValue(id);
             if (!query.exec())
                 return stopSavingAfter(query.lastError());
         }
+        if (!done)
+            return;
         query.prepare(QStringLiteral("DELETE FROM kv WHERE key = ?"));
         query.addBindValue(RemovedPrefix + id);
         if (!query.exec())
@@ -484,15 +495,16 @@ private:
     // publishing the removal. A failure must roll back the account list too.
     QSqlError retireAccounts(QVariantMap& values, AccountRemoval& removal)
     {
-        QSet<QString> live;
+        auto& live = removal.live;
         for (const auto& row : accountRows(values.value(QString(ProviderAccountsKey)).toString()))
             live.insert(row.toObject().value(QStringLiteral("id")).toString());
 
         QSqlQuery query(m_database);
         query.prepare(QStringLiteral("SELECT key, value FROM kv WHERE key GLOB ? "
-                                     "OR key IN ('settingsSync/overrides', 'settingsSync/audioFilterRecovery', ?)"));
+                                     "OR key IN ('settingsSync/overrides', 'settingsSync/audioFilterRecovery', ?, ?)"));
         query.addBindValue(BackupPattern);
         query.addBindValue(QString(PlayOutboxKey));
+        query.addBindValue(QString(ServerOverridesKey));
         if (!query.exec())
             return query.lastError();
         // A sign-in after damage gets a fresh local ID. Find all old IDs
@@ -564,24 +576,39 @@ private:
     }
 
     // Writes values in one transaction, with the account marker when they
-    // save a sign-in, so neither lands without the other. False when they did
-    // not reach durable state.
-    bool writeValues(QVariantMap values, AccountRemoval *removal = nullptr)
+    // save a sign-in, so neither lands without the other. With `change`, the
+    // one value named is made from what is saved. False when they did not
+    // reach durable state.
+    bool writeValues(QVariantMap values, const SettingChange& change = {}, AccountRemoval *removal = nullptr)
     {
         if (!m_unsavedReason.isEmpty())
             return false;
-        if (const auto accounts = values.constFind(QString(ProviderAccountsKey));
-            accounts != values.cend() && holdsAccounts(accounts.value().toString()))
-            values.insert(QString(AccountSavedKey), QStringLiteral("1"));
-        // Reserve the writer before reading recovery data. SQLite cannot
-        // wait for a competing writer when upgrading a read transaction.
+        // Reserve the writer before reading what is saved: nothing can then
+        // change it before the commit, and SQLite cannot wait for a competing
+        // writer when upgrading a read transaction.
         QSqlError error = runStatement(m_database, QStringLiteral("BEGIN IMMEDIATE"));
         if (error.isValid()) {
             qWarning() << "database: setting write failed" << error.text();
             stopSavingAfter(error);
             return false;
         }
-        if (removal && values.contains(QString(ProviderAccountsKey)))
+        if (change) {
+            QSqlQuery query(m_database);
+            query.prepare(QStringLiteral("SELECT value FROM kv WHERE key = ?"));
+            query.addBindValue(values.firstKey());
+            const auto saved = query.exec() && query.next() ? query.value(0).toString() : QString();
+            error = query.lastError();
+            const auto changed = error.isValid() ? std::nullopt : change(saved);
+            if (!error.isValid() && (!changed || (*changed == saved && !removal))) {
+                runStatement(m_database, QStringLiteral("ROLLBACK"));
+                return changed.has_value();
+            }
+            values.first() = changed.value_or(QString());
+        }
+        if (const auto accounts = values.constFind(QString(ProviderAccountsKey));
+            accounts != values.cend() && holdsAccounts(accounts.value().toString()))
+            values.insert(QString(AccountSavedKey), QStringLiteral("1"));
+        if (!error.isValid() && removal)
             error = retireAccounts(values, *removal);
         if (!error.isValid()) {
             QSqlQuery query(m_database);
@@ -1495,25 +1522,20 @@ void DatabaseManager::saveSetting(const QString& key, const QString& value)
     invokeOnWorkerAsync([this, key, value]() { m_worker->setValue(key, value); });
 }
 
-void DatabaseManager::updateSetting(const QString& key, std::function<QString(const QString&)> transform)
+QFuture<bool> DatabaseManager::commitSetting(const QString& key, const QString& value)
 {
-    invokeOnWorkerAsync([worker = m_worker, key, transform = std::move(transform)] {
-        const QString before = worker->value(key).toString();
-        const QString after = transform(before);
-        if (after != before)
-            worker->setValue(key, after);
-    });
+    return updateSetting(key, [value](const QString&) { return value; });
 }
 
-QFuture<bool> DatabaseManager::commitSetting(
-    const QString& key, const QString& value, std::shared_ptr<AccountRemoval> removal)
+QFuture<bool> DatabaseManager::updateSetting(
+    const QString& key, SettingChange change, std::shared_ptr<AccountRemoval> removal)
 {
     auto promise = std::make_shared<QPromise<bool>>();
     promise->start();
     QFuture<bool> future = promise->future();
     DatabaseWorker *worker = m_worker;
-    auto save = [worker, key, value, promise, removal] {
-        promise->addResult(worker && worker->setValue(key, value, removal.get()));
+    auto save = [worker, key, change = std::move(change), promise, removal] {
+        promise->addResult(worker && worker->updateValue(key, change, removal.get()));
         promise->finish();
     };
     if (!worker || !QMetaObject::invokeMethod(worker, save, Qt::QueuedConnection))
@@ -1558,10 +1580,10 @@ void DatabaseManager::saveSeriesTrackPreference(
         [this, scope, kind, preference] { m_worker->setSeriesTrackPreference(scope, kind, preference); });
 }
 
-void DatabaseManager::finishAccountRemoval(const QString& id, bool removed)
+void DatabaseManager::finishAccountRemoval(const QString& id, bool removed, bool done)
 {
     if (m_worker)
-        invokeOnWorkerAsync([this, id, removed] { m_worker->finishAccountRemoval(id, removed); });
+        invokeOnWorkerAsync([this, id, removed, done] { m_worker->finishAccountRemoval(id, removed, done); });
 }
 
 QCoro::Task<int> DatabaseManager::schemaVersionAsync()

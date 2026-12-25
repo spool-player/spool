@@ -103,29 +103,13 @@ bool WatchHistoryModel::hasHistory() const
     return std::ranges::any_of(m_entries, [this](const Entry& entry) { return accountVisible(entry.accountId); });
 }
 
-void WatchHistoryModel::setAccounts(QSet<QString> retained, const QSet<QString>& visible, bool prune)
+void WatchHistoryModel::setAccounts(const QSet<QString>& retained, const QSet<QString>& visible)
 {
-    if (!prune) {
-        for (const Entry& entry : m_entries)
-            retained.insert(entry.accountId);
-    }
-    const auto exposed = visible & retained;
-    if (m_retained == retained && m_visible == exposed
-        && std::ranges::all_of(m_entries, [&](const Entry& entry) { return retained.contains(entry.accountId); }))
-        return;
     m_retained = retained;
-    auto entries = m_entries;
-    const bool pruned = std::erase_if(entries, [&](const Entry& entry) { return !retained.contains(entry.accountId); });
-    if (!pruned && m_visible == exposed)
+    const auto exposed = visible & retained;
+    if (m_visible == exposed)
         return;
-    if (pruned && !save(entries)) {
-        // Never leave another account's rows visible, even when storage fails.
-        // Keep the old vector so the next reconciliation can retry the prune.
-        entries = m_entries;
-        emit saveFailed();
-    }
     beginResetModel();
-    m_entries = std::move(entries);
     m_visible = exposed;
     rebuildRows();
     endResetModel();
@@ -207,11 +191,11 @@ void WatchHistoryModel::remove(const QString& accountId, const QString& itemId)
         replace(std::move(entries));
 }
 
-void WatchHistoryModel::clearAccount(const QString& accountId)
+bool WatchHistoryModel::clearAccount(const QString& accountId)
 {
     auto entries = m_entries;
-    if (std::erase_if(entries, [&](const Entry& entry) { return entry.accountId == accountId; }))
-        replace(std::move(entries));
+    const bool found = std::erase_if(entries, [&](const Entry& entry) { return entry.accountId == accountId; });
+    return (!found || replace(std::move(entries))) && !locked();
 }
 
 void WatchHistoryModel::clearAll()
@@ -250,11 +234,11 @@ void WatchHistoryModel::rebuildRows()
     }
 }
 
-void WatchHistoryModel::replace(std::vector<Entry> entries)
+bool WatchHistoryModel::replace(std::vector<Entry> entries)
 {
     if (!save(entries)) {
         emit saveFailed();
-        return;
+        return false;
     }
     if (locked() && !std::exchange(m_lockAnnounced, true))
         emit savedHistoryLocked(m_fileStatus == StateFile::Status::Newer
@@ -266,6 +250,7 @@ void WatchHistoryModel::replace(std::vector<Entry> entries)
     rebuildRows();
     endResetModel();
     emit countChanged();
+    return true;
 }
 
 void WatchHistoryModel::load()

@@ -40,7 +40,6 @@ namespace Spool {
 
 namespace {
 
-    constexpr auto kServerOverridesKey = "playback/serverOverrides-v2";
     constexpr auto kPlayerControlTooltipSessionsKey = "player/controlTooltipSessions";
     constexpr int kPlayerControlTooltipSessionLimit = 3;
     constexpr auto kLegacyNightModeKey = "settings/nightMode";
@@ -350,7 +349,7 @@ void SettingsController::setServerValue(const QString& key, const QVariant& newV
         rows.insert(
             member, member == key ? normalizedSettingValue(*spec, newValue) : effectiveValue(member, accountId));
     m_serverOverrides.insert(accountId, rows);
-    persistServerOverrides();
+    persistServerOverrides(accountId);
 }
 
 void SettingsController::resetServerValue(const QString& key, const QString& accountId)
@@ -362,35 +361,22 @@ void SettingsController::resetServerValue(const QString& key, const QString& acc
         m_serverOverrides.remove(accountId);
     else
         m_serverOverrides.insert(accountId, rows);
-    persistServerOverrides();
+    persistServerOverrides(accountId);
 }
 
-void SettingsController::removeServerOverrides(const QString& accountId)
-{
-    if (m_serverOverrides.remove(accountId))
-        persistServerOverrides();
-}
-
-void SettingsController::retainServerOverrides(const QStringList& accountIds)
-{
-    const QSet<QString> retained(accountIds.cbegin(), accountIds.cend());
-    bool changed = false;
-    for (auto it = m_serverOverrides.begin(); it != m_serverOverrides.end();) {
-        if (!retained.contains(it.key())) {
-            it = m_serverOverrides.erase(it);
-            changed = true;
-        } else
-            ++it;
-    }
-    if (changed)
-        persistServerOverrides();
-}
-
-void SettingsController::persistServerOverrides()
+void SettingsController::persistServerOverrides(const QString& accountId)
 {
     if (m_database && !m_localReadFailed)
-        m_database->saveSetting(QString::fromLatin1(kServerOverridesKey),
-            QString::fromUtf8(QJsonDocument::fromVariant(m_serverOverrides).toJson(QJsonDocument::Compact)));
+        m_database->updateSetting(
+            ServerOverridesKey, [accountId, rows = m_serverOverrides.value(accountId).toMap()](const QString& saved) {
+                // Another window may have saved those of other accounts.
+                auto accounts = QJsonDocument::fromJson(saved.toUtf8()).object();
+                if (rows.isEmpty())
+                    accounts.remove(accountId);
+                else
+                    accounts.insert(accountId, QJsonObject::fromVariantMap(rows));
+                return QString::fromUtf8(QJsonDocument(accounts).toJson(QJsonDocument::Compact));
+            });
     emit serverOverridesChanged();
 }
 
@@ -460,7 +446,7 @@ QStringList SettingsController::localSettingKeys()
             keys.append(keyString(spec));
     }
     keys.append(QString::fromLatin1(kPlayerControlTooltipSessionsKey));
-    keys.append(QString::fromLatin1(kServerOverridesKey));
+    keys.append(QString(ServerOverridesKey));
     keys.append(QString::fromLatin1(kLegacyNightModeKey));
     return keys;
 }
@@ -514,10 +500,9 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
     const bool alreadyReported = !m_unreadableSettings.isEmpty();
     m_unreadableSettings.clear();
     m_serverOverrides.clear();
-    const auto storedOverrides
-        = QJsonDocument::fromJson(storedValues.value(QString::fromLatin1(kServerOverridesKey)).toByteArray())
-              .object()
-              .toVariantMap();
+    const auto storedOverrides = QJsonDocument::fromJson(storedValues.value(QString(ServerOverridesKey)).toByteArray())
+                                     .object()
+                                     .toVariantMap();
     for (auto server = storedOverrides.cbegin(); server != storedOverrides.cend(); ++server) {
         QVariantMap accepted;
         const auto rows = server.value().toMap();

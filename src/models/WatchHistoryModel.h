@@ -52,15 +52,16 @@ public:
     void setFilter(Filter filter);
     bool hasHistory() const;
 
-    // Removed accounts are pruned; inactive accounts stay on disk but are hidden.
-    // Without prune they also stay, for a session that cannot tell who was removed.
-    void setAccounts(QSet<QString> retained, const QSet<QString>& visible, bool prune = true);
+    // Only `retained` accounts add entries. Everyone's stay on disk until
+    // clearAccount(): an account unknown here can be another window's.
+    void setAccounts(const QSet<QString>& retained, const QSet<QString>& visible);
     void record(const QString& accountId, const MovieItem& item, qint64 positionTicks, qint64 durationTicks,
         bool completed, const QDateTime& watchedAt = QDateTime::currentDateTimeUtc());
     // Missing/hidden entries return nullopt; zero means play from the start.
     std::optional<qint64> resumePosition(const QString& accountId, const QString& itemId) const;
     Q_INVOKABLE void remove(const QString& accountId, const QString& itemId);
-    Q_INVOKABLE void clearAccount(const QString& accountId);
+    // False when the saved history could not be changed.
+    Q_INVOKABLE bool clearAccount(const QString& accountId);
     Q_INVOKABLE void clearAll();
     Q_INVOKABLE void setCompleted(const QString& accountId, const QString& itemId, bool completed);
 
@@ -96,7 +97,7 @@ private:
     void load();
     bool save(const std::vector<Entry>& entries);
     bool locked() const;
-    void replace(std::vector<Entry> entries);
+    bool replace(std::vector<Entry> entries);
     void rebuildRows();
     bool accountVisible(const QString& account) const;
 
