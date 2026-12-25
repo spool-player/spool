@@ -1460,8 +1460,11 @@ KeyRouter {
                     else
                         root.pushRoute(r)
                 }
-                onOpenFilesRequested: if (navBar.openFilesEnabled)
+                onOpenFilesRequested: if (navBar.openFilesEnabled) {
+                                          // A search field would hold back what is picked.
+                                          navBar.forceActiveFocus()
                                           openMenu.open()
+                                      }
                 onContentRequested: root.focusContent()
             }
 

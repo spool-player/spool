@@ -541,6 +541,16 @@ TestCase {
         tryCompare(shell, "textInputActive", true)
         compare(shell.fileInputBlocked, true)
         compare(bar.openFilesEnabled, true)
+        const button = findChild(shell, "shellOpenFiles")
+        if (button.visible)
+            mouseClick(button)
+        else
+            bar.activateMoreEntry(bar.moreEntries.findIndex(entry => entry.id === "openFiles"))
+        const choice = findChild(shell, "openChoice")
+        verify(choice)
+        choice.dismissed()
+        // The focus is on the bar now, so what the viewer picked gets through.
+        tryCompare(shell, "fileInputBlocked", false)
     }
 
     // Folded into More on a narrow screen, Open is a row of a menu, and an
