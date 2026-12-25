@@ -364,16 +364,17 @@ FocusScope {
         return list.routeKey(key, phase, repeat)
     }
 
-    Surface {
+    transform: Translate {
+        y: panelSurface.pulled
+    }
+
+    PlayerPanelSurface {
         id: panelSurface
         objectName: "queuePanelSurface"
-        anchors.left: list.left
-        anchors.right: list.right
-        anchors.top: heading.top
-        anchors.bottom: addButton.bottom
-        anchors.margins: -overlay.dp(14)
-        baseColor: Theme.bgPanel
-        elevated: true
+        panel: root
+        content: list
+        padding: root.overlay.dp(14)
+        onDismissed: root.dismissed()
     }
 
     Item {
@@ -382,7 +383,7 @@ FocusScope {
         anchors.top: parent.top
         anchors.left: list.left
         anchors.right: list.right
-        anchors.topMargin: list.inset
+        anchors.topMargin: panelSurface.topInset
         height: Math.max(closeButton.height, shuffleButton.visible ? shuffleButton.height : 0, headingText.implicitHeight + (
                              hint.visible ? hint.implicitHeight : 0))
 
@@ -463,15 +464,13 @@ FocusScope {
     MenuListView {
         id: list
 
-        readonly property real inset: Metrics.pageMarginPx
-
-        width: Math.max(0, Math.min(root.panelWidth, root.width - inset * 2))
+        width: Math.max(0, Math.min(root.panelWidth, root.width - panelSurface.leftInset - panelSurface.rightInset))
         anchors.top: heading.bottom
         anchors.bottom: addButton.top
         anchors.right: parent.right
         anchors.topMargin: Metrics.scaled(12)
         anchors.bottomMargin: Metrics.scaled(10)
-        anchors.rightMargin: inset
+        anchors.rightMargin: panelSurface.rightInset
         spacing: overlay.dp(4)
 
         // The panel owns Back and the horizontals; the list only walks rows.
@@ -546,7 +545,7 @@ FocusScope {
             inGroup: model.inGroup
             userQueuedRunStart: model.userQueuedRunStart
             current: sourceRow === root.queue.currentIndex
-            highlighted: index === list.currentIndex && list.activeFocus
+            highlighted: index === list.currentIndex && list.activeFocus && Metrics.keyboardFocusActive
             actionFocus: root.removeFocused && highlighted ? "remove" : ""
             grabbed: root.grabbedRow >= 0 && sourceRow >= root.grabbedRow && sourceRow < root.grabbedRow
                      + root.grabbedCount
@@ -579,7 +578,7 @@ FocusScope {
         anchors.left: list.left
         anchors.right: list.right
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: list.inset
+        anchors.bottomMargin: panelSurface.bottomInset
         kind: "secondary"
         iconName: "add"
         text: qsTr("Add to queue")

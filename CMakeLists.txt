@@ -749,6 +749,7 @@ qt_add_qml_module(spool
         qml/pages/PlayerOverlayPage.qml
         qml/pages/PlayerQueuePanel.qml
         qml/pages/PlayerChaptersPanel.qml
+        qml/pages/PlayerPanelSurface.qml
         qml/pages/PlayerLiveBanner.qml
         qml/pages/ChapterNavigation.js
         qml/pages/PlayerQueueRow.qml

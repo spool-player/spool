@@ -89,30 +89,29 @@ FocusScope {
             App.addToQueueFromItem(item)
     }
 
-    Surface {
+    transform: Translate {
+        y: panelSurface.pulled
+    }
+
+    PlayerPanelSurface {
         id: panelSurface
         objectName: "browsePanelSurface"
-        anchors.left: surface.left
-        anchors.right: surface.right
-        anchors.top: surface.top
-        anchors.bottom: surface.bottom
-        anchors.margins: -overlay.dp(14)
-        baseColor: Theme.bgPanel
-        elevated: true
+        panel: root
+        content: surface
+        padding: root.overlay.dp(14)
+        onDismissed: root.dismissed()
     }
 
     BrowseSurface {
         id: surface
 
-        readonly property real inset: Metrics.pageMarginPx
-
-        width: Math.max(0, Math.min(root.panelWidth, root.width - inset * 2))
+        width: Math.max(0, Math.min(root.panelWidth, root.width - panelSurface.leftInset - panelSurface.rightInset))
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: parent.right
-        anchors.topMargin: inset
-        anchors.bottomMargin: inset
-        anchors.rightMargin: inset
+        anchors.topMargin: panelSurface.topInset
+        anchors.bottomMargin: panelSurface.bottomInset
+        anchors.rightMargin: panelSurface.rightInset
         closeButtonVisible: !Platform.isTV
         rowActions: root.queueActions
         currentItemId: {

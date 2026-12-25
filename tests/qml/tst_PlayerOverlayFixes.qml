@@ -6,6 +6,7 @@ import "../../qml/shell" as Shell
 import "../../qml/theme" as ThemeModule
 import "qrc:/qt/qml/Spool/qml/theme" as PlayerTheme
 import "SurfaceTestUtils.js" as Utils
+import "ScreenshotUtils.js" as Screens
 
 TestCase {
     id: testCase
@@ -2473,6 +2474,112 @@ TestCase {
             compare(backBtn.highlighted, true, "closing panel restores pointer highlight")
         } finally {
             Metrics.pointerActive = previousPointer
+        }
+    }
+
+    function test_backLeavesOneMenuLevel_data() {
+        return [
+                    {
+                        tag: "sleep timer"
+                    },
+                    {
+                        tag: "quality, opened over Chapters"
+                    }
+                ]
+    }
+
+    function test_backLeavesOneMenuLevel(data) {
+        const action = data.tag === "sleep timer" ? "sleep" : "quality"
+        capabilities.streamQuality = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        if (action === "quality")
+            overlay.openChaptersPanel()
+        overlay.openMenu("debug")
+        const row = overlay.debugOptions.findIndex(o => o.action === action)
+        verify(row >= 0)
+        overlay.activateMenuItem(row)
+        compare(overlay.menuKind, action)
+        overlay.back()
+        compare(overlay.menuKind, "debug")
+        tryCompare(Utils.list(findChild(overlay, "playerOptionMenu")), "currentIndex", row)
+        overlay.back()
+        compare(overlay.menuKind, "")
+        compare(overlay.chaptersPanelVisible, action === "quality")
+    }
+
+    function test_panelsBelongToTheEdgeUnderAFinger_data() {
+        return [
+                    {
+                        tag: "unfolded",
+                        width: 850,
+                        height: 760,
+                        sheet: false
+                    },
+                    {
+                        tag: "phone on its side",
+                        width: 915,
+                        height: 412,
+                        sheet: false
+                    },
+                    {
+                        tag: "phone",
+                        width: 412,
+                        height: 915,
+                        sheet: true
+                    }
+                ]
+    }
+
+    function test_panelsBelongToTheEdgeUnderAFinger(data) {
+        const previousTouch = Platform.touchscreen
+        const themes = [ThemeModule.Metrics, PlayerTheme.Metrics]
+        const before = themes.map(metrics => ({
+            width: metrics.viewportWidth,
+            height: metrics.viewportHeight,
+            touch: false
+        }))
+        try {
+            Platform.touchscreen = true
+            testCase.width = data.width
+            testCase.height = data.height
+            for (const metrics of themes)
+                Screens.applySize(metrics, {
+                                      width: data.width,
+                                      height: data.height,
+                                      touch: true
+                                  })
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            for (const panel of [["queuePanelSurface", () => overlay.openQueuePanel()], ["chaptersPanelSurface", ()
+                                                                                         => overlay.openChaptersPanel()],
+                                 ["playerOptionMenu", () => overlay.openMenu("debug")]]) {
+                panel[1]()
+                const surface = Utils.find(overlay, it => it.objectName === panel[0] && it.visible)
+                verify(surface, panel[0])
+                tryVerify(() => {
+                    const area = rectIn(surface, overlay)
+                    return Math.round(area.x + area.width) === data.width && Math.round(area.y + area.height)
+                            === data.height && (data.sheet ? Math.round(area.x) === 0 && area.y > 0 : Math.round(
+                                                                 area.y) === 0 && area.x > data.width / 2)
+                }, 5000, panel[0])
+            }
+            overlay.back()
+            compare(overlay.menuKind, "")
+            verify(overlay.chaptersPanelVisible, "the menu came from Chapters")
+            overlay.back()
+            let gear = null
+            tryVerify(() => {
+                gear = Utils.find(overlay, it => it.objectName === "playerSettingsButton" && it.visible)
+                return gear !== null
+            })
+            overlay.focusZone = "actions"
+            overlay.actionIndex = gear.globalIndex
+            verify(overlay.controlsVisible && !gear.emphasized, "no ring after a tap")
+            for (const metrics of themes)
+                metrics.keyboardFocusActive = true
+            verify(gear.emphasized)
+        } finally {
+            Platform.touchscreen = previousTouch
+            themes.forEach((metrics, index) => Screens.applySize(metrics, before[index]))
         }
     }
 }

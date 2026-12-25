@@ -247,6 +247,7 @@ Item {
         id: backButton
         objectName: "playerBackButton"
         readonly property bool focused: root.overlay.isControlsActive() && root.overlay.focusZone === "back"
+                                        && Metrics.keyboardFocusActive
         readonly property bool highlighted: focused || (!root.overlay.modalOpen && backHover.hovered
                                                         && Metrics.pointerActive)
         anchors.left: parent.left
@@ -440,10 +441,13 @@ Item {
                                                                     baseSideMargin
         readonly property bool sidePanelOpen: Boolean(root.overlay.sidePanelVisible || root.overlay.queuePanelVisible
                                                       || root.overlay.browsePanelVisible
-                                                      || root.overlay.chaptersPanelVisible)
+                                                      || root.overlay.chaptersPanelVisible || (menuDialog.visible
+                                                                                               && menuDialog.docked))
         readonly property real sidePanelSpace: {
             if (!sidePanelOpen)
                 return 0
+            if (menuDialog.visible)
+                return menuPanel.width
             if (Number(root.overlay.sidePanelOccupiedWidth) > 0)
                 return Number(root.overlay.sidePanelOccupiedWidth)
             return root.overlay.queuePanelVisible || root.overlay.browsePanelVisible ? Number(
@@ -648,10 +652,13 @@ Item {
         z: 50
 
         readonly property bool dropdown: root.overlay.desktopControlsAvailable
+        // Under a finger it stands where the queue does: at the right edge, or
+        // as a sheet on a phone held upright.
+        readonly property bool docked: root.overlay.touchscreenControls && !Metrics.sheetMenus
 
         Rectangle {
             anchors.fill: parent
-            color: menuDialog.dropdown ? "transparent" : Theme.overlayScrim
+            color: menuDialog.dropdown || root.overlay.touchscreenControls ? "transparent" : Theme.overlayScrim
             MouseArea {
                 anchors.fill: parent
                 onClicked: root.overlay.closeMenu()
@@ -745,18 +752,34 @@ Item {
             return Math.min(Metrics.scaled(440), widest)
         }
 
-        Surface {
+        PopupMenuPanel {
             id: menuPanel
             objectName: "playerOptionMenu"
             readonly property int automationRepeatFocusIndex: root.overlay.menuKind === "repeat"
                                                               ? menuList.currentIndex : -1
-            width: Math.min(parent.width - root.dp(32), menuDialog.dropdown ? menuDialog.dropdownDesiredWidth : root.dp(
-                                                                                  660))
-            height: Math.min(menuDialog.dropdown ? menuDialog.dropdownMaxHeight : (parent.height - root.dp(64)),
-                             menuBody.implicitHeight + menuBody.anchors.margins * 2)
+            readonly property real dockedWidth: root.overlay.queuePanelWidth + root.dp(28) + root.anchors.rightMargin
+            open: root.overlay.menuKind.length > 0
+            openHeight: menuBody.implicitHeight + menuBody.anchors.margins * 2
+            // Outside this layer the menu would miss its conversion for HDR.
+            host: root.overlay
+            scroller: menuList
+            onSheetDismissed: root.overlay.closeMenu()
+            width: menuDialog.docked ? dockedWidth : Math.min(parent.width - root.dp(32), menuDialog.dropdown
+                                                              ? menuDialog.dropdownDesiredWidth : root.dp(660))
+            height: menuDialog.docked ? parent.height + root.anchors.topMargin + root.anchors.bottomMargin : Math.min(
+                                            menuDialog.dropdown ? menuDialog.dropdownMaxHeight : (parent.height
+                                                                                                  - root.dp(64)),
+                                            openHeight)
+            topLeftRadius: menuDialog.docked ? 0 : radius
+            topRightRadius: topLeftRadius
+            bottomLeftRadius: topLeftRadius
+            bottomRightRadius: topLeftRadius
+            border.width: menuDialog.docked ? 0 : 1
             // Centre on the button that opened it rather than hanging off the
             // screen edge, clamped so the panel stays inside a narrow window.
             x: {
+                if (menuDialog.docked)
+                    return parent.width + root.anchors.rightMargin - width
                 if (!menuDialog.dropdown)
                     return (parent.width - width) / 2
                 const button = menuDialog.anchorButton
@@ -766,22 +789,21 @@ Item {
                 return Math.max(root.dp(16), Math.min(centred, parent.width - width - root.dp(16)))
             }
             y: {
-                if (root.overlay.touchscreenControls && Qt.inputMethod.visible)
-                    return 0
+                if (menuDialog.docked)
+                    return -root.anchors.topMargin
                 if (!menuDialog.dropdown)
                     return (parent.height - height) / 2
                 return Math.max(menuDialog.dropdownInset, menuDialog.dropdownBottom - height)
             }
-            elevated: true
-            clip: true
             baseColor: menuDialog.dropdown ? Theme.bgRaised : Theme.bgPanel
-
-            PopupShield {}
 
             ColumnLayout {
                 id: menuBody
                 anchors.fill: parent
                 anchors.margins: menuDialog.dropdown ? root.dp(hud.tightDropdown ? 4 : 10) : root.dp(20)
+                anchors.topMargin: anchors.margins + (menuDialog.docked ? root.anchors.topMargin : 0)
+                anchors.rightMargin: anchors.margins + (menuDialog.docked ? root.anchors.rightMargin : 0)
+                anchors.bottomMargin: anchors.margins + (menuDialog.docked ? root.anchors.bottomMargin : 0)
                 spacing: menuDialog.dropdown ? root.dp(6) : root.dp(12)
 
                 AppText {
@@ -808,13 +830,15 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.minimumHeight: 0
-                    Layout.preferredHeight: visible ? Math.min(contentHeight, root.dp(420)) : 0
+                    Layout.preferredHeight: visible ? root.overlay.touchscreenControls ? contentHeight : Math.min(
+                                                                                             contentHeight, root.dp(
+                                                                                                 420)) : 0
                     visible: count > 0
                     model: root.overlay.menuOptions
                     // The list is a focus scope. Focus the row itself to leave its number editor.
                     onCurrentItemChanged: if (root.overlay.menuKind === "goTo")
                                               currentItem?.forceActiveFocus()
-                    onDismissed: root.overlay.closeMenu()
+                    onDismissed: root.overlay.leaveMenu()
                     onAccepted: index => root.overlay.activateMenuItem(index)
 
                     ListScrollBar {

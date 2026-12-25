@@ -48,16 +48,16 @@ FocusScope {
         return list.routeKey(key, phase, repeat)
     }
 
-    Surface {
+    transform: Translate {
+        y: panelSurface.pulled
+    }
+
+    PlayerPanelSurface {
         id: panelSurface
         objectName: "chaptersPanelSurface"
-        anchors.left: list.left
-        anchors.right: list.right
-        anchors.top: heading.top
-        anchors.bottom: list.bottom
-        anchors.margins: -Metrics.scaled(14)
-        baseColor: Theme.bgPanel
-        elevated: true
+        panel: root
+        content: list
+        onDismissed: root.dismissed()
     }
 
     Item {
@@ -65,7 +65,7 @@ FocusScope {
         anchors.top: parent.top
         anchors.left: list.left
         anchors.right: list.right
-        anchors.topMargin: list.inset
+        anchors.topMargin: panelSurface.topInset
         height: Math.max(closeButton.height, headingText.implicitHeight)
 
         AppText {
@@ -97,14 +97,13 @@ FocusScope {
     MenuListView {
         id: list
         objectName: "chapterList"
-        readonly property real inset: Metrics.pageMarginPx
-        width: Math.max(0, Math.min(root.panelWidth, root.width - inset * 2))
+        width: Math.max(0, Math.min(root.panelWidth, root.width - panelSurface.leftInset - panelSurface.rightInset))
         anchors.top: heading.bottom
         anchors.bottom: parent.bottom
         anchors.right: parent.right
         anchors.topMargin: Metrics.scaled(12)
-        anchors.bottomMargin: inset
-        anchors.rightMargin: inset
+        anchors.bottomMargin: panelSurface.bottomInset
+        anchors.rightMargin: panelSurface.rightInset
         dismissOnBack: false
         dismissOnHorizontal: false
         model: root.chapters

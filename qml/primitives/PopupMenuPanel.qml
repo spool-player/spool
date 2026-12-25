@@ -20,6 +20,8 @@ Surface {
     readonly property real handleHeight: sheet ? Metrics.scaled(24) : 0
     readonly property real sheetInset: sheet && sheetHost ? sheetHost.SafeArea.margins.bottom : 0
     property Item sheetHost: null
+    // For an owner whose layer the sheet must not leave.
+    property Item host: null
 
     signal sheetDismissed
 
@@ -47,7 +49,7 @@ Surface {
         // The keyboard would lie over the bottom of it.
         if (Qt.inputMethod.visible)
             Qt.inputMethod.hide()
-        sheetHost = outermostItem()
+        sheetHost = host || outermostItem()
         sheetOffset = Theme.reducedMotion ? 0 : openHeight
         slideTo(0, false)
     }
@@ -69,7 +71,8 @@ Surface {
         }
         PropertyChanges {
             root.x: Math.round((root.sheetHost.width - root.width) / 2)
-            root.y: root.sheetHost.height - root.height
+            // With a field in it, out of the way of the keyboard.
+            root.y: Qt.inputMethod.visible ? root.sheetHost.SafeArea.margins.top : root.sheetHost.height - root.height
             root.width: Math.min(root.sheetHost.width, Metrics.scaled(720))
             root.height: Math.min(root.sheetHost.height * 0.85, root.openHeight + root.handleHeight + root.sheetInset)
             root.z: 70
