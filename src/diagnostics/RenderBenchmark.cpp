@@ -391,9 +391,13 @@ void RenderBenchmark::start()
                 return;
             }
         }
-        const bool ready = !m_hooks.cardsDataReady || m_hooks.cardsDataReady();
-        if (!ready && QDateTime::currentMSecsSinceEpoch() < deadline)
+        const bool ready = (!m_hooks.cardsDataReady || m_hooks.cardsDataReady())
+            && (!m_window || (m_window->isExposed() && m_firstFrameSeen.load(std::memory_order_acquire)));
+        if (!ready && QDateTime::currentMSecsSinceEpoch() < deadline) {
+            if (m_window)
+                m_window->requestUpdate();
             return;
+        }
         waiter->stop();
         waiter->deleteLater();
         if (!ready) {
@@ -471,6 +475,7 @@ void RenderBenchmark::connectCardsFrameSignals()
     connect(
         m_window, &QQuickWindow::frameSwapped, this,
         [this] {
+            m_firstFrameSeen.store(true, std::memory_order_release);
             const qint64 swappedNs = steadyNowNs();
             const qint64 sb = m_frameSyncBeginNs.load(std::memory_order_acquire);
             if (m_rowCaptureFrames.load(std::memory_order_acquire)

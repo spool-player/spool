@@ -134,6 +134,7 @@ private:
     QVariantList m_scrollSamples;
 
     // Populated-cards full-draw and 30-row focus walk state.
+    std::atomic_bool m_firstFrameSeen { false };
     std::atomic_bool m_waitingArtwork { false };
     std::atomic<qint64> m_artworkReadyAtNs { 0 };
     QVariantMap m_pendingSample;
