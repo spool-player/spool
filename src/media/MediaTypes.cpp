@@ -601,6 +601,11 @@ bool MovieItem::isPlayable() const
     return isPlayableItem(*this);
 }
 
+bool MovieItem::isLookupOnly() const
+{
+    return !playable && isPlayableItem(*this);
+}
+
 QString MovieItem::playActionLabel() const
 {
     return normalizedResumeTicks(resumeTicks, runtimeTicks) > 0 ? QStringLiteral("Resume") : QStringLiteral("Play");
@@ -874,7 +879,6 @@ MovieItem mergeMultiEpisodeItems(const MovieItem& primary, const MovieItem& othe
         const qint64 resumeB = normalizedResumeTicks(tail.resumeTicks, merged.runtimeTicks);
         merged.resumeTicks = std::max(resumeA, resumeB);
     }
-    merged.favorite = base.favorite || tail.favorite;
     merged.playCount = std::max(base.playCount, tail.playCount);
     if (merged.episodeLabel.isEmpty())
         merged.episodeLabel = tail.episodeLabel;

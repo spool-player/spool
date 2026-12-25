@@ -1,6 +1,7 @@
 #include "ContentModelController.h"
 
 #include "../common/AsyncTask.h"
+#include "../provider/ItemStateLedger.h"
 #include "LibraryPrefetchController.h"
 
 #include <QDebug>
@@ -17,14 +18,25 @@ namespace {
     const QString PersonScope = QStringLiteral("content-person");
 }
 
-ContentModelController::ContentModelController(Catalog *catalog, LibraryPrefetchController *prefetch, QObject *parent)
+ContentModelController::ContentModelController(
+    Catalog *catalog, ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent)
     : QObject(parent)
+    , ItemStateFollower(ledger)
     , m_api(catalog)
     , m_prefetch(prefetch)
+    , m_detailSeasons(ledger)
+    , m_detailSeasonOptions(ledger)
+    , m_detailSimilarItems(ledger)
+    , m_detailTrailers(ledger)
+    , m_detailExtras(ledger)
+    , m_linkedItems(ledger)
 {
     const auto retry = [this] {
-        if (!m_detailItemBusy && !m_detailRowsBusy && std::exchange(m_refreshAfterLoad, false))
-            refreshItems([](const QString&) { return true; });
+        if (m_detailItemBusy || m_detailRowsBusy || !std::exchange(m_changedWhileLoading, false))
+            return;
+        QStringList ids = itemCoveredIds(m_detailItem);
+        m_detailSeasons.visitItems([&ids](const MovieItem& item) { ids.append(itemCoveredIds(item)); });
+        emit loadedDuringChange(ids);
     };
     connect(this, &ContentModelController::detailItemChanged, this, retry);
     connect(this, &ContentModelController::detailRowsChanged, this, retry);
@@ -130,8 +142,6 @@ void ContentModelController::loadDetailRows(
         Async::runLatest(
             this, m_api->fetchEpisodes(seriesId, seasonId, DetailRowsScope), m_detailRowsGeneration, generation,
             [this, generation, seriesId, itemId, itemType](std::vector<MovieItem> episodes) {
-                for (MovieItem& episode : episodes)
-                    m_api->applyLocalPlaybackState(episode);
                 qInfo() << "detail rows: episodes loaded" << seriesId << episodes.size();
                 int initialIndex = episodicPlaybackStartIndex(episodes);
                 if (initialIndex < 0) {
@@ -270,18 +280,14 @@ void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
     // Refreshing the item on screen keeps it there: blanking it until the
     // answer arrives made the page drop to its sparse route copy and back.
     // Another item starts from whatever was last fetched for it.
-    if (m_detailItem.id != itemId) {
+    if (m_detailItem.id != itemId)
         m_detailItem = m_detailCache.value(itemId);
-        if (!m_detailItem.id.isEmpty())
-            m_api->applyLocalPlaybackState(m_detailItem);
-    }
     m_detailItemBusy = true;
     emit detailItemChanged();
 
     Async::runLatest(
         this, m_api->fetchItemDetails(itemId, DetailItemScope), m_detailItemGeneration, generation,
         [this](MovieItem item) {
-            m_api->applyLocalPlaybackState(item);
             if (item.itemType == QStringLiteral("Episode")) {
                 const auto& seasonEpisodes = m_detailSeasons.movies();
                 const auto collapsed
@@ -296,7 +302,6 @@ void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
                     item.playedCoveredItemIds = collapsed->playedCoveredItemIds;
                     item.played = collapsed->played;
                     item.resumeTicks = collapsed->resumeTicks;
-                    item.favorite = collapsed->favorite;
                     if (!collapsed->title.isEmpty())
                         item.title = collapsed->title;
                 }
@@ -435,7 +440,7 @@ void ContentModelController::setPersonCredits(PersonCredits credits)
     auto appendSection = [this](QString title, QString kind, std::vector<MovieItem> items) {
         if (items.empty())
             return;
-        auto model = std::make_unique<MovieGridModel>();
+        auto model = std::make_unique<MovieGridModel>(ledger());
         model->setMovies(std::move(items));
         m_prefetch->prefetchPosters(model->movies());
         m_personItemSections.push_back(PersonItemSection { std::move(title), std::move(kind), std::move(model) });
@@ -470,114 +475,36 @@ void ContentModelController::prepareLinkedItem(const QString& itemId, const QStr
     m_linkedItems.setMovies({ std::move(item) });
 }
 
-void ContentModelController::updateResumeTicks(const QString& itemId, qint64 positionTicks)
+void ContentModelController::applyUserState(const QString& itemId, const UserState& state)
 {
-    if (itemId.isEmpty() || positionTicks < 0)
-        return;
-    if (m_api)
-        m_api->recordLocalResumeTicks(itemId, positionTicks);
-    if (itemCoversId(m_detailItem, itemId)) {
-        const qint64 ticks = normalizedResumeTicks(positionTicks, m_detailItem.runtimeTicks);
-        if (m_detailItem.resumeTicks != ticks) {
-            m_detailItem.resumeTicks = ticks;
-            emit detailItemChanged();
-        }
-    }
-    m_linkedItems.updateResumeTicks(itemId, positionTicks);
-    m_detailSeasons.updateResumeTicks(itemId, positionTicks);
-    m_detailSeasonOptions.updateResumeTicks(itemId, positionTicks);
-    m_detailSimilarItems.updateResumeTicks(itemId, positionTicks);
-    m_detailTrailers.updateResumeTicks(itemId, positionTicks);
-    m_detailExtras.updateResumeTicks(itemId, positionTicks);
-    for (PersonItemSection& section : m_personItemSections)
-        section.model->updateResumeTicks(itemId, positionTicks);
-}
-
-void ContentModelController::updateFavorite(const QString& itemId, bool favorite)
-{
-    if (!itemId.isEmpty() && itemCoversId(m_detailItem, itemId) && m_detailItem.favorite != favorite) {
-        m_detailItem.favorite = favorite;
-        emit detailItemChanged();
-    }
     if (const auto cached = m_detailCache.find(itemId); cached != m_detailCache.end())
-        cached->favorite = favorite;
-    m_linkedItems.updateFavorite(itemId, favorite);
-    m_detailSeasons.updateFavorite(itemId, favorite);
-    m_detailSeasonOptions.updateFavorite(itemId, favorite);
-    m_detailSimilarItems.updateFavorite(itemId, favorite);
-    m_detailTrailers.updateFavorite(itemId, favorite);
-    m_detailExtras.updateFavorite(itemId, favorite);
-    for (PersonItemSection& section : m_personItemSections)
-        section.model->updateFavorite(itemId, favorite);
-}
-
-void ContentModelController::updatePlayed(const QString& itemId, bool played)
-{
-    if (itemId.isEmpty())
-        return;
-    if (m_api)
-        m_api->recordLocalPlayed(itemId, played);
-    if (setItemPlayedState(m_detailItem, itemId, played))
+        setItemUserState(*cached, itemId, state);
+    if (setItemUserState(m_detailItem, itemId, state))
         emit detailItemChanged();
-    m_linkedItems.updatePlayed(itemId, played);
-    m_detailSeasons.updatePlayed(itemId, played);
-    m_detailSeasonOptions.updatePlayed(itemId, played);
-    m_detailSimilarItems.updatePlayed(itemId, played);
-    m_detailTrailers.updatePlayed(itemId, played);
-    m_detailExtras.updatePlayed(itemId, played);
-    for (PersonItemSection& section : m_personItemSections)
-        section.model->updatePlayed(itemId, played);
 }
 
-void ContentModelController::refreshItems(const std::function<bool(const QString&)>& changed)
+void ContentModelController::visitItems(const ItemVisitor& visit) const
 {
-    m_detailCache.removeIf([&changed](const auto& entry) { return changed(entry.key()); });
-    if (!m_api || !m_api->signedIn())
-        return;
-    if (m_detailItemBusy || m_detailRowsBusy) {
-        m_refreshAfterLoad = true;
-        return;
-    }
-    const auto covered = [&changed](const MovieItem& item) {
-        const QStringList ids = itemCoveredIds(item);
-        return std::any_of(ids.cbegin(), ids.cend(), changed);
-    };
-    if (!m_detailItem.id.isEmpty() && covered(m_detailItem))
-        fetchDetailItem(m_detailItem.id, true);
+    if (!m_detailItem.id.isEmpty())
+        visit(m_detailItem);
+    std::for_each(m_detailCache.cbegin(), m_detailCache.cend(), visit);
+}
 
-    QStringList rows;
-    for (const MovieItem& item : m_detailSeasons.movies()) {
-        if (covered(item))
-            rows.append(itemCoveredIds(item));
-    }
-    if (rows.isEmpty())
+void ContentModelController::refreshItems(const QStringList& itemIds)
+{
+    if (m_detailItemBusy || m_detailRowsBusy) {
+        m_changedWhileLoading = true;
         return;
-    Async::runLatest(
-        this, m_api->fetchItemsByIds(std::move(rows)), m_detailRowsGeneration, m_detailRowsGeneration.current(),
-        [this](std::vector<MovieItem> items) {
-            for (auto& item : items)
-                m_api->applyLocalPlaybackState(item);
-            for (const auto& item : collapseMultiEpisodeItems(std::move(items))) {
-                for (const auto& id : itemCoveredIds(item))
-                    m_detailSeasons.updatePlayed(id, item.played || item.playedCoveredItemIds.contains(id));
-                if (item.coveredItemIds.size() > 1 && itemCoversId(item, m_detailItem.id)) {
-                    m_detailItem.played = item.played;
-                    m_detailItem.playedCoveredItemIds = item.playedCoveredItemIds;
-                    m_detailItem.resumeTicks = item.resumeTicks;
-                    m_detailItem.favorite = item.favorite;
-                    m_detailCache.insert(m_detailItem.id, m_detailItem);
-                    emit detailItemChanged();
-                }
-                m_detailSeasons.updateResumeTicks(item.id, item.resumeTicks);
-                m_detailSeasons.updateFavorite(item.id, item.favorite);
-            }
-        },
-        [](const std::exception_ptr&) { qWarning("detail rows: changed items fetch failed"); });
+    }
+    const QStringList open = m_detailItem.id.isEmpty() ? QStringList {} : itemCoveredIds(m_detailItem);
+    if (m_api && m_api->signedIn()
+        && std::any_of(open.cbegin(), open.cend(), [&](const QString& id) { return itemIds.contains(id); }))
+        fetchDetailItem(m_detailItem.id, true);
 }
 
 void ContentModelController::cancelDetailRequests()
 {
-    m_refreshAfterLoad = false;
+    m_changedWhileLoading = false;
     m_detailRowsGeneration.invalidate();
     m_detailItemGeneration.invalidate();
     if (std::exchange(m_detailRowsBusy, false)) {
@@ -608,8 +535,6 @@ void ContentModelController::reset()
     clearDetailRows();
     clearPersonItems();
     m_linkedItems.clear();
-    if (m_api)
-        m_api->clearLocalPlaybackState();
     m_detailItem = {};
     m_detailCache.clear();
     m_detailItemBusy = false;

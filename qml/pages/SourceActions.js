@@ -128,8 +128,12 @@ function describeSource(source) {
                                                    ? source.people[0].label : ""
         source.subtitle = sameText(identity, source.title) ? "" : identity
     }
-    for (const person of source.people)
+    for (const person of source.people) {
         person.state = personState(person)
+        const reason = person.state === "failed" ? mergeIssues(person.accounts).find(issue => issue.severity === "error") :
+                                                   null
+        person.error = reason ? reason.summary : ""
+    }
     // The person the card speaks for: whoever is open, else whoever was
     // chosen, else whoever is being opened.
     source.current = source.people.find(person => person.accounts.some(account => account.running))

@@ -194,6 +194,21 @@ expected_tv=0
   echo "error: android.software.leanback=$leanback_feature does not match the $SPOOL_ANDROID_FORM_FACTOR lane" >&2
   exit 1
 }
+
+# On a cold Home start, TVLauncher can open ShowDialogsActivity over the
+# next app and Android freezes it. This user image forbids disabling a single
+# component. Use the system Home on this disposable emulator instead.
+if [[ "$SPOOL_E2E_ANDROID_TV" == 1 ]]; then
+  launcher=com.google.android.tvlauncher
+  tv_home=com.android.tv.settings/.system.FallbackHome
+  adb_retry shell pm disable-user --user 0 "$launcher" &&
+    [[ "$(adb_retry shell pm list packages -d --user 0 "$launcher")" == "package:$launcher" ]] &&
+    [[ "$(adb_retry shell cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN \
+      -c android.intent.category.HOME | tail -n 1)" == "$tv_home" ]] || {
+      echo "error: could not disable $launcher and verify $tv_home as Android TV Home" >&2
+      exit 1
+    }
+fi
 export SPOOL_E2E_ANDROID_TV
 
 # The phone google_apis image uses guest ANGLE because its legacy GL translator
@@ -375,6 +390,9 @@ home_during_startup() {
   component="$(launcher_component "$package" android.intent.category.LAUNCHER)"
   key_during_startup "$package" KEYCODE_HOME
   sleep 3
+  if [[ "$SPOOL_E2E_ANDROID_TV" == 1 && "$(resumed_activity)" != "$tv_home" ]]; then
+    fail "$package" "Android TV did not show $tv_home after Home during startup"
+  fi
   "$ADB" shell am start -n "$component" >/dev/null
   expect_shown "$package" "after returning from Home during startup"
   "$ADB" shell am force-stop "$package"

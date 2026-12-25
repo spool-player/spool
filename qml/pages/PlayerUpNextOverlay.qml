@@ -14,6 +14,7 @@ Rectangle {
     required property string artworkUrl
     required property int remainingSeconds
     required property real progress
+    required property bool hasCredits
     property bool navigationFocused: false
     property real uiScale: 1
     property int actionIndex: 0
@@ -58,7 +59,10 @@ Rectangle {
         if (!tab && !axis)
             return false
         const backwards = key === Qt.Key_Left || key === Qt.Key_Up || key === Qt.Key_Backtab
-        const next = actionIndex + (backwards ? -1 : 1)
+        const step = backwards ? -1 : 1
+        let next = actionIndex + step
+        if (next === 1 && !hasCredits)
+            next += step
         if (stacked && !tab && (next < 0 || next > 2))
             return false
         if (phase === "release" && !repeat)
@@ -68,6 +72,8 @@ Rectangle {
 
     onVisibleChanged: if (!visible)
                           actionIndex = 0
+    onHasCreditsChanged: if (!hasCredits && actionIndex === 1)
+                             actionIndex = 0
 
     ColumnLayout {
         id: content
@@ -146,7 +152,7 @@ Rectangle {
 
         GridLayout {
             Layout.fillWidth: true
-            columns: root.stacked ? 1 : 3
+            columns: root.stacked ? 1 : root.hasCredits ? 3 : 2
             columnSpacing: root.dp(6)
             rowSpacing: root.dp(6)
 
@@ -160,6 +166,7 @@ Rectangle {
             UpNextAction {
                 objectName: "upNextWatchCredits"
                 index: 1
+                visible: root.hasCredits
                 text: qsTr("Watch Credits")
                 onClicked: root.watchCreditsRequested()
             }

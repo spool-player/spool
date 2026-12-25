@@ -12,7 +12,7 @@ TestCase {
         id: app
         property bool pending: false
         property int cancelled: 0
-        function cancelPendingPlayback() {
+        function callOffPlay() {
             if (!pending)
                 return false
             pending = false;

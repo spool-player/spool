@@ -104,6 +104,10 @@ TestCase {
     QtObject {
         id: shellFixture
         property int promptRequests: 0
+        property var routes: []
+        function pushRoute(route, args) {
+            routes.push([route, args.accountId])
+        }
         function focusUpdatePrompt() {
             promptRequests += 1
             return true
@@ -129,6 +133,24 @@ TestCase {
             wait(0)
         }
         verify(shellFixture.promptRequests > 0)
+    }
+
+    // The Live TV page stays built, so it cannot tell whose library was opened next.
+    function test_liveTvLibraryOpensItsOwnAccount() {
+        HomeSearchFixture.prepare(true)
+        const page = openPage("Home")
+        page.shell = shellFixture
+        shellFixture.routes = []
+        for (const account of ["first", "second", "first"]) {
+            page.activateAt({
+                                "key": "libraries"
+                            }, 0, {
+                                "libraryId": account + ":live",
+                                "collectionType": "livetv"
+                            })
+            compare(LiveTv.accountId, account)
+            compare(shellFixture.routes.pop(), ["liveTv", account])
+        }
     }
 
     function test_downOnAnEmptyHomeAsksForThePrompt() {

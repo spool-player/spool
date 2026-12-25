@@ -28,7 +28,7 @@ TestCase {
         property bool fileLoaded: false
         property string title: ""
         property bool paused: false
-        property bool buffering: false
+        property bool bufferingShown: false
         property bool seekable: true
         property real durationSeconds: 120
         property real positionSeconds: 30
@@ -132,7 +132,7 @@ TestCase {
         endLocal()
         player.title = ""
         player.paused = false
-        player.buffering = false
+        player.bufferingShown = false
         remote.disconnectTarget()
         remote.busy = false
         remote.commandBusy = false
@@ -240,7 +240,7 @@ TestCase {
         startLocal()
         player.title = "All Blues"
         bar.playbackTransition = false
-        player.buffering = true
+        player.bufferingShown = true
         tryCompare(bar, "title", "All Blues")
         compare(bar.subtitle, "Buffering…")
         compare(bar.height, oldHeight)

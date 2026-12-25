@@ -24,6 +24,7 @@ public:
     struct Countdown {
         int remainingSeconds = 0;
         double progress = 0;
+        bool hasCredits = false;
         bool advance = false;
     };
 

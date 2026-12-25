@@ -11,6 +11,7 @@
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
 #include "cache/DatabaseManager.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderCapabilities.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
@@ -37,11 +38,30 @@ public:
     {
     }
     Q_INVOKABLE void setImmersive(bool) { }
-    Q_INVOKABLE bool cancelPendingPlayback()
+    Q_INVOKABLE void goHome() { }
+    // Closing the dialog, as AppController does; the test opens it.
+    Q_INVOKABLE void dismissPlayProblem()
     {
-        const bool starting = value(QStringLiteral("playbackStarting")).toBool();
-        insert(QStringLiteral("playbackStarting"), false);
+        insert(QStringLiteral("playProblem"), QVariantMap {});
+    }
+    Q_INVOKABLE void leavePage()
+    {
+        dismissPlayProblem();
+        insert(QStringLiteral("pagesLeft"), value(QStringLiteral("pagesLeft")).toInt() + 1);
+    }
+    // One Play on its way, as the test says.
+    Q_INVOKABLE bool callOffPlay()
+    {
+        const bool starting = !value(QStringLiteral("startingPlayItemId")).toString().isEmpty();
+        insert(QStringLiteral("startingPlayItemId"), QString());
         return starting;
+    }
+    // Every sign-in the shell reported, as "account" or "account failed".
+    Q_INVOKABLE void playAfterSignIn(const QString& accountId, bool signedIn)
+    {
+        insert(QStringLiteral("signIns"),
+            value(QStringLiteral("signIns")).toStringList()
+                << (signedIn ? accountId : accountId + QStringLiteral(" failed")));
     }
 signals:
     void pointerBackRequested();
@@ -154,8 +174,9 @@ public:
         downloads = std::make_unique<Spool::DownloadManager>(hub.get(), directory.filePath("downloads"));
         QCoro::waitFor(settings->loadLocalAsync());
         QCoro::waitFor(sync->loadLocalAsync());
-        prefetch = std::make_unique<Spool::LibraryPrefetchController>(hub->catalog());
-        home = std::make_unique<Spool::HomeModelController>(&database, hub->catalog(), prefetch.get(), libraries);
+        prefetch = std::make_unique<Spool::LibraryPrefetchController>(hub->catalog(), hub->itemStates());
+        home = std::make_unique<Spool::HomeModelController>(
+            &database, hub->catalog(), hub->itemStates(), prefetch.get(), libraries);
         home->attachSettings(settings.get());
     }
     void expose(QQmlEngine *engine)
@@ -185,6 +206,10 @@ public:
         placeholders->insert("initialized", false);
         placeholders->insert("playbackTransition", false);
         placeholders->insert("playbackStarting", false);
+        placeholders->insert("playProblem", QVariantMap {});
+        placeholders->insert("pagesLeft", 0);
+        placeholders->insert("startingPlayItemId", QString());
+        placeholders->insert("signIns", QStringList {});
         placeholders->insert("visible", false);
         placeholders->insert("busy", false);
         placeholders->insert("pending", false);

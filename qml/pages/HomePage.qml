@@ -161,18 +161,9 @@ FocusScope {
             App.playFromModel(section.model, index)
             return
         }
-        // A Live TV library opens its own account's lineup, when that
-        // account offers Live TV; otherwise it is a library like any other.
-        if (key === "libraries" && String(item.collectionType || "") === "livetv" && LiveTv.offers(String(item.libraryId
-                                                                                                          || ""))) {
-            if (shell)
-                shell.pushRoute("liveTv", {
-                                    "accountId": Sources.accountOf(String(item.libraryId || ""))
-                                })
-            return
-        }
         if (key === "libraries") {
-            openLibrary(String(item.libraryId || ""))
+            if (!ItemActivation.openLiveTvLibrary(item, LiveTv, Sources, shell))
+                openLibrary(String(item.libraryId || ""))
             return
         }
         ItemActivation.open(item, {

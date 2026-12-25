@@ -311,6 +311,7 @@ Item {
         artworkUrl: visible && App.upNextItem.movieId ? Art.url(App.upNextItem, "landscape", root.dp(320)) : ""
         remainingSeconds: App.upNextRemainingSeconds
         progress: App.upNextProgress
+        hasCredits: App.upNextHasCredits
         onPlayNowRequested: App.playUpNext()
         onWatchCreditsRequested: App.watchUpNextCredits()
         onDismissed: App.dismissUpNext()
@@ -367,14 +368,18 @@ Item {
 
     // The shell's busy overlay stands down while the player owns the screen, so
     // a restart that keeps the player up — a quality change — needs to say so
-    // here, in the same badge SyncPlay waits behind.
+    // here, in the same badge SyncPlay waits behind. So does a film that has
+    // run out of data.
     Item {
         id: playbackBusyBadge
+        objectName: "playbackBusyBadge"
+        readonly property bool buffering: !App.busy && root.overlay.hasPlayer && root.overlay.player.bufferingShown
+        readonly property string message: buffering ? qsTr("Buffering…") : App.busyText
 
         anchors.centerIn: parent
         width: root.dp(116)
         height: width
-        visible: App.busy && !syncPlayWaitingIcon.visible
+        visible: (App.busy || buffering) && !syncPlayWaitingIcon.visible
         z: 21
 
         Rectangle {
@@ -393,15 +398,28 @@ Item {
             color: Theme.accent
         }
 
-        AppText {
+        // The text lies over the picture, so it brings its own ground.
+        OverlayPill {
+            objectName: "playbackBusyGround"
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.bottom
             anchors.topMargin: root.dp(14)
-            visible: App.busyText.length > 0
-            text: App.busyText
-            color: Theme.textSecondary
-            font.pixelSize: root.dp(20)
-            font.weight: Font.DemiBold
+            width: busyMessage.width + root.dp(36)
+            height: busyMessage.height + root.dp(16)
+            visible: playbackBusyBadge.message.length > 0
+            overlay: true
+
+            AppText {
+                id: busyMessage
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, root.width - root.dp(84))
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                text: playbackBusyBadge.message
+                color: Theme.textPrimary
+                font.pixelSize: root.dp(20)
+                font.weight: Font.DemiBold
+            }
         }
     }
 

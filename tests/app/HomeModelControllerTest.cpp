@@ -5,6 +5,7 @@
 #include "app/LibraryPrefetchController.h"
 #include "cache/DatabaseManager.h"
 #include "common/MetaJson.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderRegistry.h"
 
 #include <QCoreApplication>
@@ -129,7 +130,8 @@ public:
         ++resumeRequests;
         if (failResume)
             throw std::runtime_error("fixture resume failure");
-        if (auto pending = pendingResume) {
+        // It holds one request; the next is a new one.
+        if (const auto pending = std::exchange(pendingResume, nullptr)) {
             auto future = pending->future();
             auto rows = co_await qCoro(future).takeResult();
             emit contentChanged({});
@@ -282,6 +284,7 @@ void testMergeAndScope(const QString& path)
         });
     }
     SourceHub hub(&registry);
+    ItemStateLedger& ledger = *hub.itemStates();
     hub.setPlaybackActive(true); // Prevent unrelated background speed probes.
     // Home never asks an account whose source is missing, so it must not
     // decide whether an empty Home can be saved.
@@ -299,10 +302,10 @@ void testMergeAndScope(const QString& path)
     const QString beta = add(QStringLiteral("home.beta"), QStringLiteral("b"));
     const QString alpha2 = add(QStringLiteral("home.alpha"), QStringLiteral("a2"));
     const auto libraries = QCoro::waitFor(hub.fetchLibraries());
-    LibraryPrefetchController prefetch(&hub);
+    LibraryPrefetchController prefetch(&hub, &ledger);
     LibraryListModel libraryModel;
     libraryModel.setLibraries(libraries);
-    HomeModelController home(nullptr, &hub, &prefetch, libraryModel);
+    HomeModelController home(nullptr, &hub, &ledger, &prefetch, libraryModel);
     home.refresh(libraries);
     require(!home.loading() && home.resumeItems()->count() == 6 && home.nextUpItems()->count() == 6,
         "all providers fill both playback shelves");
@@ -337,9 +340,9 @@ void testMergeAndScope(const QString& path)
         "All providers restores the complete merged home");
 
     // Start each refresh cold, before a disk read could supply fallback cards.
-    HomeModelController writer(&database, &hub, &prefetch, libraryModel);
+    HomeModelController writer(&database, &hub, &ledger, &prefetch, libraryModel);
     const auto savedCount = [&] {
-        HomeModelController reader(&database, &hub, &prefetch, libraryModel);
+        HomeModelController reader(&database, &hub, &ledger, &prefetch, libraryModel);
         // An absent payload would leave this sentinel in place.
         reader.applyCachedPayload(payload(libraries.front(), movie(hub.scoped(alpha, "sentinel"))));
         QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(reader));
@@ -412,6 +415,7 @@ void testLockedRemoval(const QString& path)
         HomeCatalog downloads { QStringLiteral("spool-downloads") };
         ProviderRegistry registry;
         SourceHub hub;
+        ItemStateLedger& ledger;
         LibraryPrefetchController prefetch;
         LibraryListModel libraries;
         HomeModelController home;
@@ -419,8 +423,9 @@ void testLockedRemoval(const QString& path)
         Session(DatabaseManager& database, const QString& module)
             : registry(&database)
             , hub(&registry)
-            , prefetch(&hub)
-            , home(&database, &hub, &prefetch, libraries)
+            , ledger(*hub.itemStates())
+            , prefetch(&hub, &ledger)
+            , home(&database, &hub, &ledger, &prefetch, libraries)
         {
             ProviderManifest manifest;
             manifest.id = manifest.name = module;
@@ -463,13 +468,13 @@ void testLockedRemoval(const QString& path)
         database.flush();
         require(QSqlQuery(other).exec("COMMIT"), "the cache is free again");
         require(saved().size() == 1, "the removed viewer's Home could not be deleted");
-        HomeModelController reader(&database, &session.hub, &session.prefetch, session.libraries);
+        HomeModelController reader(&database, &session.hub, &session.ledger, &session.prefetch, session.libraries);
         QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(reader));
         require(reader.resumeItems()->count() == 0 && reader.nextUpItems()->count() == 0,
             "a viewer whose ID starts alike is not shown the removed viewer's titles");
         session.home.refresh(QCoro::waitFor(session.hub.fetchLibraries()));
         // Earlier builds saved Home under the short IDs, which cannot say whose it is.
-        database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), 16,
+        database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), 17,
             payload(library(SourceHub::scoped(stays, "lib")), movie(SourceHub::scoped(stays, "unknown"))));
         database.flush();
         require(saved().size() == 3, "all three wait for the next start");
@@ -479,7 +484,7 @@ void testLockedRemoval(const QString& path)
         database.flush();
         require(saved() == QStringList { session.hub.homeScopeKey({}) },
             "the next start deletes what the removal could not, and only that");
-        HomeModelController reader(&database, &session.hub, &session.prefetch, session.libraries);
+        HomeModelController reader(&database, &session.hub, &session.ledger, &session.prefetch, session.libraries);
         QCoro::waitFor(HomeModelControllerTestAccess::loadCachedPayload(reader));
         require(reader.resumeItems()->count() == 2, "the viewer who stays keeps their own Home");
     }
@@ -490,9 +495,10 @@ void testLockedRemoval(const QString& path)
 void testCacheAndFailures()
 {
     HomeCatalog catalog;
-    LibraryPrefetchController prefetch(&catalog);
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
     LibraryListModel libraries;
-    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
     const auto shelf = library(QStringLiteral("lib"));
     const auto warm = movie(QStringLiteral("warm"));
     require(!home.applyCachedPayload({}), "empty cache is ignored");
@@ -523,8 +529,7 @@ void testCacheAndFailures()
     require(!home.loading() && catalog.resumeRequests == 2, "signed-out catalog is never queried");
 
     // Cache rows arrive out of order, with local playback state newer than disk.
-    catalog.recordLocalPlayed(warm.id, true);
-    home.updatePlayed(warm.id, true);
+    ledger.publish(warm.id, { .played = true }, true);
     auto cached = payload(shelf, warm);
     auto rows = cached["latestRows"].toArray();
     auto later = rows[0].toObject();
@@ -539,21 +544,24 @@ void testCacheAndFailures()
     require(home.latestLibraryRows()[0].toMap()["libraryId"] == "earlier"
             && rowModel(home.latestLibraryRows()[0])->get(0).played,
         "cache row ordering and local watched state survive latest hydration");
-    catalog.recordLocalPlayed(warm.id, false);
-    catalog.recordLocalResumeTicks(warm.id, 120 * 10'000'000LL);
-    home.updatePlayed(warm.id, false);
+    ledger.publish(warm.id, { .played = false }, true);
+    ledger.publish(warm.id, { .resumeTicks = 120 * 10'000'000LL }, true);
     home.applyCachedPayload(payload(shelf, warm));
     require(home.resumeItems()->get(0).resumeTicks == 120 * 10'000'000LL
             && rowModel(home.latestLibraryRows()[0])->get(0).resumeTicks == 120 * 10'000'000LL,
         "cached shelves use locally recorded resume ticks");
+    ledger.publish(warm.id, { .favorite = true }, true);
+    require(
+        home.resumeItems()->count() == 1 && home.resumeItems()->get(0).favorite, "a favourite leaves the rows alone");
 }
 
 void testSupersededRequests()
 {
     HomeCatalog catalog;
-    LibraryPrefetchController prefetch(&catalog);
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
     LibraryListModel libraries;
-    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
     const auto oldShelf = library("old");
     const auto newShelf = library("new");
     const auto old = gate();
@@ -585,18 +593,19 @@ void testDiskCache(const QString& path)
     DatabaseManager database;
     require(database.initialize(path), "home payload database opens");
     HomeCatalog catalog;
-    LibraryPrefetchController prefetch(&catalog);
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
     LibraryListModel libraries;
     const auto shelf = library("disk-library");
     catalog.latest.insert(shelf.id, { movie("disk-latest") });
     {
-        HomeModelController writer(&database, &catalog, &prefetch, libraries);
+        HomeModelController writer(&database, &catalog, &ledger, &prefetch, libraries);
         writer.refresh({ shelf });
         require(!writer.loading(), "network home publishes before writing warm payload");
     }
     // A queued read fences the worker's preceding cache write.
     QCoro::waitFor(database.loadSettingAsync("cache-write-barrier"));
-    HomeModelController restored(&database, &catalog, &prefetch, libraries);
+    HomeModelController restored(&database, &catalog, &ledger, &prefetch, libraries);
     QEventLoop loop;
     QTimer deadline;
     deadline.setSingleShot(true);
@@ -612,7 +621,7 @@ void testDiskCache(const QString& path)
             && rowModel(restored.latestLibraryRows()[0])->get(0).id == "disk-latest"
             && catalog.resumeRequests == requests && !restored.loading(),
         "disk payload restores all home shelves without provider requests");
-    HomeModelController racing(&database, &catalog, &prefetch, libraries);
+    HomeModelController racing(&database, &catalog, &ledger, &prefetch, libraries);
     auto hydration = HomeModelControllerTestAccess::loadCachedPayload(racing);
     catalog.resume = { movie("fresh-network") };
     racing.refresh({ shelf });
@@ -639,9 +648,10 @@ void testDiskCache(const QString& path)
 void testPlaybackReconciliation()
 {
     HomeCatalog catalog;
-    LibraryPrefetchController prefetch(&catalog);
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
     LibraryListModel libraries;
-    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
     auto completed = movie("episode-1", "Episode");
     completed.seriesId = QStringLiteral("series");
     auto successor = completed;
@@ -652,9 +662,8 @@ void testPlaybackReconciliation()
     const auto beforeWatched = gate();
     catalog.pendingResume = beforeWatched;
     home.refreshPlaybackRows();
-    catalog.recordLocalPlayed(completed.id, true);
     home.advanceNextUp(completed, successor);
-    home.updatePlayed(completed.id, true);
+    ledger.publish(completed.id, { .played = true }, true);
     release(catalog, beforeWatched, { completed });
     require(home.resumeItems()->count() == 0 && home.nextUpItems()->count() == 1
             && home.nextUpItems()->get(0).id == successor.id,
@@ -668,7 +677,7 @@ void testPlaybackReconciliation()
     const auto beforeResume = gate();
     catalog.pendingResume = beforeResume;
     home.refreshPlaybackRows();
-    catalog.recordLocalResumeTicks(successor.id, 90 * 10'000'000LL);
+    ledger.publish(successor.id, { .resumeTicks = 90 * 10'000'000LL }, true);
     home.upsertResumeItem(successor, 90 * 10'000'000LL);
     release(catalog, beforeResume, {});
     require(home.resumeItems()->count() == 1 && home.resumeItems()->get(0).id == successor.id
@@ -676,12 +685,56 @@ void testPlaybackReconciliation()
         "superseded empty response cannot erase newly recorded local resume progress");
 }
 
+void testFavoriteLeavesPlaybackRows()
+{
+    HomeCatalog catalog;
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+    auto film = movie("film", "Movie");
+    film.resumeTicks = 120 * 10'000'000LL;
+    catalog.resume = { film };
+    home.refresh({});
+    ledger.publish(film.id, { .favorite = true }, true);
+    home.refreshPlaybackRows();
+    require(home.resumeItems()->count() == 1 && home.resumeItems()->get(0).favorite
+            && home.resumeItems()->get(0).resumeTicks == film.resumeTicks,
+        "a favourite set here outlasts a source's older answer, which still places the item");
+    catalog.resume = {};
+    home.refreshPlaybackRows();
+    require(home.resumeItems()->count() == 0, "a favourite does not hold an item in Continue Watching");
+}
+
+// Some sources keep an item watched while it is watched again.
+void testRewatchStaysInContinueWatching()
+{
+    HomeCatalog catalog;
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+    constexpr qint64 position = 120 * 10'000'000LL;
+    auto film = movie("film", "Movie");
+    film.played = true;
+    film.resumeTicks = position;
+    catalog.resume = { film };
+    home.refresh({});
+    require(home.resumeItems()->count() == 1, "a watched film begun again is in Continue Watching");
+    ledger.publish(film.id, { .played = true, .resumeTicks = 2 * position }, false);
+    require(home.resumeItems()->count() == 1 && home.resumeItems()->get(0).resumeTicks == 2 * position,
+        "and stays when its source says it is watched, at a later position");
+    ledger.publish(film.id, { .played = true, .resumeTicks = 0 }, false);
+    require(home.resumeItems()->count() == 0, "until it has been watched to the end again");
+}
+
 void testHomeOnlyLibraries()
 {
     HomeCatalog catalog;
-    LibraryPrefetchController prefetch(&catalog);
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
     LibraryListModel libraries;
-    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
     auto shelf = library(QStringLiteral("shelf"), QStringLiteral("Popular Movies"));
     shelf.homeOnly = true;
     const auto films = library(QStringLiteral("films"), QStringLiteral("Films"));
@@ -710,9 +763,10 @@ void testHomeOnlyRowFailureAndHiding()
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
     QSettings().clear();
     HomeCatalog catalog;
-    LibraryPrefetchController prefetch(&catalog);
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
     LibraryListModel libraries;
-    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
     auto shelf = library(QStringLiteral("shelf"), QStringLiteral("Popular"));
     shelf.homeOnly = true;
     const auto films = library(QStringLiteral("films"), QStringLiteral("Films"));
@@ -757,7 +811,8 @@ void testLibraryPrefetchBehavior()
     // Storing a page removes its queued prefetch so browse and prefetch never double-fetch.
     {
         HomeCatalog catalog;
-        LibraryPrefetchController prefetch(&catalog);
+        ItemStateLedger ledger;
+        LibraryPrefetchController prefetch(&catalog, &ledger);
         prefetch.setIdleDelayMs(20);
         prefetch.setStepDelayMs(20);
         const LibraryItem libA = library(QStringLiteral("lib-a"), QStringLiteral("Movies"));
@@ -772,7 +827,8 @@ void testLibraryPrefetchBehavior()
     // A Home-only library takes no general prefetch slot until the viewer opens it.
     {
         HomeCatalog catalog;
-        LibraryPrefetchController prefetch(&catalog);
+        ItemStateLedger ledger;
+        LibraryPrefetchController prefetch(&catalog, &ledger);
         prefetch.setIdleDelayMs(20);
         prefetch.setStepDelayMs(20);
         auto shelf = library(QStringLiteral("shelf"), QStringLiteral("Popular"));
@@ -792,7 +848,8 @@ void testLibraryPrefetchBehavior()
     // Pausing stops pending timers and cancels in-flight prefetch requests.
     {
         HomeCatalog catalog;
-        LibraryPrefetchController prefetch(&catalog);
+        ItemStateLedger ledger;
+        LibraryPrefetchController prefetch(&catalog, &ledger);
         prefetch.setIdleDelayMs(20);
         prefetch.setStepDelayMs(20);
         const LibraryItem libA = library(QStringLiteral("lib-a"), QStringLiteral("Movies"));
@@ -821,7 +878,8 @@ void testLibraryPrefetchBehavior()
     {
         HomeCatalog catalog;
         catalog.failBrowse = true;
-        LibraryPrefetchController prefetch(&catalog);
+        ItemStateLedger ledger;
+        LibraryPrefetchController prefetch(&catalog, &ledger);
         prefetch.setIdleDelayMs(20);
         prefetch.setStepDelayMs(20);
         prefetch.schedule({ library(QStringLiteral("lib-a"), QStringLiteral("A")),
@@ -845,6 +903,8 @@ SPOOL_TEST_MAIN("home-model-controller")
     testSupersededRequests();
     testDiskCache(temporary.filePath("payload.sqlite"));
     testPlaybackReconciliation();
+    testFavoriteLeavesPlaybackRows();
+    testRewatchStaysInContinueWatching();
     testHomeOnlyLibraries();
     testHomeOnlyRowFailureAndHiding();
     testLibraryPrefetchBehavior();

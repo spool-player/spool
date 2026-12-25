@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../common/RequestGeneration.h"
 #include "../media/MediaTypes.h"
 #include "../models/MovieGridModel.h"
 #include "BrowseIndex.h"
@@ -43,7 +44,6 @@ class BrowseSessionController final : public QObject {
     Q_PROPERTY(bool alphabetical READ alphabetical NOTIFY changed)
     // [{label, row, exact}] in listing order, for the letter rail.
     Q_PROPERTY(QVariantList alphabet READ alphabet NOTIFY alphabetChanged)
-    Q_PROPERTY(bool alphabetExact READ alphabetExact NOTIFY alphabetChanged)
     // Bumps whenever letter positions may have moved; cheap to bind to.
     Q_PROPERTY(int alphabetRevision READ alphabetRevision NOTIFY alphabetChanged)
     Q_PROPERTY(bool seeking READ seeking NOTIFY seekingChanged)
@@ -52,7 +52,7 @@ class BrowseSessionController final : public QObject {
     Q_PROPERTY(bool showing READ showing WRITE setShowing NOTIFY showingChanged)
 
 public:
-    explicit BrowseSessionController(LibraryPrefetchController *prefetch, QObject *parent = nullptr);
+    BrowseSessionController(ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent = nullptr);
 
     MovieGridModel *items()
     {
@@ -139,10 +139,6 @@ public:
     }
     bool alphabetical() const;
     QVariantList alphabet() const;
-    bool alphabetExact() const
-    {
-        return m_index.exact();
-    }
     int alphabetRevision() const
     {
         return m_alphabetRevision;
@@ -152,9 +148,12 @@ public:
         return m_showing;
     }
     void setShowing(bool showing);
+    // Rows below the first page that are older than a change. When the source
+    // said what an item is like now, none are: the ledger tells them.
+    enum class Outdated { None, OnTheirWay, All };
     // An item changed somewhere: refresh once a burst while on screen,
     // otherwise once when the grid next shows (see refreshRequested).
-    void noteContentChanged();
+    void noteContentChanged(Outdated rows = Outdated::None);
     bool seeking() const
     {
         return !m_seekKey.isEmpty();
@@ -162,6 +161,11 @@ public:
     int blockSize() const
     {
         return m_blockSize;
+    }
+    // Blocks belong to one listing. A refresh keeps it.
+    const RequestGeneration& listing() const
+    {
+        return m_listing;
     }
     // The letter a row is under, known or estimated: what a placeholder and
     // the scrub callout show before the row has loaded.
@@ -206,9 +210,6 @@ public:
     Q_INVOKABLE void prefetchPageForIndex(int lastIndex);
     Q_INVOKABLE void prefetchNextPage();
     Q_INVOKABLE QVariantMap mediaInfoFor(int index, const QString& preferredAudioLanguage) const;
-    void updateResumeTicks(const QString& itemId, qint64 positionTicks);
-    void updateFavorite(const QString& itemId, bool favorite);
-    void updatePlayed(const QString& itemId, bool played);
 
     void enterLibrary(const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery = {});
     bool enterItem(const MovieItem& item);
@@ -247,7 +248,11 @@ private:
     void resetSparseState();
     void observeFilterFacets(const std::vector<MovieItem>& items);
     void observeRows(int first, const std::vector<MovieItem>& items);
+    bool viewportPending() const;
     void scheduleBlocks();
+    // Rows on screen that are not there, or not up to date.
+    void scheduleMissing();
+    void giveUpBlock(int start);
     void pumpBlocks();
     void evictBlocks();
     void stepSeek();
@@ -256,6 +261,7 @@ private:
     void markStale();
     void clearStale();
 
+    ItemStateLedger *m_ledger = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     bool m_showing = false;
     // Items changed while the grid was out of sight.
@@ -288,11 +294,14 @@ private:
     QSet<int> m_observedYears;
 
     // Sparse listings: blocks are aligned runs of m_blockSize rows.
+    RequestGeneration m_listing;
     int m_blockSize = 100;
     int m_loadedRowBudget = 3000;
     int m_viewFirst = 0;
     int m_viewLast = 0;
     std::map<int, quint64> m_loadedBlocks; // start row -> last use
+    // Loaded or on their way, but older than a change.
+    std::set<int> m_staleBlocks;
     std::vector<int> m_pendingBlocks;
     // Given up on, until their cancelled fetch reports back.
     std::set<int> m_abandonedBlocks;

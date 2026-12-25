@@ -16,15 +16,11 @@ QtObject {
     signal popRequested(string fallback)
     signal exitHinted
 
-    // A film still on its way would start over whatever Back had gone to, the
-    // home screen included, so it is what Back closes.
-    function callOffPlay() {
-        return (Platform.touchscreen || Platform.isTV) && App.cancelPendingPlayback()
-    }
-
     // `pageAsked`: the page has already had this one and did not want it.
     function back(pageAsked = false) {
-        if (callOffPlay())
+        // A Play still on its way would start over whatever Back went to, the
+        // home screen included.
+        if (App.callOffPlay())
             return true
         if (!pageAsked && routes.back())
             return true

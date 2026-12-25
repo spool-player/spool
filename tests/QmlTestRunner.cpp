@@ -249,7 +249,7 @@ public:
     explicit QmlSurfaceFixture(QQmlEngine *engine)
         : QObject(engine)
         , m_engine(engine)
-        , m_search(&m_source, nullptr)
+        , m_search(&m_source, nullptr, nullptr)
     {
         m_source.requested = [this](const QString& query) { emit searchRequested(query); };
         install("SurfaceFixture", this);
@@ -377,7 +377,7 @@ private:
     std::unique_ptr<SpoolTests::SearchFixture> m_picture;
     SurfaceSearchSource m_source;
     Spool::SearchController m_search;
-    Spool::PlayQueueController m_queue;
+    Spool::PlayQueueController m_queue { nullptr };
 };
 
 class QmlTestSetup final : public QObject {
@@ -474,12 +474,12 @@ public slots:
         auto *screenshots = QQmlPropertyMap::create(this);
         screenshots->insert(QStringLiteral("directory"), qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
         qmlRegisterSingletonInstance("Spool", 1, 0, "TestScreenshots", screenshots);
-        qmlRegisterSingletonType<Spool::SignIn>(
-            "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
         qmlRegisterSingletonType<Spool::DisplayFormat>(
             "Spool", 1, 0, "Format", [](QQmlEngine *, QJSEngine *) { return new Spool::DisplayFormat; });
         qmlRegisterSingletonType<Spool::ShortcutRegistry>(
             "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
+        qmlRegisterSingletonType<Spool::SignIn>(
+            "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
         qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
         qmlRegisterType<Spool::TouchSpeed>("Spool", 1, 0, "TouchSpeed");

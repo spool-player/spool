@@ -142,6 +142,8 @@ void requireMovieItem(const MovieItem& actual, const MovieItem& expected, const 
     require(actual.datePlayed == expected.datePlayed, message);
     require(actual.dateLastContentAdded == expected.dateLastContentAdded, message);
     require(actual.playCount == expected.playCount, message);
+    require(actual.recursiveItemCount == expected.recursiveItemCount, message);
+    require(actual.unplayedCount == expected.unplayedCount, message);
     require(isPlayableItem(actual) == isPlayableItem(expected), message);
     require(actual.favorite == expected.favorite, message);
     require(actual.played == expected.played, message);
@@ -308,6 +310,8 @@ void testMovieRoundTripAndCamelCaseKey()
     movie.datePlayed = QStringLiteral("2026-02-01T01:02:03.0000000Z");
     movie.dateLastContentAdded = QStringLiteral("2026-03-01T01:02:03.0000000Z");
     movie.playCount = 4;
+    movie.recursiveItemCount = 12;
+    movie.unplayedCount = 7;
     movie.favorite = true;
     movie.played = true;
     movie.backdropTag = QStringLiteral("backdrop-tag");
@@ -349,6 +353,11 @@ void testMovieRoundTripAndCamelCaseKey()
         "MediaSourceInfo streams were not serialized as a nested array");
 
     requireMovieItem(metaFromJson<MovieItem>(json), movie, "MovieItem nested DTOs did not survive MetaJson round trip");
+    MovieItem unknownCount;
+    unknownCount.id = QStringLiteral("series-unknown");
+    unknownCount.itemType = QStringLiteral("Series");
+    require(metaFromJson<MovieItem>(metaToJson(unknownCount)).unplayedCount == -1,
+        "unknown unplayedCount (-1) survives MetaJson round trip");
 }
 
 void testMetaListRoundTrip()

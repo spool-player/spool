@@ -36,6 +36,14 @@ public:
         const SeriesTrackPreferences& preferences = {}, bool carrySecondary = false, bool restartingSession = false);
     int takeSecondarySubtitleTarget();
     std::optional<int> takeRememberedTrackTarget(TrackKind kind);
+    // Which marked subtitle to show in place of mpv's choice.
+    std::optional<int> markedSubtitleTarget(const QString& preferredLanguage) const;
+    // The forced subtitle for a viewer who wants no other, 0 for none.
+    std::optional<int> forcedSubtitleTarget(const QString& preferredLanguage) const;
+    bool isForcedSubtitle(int index) const
+    {
+        return m_subtitlePreferences.value(index).forced;
+    }
     std::optional<SeriesTrackPreference> explicitTrackPreference(TrackKind kind, int index);
     // The playing tracks by language rather than index, to carry them to
     // another copy of the same title.
@@ -68,6 +76,7 @@ private:
     QList<SeriesTrackPreference> m_subtitlePreferences { SeriesTrackPreference {} };
     QStringList m_subtitleTracks { QStringLiteral("Off") };
     QList<int> m_subtitleIds { -1 };
+    QList<int> m_markedSubtitles;
     int m_selectedSubtitleIndex = 0;
     int m_secondarySubtitleIndex = 0;
     bool m_subtitlesEnabled = true;

@@ -58,6 +58,14 @@ class ModuleSeamTest(unittest.TestCase):
                 self.assertIn(relative, result.stderr)
                 (self.root / relative).unlink()
 
+    def test_rejects_watch_state_pushed_into_lists(self):
+        for method in ("updateResumeTicks", "updateFavorite", "updatePlayed", "applyLocalPlaybackState"):
+            with self.subTest(method=method):
+                self.source("src/app/Rows.cpp", f"m_rows.{method}(id, value);\n")
+                result = self.check()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("src/app/Rows.cpp:1:", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

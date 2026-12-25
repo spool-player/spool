@@ -46,6 +46,7 @@ TestCase {
                                   })
         property string upNextEpisodeCode: ""
         property real upNextProgress: 0
+        property bool upNextHasCredits: false
         property string playingItemId: "mov-01"
         property var bufferingPrompt: ({})
         property real upNextRemainingSeconds: 0
@@ -174,7 +175,7 @@ TestCase {
             positionSeconds += 10
         }
         property bool paused: false
-        property bool buffering: false
+        property bool bufferingShown: false
         property bool seeking: false
         property bool backAllowed: true
         property string mediaKind: "video"
@@ -609,6 +610,65 @@ TestCase {
             }
             overlay.destroy()
         }
+    }
+
+    function test_signWhileOutOfData() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const sign = Utils.find(overlay, it => it.objectName === "playbackBusyBadge")
+        verify(!sign.visible)
+        player.bufferingShown = true
+        verify(sign.visible)
+        compare(sign.message, "Buffering…")
+        app.busy = true
+        app.busyText = "Changing quality…"
+        compare(sign.message, "Changing quality…", "what the viewer asked for comes first")
+        app.busy = false
+        app.busyText = ""
+        player.bufferingShown = false
+        verify(!sign.visible)
+    }
+
+    function test_busyTextHasItsOwnGround_data() {
+        return [
+                    {
+                        tag: "phone",
+                        width: 320,
+                        height: 640
+                    },
+                    {
+                        tag: "desktop",
+                        width: 1280,
+                        height: 720
+                    },
+                    {
+                        tag: "tv",
+                        width: 1920,
+                        height: 1080
+                    }
+                ]
+    }
+
+    function test_busyTextHasItsOwnGround(data) {
+        const overlay = createTemporaryObject(overlayComponent, testCase, {
+                                                  width: data.width,
+                                                  height: data.height
+                                              })
+        const ground = Utils.find(overlay, it => it.objectName === "playbackBusyGround")
+        app.busy = true
+        verify(!ground.visible, "nothing to say, nothing shown")
+        for (const text of ["Buffering…", "Trying a compatible server stream…"]) {
+            app.busyText = text
+            verify(ground.visible)
+            const label = Utils.find(ground, it => it.text === text)
+            const left = label.mapToItem(ground, 0, 0)
+            verify(left.x > 0 && left.y > 0 && left.x + label.width < ground.width && left.y + label.height
+                   < ground.height, "the dark ground reaches past the text on every side")
+            verify(label.paintedWidth <= label.width + 1)
+            const place = ground.mapToItem(overlay, 0, 0)
+            verify(place.x >= 0 && place.x + ground.width <= overlay.width, "all of it is on the screen")
+        }
+        app.busy = false
+        app.busyText = ""
     }
 
     function test_chapterFocusDuringRestart() {
@@ -1240,6 +1300,66 @@ TestCase {
         } finally {
             Platform.isTV = previousTv
             Platform.touchscreen = previousTouch
+            ThemeModule.Metrics.coarsePointer = false
+        }
+    }
+
+    function test_gesturesWhileNothingMoves_data() {
+        return [
+                    {
+                        tag: "out of data",
+                        loaded: true
+                    },
+                    {
+                        tag: "loading",
+                        loaded: false
+                    }
+                ]
+    }
+
+    // A film that waits for data, or has yet to open, can still be sent
+    // elsewhere, over the sign that says so as well.
+    function test_gesturesWhileNothingMoves(data) {
+        const before = [Platform.isTV, Platform.touchscreen, player.positionSeconds]
+        try {
+            Platform.isTV = false
+            Platform.touchscreen = true
+            ThemeModule.Metrics.coarsePointer = true
+            fitPointerViewport(412)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            player.positionSeconds = 20
+            player.fileLoaded = data.loaded
+            player.bufferingShown = data.loaded
+            app.busy = !data.loaded
+            overlay.hideControls()
+            waitForRendering(overlay)
+            verify(Utils.find(overlay, it => it.objectName === "playbackBusyBadge").visible)
+
+            const touch = touchEvent(overlay)
+            const y = overlay.height / 2
+            for (let tap = 0; tap < 2; ++tap) {
+                touch.press(0, overlay, overlay.width * 0.85, y).commit()
+                touch.release(0, overlay, overlay.width * 0.85, y).commit()
+            }
+            compare(player.positionSeconds, 30, "a double tap skips")
+
+            touch.press(0, overlay, overlay.width / 2, y).commit()
+            for (let step = 1; step <= 8; ++step) {
+                touch.move(0, overlay, overlay.width / 2 + step * 16, y).commit()
+                wait(10)
+            }
+            verify(overlay.scrubbing, "a finger across the sign seeks")
+            touch.release(0, overlay, overlay.width / 2 + 128, y).commit()
+            verify(!overlay.scrubbing)
+            verify(player.positionSeconds > 35, "to where it was lifted")
+        } finally {
+            player.fileLoaded = true
+            player.bufferingShown = false
+            app.busy = false
+            Platform.isTV = before[0]
+            Platform.touchscreen = before[1]
+            player.positionSeconds = before[2]
             ThemeModule.Metrics.coarsePointer = false
         }
     }

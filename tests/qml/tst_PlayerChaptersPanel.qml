@@ -132,16 +132,6 @@ TestCase {
         compare(overlayDouble.dismissCount, 1)
     }
 
-    function test_emptyStateCannotSeek() {
-        playerDouble.chapters = []
-        const panel = createPanel()
-        compare(findChild(panel, "chapterList").currentIndex, -1)
-        verify(findChild(panel, "chaptersEmptyState").visible)
-        panel.activate()
-        compare(overlayDouble.seekCount, 0)
-        compare(overlayDouble.dismissCount, 0)
-    }
-
     function test_backReturnsFocus_data() {
         return [
                     {

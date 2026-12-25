@@ -33,10 +33,19 @@ bool AppController::destinationIsCurrent(const PlayDestination& destination) con
 bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::span<const MovieItem> items,
     int startIndex, bool fromStart, const QString& mode, std::optional<qint64> positionTicks)
 {
-    if (!destinationIsCurrent(destination))
+    const bool startsPlayback = mode == QStringLiteral("now") || mode == QStringLiteral("shuffle");
+    if (!destinationIsCurrent(destination)) {
+        if (startsPlayback)
+            endAttempt();
         return true;
+    }
     if (!destination || destination->targetId.isEmpty())
         return false;
+    // The remote controller owns command busy/error state, and the other
+    // device answers for a play from here on.
+    const PlayDestination target = destination;
+    if (startsPlayback)
+        endAttempt();
     if (startIndex < 0 || startIndex >= static_cast<int>(items.size()) || items[size_t(startIndex)].id.isEmpty()
         || !isPlayableItem(items[size_t(startIndex)])) {
         showErrorToast(QStringLiteral("This item cannot be queued."));
@@ -55,31 +64,45 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
     }
     qint64 ticks = positionTicks.value_or(0);
     if (!positionTicks && !fromStart) {
-        const MovieItem& selected = items[size_t(startIndex)];
-        MovieItem item;
-        item.id = selected.id;
-        item.runtimeTicks = selected.runtimeTicks;
-        item.resumeTicks = selected.resumeTicks;
-        m_catalog->applyLocalPlaybackState(item);
+        const MovieItem& item = items[size_t(startIndex)];
         ticks = isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks) ? item.resumeTicks : 0;
     }
-    const auto selection = *destination;
-    const bool startsPlayback = mode == QStringLiteral("now") || mode == QStringLiteral("shuffle");
-    Async::runScoped(
-        this, m_remoteTargets->play(selection, ids, index, QString::number(ticks), mode),
-        [this, selection, startsPlayback](bool accepted) {
-            if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
-                return;
-            if (accepted && startsPlayback)
-                stopPlayback();
-        },
-        [this, selection](const std::exception_ptr& error) {
-            if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
-                return;
-            showFailure(exceptionMessage(error));
-        },
-        "outbound remote playback");
+    const auto selection = *target;
+    // What starts here meanwhile is newer than this.
+    const auto press = m_press.current();
+    auto send = [this, selection, ids, index, ticks, mode, startsPlayback, press] {
+        Async::runScoped(
+            this, m_remoteTargets->play(selection, ids, index, QString::number(ticks), mode),
+            [this, selection, startsPlayback, press, quiet = asking(selection.accountId)](bool accepted) {
+                if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
+                    return;
+                if (accepted && startsPlayback && m_press.isCurrent(press))
+                    stopPlayback();
+            },
+            [this, selection](const std::exception_ptr& error) {
+                if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
+                    return;
+                showFailure(exceptionMessage(error));
+            },
+            "outbound remote playback");
+    };
+    // The device takes one command at a time: the last Play asked for goes
+    // out after the one it is busy with.
+    if (startsPlayback && m_remoteTargets->commandBusy()) {
+        m_waitingRemotePlay = std::move(send);
+        connect(m_remoteTargets, &RemoteTargetsController::busyChanged, this, &AppController::sendWaitingRemotePlay,
+            Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+    } else {
+        send();
+    }
     return true;
+}
+
+void AppController::sendWaitingRemotePlay()
+{
+    if (!m_waitingRemotePlay || !m_remoteTargets || m_remoteTargets->commandBusy())
+        return;
+    std::exchange(m_waitingRemotePlay, {})();
 }
 
 void AppController::transferPlaybackToRemote()
@@ -134,6 +157,8 @@ bool AppController::enqueueItems(const std::vector<MovieItem>& items, bool next)
         if (!item.id.isEmpty() && isPlayableItem(item))
             ids.append(item.id);
     }
+    if (ids.isEmpty())
+        return false;
     m_group->requestQueueItems(ids, next);
     return true;
 }
@@ -151,12 +176,7 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
         playRemoteItems(accountId, command);
     } else if (name == QStringLiteral("pause") || name == QStringLiteral("unpause")) {
         const bool wantPaused = name == QStringLiteral("pause");
-        if (inGroup()) {
-            if (m_player->paused() != wantPaused)
-                m_group->requestTogglePause();
-        } else {
-            m_player->setPaused(wantPaused);
-        }
+        inGroup() ? m_group->requestPause(wantPaused) : m_player->setPaused(wantPaused);
     } else if (name == QStringLiteral("playPause")) {
         groupOrLocalTogglePause();
     } else if (name == QStringLiteral("stop")) {
@@ -168,9 +188,9 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
     } else if (name == QStringLiteral("fastForward")) {
         inGroup() ? m_group->requestRelativeSeek(10.0) : m_player->seekForward();
     } else if (name == QStringLiteral("next")) {
-        playLocalQueueNext(std::nullopt);
+        playLocalQueueNext(true);
     } else if (name == QStringLiteral("previous")) {
-        playLocalQueuePrevious(std::nullopt);
+        playLocalQueuePrevious(true);
     } else if (name == QStringLiteral("volume")) {
         m_player->setVolume(command.value(QStringLiteral("value"), m_player->volume()).toInt());
     } else if (name == QStringLiteral("volumeStep")) {
@@ -300,70 +320,58 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
     }
     const int requestedIndex = command.value(QStringLiteral("index")).toInt();
     const qint64 startTicks = std::max<qint64>(0, command.value(QStringLiteral("positionTicks")).toLongLong());
-    cancelPendingPlaybackRequests();
-    m_playbackLookupPending = true;
-    const RequestGeneration::Token generation = m_remotePlaybackRequestGeneration.current();
-    beginPlaybackStart(QStringLiteral("Starting playback…"));
-    Async::runLatest(
-        this, m_catalog->fetchItemsByIds(itemIds), m_remotePlaybackRequestGeneration, generation,
-        [this, generation, itemIds, mode, requestedIndex, startTicks](const std::vector<MovieItem>& items) {
-            if (!m_remotePlaybackRequestGeneration.isCurrent(generation))
-                return;
-            m_playbackLookupPending = false;
-            endPlaybackStart();
-            // Preserve the requested order and the identity of the requested
-            // row even when some items could not be fetched.
-            int index = -1;
-            std::vector<MovieItem> ordered = inRequestedOrder(itemIds, items, requestedIndex, &index);
-            const bool shuffled = mode == QStringLiteral("shuffle");
-            if (shuffled)
-                index = randomPlayableIndex(ordered);
-            if (index < 0) {
-                showErrorToast(QStringLiteral("That item isn't available here."));
-                return;
-            }
-            ordered[size_t(index)].resumeTicks = startTicks;
-            if (!m_playQueue->playNow(ordered, index))
-                return;
-            if (shuffled)
-                m_playQueue->setShuffled(true);
-            startQueuedPlayback(startTicks <= 0, startTicks);
-        },
-        [this, generation](const std::exception_ptr& error) {
-            if (!m_remotePlaybackRequestGeneration.isCurrent(generation))
-                return;
-            m_playbackLookupPending = false;
-            endPlaybackStart();
-            showFailure(exceptionMessage(error));
-        },
-        "remote playback");
+    startAttempt({ .asker = PlayAttempt::Asker::Device,
+        .itemId = itemIds.value(requestedIndex, itemIds.constFirst()),
+        .fromStart = startTicks <= 0,
+        .local = true,
+        .run = [this, itemIds, requestedIndex, startTicks, shuffled = mode == QStringLiteral("shuffle")] {
+            const auto generation = lookUp(QStringLiteral("Starting playback…"));
+            Async::runLatest(
+                this, m_catalog->fetchItemsByIds(itemIds), m_playbackLoadGeneration, generation,
+                [this, itemIds, requestedIndex, startTicks, shuffled,
+                    quiet = asking(m_provider->accountOf(itemIds.constFirst()))](const std::vector<MovieItem>& items) {
+                    if (!attemptGoesOn())
+                        return;
+                    // Preserve the requested order and the identity of the requested
+                    // row even when some items could not be fetched.
+                    int index = -1;
+                    std::vector<MovieItem> ordered = inRequestedOrder(itemIds, items, requestedIndex, &index);
+                    if (shuffled)
+                        index = randomPlayableIndex(ordered);
+                    if (index < 0) {
+                        endAttempt();
+                        showErrorToast(QStringLiteral("That item isn't available here."));
+                        return;
+                    }
+                    ordered[size_t(index)].resumeTicks = startTicks;
+                    m_attempt->startTicks = startTicks;
+                    playQueuedItems(ordered, index, shuffled);
+                },
+                [this](const std::exception_ptr& error) {
+                    if (attemptGoesOn())
+                        startFailed(error);
+                },
+                "remote playback");
+        } });
 }
 
-// Adding to the queue starts nothing, so an append has a token of its own: it
-// retires no play request and none retires it. A provider looks items up for
+// Adding to the queue starts nothing: it retires no play request and none
+// retires it, but it answers for its own failures. A provider looks items up for
 // one account in order, so an append sent after a remote play still lands in
 // that play's queue.
 void AppController::queueRemoteItems(const QStringList& itemIds, bool next)
 {
-    const RequestGeneration::Token generation = m_remoteQueueGeneration.current();
     Async::runScoped(
         this, m_catalog->fetchItemsByIds(itemIds),
-        [this, generation, itemIds, next](const std::vector<MovieItem>& items) {
-            if (!m_remoteQueueGeneration.isCurrent(generation))
-                return;
+        [this, itemIds, next, quiet = asking(m_provider->accountOf(itemIds.value(0)))](
+            const std::vector<MovieItem>& items) {
             const std::vector<MovieItem> ordered = inRequestedOrder(itemIds, items);
-            if (ordered.empty()) {
+            if (ordered.empty())
                 showErrorToast(QStringLiteral("That item isn't available here."));
-                return;
-            }
-            enqueueItems(ordered, next);
+            else if (!enqueueItems(ordered, next))
+                showErrorToast(QStringLiteral("This item cannot be queued."));
         },
-        [this, generation](const std::exception_ptr& error) {
-            if (!m_remoteQueueGeneration.isCurrent(generation))
-                return;
-            showFailure(exceptionMessage(error));
-        },
-        "remote queue");
+        [this](const std::exception_ptr& error) { showFailure(exceptionMessage(error)); }, "remote queue");
 }
 
 } // namespace Spool

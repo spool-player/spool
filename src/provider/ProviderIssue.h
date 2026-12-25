@@ -5,6 +5,7 @@
 #include <QVariantMap>
 
 #include <optional>
+#include <stdexcept>
 
 // One note about something a viewer may need to know or act on: an account's
 // health, or why a title cannot play. Provider text is shown verbatim, so an
@@ -31,5 +32,22 @@ std::optional<QVariantMap> decodeIssue(const QVariant& value);
 // Up to MaximumIssues valid issues with distinct codes, in order; nothing
 // when the value is not a list.
 std::optional<QVariantList> decodeIssues(const QVariant& value);
+
+// A resolve answered with `{unavailable: AccountIssue}`: the provider's own
+// reason a title cannot play. what() is the issue's code.
+class PlaybackUnavailable final : public std::runtime_error {
+public:
+    explicit PlaybackUnavailable(QVariantMap issue);
+    const QVariantMap& issue() const
+    {
+        return m_issue;
+    }
+
+private:
+    QVariantMap m_issue;
+};
+// Throws PlaybackUnavailable for an answer that decodes as an issue, and the
+// bare code nothing_to_play for any other answer.
+[[noreturn]] void throwUnavailable(const QVariant& answer);
 
 } // namespace Spool::ProviderIssue
