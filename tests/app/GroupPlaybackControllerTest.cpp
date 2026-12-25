@@ -115,6 +115,13 @@ struct GroupPlaybackControllerTestAccess {
     {
         group.finishSpeedCorrection();
     }
+    // The server's clock is this device's.
+    static void clock(GroupPlaybackController& group)
+    {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        group.m_clock.reset();
+        group.m_clock.addMeasurement({ now, now, now, now });
+    }
     static void answerWait(GroupPlaybackController& group, int milliseconds)
     {
         group.m_answerWaitMs = milliseconds;
@@ -578,6 +585,14 @@ void stoppedBeforeTheGroupAnswers()
 
 // Every play sent is its own: what stops, refuses or answers one of them
 // leaves the others as they are.
+void turn(int milliseconds)
+{
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (elapsed.elapsed() < milliseconds)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+}
+
 void eachSentPlayIsItsOwn(const char *only)
 {
     Fixture f;
@@ -639,11 +654,13 @@ void eachSentPlayIsItsOwn(const char *only)
         publish("a");
         f.group->cancelPendingPlayback();
         publish("a");
+        // The first answer may be lost, so any one of them will do.
+        answer("a");
+        waitUntil([&] { return requests == 1; }, "of two equal plays the wanted one is answered first");
         answer("a");
         settle();
-        require(requests == 0, "of two equal plays the oldest is answered first");
-        answer("a");
-        waitUntil([&] { return requests == 1; }, "then the retry starts");
+        require(requests == 1 || f.queue->currentItem().id == f.hub->scoped(f.account, QStringLiteral("a")),
+            "the other answer starts nothing else");
     } else if (is("late")) {
         publish("a");
         f.group->cancelPendingPlayback();
@@ -674,16 +691,43 @@ void eachSentPlayIsItsOwn(const char *only)
         QObject::connect(f.group.get(), &GroupPlaybackController::playUnanswered, f.group.get(), [&] { ++unanswered; });
         publish("a");
         f.group->cancelPendingPlayback();
-        waitUntil([&] { return !f.group->asking(); }, "the wait for a stopped play ends");
-        require(unanswered == 0, "without a word");
-        Access::answerWait(*f.group, 15000);
-        publish("a");
+        turn(120);
+        require(unanswered == 0, "a stopped play that nobody answers says nothing");
         answer("a");
-        waitUntil([&] { return requests == 1; }, "so the same film starts at once later");
-        Access::answerWait(*f.group, 50);
+        settle();
+        require(requests == 0, "and its answer starts nothing, however late");
         publish("b");
         waitUntil([&] { return unanswered == 1; }, "a wanted play that nobody answers says so");
-        require(requests == 1 && !f.group->asking(), "once");
+        answer("b");
+        settle();
+        require(requests == 0 && !f.group->waitingForPlayback(), "and does not start after that");
+        require(f.lastAction(QStringLiteral("ignoreWait")).value(QStringLiteral("value")).toBool(),
+            "nor does the group wait for a film that does not play here");
+        // Its answer never came at all. The next press asks again.
+        publish("b");
+        waitUntil([&] { return unanswered == 2; }, "the group is silent once more");
+        Access::answerWait(*f.group, 15000);
+        publish("b");
+        answer("b");
+        waitUntil([&] { return requests == 1; }, "the one that is wanted starts at its first answer");
+    } else if (is("clock")) {
+        const auto now = [] { return QDateTime::currentMSecsSinceEpoch(); };
+        Access::clock(*f.group);
+        call("refuse", { { QStringLiteral("value"), true } });
+        try {
+            publish("a");
+        } catch (const std::exception&) {
+        }
+        f.group->cancelPendingUnpause();
+        answer("a", now());
+        settle();
+        require(requests == 0, "a play whose reply was lost had its message, and does not start after it");
+        try {
+            publish("b");
+        } catch (const std::exception&) {
+        }
+        answer("b", now() + 60'000);
+        waitUntil([&] { return requests == 1; }, "what the server does long after its reply is somebody else's choice");
     } else {
         require(false, "a known case");
     }
@@ -1555,7 +1599,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     localRequestsAndServerReconciliation();
     queueBroadcastAndHandoff();
     stoppedBeforeTheGroupAnswers();
-    for (const char *name : { "two", "refused", "retried", "late", "overtaken", "unanswered" })
+    for (const char *name : { "two", "refused", "retried", "late", "overtaken", "unanswered", "clock" })
         eachSentPlayIsItsOwn(name);
     clockDriftAndDisconnect();
     groupWaitsForStalledMember();

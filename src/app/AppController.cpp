@@ -1410,7 +1410,7 @@ void AppController::playQueueStep(bool fromStart, bool autoAdvance, bool transit
 void AppController::playGroupRow(int index, bool autoAdvance)
 {
     const QString entry = queueEntryId(index);
-    if (entry.isEmpty()) {
+    if (!m_group->hasEntry(entry)) {
         // The group never took this queue, so it is sent again from here.
         if (m_playQueue->playAt(index))
             playQueueStep(false, autoAdvance);

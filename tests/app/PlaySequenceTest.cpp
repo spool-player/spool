@@ -197,6 +197,12 @@ export function createSource(configuration, host) {
         groupLeave() { return {}; },
         clock() { return {received: Date.now(), sent: Date.now()}; },
         groupSend(args) {
+            if (args.action === 'seek') return gated('seek', () => ({}));
+            // Alone in the group, this member is all it waits for.
+            if (args.action === 'unpause' || (args.action === 'buffering' && !args.buffering
+                    && index >= 0 && args.entryId === queue[index].entryId))
+                host.emit('group', {type: 'command', command: 'unpause', entryId: args.entryId || '',
+                    positionTicks: args.positionTicks || '0', at: 0});
             if (!['setQueue', 'play', 'next', 'previous'].includes(args.action)) return {};
             return gated('send', () => {
                 if (args.action === 'setQueue') {
@@ -213,6 +219,7 @@ export function createSource(configuration, host) {
                 return {};
             });
         },
+        someoneRepeats() { tell('RepeatMode'); return {}; },
         someoneElse(args) { queue = setQueue(args.ids); index = Number(args.index); tell('NewPlaylist'); return {}; },
         remoteTargets() {
             return {targets: [{id: 'tv', name: 'TV', detail: 'Fixture target', commands: ['play', 'stop'],
@@ -392,6 +399,17 @@ public:
 
     void run(const QString& line)
     {
+        const bool pressed = line.startsWith(QLatin1String("film ")) || line.startsWith(QLatin1String("episode "))
+            || line.startsWith(QLatin1String("track "));
+        step(line);
+        if (last.kind != Kind::Press)
+            ownPress = false;
+        else if (pressed)
+            ownPress = true;
+    }
+
+    void step(const QString& line)
+    {
         done.append(line);
         QStringList words = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
         const QString verb = words.takeFirst();
@@ -494,6 +512,13 @@ public:
             f.call("someoneElse",
                 { { QStringLiteral("ids"), QVariantList { what, QStringLiteral("f4") } },
                     { QStringLiteral("index"), 0 } });
+        } else if (verb == QLatin1String("repeat")) {
+            // Another member changes how the queue repeats, not what plays.
+            if (app.group()->enabled())
+                f.call("someoneRepeats");
+        } else if (verb == QLatin1String("seek")) {
+            if (app.group()->enabled() && f.player->fileLoaded())
+                app.group()->requestSeek(5);
         } else if (verb == QLatin1String("finish")) {
             if (!f.player->fileLoaded() || f.player->live() || f.player->localPlaylist())
                 return;
@@ -515,6 +540,9 @@ public:
         } else if (verb == QLatin1String("back")) {
             // As the shell: the viewer's own start first, then the page.
             const bool viewers = !app.startingPlayItemId().isEmpty();
+            if (!viewers && ownPress && last.kind == Kind::Press && !last.toTv && f.messages.size() == last.messages
+                && !last.items.contains(handed()))
+                throw Broken("rule 2: Back has nothing to call off, and the film has yet to start");
             if (viewers)
                 calledOff();
             if (!app.callOffPlay())
@@ -616,6 +644,7 @@ private:
     bool zapped = false; // a channel was stepped to in this round; it tunes once the presses stop
     QStringList earlier; // what was pressed just before that or a channel step
     QStringList others; // what somebody else gave the group in this round
+    bool ownPress = false; // the last press was one on a title, which Back takes back
     QString wantedThere; // the last press that is to reach the television
     int saidBefore = 0; // when it was pressed
     QStringList givenNow; // what the television had been given before this step
@@ -640,6 +669,7 @@ private:
 
     void press(const QStringList& items, bool toTv = false)
     {
+        ownPress = false;
         wantedThere = toTv ? items.value(0) : QString();
         saidBefore = int(f.messages.size());
         givenBefore = givenNow;
@@ -672,7 +702,7 @@ private:
     {
         AppController& app = *f.app;
         return app.playbackStarting() || app.property("busy").toBool() || app.property("playbackTransition").toBool()
-            || app.playbackRetrying() || f.remote->busy()
+            || app.playbackRetrying() || f.remote->busy() || app.group()->waitingForPlayback()
             || (f.player->sessionActive() && !f.player->playbackStarted() && f.player->errorText().isEmpty());
     }
 
@@ -719,7 +749,9 @@ private:
         AppController& app = *f.app;
         const QString playing = f.playing();
         const bool picture = f.player->playbackStarted() && f.player->sessionActive();
-        QStringList said = f.messages.mid(last.messages);
+        // A refused seek speaks for itself, whatever else is on its way.
+        QStringList said
+            = f.messages.mid(last.messages).filter(QRegularExpression(QStringLiteral("^(?!toast: Seek: )")));
         // What was sent to another device before the last press is still played
         // or refused there.
         for (int before = sent - last.toTv; before > 0; --before) {
@@ -753,6 +785,8 @@ private:
                 fail(QStringLiteral("rule 1: the television was given \"%1\", not %2")
                         .arg(given.join(u','), wantedThere));
         }
+        if (app.group()->waitingForPlayback())
+            fail(QStringLiteral("rule 4: the player still waits for the group"));
         if (last.kind == Kind::None)
             return;
         // The group's title may start after a Play of ours that failed.
@@ -768,7 +802,7 @@ private:
             if (!playing.isEmpty() && playing != last.before)
                 fail(QStringLiteral("rule 2: something else plays after Back or Stop"));
             // Theirs may fail, and so may the group's next title.
-            const int theirs = last.next || !others.isEmpty() ? 1 : 0;
+            const int theirs = last.kind == Kind::CalledOff && (last.next || !others.isEmpty()) ? 1 : 0;
             // So may a stream the player keeps: what the group had handed over
             // already, or what plays on while its other quality is refused.
             // That failure is about the title it holds, and offers a retry.
@@ -863,6 +897,18 @@ constexpr const char *kKnown[] {
     "join;film 1;settle;channel 3;someone f1 items=late401;wait 5;settle last",
     "join;channel 4;settle;film 4 resolve=latenone group=late;zap items=401 resolve=late403;settle first",
     "join;film 1;settle;finish send=500;settle;channel 3;someone f1 items=late401;settle last",
+    // A play sent to the group keeps its record until its answer comes: too
+    // late, after another press, after a lost one, or beside somebody else's
+    // change or a refused seek.
+    "join;film 1;settle;film 2 group=late;wait 40;back;wait 450;settle",
+    "join;film 1;settle;film 2 group=never;wait 40;film 3 details=500;wait 450;settle",
+    "join;film 1 group=late;wait 500;settle",
+    "join;film 1 group=never;wait 40;stop;film 1;settle",
+    "join;film 1 items=late;wait 60;repeat;wait 20;settle",
+    "join;film 1 items=late;wait 60;repeat;wait 20;back;settle",
+    "join;film 1;settle;seek seek=late500;film 2 group=late;wait 40;release;settle",
+    "join;someone f2 items=late401;wait 40;ungroup;settle",
+    "join;someone e2;device t3 items=late500;wait 50;settle",
     // The viewer's Play for the television waits for the one before it, and
     // what plays here goes on to its next track meanwhile.
     "track 1;settle;tv;film 2 remote=late;wait 30;film 3 remote=late;wait 40;finish;wait 80;settle",

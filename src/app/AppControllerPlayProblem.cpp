@@ -49,6 +49,7 @@ void AppController::connectPlayProblems()
             },
             Qt::QueuedConnection);
     });
+    m_group->setAsking([this](const QString& accountId) { return asking(accountId); });
     m_group->setStepsAtEnd([guard = QPointer(this)] { return guard && !guard->beforeOpening(); });
     // What the group cannot fetch or queue will not start here.
     connect(m_group, &GroupPlaybackController::queueItemFailed, this,
@@ -65,13 +66,7 @@ void AppController::connectPlayProblems()
                 showFailure(exceptionMessage(error));
             }
         });
-    connect(m_group, &GroupPlaybackController::errorText, this, [this](const QString& message) {
-        if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping) {
-            endAttempt();
-            m_group->withdrawSentPlays();
-        }
-        showErrorToast(message);
-    });
+    connect(m_group, &GroupPlaybackController::errorText, this, &AppController::showErrorToast);
     connect(m_group, &GroupPlaybackController::queueLoadOvertaken, this, [this] {
         if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping)
             endAttempt();
@@ -81,7 +76,6 @@ void AppController::connectPlayProblems()
             return;
         // The request itself may still be out, and would answer once more.
         m_playbackLoadGeneration.next();
-        m_group->cancelPendingUnpause();
         startFailed(std::make_exception_ptr(std::runtime_error("operation_timeout")));
     });
     connect(m_group, &GroupPlaybackController::groupChanged, this, [this] {
@@ -462,7 +456,7 @@ void AppController::showAccountProblem(const QString& message, bool background, 
     // Whatever is asking this account for a stream or a queue gives its own
     // answer about it, or was called off and needs none.
     if (background && !accountId.isEmpty()
-        && (m_askedAccounts.contains(accountId) || (m_group->asking() && m_group->accountId() == accountId)
+        && (m_askedAccounts.contains(accountId)
             || (playbackStarting() && m_provider->accountOf(m_attempt->itemId) == accountId)))
         return;
     showProblem(message, background);

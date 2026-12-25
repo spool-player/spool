@@ -232,13 +232,20 @@ public:
     void requestUnpauseWhenReady() override;
     void cancelPendingUnpause() override;
     void cancelPendingPlayback() override;
+    // Rows of a queue the group has left are not its to play.
+    bool hasEntry(const QString& entryId) const
+    {
+        return m_queueEntryIds.contains(entryId);
+    }
     // Something else is asked for: what was sent before and what the group has
     // just moved to are not to start any more. What plays goes on with it.
     void withdrawSentPlays();
-    // The account may still answer about a play sent to the group.
-    bool asking() const
+    // Held while an account is asked about something to play, which gives its
+    // own answer; also once the group is left.
+    using Asking = std::function<std::shared_ptr<void>(const QString& accountId)>;
+    void setAsking(Asking asking)
     {
-        return m_queueLoading || !m_sentQueues.isEmpty() || !m_lookups.expired();
+        m_asking = std::move(asking);
     }
     // False while something newer is on its way here: the group is not asked
     // for the next item at the end of this one.
@@ -264,7 +271,8 @@ signals:
     void queueItemFailed(const QString& itemId, const std::exception_ptr& error);
     // The group never started the last play sent to it.
     void playUnanswered();
-    // Someone moved the group on before what it had just moved to could start.
+    // What the last play sent waits for does not come: someone moved the group
+    // on before it could start, or the group refused it in words of its own.
     void queueLoadOvertaken();
 
 private:
@@ -306,9 +314,7 @@ private:
     void finishSpeedCorrection();
     void handlePlayerStateChanged();
     void handlePlaybackStopped(const QString& itemId, bool reachedEnd, bool autoAdvanceAllowed);
-    std::shared_ptr<void> lookingUp();
     std::function<bool()> m_stepsAtEnd;
-    std::weak_ptr<void> m_lookups; // items being fetched for the queue
     bool heldForAnotherMember() const;
     // The group plays, or will as soon as nobody is waited for any more.
     bool goesOnByItself() const;
@@ -324,6 +330,7 @@ private:
     SourceHub *m_hub;
     PlayerController *m_player;
     PlayQueueController *m_playQueue;
+    Asking m_asking;
     QString m_account;
     QString m_groupId;
     QString m_groupName;
@@ -359,21 +366,26 @@ private:
     qint64 m_suppressSeekBufferingUntilMs = 0;
     qint64 m_joinedAtServerMs = 0;
     qint64 m_lastQueueUpdateMs = 0;
-    // Every play sent to the group and not answered yet, oldest first. The
-    // answer comes as the group's own queue, like anybody's, and does not say
-    // whose it is: it settles the oldest entry that asked for the same. So of
-    // two equal plays a stopped one is answered first, and the wanted one waits
-    // in vain if that answer never comes. That is the side to err on: a stopped
-    // film must not start. An entry nobody answers goes after a while.
-    struct SentQueue {
+    // Every play sent to the group, until its answer comes or the group is
+    // left. The answer is the group's own queue, like anybody's, and does not
+    // say whose it is: it goes to a play that asked for the same, first to one
+    // still wanted. Only then does it start or change anything here.
+    struct SentRecord {
         QString playingItemId;
         QStringList itemIds; // sorted: a shuffled group answers in its order
-        bool wanted = true; // follows AppController's attempt
+        // Follows AppController's attempt: false once called off or given up.
+        bool wanted = true;
+        bool givenUp = false; // no answer in time, and the viewer was told
+        qint64 repliedAtServerMs = 0; // when the request itself came back
     };
-    std::shared_ptr<SentQueue> addSentQueue(QStringList itemIds, const QString& playingItemId);
-    // The entry these answer, taken off the list; null for anybody else's.
-    std::shared_ptr<SentQueue> takeSentQueue(QStringList itemIds, int playingIndex);
-    QList<std::shared_ptr<SentQueue>> m_sentQueues;
+    using SentPlay = std::shared_ptr<SentRecord>;
+    SentPlay addSentPlay(QStringList itemIds, const QString& playingItemId);
+    SentPlay findSentPlay(QStringList itemIds, const QString& playingItemId, qint64 at = 0) const;
+    bool refused(const SentPlay& sent, const std::exception_ptr& error);
+    bool callOffSentPlays();
+    void unfollow();
+    void waitNoLonger();
+    QList<SentPlay> m_sentPlays;
     int m_answerWaitMs = 15000;
     QStringList m_queueItemIds; // as the group last sent them
     QStringList m_queueEntryIds;
