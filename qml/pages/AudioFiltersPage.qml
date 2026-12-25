@@ -12,6 +12,7 @@ FocusScope {
 
     property var shell
     readonly property bool contentReady: true
+    readonly property Item backButton: header.backButton
     property var settingsController: Settings
     property var syncController: SettingsSync
     property string output: settingsController.currentAudioFilterOutput
@@ -90,7 +91,7 @@ FocusScope {
             return selected.name
         if (choosingOutput)
             return qsTr("Output stacks")
-        return showingLibrary ? qsTr("Chain library") : outputLabel
+        return showingLibrary ? qsTr("Chain library") : qsTr("Audio filters")
     }
     readonly property var fields: [
         {
@@ -206,13 +207,14 @@ FocusScope {
             id: filter.id,
             label: filter.name,
             icon: filter.starred ? "star" : "",
-            checked: filter.enabled,
-            detail: filter.syncNote || filter.description
+            value: showingLibrary ? "" : filter.enabled ? qsTr("On") : qsTr("Off"),
+            detail: filter.syncNote || qsTranslate("AudioFilters", filter.description || "")
         }))
         if (!showingLibrary) {
             filters.unshift({
                                 action: "outputs",
-                                label: qsTr("Choose output stack")
+                                label: qsTr("Choose output stack"),
+                                detail: outputLabel
                             })
             if (output.length)
                 filters.push({
@@ -246,6 +248,10 @@ FocusScope {
                      })
         return filters
     }
+
+    // What lies behind a row: another list, a form or a file to pick.
+    readonly property var openingActions: ["outputs", "library", "select", "step", "add", "edit", "code", "share",
+        "catalog", "catalogImport", "submit", "submitUse", "importFile", "confirmRemove"]
 
     function stepRows() {
         const entries = steps.map((step, index) => ({
@@ -781,28 +787,21 @@ FocusScope {
                                  syncController.endEdit("settings/audioFilters", false)
 
     ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: Metrics.pageMarginPx
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: Metrics.pageMarginPx
+        anchors.bottomMargin: Metrics.pageMarginPx
+        width: Metrics.formColumnWidth(root.width)
         spacing: Metrics.scaled(12)
 
-        RowLayout {
+        PageHeader {
+            id: header
             Layout.fillWidth: true
-            IconButton {
-                id: backButton
-                iconName: "arrow_back"
-                accessibleName: qsTr("Back")
-                onClicked: {
-                    if (!root.back() && root.shell)
-                        root.shell.back()
-                }
-            }
-            AppText {
-                Layout.fillWidth: true
-                text: root.title
-                elide: Text.ElideRight
-                font.pixelSize: Metrics.titleSizePx
-                font.weight: Font.DemiBold
-                Accessible.role: Accessible.Heading
+            title: root.title
+            onBackRequested: {
+                if (!root.back() && root.shell)
+                    root.shell.back()
             }
         }
 
@@ -833,21 +832,28 @@ FocusScope {
                      !root.submission
             dismissOnBack: false
             dismissOnHorizontal: false
+            spacing: Metrics.scaled(10)
             model: root.rows
             entryProvider: index => root.rows[index]
             onAccepted: index => root.activateRow(index)
-            onEdgeUp: InputKeys.focus(backButton)
-            delegate: MenuRow {
+            onEdgeUp: InputKeys.focus(root.backButton)
+            delegate: SettingRow {
                 required property int index
                 required property var modelData
                 width: menu.width
-                label: modelData.label
-                detail: modelData.detail || ""
+                title: modelData.label
+                description: modelData.detail || ""
+                valueText: modelData.value || ""
                 iconName: modelData.icon || ""
-                checked: Boolean(modelData.checked)
-                actionable: modelData.actionable !== false
-                highlighted: menu.currentIndex === index && menu.activeFocus
-                onActivated: {
+                indicatorName: modelData.checked ? "done" : root.openingActions.includes(modelData.action)
+                                                   ? "chevron_right" : ""
+                Accessible.checkable: modelData.checked !== undefined
+                Accessible.checked: Boolean(modelData.checked)
+                enabled: modelData.actionable !== false
+                focus: false
+                focusPolicy: Qt.NoFocus
+                rowFocus: ListView.isCurrentItem && menu.activeFocus
+                onClicked: {
                     menu.currentIndex = index
                     InputKeys.focus(menu)
                     root.activateRow(index)

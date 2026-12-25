@@ -788,6 +788,7 @@ qt_add_qml_module(spool
         qml/primitives/LazyMenuPanel.qml
         qml/primitives/OptionPickerDialog.qml
         qml/primitives/OverlayPill.qml
+        qml/primitives/PageHeader.qml
         qml/primitives/InputKeys.qml
         qml/primitives/MediaItemCard.qml
         qml/primitives/MediaListRow.qml

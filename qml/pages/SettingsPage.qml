@@ -31,9 +31,13 @@ FocusScope {
     property var searchResultLocation: null
     property var categoryLocations: ({})
     property string revealedRowKey: ""
-    readonly property string pageTitle: serverSettings ? "Playback settings" : pageMode === "search"
-                                                         ? "Search settings" : pageMode === "category"
-                                                           ? SettingsNavigation.categoryTitle(categoryId) : "Settings"
+    readonly property string pageTitle: {
+        if (serverSettings)
+            return qsTr("Playback settings")
+        if (pageMode === "search")
+            return qsTr("Search settings")
+        return pageMode === "category" ? SettingsNavigation.categoryTitle(categoryId) : qsTr("Settings")
+    }
     readonly property bool modalVisible: certificateManagerVisible || choiceDialogVisible || diagnosticsExportVisible
                                          || mpvFolderDialogVisible || homeProvidersVisible
     property bool homeProvidersVisible: false
@@ -159,22 +163,22 @@ FocusScope {
 
     function availabilityReason(row) {
         if (!SettingsNavigation.platformSupported(row, Platform))
-            return "Unavailable on this device (" + row.platform + " only)"
+            return qsTr("Unavailable on this device (%1 only)").arg(row.platform)
         if (row.requiresHdrPlayback && !Player.hdrPlayback)
-            return "Available during HDR playback"
+            return qsTr("Available during HDR playback")
         if (row.destination === "player" && !Player.sessionActive)
-            return "Available in the player during playback"
+            return qsTr("Available in the player during playback")
         if (row.dependsOnKey && String(settingsValue(rowsByKey[row.dependsOnKey] || {
                                                          "key": row.dependsOnKey
                                                      })) !== String(row.dependsOnValue)) {
             const prerequisite = rowsByKey[row.dependsOnKey]
-            return "Requires " + (prerequisite ? prerequisite.title : row.dependsOnKey) + ": " + row.dependsOnValue
-                    + ". Open that setting to change it."
+            return qsTr("Requires %1: %2").arg(prerequisite ? prerequisite.title : row.dependsOnKey).arg(
+                        row.dependsOnValue) + ". Open that setting to change it."
         }
         if (!rowAvailable(row))
-            return row.categoryId === "downloads"
-                    ? "Available when downloads and folder selection are supported and enabled" :
-                      "Not supported by the active providers"
+            return row.categoryId === "downloads" ? qsTr(
+                                                        "Available when downloads and folder selection are supported and enabled") :
+                                                    qsTr("Not supported by the active providers")
         return ""
     }
 
@@ -364,15 +368,15 @@ FocusScope {
             "key": "action/settingsSync",
             "categoryId": "sources",
             "group": "Sources",
-            "title": "Settings sync",
+            "title": qsTr("Settings sync"),
             "description": "",
             "type": "action",
             "destination": "category"
         }
         rowMap["action/zoom"] = {
             "key": "action/zoom",
-            "title": "Interface scale (Zoom)",
-            "description": "Appearance · Change text and control size",
+            "title": qsTr("Interface scale (Zoom)"),
+            "description": qsTr("Appearance · Change text and control size"),
             "type": "index"
         }
         for (let index = 0; index < SettingsNavigation.categories.length; ++index) {
@@ -388,8 +392,8 @@ FocusScope {
                 "key": disclosureKey(category.id),
                 "group": category.title,
                 "categoryId": category.id,
-                "title": "Advanced",
-                "description": "More " + category.title.toLocaleLowerCase() + " settings",
+                "title": qsTr("Advanced"),
+                "description": qsTr("More %1 settings").arg(category.title.toLocaleLowerCase()),
                 "type": "submenu"
             }
         }
@@ -414,7 +418,7 @@ FocusScope {
                 rowMap[resetKey] = {
                     "key": resetKey,
                     "resetKey": row.key,
-                    "title": "Use default",
+                    "title": qsTr("Use default"),
                     "description": row.title,
                     "categoryId": row.categoryId,
                     "group": row.group,
@@ -568,14 +572,15 @@ FocusScope {
             const capabilities = Player.transportCapabilities
             if (String(settingsValue(row)) === "http3" && capabilities && (capabilities.http3 === false
                                                                            || capabilities["quic-batching"] === false))
-                capability = " · This build uses HTTP/2 with HTTP/1.1 fallback"
+                capability = qsTr(" · This build uses HTTP/2 with HTTP/1.1 fallback")
             if (capabilities && capabilities.http2 === false && String(settingsValue(row)) !== "http1")
-                capability = " · This build uses HTTP/1.1"
+                capability = qsTr(" · This build uses HTTP/1.1")
         }
         if (serverSettings && row.perServer) {
             const overrides = Settings.serverOverrides
             const reason = availabilityReason(row)
-            return (Settings.hasServerOverride(row.key, sourceId) ? "Custom" : "Default · Follows your settings") + (
+            return (Settings.hasServerOverride(row.key, sourceId) ? qsTr("Custom") : qsTr(
+                                                                        "Default · Follows your settings")) + (
                         row.description ? " · " + row.description : "") + (reason.length ? " · " + reason : "")
                     + capability
         }
@@ -588,34 +593,35 @@ FocusScope {
         if (reason.length)
             return (row.description ? row.description + " · " : "") + reason
         if (row.destination === "subtitleSettings")
-            return "Open in Subtitle appearance · " + (row.description || "")
+            return qsTr("Open in Subtitle appearance · ") + (row.description || "")
         if (row.destination === "player")
-            return "Open in the playback audio sync panel"
+            return qsTr("Open in the playback audio sync panel")
         if (row.key === "action/settingsSync")
             return SettingsSync.summary
         if (row.key === "action/connectionSpeed")
             return App.connectionSpeedDescription
         if (row.key === "artwork/downloads" && Art.downloadStatus.length > 0)
-            return row.description + " · Now " + Art.downloadStatus
+            return row.description + qsTr(" · Now ") + Art.downloadStatus
         if (row.key === "action/downloads")
-            return Downloads.jobs.length ? Downloads.jobs.length + " downloads · Play saved files offline" :
-                                           "Manage downloads and play saved files offline"
+            return Downloads.jobs.length ? qsTr("%n downloads · Play saved files offline", "", Downloads.jobs.length) :
+                                           qsTr("Manage downloads and play saved files offline")
         if (row.key === "action/downloadDestination" || row.key === "action/mobileDownloadDestination")
-            return Downloads.destination + " · Applies only to new downloads"
+            return Downloads.destination + qsTr(" · Applies only to new downloads")
         if (row.key === "home/hiddenProviderIds")
-            return "Choose which providers fill Home"
-        if (row.key === "action/accounts") {
-            const count = Providers.accounts.length
-            return count === 1 ? "1 account" : count + " accounts"
-        }
+            return qsTr("Choose which providers fill Home")
+        if (row.key === "action/accounts")
+            return qsTr("%n accounts", "", Providers.accounts.length)
         if (row.key === "action/providers" && Store.updates.length > 0)
-            return Store.updates.length === 1 ? "1 update" : Store.updates.length + " updates"
-        if (row.key === "subtitles/mode" || row.key === "audio/trackMode") {
-            const index = rowCurrentIndex(row)
-            const labels = rowOptions(row)
-            return index >= 0 && index < labels.length ? labels[index] : row.description
-        }
+            return qsTr("%n updates", "", Store.updates.length)
         return (row.description || "") + capability
+    }
+
+    // Another page or dialog lies behind the row.
+    function opensPage(row) {
+        return row.type === "index" || ["action/settingsSync", "action/watchHistory", "settings/audioFilters",
+                                        "action/downloads", "action/accounts", "action/providers",
+                                        "action/openSourceNotices", "action/exportDiagnostics",
+                                        "action/subtitleSettings", "action/manageCertificates"].includes(row.key)
     }
 
     // Choice labels may carry a "%1" placeholder for the user's preferred
@@ -626,7 +632,7 @@ FocusScope {
         const index = audio && Settings.audioLanguageIndex > 0 ? Settings.audioLanguageIndex :
                                                                  Settings.subtitleLanguageIndex
         if (index <= 0 || index >= labels.length)
-            return "your language"
+            return qsTr("your language")
         return String(labels[index])
     }
 
@@ -644,7 +650,7 @@ FocusScope {
             return index < 0 ? qsTr("Custom") : row.choiceLabels[index]
         }
         if (row.type === "toggle")
-            return Boolean(settingsValue(row)) ? "On" : "Off"
+            return Boolean(settingsValue(row)) ? qsTr("On") : qsTr("Off")
         if (row.type === "slider")
             return String(settingsValue(row)) + (row.unitText || "")
         if (row.type === "select") {
@@ -654,27 +660,18 @@ FocusScope {
         }
         if (row.type === "text")
             return String(settingsValue(row) || "")
-        if (row.key === "action/settingsSync" || row.key === "action/watchHistory" || row.key
-                === "settings/audioFilters")
-            return "Manage"
         if (row.key === "action/connectionSpeed")
-            return "Measure again"
-        if (row.key === "action/downloads")
-            return "Manage"
+            return qsTr("Measure again")
         if (row.key === "action/downloadDestination" || row.key === "action/mobileDownloadDestination")
-            return "Change…"
-        if (row.key === "action/accounts" || row.key === "action/providers")
-            return "Manage"
-        if (row.key === "action/openSourceNotices" || row.key === "action/exportDiagnostics" || row.key
-                === "action/subtitleSettings" || row.key === "action/manageCertificates")
-            return "Open"
+            return qsTr("Change…")
         if (row.key === "action/clearLatencyStatistics" || row.key === "action/clearLogs")
-            return "Clear"
+            return qsTr("Clear")
 
         if (row.key === "home/hiddenProviderIds") {
             const choices = Home.providerChoices
             const shown = choices.filter(choice => choice.shown).length
-            return !Home.providerFilterActive || shown === choices.length ? "All" : shown + " of " + choices.length
+            return !Home.providerFilterActive || shown === choices.length ? qsTr("All") : qsTr("%1 of %2").arg(shown).arg(
+                                                                                choices.length)
         }
 
         if (row.key === "about/version")
@@ -688,10 +685,10 @@ FocusScope {
         if (serverSettings && row.perServer && row.type === "select") {
             const defaults = Settings.values
             const defaultValue = Settings.value(row.key)
-            const labels = row.serverToggle ? ["On", "Off"] : (row.choiceLabels || [])
+            const labels = row.serverToggle ? [qsTr("On"), qsTr("Off")] : (row.choiceLabels || [])
             const values = row.serverToggle ? [true, false] : (row.choiceValues || [])
             const label = labels[valueIndex(values, defaultValue)] || String(defaultValue)
-            return ["Default (" + label + ")"].concat(labels)
+            return [qsTr("Default (%1)").arg(label)].concat(labels)
         }
         if (row.key === "i18n/locale") {
             const result = []
@@ -705,7 +702,7 @@ FocusScope {
             const languages = Settings.subtitleLanguageOptions
             const result = []
             for (let index = 0; index < languages.length; ++index)
-                result.push(index === 0 ? "Use subtitle language" : languages[index])
+                result.push(index === 0 ? qsTr("Use subtitle language") : languages[index])
             return result
         }
         if (row.key === "subtitles/mode" || row.key === "audio/trackMode")
@@ -1019,7 +1016,7 @@ FocusScope {
         const focused = root.Window.window ? root.Window.window.activeFocusItem : null
         if (inputCompositionActive())
             return false
-        if (backButton.activeFocus) {
+        if (header.backButton.activeFocus) {
             if (action === "activate")
                 return back()
             if (action === "down") {
@@ -1046,8 +1043,8 @@ FocusScope {
             }
             if (action === "up") {
                 Qt.inputMethod.hide()
-                if (backButton.visible)
-                    InputKeys.focus(backButton)
+                if (header.backVisible)
+                    InputKeys.focus(header.backButton)
                 else if (shell)
                     shell.focusNavBar()
                 return true
@@ -1265,35 +1262,20 @@ FocusScope {
         anchors.horizontalCenter: parent.horizontalCenter
         width: settingsList.width
         spacing: Metrics.scaled(10)
-        Row {
+        PageHeader {
+            id: header
             width: parent.width
-            spacing: Metrics.scaled(6)
-            IconButton {
-                id: backButton
-                anchors.verticalCenter: parent.verticalCenter
-                visible: root.pageMode !== "index"
-                iconName: "arrow_back"
-                accessibleName: "Back"
-                onClicked: root.back()
-            }
-            AppText {
-                id: titleText
-                anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - (backButton.visible ? backButton.width + parent.spacing : 0)
-                text: root.pageTitle
-                font.pixelSize: Metrics.titleSizePx
-                wrapMode: Text.Wrap
-                Accessible.name: text
-                Accessible.role: Accessible.Heading
-            }
+            title: root.pageTitle
+            backVisible: root.pageMode !== "index"
+            onBackRequested: root.back()
         }
         TextFieldRow {
             id: searchField
             width: parent.width
             implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(56))
             iconName: "search"
-            accessibleName: "Search settings"
-            placeholderText: "Search settings by name, value or keyword"
+            accessibleName: qsTr("Search settings")
+            placeholderText: qsTr("Search settings by name, value or keyword")
             inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
             enterKeyType: Qt.EnterKeySearch
             // A search result opened in context is not a search page; the
@@ -1308,8 +1290,8 @@ FocusScope {
         SecondaryText {
             visible: root.pageMode === "search"
             width: parent.width
-            text: settingsRows.count ? settingsRows.count + " results · Open a result to see it in context" :
-                                       "No matching settings"
+            text: settingsRows.count ? qsTr("%n results · Open a result to see it in context", "", settingsRows.count) :
+                                       qsTr("No matching settings")
             wrapMode: Text.Wrap
             Accessible.name: text
         }
@@ -1318,7 +1300,7 @@ FocusScope {
     MenuListView {
         id: settingsList
         readonly property real pageInset: Metrics.pageMarginPx
-        width: Math.min(Math.max(0, parent.width - pageInset * 2), Metrics.scaled(1280))
+        width: Metrics.formColumnWidth(parent.width)
         anchors.top: settingsHeader.bottom
         anchors.bottom: parent.bottom
         anchors.horizontalCenter: parent.horizontalCenter
@@ -1415,15 +1397,11 @@ FocusScope {
                                                       === "index" || isSubmenu || row.dependsOnKey || (row.destination
                                                                                                        && row.destination
                                                                                                        !== "category")))
-            trailing: [
-                MaterialIcon {
-                    visible: settingRow.isSubmenu
-                    name: root.groupExpanded(settingRow.row ? settingRow.row.categoryId : "") ? "expand_less" :
-                                                                                                "expand_more"
-                    iconSize: Math.max(20, Metrics.iconSizePx)
-                    iconColor: Theme.textSecondary
-                }
-            ]
+            indicatorName: {
+                if (isSubmenu)
+                    return root.groupExpanded(row.categoryId) ? "expand_less" : "expand_more"
+                return row && root.opensPage(row) ? "chevron_right" : ""
+            }
             onClicked: {
                 root.selectRow(rowIndex, true)
                 root.activateRow(row, rowIndex)
@@ -1568,7 +1546,7 @@ FocusScope {
                         id: pathField
                         width: browseButton.visible ? Math.max(0, parent.width - browseButton.width - parent.spacing) :
                                                       parent.width
-                        label: "Directory"
+                        label: qsTr("Directory")
                         text: row ? String(root.settingsValue(row) || "") : ""
                         placeholderText: "/absolute/path/to/mpv"
                         inputMethodHints: Qt.ImhNoPredictiveText
@@ -1594,7 +1572,7 @@ FocusScope {
                         visible: !Platform.isTV
                         width: visible ? Metrics.scaled(132) : 0
                         height: pathField.height
-                        text: "Browse"
+                        text: qsTr("Browse")
                         iconName: "folder"
                         onClicked: {
                             root.selectRow(textRow.rowIndex, false)
@@ -1651,12 +1629,12 @@ FocusScope {
         active: root.diagnosticsExportVisible
         z: 200
         sourceComponent: DiagnosticsExportDialog {
-            title: Platform.isMobile ? "Share diagnostics?" : "Save diagnostics report?"
-            intro: Platform.isAndroid
-                   ? "Spool puts this report in a ZIP and opens Android’s share menu. This is everything it contains." :
-                     "This is everything the report contains."
+            title: Platform.isMobile ? qsTr("Share diagnostics?") : qsTr("Save diagnostics report?")
+            intro: Platform.isAndroid ? qsTr(
+                                            "Spool puts this report in a ZIP and opens Android’s share menu. This is everything it contains.") :
+                                        qsTr("This is everything the report contains.")
             report: root.diagnosticsExportPreview
-            confirmText: Platform.isMobile ? "Share" : "Save"
+            confirmText: Platform.isMobile ? qsTr("Share") : qsTr("Save")
             onAccepted: {
                 App.saveDiagnosticsReport()
                 root.diagnosticsExportVisible = false
@@ -1702,7 +1680,7 @@ FocusScope {
         sourceComponent: OptionPickerDialog {
             visible: true
             anchorItem: root.choiceDialogAnchor
-            title: root.choiceDialogRow ? root.choiceDialogRow.title : "Choose an option"
+            title: root.choiceDialogRow ? root.choiceDialogRow.title : qsTr("Choose an option")
             options: root.choiceDialogRow ? root.rowOptions(root.choiceDialogRow) : []
             currentIndex: root.choiceDialogRow ? root.rowCurrentIndex(root.choiceDialogRow) : 0
             onSelected: index => {
