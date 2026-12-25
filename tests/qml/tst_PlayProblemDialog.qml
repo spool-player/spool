@@ -352,8 +352,10 @@ TestCase {
         page = createTemporaryObject(pageComponent, host)
         verify(page)
         page.forceActiveFocus()
-        // Taps go where the buttons are drawn, so wait for the first layout.
+        // Taps go where the buttons are drawn, so wait for the first layout. Play can show up after that frame's
+        // layout, and until the row has made room for it, it lies on its neighbours.
         waitForRendering(host)
+        verify(waitForPolish(host.Window.window), "the page's layout settles")
         return page
     }
     function control(root, name) {
