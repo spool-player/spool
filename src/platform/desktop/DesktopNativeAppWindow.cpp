@@ -5,12 +5,15 @@
 #include <QRegularExpression>
 #include <QResizeEvent>
 
+#ifdef Q_OS_LINUX
+#include "platform/linux/WaylandFullscreen.h"
+#endif
+
 namespace Spool {
 struct NativeAppWindow::PlatformData {
 #ifndef Q_OS_DARWIN
-    QDeadlineTimer fullscreenDeadline;
+    QDeadlineTimer rapidPress;
     bool requestedFullscreen = false;
-    bool retryFullscreen = false;
     bool reportedFullscreen = false;
 #endif
 };
@@ -28,34 +31,13 @@ NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
 #endif
 
 #ifndef Q_OS_DARWIN
-    connect(this, &QWindow::visibilityChanged, this, [this](Visibility state) {
+    connect(this, &QWindow::visibilityChanged, this, [this] {
         auto& data = *m_platform;
-        if (state != FullScreen && state != Windowed)
-            data.fullscreenDeadline = QDeadlineTimer();
         if (data.reportedFullscreen == fullScreen())
             return;
         data.reportedFullscreen = fullScreen();
         // Keep mpv's observation serial current even for window-manager changes.
         emit fullScreenChanged();
-
-        if (data.fullscreenDeadline.hasExpired() || data.reportedFullscreen == data.requestedFullscreen)
-            return;
-        if (!data.retryFullscreen) {
-            data.fullscreenDeadline = QDeadlineTimer();
-            return;
-        }
-        // Let Qt finish applying this configure before correcting a stale reply.
-        // Retry only once so a repeated window-manager action always wins.
-        QMetaObject::invokeMethod(
-            this,
-            [this] {
-                auto& data = *m_platform;
-                if (data.fullscreenDeadline.hasExpired() || fullScreen() == data.requestedFullscreen)
-                    return;
-                data.fullscreenDeadline = QDeadlineTimer();
-                setVisibility(data.requestedFullscreen ? FullScreen : Windowed);
-            },
-            Qt::QueuedConnection);
     });
 #endif
 
@@ -112,11 +94,14 @@ void NativeAppWindow::toggleFullScreen()
 {
 #ifndef Q_OS_DARWIN
     auto& data = *m_platform;
-    // Only overlapping requests can produce a reply to an earlier press.
-    data.retryFullscreen = !data.fullscreenDeadline.hasExpired();
-    data.requestedFullscreen = !(data.retryFullscreen ? data.requestedFullscreen : fullScreen());
-    data.fullscreenDeadline.setRemainingTime(300);
+    // A press this soon follows the previous press, not what the window shows:
+    // an answer to an earlier one may be on screen for a moment.
+    data.requestedFullscreen = !(data.rapidPress.hasExpired() ? fullScreen() : data.requestedFullscreen);
+    data.rapidPress.setRemainingTime(300);
     setVisibility(data.requestedFullscreen ? FullScreen : Windowed);
+#ifdef Q_OS_LINUX
+    requestWaylandFullscreen(this, data.requestedFullscreen);
+#endif
 #else
     if (fullScreen())
         showNormal();
