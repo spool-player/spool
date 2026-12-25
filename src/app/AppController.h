@@ -460,6 +460,7 @@ private:
     std::optional<PlayAttempt> takeAttempt();
     void setAttempt(std::optional<PlayAttempt> attempt);
     void setStage(PlayAttempt::Stage stage);
+    void prepareRetryAttempt(qint64 positionTicks);
     void noteFirstPicture();
     // Before a request for what is to play; its answer counts while the token
     // is current and attemptGoesOn().

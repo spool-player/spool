@@ -24,11 +24,13 @@ extern "C" {
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QMetaObject>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
@@ -84,6 +86,12 @@ namespace {
     // off. mpv ends a file once the last of its sound is buffered, 0.4 s early.
     constexpr double kEndMarginSeconds = 0.6;
     constexpr double kEndMarginFilmSeconds = 5.0;
+
+    bool isHttpUrl(const QString& url)
+    {
+        return url.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)
+            || url.startsWith(QLatin1String("https://"), Qt::CaseInsensitive);
+    }
 
     int mpvLogLevelRank(const QByteArray& level)
     {
@@ -595,6 +603,12 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     });
     m_networkTimer.setInterval(1000);
     connect(&m_networkTimer, &QTimer::timeout, this, &PlayerController::updateNetworkTransport);
+    if (auto *application = qGuiApp) {
+        connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state <= Qt::ApplicationHidden)
+                m_streamStall.reset();
+        });
+    }
     m_streamingMemoryTimer.setInterval(5000);
     connect(&m_streamingMemoryTimer, &QTimer::timeout, this, &PlayerController::sampleStreamingMemory);
     // Measure spare headroom before playback as well: the startup sample can
@@ -2096,6 +2110,7 @@ void PlayerController::playSession(
     m_networkBufferSeconds = 0;
     m_networkVideoBitrate = 0;
     m_networkAudioBitrate = 0;
+    m_streamStall.reset();
     m_networkOrigin = localFiles.isEmpty() && m_api ? m_api->mediaOrigin() : QUrl();
     m_sessionRequestHeaders = localFiles.isEmpty() && m_api ? m_api->mediaRequestHeaders() : QByteArray();
     m_sessionNetworkProfile = localFiles.isEmpty() && m_api ? m_api->playbackNetworkProfile() : QVariantMap();
@@ -2309,6 +2324,8 @@ void PlayerController::completePlaySessionLoad(
         const char *start[] = { "playlist-play-index", "0", nullptr };
         if (mpv_command(handle, start) < 0)
             failLoad(QStringLiteral("mpv could not start the local playlist."));
+        else if (isHttpUrl(session.url))
+            m_networkTimer.start();
         return;
     }
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
@@ -2319,7 +2336,7 @@ void PlayerController::completePlaySessionLoad(
             loadFileOptions += ',';
         loadFileOptions += m_levelling.options();
     }
-    if (m_sessionThreadedStreaming || m_logStreamingPerformance)
+    if (m_sessionThreadedStreaming || m_logStreamingPerformance || isHttpUrl(session.url))
         m_networkTimer.start();
     QByteArrayList loadCommand { QByteArrayLiteral("loadfile"), urlBytes, QByteArrayLiteral("replace"),
         QByteArrayLiteral("-1") };
@@ -2673,6 +2690,8 @@ void PlayerController::setPaused(bool paused)
     qInfo() << "player: pause requested" << paused;
     m_pauseCommandSerial = (m_pauseCommandSerial + 1) & kMpvReplySerialMask;
     m_pauseCommandTarget = paused;
+    if (paused)
+        m_streamStall.reset();
     m_pauseCommandRetried = false;
     m_pauseCommandState.clear();
     if (m_mpvLifecycle.handle()) {
@@ -2721,6 +2740,8 @@ void PlayerController::applyMpvPauseState(bool paused)
         return;
     qInfo() << "player: pause state changed" << paused;
     m_paused = paused;
+    if (paused)
+        m_streamStall.reset();
     if (!paused)
         m_checkpointSeconds.reset();
     if (m_progressTimer.isActive())
@@ -2805,6 +2826,7 @@ void PlayerController::seek(double seconds)
 {
     if (!std::isfinite(seconds))
         return;
+    m_streamStall.reset();
     if (m_sessionActive)
         emit seekRequested();
     keepInStep(seconds);
@@ -3284,6 +3306,7 @@ void PlayerController::stepChapter(int delta)
 {
     if (!m_tracks.hasChapters())
         return;
+    m_streamStall.reset();
     // Where a chapter step lands is mpv's to say, so the position stands until
     // it says so -- but it is still a seek, and the samples on the way to it
     // belong to where playback was, not to where it is going.
@@ -4090,14 +4113,32 @@ void PlayerController::updateNetworkTransport()
         m_cacheSpeedQueryPending
             = mpv_get_property_async(handle, kCacheSpeedReply, "cache-speed", MPV_FORMAT_INT64) >= 0;
     }
-    if (!m_sessionThreadedStreaming)
-        return;
-    // mpv reports pause, buffer and demand to its transport itself; this only
-    // reads metrics, asynchronously, so Qt never waits on curl or the core.
-    if (!m_networkQueryPending) {
+    if (m_sessionThreadedStreaming && !m_networkQueryPending) {
         m_networkQueryPending
             = mpv_get_property_async(handle, kNetworkMetricsReply, "curl-transport-metrics", MPV_FORMAT_NODE) >= 0;
     }
+    checkBrokenStream();
+}
+
+void PlayerController::checkBrokenStream()
+{
+    if (!m_sessionActive)
+        return;
+    const qint64 bytes = m_networkMetrics.value(QStringLiteral("received-bytes")).toLongLong();
+    const qint64 retries = m_networkMetrics.value(QStringLiteral("retry-attempts")).toLongLong();
+    const qint64 failed = m_networkMetrics.value(QStringLiteral("failed-requests")).toLongLong();
+    const bool active = !m_session.live && isHttpUrl(m_session.url) && !m_paused
+        && !(mpvPauseRequestPending() && m_pauseCommandTarget) && !m_scrubbing
+        && QGuiApplication::applicationState() > Qt::ApplicationHidden;
+    const bool waiting = !m_fileLoaded || !m_seekDispatchReady || m_buffering || m_seeking;
+    const double needBps = networkMediaBitrate() > 0.0 ? networkMediaBitrate() / 8.0
+                                                       : (m_mediaKind == QLatin1String("audio") ? 16'000.0 : 125'000.0);
+    if (!m_streamStall.update(m_stallClock ? m_stallClock() : QDeadlineTimer::current().deadline(), active, waiting,
+            bytes, retries, failed, needBps))
+        return;
+    qWarning() << "player: stream stopped coming through bytes=" << bytes << "retries=" << retries
+               << "failed=" << failed;
+    failLoad(QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage));
 }
 
 void PlayerController::logStreamingPerformance(qint64 inputBytesPerSecond)
@@ -4245,6 +4286,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     m_seekWatchdogTimer.stop();
     m_networkTimer.stop();
     m_streamingMemoryTimer.stop();
+    m_streamStall.reset();
     m_liveStreamReleased = false;
 
     const auto session = m_session;
@@ -4454,6 +4496,7 @@ bool PlayerController::beginRelativeSeekCommand(double deltaSeconds)
 {
     if (!std::isfinite(deltaSeconds) || deltaSeconds == 0.0)
         return false;
+    m_streamStall.reset();
     if (m_sessionActive)
         emit seekRequested();
 
@@ -4509,6 +4552,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             // Every way an entry begins comes through here: what the last one
             // went through says nothing about this one.
             m_lastStall.invalidate();
+            m_streamStall.reset();
             if (m_localPlaylist)
                 beginLocalEntry(entryId);
         });
@@ -4846,6 +4890,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     sample.insert(QStringLiteral("media-bitrate"), networkMediaBitrate());
                     m_api->updatePlaybackNetworkProfile(m_networkOrigin, sample);
                 }
+                checkBrokenStream();
             });
             break;
         }
@@ -5176,12 +5221,14 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             m_mpvEndError = endFileError;
             if (m_localPlaylist) {
                 if (endFileReason != MPV_END_FILE_REASON_REDIRECT) {
-                    const bool completed
-                        = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason, m_positionTracker.position(),
-                              m_positionTracker.duration(), playedSinceSeek())
-                        == PlaybackFailurePolicy::FileEnd::Completed;
-                    if (failed) {
-                        const auto message = localPlaybackProblem(endFileError, m_session.url);
+                    const auto fileEnd = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason,
+                        m_positionTracker.position(), m_positionTracker.duration(), playedSinceSeek());
+                    const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
+                    const bool broken
+                        = !failed && fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted && isHttpUrl(m_session.url);
+                    if (failed || broken) {
+                        const auto message = broken ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
+                                                    : localPlaybackProblem(endFileError, m_session.url);
                         // Let mpv advance normally. Only the last entry ends
                         // the session and can offer a retry.
                         if (m_localPlaylistEntries.isEmpty()

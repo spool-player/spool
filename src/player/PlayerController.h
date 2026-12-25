@@ -8,6 +8,7 @@
 #include "MediaSegmentTracker.h"
 #include "MpvLifecycle.h"
 #include "MpvOptionProfile.h"
+#include "PlaybackFailurePolicy.h"
 #include "PlaybackPositionTracker.h"
 #include "PlaybackReporter.h"
 #include "PlaybackTimeline.h"
@@ -51,6 +52,7 @@ class PlayerController final : public QObject {
     friend struct AppleMediaControlsTestAccess;
     friend struct AppControllerTestAccess;
     friend struct PlayerControllerTestAccess;
+    friend struct PlayProblemTestAccess;
     friend struct LocalCommandServerTestAccess;
     Q_PROPERTY(bool visible READ visible NOTIFY visibleChanged)
     Q_PROPERTY(QVariantMap transportCapabilities READ transportCapabilities NOTIFY transportCapabilitiesChanged)
@@ -632,6 +634,7 @@ private:
     void failLoad(const QString& message);
     void updateBackgroundNetwork();
     void updateNetworkTransport();
+    void checkBrokenStream();
     double networkMediaBitrate() const;
     void logStreamingPerformance(qint64 inputBytesPerSecond);
     void synchronizeWindowFullscreen(mpv_handle *handle);
@@ -809,6 +812,8 @@ private:
     bool m_buffering = false;
     QTimer m_bufferingNoticeTimer;
     QElapsedTimer m_lastStall;
+    PlaybackFailurePolicy::StreamStall m_streamStall;
+    std::function<qint64()> m_stallClock;
     bool m_seeking = false;
     bool m_mpvSeeking = false;
     bool m_waitingForData = false;

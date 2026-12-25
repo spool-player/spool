@@ -22,6 +22,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 
 #include <clocale>
@@ -31,6 +34,23 @@
 // A Play the viewer asked for that cannot start explains itself once, by
 // name, and the reason stays with the title; anything else still toasts.
 using namespace Spool;
+
+namespace Spool {
+struct PlayProblemTestAccess {
+    static void setStallClock(PlayerController& player, std::function<qint64()> clock)
+    {
+        player.m_stallClock = std::move(clock);
+    }
+    static void pollNetwork(PlayerController& player)
+    {
+        player.updateNetworkTransport();
+    }
+    static void tickBrokenStream(PlayerController& player)
+    {
+        player.checkBrokenStream();
+    }
+};
+} // namespace Spool
 
 namespace {
 using SpoolTests::require;
@@ -93,7 +113,7 @@ public:
     QStringList toasts;
 
     // `languages`: each copy has English and French sound and English subtitles.
-    explicit Fixture(bool third = false, bool languages = false)
+    explicit Fixture(bool third = false, bool languages = false, bool loop = true, const QStringList& origins = {})
     {
         require(directory.isValid(), "play problem fixture directory");
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -104,12 +124,15 @@ public:
         auto capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
         capabilities.append(QStringLiteral("remoteTargets"));
         manifest.insert(QStringLiteral("capabilities"), capabilities);
+        if (!origins.isEmpty())
+            manifest.insert(QStringLiteral("origins"), QJsonArray::fromStringList(origins));
         package.files[QStringLiteral("manifest.json")] = QJsonDocument(manifest).toJson();
         package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
 export function createSource(configuration, host) {
     const log = [];
     let mode = configuration.mode;
+    let mediaUrl = configuration.media;
     let lookup = false;
     let resume = configuration.resume;
     let listing = true;
@@ -117,6 +140,8 @@ export function createSource(configuration, host) {
     let holding = false;
     let missing = false;
     const published = [];
+    const groupActions = [];
+    const reports = [];
     const remoteCommands = [];
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
@@ -156,9 +181,14 @@ export function createSource(configuration, host) {
         holdNext() { holding = true; return {}; },
         release() { if (release) release(); release = null; return {}; },
         groupJoin() { return {}; },
-        groupSend(args) { if (args.action === 'setQueue') published.push(args.itemIds.map(String)); return {}; },
+        groupSend(args) {
+            groupActions.push(args);
+            if (args.action === 'setQueue') published.push(args.itemIds.map(String));
+            return {};
+        },
         clock() { return {received: Date.now(), sent: Date.now()}; },
         setMissing(args) { missing = Boolean(args.missing); return {}; },
+        setUrl(args) { mediaUrl = String(args.url); return {}; },
         remoteTargets() {
             return {targets: [{id: 'tv', name: 'TV', detail: 'Fixture target', commands: ['play', 'stop'],
                 origins: [], queueEditing: 'none', customControls: false}]};
@@ -177,8 +207,9 @@ export function createSource(configuration, host) {
             }
             return answer();
         },
-        report() { return {}; },
-        stats() { return {held: release !== null, log: log, remoteCommands: remoteCommands, published: published}; }
+        report(args) { reports.push(args || {}); return {}; },
+        stats() { return {held: release !== null, log: log, remoteCommands: remoteCommands, published: published,
+            groupActions: groupActions, reports: reports}; }
     };
     function answer() {
         if (mode === 'unavailable')
@@ -188,16 +219,16 @@ export function createSource(configuration, host) {
         if (mode === 'invalid')
             return {unavailable: {code: 'Not A Code', severity: 'warning', summary: 'Shown nowhere.'}};
         if (mode === 'broken')
-            return {url: configuration.media + '.gone', playMethod: 'DirectPlay',
+            return {url: mediaUrl + '.gone', playMethod: 'DirectPlay',
                 streams: [{index: 0, type: 'Audio', codec: 'pcm_s16le', default: true}]};
         if (mode !== 'play')
             throw new Error(mode);
         if (configuration.languages)
-            return {url: configuration.media, playMethod: 'DirectPlay', streams: [
+            return {url: mediaUrl, playMethod: 'DirectPlay', streams: [
                 {index: 0, type: 'Audio', codec: 'flac', language: 'eng', default: true},
                 {index: 1, type: 'Audio', codec: 'flac', language: 'fra'},
                 {index: 2, type: 'Subtitle', codec: 'subrip', language: 'eng'}]};
-        return {url: configuration.media, playMethod: 'DirectPlay',
+        return {url: mediaUrl, playMethod: 'DirectPlay', sourceBitrate: 128000,
             streams: [{index: 0, type: 'Audio', codec: 'pcm_s16le', default: true}]};
     }
 }
@@ -220,6 +251,7 @@ export function createSource(configuration, host) {
                 { { QStringLiteral("module"), package.manifest.id }, { QStringLiteral("account"), QLatin1String(key) },
                     { QStringLiteral("group"), QLatin1String(key) }, { QStringLiteral("label"), QLatin1String(key) },
                     { QStringLiteral("detail"), QLatin1String(name) },
+                    { QStringLiteral("origins"), QVariantList(origins.cbegin(), origins.cend()) },
                     { QStringLiteral("configuration"),
                         QVariantMap { { QStringLiteral("copy"), QLatin1String(copy) },
                             { QStringLiteral("mode"), QLatin1String(mode) }, { QStringLiteral("media"), media },
@@ -237,8 +269,9 @@ export function createSource(configuration, host) {
         window = std::make_unique<NativeAppWindow>(QStringLiteral("play-problem-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
         QFile config(directory.filePath(QStringLiteral("mpv.conf")));
-        require(config.open(QIODevice::WriteOnly) && config.write("ao=null\nloop-file=inf\n") > 0,
-            "silent mpv config writes");
+        const QByteArray mpvConf
+            = loop ? QByteArrayLiteral("ao=null\nloop-file=inf\n") : QByteArrayLiteral("ao=null\n");
+        require(config.open(QIODevice::WriteOnly) && config.write(mpvConf) > 0, "silent mpv config writes");
         config.close();
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
@@ -1279,6 +1312,234 @@ void theFixOutlivesLaterRefusals()
     }
 }
 
+// Cases A (keeps breaking), B (server vanishes mid-film), C (server silent),
+// plus group playback: all open the 120 dialog with Try again from the same
+// place and another version where available, without marking watched or
+// advancing the queue.
+struct StreamOrigin {
+    enum class Mode { Normal, KeepBreaking };
+    QTcpServer server;
+    QByteArray body;
+    qint64 available = 0;
+    Mode mode = Mode::Normal;
+    struct Reply {
+        QPointer<QTcpSocket> socket;
+        qint64 next;
+        qint64 end;
+    };
+    QList<Reply> replies;
+
+    explicit StreamOrigin(const QString& path)
+    {
+        QFile file(path);
+        require(file.open(QIODevice::ReadOnly), "stream origin fixture opens");
+        body = file.readAll();
+        require(server.listen(QHostAddress::LocalHost), "stream origin listens");
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] { answer(socket); });
+        });
+    }
+    QString origin() const
+    {
+        return QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+    }
+    QString url() const
+    {
+        return origin() + QStringLiteral("/film.wav");
+    }
+    void answer(QTcpSocket *socket)
+    {
+        const QByteArray request = socket->readAll();
+        const qsizetype range = request.toLower().indexOf("range: bytes=");
+        const QList<QByteArray> bounds
+            = range < 0 ? QList<QByteArray> { "0", "" } : request.mid(range + 13).split('\r').first().split('-');
+        const qint64 first = bounds.at(0).toLongLong();
+        const qint64 end
+            = bounds.at(1).isEmpty() ? body.size() : qMin<qint64>(body.size(), bounds.at(1).toLongLong() + 1);
+        socket->write(
+            "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: audio/wav\r\nContent-Range: bytes "
+            + QByteArray::number(first) + '-' + QByteArray::number(end - 1) + '/' + QByteArray::number(body.size())
+            + "\r\nContent-Length: " + QByteArray::number(end - first) + "\r\n\r\n");
+        if (request.startsWith("HEAD"))
+            return;
+        if (mode == Mode::KeepBreaking) {
+            const qint64 chunk = qMin<qint64>(512, end - first);
+            if (chunk > 0)
+                socket->write(body.mid(first, chunk));
+            QTimer::singleShot(200, socket, [socket] { socket->disconnectFromHost(); });
+            return;
+        }
+        replies.append({ socket, first, end });
+        send(available);
+    }
+    void send(qint64 upTo)
+    {
+        available = qMax(available, upTo);
+        for (Reply& reply : replies) {
+            const qint64 end = qMin(reply.end, available);
+            if (reply.socket && reply.next < end) {
+                reply.socket->write(body.mid(reply.next, end - reply.next));
+                reply.next = end;
+            }
+        }
+    }
+    void dropAll()
+    {
+        for (const Reply& reply : std::as_const(replies))
+            if (reply.socket)
+                reply.socket->disconnectFromHost();
+        replies.clear();
+    }
+    void lose()
+    {
+        server.close();
+        for (const Reply& reply : std::as_const(replies))
+            if (reply.socket)
+                reply.socket->abort();
+        replies.clear();
+    }
+};
+
+void aStreamThatBreaksShowsTheDialog()
+{
+    constexpr qint64 secondBytes = 8000 * 2;
+    QTemporaryDir mediaDir;
+    require(mediaDir.isValid(), "stream fixture dir");
+    const QString wavPath = mediaDir.filePath(QStringLiteral("film.wav"));
+    require(writeSilentWav(wavPath, 120), "stream fixture wav");
+    enum class Case { KeepBreaking, Vanished, Silent };
+    for (const Case kind : { Case::KeepBreaking, Case::Vanished, Case::Silent }) {
+        StreamOrigin origin(wavPath);
+        StreamOrigin healthy(wavPath);
+        healthy.send(healthy.body.size());
+        Fixture f(false, false, false, { origin.origin(), healthy.origin() });
+        const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+        const QString b = f.hub->scoped(f.loft, QStringLiteral("b"));
+        f.findCopies("same film", a, 2);
+        origin.send(28 * secondBytes);
+        f.mode(f.den, "play");
+        f.configure(f.den, "setUrl", { { QStringLiteral("url"), origin.url() } });
+        qint64 clockMs = 10'000;
+        PlayProblemTestAccess::setStallClock(*f.player, [&] { return clockMs; });
+        // Queue a second item after the film to prove a break never advances.
+        bool watched = false, reachedEnd = false;
+        qint64 stoppedTicks = -1;
+        QObject::connect(f.player.get(), &PlayerController::playbackStopped, f.player.get(),
+            [&](const QString& id, qint64 ticks, bool w, bool end, quint64, bool) {
+                if (id == a) {
+                    stoppedTicks = ticks;
+                    watched = w;
+                    reachedEnd = end;
+                }
+            });
+        f.app->playItemIdFrom(a, 240'000'000, 1'000'000'000);
+        waitUntil([&] { return f.player->playbackStarted() && f.player->positionSeconds() > 24.3; }, "film plays");
+        // Append another item to the queue while playing.
+        f.app->addToQueueFromItem(QCoro::waitFor(f.hub->fetchItemDetails(b)));
+        require(f.app->playQueue()->count() == 2, "a next queue item is waiting");
+
+        if (kind == Case::KeepBreaking) {
+            origin.mode = StreamOrigin::Mode::KeepBreaking;
+            origin.dropAll();
+            waitUntil(
+                [&] {
+                    PlayProblemTestAccess::pollNetwork(*f.player);
+                    return f.player->buffering();
+                },
+                "case A buffers");
+            PlayProblemTestAccess::tickBrokenStream(*f.player);
+            const qint64 retriesAtStart
+                = f.player->networkMetrics().value(QStringLiteral("retry-attempts")).toLongLong();
+            clockMs += 30'000;
+            waitUntil(
+                [&] {
+                    PlayProblemTestAccess::pollNetwork(*f.player);
+                    return f.player->networkMetrics().value(QStringLiteral("retry-attempts")).toLongLong()
+                        >= retriesAtStart + 2;
+                },
+                "case A retries repeatedly while stalled");
+            clockMs += 30'000;
+            PlayProblemTestAccess::tickBrokenStream(*f.player);
+        } else if (kind == Case::Silent) {
+            waitUntil(
+                [&] {
+                    PlayProblemTestAccess::pollNetwork(*f.player);
+                    return f.player->buffering()
+                        && f.player->networkMetrics().value(QStringLiteral("received-bytes")).toLongLong() > 0;
+                },
+                "case C buffers silently");
+            PlayProblemTestAccess::tickBrokenStream(*f.player);
+            clockMs += 60'000;
+            PlayProblemTestAccess::tickBrokenStream(*f.player);
+        } else {
+            origin.lose();
+            waitUntil([&] { return !f.problem().isEmpty(); }, "case B opens the dialog");
+        }
+
+        waitUntil([&] { return !f.problem().isEmpty(); }, "broken stream opens the 120 dialog");
+        require(f.issue().value(QStringLiteral("code")).toString() == QStringLiteral("stream_broken")
+                && f.issue().value(QStringLiteral("summary")).toString()
+                    == QStringLiteral("The stream from Den Plex stopped coming through.")
+                && f.problem().value(QStringLiteral("retry")).toBool(),
+            "the dialog explains the broken stream with Try again");
+        require(f.otherSource().value(QStringLiteral("itemId")).toString() == b,
+            "another version is offered where the source has one");
+        require(!watched && !reachedEnd && stoppedTicks >= 240'000'000,
+            "the film is not marked watched and its place is kept");
+        require(f.app->playQueue()->currentItem().id == a && !f.player->sessionActive() && f.toasts.isEmpty(),
+            "the next queue item does not start and no duplicate toast appears");
+
+        // Try again (or Play from Loft on Case C) resumes from the same place.
+        if (kind == Case::Silent) {
+            f.app->playOtherSource();
+            f.playsAt(b, 23, 35, "Play from other version resumes from the same place");
+        } else {
+            f.configure(f.den, "setUrl", { { QStringLiteral("url"), healthy.url() } });
+            f.app->retryPlay();
+            f.playsAt(a, 23, 35, "Try again resumes from the same place");
+        }
+        require(f.problem().isEmpty(), "playing closes the dialog");
+        f.app->stopPlayback();
+        f.player->teardownMpv();
+    }
+
+    // Group playback: a broken stream releases the group (ignoreWait=true),
+    // opens the dialog for the viewer's Play, and offers no other account.
+    {
+        StreamOrigin origin(wavPath);
+        origin.send(4 * secondBytes);
+        Fixture f(false, false, false, { origin.origin() });
+        const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+        f.findCopies("same film", a, 2);
+        f.mode(f.den, "play");
+        f.configure(f.den, "setUrl", { { QStringLiteral("url"), origin.url() } });
+        f.joinGroup(f.den);
+        f.app->playItemId(a);
+        waitUntil([&] { return f.published(f.den) == 1; }, "group is given the title");
+        f.groupQueue(f.den, QStringLiteral("a"));
+        waitUntil([&] { return f.player->playbackStarted() && !f.app->playbackStarting(); }, "group plays the title");
+        // Unpause so the group is actively playing.
+        f.player->setPaused(false);
+        waitUntil([&] { return !f.player->paused() && f.player->positionSeconds() > 0.3; }, "group advances");
+        origin.lose();
+        waitUntil([&] { return !f.problem().isEmpty(); }, "group broken stream opens the dialog");
+        require(f.issue().value(QStringLiteral("code")).toString() == QStringLiteral("stream_broken")
+                && f.otherSource().isEmpty(),
+            "in a group no other account is offered");
+        const QVariantList actions = QCoro::waitFor(f.hub->call(f.den, QStringLiteral("stats")))
+                                         .value(QStringLiteral("groupActions"))
+                                         .toList();
+        const bool released = std::any_of(actions.cbegin(), actions.cend(), [](const QVariant& entry) {
+            const QVariantMap map = entry.toMap();
+            return map.value(QStringLiteral("action")).toString() == QLatin1String("ignoreWait")
+                && map.value(QStringLiteral("value")).toBool();
+        });
+        require(released, "a broken stream tells the group not to wait for this member");
+        f.player->teardownMpv();
+    }
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("play-problem")
@@ -1293,7 +1554,7 @@ SPOOL_TEST_MAIN("play-problem")
         containersExplainThemselves, onePlayAtATime, recoveryWaitsForTheDialog, signingInGoesOnWithThePlay,
         everyFailureHasOneAnswer, leavingThePageCallsThePlayOff, aCalledOffPlaySaysNothing, aPressUntilTheFirstPicture,
         aFailedSignInForgetsThePlay, aGroupPlaysFromItsOwnServer, oneMessageWhoeverAsked, tryAgainRepeatsWhatWasRefused,
-        theFixOutlivesLaterRefusals };
+        theFixOutlivesLaterRefusals, aStreamThatBreaksShowsTheDialog };
     for (const auto run : cases)
         run();
     std::cout << "play-problem: one explained answer per failed Play, kept until it no longer holds\n";

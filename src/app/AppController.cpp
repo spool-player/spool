@@ -652,6 +652,8 @@ AppController::AppController(
                 return;
             if (!m_activePlaybackLive && positionTicks > 0)
                 m_retryPositionTicks = positionTicks;
+            if (!m_activePlaybackLive)
+                prepareRetryAttempt(positionTicks);
             // A dropped live stream is rejoined at once if it had been
             // playing, and after a growing pause a few times if it keeps
             // dropping straight away, so a dead tuner cannot spin forever.
@@ -667,7 +669,7 @@ AppController::AppController(
                 resumable = true;
             }
             if (!resumable || inGroup()) {
-                streamFailed(tr("Playback was interrupted."));
+                streamFailed(QStringLiteral("stream_broken"));
                 return;
             }
             const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
@@ -775,6 +777,8 @@ AppController::AppController(
                 return;
             if (!m_activePlaybackLive && positionTicks > 0)
                 m_retryPositionTicks = positionTicks;
+            if (!m_activePlaybackLive)
+                prepareRetryAttempt(positionTicks);
             // A quality the server cannot deliver should cost the viewer the
             // quality, not the thing they were watching.
             if (restorePreviousQuality() && !syncPlayActive) {
@@ -2123,7 +2127,7 @@ void AppController::startQueuedPlayback()
                 || m_player->playbackItemId() != itemId)
                 return;
             if (m_player->playbackStarted()) {
-                endAttempt();
+                setStage(PlayAttempt::Stage::Playing);
             } else {
                 setStage(PlayAttempt::Stage::Opening);
                 setBusy(false);

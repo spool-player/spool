@@ -30,6 +30,7 @@ struct PlayAttempt {
         Grouping, // the group has been given the title and starts it for all
         Starting, // the server is asked for the stream
         Opening, // the player has it, and shows its own progress
+        Playing, // first picture arrived; kept so a broken stream explains itself
         SigningIn, // refused; goes on once its account is signed in again
     };
     // nullopt never leaves this device. A viewer's start keeps even the local
@@ -72,7 +73,7 @@ struct PlayAttempt {
 
     bool starting() const
     {
-        return stage != Stage::SigningIn;
+        return stage != Stage::SigningIn && stage != Stage::Playing;
     }
     // What plays now is not yet the item asked for.
     bool lookingUp() const

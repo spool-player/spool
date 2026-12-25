@@ -11,7 +11,41 @@ namespace {
     // frame by a second or two; a real cut-off lands well before this.
     constexpr double kEndToleranceSeconds = 2.0;
     constexpr double kResumeProgressSeconds = 30.0;
+    constexpr qint64 kStallTimeoutMs = 60'000;
+    constexpr qint64 kMinStallBreaks = 2;
+    constexpr double kMinProgressShare = 0.25;
+    constexpr double kFallbackBytesPerSecond = 16'000.0;
 } // namespace
+
+bool PlaybackFailurePolicy::StreamStall::update(qint64 nowMs, bool active, bool waiting, qint64 receivedBytes,
+    qint64 retryAttempts, qint64 failedRequests, double needBytesPerSecond)
+{
+    if (!active || !waiting) {
+        m_sinceMs = -1;
+        return false;
+    }
+    if (m_sinceMs < 0 || nowMs < m_sinceMs || receivedBytes < m_startBytes || retryAttempts < m_startRetries
+        || failedRequests < m_startFailed) {
+        m_sinceMs = m_lastByteMs = nowMs;
+        m_startBytes = m_lastBytes = receivedBytes;
+        m_startRetries = retryAttempts;
+        m_startFailed = failedRequests;
+        return false;
+    }
+    if (receivedBytes > m_lastBytes) {
+        m_lastBytes = receivedBytes;
+        m_lastByteMs = nowMs;
+    }
+    const qint64 waitedMs = nowMs - m_sinceMs;
+    if (waitedMs < kStallTimeoutMs)
+        return false;
+    if (nowMs - m_lastByteMs >= kStallTimeoutMs)
+        return true;
+    if (std::max(retryAttempts - m_startRetries, failedRequests - m_startFailed) < kMinStallBreaks)
+        return false;
+    const double needBps = needBytesPerSecond > 0.0 ? needBytesPerSecond : kFallbackBytesPerSecond;
+    return static_cast<double>(receivedBytes - m_startBytes) < needBps * (waitedMs / 1000.0) * kMinProgressShare;
+}
 
 PlaybackFailurePolicy::FileEnd PlaybackFailurePolicy::classifyFileEnd(
     bool failed, int mpvReason, double positionSeconds, double durationSeconds, bool played)

@@ -111,5 +111,86 @@ SPOOL_TEST_MAIN("playback-failure-policy")
             && fallback.subtitleStreamIndex == 7,
         "fallback should preserve queue and selected stream state");
 
+    using Stall = PlaybackFailurePolicy::StreamStall;
+    const auto update
+        = [](Stall& stall, qint64 nowMs, qint64 bytes, qint64 retries, bool waiting = true, bool active = true) {
+              return stall.update(nowMs, active, waiting, bytes, retries, retries, 225'000.0);
+          };
+
+    // Case A: server sends a little, breaks off repeatedly, no new picture for 60 s.
+    {
+        Stall stall;
+        require(!update(stall, 0, 100'000, 0), "waiting starts");
+        require(!update(stall, 20'000, 116'384, 1), "first break is too early");
+        require(!update(stall, 40'000, 132'768, 2), "40 s is still within the grace window");
+        require(!update(stall, 59'000, 149'152, 3), "just under 60 s does not fire");
+        require(update(stall, 60'000, 149'152, 3), "repeated breaks with tiny bytes fire at 60 s");
+    }
+
+    // Case C: server stays silent for 60 s (zero bytes arriving).
+    {
+        Stall stall;
+        require(!update(stall, 0, 500'000, 0), "silence starts");
+        require(!update(stall, 40'000, 500'000, 2), "40 s silent does not fire");
+        require(!update(stall, 59'999, 500'000, 3), "under 60 s silent does not fire");
+        require(update(stall, 60'000, 500'000, 3), "60 s silent fires");
+    }
+
+    // Never: slow but steady link (0 breaks, bytes keep arriving even below bitrate).
+    {
+        Stall stall;
+        qint64 bytes = 100'000;
+        for (qint64 t = 0; t <= 120'000; t += 1000, bytes += 15'000)
+            require(!update(stall, t, bytes, 0), "a slow steady link never fires");
+    }
+
+    // Never: breaks once, then steady.
+    {
+        Stall stall;
+        require(!update(stall, 0, 100'000, 0), "start");
+        require(!update(stall, 5'000, 110'000, 1), "one break");
+        for (qint64 t = 10'000; t <= 120'000; t += 5000)
+            require(!update(stall, t, 110'000 + t * 2, 1), "a single break never fires");
+    }
+
+    // Never: enough bytes compared with what the film needs, even with retries.
+    {
+        Stall stall;
+        require(!update(stall, 0, 0, 0), "start");
+        require(!update(stall, 30'000, 2'000'000, 1), "halfway");
+        require(!update(stall, 60'000, 4'000'000, 2), "arrived >= 25% of need does not fire");
+    }
+
+    // Never: 40 s gone, then picture resumes.
+    {
+        Stall stall;
+        require(!update(stall, 0, 500'000, 0), "start");
+        require(!update(stall, 40'000, 500'000, 2), "40 s gone");
+        require(!update(stall, 41'000, 1'000'000, 2, false), "resumed playback resets the wait");
+        require(!update(stall, 65'000, 1'000'000, 2, true), "a later wait starts from zero");
+    }
+
+    // Never: paused, background, live, or local (active == false) resets the wait.
+    {
+        Stall stall;
+        require(!update(stall, 0, 500'000, 0), "start");
+        require(!update(stall, 55'000, 500'000, 3), "nearly 60 s");
+        require(!update(stall, 56'000, 500'000, 3, true, false), "inactive resets");
+        require(!update(stall, 120'000, 500'000, 5, true, false), "stays quiet while inactive");
+        require(!update(stall, 121'000, 500'000, 5, true, true), "re-anchors when active again");
+        require(!update(stall, 180'000, 500'000, 5, true, true), "still under 60 s after resuming");
+        require(update(stall, 181'000, 500'000, 5, true, true), "fires 60 s after becoming active again");
+    }
+
+    // Never: sought by hand a moment ago (reset() clears the anchor).
+    {
+        Stall stall;
+        require(!update(stall, 0, 500'000, 0), "start");
+        require(!update(stall, 55'000, 500'000, 3), "nearly 60 s");
+        stall.reset();
+        require(!update(stall, 56'000, 500'000, 3), "seek re-anchors");
+        require(!update(stall, 70'000, 500'000, 4), "14 s after a seek does not fire");
+    }
+
     return EXIT_SUCCESS;
 }
