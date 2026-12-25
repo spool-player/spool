@@ -142,7 +142,8 @@ RenderBenchmark::RenderBenchmark(RenderBenchmarkHooks hooks, RouterController *r
         // QWindow::requestUpdate() does not dirty a clean Qt Quick scene graph,
         // so a content_ready mark that raced an in-flight frame can stall until
         // timeout. Keep empty routes untouched; only cards mode forces update().
-        if (m_cardsMode && (m_awaitingSample || m_routeReadyActive.load(std::memory_order_acquire)))
+        if (m_cardsMode
+            && (m_awaitingSample || m_enteringRowWalk || m_routeReadyActive.load(std::memory_order_acquire)))
             m_window->update();
         else
             m_window->requestUpdate();
