@@ -63,6 +63,8 @@ FocusScope {
     property string focusZone: "timeline"
     property int actionIndex: 1
     property string menuKind: ""
+    onMenuKindChanged: if (menuKind.length === 0)
+                           menuOrigin = noMenuOrigin
     property var jumpTime: [0, 0, 0]
     property int firstDigit: -1
     readonly property int timeRows: jumpTime.length
@@ -91,9 +93,14 @@ FocusScope {
     readonly property var subtitleSettings: subtitleSettingsLoader.item
     property bool queuePanelVisible: false
     property bool chaptersPanelVisible: false
-    property int chapterMenuRow: -1
-    // The settings row an open menu came from, for Back; -1 when it opened alone.
-    property int parentMenuRow: -1
+    // What Back returns to from the open menu: the settings row it came from,
+    // by its action, and the chapter chosen in the list the settings covered.
+    // It ends with the menu.
+    readonly property var noMenuOrigin: ({
+                                             "action": "",
+                                             "chapter": -1
+                                         })
+    property var menuOrigin: noMenuOrigin
     // Reconnecting can end the session before the replacement stream starts.
     // Only restore focus for that item, never for the next queue entry.
     property string retryChapterItem: ""
@@ -904,7 +911,9 @@ FocusScope {
         return false
     }
 
-    function openMenu(kind) {
+    function openMenu(kind, origin) {
+        // Settings can be opened beside Chapters.
+        const covered = chaptersPanelVisible && (kind === "debug" || kind === "quality") ? chaptersPanel.currentRow : -1
         if (syncPlayMenuOpen)
             chrome.closeSyncPlayMenu()
         if (kind === "quality" || (kind === "debug" && ProviderCapabilities.streamQuality))
@@ -914,20 +923,17 @@ FocusScope {
             sourceOptions = Sources.sourceNames(App.playingItemId)
             sourceOptionsRequest = Sources.requestSourceChoices(App.playingItemId)
         }
-        // Settings can be opened beside Chapters. Keep the viewer's row
-        // through its quality submenu as well as the subsequent reload.
-        if (chaptersPanelVisible && (kind === "debug" || kind === "quality"))
-            chapterMenuRow = chaptersPanel.currentRow
-        else if (kind !== "quality")
-            chapterMenuRow = -1
         if (kind === "goTo") {
             const at = Math.floor(positionSeconds())
             jumpTime = [Math.floor(at / 3600), Math.floor(at / 60) % 60, at % 60].slice(player.durationSeconds >= 3600
                                                                                         ? 0 : 1)
             firstDigit = -1
         }
-        parentMenuRow = -1
         menuKind = kind
+        menuOrigin = origin || {
+            "action": "",
+            "chapter": covered
+        }
         queuePanel.cancelReorder(true)
         queuePanelVisible = false
         browsePanelVisible = false
@@ -974,10 +980,10 @@ FocusScope {
             showControls(focusZone)
             return
         }
+        const chapter = menuOrigin.chapter
         menuKind = ""
-        if (chapterMenuRow >= 0 && chaptersAvailable) {
-            openChaptersPanel(chapterMenuRow)
-            chapterMenuRow = -1
+        if (chapter >= 0 && chaptersAvailable) {
+            openChaptersPanel(chapter)
             return
         }
         showControls(focusZone)
@@ -985,15 +991,16 @@ FocusScope {
 
     // One level back: from a menu the settings opened to the row that opened it.
     function leaveMenu() {
-        const row = parentMenuRow
-        const chapterRow = chapterMenuRow
-        if (row < 0) {
+        const origin = menuOrigin
+        if (origin.action.length === 0) {
             closeMenu()
             return
         }
-        openMenu("debug")
-        chapterMenuRow = chapterRow
-        chrome.resetMenu(row)
+        openMenu("debug", {
+                     "action": "",
+                     "chapter": origin.chapter
+                 })
+        chrome.resetMenu(Math.max(0, debugOptions.findIndex(option => option.action === origin.action)))
     }
 
     function activateMenuItem(index) {
@@ -1052,10 +1059,13 @@ FocusScope {
                     playQueue.shuffled = !playQueue.shuffled
                 return
             }
+            const origin = {
+                "action": action,
+                "chapter": menuOrigin.chapter
+            }
             menuKind = ""
             if (action === "goTo" && canSeek && !liveStream) {
-                openMenu(action)
-                parentMenuRow = index
+                openMenu(action, origin)
                 return
             }
             if (action === "beginning" && canSeek && !liveStream) {
@@ -1080,13 +1090,11 @@ FocusScope {
                 return
             }
             if (action === "quality" || action === "source" || action === "picture" || action === "secondary") {
-                openMenu(action)
-                parentMenuRow = index
+                openMenu(action, origin)
                 return
             }
             if (action === "repeat" || (action === "sleep" && !syncPlayActive)) {
-                openMenu(action)
-                parentMenuRow = index
+                openMenu(action, origin)
                 return
             }
             if (action === "sleep")
@@ -1270,7 +1278,11 @@ FocusScope {
     }
 
     function closeChaptersPanel() {
-        chapterMenuRow = -1
+        // The film may have lost its chapters under an open menu.
+        menuOrigin = {
+            "action": menuOrigin.action,
+            "chapter": -1
+        }
         if (!chaptersPanelVisible)
             return
         chaptersPanelVisible = false
@@ -1746,7 +1758,6 @@ FocusScope {
         queuePanelVisible = false
         browsePanelLoaded = false
         focusZone = visible && retryButtonVisible ? "errorRetry" : defaultZone
-        chapterMenuRow = -1
         chaptersPanelVisible = false
         actionIndex = pauseActionIndex
         controlsVisible = visible
