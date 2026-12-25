@@ -204,6 +204,11 @@ private:
     StateFile openList();
     // Empty unless the saved list is locked.
     QString lockedNotice() const;
+    // The one window with the transfers lock goes on with unfinished downloads.
+    // The others leave those alone, and one takes over when it is gone.
+    bool ownsTransfers();
+    // Only that window may change this download.
+    bool elsewhere(const Job& job) const;
     void restore();
     // The job already holding this file, if one is underway or complete.
     std::shared_ptr<Job> liveJobFor(
@@ -212,8 +217,10 @@ private:
     static QString defaultDestination();
     QPointer<SourceHub> m_sources;
     QString m_dataRoot;
-    // Held by the one window that goes on with unfinished downloads.
     QLockFile m_transfers;
+    bool m_owner = false;
+    // Runs until this window owns the transfers and its last change is saved.
+    QTimer *m_tryAgain;
     QJsonObject m_saved;
     QString m_destination;
     QString m_problem;

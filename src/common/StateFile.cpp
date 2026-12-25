@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QSaveFile>
 
 namespace Spool {
 
@@ -34,20 +35,42 @@ namespace {
 
 StateFile StateFile::open(const QString& path, int newestVersion, int unversioned)
 {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    const auto lock = std::make_shared<QLockFile>(path + QStringLiteral(".lock"));
+    // Only a lock whose window is gone is stale, however long one has stood still.
+    lock->setStaleLockTime(0);
+    const bool held = lock->tryLock(2000);
+    StateFile file = read(path, newestVersion, unversioned);
+    if (!held) {
+        qWarning() << "state: in use by another window:" << QFileInfo(path).fileName();
+        return file;
+    }
+    if (file.m_damaged) {
+        const bool moved = setAside(path);
+        qWarning() << "state: unreadable," << (moved ? "set aside:" : "left unchanged:") << QFileInfo(path).fileName();
+        file.status = moved ? Status::Missing : Status::Unavailable;
+    }
+    file.m_path = path;
+    file.m_lock = lock;
+    return file;
+}
+
+StateFile StateFile::read(const QString& path, int newestVersion, int unversioned)
+{
     const QString name = QFileInfo(path).fileName();
     QFile file(path);
     if (!file.exists())
         return {};
     if (!file.open(QIODevice::ReadOnly)) {
         qWarning() << "state: left unchanged, could not be opened:" << name;
-        return { Status::Unavailable, {} };
+        return { Status::Unavailable };
     }
     QJsonObject root;
     if (file.size() <= MaxSize) {
         const QByteArray data = file.readAll();
         if (file.error() != QFileDevice::NoError) {
             qWarning() << "state: left unchanged, could not be read:" << name;
-            return { Status::Unavailable, {} };
+            return { Status::Unavailable };
         }
         root = QJsonDocument::fromJson(data).object();
     }
@@ -57,22 +80,22 @@ StateFile StateFile::open(const QString& path, int newestVersion, int unversione
     const double version = saved.isUndefined() && !root.isEmpty() ? unversioned : saved.toDouble();
     if (version > newestVersion) {
         qWarning() << "state: left unchanged, from a newer version:" << name;
-        return { Status::Newer, {} };
+        return { Status::Newer };
     }
     if (version >= 1)
         return { Status::Ready, root };
-    const bool moved = setAside(path);
-    qWarning() << "state: unreadable," << (moved ? "set aside:" : "left unchanged:") << name;
-    return { moved ? Status::Missing : Status::Unavailable, {} };
+    StateFile damaged { Status::Unavailable };
+    damaged.m_damaged = true;
+    return damaged;
 }
 
-std::unique_ptr<QLockFile> StateFile::lock(const QString& path)
+bool StateFile::save(const QJsonObject& changed) const
 {
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    auto lock = std::make_unique<QLockFile>(path + QStringLiteral(".lock"));
-    if (!lock->tryLock(2000) && lock->error() == QLockFile::LockFailedError)
-        qWarning() << "state: saving without a lock:" << QFileInfo(path).fileName();
-    return lock;
+    const QByteArray data = QJsonDocument(changed).toJson(QJsonDocument::Compact);
+    QSaveFile file(m_path);
+    return m_lock && data.size() <= MaxSize && file.open(QIODevice::WriteOnly)
+        && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) && file.write(data) == data.size()
+        && file.commit();
 }
 
 } // namespace Spool

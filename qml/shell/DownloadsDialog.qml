@@ -127,6 +127,8 @@ OverlayDialog {
     // What a tap on a title does: the one thing its state asks for.
     function activateJob(job) {
         const phase = DownloadStatus.phase(job)
+        if (job.elsewhere)
+            return
         if (phase === "paused")
             root.downloads.resume(job.id)
         else if (phase === "failed" || job.state === "cancelled")
@@ -164,8 +166,8 @@ OverlayDialog {
     }
 
     function summary() {
-        const running = jobs.filter(job => job.state === "preparing" || job.state === "downloading").length
-        const waiting = jobs.filter(job => job.state === "queued").length
+        const running = unfinishedJobs.filter(job => job.state === "preparing" || job.state === "downloading").length
+        const waiting = unfinishedJobs.filter(job => job.state === "queued").length
         const kept = jobs.filter(job => DownloadStatus.phase(job) === "done" && !job.missing).reduce((sum, job) => sum
                                                                                                                    + Number(job.received),
         0)
@@ -210,6 +212,8 @@ OverlayDialog {
 
     function statusText(job) {
         const received = Format.bytes(job.received)
+        if (job.elsewhere)
+            return DownloadStatus.waiting(job)
         switch (job.state) {
         case "queued":
             return DownloadStatus.waiting(job) || "Waiting"
@@ -598,7 +602,8 @@ OverlayDialog {
             required property bool headed
             required property var record
             readonly property var modelData: record
-            readonly property bool active: modelData.state === "preparing" || modelData.state === "downloading"
+            readonly property bool active: !modelData.elsewhere && (modelData.state === "preparing" || modelData.state
+                                                                    === "downloading")
             readonly property bool unknown: active && (modelData.state === "preparing" || Number(modelData.total) <= 0)
             // The button beside the row is not part of it: each has its own taps.
             width: list.width - (root.rowMenus && !section ? rowMenuButton.width : 0)

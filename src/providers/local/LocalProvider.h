@@ -130,7 +130,8 @@ private:
 #endif
     };
     static ScanResult scanFolders(const QStringList& folders, const QVariantList& downloads, const QString& stateRoot);
-    static bool saveStates(const QString& stateRoot, const QJsonObject& states);
+    // Returns what was not saved.
+    static QJsonObject saveStates(const QString& stateRoot, const QJsonObject& states);
     static void restoreState(MovieItem& item, const QJsonObject& state);
     // Watch and poll scans announce only real changes; explicit rescans always do.
     void startScan(bool announce);
@@ -139,7 +140,7 @@ private:
     bool setRecords(ScanResult result);
     void persistState(const Record& record);
     void savePendingStates();
-    void saveFailed();
+    void saved(const QJsonObject& failed);
     const Record *record(const QString& itemId) const;
     Record *record(const QString& itemId);
     std::vector<MovieItem> items(int startIndex, int limit) const;
@@ -155,7 +156,6 @@ private:
     QHash<QString, size_t> m_index;
     QJsonObject m_states;
     QJsonObject m_pendingStates;
-    QJsonObject m_savingStates;
     bool m_saveFailed = false;
 #ifdef Q_OS_WIN
     struct WindowsWatch;
@@ -169,7 +169,7 @@ private:
     QTimer m_pollTimer;
     QTimer m_saveTimer;
     QFutureWatcher<ScanResult> *m_scanWatcher = nullptr;
-    QFutureWatcher<bool> m_saveWatcher;
+    QFutureWatcher<QJsonObject> m_saveWatcher;
     bool m_rescanPending = false;
     bool m_announceScan = false;
     bool m_scanStarted = false;

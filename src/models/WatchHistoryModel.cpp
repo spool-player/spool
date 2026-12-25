@@ -2,13 +2,8 @@
 
 #include "../media/MediaTypes.h"
 
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
-#include <QSaveFile>
 #include <QTimeZone>
 
 #include <algorithm>
@@ -157,22 +152,22 @@ void WatchHistoryModel::record(const QString& accountId, const MovieItem& item, 
     entry.completed = completed;
     entry.watchedAt = watchedAt.toUTC();
 
-    const auto lock = StateFile::lock(m_filePath);
-    auto entries = latest();
-    const auto previous
-        = std::ranges::find_if(entries, [&](const Entry& old) { return old.matches(accountId, item.id); });
-    if (previous != entries.end()) {
-        if (previous->watchedAt > entry.watchedAt)
-            return;
-        // A short replay does not revoke completion. That's an explicit edit.
-        entry.completed |= previous->completed;
-        entries.erase(previous);
-    }
-    const auto insertion = std::ranges::lower_bound(entries, entry.watchedAt, std::greater {}, &Entry::watchedAt);
-    entries.insert(insertion, std::move(entry));
-    if (entries.size() > MaxEntries)
-        entries.resize(MaxEntries);
-    replace(std::move(entries));
+    edit([&](std::vector<Entry>& entries) {
+        const auto previous
+            = std::ranges::find_if(entries, [&](const Entry& old) { return old.matches(accountId, item.id); });
+        if (previous != entries.end()) {
+            if (previous->watchedAt > entry.watchedAt)
+                return false;
+            // A short replay does not revoke completion. That's an explicit edit.
+            entry.completed |= previous->completed;
+            entries.erase(previous);
+        }
+        const auto insertion = std::ranges::lower_bound(entries, entry.watchedAt, std::greater {}, &Entry::watchedAt);
+        entries.insert(insertion, std::move(entry));
+        if (entries.size() > MaxEntries)
+            entries.resize(MaxEntries);
+        return true;
+    });
 }
 
 std::optional<qint64> WatchHistoryModel::resumePosition(const QString& accountId, const QString& itemId) const
@@ -187,45 +182,38 @@ std::optional<qint64> WatchHistoryModel::resumePosition(const QString& accountId
 
 void WatchHistoryModel::remove(const QString& accountId, const QString& itemId)
 {
-    if (!accountVisible(accountId))
-        return;
-    const auto lock = StateFile::lock(m_filePath);
-    auto entries = latest();
-    if (std::erase_if(entries, [&](const Entry& entry) { return entry.matches(accountId, itemId); }))
-        replace(std::move(entries));
+    if (accountVisible(accountId))
+        edit([&](std::vector<Entry>& entries) {
+            return std::erase_if(entries, [&](const Entry& entry) { return entry.matches(accountId, itemId); }) > 0;
+        });
 }
 
 bool WatchHistoryModel::clearAccount(const QString& accountId)
 {
-    const auto lock = StateFile::lock(m_filePath);
-    auto entries = latest();
-    const bool found = std::erase_if(entries, [&](const Entry& entry) { return entry.accountId == accountId; });
-    return (!found || replace(std::move(entries))) && !locked();
+    return edit([&](std::vector<Entry>& entries) {
+        return std::erase_if(entries, [&](const Entry& entry) { return entry.accountId == accountId; }) > 0;
+    }) && !locked();
 }
 
 void WatchHistoryModel::clearAll()
 {
-    if (!m_entries.empty())
-        replace({});
+    edit([](std::vector<Entry>& entries) { return !std::exchange(entries, {}).empty(); });
 }
 
 void WatchHistoryModel::setCompleted(const QString& accountId, const QString& itemId, bool completed)
 {
     if (!accountVisible(accountId))
         return;
-    const auto lock = StateFile::lock(m_filePath);
-    auto entries = latest();
-    for (auto& entry : entries) {
-        if (!entry.matches(accountId, itemId))
-            continue;
-        if (entry.completed == completed && (completed || entry.positionTicks == 0))
-            return;
-        entry.completed = completed;
+    edit([&](std::vector<Entry>& entries) {
+        const auto entry
+            = std::ranges::find_if(entries, [&](const Entry& held) { return held.matches(accountId, itemId); });
+        if (entry == entries.end() || (entry->completed == completed && (completed || entry->positionTicks == 0)))
+            return false;
+        entry->completed = completed;
         if (!completed)
-            entry.positionTicks = 0;
-        replace(std::move(entries));
-        return;
-    }
+            entry->positionTicks = 0;
+        return true;
+    });
 }
 
 void WatchHistoryModel::rebuildRows()
@@ -240,9 +228,17 @@ void WatchHistoryModel::rebuildRows()
     }
 }
 
-bool WatchHistoryModel::replace(std::vector<Entry> entries)
+bool WatchHistoryModel::edit(const std::function<bool(std::vector<Entry>&)>& change)
 {
-    if (!save(entries)) {
+    const StateFile file = StateFile::open(m_filePath, historyVersion);
+    auto entries = locked() || file.status != StateFile::Status::Ready ? m_entries : entriesOf(file.root);
+    if (!change(entries))
+        return true;
+    // Unreadable for a moment is not locked: the next save tries again.
+    if (!locked() && file.status != StateFile::Status::Unavailable)
+        m_fileStatus = file.status;
+    // Locked, it is kept in memory only.
+    if (!locked() && (file.status == StateFile::Status::Unavailable || !file.save(documentOf(entries)))) {
         emit saveFailed();
         return false;
     }
@@ -257,12 +253,6 @@ bool WatchHistoryModel::replace(std::vector<Entry> entries)
     endResetModel();
     emit countChanged();
     return true;
-}
-
-std::vector<WatchHistoryModel::Entry> WatchHistoryModel::latest() const
-{
-    const StateFile file = StateFile::open(m_filePath, historyVersion);
-    return locked() || file.status != StateFile::Status::Ready ? m_entries : entriesOf(file.root);
 }
 
 std::vector<WatchHistoryModel::Entry> WatchHistoryModel::entriesOf(const QJsonObject& root)
@@ -308,17 +298,8 @@ bool WatchHistoryModel::locked() const
     return m_fileStatus == StateFile::Status::Newer || m_fileStatus == StateFile::Status::Unavailable;
 }
 
-bool WatchHistoryModel::save(const std::vector<Entry>& entries)
+QJsonObject WatchHistoryModel::documentOf(const std::vector<Entry>& entries)
 {
-    if (!locked()) {
-        const StateFile::Status now = StateFile::open(m_filePath, historyVersion).status;
-        // Busy for a moment, not locked: the next save tries again.
-        if (now == StateFile::Status::Unavailable)
-            return false;
-        m_fileStatus = now;
-    }
-    if (locked())
-        return true; // Kept in memory only; replace() says so.
     QJsonArray rows;
     for (const Entry& entry : entries) {
         rows.append(QJsonObject { { QStringLiteral("accountId"), entry.accountId },
@@ -329,15 +310,7 @@ bool WatchHistoryModel::save(const std::vector<Entry>& entries)
             { QStringLiteral("durationTicks"), entry.durationTicks }, { QStringLiteral("completed"), entry.completed },
             { QStringLiteral("watchedAt"), entry.watchedAt.toMSecsSinceEpoch() } });
     }
-    const auto bytes = QJsonDocument(
-        QJsonObject { { QStringLiteral("version"), historyVersion },
-            { QStringLiteral("entries"),
-                rows } }).toJson(QJsonDocument::Compact);
-    if (bytes.size() > StateFile::MaxSize || !QDir().mkpath(QFileInfo(m_filePath).absolutePath()))
-        return false;
-    QSaveFile file(m_filePath);
-    return file.open(QIODevice::WriteOnly) && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
-        && file.write(bytes) == bytes.size() && file.commit();
+    return { { QStringLiteral("version"), historyVersion }, { QStringLiteral("entries"), rows } };
 }
 
 } // namespace Spool

@@ -141,7 +141,7 @@ void LibraryListModel::forgetLibraries(const std::function<bool(const QString&)>
     }
 }
 
-void LibraryListModel::saveOrder() const
+void LibraryListModel::saveOrder(bool moved) const
 {
     // Retain slots for temporarily disconnected accounts, including hidden
     // libraries, so reconnecting cannot lose their order.
@@ -155,7 +155,7 @@ void LibraryListModel::saveOrder() const
     // Another instance may have changed the order since this list loaded.
     // Fill only visible slots in the latest saved order.
     QSet<QString> visible;
-    for (const auto index : m_visibleIndices)
+    for (const auto index : moved ? m_visibleIndices : std::vector<size_t>())
         visible.insert(m_libraries[index].id);
     size_t next = 0;
     for (QString& id : order) {
@@ -203,7 +203,7 @@ bool LibraryListModel::hideLibrary(const QString& libraryId)
         if (m_libraries[m_visibleIndices[static_cast<size_t>(row)]].id != libraryId)
             continue;
         // Snapshot the full order before hiding, even if it was never moved.
-        saveOrder();
+        saveOrder(false);
         beginRemoveRows({}, row, row);
         setHidden(libraryId, true);
         m_visibleIndices.erase(m_visibleIndices.begin() + row);

@@ -429,6 +429,24 @@ QString applyChanges(const QString& saved, const QString& before, const QString&
     merged.insert(filters,
         SavedChanges::apply(
             there.value(filters).toArray(), old.value(filters).toArray(), here.value(filters).toArray()));
+    // A stack changed here may name a chain removed there, or the other way round.
+    QStringList chains;
+    for (const auto& filter : merged.value(filters).toArray())
+        chains.append(filter[QStringLiteral("id")].toString());
+    const auto prune = [&chains](QJsonValueRef stack) {
+        auto rows = stack.toArray();
+        for (auto row = rows.begin(); row != rows.end();)
+            row = chains.contains((*row).toObject()[QStringLiteral("id")].toString()) ? row + 1 : rows.erase(row);
+        stack = rows;
+    };
+    prune(merged[QStringLiteral("default")]);
+    auto outputs = merged.value(QStringLiteral("outputs")).toObject();
+    for (QJsonValueRef output : outputs) {
+        auto changed = output.toObject();
+        prune(changed[QStringLiteral("stack")]);
+        output = changed;
+    }
+    merged.insert(QStringLiteral("outputs"), outputs);
     QString error;
     const auto profile = decodeProfile(QString::fromUtf8(QJsonDocument(merged).toJson(QJsonDocument::Compact)), error);
     return profile ? encodeProfile(*profile) : now;

@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QSet>
 
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -95,11 +96,11 @@ private:
     };
 
     static std::vector<Entry> entriesOf(const QJsonObject& root);
-    // What an edit starts from: another window may have saved since this one.
-    std::vector<Entry> latest() const;
-    bool save(const std::vector<Entry>& entries);
+    static QJsonObject documentOf(const std::vector<Entry>& entries);
     bool locked() const;
-    bool replace(std::vector<Entry> entries);
+    // Changes what is saved now: another window may have saved since this one.
+    // `change` says whether there is anything to save. False when that failed.
+    bool edit(const std::function<bool(std::vector<Entry>&)>& change);
     void rebuildRows();
     bool accountVisible(const QString& account) const;
 

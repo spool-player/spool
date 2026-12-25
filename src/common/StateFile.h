@@ -5,6 +5,7 @@
 #include <QString>
 
 #include <memory>
+#include <utility>
 
 namespace Spool {
 
@@ -22,26 +23,34 @@ struct StateFile {
     Status status = Status::Missing;
     QJsonObject root;
 
-    // The store must not write its file for the rest of the session.
-    bool locked() const
+    StateFile(Status found = Status::Missing, QJsonObject saved = {})
+        : status(found)
+        , root(std::move(saved))
     {
-        return status == Status::Newer || status == Status::Unavailable;
     }
 
     // Far more than any list Spool writes: 20,000 downloads take about 60 MB.
     static constexpr qint64 MaxSize = 256 * 1024 * 1024;
     static constexpr int MaxSetAside = 3;
 
-    // Reads path, whose "version" may be 1 to newestVersion. A file that is not
-    // such a document is renamed "<name>.unreadable-<UTC time>". Call it again
-    // before each write: another Spool may have saved in the meantime.
-    // unversioned is the version of a document without one, for a store that
-    // was written before it had versions; 0 means there is no such document.
+    // Reads path, whose "version" may be 1 to newestVersion. unversioned is the
+    // version of a document without one, for a store that was written before it
+    // had versions; 0 means there is no such document.
+    static StateFile read(const QString& path, int newestVersion, int unversioned = 0);
+
+    // The same to change it: as long as this object lives, no other window can.
+    // A file that is not such a document is renamed "<name>.unreadable-<UTC
+    // time>". Open it again for each save: another Spool may have saved since.
     static StateFile open(const QString& path, int newestVersion, int unversioned = 0);
 
-    // Hold it from open() to the end of the write, so that no other window
-    // saves in between. Where it cannot be had, the save goes on without it.
-    static std::unique_ptr<QLockFile> lock(const QString& path);
+    // Fails also while another window holds the file: keep the change then, and
+    // try again.
+    bool save(const QJsonObject& changed) const;
+
+private:
+    bool m_damaged = false;
+    QString m_path;
+    std::shared_ptr<QLockFile> m_lock;
 };
 
 } // namespace Spool

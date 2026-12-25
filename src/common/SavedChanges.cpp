@@ -19,7 +19,9 @@ QJsonObject apply(QJsonObject saved, const QJsonObject& before, const QJsonObjec
         auto value = now.value(key);
         if (value == before.value(key))
             continue;
-        if (const auto held = saved.value(key); nested && held.isObject() && (value.isObject() || value.isUndefined()))
+        // An entry another window took out gets only the fields that changed here.
+        if (const auto held = saved.value(key);
+            nested && (value.isObject() || value.isUndefined()) && (held.isObject() || before.value(key).isObject()))
             value = apply(held.toObject(), before.value(key).toObject(), value.toObject(), true);
         if (value.isUndefined() || (value.isObject() && !now.contains(key) && value.toObject().isEmpty()))
             saved.remove(key);

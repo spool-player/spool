@@ -14,13 +14,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
-#include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -153,9 +151,16 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     m_destination = defaultDestination();
     QDir().mkpath(m_dataRoot);
     m_transfers.setStaleLockTime(0);
-    restore();
-    m_saved = list();
-    updateMarks();
+    m_tryAgain = new QTimer(this);
+    m_tryAgain->setSingleShot(true);
+    m_tryAgain->setInterval(3000);
+    connect(m_tryAgain, &QTimer::timeout, this, [this] {
+        if (list() != m_saved)
+            persist();
+        ownsTransfers();
+    });
+    if (!ownsTransfers())
+        restore();
     connect(m_androidStorage, &AndroidDownloadStorage::folderSelected, this, &DownloadManager::setDestination);
     connect(m_androidStorage, &AndroidDownloadStorage::problem, this, [this](const QString& problem) {
         m_problem = problem;
@@ -174,8 +179,6 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
         if (guard)
             startQueued();
     });
-    // What the last session left unfinished goes on as soon as its account runs.
-    QTimer::singleShot(0, this, &DownloadManager::startQueued);
 }
 DownloadManager::~DownloadManager()
 {
@@ -277,6 +280,7 @@ QVariantList DownloadManager::jobs() const
                 job->gone              ? QStringLiteral("file")
                     : job->unavailable ? QStringLiteral("drive")
                                        : QString() },
+            { QStringLiteral("elsewhere"), elsewhere(*job) },
             { QStringLiteral("error"),
                 job->gone              ? tr("The file is no longer on this device.")
                     : job->unavailable ? tr("Drive not connected or file unavailable.")
@@ -454,7 +458,12 @@ bool DownloadManager::refuseStart()
             emit toastRequested(m_problem, true);
         return true;
     }
-    if (const QString notice = lockedNotice(); !notice.isEmpty()) {
+    QString notice = lockedNotice();
+    if (notice.isEmpty() && !ownsTransfers())
+        notice = tr("Downloads run in your other Spool window. Start it there, or close that window.");
+    if (!guard)
+        return true;
+    if (!notice.isEmpty()) {
         m_problem = notice;
         notifyChanged();
         if (guard)
@@ -1437,7 +1446,7 @@ void DownloadManager::pause(const QString& id)
 void DownloadManager::resume(const QString& id)
 {
     const auto job = m_jobs.value(id);
-    if (!m_enabled || !job || !job->stopped
+    if (!m_enabled || !job || !job->stopped || elsewhere(*job)
         || (job->state != QStringLiteral("paused") && job->state != QStringLiteral("failed")))
         return;
     job->stopped = false;
@@ -1458,7 +1467,8 @@ void DownloadManager::resume(const QString& id)
 }
 bool DownloadManager::cancelJob(const std::shared_ptr<Job>& job)
 {
-    if (!job || job->state == QStringLiteral("complete") || job->state == QStringLiteral("cancelled"))
+    if (!job || job->state == QStringLiteral("complete") || job->state == QStringLiteral("cancelled")
+        || elsewhere(*job))
         return false;
     const QPointer<DownloadManager> guard(this);
     stop(job);
@@ -1479,7 +1489,8 @@ void DownloadManager::cancel(const QString& id)
 void DownloadManager::retry(const QString& id)
 {
     const auto job = m_jobs.value(id);
-    if (!m_enabled || !job || !job->stopped || (job->state == QStringLiteral("complete") && !job->gone))
+    if (!m_enabled || !job || !job->stopped || elsewhere(*job)
+        || (job->state == QStringLiteral("complete") && !job->gone))
         return;
     if (job->gone) {
         job->unavailable = job->gone = false;
@@ -1493,7 +1504,7 @@ void DownloadManager::retry(const QString& id)
 }
 bool DownloadManager::removeJob(const std::shared_ptr<Job>& job)
 {
-    if (!job || !job->stopped)
+    if (!job || !job->stopped || elsewhere(*job))
         return false;
     const bool content = job->path.startsWith(QStringLiteral("content://"));
     // The drive or document may have returned since Downloads was opened, and
@@ -1708,14 +1719,16 @@ QJsonObject DownloadManager::list() const
 }
 bool DownloadManager::persist()
 {
-    const QString path = QDir(m_dataRoot).filePath(QStringLiteral("downloads.json"));
-    const auto lock = StateFile::lock(path);
+    const auto keep = [this] {
+        m_problem = tr("Could not save the download list.");
+        m_tryAgain->start();
+        return false;
+    };
     StateFile saved;
     if (lockedNotice().isEmpty() && (saved = openList()).status == StateFile::Status::Unavailable) {
         // Busy for a moment, not locked: the next save tries again.
         m_listStatus = StateFile::Status::Ready;
-        m_problem = tr("Could not save the download list.");
-        return false;
+        return keep();
     }
     if (const QString notice = lockedNotice(); !notice.isEmpty()) {
         m_problem = notice;
@@ -1735,22 +1748,46 @@ bool DownloadManager::persist()
                 saved.root.value(jobs).toArray(), m_saved.value(jobs).toArray(), now.value(jobs).toArray()));
         root.insert(QStringLiteral("version"), listVersion);
     }
-    const QByteArray data = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
-        m_problem = tr("Could not save the download list.");
-        return false;
-    }
+    if (!saved.save(root))
+        return keep();
     m_saved = now;
     m_listStatus = StateFile::Status::Ready;
     m_problem.clear();
     return true;
 }
+bool DownloadManager::elsewhere(const Job& job) const
+{
+    return !m_owner && (job.state != QStringLiteral("complete") || job.gone);
+}
+bool DownloadManager::ownsTransfers()
+{
+    if (m_owner)
+        return true;
+    // Where no window can have the lock at all, there is no telling: go on here.
+    m_owner = m_transfers.tryLock(0) || m_transfers.error() != QLockFile::LockFailedError;
+    // What this window changed goes into the list before it is read again.
+    if (m_owner && !m_saved.isEmpty() && !persist()) {
+        m_transfers.unlock();
+        m_owner = false;
+    }
+    if (!m_owner) {
+        m_tryAgain->start();
+        return false;
+    }
+    restore();
+    const QPointer<DownloadManager> guard(this);
+    notifyChanged();
+    if (guard)
+        emit libraryChanged();
+    // What was left unfinished goes on as soon as its account runs.
+    if (guard)
+        QTimer::singleShot(0, this, &DownloadManager::startQueued);
+    return guard;
+}
 void DownloadManager::restore()
 {
-    // Another window is writing the unfinished files: they are its to go on
-    // with. Without any lock at all there is no telling, so they go on here.
-    const bool resumes = m_transfers.tryLock(0) || m_transfers.error() != QLockFile::LockFailedError;
+    m_jobs.clear();
+    m_order.clear();
     const StateFile file = openList();
     const QJsonObject& root = file.root;
     const QString savedDestination = root.value(QStringLiteral("destination")).toString();
@@ -1798,13 +1835,15 @@ void DownloadManager::restore()
             || job->state == QStringLiteral("queued")) {
             job->state = QStringLiteral("queued");
             job->error.clear();
-            job->stopped = !resumes;
-            if (resumes)
+            job->stopped = !m_owner;
+            if (m_owner)
                 m_queue.push_back(job->id);
         }
         m_jobs.insert(job->id, job);
         m_order.push_back(job->id);
     }
+    m_saved = list();
+    updateMarks();
     resolveCanonicalPathsAsync(complete);
 }
 } // namespace Spool

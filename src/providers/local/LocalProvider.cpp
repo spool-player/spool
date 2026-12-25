@@ -12,9 +12,7 @@
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QFutureWatcher>
-#include <QJsonDocument>
 #include <QJsonObject>
-#include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QUrl>
@@ -238,14 +236,11 @@ LocalProvider::LocalProvider(
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(500);
     connect(&m_saveTimer, &QTimer::timeout, this, &LocalProvider::savePendingStates);
-    connect(&m_saveWatcher, &QFutureWatcher<bool>::finished, this, [this] {
+    connect(&m_saveWatcher, &QFutureWatcher<QJsonObject>::finished, this, [this] {
         if (!m_saveInFlight)
             return;
         m_saveInFlight = false;
-        if (m_saveWatcher.result())
-            m_saveFailed = false;
-        else
-            saveFailed();
+        saved(m_saveWatcher.result());
         if (m_stateDirty)
             m_saveTimer.start();
     });
@@ -276,27 +271,32 @@ void LocalProvider::shutdown()
     // An older snapshot must finish before the final snapshot replaces it.
     if (m_saveWatcher.future().isValid())
         m_saveWatcher.waitForFinished();
-    if (m_saveInFlight && !m_saveWatcher.result())
-        saveFailed();
+    if (m_saveInFlight)
+        saved(m_saveWatcher.result());
     // Ignore a queued completion after this synchronous flush, including on
     // a retired source waiting for deleteLater(). Shutdown is idempotent.
     m_saveInFlight = false;
     if (m_stateDirty) {
-        m_savingStates = std::exchange(m_pendingStates, {});
         m_stateDirty = false;
-        if (!saveStates(m_stateRoot, m_savingStates))
-            saveFailed();
+        saved(saveStates(m_stateRoot, std::exchange(m_pendingStates, {})));
     }
 }
 
 // What was not saved waits for the next try, below any newer change. The rest
 // of the library stays as it is on disk.
-void LocalProvider::saveFailed()
+void LocalProvider::saved(const QJsonObject& failed)
 {
+    const bool known = std::exchange(m_saveFailed, !failed.isEmpty());
+    if (failed.isEmpty())
+        return;
     m_stateDirty = true;
-    m_pendingStates = SavedChanges::apply(m_savingStates, {}, m_pendingStates, true);
+    m_pendingStates = SavedChanges::apply(failed, {}, m_pendingStates, true);
     // Said once until a save works again; a full disk has its own notice.
-    if (!std::exchange(m_saveFailed, true) && !StorageSpace::isFull(m_stateRoot))
+    if (known)
+        return;
+    if (StorageSpace::isFull(m_stateRoot))
+        emit toastRequested(StorageSpace::FullNotice, true);
+    else
         emit errorOccurred(QStringLiteral("Could not save local playback progress."));
 }
 
@@ -539,34 +539,27 @@ void LocalProvider::savePendingStates()
         return;
     m_stateDirty = false;
     m_saveInFlight = true;
-    m_savingStates = std::exchange(m_pendingStates, {});
-    m_saveWatcher.setFuture(
-        Async::background([root = m_stateRoot, states = m_savingStates] { return saveStates(root, states); }));
+    m_saveWatcher.setFuture(Async::background(
+        [root = m_stateRoot, states = std::exchange(m_pendingStates, {})] { return saveStates(root, states); }));
 }
 
-bool LocalProvider::saveStates(const QString& stateRoot, const QJsonObject& states)
+QJsonObject LocalProvider::saveStates(const QString& stateRoot, const QJsonObject& states)
 {
-    const auto lock = StateFile::lock(QDir(stateRoot).filePath(QStringLiteral("states")));
-    if (!QFileInfo(stateRoot).isDir())
-        return false;
+    QJsonObject failed;
     for (auto it = states.constBegin(); it != states.constEnd(); ++it) {
-        const QString path = QDir(stateRoot).filePath(it.key() + QStringLiteral(".json"));
-        StateFile saved = StateFile::open(path, stateVersion, 1);
+        StateFile saved
+            = StateFile::open(QDir(stateRoot).filePath(it.key() + QStringLiteral(".json")), stateVersion, 1);
         if (saved.status == StateFile::Status::Newer)
             continue; // Left for the Spool that wrote it.
-        if (saved.status == StateFile::Status::Unavailable)
-            return false;
         // What this build does not know stays in the file.
         const QJsonObject state = it.value().toObject();
         for (auto value = state.constBegin(); value != state.constEnd(); ++value)
             saved.root.insert(value.key(), value.value());
         saved.root.insert(QStringLiteral("version"), stateVersion);
-        const QByteArray data = QJsonDocument(saved.root).toJson(QJsonDocument::Compact);
-        QSaveFile file(path);
-        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
-            return false;
+        if (saved.status == StateFile::Status::Unavailable || !saved.save(saved.root))
+            failed.insert(it.key(), state);
     }
-    return true;
+    return failed;
 }
 
 LocalProvider::ScanResult LocalProvider::scanFolders(
@@ -687,7 +680,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
     // Both reads and batched writes stay on workers.
     for (const Record& record : result.records) {
         const StateFile file
-            = StateFile::open(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
+            = StateFile::read(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
         if (file.status == StateFile::Status::Ready)
             result.states.insert(record.item.id, file.root);
     }

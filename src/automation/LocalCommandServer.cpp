@@ -983,6 +983,10 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             bool found = false;
             for (const QVariant& value : m_downloads->jobs()) {
                 if (value.toMap().value(QStringLiteral("id")).toString() == jobId) {
+                    if (value.toMap().value(QStringLiteral("elsewhere")).toBool()) {
+                        invalid(QStringLiteral("This download is in the other Spool window"));
+                        return;
+                    }
                     found = true;
                     break;
                 }

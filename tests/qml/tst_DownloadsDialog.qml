@@ -457,6 +457,26 @@ TestCase {
         verify(!openFolder.visible)
     }
 
+    function test_otherWindowsDownloadsAreOnlyShown() {
+        downloads.jobs = ["downloading", "paused", "failed"].map(state => job(state, state, {
+                                                                                  elsewhere: true
+                                                                              })).concat([job("done", "complete")])
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const buttons = ["pause", "resume", "cancel", "remove"].map(name => name + "DownloadButton").concat(
+                  ["cancelAllDownloadsButton", "removeFailedDownloadsButton"])
+        for (const row of downloads.jobs.slice(0, 3)) {
+            dialog.selectedJobId = row.id
+            for (const name of buttons)
+                verify(!findChild(dialog, name).visible, name + " for " + row.state)
+            compare(dialog.statusText(row), "In your other Spool window")
+            dialog.activateJob(row)
+        }
+        compare(downloads.calls, [])
+        verify(!dialog.summary().includes("downloading"))
+        dialog.selectedJobId = "done"
+        compare(dialog.offered, ["play", "delete"])
+    }
+
     function test_removingAPartIsAskedAbout() {
         downloads.jobs = [job("a", "failed", {
                                   received: 2 * 1024 * 1024 * 1024
