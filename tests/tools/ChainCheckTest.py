@@ -21,7 +21,7 @@ def run(*args):
 
 def write(directory, name, value):
     path = pathlib.Path(directory) / name
-    path.write_text(value if isinstance(value, str) else json.dumps(value))
+    path.write_text(value if isinstance(value, str) else json.dumps(value), newline="\n")  # as in the repository, on Windows too
     return path
 
 
