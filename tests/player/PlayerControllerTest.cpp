@@ -28,6 +28,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -53,6 +54,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
@@ -137,6 +139,11 @@ struct PlayerControllerTestAccess {
                 delivered = true;
             },
             Qt::QueuedConnection);
+    }
+
+    static void holdRetiringCore(PlayerController& player, std::promise<void>& retired)
+    {
+        player.m_retiringMpv = retired.get_future().share();
     }
 
     static std::weak_ptr<MpvCore> core(const PlayerController& player)
@@ -3214,28 +3221,24 @@ void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
     PlaybackSession offlineMovie = audioSession(directory, QStringLiteral("offline-movie"), 4);
     offlineMovie.itemType = QStringLiteral("Movie");
 
-    int heartbeatTicks = 0;
-    qint64 maxTickGapMs = 0;
-    QElapsedTimer tickGapTimer;
-    tickGapTimer.start();
-    QTimer heartbeat;
-    heartbeat.setTimerType(Qt::PreciseTimer);
-    heartbeat.setInterval(10);
-    QObject::connect(&heartbeat, &QTimer::timeout, &heartbeat, [&] {
-        maxTickGapMs = qMax(maxTickGapMs, tickGapTimer.restart());
-        ++heartbeatTicks;
-    });
-    heartbeat.start();
-
-    QElapsedTimer callTimer;
-    callTimer.start();
+    // Only a queued GUI call can let the previous core finish retiring.
+    // Waiting on the GUI thread would keep that call behind the preparation.
+    std::promise<void> retired;
+    PlayerControllerTestAccess::holdRetiringCore(player, retired);
     player.play(offlineMovie);
-    const qint64 callMs = callTimer.elapsed();
-    require(callMs < 250, "offline playback start returns to GUI event loop without blocking");
+    QMetaObject::invokeMethod(
+        &player,
+        [&] {
+            const auto *preparation = player.findChild<QFutureWatcherBase *>();
+            require(
+                preparation && !preparation->isFinished(), "the GUI handles events while mpv preparation is pending");
+            retired.set_value();
+        },
+        Qt::QueuedConnection);
 
-    processFor(250);
-    require(heartbeatTicks >= 8 && maxTickGapMs < 200,
-        "GUI event loop continues ticking while offline playback preparation and surface handoff wait asynchronously");
+    // The GUI must adopt the core and return to us before we let the
+    // renderer create the surface it is waiting for.
+    waitUntil([&] { return !PlayerControllerTestAccess::core(player).expired(); }, "the GUI adopts the prepared core");
     require(player.sessionActive() && !player.fileLoaded(),
         "offline playback waits asynchronously until the video surface renders its first frame");
 
@@ -3243,8 +3246,6 @@ void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
     delayedWindow.requestUpdate();
     waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.1; },
         "offline playback loads once the video surface completes its asynchronous handoff");
-    require(maxTickGapMs < 2500, "offline playback startup completes without multi-second GUI thread stalls");
-    heartbeat.stop();
 
     // Release runs a nested event loop. The old output can fail before the
     // renderer acknowledges the handoff, especially with no audio to continue.
