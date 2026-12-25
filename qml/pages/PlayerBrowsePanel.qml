@@ -19,6 +19,7 @@ FocusScope {
             return available
         return Math.min(Math.round(available * 0.52), Metrics.scaled(560))
     }
+    readonly property alias surface: panelSurface
     readonly property real occupiedWidth: visible ? Math.min(width, Math.max(0, width - panelSurface.x)) : 0
 
     signal dismissed

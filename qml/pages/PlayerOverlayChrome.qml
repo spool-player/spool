@@ -19,6 +19,10 @@ Item {
     readonly property real backButtonRight: backButton.x + backButton.width
     readonly property real backButtonTop: backButton.y
     readonly property real backButtonBottom: backButton.y + backButton.height
+    // What the open menu takes from the right and from the bottom, where it is
+    // no short popup.
+    readonly property size menuCovered: Qt.size(menuDialog.visible && menuDialog.docked ? menuPanel.dockedWidth : 0,
+                                                menuPanel.sheetShown ? menuPanel.height : 0)
     property alias upNext: upNextCard
     property int lastPointerX: -1
     property int lastPointerY: -1
@@ -765,6 +769,7 @@ Item {
             host: root.overlay
             scroller: menuList
             sheetShare: 0.6
+            scrimColor: "transparent"
             onSheetDismissed: root.overlay.closeMenu()
             width: menuDialog.docked ? dockedWidth : Math.min(parent.width - root.dp(32), menuDialog.dropdown
                                                               ? menuDialog.dropdownDesiredWidth : root.dp(660))

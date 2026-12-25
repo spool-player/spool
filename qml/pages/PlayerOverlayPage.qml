@@ -146,6 +146,14 @@ FocusScope {
                                                                                             chaptersPanelVisible
                                                                                             ? chaptersPanel.occupiedWidth :
                                                                                               0
+    // What an open panel takes from the right and from the bottom, for the
+    // picture to keep clear of. A panel as wide as the window leaves it nothing.
+    readonly property size coveredSize: {
+        const panel = browsePanelVisible ? browsePanel : queuePanelVisible ? queuePanel : chaptersPanelVisible
+                                                                             ? chaptersPanel : null
+        const covered = panel ? panel.surface.covered : chrome.menuCovered
+        return smartTvPlatform || audioOnly || covered.width > width * 0.6 ? Qt.size(0, 0) : covered
+    }
     readonly property bool modalOpen: isMenuOpen() || audioSyncVisible || subtitleSettingsVisible || queuePanelVisible
                                       || browsePanelVisible || chaptersPanelVisible
     readonly property string liveProgrammeTitle: liveBanner.programmeTitle

@@ -1,6 +1,7 @@
 import QtQuick
 import Spool
 import "../primitives"
+import "../theme"
 
 FocusScope {
     id: root
@@ -122,9 +123,38 @@ FocusScope {
         z: -1
     }
 
+    // Beside an open panel or above a sheet, video and subtitles have what is
+    // left. Kept as shares, so a window that changes size takes them along.
+    property real shareRight: overlay && width > 0 ? overlay.coveredSize.width / width : 0
+    property real shareBottom: overlay && height > 0 ? overlay.coveredSize.height / height : 0
+    component Glide: Behavior {
+        enabled: root.active && !Theme.reducedMotion
+        NumberAnimation {
+            duration: 200
+            easing.type: Easing.OutCubic
+        }
+    }
+    Glide on shareRight {}
+    Glide on shareBottom {}
+
     // Registered dynamically by main.cpp, so no static .qmltypes entry exists.
     MpvVideoItem {
-        anchors.fill: parent
+        readonly property real freeWidth: Math.round(root.width * (1 - root.shareRight))
+        readonly property real freeHeight: Math.round(root.height * (1 - root.shareBottom))
+        // Where bars leave room, the far side comes in as well: the picture
+        // stays where it was for as long as the panel does not reach it.
+        readonly property real aspect: Player.videoAspect
+        readonly property real neededWidth: aspect > 0 ? freeHeight * Math.max(aspect, 16 / 9) : freeWidth
+        readonly property real neededHeight: aspect > 0 ? freeWidth / Math.min(aspect, 16 / 9) : freeHeight
+        x: Math.round(Math.max(0, Math.min(root.width - freeWidth, freeWidth - neededWidth)))
+        y: Math.round(Math.max(0, Math.min(root.height - freeHeight, freeHeight - neededHeight)))
+        width: freeWidth - x
+        height: freeHeight - y
+        onHeightChanged: tellInsets()
+        onFreeWidthChanged: tellInsets()
+        function tellInsets() {
+            Player.setVideoInsets(y, root.width - freeWidth, root.height - freeHeight)
+        }
         hdrOutput: NativeWindow.hdrOutput
         visible: root.active && Player.embeddedVideoOutput
         opacity: 1.0

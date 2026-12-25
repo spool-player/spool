@@ -37,6 +37,8 @@ Surface {
     // is up, where it grows instead of moving.
     property real pulled: 0
     readonly property real slide: Math.max(0, pulled)
+    // What it takes from the right and from the bottom of the picture.
+    readonly property size covered: sheet ? Qt.size(0, panel.height - sheetTop) : Qt.size(panel.width - x, 0)
 
     signal dismissed
 
@@ -72,18 +74,13 @@ Surface {
         easing.type: Easing.OutCubic
     }
 
-    Rectangle {
+    // Not dimmed: the picture above a sheet is there to be watched.
+    MouseArea {
         parent: root.panel
         anchors.fill: parent
         z: -1
         visible: root.sheet
-        color: "#99000000"
-        opacity: 1 - Math.min(1, root.slide / Math.max(1, root.height))
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: root.dismissed()
-        }
+        onClicked: root.dismissed()
     }
 
     PopupShield {}

@@ -2812,7 +2812,11 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     require(!player.pictureModeAvailable(), "a direct Surface cannot apply mpv geometry");
     player.m_starfishVideoOutput = true;
     require(player.pictureModeAvailable(), "Starfish exports mpv crop regions");
+    player.m_videoWidth = 1920;
+    player.m_videoHeight = 800;
+    require(player.videoAspect() == 2.4, "the picture has the film's shape");
     player.setPictureMode(QStringLiteral("fill"));
+    require(player.videoAspect() == 0, "a picture that fills has the shape of its place");
     waitUntil([&] { return mpvProperty(player, "panscan").toDouble() == 1; }, "fill crops in mpv");
     player.setPictureMode(QStringLiteral("stretch"));
     waitUntil([&] { return mpvProperty(player, "keepaspect") == "no"; }, "stretch ignores aspect");
@@ -2826,6 +2830,7 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
                 && mpvProperty(player, "video-aspect-override").toDouble() < 0;
         },
         "fit restores original geometry");
+    player.m_videoWidth = player.m_videoHeight = 0;
     player.m_starfishVideoOutput = false;
     player.m_mediaKind = QStringLiteral("audio");
 
@@ -3005,6 +3010,18 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     standsAt(50, "lifted before the next film");
     play(QStringLiteral("lift-second"));
     standsAt(50, "the next film starts under the same controls");
+    // A sheet a quarter of the window high leaves that much less to clear.
+    player.setVideoInsets(0, 0, window.height() / 4);
+    require(player.m_appliedSubtitleViewport
+            == SubtitleViewport(
+                window.width(), window.height() - window.height() / 4, window.height() / 2 - window.height() / 4),
+        "subtitles are placed in what an open sheet leaves");
+    player.setVideoInsets(0, window.width() / 2, 0);
+    require(
+        player.m_appliedSubtitleViewport == SubtitleViewport(window.width() / 2, window.height(), window.height() / 2),
+        "and sized for what a panel leaves");
+    player.setVideoInsets(0, 0, 0);
+    standsAt(50, "and stand as before when it closes");
     player.setSubtitleBottomClearance(0);
     standsAt(resting, "and its subtitle comes down too");
     player.stop();

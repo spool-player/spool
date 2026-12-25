@@ -2995,6 +2995,12 @@ bool PlayerController::pictureModeAvailable() const
     return m_mediaKind == QLatin1String("video") && (m_embeddedVideoOutput || m_starfishVideoOutput);
 }
 
+double PlayerController::videoAspect() const
+{
+    const bool fills = m_pictureMode == QLatin1String("fill") || m_pictureMode == QLatin1String("stretch");
+    return fills || m_videoWidth <= 0 || m_videoHeight <= 0 ? 0 : double(m_videoWidth) / m_videoHeight;
+}
+
 void PlayerController::setPictureMode(const QString& mode)
 {
     auto *handle = m_mpvLifecycle.handle();
@@ -4017,8 +4023,15 @@ SubtitleViewport PlayerController::subtitleViewport() const
     // A personal mpv.conf keeps its own size and place.
     if (!m_window || usesUserMpvConfig())
         return {};
+    const QSize size = m_window->size().shrunkBy(m_videoInsets);
     // Image subtitles stay where the film has them, also behind the controls.
-    return { m_window->width(), m_window->height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance };
+    return { size.width(), size.height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance - m_videoInsets.bottom() };
+}
+
+void PlayerController::setVideoInsets(int top, int right, int bottom)
+{
+    m_videoInsets = { 0, top, right, bottom };
+    updateSubtitleViewport();
 }
 
 void PlayerController::setSubtitleBottomClearance(int clearancePx)
@@ -5178,8 +5191,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const auto value = static_cast<int>(*static_cast<int64_t *>(property->data));
             postMpvEvent(generation, [this, isWidth, value]() {
                 (isWidth ? m_videoWidth : m_videoHeight) = value;
-                if (m_videoWidth > 0 && m_videoHeight > 0)
+                if (m_videoWidth > 0 && m_videoHeight > 0) {
                     platformVideoSizeChanged(m_videoWidth, m_videoHeight);
+                    emit playbackStateChanged();
+                }
             });
         } else if (strcmp(property->name, "video-params/transfer") == 0 && property->format == MPV_FORMAT_STRING) {
             const auto *transferValue = static_cast<char **>(property->data);
