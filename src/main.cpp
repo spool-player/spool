@@ -1744,6 +1744,14 @@ int main(int argc, char **argv)
     };
     benchmarkHooks.forceColdCaches
         = [controller = controller.get()] { controller->onMemoryPressure(QStringLiteral("critical")); };
+    benchmarkHooks.setSearchQuery
+        = [controller = controller.get()](const QString& query) { controller->search()->search(query); };
+    benchmarkHooks.cardsDataReady = [controller = controller.get()] {
+        return !controller->home()->loading() && controller->home()->latestLibraryRows().size() >= 2
+            && controller->home()->resumeItems()->rowCount() > 0 && controller->browse()->items()->rowCount() >= 300
+            && !controller->browse()->loadingMore() && !controller->search()->busy()
+            && controller->search()->resultCount() > 0;
+    };
     if (auto *benchmark = Spool::RenderBenchmark::createIfRequested(
             std::move(benchmarkHooks), router.get(), &inputLatencyMonitor, &window, &app)) {
         // The shell picks its first route once accounts are restored; a walk
