@@ -765,7 +765,7 @@ QVariantMap SettingsSyncController::settingConflicts() const
         };
         const auto intent = m_keys.value(it.key()).toMap().value(QStringLiteral("intent")).toMap();
         choices.insert(it.key(),
-            QVariantMap { { QStringLiteral("title"), QString::fromUtf8(spec.title) },
+            QVariantMap { { QStringLiteral("title"), settingText(spec.title) },
                 { QStringLiteral("device"), label(intent.value(QStringLiteral("value"))) },
                 { QStringLiteral("account"), label(it->value) } });
     }

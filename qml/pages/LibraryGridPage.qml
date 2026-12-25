@@ -558,7 +558,7 @@ FocusScope {
     function buildFilterChoices() {
         const entries = LibraryFilters.richChoices(libraryQuery || {}, dynamicList("genres"), dynamicList("years"))
         addSection(entries, "Status")
-        addListFilter(entries, "Status", "Favorite", "filters", "IsFavorite")
+        addListFilter(entries, "Status", qsTr("Favourite"), "filters", "IsFavorite")
 
         const itemTypes = dynamicList("itemTypes")
         if (itemTypes.length > 0) {

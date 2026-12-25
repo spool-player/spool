@@ -228,7 +228,7 @@ OverlayDialog {
         case "failed":
             return job.error ? "Failed · " + conciseError(job.error) : "Failed"
         case "cancelled":
-            return "Cancelled"
+            return qsTr("Cancelled")
         default:
             return ""
         }

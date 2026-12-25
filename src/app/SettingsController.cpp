@@ -442,7 +442,7 @@ QString SettingsController::serverPlaybackSummary(const QString& accountId) cons
             if (current.toString() == QLatin1String(spec.choices[i].value))
                 label = QString::fromUtf8(spec.choices[i].label);
         if (label.isEmpty())
-            label = QString::fromUtf8(spec.title) + QStringLiteral(": ")
+            label = settingText(spec.title) + QStringLiteral(": ")
                 + (spec.type == SettingType::Toggle ? (current.toBool() ? QStringLiteral("On") : QStringLiteral("Off"))
                                                     : current.toString() + QLatin1String(spec.unit));
         labels.append(label);
