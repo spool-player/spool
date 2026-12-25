@@ -91,6 +91,8 @@ FocusScope {
     }
 
     function sourceBadge(item) {
+        if (!Sources.multipleSources)
+            return null
         const itemId = String(item.movieId || "")
         // A title merged from several sources belongs to none of them.
         if (Sources.alternatesOf(itemId).length > 1)
