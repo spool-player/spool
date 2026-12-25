@@ -101,6 +101,35 @@ TestCase {
         tryCompare(row, "hasHeaderAction", false)
     }
 
+    function test_loadingLeavesTheAccountsButtonFocused_data() {
+        return [
+                    {
+                        tag: "starts",
+                        populated: true
+                    },
+                    {
+                        tag: "ends",
+                        populated: false
+                    }
+                ]
+    }
+    function test_loadingLeavesTheAccountsButtonFocused(data) {
+        HomeSearchFixture.prepare(data.populated)
+        const page = openPage("Home")
+        tryCompare(page, "initialLoading", !data.populated)
+        const accounts = findItem(page, item => item.text === "Accounts")
+        accounts.parent.visible = true
+        if (data.populated)
+            page.edgeUp()
+        else
+            page.focusInitial()
+        tryCompare(accounts, "activeFocus", true)
+        HomeSearchFixture.prepare(!data.populated)
+        tryCompare(page, "initialLoading", data.populated)
+        wait(0)
+        verify(accounts.activeFocus)
+    }
+
     QtObject {
         id: shellFixture
         property int promptRequests: 0
