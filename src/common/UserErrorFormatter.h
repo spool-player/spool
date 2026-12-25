@@ -31,6 +31,9 @@ public:
     // The family format() chose its sentence by; words it does not recognise
     // fall back on the context: Media, Update or Other.
     static Family classify(const QString& detail, Context context = Context::General);
+    // Whether the same request may still succeed later: the server was away, busy
+    // or asks for a new sign-in, rather than lacking the item or refusing it.
+    static bool mayPass(const QString& detail);
     // Stable names, as diagnostics count the families in a report.
     static QString familyName(Family family);
     // A short sentence a person can read as it stands, safe to show.

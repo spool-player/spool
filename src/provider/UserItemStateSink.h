@@ -8,16 +8,25 @@
 
 namespace Spool {
 
-// One play a source never saw, such as one made offline.
+// One play a source may not have heard of, such as one made offline.
 struct PastPlay {
+    // What the source held when the play began, or was told during it, as far
+    // as Spool knows. Without a position nothing is known.
+    struct Known {
+        std::optional<bool> played;
+        std::optional<qint64> resumeTicks;
+        QString datePlayed;
+        // It also has the stop of a play whose watched mark is missing.
+        bool stopped = false;
+    };
     QString itemId;
-    // When the viewer stopped, by this device's clock, ms since the epoch.
+    // When the position last moved, by this device's clock, ms since the epoch.
     qint64 deviceAtMs = 0;
     qint64 positionTicks = 0;
     qint64 runtimeTicks = 0;
-    std::optional<bool> played;
+    bool played = false;
+    Known known {};
 };
-enum class PastPlayResult { Applied, Superseded, Rejected };
 
 // Where per-user item state is written back: played, favourite and resume
 // position. Plain abstract class, see Catalog. A source that keeps no such
