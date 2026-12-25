@@ -39,6 +39,7 @@ function(spool_configure_linux_targets native_target core_target)
         src/platform/linux/LinuxSystemProbes.cpp
         src/platform/common/LinuxCpuTopology.cpp
         src/platform/linux/WaylandColorInfo.cpp
+        src/platform/linux/WaylandFullscreen.cpp
         "${color_management_header}"
         "${color_management_code}"
         src/platform/common/LinuxPerformanceSampler.cpp
