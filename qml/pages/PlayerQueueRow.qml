@@ -89,8 +89,8 @@ Item {
     property real artHeight: row.dp(audio ? 46 : 40)
     readonly property real artWidth: artShape === "square" ? artHeight : Math.round(artHeight * (artShape === "poster" ? 2 / 3 :
                                                                                                                          16 / 9))
-    readonly property real bandHeight: row.dp(Platform.isTV ? 50 : 40)
-    property real entryHeight: row.dp(Platform.isTV ? 78 : 62)
+    readonly property real bandHeight: Math.max(Metrics.touchTargetPx, row.dp(Platform.isTV ? 50 : 40))
+    property real entryHeight: Math.max(Metrics.touchTargetPx, row.dp(Platform.isTV ? 78 : 62))
     readonly property real dividerHeight: userQueuedRunStart ? row.dp(Platform.isTV ? 34 : 28) : 0
 
     implicitHeight: dividerHeight + (hasBand ? bandHeight : 0) + (showsEntry ? entryHeight : 0)

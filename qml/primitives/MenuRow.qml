@@ -84,7 +84,7 @@ Item {
     width: parent ? parent.width : Metrics.scaled(320)
     // Keep padding inside each delegate: adjacent rows share an edge, not a
     // dead strip. Explicit row heights must still respect the touch minimum.
-    height: stepperStacked ? baseRowHeight + stepperControlHeight + Metrics.scaled(4) : baseRowHeight
+    implicitHeight: stepperStacked ? baseRowHeight + stepperControlHeight + Metrics.scaled(4) : baseRowHeight
 
     AppText {
         anchors.left: parent.left

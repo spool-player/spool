@@ -23,7 +23,7 @@ T.Control {
     signal clicked
     focusPolicy: Qt.StrongFocus
     focus: true
-    implicitHeight: Math.max(Metrics.scaled(68), implicitContentHeight + Metrics.scaled(28))
+    implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(68), implicitContentHeight + Metrics.scaled(28))
     leftPadding: Metrics.scaled(14)
     rightPadding: Metrics.scaled(14)
     topPadding: Metrics.scaled(14)

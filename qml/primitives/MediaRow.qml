@@ -63,7 +63,8 @@ FocusScope {
     readonly property bool posterCard: cardKind === "poster" || cardKind === "person"
     readonly property bool squareCard: cardKind === "square"
     readonly property real cardAspect: squareCard ? 1 : posterCard ? 1.5 : 9 / 16
-    readonly property int headerHeight: Metrics.scaled(44)
+    readonly property int headerHeight: Math.max(moveMode || hasHeaderAction ? Metrics.touchTargetPx : 0, Metrics.scaled(
+                                                     44))
     readonly property int cardHeight: Math.round(cardWidth * cardAspect + Metrics.scaled(60))
     readonly property int focusPadding: Math.max(2, Metrics.scaled(2))
     readonly property int pageStep: Math.max(1, Math.floor((listView.width + cardGap) / (cardWidth + cardGap)))

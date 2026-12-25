@@ -53,7 +53,7 @@ FocusScope {
                                                                                                         channelNameSample.advanceWidth)
                                                                                                     + Metrics.scaled(
                                                                                                         128)))
-    readonly property int rowHeight: Metrics.scaled(wide ? 78 : 66)
+    readonly property int rowHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(wide ? 78 : 66))
     readonly property int guideDays: 14
     readonly property int windowDay: days.indexOf(dayLabel(windowStartMs))
     readonly property var days: {

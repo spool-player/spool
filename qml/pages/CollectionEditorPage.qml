@@ -277,7 +277,6 @@ FocusScope {
                     required property int index
                     required property var modelData
                     Layout.fillWidth: true
-                    Layout.preferredHeight: rowHeight
                     label: modelData.label
                     iconName: modelData.icon
                     highlighted: root.actionIndex === index

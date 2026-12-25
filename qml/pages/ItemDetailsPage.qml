@@ -517,7 +517,11 @@ FocusScope {
             id: hover
         }
         MouseArea {
+            // A finger may miss the text a little, but never into the link above.
+            readonly property real slack: Math.max(0, (Metrics.touchTargetPx - link.height) / 2)
             anchors.fill: parent
+            anchors.topMargin: link.y > 0 ? 0 : -slack
+            anchors.bottomMargin: -slack
             hoverEnabled: true
             onClicked: link.activated()
         }
@@ -689,7 +693,7 @@ FocusScope {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: 17
-                spacing: 12
+                spacing: Metrics.touchTargetPx > 0 ? 0 : 12
 
                 Repeater {
                     model: panel.rows
@@ -718,20 +722,27 @@ FocusScope {
 
                             Repeater {
                                 model: rowDelegate.modelData.values || []
-                                delegate: MetadataChip {
+                                delegate: Item {
                                     id: chip
                                     required property int index
                                     required property var modelData
-                                    text: panel.chipText(modelData)
-                                    selected: panel.browsing && panel.currentRow === rowDelegate.index
-                                              && panel.currentChip === index
-                                    hovered: chipMouse.containsMouse
+                                    implicitWidth: chipLabel.implicitWidth
+                                    implicitHeight: Math.max(Metrics.touchTargetPx, chipLabel.implicitHeight)
+
+                                    MetadataChip {
+                                        id: chipLabel
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: panel.chipText(chip.modelData)
+                                        selected: panel.browsing && panel.currentRow === rowDelegate.index
+                                                  && panel.currentChip === chip.index
+                                        hovered: chipMouse.containsMouse
+                                    }
 
                                     MouseArea {
                                         id: chipMouse
                                         anchors.fill: parent
                                         hoverEnabled: true
-                                        onClicked: panel.activated(rowDelegate.modelData, modelData)
+                                        onClicked: panel.activated(rowDelegate.modelData, chip.modelData)
                                     }
                                 }
                             }
