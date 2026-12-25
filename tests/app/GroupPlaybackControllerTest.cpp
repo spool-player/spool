@@ -97,6 +97,11 @@ struct GroupPlaybackControllerTestAccess {
             timer->setSingleShot(false);
         }
     }
+    // How long this member may stand still before the group hears of it.
+    static QTimer& patience(GroupPlaybackController& group)
+    {
+        return group.m_bufferingDebounceTimer;
+    }
     // Whatever waits for its time is due now.
     static bool hurry(GroupPlaybackController& group)
     {
@@ -618,17 +623,25 @@ void groupWaitsForStalledMember()
         "the group resumes from this member's place, so nothing is skipped");
 
     // A seek made while paused may last until the command that resumes the
-    // film: with that on its way there is nothing to wait for.
+    // film: with that on its way there is nothing to wait for. The second is
+    // stretched here, so that a slow machine cannot use it up.
+    QTimer& patience = Access::patience(*f.group);
+    require(patience.interval() == 1000, "a stop may last a second");
+    patience.setTimerType(Qt::PreciseTimer);
+    patience.setInterval(60'000);
     const int quiet = f.actionCount(QStringLiteral("buffering"));
     Access::setBuffering(*f.player, true);
     QElapsedTimer elapsed;
     elapsed.start();
-    waitUntil([&] { return elapsed.elapsed() > 700; }, "a stop nears its second");
+    const qint64 due = elapsed.elapsed() + patience.remainingTime();
+    waitUntil([&] { return elapsed.elapsed() > 300; }, "a stop has lasted for some time");
     f.event({ { QStringLiteral("type"), QStringLiteral("command") },
         { QStringLiteral("command"), QStringLiteral("unpause") },
         { QStringLiteral("positionTicks"), QStringLiteral("100000000") } });
-    waitUntil([&] { return elapsed.elapsed() > 1300; }, "its second passes");
-    require(f.actionCount(QStringLiteral("buffering")) == quiet, "a command gives the member time to follow it");
+    const int left = patience.remainingTime();
+    require(left + elapsed.elapsed() > due + 200 && f.actionCount(QStringLiteral("buffering")) == quiet,
+        "a command gives the member time to follow it");
+    patience.setInterval(0);
     waitUntil([&] { return f.actionCount(QStringLiteral("buffering")) == quiet + 1; }, "but no longer than a second");
     Access::setBuffering(*f.player, false);
 
