@@ -159,10 +159,12 @@ FocusScope {
             return false
         if (phase !== "press")
             return true
-        if (key === Qt.Key_Up && channelList.currentIndex <= 0)
+        if (key === Qt.Key_Up && channelList.currentIndex < channelList.columns)
             InputKeys.focus(channelsTab)
-        else if (key === Qt.Key_Up || key === Qt.Key_Down)
-            channelList.moveSelection(key === Qt.Key_Up ? -1 : 1)
+        else if (InputKeys.isVertical(key))
+            channelList.moveBy(key === Qt.Key_Up ? -channelList.columns : channelList.columns)
+        else if (channelList.columns > 1)
+            channelList.moveBy(key === Qt.Key_Left ? -1 : 1)
         return true
     }
 
@@ -187,7 +189,7 @@ FocusScope {
                 guide.focusChannel(row)
             else {
                 channelList.currentIndex = row
-                channelList.positionViewAtIndex(row, ListView.Contain)
+                channelList.positionViewAtIndex(row, GridView.Contain)
                 InputKeys.focus(channelList)
             }
         }
@@ -382,32 +384,42 @@ FocusScope {
                 }
             }
 
-            MenuListView {
+            NavGrid {
                 id: channelList
                 objectName: "liveTvChannelList"
+                // Open phones and tablets have room for two.
+                readonly property int columns: Metrics.mobileLayout && !root.compactLane ? 2 : 1
+                readonly property real gap: columns > 1 ? Metrics.scaled(12) : 0
                 anchors.fill: parent
+                // Every cell ends in a gap; the last one lies outside.
+                anchors.rightMargin: -gap
+                cellWidth: Math.floor(width / columns)
+                cellHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(72)) + Metrics.scaled(6)
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
                 visible: root.tab === "channels" && count > 0
                 focus: false
                 activeFocusOnTab: count > 0
-                dismissOnBack: false
-                dismissOnHorizontal: false
                 model: LiveTv.channels
-                spacing: Metrics.scaled(6)
                 Accessible.name: qsTr("Channels")
+
+                FastWheelHandler {
+                    flickable: channelList
+                }
 
                 delegate: Item {
                     id: channelRow
                     required property int index
                     required property var item
-                    readonly property bool chosen: ListView.isCurrentItem && channelList.activeFocus
+                    readonly property bool chosen: GridView.isCurrentItem && channelList.activeFocus
                     readonly property real progress: {
                         const start = Number(item.airingStartMs || 0)
                         const end = Number(item.airingEndMs || 0)
                         return end > start ? Math.max(0, Math.min(1, (Date.now() - start) / (end - start))) : 0
                     }
 
-                    width: channelList.width
-                    height: Math.max(Metrics.touchTargetPx, Metrics.scaled(72))
+                    width: channelList.cellWidth - channelList.gap
+                    height: channelList.cellHeight - Metrics.scaled(6)
 
                     Surface {
                         anchors.fill: parent
@@ -452,13 +464,24 @@ FocusScope {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             spacing: Metrics.scaled(2)
-                            AppText {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: String(channelRow.item.title || "")
-                                font.pixelSize: Metrics.bodySizePx
-                                maximumLineCount: 1
-                                elide: Text.ElideRight
+                                spacing: Metrics.scaled(6)
+                                AppText {
+                                    Layout.fillWidth: channelList.columns === 1
+                                    Layout.minimumWidth: 0
+                                    text: String(channelRow.item.title || "")
+                                    font.pixelSize: Metrics.bodySizePx
+                                    maximumLineCount: 1
+                                    elide: Text.ElideRight
+                                }
+                                // At the end of the row it would sit on the fold.
+                                MaterialIcon {
+                                    visible: channelList.columns > 1 && Boolean(channelRow.item.favorite)
+                                    name: "favorite"
+                                    iconColor: Theme.textMuted
+                                    iconSize: Metrics.bodySizePx
+                                }
                             }
                             SecondaryText {
                                 Layout.fillWidth: true
@@ -483,6 +506,7 @@ FocusScope {
                             }
                         }
                         Item {
+                            visible: channelList.columns === 1
                             Layout.preferredWidth: Metrics.iconSizePx
                             Layout.preferredHeight: Metrics.iconSizePx
                             MaterialIcon {
