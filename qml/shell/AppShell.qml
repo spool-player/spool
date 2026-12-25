@@ -492,6 +492,12 @@ KeyRouter {
         function onToastMessage(message, isError) {
             toast.show(message, 0, isError)
         }
+        function onStorageNotice(message, shown) {
+            if (shown)
+                toast.show(message, toast.actionDurationMs)
+            else
+                toast.dismissErrors(entry => entry.text === message)
+        }
         function onRemoteUiActionRequested(action) {
             root.handleRemoteUiAction(action)
         }

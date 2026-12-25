@@ -224,7 +224,9 @@ bool LocalCommandServer::startInternal(const QString& requestedInstance, int tcp
     }
     m_lock = std::make_unique<QLockFile>(QDir(directory).filePath(m_instance + QStringLiteral(".lock")));
     if (!m_lock->tryLock(0)) {
-        *error = QStringLiteral("Instance identifier is already in use");
+        *error = m_lock->error() == QLockFile::LockFailedError
+            ? QStringLiteral("Instance identifier is already in use")
+            : QStringLiteral("The control lock file could not be written");
         return false;
     }
     QString endpoint
