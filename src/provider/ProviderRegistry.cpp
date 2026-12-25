@@ -327,13 +327,15 @@ namespace {
         return names;
     }
 
-    Provider::Capabilities capabilitiesOf(const QVariantMap& capabilities)
+    Provider::Capabilities capabilitiesOf(const QVariantMap& capabilities, bool pastPlays)
     {
         Provider::Capabilities flags;
         for (auto it = capabilities.cbegin(); it != capabilities.cend(); ++it) {
             if (it.value().toBool())
                 flags |= capabilityNames().value(it.key(), Provider::Capability {});
         }
+        if (pastPlays && flags.testFlag(Provider::UserItemState))
+            flags |= Provider::PastPlays;
         return flags;
     }
 
@@ -1377,6 +1379,7 @@ QCoro::Task<void> ProviderRegistry::start(
     if (!current())
         co_return;
     QVariantMap description;
+    QVariantMap created;
     QVariant grant;
     bool authorizedFamily = false;
     std::unique_ptr<Provider> nativeCandidate;
@@ -1384,7 +1387,7 @@ QCoro::Task<void> ProviderRegistry::start(
         if (!native) {
             const auto savedOptions = m_activationOptions.value(familyKey(candidate)).toMap();
             candidate.configuration.insert(savedOptions);
-            co_await runtime->addSource(preparedId, candidate.configuration, prepared.origins,
+            created = co_await runtime->addSource(preparedId, candidate.configuration, prepared.origins,
                 prepared.declaredCapabilities, false, prepared.activationApproval);
             if (!current())
                 co_return;
@@ -1417,7 +1420,7 @@ QCoro::Task<void> ProviderRegistry::start(
                     m_running[preparedId].pendingEvents.clear();
                     m_running[preparedId].pendingOptions.clear();
                     runtime->removeSource(preparedId);
-                    co_await runtime->addSource(preparedId, candidate.configuration, prepared.origins,
+                    created = co_await runtime->addSource(preparedId, candidate.configuration, prepared.origins,
                         prepared.declaredCapabilities, false, prepared.activationApproval);
                     if (!current())
                         co_return;
@@ -1572,6 +1575,7 @@ QCoro::Task<void> ProviderRegistry::start(
     else
         m_accounts.push_back(candidate);
     Running active = m_running.take(preparedId);
+    active.pastPlays = created.value(QStringLiteral("pastPlays")).toBool();
     m_preparing.remove(accountId);
     m_runtimeSources[preparedId] = accountId;
     const auto pendingEvents = std::move(active.pendingEvents);
@@ -1581,7 +1585,7 @@ QCoro::Task<void> ProviderRegistry::start(
         active.activationApproval->store(true);
     active.provider = native ? nativeCandidate.release()
                              : new PortableProvider(this, accountId, candidate.label,
-                                   capabilitiesOf(active.capabilities), description, this);
+                                   capabilitiesOf(active.capabilities, active.pastPlays), description, this);
     m_running.insert(accountId, std::move(active));
     if (authorizedFamily) {
         clearGrants(candidate.module, candidate.activationFamily);
@@ -2534,6 +2538,7 @@ void ProviderRegistry::updateCapabilities(const QString& sourceId, QVariantMap o
             scopes.insert(call.scope);
     }
     const QPointer<PortableProvider> provider = qobject_cast<PortableProvider *>(running->provider.data());
+    const auto flags = capabilitiesOf(effective, running->pastPlays);
     const QPointer<ScriptRuntime> runtime = m_modules.value(running->module).runtime;
     const QString runtimeId = running->runtimeId;
     if (lost.contains(QStringLiteral("originGrants")))
@@ -2543,7 +2548,7 @@ void ProviderRegistry::updateCapabilities(const QString& sourceId, QVariantMap o
             runtime->cancelScope(runtimeId, scope);
     }
     if (provider)
-        provider->setCapabilities(capabilitiesOf(effective));
+        provider->setCapabilities(flags);
     for (const QString& scope : scopes)
         emit sourceScopeCancelled(sourceId, scope);
     emit capabilitiesChanged(sourceId);
@@ -2903,6 +2908,8 @@ void ProviderRegistry::recordOperation(const QString& sourceId, quint64 generati
     const auto running = m_running.constFind(sourceId);
     if (running == m_running.cend() || !running->provider || running->generation != generation)
         return;
+    if (!error)
+        emit catalogueRead(sourceId);
     // Sign-in and connection failures have issues of their own.
     if (error
         && (requiresSignIn(*error) || connectionFailure(*error) || healthNeutral(std::string_view(error->what()))))

@@ -573,6 +573,8 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         }
     });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
+    // Let a library read which also restores the account announce sourceAvailable first.
+    connect(registry, &ProviderRegistry::catalogueRead, this, &SourceHub::catalogueRead, Qt::QueuedConnection);
     // Checked at every start too, for a removal that could not finish.
     const auto updateHomeOwners = [this] {
         if (!m_registry->retainedAccountsKnown())
