@@ -19,7 +19,9 @@
 #include <QTemporaryDir>
 
 #include <cmath>
+#include <functional>
 #include <limits>
+#include <utility>
 
 using namespace Spool;
 
@@ -36,6 +38,13 @@ struct GroupPlaybackControllerTestAccess {
         player.m_buffering = player.m_seeking = player.m_pendingSeek = false;
         player.m_positionTracker.reset(position);
         player.m_positionTracker.setDuration(600);
+    }
+    // Whatever is asked for meanwhile is refused before the asking returns.
+    static void refusingAtOnce(GroupPlaybackController& group, const std::function<void()>& ask)
+    {
+        const QString account = std::exchange(group.m_account, QStringLiteral("nobody"));
+        ask();
+        group.m_account = account;
     }
     static void execute(GroupPlaybackController& group)
     {
@@ -1013,6 +1022,22 @@ void answerFromTheGroupBefore()
     require(!f.group->ignoreWait() && f.actionCount(ignore) == before, "its late refusal changes nothing in the next");
 }
 
+// The provider answers from its own thread and may be done before the member
+// who asked goes on.
+void refusalBeforeTheAskingReturns()
+{
+    Fixture f;
+    f.join();
+    for (const bool wanted : { true, false }) {
+        Access::refusingAtOnce(*f.group, [&] { f.group->setIgnoreWait(wanted); });
+        require(f.group->ignoreWait() != wanted, "a refusal that is already there reverts the choice");
+        f.group->leaveGroup();
+        f.join();
+        if (wanted)
+            f.group->setIgnoreWait(true);
+    }
+}
+
 // A correction of the drift is over in a moment and not worth a stop. What
 // follows it within that moment may be.
 void seekAfterACorrectionIsReported()
@@ -1393,6 +1418,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     shorterCopyStandsAtItsOwnEnd();
     anotherEntrysFilmSaysNothing();
     answerFromTheGroupBefore();
+    refusalBeforeTheAskingReturns();
     seekAfterACorrectionIsReported();
     failedRestartIsNotWaitedFor();
     pauseDuringAWaitOutlastsIt();
