@@ -827,6 +827,7 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const bool noSubtitles = subtitleMode == QStringLiteral("None");
     const bool onlyForced = subtitleMode == QStringLiteral("OnlyForced");
     const bool alwaysPlay = subtitleMode == QStringLiteral("Always");
+    const bool smart = subtitleMode == QStringLiteral("Smart");
     const bool byMarks = choosesMarkedSubtitles(prefs);
     const QString audioLanguage
         = prefs.audioLanguage.trimmed().isEmpty() ? prefs.language.trimmed() : prefs.audioLanguage.trimmed();
@@ -853,7 +854,8 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         { "sub-auto", "all" },
         { "sub-visibility", mpvBool(!noSubtitles) },
         { "sub-forced-events-only", mpvBool(onlyForced) },
-        { "subs-with-matching-audio", mpvBool(alwaysPlay || byMarks) },
+        // Who understands the sound still needs its forced track.
+        { "subs-with-matching-audio", smart ? QByteArrayLiteral("forced") : mpvBool(!noSubtitles) },
         { "subs-fallback", byMarks ? QByteArrayLiteral("default") : mpvBool(alwaysPlay) },
         { "subs-fallback-forced", "yes" },
         { "sub-ass", "yes" },

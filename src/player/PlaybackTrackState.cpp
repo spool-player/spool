@@ -102,7 +102,7 @@ std::optional<int> PlaybackTrackState::takeRememberedTrackTarget(TrackKind kind)
 std::optional<int> PlaybackTrackState::markedSubtitleTarget(const QString& preferredLanguage) const
 {
     // A subtitle on without a mark is a file beside the film: it stays.
-    if (m_explicitSubtitle || m_markedSubtitles.isEmpty()
+    if (m_markedSubtitles.isEmpty()
         || (m_selectedSubtitleIndex > 0 && !m_markedSubtitles.contains(m_selectedSubtitleIndex)))
         return std::nullopt;
     const QString language = PlaybackTrackParser::languageKey(preferredLanguage);
@@ -115,6 +115,28 @@ std::optional<int> PlaybackTrackState::markedSubtitleTarget(const QString& prefe
         return *match;
     // mpv leaves a forced track off when the sound is in another language.
     return m_selectedSubtitleIndex > 0 ? std::nullopt : std::optional<int>(m_markedSubtitles.first());
+}
+
+std::optional<int> PlaybackTrackState::forcedSubtitleTarget(const QString& preferredLanguage) const
+{
+    // Without a language, a track is known by its title.
+    const auto isLanguage = [](const QString& key) { return key.startsWith(QLatin1String("lang:")); };
+    const auto selected = m_subtitlePreferences.value(m_selectedSubtitleIndex);
+    const QString sound = m_audioPreferences.value(m_selectedAudioIndex).key;
+    for (const QString& language : { PlaybackTrackParser::languageKey(preferredLanguage), sound }) {
+        const auto fits = [&](const SeriesTrackPreference& track) { return track.forced && track.key == language; };
+        if (!isLanguage(language))
+            continue;
+        if (fits(selected))
+            return m_selectedSubtitleIndex;
+        const auto match = std::find_if(m_subtitlePreferences.cbegin(), m_subtitlePreferences.cend(), fits);
+        if (match != m_subtitlePreferences.cend())
+            return int(match - m_subtitlePreferences.cbegin());
+    }
+    if (!selected.forced)
+        return std::nullopt;
+    // mpv takes every file beside the film. One in a third language helps nobody.
+    return isLanguage(sound) && isLanguage(selected.key) ? 0 : m_selectedSubtitleIndex;
 }
 
 std::optional<SeriesTrackPreference> PlaybackTrackState::explicitTrackPreference(TrackKind kind, int index)
