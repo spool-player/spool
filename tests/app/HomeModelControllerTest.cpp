@@ -474,7 +474,7 @@ void testLockedRemoval(const QString& path)
             "a viewer whose ID starts alike is not shown the removed viewer's titles");
         session.home.refresh(QCoro::waitFor(session.hub.fetchLibraries()));
         // Earlier builds saved Home under the short IDs, which cannot say whose it is.
-        database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), 16,
+        database.saveHomePayload(QStringLiteral("4567cdef+spooldow"), 17,
             payload(library(SourceHub::scoped(stays, "lib")), movie(SourceHub::scoped(stays, "unknown"))));
         database.flush();
         require(saved().size() == 3, "all three wait for the next start");
