@@ -122,13 +122,6 @@ FocusScope {
     }
     // One press, one attempt: the button pressed spins while its Play starts.
     property var pressedAction: null
-    // A quick start stays on the button. A longer wait gets the shell's Cancel panel.
-    readonly property bool showingPlayProgress: Boolean(pressedAction && startGrace.running)
-    Timer {
-        id: startGrace
-        running: root.playStarting
-        interval: 1000
-    }
     readonly property bool playStarting: String(App.startingPlayItemId || "").length > 0 && (App.startingPlayItemId === pageItemId
                                                                                              || sourceIds.indexOf(
                                                                                                  App.startingPlayItemId)
@@ -404,7 +397,7 @@ FocusScope {
 
         BusySpinner {
             objectName: "detailActionSpinner"
-            visible: detailAction.starting && root.showingPlayProgress
+            visible: detailAction.starting && !root.shell?.startPanelVisible
             anchors.left: parent.left
             anchors.leftMargin: Metrics.scaled(14)
             anchors.verticalCenter: parent.verticalCenter

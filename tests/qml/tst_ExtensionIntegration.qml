@@ -336,6 +336,7 @@ TestCase {
         Router.reset(routeBefore)
         Downloads.close()
         testCase.width = 1280
+        testCase.height = 720
         Spool.Platform.isTV = platformBefore[0]
         Spool.Platform.isMobile = platformBefore[1]
         Spool.Platform.hasDesktopPointer = platformBefore[2]
@@ -359,36 +360,13 @@ TestCase {
         compare(page.advancedExpanded, false, "the next one is the page's")
     }
 
-    // The next item covers the screen while it loads, so Back is about that
-    // one, and not about the page nobody sees.
-    QtObject {
-        id: playbackPicker
-        readonly property string moduleId: ""
-        readonly property string component: ""
-        signal finished(var result, bool cancelled)
-        function close() {
-            finished({}, true)
-        }
-    }
-
-    function test_cancellingTheSourcesQuestionCallsOffPlay() {
-        const shell = openShell(false)
-        App.playbackStarting = true
-        App.busy = true
-        shell.providerOverlay = playbackPicker
-        tryVerify(() => shell.activeTarget?.context === playbackPicker)
-        keyClick(Qt.Key_Back)
-        tryCompare(shell, "providerOverlay", null)
-        compare(App.playbackStarting, false)
-        compare(App.busy, false)
-    }
-
     function test_cancelAStart() {
         const shell = openShell(true)
         const page = shell.activeTarget
         App.playbackStarting = true
         App.busy = true
         const panel = findChild(shell, "shellBusyOverlay")
+        verify(!panel.active, "a second quick OK cannot hit Cancel")
         tryVerify(() => panel.item)
         const cancel = findChild(panel.item, "cancelPlaybackStart")
         verify(cancel && cancel.visible && cancel.height >= 48)
@@ -403,6 +381,43 @@ TestCase {
         compare(shell.activeTarget, page)
     }
 
+    TestScreenshot {
+        id: screenshot
+    }
+
+    function test_cancelWithMusicPlaying() {
+        testCase.height = 800
+        const shell = openShell(true)
+        const mini = findChild(shell, "shellMiniPlayer")
+        mini.player = {
+            visible: true,
+            mediaKind: "audio",
+            title: "Night music",
+            fileLoaded: true,
+            paused: false,
+            durationSeconds: 180,
+            positionSeconds: 65,
+            seekable: true
+        }
+        mini.localMinimized = true
+        tryVerify(() => mini.visible && mini.canMinimize)
+        App.busyText = "Starting…"
+        App.playbackStarting = true
+        App.busy = true
+        const panel = findChild(shell, "shellBusyOverlay")
+        tryVerify(() => panel.item)
+        const cancel = findChild(panel.item, "cancelPlaybackStart")
+        verify(cancel.visible)
+        waitForRendering(shell)
+        screenshot.save(testCase, shell, "r2-cancel-music")
+        mouseClick(cancel)
+        tryCompare(App, "busy", false)
+        verify(mini.visible)
+        App.busyText = ""
+    }
+
+    // The next item covers the screen while it loads, so Back is about that
+    // one, not the page nobody sees.
     function test_backWhileTheNextItemLoads_data() {
         return [
                     {
@@ -466,7 +481,11 @@ TestCase {
         mini.localMinimized = Boolean(data.minimized)
         App.playbackStarting = true
         App.busy = true
-        compare(findChild(shell, "shellBusyOverlay").active, !data.minimized, "the mini player says it itself")
+        const panel = findChild(shell, "shellBusyOverlay")
+        if (data.minimized)
+            verify(!panel.active, "the mini player says it itself")
+        else
+            tryCompare(panel, "active", true)
         keyClick(Qt.Key_Back)
         compare(App.playbackStarting, Boolean(data.playsOn), "only music goes on")
         compare(Router.route, data.route)

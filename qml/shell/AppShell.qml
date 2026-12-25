@@ -328,6 +328,13 @@ KeyRouter {
     readonly property bool playerHoldsScreen: playerExpanded || (App.playbackTransition && !miniPlayer.localMinimized)
     readonly property string errorTextValue: App.errorText
     readonly property bool busyValue: App.busy
+    readonly property bool startPanelVisible: Boolean(busyOverlayLoader.item)
+    // Let a second quick OK land on the original action, never on Cancel.
+    Timer {
+        id: startGrace
+        running: App.playbackStarting
+        interval: 1000
+    }
     readonly property string busyTextValue: App.busyText
     property real keyboardAvoidance: 0
 
@@ -1703,14 +1710,14 @@ KeyRouter {
             // show over the player: the surface is being held deliberately and
             // would otherwise be a frozen last frame with no sign of progress.
             // The mini player has its own word for it and leaves the page alone.
-            active: App.playbackTransition ? root.playerHoldsScreen : root.busyValue && !root.playerHoldsScreen && !root.activePage
-                                             ?.showingPlayProgress
+            active: !startGrace.running && (App.playbackTransition ? root.playerHoldsScreen : root.busyValue &&
+                                                                     !root.playerHoldsScreen)
 
             asynchronous: true
             sourceComponent: BusyOverlay {
                 text: App.playbackTransition ? qsTr("Loading next item…") : root.busyTextValue
                 // Between songs Back minimizes playback, leaving the queue running.
-                cancellable: App.playbackStarting && !miniPlayer.canMinimize
+                cancellable: App.playbackStarting && !(App.playbackTransition && miniPlayer.canMinimize)
                 onCancelled: {
                     if (!root.callOffNextItem())
                         App.cancelPendingPlayback()
@@ -1729,9 +1736,7 @@ KeyRouter {
             sourceComponent: ProviderSurface {
                 context: root.providerOverlay
                 overlay: true
-                onFinished: (result, cancelled) => {
-                    if (cancelled && App.playbackStarting)
-                        App.cancelPendingPlayback()
+                onFinished: {
                     root.providerOverlay = null
                     InputKeys.focus(root.activeTarget)
                 }
