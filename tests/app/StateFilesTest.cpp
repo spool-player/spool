@@ -689,6 +689,7 @@ void newerViewerSurvives(const QString& directory, OlderList scenario)
         old = initial.addFolder("first");
         queuePlay(initial.outbox, old);
         initial.settings.setServerValue(httpVersion, "tcp", old);
+        initial.history.record(old, film(), 100, 200, false);
     }
     if (scenario == OlderList::Recovery)
         require(QFile::copy(state, state + ".corrupt-20261220T000000000Z"), "a readable older copy exists");

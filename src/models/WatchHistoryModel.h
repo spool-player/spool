@@ -94,7 +94,9 @@ private:
         qint64 resumePosition() const;
     };
 
-    void load();
+    static std::vector<Entry> entriesOf(const QJsonObject& root);
+    // What an edit starts from: another window may have saved since this one.
+    std::vector<Entry> latest() const;
     bool save(const std::vector<Entry>& entries);
     bool locked() const;
     bool replace(std::vector<Entry> entries);
