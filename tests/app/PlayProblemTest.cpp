@@ -1008,7 +1008,7 @@ void everyFailureHasOneAnswer()
     f.toasts.clear();
     f.app->stopPlayback();
     f.mode(f.den, "http_403");
-    f.app->playQueue()->playNow({ QCoro::waitFor(f.hub->fetchItemDetails(a)) }, 0, false);
+    f.app->playQueue()->playNow(std::vector { QCoro::waitFor(f.hub->fetchItemDetails(a)) }, 0, false);
     f.app->playQueueItem(0);
     waitUntil([&] { return !f.toasts.isEmpty(); }, "a queue step that fails toasts");
     turn(100);
@@ -1206,7 +1206,7 @@ void oneMessageWhoeverAsked()
             if (remote) {
                 f.remotePlay(f.den, QStringLiteral("a"));
             } else {
-                f.app->playQueue()->playNow({ QCoro::waitFor(f.hub->fetchItemDetails(a)) }, 0, false);
+                f.app->playQueue()->playNow(std::vector { QCoro::waitFor(f.hub->fetchItemDetails(a)) }, 0, false);
                 f.app->playQueueItem(0);
             }
             waitUntil([&] { return !f.app->playbackRetryMessage().isEmpty(); }, "the failure is shown");
