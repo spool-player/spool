@@ -245,7 +245,10 @@ void AppController::startAttempt(PlayAttempt attempt)
 {
     if (m_shuttingDown || attempt.itemId.isEmpty())
         return;
-    if (m_attempt && m_attempt->isRepeatedBy(attempt)) {
+    // Once the file is open it may have run dry before its first picture, and
+    // a press asks for it anew.
+    const bool opened = m_attempt && m_attempt->stage == PlayAttempt::Stage::Opening && m_player->fileLoaded();
+    if (m_attempt && !opened && m_attempt->isRepeatedBy(attempt)) {
         // Still newer than a channel change in between.
         m_liveTv->dropPending();
         return;
