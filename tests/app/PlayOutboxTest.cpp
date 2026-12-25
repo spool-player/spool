@@ -1,0 +1,555 @@
+// What was watched while its server could not be told, against a scripted
+// provider and a server that can be away, is slow to clock or refuses.
+#include "app/PlayOutbox.h"
+#include "../player/AudioSession.h"
+#include "../providers/ProviderFixture.h"
+#include "TestMain.h"
+#include "TestWait.h"
+#include "app/AppController.h"
+#include "app/DownloadManager.h"
+#include "app/UserItemStateController.h"
+#include "cache/DatabaseManager.h"
+#include "models/MovieGridModel.h"
+#include "platform/NativeAppWindow.h"
+#include "player/PlayerController.h"
+#include "provider/ProviderRegistry.h"
+#include "provider/SourceHub.h"
+#include "providers/local/LocalProvider.h"
+
+#include <QGuiApplication>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QUrlQuery>
+
+#include <clocale>
+#include <optional>
+
+using namespace Spool;
+
+namespace {
+using SpoolTests::require;
+using SpoolTests::waitUntil;
+
+constexpr qint64 kSecond = 10'000'000;
+constexpr qint64 kMinuteMs = 60'000;
+constexpr qint64 kDayMs = 24 * 60 * kMinuteMs;
+
+qint64 now()
+{
+    return QDateTime::currentMSecsSinceEpoch();
+}
+
+// The media server: what it holds of each item, by its own clock.
+class Server {
+public:
+    struct Item {
+        qint64 position = 0;
+        bool played = false;
+        qint64 playedAtMs = 0;
+    };
+    QTcpServer listener;
+    QMap<QString, Item> items;
+    QStringList writes; // "played:m1", "progress:m1", "stop:m1", "past:m1,m2"
+    bool away = false;
+    qint64 clockMs = 0; // ahead of this device
+    QHash<QString, int> refuses; // status by what is asked
+    QByteArray pastAnswer;
+
+    Server()
+    {
+        require(listener.listen(QHostAddress::LocalHost), "the server listens");
+        QObject::connect(&listener, &QTcpServer::newConnection, &listener, [this] {
+            while (QTcpSocket *socket = listener.nextPendingConnection()) {
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] {
+                    const QByteArray request = socket->property("request").toByteArray() + socket->readAll();
+                    socket->setProperty("request", request);
+                    if (!request.contains("\r\n\r\n"))
+                        return;
+                    if (away)
+                        socket->abort();
+                    else
+                        answer(socket, QUrl(QString::fromLatin1(request.split(' ').value(1))));
+                });
+            }
+        });
+    }
+
+    QString origin() const
+    {
+        return QStringLiteral("http://127.0.0.1:%1").arg(listener.serverPort());
+    }
+
+private:
+    void answer(QTcpSocket *socket, const QUrl& url)
+    {
+        const QString what = url.path().mid(1);
+        const QUrlQuery query(url);
+        const QString id = query.queryItemValue(QStringLiteral("id"), QUrl::FullyDecoded);
+        QByteArray body = "{}";
+        const int status = refuses.value(what, 200);
+        if (what == "item") {
+            const Item item = items.value(id);
+            QJsonObject row { { "id", id }, { "title", "Film " + id }, { "type", "Movie" },
+                { "runtimeTicks", QString::number(60 * kSecond) }, { "played", item.played },
+                { "resumeTicks", QString::number(item.position) } };
+            if (item.playedAtMs)
+                row.insert("datePlayed",
+                    QDateTime::fromMSecsSinceEpoch(item.playedAtMs, QTimeZone::UTC).toString(Qt::ISODateWithMs));
+            body = QJsonDocument(row).toJson(QJsonDocument::Compact);
+        } else if (what != "libraries") {
+            writes.append(what + ':' + id);
+            if (status == 200 && what == "past") {
+                body = pastAnswer;
+            } else if (status == 200) {
+                items[id] = { what == "played" ? 0 : query.queryItemValue(QStringLiteral("ticks")).toLongLong(),
+                    what == "played", now() + clockMs };
+            }
+        }
+        const QByteArray date
+            = QLocale::c()
+                  .toString(QDateTime::currentDateTimeUtc().addMSecs(clockMs), "ddd, dd MMM yyyy hh:mm:ss 'GMT'")
+                  .toLatin1();
+        socket->write("HTTP/1.1 " + QByteArray::number(status) + " Answer\r\nDate: " + date
+            + "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+        socket->disconnectFromHost();
+    }
+};
+
+// Spool as it runs from one start to the next, over one folder.
+class Run {
+public:
+    QString root;
+    DatabaseManager database;
+    std::unique_ptr<ProviderRegistry> registry;
+    std::unique_ptr<SourceHub> hub;
+    std::unique_ptr<DownloadManager> downloads;
+    std::unique_ptr<LocalProvider> offline;
+    std::unique_ptr<NativeAppWindow> window;
+    std::unique_ptr<PlayerController> player;
+    std::unique_ptr<AppController> app;
+    QString account;
+    int errorToasts = 0;
+
+    Run(const QTemporaryDir& directory, const Server& server, bool pastPlays = false)
+        : root(directory.path())
+    {
+        qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath("credentials").toUtf8());
+        require(database.initialize(directory.filePath("cache.sqlite")), "the database opens");
+        auto package = ProviderFixture::withManifest(ProviderFixture::package("fixture.outbox"),
+            { { "capabilities", QJsonArray { "reporting", "userState" } },
+                { "origins", QJsonArray { server.origin() } } });
+        package.files["logic/provider.mjs"] = R"JS(
+export function createSource(config) {
+    function ask(host, what, args) {
+        const query = Object.keys(args).map(key => key + '=' + encodeURIComponent(args[key])).join('&');
+        return host.http(config.origin + '/' + what + '?' + query).then(reply => {
+            if (reply.status !== 200) throw new Error('http_' + reply.status);
+            return JSON.parse(reply.body);
+        });
+    }
+    const source = {
+        describe() { return {capabilities: {reporting: true, userState: true}}; },
+        libraries(args, host) { return ask(host, 'libraries', {}).then(() => ({items: []})); },
+        items(args, host) {
+            return Promise.all(args.ids.map(id => ask(host, 'item', {id}))).then(items => ({items, exhausted: true}));
+        },
+        details(args, host) { return ask(host, 'item', {id: args.itemId}).then(item => ({item})); },
+        report(args, host) {
+            return args.event === 'stop' ? ask(host, 'stop', {id: args.itemId, ticks: args.positionTicks}).then(() => ({})) : {};
+        },
+        played(args, host) { return ask(host, 'played', {id: args.itemId}); },
+        progress(args, host) { return ask(host, 'progress', {id: args.itemId, ticks: args.positionTicks}); },
+        resume() { return {items: [], exhausted: true}; },
+        nextUp() { return {items: [], exhausted: true}; },
+        latest() { return {items: [], exhausted: true}; }
+    };
+    if (config.pastPlays)
+        source.pastPlays = (args, host) => ask(host, 'past', {id: args.plays.map(play => play.itemId).join(',')});
+    return source;
+}
+)JS";
+        const QString installs = directory.filePath("providers");
+        require(ProviderPackage::install(package, installs).has_value(), "the provider installs");
+        registry = std::make_unique<ProviderRegistry>(&database);
+        registry->setInstallDirectory(installs);
+        registry->loadModules();
+        hub = std::make_unique<SourceHub>(registry.get());
+        QCoro::waitFor(registry->restore());
+        if (registry->accounts().isEmpty())
+            account = registry->finishSetup({},
+                { { "module", "fixture.outbox" }, { "account", "a" }, { "group", "a" }, { "label", "a" },
+                    { "configuration", QVariantMap { { "origin", server.origin() }, { "pastPlays", pastPlays } } } });
+        else
+            account = registry->accounts().front().toMap().value("id").toString();
+        registry->useAccount(account);
+        waitUntil([&] { return hub->source(account); }, "the account starts");
+        downloads = std::make_unique<DownloadManager>(hub.get(), root);
+        offline = std::make_unique<LocalProvider>("spool-downloads", QStringList {}, nullptr, downloads->libraryFiles(),
+            QDir(root).filePath("offline-state"));
+        offline->scan();
+        hub->addSource(offline.get());
+        window = std::make_unique<NativeAppWindow>("play-outbox-test");
+        player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
+        QFile config(QDir(root).filePath("mpv.conf"));
+        require(config.open(QIODevice::WriteOnly) && config.write("ao=null\n") == 8, "silent playback config");
+        config.close();
+        player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, root });
+        app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+        app->setDownloadOrigins([this](const QString& id) { return downloads->originItemIds(id); });
+        QObject::connect(
+            app.get(), &AppController::toastMessage, [this](const QString&, bool isError) { errorToasts += isError; });
+        QObject::connect(app.get(), &AppController::errorTextChanged,
+            [this] { errorToasts += !app->property("errorText").toString().isEmpty(); });
+        // The saved plays are read by now.
+        QCoro::waitFor(database.loadSettingAsync(PlayOutboxKey));
+        QCoreApplication::processEvents();
+    }
+
+    ~Run()
+    {
+        hub->removeSource("spool-downloads");
+    }
+
+    PlayOutbox& outbox()
+    {
+        return *app->findChild<PlayOutbox *>();
+    }
+
+    QString id(const QString& raw) const
+    {
+        return SourceHub::scoped(account, raw);
+    }
+
+    PastPlay at(const QString& raw, qint64 position, qint64 deviceAtMs, bool played = false) const
+    {
+        return { id(raw), deviceAtMs, position * kSecond, 60 * kSecond, played };
+    }
+
+    // The items still waiting, as saved.
+    QStringList waiting()
+    {
+        QStringList ids;
+        const auto saved = QCoro::waitFor(database.loadSettingAsync(PlayOutboxKey));
+        const auto accounts = QJsonDocument::fromJson(saved.toUtf8()).object();
+        for (const auto& rows : accounts) {
+            for (const auto& row : rows.toArray())
+                ids.append(row.toObject().value("itemId").toString());
+        }
+        return ids;
+    }
+
+    void watch(const QString& itemId, double from)
+    {
+        auto session = SpoolTests::audioSession(root, "film", 60);
+        session.itemId = itemId;
+        session.itemType = "Movie";
+        // Sound alone needs no surface to play on.
+        MediaStreamInfo sound;
+        sound.type = "Audio";
+        session.mediaStreams = { sound };
+        session.startTimeTicks = playbackPositionTicks(from);
+        player->play(session);
+        waitUntil([&] { return player->sampledPositionSeconds().value_or(0) >= from - 1; }, "playback starts");
+    }
+
+    // Its account can be reached. One that is being told already is not asked twice.
+    template <typename Predicate> void backUntil(Predicate predicate, const char *message)
+    {
+        waitUntil(
+            [&] {
+                emit hub->sourceAvailable(account);
+                return predicate();
+            },
+            message);
+    }
+
+    void quit()
+    {
+        app->shutdown();
+        app->finishReports(50);
+    }
+};
+
+void downloadFilm(const QTemporaryDir& directory, const QString& itemId)
+{
+    const QString path = directory.filePath("film.wav");
+    SpoolTests::audioSession(directory.path(), "film", 60);
+    const QJsonObject job { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", itemId },
+        { "title", "Film" }, { "destination", directory.path() }, { "path", path }, { "state", "complete" },
+        { "metadata", QJsonObject { { "title", "Film" }, { "type", "Movie" }, { "runtimeTicks", "600000000" } } } };
+    QFile list(directory.filePath("downloads.json"));
+    require(list.open(QIODevice::WriteOnly), "the download list opens");
+    list.write(QJsonDocument(QJsonObject { { "version", 1 }, { "jobs", QJsonArray { job } } }).toJson());
+}
+
+// A download is watched on a plane, Spool is closed, and opened again at home.
+void plane()
+{
+    QTemporaryDir directory;
+    Server server;
+    QString item;
+    {
+        Run run(directory, server);
+        item = run.id("m1");
+    }
+    downloadFilm(directory, item);
+    server.away = true;
+    {
+        Run run(directory, server);
+        const QString film = run.downloads->offlineItemId(run.downloads->statusFor(item).value("id").toString());
+        // Opens as any title does. A test has no surface for the film itself.
+        bool opened = false;
+        QObject::connect(run.player.get(), &PlayerController::playbackStopped, [&] { opened = true; });
+        run.app->playItemId(film);
+        waitUntil([&] { return opened; }, "the app opens the download");
+        run.watch(film, 30);
+        run.player->stop();
+        require(run.waiting() == QStringList { "m1" }, "the play waits for its server");
+        run.quit();
+    }
+    {
+        Run run(directory, server);
+        run.quit();
+        require(run.waiting() == QStringList { "m1" }, "a start without a connection loses nothing");
+    }
+    server.away = false;
+    Run run(directory, server);
+    waitUntil([&] { return server.items.value("m1").position >= 29 * kSecond; }, "the server hears of it at home");
+    waitUntil([&] { return run.waiting().isEmpty(); }, "and only once");
+    require(server.writes == QStringList { "progress:m1" } && !server.items["m1"].played && !run.errorToasts,
+        "as a position, without a notice");
+}
+
+void newerStays()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    MovieGridModel page(run.hub->itemStates());
+    page.setMovies(QCoro::waitFor(run.hub->fetchItemsByIds({ run.id("newer") })));
+    const qint64 played = now() - 60 * kMinuteMs;
+    server.items["newer"] = { 50 * kSecond, false, played + kMinuteMs };
+    server.items["older"] = { 5 * kSecond, false, played - kMinuteMs };
+    run.outbox().add(run.at("newer", 30, played));
+    run.outbox().add(run.at("older", 30, played));
+    run.outbox().add(run.at("watched", 59, played, true));
+    // The later play of an item is the one that counts.
+    run.outbox().add(run.at("twice", 40, played, true));
+    run.outbox().add(run.at("twice", 20, played + kMinuteMs));
+    run.backUntil([&] { return run.waiting().isEmpty(); }, "all of them are settled");
+    require(server.writes == QStringList { "progress:older", "played:watched", "progress:twice" },
+        "oldest first, and nothing for the film watched further elsewhere");
+    require(server.items["newer"].position == 50 * kSecond && server.items["older"].position == 30 * kSecond
+            && server.items["watched"].played && server.items["twice"].position == 20 * kSecond,
+        "the server holds the newest of both");
+    waitUntil([&] { return page.movies().front().resumeTicks == 50 * kSecond; }, "a page shows what the server holds");
+}
+
+// This device's clock is a day ahead or behind: the server's Date says so.
+void wrongClocks()
+{
+    for (const qint64 server_ahead : { -kDayMs, kDayMs }) {
+        QTemporaryDir directory;
+        Server server;
+        server.clockMs = server_ahead;
+        Run run(directory, server);
+        try {
+            QCoro::waitFor(run.hub->fetchSourceItems({ run.id("any") }));
+        } catch (const std::exception&) {
+            require(false, "the server answers");
+        }
+        const qint64 played = now() - 60 * kMinuteMs;
+        server.items["newer"] = { 50 * kSecond, false, played + server_ahead + 5 * kMinuteMs };
+        server.items["older"] = { 5 * kSecond, false, played + server_ahead - 5 * kMinuteMs };
+        run.outbox().add(run.at("newer", 30, played));
+        run.outbox().add(run.at("older", 30, played));
+        run.backUntil([&] { return run.waiting().isEmpty(); }, "both are settled");
+        require(server.writes == QStringList { "progress:older" }, "times are compared by the server's clock");
+    }
+    // A time that cannot be right gives way to anything the server holds.
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server, true);
+    server.items["held"] = { 50 * kSecond, false, now() - 300 * kDayMs };
+    run.outbox().add(run.at("held", 30, now() + kDayMs));
+    run.outbox().add(run.at("free", 30, 1000));
+    run.backUntil([&] { return run.waiting().isEmpty(); }, "both are settled");
+    require(server.writes == QStringList { "progress:free" }, "only the film nobody has played is told");
+}
+
+void errorKinds()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    for (const int status : { 403, 404, 410 }) {
+        server.refuses = { { "item", status } };
+        run.outbox().add(run.at("gone", 30, now() - kMinuteMs));
+        run.backUntil([&] { return run.waiting().isEmpty(); }, "a refusal for good ends it");
+    }
+    for (const int status : { 500, 503, 401, 429 }) {
+        server.refuses = { { "progress", status } };
+        const auto before = server.writes.size();
+        run.outbox().add(run.at("m1", 30, now() - kMinuteMs));
+        run.backUntil([&] { return server.writes.size() > before; }, "the server is asked");
+        SpoolTests::waitForEvent([] { return false; }, 100);
+        require(run.waiting() == QStringList { "m1" }, "what may pass is kept");
+    }
+    server.refuses = {};
+    run.backUntil([&] { return run.waiting().isEmpty(); }, "and is told later");
+    require(server.items["m1"].position == 30 * kSecond && !run.errorToasts, "without a notice in between");
+}
+
+void batches()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server, true);
+    const qint64 start = now() - 100 * kMinuteMs;
+    for (int i = 0; i < 60; ++i)
+        run.outbox().add(run.at("m" + QString::number(i), 30, start + i * 1000));
+    server.pastAnswer = R"({"results":["applied"]})";
+    run.backUntil([&] { return !server.writes.isEmpty(); }, "the first batch is sent");
+    SpoolTests::waitForEvent([] { return false; }, 100);
+    require(run.waiting().size() == 60, "an answer that does not fit its plays settles none");
+    server.pastAnswer = "{\"results\":[" + QByteArray("\"superseded\",").repeated(49) + "\"applied\"]}";
+    server.writes.clear();
+    run.backUntil([&] { return server.writes.size() >= 2; }, "a full batch and the rest");
+    SpoolTests::waitForEvent([] { return false; }, 100);
+    require(server.writes[0].count(',') == 49 && server.writes[1].count(',') == 9
+            && server.writes[0].startsWith("past:m0,m1,"),
+        "oldest first, fifty at a time");
+    require(run.waiting().size() == 10, "each batch is settled by its own answer");
+}
+
+void bounds()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.away = true;
+    Run run(directory, server);
+    run.outbox().add(run.at("old", 30, now() - 31 * kDayMs));
+    run.outbox().add(run.at("start", 2, now()));
+    for (int i = 0; i < 501; ++i)
+        run.outbox().add(run.at("m" + QString::number(i), 30, now() - 1000 + i));
+    const auto waiting = run.waiting();
+    require(waiting.size() == 500 && !waiting.contains("old") && !waiting.contains("start") && !waiting.contains("m0"),
+        "the newest five hundred of a month are kept");
+}
+
+void accountLeaves()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.away = true;
+    Run run(directory, server);
+    run.outbox().add(run.at("m1", 30, now()));
+    require(run.waiting() == QStringList { "m1" }, "a play waits");
+    // The accounts and the plays are one commit: no reader sees one without the other.
+    auto db = QSqlDatabase::addDatabase("QSQLITE", "witness");
+    db.setDatabaseName(directory.filePath("state.sqlite"));
+    require(db.open(), "the state database opens");
+    require(QSqlQuery(db).exec("CREATE TABLE witness (plays TEXT)")
+            && QSqlQuery(db).exec("CREATE TRIGGER seen AFTER UPDATE ON kv WHEN new.key = 'providers/accounts/2' "
+                                  "BEGIN INSERT INTO witness SELECT 'accounts'; END")
+            && QSqlQuery(db).exec("CREATE TRIGGER refuse BEFORE UPDATE ON kv WHEN new.key = 'playback/outbox/1' "
+                                  "BEGIN SELECT RAISE(ABORT, 'refused'); END"),
+        "the plays cannot be changed");
+    run.registry->removeAccount(run.account);
+    waitUntil([&] { return !run.registry->removingAccount(run.account); }, "the removal is answered");
+    {
+        QSqlQuery count(db);
+        require(count.exec("SELECT COUNT(*) FROM witness") && count.next() && count.value(0).toInt() == 0
+                && run.registry->accountSaved(run.account) && run.waiting() == QStringList { "m1" },
+            "without its plays going, the account stays");
+    }
+    require(QSqlQuery(db).exec("DROP TRIGGER refuse"), "they can be again");
+    int removed = 0;
+    QObject::connect(run.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
+    run.registry->removeAccount(run.account);
+    waitUntil([&] { return removed == 1; }, "the account is removed");
+    require(run.waiting().isEmpty(), "with its plays");
+    db = {};
+    QSqlDatabase::removeDatabase("witness");
+}
+
+void marksByHand()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    server.away = true;
+    run.app->itemState()->setPlayed(run.id("m1"), true);
+    waitUntil([&] { return !run.app->itemState()->writesPending(); }, "the mark fails");
+    require(run.waiting().isEmpty() && run.errorToasts == 1, "with a message, and is not kept");
+    server.away = false;
+    run.outbox().setHeld(true);
+    run.outbox().add(run.at("m1", 30, now()));
+    run.app->itemState()->setPlayed(run.id("m1"), true);
+    waitUntil([&] { return run.waiting().isEmpty(); }, "a mark that lands is newer than a play that waits");
+    run.outbox().setHeld(false);
+    SpoolTests::waitForEvent([] { return false; }, 100);
+    require(server.items["m1"].played && server.writes == QStringList { "played:m1" }, "which is not told any more");
+}
+
+// Spool is closed or hidden while the last report is still out.
+void quitting(QGuiApplication& application)
+{
+    QTemporaryDir directory;
+    Server server;
+    {
+        Run run(directory, server);
+        run.watch(run.id("m1"), 30);
+        server.away = true;
+        run.player->stop();
+        emit application.applicationStateChanged(Qt::ApplicationHidden);
+        require(run.waiting() == QStringList { "m1" }, "hiding Spool keeps a report that is still out");
+        run.quit();
+    }
+    server.away = false;
+    {
+        Run run(directory, server);
+        waitUntil([&] { return run.waiting().isEmpty(); }, "the next start tells it");
+        require(server.items["m1"].position >= 29 * kSecond, "at the right place");
+        run.watch(run.id("m2"), 30);
+        run.player->stop();
+        emit application.applicationStateChanged(Qt::ApplicationHidden);
+        waitUntil([&] { return server.writes.contains("stop:m2"); }, "a report gets through after all");
+        waitUntil([&] { return run.waiting().isEmpty(); }, "and is not told twice");
+        // Watched to its end, and the server refuses only for now.
+        server.refuses = { { "played", 503 } };
+        run.watch(run.id("m3"), 57);
+        waitUntil([&] { return server.writes.contains("played:m3"); }, "a film ends");
+        waitUntil([&] { return run.waiting() == QStringList { "m3" }; }, "its watched mark waits");
+        require(!run.errorToasts, "without a notice");
+        run.quit();
+    }
+    server.refuses = {};
+    Run run(directory, server);
+    waitUntil([&] { return run.waiting().isEmpty(); }, "the next start settles it");
+}
+
+} // namespace
+
+SPOOL_TEST_MAIN("play-outbox")
+{
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+#endif
+    QGuiApplication application(argc, argv);
+    std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    newerStays();
+    wrongClocks();
+    errorKinds();
+    batches();
+    bounds();
+    accountLeaves();
+    marksByHand();
+    quitting(application);
+    plane();
+    return 0;
+}

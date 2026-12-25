@@ -1,6 +1,7 @@
 #include "PlaybackReporter.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/UserErrorFormatter.h"
 
 #include <QDateTime>
 
@@ -13,9 +14,6 @@ namespace {
     constexpr int kReportRetryDelayMs = 5000;
     constexpr int kMaxStopReportAttempts = 3;
     const QString kTick = QStringLiteral("tick");
-    // What is played and can be marked as watched, as in ItemTypes.js.
-    const QStringList kWatchable { QStringLiteral("Movie"), QStringLiteral("Episode"), QStringLiteral("Video"),
-        QStringLiteral("MusicVideo") };
 
 } // namespace
 
@@ -193,6 +191,8 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
             qWarning() << "player: playback stop report attempt" << attempt << "failed:" << exceptionMessage(error);
             emit reportFailed(QStringLiteral("playback stop"), exceptionMessage(error));
             if (report->ended || !report->waiting.isEmpty() || attempt >= kMaxStopReportAttempts) {
+                if (UserErrorFormatter::mayPass(exceptionMessage(error)))
+                    noteUnsent(report);
                 finishStop(report);
                 return;
             }
@@ -202,12 +202,31 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
         "playback stop report");
 }
 
+void PlaybackReporter::noteUnsentStops()
+{
+    const auto stops = m_stopTails.values();
+    for (const ReportPtr& report : stops)
+        noteUnsent(report);
+}
+
+void PlaybackReporter::noteUnsent(const ReportPtr& report)
+{
+    const auto& session = report->session;
+    // What waits for this stop is newer.
+    if (!report->kept || report->ended || report->watched || session.live || !report->waiting.isEmpty()
+        || !isWatchableType(session.itemType))
+        return;
+    const qint64 runtime = session.runtimeTicks > 0 ? session.runtimeTicks : session.report.runtimeTicks;
+    emit stopUnsent(
+        { session.itemId, session.report.deviceAtMs, report->stopPositionTicks, runtime, false }, report->id);
+}
+
 void PlaybackReporter::loseStop(const ReportPtr& report)
 {
     const auto& session = report->session;
     UserState ended;
     // What waits for this stop is newer.
-    if (!report->stopFailed && !session.live && report->waiting.isEmpty() && kWatchable.contains(session.itemType)) {
+    if (!report->stopFailed && !session.live && report->waiting.isEmpty() && isWatchableType(session.itemType)) {
         if (report->watched)
             ended.played = true;
         else

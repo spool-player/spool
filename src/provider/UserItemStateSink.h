@@ -5,6 +5,8 @@
 #include <QString>
 
 #include <optional>
+#include <stdexcept>
+#include <vector>
 
 namespace Spool {
 
@@ -30,6 +32,14 @@ public:
     virtual QCoro::Task<void> setItemFavorite(QString itemId, bool favorite) = 0;
     virtual QCoro::Task<void> setItemPlayed(QString itemId, bool played) = 0;
     virtual QCoro::Task<void> setItemPlaybackPosition(QString itemId, qint64 positionTicks) = 0;
+    // Oldest first, at most MaximumPastPlays; one result per play, in order.
+    // A source without it throws unsupported_operation.
+    static constexpr qsizetype MaximumPastPlays = 50;
+    virtual QCoro::Task<std::vector<PastPlayResult>> recordPastPlays(std::vector<PastPlay>)
+    {
+        throw std::runtime_error("unsupported_operation");
+        co_return {};
+    }
 };
 
 } // namespace Spool

@@ -84,6 +84,10 @@ public:
     // weakest thing known of the item: any newer word drops it, and the next
     // source is told only if it still holds what was `known`.
     void playbackStopLost(const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended);
+    // The source now has a play it missed.
+    void playDelivered(const QString& itemId, quint64 reportId);
+    // Spool may be closed: says playUnsent() of what playback left to write.
+    void noteUnsentPlays();
     bool writesPending() const;
     MovieItem menuItem() const
     {
@@ -107,6 +111,10 @@ signals:
     // anything here holds.
     void itemsRead(const QStringList& itemIds);
     void errorOccurred(const QString& message);
+    // The source could not be told of a play that ended here.
+    void playUnsent(const Spool::PastPlay& play, quint64 reportId);
+    // The source has a later word from here on this item.
+    void playSuperseded(const QString& itemId);
 
 private:
     enum class WriteKind { Favorite, Played, Position };
@@ -117,6 +125,9 @@ private:
         // Left by a lost stop.
         bool rescued;
         RequestGeneration::Token playbackRevision;
+        // The play watched to the end, for a write that comes from one.
+        PastPlay play {};
+        quint64 reportId = 0;
     };
     struct ItemWrites {
         QString account;
@@ -129,7 +140,8 @@ private:
     // False when the source has none of them.
     QCoro::Task<bool> readItems(QStringList itemIds);
     void rescueStop(const QString& itemId);
-    void enqueueWrite(const QString& itemId, WriteKind kind, qint64 value, bool publish = true, bool rescued = false);
+    void enqueueWrite(const QString& itemId, WriteKind kind, qint64 value, bool publish = true, bool rescued = false,
+        const PastPlay& play = {}, quint64 reportId = 0);
     void startNextWrite(const QString& itemId);
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
         const std::exception_ptr& error = {});
@@ -149,6 +161,7 @@ private:
         QString account;
         quint64 reportId = 0;
         QStringList coveredIds;
+        PastPlay play;
         // Its file's other items are still being looked up; the server
         // write waits for them.
         bool resolving = false;
@@ -169,6 +182,7 @@ private:
         quint64 reportId = 0;
         UserState known;
         UserState ended;
+        qint64 atMs = 0;
     };
     QHash<QString, LostStop> m_lostStops;
     // Written a moment ago, by the write that will stop protecting them.

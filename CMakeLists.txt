@@ -368,6 +368,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/AppControllerSources.cpp
     src/app/AppControllerPlayProblem.cpp
     src/app/PlayAttempt.h
+    src/app/PlayOutbox.cpp
+    src/app/PlayOutbox.h
     src/app/PlayProblem.cpp
     src/app/PlayProblem.h
     src/app/RebufferMonitor.cpp
@@ -1109,6 +1111,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         live-tv-models tests/app/LiveTvModelsTest.cpp
         live-tv-app tests/app/LiveTvAppTest.cpp
         app-controller tests/app/AppControllerTest.cpp
+        play-outbox tests/app/PlayOutboxTest.cpp
         playback-source-switch tests/app/PlaybackSourceSwitchTest.cpp
         play-problem tests/app/PlayProblemTest.cpp
         play-problem-rules tests/app/PlayProblemRulesTest.cpp

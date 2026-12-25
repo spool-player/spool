@@ -21,6 +21,7 @@
 #include "HomeModelController.h"
 #include "LibraryPrefetchController.h"
 #include "LibraryQuery.h"
+#include "PlayOutbox.h"
 #include "SearchController.h"
 #include "SettingsController.h"
 #include "SettingsSchema.h"
@@ -228,6 +229,13 @@ AppController::AppController(
     m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);
     m_itemState = new UserItemStateController(provider->itemState(), m_ledger, m_catalog, this, player->reporter());
+    m_outbox = new PlayOutbox(database, provider, this);
+    connect(player->reporter(), &PlaybackReporter::stopUnsent, m_outbox, &PlayOutbox::add);
+    connect(m_itemState, &UserItemStateController::playUnsent, m_outbox, &PlayOutbox::add);
+    connect(m_itemState, &UserItemStateController::playSuperseded, m_outbox, &PlayOutbox::remove);
+    connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);
+    connect(m_player, &PlayerController::sessionActiveChanged, m_outbox,
+        [this] { m_outbox->setHeld(m_shuttingDown || m_player->sessionActive()); });
     connect(m_itemState, &UserItemStateController::playbackStopped, m_home, &HomeModelController::notePlaybackStopped);
     connect(
         m_itemState, &UserItemStateController::playbackRowsStale, m_home, &HomeModelController::refreshPlaybackRows);
@@ -303,14 +311,19 @@ AppController::AppController(
         connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             if (state != Qt::ApplicationActive) {
-                if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
+                if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended) {
                     m_playQueue->flushPersistence();
+                    // The system may end the app from here on without a word.
+                    m_player->reporter()->noteUnsentStops();
+                    m_itemState->noteUnsentPlays();
+                }
                 if (m_awaySinceMs == 0)
                     m_awaySinceMs = now;
                 return;
             }
             const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
             if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs) {
+                m_outbox->send();
                 m_itemState->refreshFromSource();
                 m_prefetch->expirePages();
                 m_browse->noteContentChanged(BrowseSessionController::Outdated::All);
@@ -544,6 +557,14 @@ AppController::AppController(
             if (m_historyPlaybackItem.id == itemId)
                 m_watchHistory.record(
                     m_historyPlaybackAccount, m_historyPlaybackItem, positionTicks, durationTicks, watched);
+            // A download is reported to the library on this device only.
+            if (m_historyPlaybackItem.id != itemId || !isWatchableType(m_historyPlaybackItem.itemType))
+                return;
+            QStringList origins = m_downloadOrigins ? m_downloadOrigins(itemId) : QStringList {};
+            if (!watched)
+                origins = origins.mid(0, 1);
+            for (const QString& id : std::as_const(origins))
+                m_outbox->add({ id, QDateTime::currentMSecsSinceEpoch(), positionTicks, durationTicks, watched });
         });
     connect(m_player, &PlayerController::playbackStopped, this, &AppController::handlePlaybackStopped);
     connect(m_player, &PlayerController::playbackSeekOutsideStream, this,
@@ -2310,17 +2331,19 @@ void AppController::finishReports(int timeoutMs)
     const auto busy = [this] {
         return m_player->reporter()->stopInFlight() || m_itemState->writesPending() || m_group->leaveInFlight();
     };
-    if (!busy())
-        return;
-    QEventLoop loop;
-    QTimer poll;
-    connect(&poll, &QTimer::timeout, &loop, [&] {
-        if (!busy())
-            loop.quit();
-    });
-    poll.start(10);
-    QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
-    loop.exec(QEventLoop::ExcludeUserInputEvents);
+    if (busy()) {
+        QEventLoop loop;
+        QTimer poll;
+        connect(&poll, &QTimer::timeout, &loop, [&] {
+            if (!busy())
+                loop.quit();
+        });
+        poll.start(10);
+        QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+    }
+    m_player->reporter()->noteUnsentStops();
+    m_itemState->noteUnsentPlays();
 }
 
 void AppController::clearError()

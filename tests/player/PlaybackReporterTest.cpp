@@ -5,6 +5,7 @@
 
 #include <QCoreApplication>
 #include <QCoroFuture>
+#include <QDateTime>
 #include <QPromise>
 
 #include <memory>
@@ -33,6 +34,7 @@ public:
         bool reject = false;
         PlaybackReply reply;
     };
+    const char *refusal = "fixture report failure";
     // Given to the reports sent from now on.
     PlaybackReply reply;
     bool holdStart = false;
@@ -94,7 +96,7 @@ public:
             co_await call->gate.future();
         call->completed = true;
         if (call->reject)
-            throw std::runtime_error("fixture report failure");
+            throw std::runtime_error(refusal);
         co_return call->reply;
     }
     QCoro::Task<PlaybackReply> reportPlaybackStart(
@@ -409,6 +411,59 @@ void acceptedStops()
     require(accepted.size() == 1, "a refused stop is not accepted");
 }
 
+// A last report nobody may ever answer is handed on, to be told later.
+void unsentStops()
+{
+    ReportingSource source;
+    source.holdStop = true;
+    PlaybackReporter reporter(&source);
+    std::vector<std::pair<PastPlay, quint64>> unsent;
+    QObject::connect(&reporter, &PlaybackReporter::stopUnsent, &reporter,
+        [&](const PastPlay& play, quint64 id) { unsent.emplace_back(play, id); });
+    auto film = session();
+    film.itemType = QStringLiteral("Movie");
+    film.runtimeTicks = 1000;
+    const auto stop = [&](PlaybackSession playing, bool watched, bool failed = false) {
+        source.calls.clear();
+        reporter.start(playing, 1, 100, false);
+        const auto id = reporter.stop(900, failed, 1, watched);
+        reporter.noteUnsentStops();
+        return id;
+    };
+    const qint64 before = QDateTime::currentMSecsSinceEpoch();
+    const auto lost = stop(film, false, true);
+    require(unsent.size() == 1 && unsent[0].second == lost && unsent[0].first.itemId == film.itemId
+            && unsent[0].first.positionTicks == 900 && unsent[0].first.runtimeTicks == 1000
+            && unsent[0].first.deviceAtMs >= before && !unsent[0].first.played.value_or(true),
+        "a report still out is handed on when Spool may be closed");
+    unsent.clear();
+    for (size_t attempt = 1; attempt <= 3; ++attempt) {
+        require(unsent.empty(), "a report that is sent again is not given up yet");
+        waitUntil([&] { return source.calls.size() == attempt + 1; }, "the report is sent");
+        source.release(attempt, true);
+    }
+    require(unsent.size() == 1 && unsent[0].second == lost, "one that used up its tries is handed on");
+    unsent.clear();
+    stop(film, true);
+    source.release(1);
+    auto channel = film;
+    channel.live = true;
+    stop(channel, false);
+    source.release(1);
+    stop(session(), false);
+    source.release(1);
+    require(unsent.empty(), "a watched mark is written on its own, and a channel or a song has no place to keep");
+    // The last answer decides, here the only one: a replay waits for it.
+    source.refusal = "http_404";
+    source.calls.clear();
+    reporter.start(film, 1, 100, false);
+    reporter.stop(900, false);
+    reporter.start(film, 1, 100, false);
+    source.release(1, true);
+    reporter.noteUnsentStops();
+    require(unsent.empty(), "a refusal for good, or a newer play, leaves nothing to tell");
+}
+
 void retryOrdering()
 {
     ReportingSource source;
@@ -565,6 +620,7 @@ SPOOL_TEST_MAIN("playback-reporter")
     stopsWithoutTheirSource();
     endedSessionsAreForgotten();
     acceptedStops();
+    unsentStops();
     retryOrdering();
     reasonsSurviveRetries();
     reasonsSurviveWaiting();

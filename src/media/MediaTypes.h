@@ -366,6 +366,8 @@ struct PersonCredits {
 };
 
 bool isPlayableItem(const MovieItem& item);
+// What is played and can be marked as watched, as in ItemTypes.js.
+bool isWatchableType(const QString& itemType);
 // A programme plays its channel while it is airing at `nowMs`.
 bool isAiringProgramme(const MovieItem& item, qint64 nowMs);
 // The channel a programme airs on, to tune it.

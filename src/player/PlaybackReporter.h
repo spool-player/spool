@@ -2,6 +2,7 @@
 
 #include "../media/MediaTypes.h"
 #include "../provider/PlaybackSource.h"
+#include "../provider/UserItemStateSink.h"
 
 #include <QHash>
 #include <QObject>
@@ -38,6 +39,8 @@ public:
         const QString& transition = {});
     // A stop report is on its way. One waiting to be retried does not count.
     bool stopInFlight() const;
+    // Spool may be closed: says stopUnsent() of every stop still without an answer.
+    void noteUnsentStops();
     // Wait for a sent stop, or retire its retry before a newer write.
     bool deferUntilStopped(const QString& itemId, std::function<void()> write);
 
@@ -57,6 +60,9 @@ signals:
     // because it was told here. `ended`: what the stop would have made of
     // that, or nothing.
     void stopLost(const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended);
+    // The source may never hear from here where this play ended. One watched to
+    // the end is written as watched instead.
+    void stopUnsent(const Spool::PastPlay& play, quint64 reportId);
     void started(const QString& itemId);
     // The source says the running session is over, and why.
     void endedBySource(const QVariantMap& issue);
@@ -94,6 +100,7 @@ private:
     void sendStopIfReady(const ReportPtr& report);
     void sendStop(const ReportPtr& report, int attempt);
     void finishStop(const ReportPtr& report);
+    void noteUnsent(const ReportPtr& report);
     void loseStop(const ReportPtr& report);
     void takeReply(const ReportPtr& report, const PlaybackReply& reply);
     bool contextCurrent(const ReportPtr& report) const;

@@ -81,6 +81,8 @@ public:
     Q_INVOKABLE void resetDestination();
     Q_INVOKABLE void chooseFolder();
     Q_INVOKABLE QString offlineItemId(const QString& id) const;
+    // The items this file holds where it was downloaded from, the one chosen first.
+    QStringList originItemIds(const QString& offlineItemId) const;
     Q_INVOKABLE QVariantMap statusFor(const QString& itemId, const QStringList& coveredItemIds = {}) const;
     Q_INVOKABLE void cancelAll();
     Q_INVOKABLE void clearFinished();

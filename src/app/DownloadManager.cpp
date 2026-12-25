@@ -1118,6 +1118,18 @@ QString DownloadManager::offlineItemId(const QString& id) const
     return SourceHub::scoped(QStringLiteral("spool-downloads"),
         QString::fromLatin1(QCryptographicHash::hash(canonical.toUtf8(), QCryptographicHash::Sha256).toHex()));
 }
+
+QStringList DownloadManager::originItemIds(const QString& offlineItemId) const
+{
+    for (const auto& id : m_order) {
+        if (!offlineItemId.isEmpty() && this->offlineItemId(id) == offlineItemId) {
+            const auto job = m_jobs.value(id);
+            return withItem(job->itemId, job->metadata.value(QStringLiteral("coveredItemIds")).toStringList());
+        }
+    }
+    return {};
+}
+
 void DownloadManager::setDestination(const QUrl& folder)
 {
     if (!supported() || (!folder.isLocalFile() && !AndroidDownloadStorage::isTree(folder)))
