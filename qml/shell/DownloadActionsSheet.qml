@@ -1,16 +1,15 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Layouts
 import "../theme"
 import "../primitives"
 import "DownloadStatus.js" as DownloadStatus
 
 // What can be done with one title of the Downloads list, on a phone.
-OverlayDialog {
+PopupMenuPanel {
     id: root
-    sheet: true
-    padding: 12
+    openHeight: heading.height + list.contentHeight + Metrics.scaled(32)
+    scroller: list
 
     property string title: ""
     // Names from DownloadStatus.offers, joined: bytes arriving under the finger
@@ -27,15 +26,16 @@ OverlayDialog {
     function activate() {
         list.activate()
     }
-    function back() {
-        dismissed()
-        return true
+    Component.onCompleted: {
+        open = true
+        InputKeys.focus(list)
     }
 
     AppText {
-        Layout.fillWidth: true
-        Layout.leftMargin: Metrics.scaled(10)
-        Layout.rightMargin: Metrics.scaled(10)
+        id: heading
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: Metrics.scaled(22)
         text: root.title
         font.pixelSize: Metrics.bodySizePx + Metrics.scaled(2)
         font.weight: Font.DemiBold
@@ -47,23 +47,21 @@ OverlayDialog {
     MenuListView {
         id: list
         objectName: "downloadActions"
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        Layout.preferredHeight: contentHeight
+        anchors.fill: parent
+        anchors.margins: Metrics.scaled(12)
+        anchors.topMargin: heading.height + Metrics.scaled(12)
         model: root.entries
         entryProvider: index => root.entries[index]
         onAccepted: index => root.chosen(root.entries[index].name)
-        onDismissed: root.dismissed()
+        onDismissed: root.sheetDismissed()
         delegate: MenuRow {
             required property int index
             required property var modelData
             width: list.width
             label: modelData.label
             iconName: modelData.icon
-            highlighted: ListView.isCurrentItem && list.activeFocus && Metrics.keyboardFocusActive
-            Accessible.role: Accessible.MenuItem
-            Accessible.name: label
-            Accessible.onPressAction: activated()
+            destructive: modelData.name === "delete"
+            highlighted: ListView.isCurrentItem && list.activeFocus
             onActivated: root.chosen(modelData.name)
         }
     }

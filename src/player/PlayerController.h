@@ -293,6 +293,8 @@ public:
     Q_INVOKABLE void seekBack();
     Q_INVOKABLE void seekForward();
     Q_INVOKABLE void seek(double seconds);
+    // A group's clock putting this player right: a seek nobody asked for.
+    void keepInStep(double seconds);
     // Where seek() goes when asked for this place: the last moment of a film is
     // left to play.
     double reachablePosition(double seconds) const;
@@ -430,6 +432,11 @@ public:
         return m_renderQuality;
     }
     Q_INVOKABLE void setVolume(int volume);
+    // A level set on the picture. It lasts while the player stays open, also
+    // into the next item, and restoreLevels() puts the one before it back.
+    // Anything else that sets a level is a choice to keep.
+    Q_INVOKABLE void setLevelsForNow(int volume, bool muted);
+    void restoreLevels();
     Q_INVOKABLE void adjustVolume(int delta);
     Q_INVOKABLE void setMuted(bool muted);
     Q_INVOKABLE void toggleMuted();
@@ -507,6 +514,12 @@ signals:
     void subtitleDelayMsChanged();
     void audioOutputModeChanged();
     void volumeChanged();
+    // Whoever asked for it: a remote, a group, a key or the page. A level
+    // asked for may be the one there is, which changes nothing but is meant.
+    void seekRequested();
+    void volumeRequested();
+    // Another title from here on, not the same one at another quality.
+    void titleReplaced();
     void playbackSpeedChanged();
     void effectivePlaybackSpeedChanged();
     void localPlaylistChanged();
@@ -670,6 +683,8 @@ private:
     double seekAnchorPosition();
     void resetPlaybackUiState();
     void restoreSessionMute();
+    void applyVolume(int volume);
+    void applyMuted(bool muted);
     void resetRenderStrain();
     bool applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionApplyMode mode, mpv_handle *handle);
     bool applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_handle *handle, bool preserveTrackSelection = false,
@@ -902,6 +917,15 @@ private:
         bool known;
     };
     std::optional<MuteState> m_restoreMute;
+    struct VolumeState {
+        int volume;
+        bool known;
+    };
+    std::optional<VolumeState> m_volumeBefore;
+    std::optional<MuteState> m_muteBefore;
+    quint64 m_volumeSerial = 0;
+    // The core that has yet to answer for the last level set.
+    std::optional<quint64> m_volumePendingGeneration;
     double m_playbackSpeed = 1.0;
     double m_syncPlaybackSpeed = 1.0;
     bool m_syncPlaybackSpeedActive = false;

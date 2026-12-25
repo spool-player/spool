@@ -1252,6 +1252,7 @@ SPOOL_TEST_MAIN("content-model-controller")
             QList<std::pair<QString, bool>> playedWrites;
             QStringList clearedProgress;
             QSet<QString> failPlayedIds;
+            std::string playedFailure = "simulated_played_failure";
             bool signedIn() const override
             {
                 return true;
@@ -1264,7 +1265,7 @@ SPOOL_TEST_MAIN("content-model-controller")
             {
                 playedWrites.append({ itemId, played });
                 if (failPlayedIds.contains(itemId))
-                    throw std::runtime_error("simulated_played_failure");
+                    throw std::runtime_error(playedFailure);
                 co_return;
             }
             QCoro::Task<void> setItemPlaybackPosition(QString itemId, qint64) override
@@ -1349,7 +1350,27 @@ SPOOL_TEST_MAIN("content-model-controller")
         require(!multiContent.detailSeasons()->get(0).played && !multiContent.detailItem().played,
             "partial manual watched fan-out failure must not claim the whole file is watched");
 
-        // Partial fan-out failure (playback completion): optimistic watched rolls back when a covered write fails.
+        // Partial fan-out failure (playback completion). Nobody marked anything, so one that may pass is kept to be
+        // told later, without a word, and the file stays watched here.
+        sink.playedWrites.clear();
+        QStringList kept;
+        QStringList taken;
+        QObject::connect(&multiState, &Spool::UserItemStateController::playUnsent, &multiState,
+            [&](const Spool::PastPlay& play) { kept.append(play.itemId); });
+        QObject::connect(&multiState, &Spool::UserItemStateController::playSuperseded, &multiState,
+            [&](const QString& id) { taken.append(id); });
+        multiState.recordPlaybackStopped(ep1, ep1.id, ep1.runtimeTicks, true, ep3, 54);
+        multiState.persistPlaybackWatched(ep1.id, 54);
+        waitUntil([&] { return sink.playedWrites.size() == 2 && !multiState.writesPending(); },
+            "playback completion partial watched failure did not settle");
+        require(stateErrors == 1 && multiContent.detailSeasons()->get(0).played && multiContent.detailItem().played,
+            "a watched mark that failed for now claims no error and stays");
+        require(
+            kept == QStringList { QStringLiteral("plex:102") } && taken == QStringList { QStringLiteral("plex:101") },
+            "the item that failed is still to be told, the other is not");
+
+        // One that will not pass rolls the optimistic mark back and says so.
+        sink.playedFailure = "http_403";
         sink.playedWrites.clear();
         multiState.recordPlaybackStopped(ep1, ep1.id, ep1.runtimeTicks, true, ep3, 55);
         require(multiContent.detailSeasons()->get(0).played && multiContent.detailItem().played,

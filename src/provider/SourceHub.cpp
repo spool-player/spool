@@ -4,6 +4,7 @@
 #include "ItemStateLedger.h"
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
+#include "ScriptBridge.h"
 
 #include <QCborArray>
 #include <QDateTime>
@@ -581,6 +582,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
             owners.insert(entry.accountId);
         emit homeOwnersChanged(owners);
     };
+    connect(registry, &ProviderRegistry::accountRemoved, this, &SourceHub::accountRemoved);
     connect(registry, &ProviderRegistry::accountRemoved, this, updateHomeOwners);
     connect(registry, &ProviderRegistry::restoredChanged, this, updateHomeOwners);
     connect(registry, &ProviderRegistry::startupSourcesReady, this, &SourceHub::startupSourcesReady);
@@ -2217,6 +2219,23 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchSourceItems(QStringList item
     for (MovieItem& item : items)
         item = scopedItem(std::move(item), account);
     co_return items;
+}
+
+QCoro::Task<std::vector<MovieItem>> SourceHub::glanceAtItems(QStringList itemIds)
+{
+    const QString account = accountOf(itemIds.value(0));
+    for (QString& id : itemIds)
+        id = rawId(id);
+    const int count = std::min(int(itemIds.size()), 100);
+    const QVariantMap arguments { { QStringLiteral("ids"), itemIds }, { QStringLiteral("limit"), count } };
+    const QPointer<SourceHub> guard(this);
+    auto page
+        = co_await m_registry->callSourceMediaPage(account, QStringLiteral("items"), arguments, count, SingleTryScope);
+    if (!guard)
+        throw std::runtime_error("source_changed");
+    for (MovieItem& item : page.items)
+        item = scopedItem(std::move(item), account);
+    co_return std::move(page.items);
 }
 
 QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemIds)

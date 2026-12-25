@@ -78,8 +78,8 @@ public final class RemoteMediaSessionBridge {
         }, new Handler(Looper.getMainLooper()));
         this.volumeProvider = new RemoteVolumeProvider();
         this.session.setPlaybackToRemote(volumeProvider);
-        this.session.setSessionActivity(PendingIntent.getActivity(activity, 0,
-            activity.getPackageManager().getLaunchIntentForPackage(activity.getPackageName()), pendingIntentFlags()));
+        this.session.setSessionActivity(
+            PendingIntent.getActivity(activity, 0, SpoolActivity.launchIntent(activity), pendingIntentFlags()));
         createNotificationChannel();
     }
 

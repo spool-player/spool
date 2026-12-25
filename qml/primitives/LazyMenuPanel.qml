@@ -59,6 +59,8 @@ Loader {
 
         width: root.width
         open: true
+        scroller: list
+        onSheetDismissed: root.dismissed()
         openHeight: Math.min(root.maximumHeight, list.contentHeight + (header.visible ? header.height + 8 : 0) + 20)
 
         ColumnLayout {
@@ -128,18 +130,8 @@ Loader {
                         highlighted: ListView.isCurrentItem && list.activeFocus
                         rowHeight: modelData && modelData.detail ? 54 : 48
                         checkIconName: ""
-                        Accessible.role: section ? Accessible.StaticText : Accessible.MenuItem
-                        Accessible.name: label
-                        Accessible.description: detail
-                        Accessible.focusable: !section && actionable
-                        Accessible.focused: highlighted
-                        Accessible.checkable: !section && !(modelData && (modelData.kind === "category"
-                                                                          || modelData.kind === "reset" || String(
-                                                                              modelData.value || "").indexOf("order:")
-                                                                          === 0))
-                        Accessible.checked: Accessible.checkable && rowChecked
-                        Accessible.onPressAction: if (!menuRow.section && menuRow.actionable)
-                                                      menuRow.activated()
+                        checkable: !(modelData && (modelData.kind === "category" || modelData.kind === "reset" || String(
+                                                       modelData.value || "").indexOf("order:") === 0))
                         onHovered: list.currentIndex = index
                         onActivated: root.accepted(modelData, index)
                     }

@@ -82,7 +82,6 @@ class AppController final : public QObject {
     Q_PROPERTY(QString connectionSpeedDescription READ connectionSpeedDescription NOTIFY streamingQualityChanged)
 
     Q_PROPERTY(QString sleepTimerMode READ sleepTimerMode NOTIFY sleepTimerChanged)
-    Q_PROPERTY(int sleepTimerMinutes READ sleepTimerMinutes NOTIFY sleepTimerChanged)
     Q_PROPERTY(int sleepTimerRemainingSeconds READ sleepTimerRemainingSeconds NOTIFY sleepTimerChanged)
     Q_PROPERTY(Spool::MovieItem upNextItem READ upNextItem NOTIFY upNextItemChanged)
     Q_PROPERTY(QString upNextEpisodeCode READ upNextEpisodeCode NOTIFY upNextItemChanged)
@@ -197,6 +196,10 @@ public:
     void finishReports(int timeoutMs);
     Q_INVOKABLE void goHome();
     Q_INVOKABLE void openLibrary(int index);
+    // What a viewer asks for by hand: everything on Home, or the listing on
+    // screen, asked for again while what is there stays until the answer.
+    Q_INVOKABLE void refreshHome();
+    Q_INVOKABLE void refreshLibrary();
     // Calls off what is still on its way to playing, up to its first picture.
     // False when nothing is, or when it is only the current stream changing.
     Q_INVOKABLE bool cancelPendingPlayback();
@@ -241,12 +244,9 @@ public:
     Q_INVOKABLE void playQueueItem(int index);
     Q_INVOKABLE void setRepeatMode(const QString& mode);
     QString sleepTimerMode() const;
-    int sleepTimerMinutes() const
-    {
-        return m_playbackStopPolicy.durationMinutes();
-    }
     int sleepTimerRemainingSeconds() const;
     Q_INVOKABLE void setSleepTimerMinutes(int minutes);
+    Q_INVOKABLE void extendSleepTimer();
     Q_INVOKABLE void stopAfterCurrentItem();
     const MovieItem& upNextItem() const
     {

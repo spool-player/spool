@@ -180,7 +180,6 @@ TestCase {
         property string playingItemId: "acct:item-1"
         property var bufferingPrompt: ({})
         property string sleepTimerMode: "off"
-        property int sleepTimerMinutes: 0
         property int sleepTimerRemainingSeconds: 0
 
         function playQueuePrevious() {
@@ -1047,9 +1046,14 @@ TestCase {
                         verify(bar.actionTarget("guide"))
                     verify(bar.utilityPlan.spacing >= 4 && bar.transportSpacing >= 4, "leave space between targets")
                     verify(bar.minTargetSize >= 48)
-                    if (playerMock.live && width === 320)
+                    if (playerMock.live && width === 320) {
+                        // Five buttons and a volume button do not fit; the
+                        // plan follows the bar once that has its width.
+                        tryVerify(() => bar.width > 0 && bar.width < 308 && overlay.overflowUtilityActions.includes(
+                                            "volume"), 5000, "bar " + bar.width + " " + JSON.stringify(bar.utilityPlan))
                         verify(overlay.debugOptions.some(entry => entry.action === "volume"),
-                               "volume remains available in settings")
+                               "volume remains available in settings: " + JSON.stringify(bar.utilityPlan))
+                    }
                     tryVerify(() => !bar.singleRow && overlay.barActions.every(action => {
                         const target = bar.actionTarget(action)
                         return target && target.width >= bar.minTargetSize && target.height >= bar.minTargetSize

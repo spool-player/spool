@@ -28,8 +28,11 @@ FocusScope {
         }
     }
     signal guideRequested
+    // Something of the shell's lies over the player.
+    property bool dialogOpen: false
     readonly property bool smartTvPlatform: Platform.isTV
     readonly property bool touchscreenControls: Boolean(Platform.touchscreen)
+    readonly property bool fullscreenAvailable: !smartTvPlatform && Platform.hasDesktopPointer
     readonly property bool desktopControlsAvailable: !smartTvPlatform && !touchscreenControls
     // mpv's software volume/mute scales PCM buffers on webOS (Starfish/Pulse/ALSA),
     // iOS/tvOS (AudioUnit) and Android (AudioTrack/OpenSL ES), except when SPDIF
@@ -258,7 +261,7 @@ FocusScope {
             values.push("chapters")
         if (syncPlay)
             values.push("syncplay")
-        if (desktopControlsAvailable && !audioOnly)
+        if (fullscreenAvailable && !audioOnly)
             values.push("fullscreen")
         values.push("debug")
         return values
@@ -442,41 +445,30 @@ FocusScope {
                             "mode": "RepeatOne"
                         }
                     ]
-        if (menuKind === "sleep")
-            return [
-                        {
-                            "label": "Off",
-                            "minutes": 0
-                        },
-                        {
-                            "label": "After current item",
-                            "minutes": -1
-                        },
-                        {
-                            "label": "15 minutes",
-                            "minutes": 15
-                        },
-                        {
-                            "label": "30 minutes",
-                            "minutes": 30
-                        },
-                        {
-                            "label": "45 minutes",
-                            "minutes": 45
-                        },
-                        {
-                            "label": "60 minutes",
-                            "minutes": 60
-                        },
-                        {
-                            "label": "90 minutes",
-                            "minutes": 90
-                        },
-                        {
-                            "label": "120 minutes",
-                            "minutes": 120
-                        }
-                    ]
+        if (menuKind === "sleep") {
+            if (App.sleepTimerMode !== "off") {
+                const actions = []
+                if (App.sleepTimerMode === "timed")
+                    actions.push({
+                                     "label": qsTr("Add 15 minutes"),
+                                     "extend": true
+                                 })
+                actions.push({
+                                 "label": qsTr("Turn off"),
+                                 "minutes": 0
+                             })
+                return actions
+            }
+            const choices = [15, 30, 45, 60, 90, 120, 180, 240].map(minutes => ({
+                "label": minutes < 120 ? qsTr("%1 minutes").arg(minutes) : qsTr("%1 hours").arg(minutes / 60),
+                "minutes": minutes
+            }))
+            choices.unshift({
+                                "label": qsTr("End of this item"),
+                                "minutes": -1
+                            })
+            return choices
+        }
         return []
     }
 
@@ -656,6 +648,34 @@ FocusScope {
             player.previewSeekBy(delta)
     }
 
+    // A double tap on the picture. The picture is what is being watched, so
+    // the controls stay as they are; the tap shows its own feedback. A group
+    // moves only once its server has answered, so there a run of taps counts
+    // from where the first one found the film.
+    property real touchSkipAnchor: 0
+    // Returns how far the run has really moved.
+    function touchSkip(delta, total) {
+        if (!canSeek || !hasPlayer)
+            return 0
+        scrubbing = false
+        if (total === delta)
+            touchSkipAnchor = player.seekAnchorSeconds()
+        const target = clampSeconds(touchSkipAnchor + total)
+        if (syncPlayActive)
+            seekTo(target)
+        else
+            player.previewSeekBy(delta)
+        maybeRestartAutohide()
+        return Math.round(Math.abs(target - touchSkipAnchor))
+    }
+
+    function setPictureFilled(fill) {
+        if (audioOnly || !hasPlayer || !player.pictureModeAvailable)
+            return false
+        player.setPictureMode(fill ? "fill" : "fit")
+        return true
+    }
+
     function canPreviewSeek() {
         return canSeek && (!controlsVisible || focusZone === "timeline")
     }
@@ -674,6 +694,21 @@ FocusScope {
             scrubbing = true
         }
         scrubSeconds = clampSeconds(scrubSeconds + delta)
+    }
+
+    // A finger scrubbing across the picture says how far it is from where it
+    // went down, not how far it has just moved: a drag stopped by either end
+    // of the film still comes back to where it began.
+    property real dragSeekAnchor: 0
+    function dragSeekTo(offset) {
+        if (!hasPlayer || !canSeek)
+            return
+        showControls("timeline")
+        if (!scrubbing) {
+            dragSeekAnchor = player.seekAnchorSeconds()
+            scrubbing = true
+        }
+        scrubSeconds = clampSeconds(dragSeekAnchor + offset)
     }
 
     function showRemoteSeekPreview(seconds, active) {
@@ -782,11 +817,11 @@ FocusScope {
             return repeatMode === "RepeatAll" ? "Queue" : repeatMode === "RepeatOne" ? "Current item" : "Off"
         if (action === "shuffle")
             return playQueue && playQueue.shuffled ? qsTr("On") : qsTr("Off")
-        if (action === "sleep") {
+        if (action === "sleep" || (menuKind === "sleep" && index === 0 && App.sleepTimerMode !== "off")) {
             if (syncPlayActive)
                 return "Unavailable in SyncPlay"
             if (App.sleepTimerMode === "afterCurrent")
-                return "After current item"
+                return qsTr("End of this item")
             if (App.sleepTimerMode === "timed")
                 return formatClock(App.sleepTimerRemainingSeconds) + " remaining"
             return "Off"
@@ -805,10 +840,6 @@ FocusScope {
             return Boolean(sourceOptions[index] && sourceOptions[index].itemId === App.playingItemId)
         if (menuKind === "repeat")
             return Boolean(menuOptions[index] && menuOptions[index].mode === repeatMode)
-        if (menuKind === "sleep") {
-            const minutes = App.sleepTimerMode === "afterCurrent" ? -1 : App.sleepTimerMinutes
-            return Boolean(menuOptions[index] && menuOptions[index].minutes === minutes)
-        }
         if (!hasPlayer)
             return false
         if (menuKind === "subtitles")
@@ -912,8 +943,8 @@ FocusScope {
             const option = menuOptions[index]
             if (!option || syncPlayActive)
                 return
-            if (option.minutes === -1)
-                App.stopAfterCurrentItem()
+            if (option.extend)
+                App.extendSleepTimer()
             else
                 App.setSleepTimerMinutes(option.minutes)
         } else if (kind === "quality") {
@@ -1364,7 +1395,7 @@ FocusScope {
     }
 
     function toggleFullScreen() {
-        if (desktopControlsAvailable)
+        if (fullscreenAvailable)
             NativeWindow.toggleFullScreen()
     }
 
@@ -1414,8 +1445,13 @@ FocusScope {
         }
     }
 
+    // A play still on its way is called off at once. After its first picture a
+    // television holds a second Back off for a moment.
+    readonly property bool backStops: hasPlayer && (player.backAllowed || touchscreenControls || (Platform.isTV
+                                                                                                  && App.playbackStarting))
+
     function stopPlayback(reason) {
-        if (hasPlayer && player.backAllowed) {
+        if (backStops) {
             if (reason === "overlay-back")
                 playbackBackRequested(currentQueueItem)
             player.stopWithReason(reason, true)
@@ -1434,6 +1470,7 @@ FocusScope {
         // Back abandons a scrub — a held seek included — rather than leaving
         // playback, so read it before the input hand-back clears it.
         const wasScrubbing = scrubbing
+        chrome.letGoOfPicture()
         input.reset()
         if (wasScrubbing) {
             scrubbing = false
@@ -1472,16 +1509,14 @@ FocusScope {
         if (hasError)
             return leavePlayback()
 
-        if (touchscreenControls)
-            return leavePlayback()
-        if (desktopControlsAvailable && NativeWindow.fullScreen) {
+        if (fullscreenAvailable && NativeWindow.fullScreen) {
             toggleFullScreen()
             return true
         }
-        if (desktopControlsAvailable)
+        if (touchscreenControls || desktopControlsAvailable)
             return leavePlayback()
 
-        if (controlsVisible)
+        if (controlsVisible && !App.playbackStarting)
             return hideControls()
         return stopPlayback("overlay-back")
     }
@@ -1837,6 +1872,10 @@ FocusScope {
             overlay: browsePanelLoader.host
             onDismissed: browsePanelLoader.host.closeBrowsePanel()
         }
+    }
+
+    transform: Translate {
+        y: chrome.pullOffset
     }
 
     PlayerOverlayChrome {

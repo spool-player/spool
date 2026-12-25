@@ -1016,6 +1016,10 @@ FocusScope {
                 FastWheelHandler {
                     flickable: list
                 }
+
+                TouchScroll {
+                    view: list
+                }
             }
         }
     }

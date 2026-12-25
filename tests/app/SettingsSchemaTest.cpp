@@ -623,6 +623,9 @@ void buttonChoicesAndLabelsExposePlayerActions()
         QStringLiteral("skipForward90"),
         QStringLiteral("skipBackAndEnableSubs"),
         QStringLiteral("skipSegment"),
+        QStringLiteral("mute"),
+        QStringLiteral("subtitleSettings"),
+        QStringLiteral("sleep"),
         QStringLiteral("guide"),
         QStringLiteral("showInfo"),
         QStringLiteral("stop"),
@@ -638,6 +641,7 @@ void buttonChoicesAndLabelsExposePlayerActions()
 
         const QVariantMap row = schemaRow(key);
         require(!row.isEmpty(), QStringLiteral("schema model missed button row %1").arg(key));
+        require(row.value("platform") == "colourKeys", "remote actions need a TV with colour keys");
         const QHash<QString, QString> modelLabels = choicesByLabelFromRow(row);
         require(modelLabels.size() == expectedActions.size(),
             QStringLiteral("schema model button labels changed for %1").arg(key));

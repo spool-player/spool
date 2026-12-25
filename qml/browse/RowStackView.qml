@@ -27,6 +27,14 @@ FocusScope {
     // Loading changes row reservation without replacing the section model,
     // which would discard every row's delegates and horizontal position.
     property bool loading: false
+    // Whether pulling the rows down asks for them again.
+    property bool refreshable: false
+    // Back finishes a move before it leaves anything.
+    readonly property bool holdsBack: {
+        const row = currentRow()
+        return Boolean(row && row.moveMode)
+    }
+    signal refreshRequested
     property string contextReturnRoute: ""
     property bool navigationFocusVisible: true
     // Set on the first row so the shell can time the first frame it draws.
@@ -462,6 +470,17 @@ FocusScope {
                     root.activated(section, itemIndex, item)
                 }
             }
+        }
+
+        TouchScroll {
+            view: sectionList
+            pullable: root.refreshable
+        }
+        PullToRefresh {
+            view: sectionList
+            enabled: root.refreshable
+            busy: root.loading
+            onRequested: root.refreshRequested()
         }
     }
 }

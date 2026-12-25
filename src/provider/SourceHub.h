@@ -275,6 +275,8 @@ public:
         BrowseDescriptor descriptor, QVariantMap queryOptions, QString scope = {}) override;
     QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) override;
     QCoro::Task<std::vector<MovieItem>> fetchSourceItems(QStringList itemIds) override;
+    // The same with a single request, for a server that may well be away.
+    QCoro::Task<std::vector<MovieItem>> glanceAtItems(QStringList itemIds);
 
     // Every copy of a title search merged into one result, best-ranked first,
     // or empty when the item has no other copy. Keyed by any member's ID.
@@ -352,6 +354,7 @@ public:
 signals:
     void startupSourcesReady();
     void accountChanged(const Spool::AccountTransition& change);
+    void accountRemoved(const QString& accountId);
     void sourceAvailable(const QString& accountId);
     void sourceStopped(const QString& accountId);
     void browseSourcesChanged();
