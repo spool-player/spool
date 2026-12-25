@@ -23,9 +23,11 @@ inline QString localStateDirectory(const QString& dataRoot, const QString& accou
 inline void connectAccountCleanup(ProviderRegistry& providers, SourceHub& hub, LibraryListModel& libraries,
     TlsTrustController& trust, ArtworkService& artwork, const QString& dataRoot, const QString& bundleDirectory)
 {
+    QObject::connect(&providers, &ProviderRegistry::accountOriginsRemoving, &trust,
+        [&trust, bundleDirectory](const QList<QUrl>& removed, const QList<QUrl>& kept) {
+            trust.forgetUnusedOrigins(removed, kept, bundleDirectory);
+        });
     QObject::connect(&providers, &ProviderRegistry::lastAccountRemoved, &artwork, &ArtworkService::clearCache);
-    QObject::connect(&hub, &SourceHub::homeOwnersChanged, &trust,
-        [&providers, &trust, bundleDirectory] { trust.retainOrigins(providers.retainedOrigins(), bundleDirectory); });
     QObject::connect(&hub, &SourceHub::homeOwnersChanged, &libraries,
         [&providers, &libraries, dataRoot](const QSet<QString>& owners) {
             // Order and hidden slots name only the start of the ID.

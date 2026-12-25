@@ -10,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QMutex>
@@ -110,6 +111,15 @@ namespace {
             rows.append(row);
         }
         return rows;
+    }
+
+    void collectBackupOrigins(BackupAccountOrigins& accounts, const QJsonObject& row)
+    {
+        auto& viewer = accounts[row.value(QStringLiteral("id")).toString()];
+        viewer.identities.insert(
+            { row.value(QStringLiteral("module")).toString(), row.value(QStringLiteral("key")).toString() });
+        for (const auto& origin : row.value(QStringLiteral("origins")).toArray())
+            viewer.origins.append(QUrl(origin.toString()));
     }
 
     bool holdsAccounts(const QString& accountsJson)
@@ -260,17 +270,17 @@ public:
         return result;
     }
 
-    std::optional<QJsonArray> backedUpAccounts()
+    std::optional<BackupAccountOrigins> backedUpAccountOrigins()
     {
         QSqlQuery query(m_database);
         query.prepare(QStringLiteral("SELECT value FROM kv WHERE key GLOB ?"));
         query.addBindValue(BackupPattern);
         if (!query.exec())
             return std::nullopt;
-        QJsonArray result;
+        BackupAccountOrigins result;
         while (query.next())
             for (const auto& row : backupRows(query.value(0).toString()))
-                result.append(row);
+                collectBackupOrigins(result, row.toObject());
         if (query.lastError().isValid())
             return std::nullopt;
         return result;
@@ -509,7 +519,7 @@ private:
                     if (removal.ids.contains(id))
                         continue;
                     kept.append(row);
-                    removal.backedUp.append(row);
+                    collectBackupOrigins(removal.backedUp, row.toObject());
                 }
                 values.insert(it.key(),
                     QString::fromUtf8(QJsonDocument(QJsonObject { { QStringLiteral("accounts"), kept } })
@@ -1436,12 +1446,12 @@ QCoro::Task<QVariantMap> DatabaseManager::loadValuesAsync(QStringList keys)
     co_return co_await workerTask(worker, [worker, keys]() { return worker ? worker->values(keys) : QVariantMap(); });
 }
 
-QCoro::Task<std::optional<QJsonArray>> DatabaseManager::backedUpAccounts()
+QCoro::Task<std::optional<BackupAccountOrigins>> DatabaseManager::backedUpAccountOrigins()
 {
     if (!co_await awaitInitialization())
         co_return std::nullopt;
     auto *worker = m_worker;
-    co_return co_await workerTask(worker, [worker] { return worker->backedUpAccounts(); });
+    co_return co_await workerTask(worker, [worker] { return worker->backedUpAccountOrigins(); });
 }
 
 QCoro::Task<StartupState> DatabaseManager::loadStartupStateAsync(QStringList keys)

@@ -437,14 +437,15 @@ void sharedServerRemovals(const QString& directory)
     ProviderRegistry registry(&database);
     QCoro::waitFor(registry.restore());
     QList<bool> shared;
-    QObject::connect(&registry, &ProviderRegistry::accountOriginsRemoved, [&](const auto& removed, const auto& kept) {
+    QObject::connect(&registry, &ProviderRegistry::accountOriginsRemoving, [&](const auto& removed, const auto& kept) {
         require(removed.contains(server), "the removed server is identified");
         shared.append(kept.contains(server));
     });
     registry.removeAccount(account);
     registry.removeAccount(second);
-    SpoolTests::waitUntil([&] { return shared.size() == 2; }, "both account lists committed");
-    require(shared == QList<bool> { true, false }, "only the second committed removal can forget the shared server");
+    SpoolTests::waitUntil(
+        [&] { return shared.size() == 2 && registry.keptAccountIds().isEmpty(); }, "both account lists committed");
+    require(shared == QList<bool> { true, false }, "only the second removal can forget the shared server");
 }
 
 // A source that is missing for one start must not cost its accounts.
@@ -578,6 +579,59 @@ void addNativeSource(ProviderRegistry& registry, const QString& directory, const
     });
 }
 
+void certificateRemoval(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath("cache.sqlite")), "account state opens");
+    const QUrl server("https://removed.invalid"), shared("https://shared.invalid"), other("https://repository.invalid");
+    const QUrl backup("https://earlier.invalid"), edge("https://cdn.example-media.net");
+    const auto peer = u"89abcdef-0000-4000-8000-000000000002"_s;
+    const auto earlier = u"bbbbabcd-0000-4000-8000-000000000004"_s;
+    const auto row = [](const QString& id, const QJsonArray& origins) {
+        return QJsonObject { { "id", id }, { "module", "fixture.absent" }, { "origins", origins } };
+    };
+    auto removed = row(account, { server.toString(), shared.toString(), backup.toString(), edge.toString() });
+    removed.insert("key", "viewer");
+    auto oldSignIn = removed;
+    oldSignIn.insert("id", "ccccabcd-0000-4000-8000-000000000005");
+    const QJsonArray rows { removed, row(peer, { shared.toString(), "https://example-media.net/*" }) };
+    database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", rows } }).toJson()));
+    database.saveSetting(QString(ProviderAccountsKey) + "/invalid/copy",
+        QString::fromUtf8(QJsonDocument(QJsonArray { row(earlier, { backup.toString() }), oldSignIn }).toJson()));
+    const QSslCertificate cert(read(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem")));
+    for (const auto& origin : { server, shared, backup, other, edge })
+        TlsTrustController().rememberCertificate(origin, cert);
+    for (int start = 0; start < 2; ++start) {
+        ProviderRegistry registry(&database);
+        SourceHub hub(&registry);
+        LibraryListModel libraries;
+        TlsTrustController trust;
+        ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+        connectAccountCleanup(registry, hub, libraries, trust, artwork, directory, directory);
+        QCoro::waitFor(registry.restore());
+        require(trust.isTrusted(other, cert), "two starts leave an exception with no account alone");
+        require(trust.isTrusted(edge, cert), "another viewer's domain grant covers the shared host");
+        require(registry.accountSaved(account) && trust.isTrusted(shared, cert) && trust.isTrusted(backup, cert),
+            "another viewer and one in a damaged copy keep their shared certificates");
+        if (start == 0) {
+            // Stop the save at the boundary and quit without delivering its result.
+            QObject::connect(&trust, &TlsTrustController::rememberedCertificatesChanged, [&] {
+                alter(QDir(directory).filePath("state.sqlite"),
+                    u"CREATE TRIGGER refuse BEFORE UPDATE ON kv WHEN old.key = 'providers/accounts/2' "
+                    "BEGIN SELECT RAISE(ABORT, 'refuse removal'); END"_s);
+            });
+            registry.removeAccount(account);
+            require(!trust.isTrusted(server, cert) && trust.isTrusted(other, cert),
+                "only the unused certificate goes before the account list is saved");
+        } else {
+            require(
+                !trust.isTrusted(server, cert), "quitting before the save leaves the account without its exception");
+        }
+    }
+}
+
 void quitDuringRemoval(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
@@ -605,8 +659,12 @@ void quitDuringRemoval(const QString& directory)
     {
         ProviderRegistry registry(&database);
         addNativeSource(registry, directory);
-        QCoro::waitFor(registry.restore());
+        SourceHub hub(&registry);
+        LibraryListModel libraries;
         TlsTrustController trust;
+        ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+        connectAccountCleanup(registry, hub, libraries, trust, artwork, directory, directory);
+        QCoro::waitFor(registry.restore());
         for (const auto& origin : { removed, kept, shared, unloadedOrigin, backupOrigin, declared })
             trust.rememberCertificate(origin, cert);
         for (const auto& id : { account, off, downloads }) {
@@ -653,9 +711,9 @@ void quitDuringRemoval(const QString& directory)
 #ifdef Q_OS_UNIX
         require(QFileInfo(link).isSymLink(), "cleanup skips links in local state");
 #endif
+        require(!trust.isTrusted(removed, cert), "the certificate was forgotten before the removal committed");
         if (!readable)
-            require(registry.accountListUnreadable() && owners.isEmpty() && !traces(account).contains(false)
-                    && trust.isTrusted(removed, cert),
+            require(registry.accountListUnreadable() && owners.isEmpty() && !traces(account).contains(false),
                 "an unreadable list cannot prove that any viewer is gone");
         require(!traces(off).contains(false) && trust.isTrusted(kept, cert) && trust.isTrusted(shared, cert),
             "a switched-off viewer keeps their settings, progress and both certificates");
@@ -670,8 +728,8 @@ void quitDuringRemoval(const QString& directory)
         require(owners == QSet<QString> { off, downloads, waiting, backup } && !registry.accountList().empty()
                 && !registry.accountList().front().enabled,
             "the saved removal left one switched-off viewer");
-        require(!traces(account).contains(true) && !trust.isTrusted(removed, cert),
-            "the next readable start clears the removed viewer's tracks, views, local state and certificate");
+        require(!traces(account).contains(true),
+            "the next readable start clears the removed viewer's tracks, views and local state");
     }
 }
 
@@ -1050,6 +1108,7 @@ SPOOL_TEST_MAIN("state-files")
     damagedAccountList(directory(u"damaged-shared-scope"_s), u"4567cdef-0000-4000-8000-000000000003"_s);
     sharedScopeRemovals(directory(u"shared-scope"_s));
     unreadableDatabase(directory(u"unreadable-database"_s));
+    certificateRemoval(directory(u"certificate-removal"_s));
     quitDuringRemoval(directory(u"quit-during-removal"_s));
 
     DatabaseManager database;

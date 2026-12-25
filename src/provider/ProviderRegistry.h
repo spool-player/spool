@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../cache/DatabaseManager.h"
 #include "AccountState.h"
 #include "ProviderExtensionData.h"
 #include "ProviderMediaPage.h"
@@ -28,8 +29,6 @@
 
 namespace Spool {
 
-class DatabaseManager;
-struct AccountRemoval;
 class PortableProvider;
 class Provider;
 class ProviderUiContext;
@@ -173,14 +172,13 @@ public:
     // Those, and the viewers named only in a copy of a damaged list.
     QSet<QString> retainedAccountIds() const
     {
-        return keptAccountIds() | m_backupAccounts;
+        return keptAccountIds() | QSet<QString>(m_backupAccounts.keyBegin(), m_backupAccounts.keyEnd());
     }
     // Whether an account missing from retainedAccountIds() is known to be gone.
     bool retainedAccountsKnown() const
     {
         return m_accountListSaved && !accountListUnreadable() && m_backupsReadable;
     }
-    QList<QUrl> retainedOrigins() const;
     void retainSeriesTrackPreferences(const QSet<QString>& owners);
     // Says that saved accounts wait for their source; empty when none do.
     QString keptAccountsNotice() const;
@@ -318,7 +316,7 @@ signals:
     // A deliberate removal, once the new account list is on disk.
     void accountRemoved(const QString& accountId);
     void lastAccountRemoved();
-    void accountOriginsRemoved(const QList<QUrl>& removed, const QList<QUrl>& kept);
+    void accountOriginsRemoving(const QList<QUrl>& removed, const QList<QUrl>& kept);
     // Setup admission precedes activation so its pending/failed tile stays actionable.
     void accountSetupStarted(const QString& accountId);
     // Selection has committed or settled without changing the viewer.
@@ -367,8 +365,8 @@ private:
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
     QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
-    QList<QUrl> forgetAccount(const QString& accountId, bool signOut);
-    void setBackupAccounts(const QJsonArray& rows);
+    void forgetRemovedOrigins(const AccountRemoval& removal, const QSet<QString>& live);
+    void forgetAccount(const QString& accountId, bool signOut);
     // Adds the account a sign-in ended with, as `newId` unless it is already here.
     QString admit(const Running& draft, const QVariantMap& result, const QString& newId);
     void retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
@@ -504,8 +502,7 @@ private:
     bool m_restoreFailed = false;
     bool m_invalidAccountList = false;
     bool m_backupsReadable = false;
-    QSet<QString> m_backupAccounts;
-    QList<QUrl> m_backupOrigins;
+    BackupAccountOrigins m_backupAccounts;
     bool m_accountListSaved = false;
     QFuture<void> m_removalTail;
     std::optional<QFuture<bool>> m_removalSave;

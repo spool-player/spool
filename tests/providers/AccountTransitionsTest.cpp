@@ -152,10 +152,10 @@ struct Launch {
             });
         QObject::connect(&registry, &ProviderRegistry::lastAccountRemoved, &registry,
             [this] { signalLog.append({ {}, QStringLiteral("lastAccountRemoved") }); });
-        QObject::connect(&registry, &ProviderRegistry::accountOriginsRemoved, &registry,
+        QObject::connect(&registry, &ProviderRegistry::accountOriginsRemoving, &registry,
             [this](const QList<QUrl>& removed, const QList<QUrl>& kept) {
                 signalLog.append({ {},
-                    QStringLiteral("accountOriginsRemoved(%1 removed, %2 kept)")
+                    QStringLiteral("accountOriginsRemoving(%1 removed, %2 kept)")
                         .arg(removed.size())
                         .arg(kept.size()) });
             });
@@ -612,8 +612,8 @@ void removedAccount()
         QStringLiteral(R"({"accounts":[{"id":"%1","key":"alice@server-1","module":"fixture.test"}]})").arg(earlier));
     app.registry.removeAccount(alice);
     waitUntil([&] { return row(app.registry, alice).isEmpty(); }, "the set-aside account goes");
-    app.expectSignals({ "accountRemovalStarted alice", "accountIdentityRevoked alice", "accountRemoved alice",
-                          "accountRemoved earlier", "accountOriginsRemoved(1 removed, 0 kept)" },
+    app.expectSignals({ "accountRemovalStarted alice", "accountOriginsRemoving(1 removed, 0 kept)",
+                          "accountIdentityRevoked alice", "accountRemoved alice", "accountRemoved earlier" },
         "removing a viewer who was set aside, and their earlier sign-in");
     app.expectTransitions({ "alice: Off > Removing, Hide", "alice: Removing > Gone, Forget" },
         "an earlier sign-in is no account that could go");

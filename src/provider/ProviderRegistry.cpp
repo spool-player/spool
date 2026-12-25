@@ -1,6 +1,5 @@
 #include "ProviderRegistry.h"
 
-#include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/CredentialStore.h"
@@ -726,34 +725,6 @@ QStringList ProviderRegistry::moduleIds() const
     return m_modules.keys();
 }
 
-void ProviderRegistry::setBackupAccounts(const QJsonArray& rows)
-{
-    m_backupAccounts.clear();
-    m_backupOrigins.clear();
-    for (const auto& row : rows) {
-        const auto entry = fromJson(row.toObject());
-        m_backupAccounts.insert(entry.id);
-        m_backupOrigins.append(entry.origins);
-    }
-}
-
-QList<QUrl> ProviderRegistry::retainedOrigins() const
-{
-    auto origins = m_backupOrigins;
-    for (const auto& entry : m_accounts) {
-        origins.append(entry.origins);
-        // Setup omits servers already declared by the provider.
-        if (const auto *owner = module(entry.module)) {
-            for (const auto& origin : owner->manifest.origins)
-                if (origin != QLatin1String("*"))
-                    origins.append(QUrl(origin));
-        }
-    }
-    for (const auto& row : m_unloadedAccounts)
-        origins.append(fromJson(row).origins);
-    return origins;
-}
-
 void ProviderRegistry::retainSeriesTrackPreferences(const QSet<QString>& owners)
 {
     m_database->retainSeriesTrackPreferences(owners);
@@ -977,11 +948,11 @@ QCoro::Task<void> ProviderRegistry::restore()
         m_invalidAccountList = copied;
         root = {};
     }
-    const auto backups = co_await m_database->backedUpAccounts();
+    const auto backups = co_await m_database->backedUpAccountOrigins();
     if (!guard)
         co_return;
     m_backupsReadable = backups.has_value();
-    setBackupAccounts(backups.value_or(QJsonArray()));
+    m_backupAccounts = backups.value_or(BackupAccountOrigins());
     if (accountListUnreadable())
         reportProblem(keptAccountsNotice());
     m_accountListSaved = root.value(QStringLiteral("accounts")).isArray();
@@ -1679,6 +1650,42 @@ void ProviderRegistry::restartModule(const QString& moduleId, bool retryInterrup
     Async::runScoped(this, startRestored(ids), [] { }, [](const std::exception_ptr&) { }, "provider restart");
 }
 
+void ProviderRegistry::forgetRemovedOrigins(const AccountRemoval& removal, const QSet<QString>& live)
+{
+    QList<QUrl> removedOrigins;
+    QList<QUrl> keptOrigins;
+    const auto collect = [&](const ProviderAccount& entry) {
+        if (removal.ids.contains(entry.id)) {
+            removedOrigins.append(entry.origins);
+            return;
+        }
+        keptOrigins.append(entry.origins);
+        // Setup omits servers already declared by the provider.
+        if (const auto *owner = module(entry.module))
+            for (const auto& origin : owner->manifest.origins)
+                if (origin != QLatin1String("*"))
+                    keptOrigins.append(QUrl(origin));
+    };
+    for (const auto& entry : m_accounts)
+        collect(entry);
+    for (const auto& row : m_unloadedAccounts)
+        collect(fromJson(row));
+    // retireAccounts also drops earlier sign-ins of this viewer, and
+    // all damaged copies when the last account goes.
+    for (auto it = m_backupAccounts.cbegin(); it != m_backupAccounts.cend(); ++it) {
+        const bool gone = live.isEmpty() || removal.ids.contains(it.key())
+            || (!live.contains(it.key()) && it->identities.intersects(removal.identities));
+        (gone ? removedOrigins : keptOrigins).append(it->origins);
+    }
+    removedOrigins.removeIf([&](const auto& url) {
+        return !grantedDomain(url).isEmpty() || std::ranges::any_of(keptOrigins, [&](const auto& other) {
+            return domainCovers(grantedDomain(other), url);
+        });
+    });
+    if (!removedOrigins.isEmpty())
+        emit accountOriginsRemoving(removedOrigins, keptOrigins);
+}
+
 QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<AccountRemoval> removal)
 {
     if (m_restoreFailed)
@@ -1724,6 +1731,10 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
         rows.append(row);
         ids.insert(row.value(QStringLiteral("id")).toString());
     }
+    // An interrupted save can prompt again, but cannot leave trust behind
+    // for a removed account. Other hosts may belong to no account at all.
+    if (removal && retainedAccountsKnown())
+        forgetRemovedOrigins(*removal, ids);
     QFuture<bool> saved = m_database->commitSetting(kAccountsKey,
         QString::fromUtf8(
             QJsonDocument(QJsonObject { { QStringLiteral("format"), 2 }, { QStringLiteral("accounts"), rows },
@@ -3365,7 +3376,7 @@ void ProviderRegistry::setAccountEnabled(const QString& accountId, bool enabled)
     }
 }
 
-QList<QUrl> ProviderRegistry::forgetAccount(const QString& accountId, bool signOut)
+void ProviderRegistry::forgetAccount(const QString& accountId, bool signOut)
 {
     ProviderAccount gone;
     if (const auto *entry = account(accountId)) {
@@ -3374,7 +3385,7 @@ QList<QUrl> ProviderRegistry::forgetAccount(const QString& accountId, bool signO
         const auto waiting = std::ranges::find_if(m_unloadedAccounts,
             [&](const auto& row) { return row.value(QStringLiteral("id")).toString() == accountId; });
         if (waiting == m_unloadedAccounts.end())
-            return {};
+            return;
         gone = fromJson(*waiting);
     }
     clearGrants(gone.module, gone.activationFamily);
@@ -3395,7 +3406,6 @@ QList<QUrl> ProviderRegistry::forgetAccount(const QString& accountId, bool signO
     // Even a stopped or waiting account can own saved queue entries.
     transition(accountId, AccountData::Forget);
     stopPublished(accountId, signOut);
-    return gone.origins;
 }
 
 void ProviderRegistry::retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
@@ -3479,20 +3489,17 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         for (const auto& id : removal->ids)
             m_savedAccountIds.remove(id);
         // The removal read every damaged copy, even if this launch could not.
-        setBackupAccounts(removal->backedUp);
+        m_backupAccounts = removal->backedUp;
         m_backupsReadable = true;
         m_accountListSaved = true;
         m_invalidAccountList = false;
-        QList<QUrl> removedOrigins;
         // The commit also retired viewers that only damaged copies named. They
         // are no accounts, so no transition tells of them, but their Home,
         // local progress and library choices go too.
         for (const auto& id : removal->ids) {
-            removedOrigins.append(forgetAccount(id, signOut));
+            forgetAccount(id, signOut);
             emit accountRemoved(id);
         }
-        if (!removedOrigins.isEmpty())
-            emit accountOriginsRemoved(removedOrigins, retainedOrigins());
         if (keptAccountIds().isEmpty())
             emit lastAccountRemoved();
     } else {

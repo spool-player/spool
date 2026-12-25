@@ -3,7 +3,7 @@
 #include <QByteArray>
 #include <QCoroTask>
 #include <QFuture>
-#include <QJsonArray>
+#include <QHash>
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QObject>
@@ -11,6 +11,7 @@
 #include <QString>
 #include <QStringList>
 #include <QThread>
+#include <QUrl>
 #include <QVariant>
 
 #include "../media/MediaTypes.h"
@@ -30,13 +31,19 @@ class DatabaseWorker;
 // how startup tells a wrongly reset database from one the user emptied.
 inline constexpr QLatin1StringView ProviderAccountsKey("providers/accounts/2");
 
+struct BackupAccount {
+    QSet<std::pair<QString, QString>> identities;
+    QList<QUrl> origins;
+};
+using BackupAccountOrigins = QHash<QString, BackupAccount>;
+
 // The registry supplies the saved IDs and provider identities. The database
 // adds matching IDs from damaged copies before the commit future completes.
 struct AccountRemoval {
     QStringList ids;
     QSet<std::pair<QString, QString>> identities;
     // Viewers still named in a damaged copy once the removal commits.
-    QJsonArray backedUp;
+    BackupAccountOrigins backedUp;
 };
 
 struct StartupState {
@@ -79,7 +86,7 @@ public:
     QCoro::Task<QString> loadSettingAsync(QString key, QString defaultValue = {});
     // Every key asked for, null when never saved; empty when the read failed.
     QCoro::Task<QVariantMap> loadValuesAsync(QStringList keys);
-    QCoro::Task<std::optional<QJsonArray>> backedUpAccounts();
+    QCoro::Task<std::optional<BackupAccountOrigins>> backedUpAccountOrigins();
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);
     // Serialize a read-modify-write with the other saves. The transform runs on the database thread.
