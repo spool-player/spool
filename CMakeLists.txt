@@ -285,6 +285,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/TrickplayService.h
     src/app/PendingRowGuard.cpp
     src/app/PendingRowGuard.h
+    src/app/TouchSpeed.cpp
+    src/app/TouchSpeed.h
     src/app/TrickplayPreviewItem.cpp
     src/app/TrickplayPreviewItem.h
     src/app/BrowseIndex.cpp
@@ -750,6 +752,7 @@ qt_add_qml_module(spool
         qml/pages/PlayerSeekBar.qml
         qml/pages/PlayerSkipSegmentCard.qml
         qml/pages/PlayerStatsPanel.qml
+        qml/pages/PlayerTouchSurface.qml
         qml/pages/PlayerTransportBar.qml
         qml/pages/PlayerTrickplayPreview.qml
         qml/pages/PlayerUpNextOverlay.qml
@@ -798,6 +801,7 @@ qt_add_qml_module(spool
         qml/primitives/MaterialIcon.qml
         qml/primitives/PopupMenuPanel.qml
         qml/primitives/PopupShield.qml
+        qml/primitives/PullToRefresh.qml
         qml/primitives/ProfileTile.qml
         qml/primitives/ProviderIcon.qml
         qml/primitives/SectionHeader.qml
@@ -812,6 +816,8 @@ qt_add_qml_module(spool
         qml/primitives/TechnicalDetailsBar.qml
         qml/primitives/TextFieldRow.qml
         qml/primitives/ToggleRow.qml
+        qml/primitives/TouchScroll.qml
+        qml/primitives/TouchTapHandler.qml
         qml/shell/AppShell.qml
         qml/shell/MiniPlayerBar.qml
         qml/shell/HdrUiLayer.qml
@@ -830,6 +836,7 @@ qt_add_qml_module(spool
         qml/shell/OverlayDialog.qml
         qml/shell/OpenLinkDialog.qml
         qml/shell/OpenMenu.qml
+        qml/shell/PageBack.qml
         qml/shell/SettingsConflictPrompt.qml
         qml/shell/PlayProblemDialog.qml
         qml/shell/ShortcutsHelpDialog.qml
@@ -1131,6 +1138,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         open-requests tests/app/OpenRequestsTest.cpp
         startup-database-failure tests/app/StartupDatabaseFailureTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
+        touch-speed tests/app/TouchSpeedTest.cpp
         trickplay tests/app/TrickplayTest.cpp
     )
     # Uses a FIFO as a file that opens slowly.
@@ -1648,6 +1656,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             startup-failure-dialog tests/qml/tst_StartupFailureDialog.qml
             nav-grid tests/qml/tst_NavGrid.qml
             grid-pointer-area tests/qml/tst_GridPointerArea.qml
+            touch-scroll tests/qml/tst_TouchScroll.qml
+            touch-tap tests/qml/tst_TouchTap.qml
+            menu-sheet tests/qml/tst_MenuSheet.qml
+            player-touch-surface tests/qml/tst_PlayerTouchSurface.qml
             viewport-focus-recovery tests/qml/tst_ViewportFocusRecovery.qml
             hold-navigation-controller tests/qml/tst_HoldNavigationController.qml
             library-navigation tests/qml/tst_LibraryNavigation.qml
@@ -1669,6 +1681,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             atomic-view-reveal tests/qml/tst_AtomicViewReveal.qml
             input-latency-warning tests/qml/tst_InputLatencyWarning.qml
             toast-layer tests/qml/tst_ToastLayer.qml
+            page-back tests/qml/tst_PageBack.qml
             player-seek-bar-hover tests/qml/tst_PlayerSeekBarHover.qml
             player-chapters-panel tests/qml/tst_PlayerChaptersPanel.qml
             player-overlay-fixes tests/qml/tst_PlayerOverlayFixes.qml
@@ -1720,6 +1733,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             FILES
                 tests/qml/tst_MediaItemCard.qml
                 tests/qml/tst_MediaRow.qml
+                tests/qml/tst_ListScrollBar.qml
+                tests/qml/tst_TouchScroll.qml
+                tests/qml/tst_TouchTap.qml
+                tests/qml/tst_MenuSheet.qml
+                tests/qml/tst_PlayerTouchSurface.qml
                 tests/qml/tst_RouteStack.qml
                 tests/qml/tst_HomeSearch.qml
                 tests/qml/SurfaceTestUtils.js
@@ -1747,6 +1765,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_ProviderForms.qml
                 tests/qml/tst_ServerLogin.qml
                 tests/qml/tst_ToastLayer.qml
+                tests/qml/tst_PageBack.qml
                 tests/qml/ScreenshotUtils.js
                 tests/qml/tst_ProviderUpdateSection.qml
                 tests/qml/tst_ProviderUpdatePrompt.qml
@@ -1791,7 +1810,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages|open-menu|file-drop-dialog)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|list-scroll-bar|touch-scroll|touch-tap|menu-sheet|player-touch-surface|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|page-back|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages|open-menu|file-drop-dialog)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
@@ -1804,7 +1823,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "details-pages")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\"); qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
-            elseif(qml_test_name MATCHES "^(player-queue-panel|player-overlay-fixes|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide|file-drop-dialog)$")
+            elseif(qml_test_name MATCHES "^(page-back|player-queue-panel|player-overlay-fixes|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide|file-drop-dialog)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")
@@ -1894,7 +1913,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set(SPOOL_CURL_TEST_MPV "${pkgcfg_lib_MPV_mpv}")
             # About 415 s of real playback, dealt out to parts that run side by
             # side. Each has its own HTTP server thread beside libmpv's threads.
-            foreach(part RANGE 2)
+            foreach(part 0 1 2 alone)
                 add_test(NAME curl-transport-${part}
                     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/curl_shard.py"
                         ${part} 3 "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
@@ -1902,6 +1921,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set_tests_properties(curl-transport-${part} PROPERTIES
                     LABELS traditional PROCESSORS 2 COST 160 TIMEOUT 400)
             endforeach()
+            # Its limits in seconds only hold while nothing else runs.
+            set_tests_properties(curl-transport-alone PROPERTIES RUN_SERIAL TRUE COST 5)
             add_test(NAME transport-protocols COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/protocols.py"
                 --transport-helper "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"

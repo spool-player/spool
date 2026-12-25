@@ -52,12 +52,10 @@ namespace {
 
     constexpr qint64 kNetworkMaxAge = 30LL * 24 * 60 * 60 * 1000;
 
-    // The line under an account's name, from sign-in or from describe(): one
-    // line, bounded, without control or bidi control characters that could
-    // make it read as something else, so both sources always store the same
-    // text. Joiners (U+200C, U+200D) stay: Persian and Indic words and joined
-    // emoji need them.
-    QString accountDetail(QString value)
+    // Provider-supplied text shown on one line (account label or detail):
+    // control and format characters go, except joiners (U+200C, U+200D) that
+    // Persian, Indic and joined emoji need.
+    QString plainLine(QString value, qsizetype limit = 0)
     {
         value.removeIf([](QChar c) {
             if (c.isSpace())
@@ -65,7 +63,8 @@ namespace {
             return c.category() == QChar::Other_Control
                 || (c.category() == QChar::Other_Format && c != QChar(0x200C) && c != QChar(0x200D));
         });
-        return value.simplified().left(256);
+        value = value.simplified();
+        return limit > 0 ? value.left(limit) : value;
     }
 
     QString endpointKey(const QUrl& address)
@@ -215,15 +214,14 @@ namespace {
 
     bool requiresSignIn(const std::exception& error)
     {
-        const std::string_view code(error.what());
-        return code == "http_401" || code == "invalid_config" || code == "auth_required" || code == "invalid_token";
+        return UserErrorFormatter::classify(QString::fromUtf8(error.what())) == UserErrorFormatter::Family::SignIn;
     }
 
     bool connectionFailure(const std::exception& error)
     {
         const std::string_view code(error.what());
-        return code == "network_error" || code == "operation_timeout" || code == "server_unreachable"
-            || code.starts_with("http_5");
+        return code == "operation_timeout" || code.starts_with("http_5")
+            || UserErrorFormatter::classify(QString::fromUtf8(code)) == UserErrorFormatter::Family::Unreachable;
     }
 
     // The states the pages know. They tell a removal apart by `removing`, and
@@ -290,15 +288,18 @@ namespace {
 
     QString failureWords(const QString& code)
     {
-        if (code.contains(QLatin1String("timeout")))
+        switch (UserErrorFormatter::classify(code)) {
+        case UserErrorFormatter::Family::Timeout:
             return QStringLiteral("the server took too long.");
-        if (code == QLatin1String("http_404") || code == QLatin1String("item_not_found")
-            || code == QLatin1String("not_found"))
+        case UserErrorFormatter::Family::NotFound:
             return QStringLiteral("the server couldn't find it.");
-        if (code == QLatin1String("http_403") || code == QLatin1String("permission_denied"))
+        case UserErrorFormatter::Family::Permission:
             return QStringLiteral("this profile isn't allowed to see it.");
-        if (code == QLatin1String("http_429") || code == QLatin1String("rate_limited"))
+        case UserErrorFormatter::Family::RateLimited:
             return QStringLiteral("the server asked Spool to slow down.");
+        default:
+            break;
+        }
         // Oversized and unreadable results, as the runtime and bridge reject them.
         if (code == QLatin1String("response_limit") || code == QLatin1String("result_limit")
             || code == QLatin1String("invalid_result") || code == QLatin1String("invalid_media_page")
@@ -386,15 +387,6 @@ namespace {
             || address.isUniqueLocalUnicast() || address.isMulticast() || address.isBroadcast()
             || address.isInSubnet(QHostAddress(QStringLiteral("100.64.0.0")), 10) || address == QHostAddress::AnyIPv4
             || address == QHostAddress::AnyIPv6;
-    }
-
-    // A label a provider supplied, safe to show on one line inside host copy:
-    // control, line-separator and bidirectional-override characters go.
-    QString plainLine(const QString& text)
-    {
-        static const QRegularExpression controls(
-            QStringLiteral(R"([\p{Cc}\p{Zl}\p{Zp}\x{061c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}])"));
-        return QString(text).replace(controls, QStringLiteral(" ")).simplified();
     }
 
     QJsonObject toJson(const ProviderAccount& account)
@@ -1569,7 +1561,7 @@ QCoro::Task<void> ProviderRegistry::start(
     // sign-in or reconnect keeps the line its own result gave.
     if (const QVariant detail = description.value(QStringLiteral("detail"));
         (!replacement || reason == QStringLiteral("restart")) && detail.metaType().id() == QMetaType::QString)
-        candidate.detail = accountDetail(detail.toString());
+        candidate.detail = plainLine(detail.toString(), 256);
     if (select || authorizedFamily)
         commitSelection(candidate);
     stopPublished(accountId);
@@ -3291,8 +3283,8 @@ QString ProviderRegistry::admit(const Running& draft, const QVariantMap& result,
     candidate.module = moduleId;
     candidate.key = key;
     candidate.group = result.value(QStringLiteral("group")).toString().left(256);
-    candidate.label = plainLine(result.value(QStringLiteral("label")).toString()).left(128);
-    candidate.detail = accountDetail(result.value(QStringLiteral("detail")).toString());
+    candidate.label = plainLine(result.value(QStringLiteral("label")).toString(), 128);
+    candidate.detail = plainLine(result.value(QStringLiteral("detail")).toString(), 256);
     candidate.configuration = result.value(QStringLiteral("configuration")).toMap();
     candidate.configuration.insert(draft.pendingConfiguration);
     candidate.origins = draft.origins;

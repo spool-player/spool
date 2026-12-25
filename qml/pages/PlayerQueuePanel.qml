@@ -409,8 +409,9 @@ FocusScope {
             anchors.right: parent.right
             anchors.top: headingText.bottom
             visible: root.reordering || (root.overlay.syncPlayActive && list.count > 0)
-            text: root.reordering ? "Moving — Up/Down to place, OK to drop, Back to cancel" :
-                                    "Changes apply to everyone in the group"
+            text: root.reordering ? Metrics.coarsePointer ? "Moving — let go to drop" :
+                                                            "Moving — Up/Down to place, OK to drop, Back to cancel" :
+                                                            "Changes apply to everyone in the group"
             color: root.reordering ? Theme.accent : Theme.textMuted
             font.pixelSize: Metrics.metaSizePx
             maximumLineCount: 1

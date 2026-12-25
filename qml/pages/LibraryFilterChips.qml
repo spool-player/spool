@@ -13,7 +13,7 @@ FocusScope {
     signal edgeUp
     signal edgeDown
     signal emptied
-    implicitHeight: Metrics.scaled(32)
+    implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(32))
     visible: list.count > 0
     activeFocusOnTab: visible
 
@@ -79,7 +79,8 @@ FocusScope {
             required property int index
 
             width: Math.min(list.width, label.implicitWidth + Metrics.scaled(40))
-            height: list.height
+            height: Metrics.scaled(32)
+            anchors.verticalCenter: parent?.verticalCenter
             radius: height / 2
             color: root.activeFocus && ListView.isCurrentItem ? Theme.accentPanel : Theme.bgRaised
             border.width: root.activeFocus && ListView.isCurrentItem ? Theme.focusBorderWidth : 1
@@ -115,12 +116,17 @@ FocusScope {
             }
 
             TapHandler {
+                margin: (list.height - chip.height) / 2
                 onTapped: {
                     list.currentIndex = chip.index
                     root.forceActiveFocus(Qt.MouseFocusReason)
                     root.activate()
                 }
             }
+        }
+
+        TouchScroll {
+            view: list
         }
     }
 }

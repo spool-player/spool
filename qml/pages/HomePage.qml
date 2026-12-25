@@ -140,6 +140,8 @@ FocusScope {
                 ]
     }
 
+    readonly property bool holdsBack: rows.holdsBack
+
     function openLibrary(libraryId) {
         if (!App.openLibraryById(libraryId))
             return false
@@ -377,6 +379,8 @@ FocusScope {
         shell: root.shell
         sections: root.buildSections()
         loading: Home.loading
+        refreshable: true
+        onRefreshRequested: App.refreshHome()
         contextReturnRoute: "home"
         measureFirstRow: true
         focus: true

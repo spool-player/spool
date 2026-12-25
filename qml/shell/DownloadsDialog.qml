@@ -13,7 +13,7 @@ OverlayDialog {
     preferredWidth: 680
     minimumHeight: 220
     padding: 20
-    sheet: Metrics.mobileLayout && Metrics.lane(Metrics.viewportWidth) === "compact"
+    sheet: Metrics.sheetMenus
     sheetFills: rowMenus && list.visible
 
     property var downloads: Downloads
@@ -384,6 +384,14 @@ OverlayDialog {
         return true
     }
 
+    // Beside rows sized for a phone, the system's own text size is too large.
+    component Note: SecondaryText {
+        Binding on font.pixelSize {
+            when: Metrics.mobileLayout
+            value: Metrics.metaSizePx + Metrics.scaled(1)
+        }
+    }
+
     onDismissed: back()
     onInputActiveChanged: if (inputActive)
                               Qt.callLater(focusEntry)
@@ -433,7 +441,7 @@ OverlayDialog {
         }
     }
 
-    SecondaryText {
+    Note {
         objectName: "downloadsSummary"
         Layout.fillWidth: true
         visible: text.length > 0
@@ -450,7 +458,7 @@ OverlayDialog {
         wrapMode: Text.WordWrap
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
         visible: !!root.downloads.problem
         text: root.conciseError(root.downloads.problem)
@@ -461,7 +469,7 @@ OverlayDialog {
         Accessible.name: text
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
         visible: !root.downloads.mobile || root.destinationExpanded
         text: "Save new downloads to: " + root.downloads.destination
@@ -471,7 +479,7 @@ OverlayDialog {
         Accessible.name: "Save new downloads to " + root.downloads.destination
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
         visible: !root.editingDestination && root.selecting && root.options.length === 1
         text: visible ? String(root.options[0].label) : ""
@@ -488,7 +496,7 @@ OverlayDialog {
         onClicked: root.choose(root.options[0])
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
         visible: root.downloads.mobile && !root.downloads.canChooseFolder
         text: "Stored in Spool on this device."
@@ -543,7 +551,7 @@ OverlayDialog {
         }
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
         visible: root.destinationExpanded && root.downloads.mobile
         text: "Folder changes apply only to new downloads. App storage is removed when you uninstall Spool."
@@ -602,11 +610,10 @@ OverlayDialog {
             iconName: root.folderBrowsing ? "folder" : job ? DownloadStatus.icon(modelData) : "download"
             // A finger leaves no focus behind, and the buttons below act on
             // this row.
-            highlighted: list.currentIndex === index && (root.rowMenus ? list.activeFocus && Metrics.keyboardFocusActive :
-                                                                         list.activeFocus || (job &&
-                                                                                              !Metrics.keyboardFocusActive))
+            highlighted: list.currentIndex === index && list.activeFocus
+            selectionShown: Metrics.keyboardFocusActive ? highlighted : list.currentIndex === index && job &&
+                                                          !root.rowMenus
             Accessible.name: section ? modelData.spoken : label
-            Accessible.description: detail
             // Crossing the list to reach a button must not change which title
             // the button is for.
             onHovered: if (!job)
@@ -687,9 +694,13 @@ OverlayDialog {
             anchors.bottom: parent.bottom
             flickable: list
         }
+
+        TouchScroll {
+            view: list
+        }
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
         visible: !root.editingDestination && list.count === 0 && !root.severalEpisodes
         text: root.selecting ? "No download versions are available for this item." :
@@ -785,10 +796,9 @@ OverlayDialog {
 
     Loader {
         id: rowMenu
+        // Without a size of its own: the sheet has one.
         objectName: "downloadRowMenu"
         parent: root
-        anchors.fill: parent
-        z: 5
         readonly property var job: root.jobs.find(job => job.id === root.menuJobId)
         active: root.rowMenus && !!job
         onActiveChanged: if (!active)
@@ -801,8 +811,7 @@ OverlayDialog {
                 root.menuJobId = ""
                 root.act(action, job)
             }
-            onDismissed: root.back()
-            Component.onCompleted: InputKeys.focus(this)
+            onSheetDismissed: root.back()
         }
     }
 

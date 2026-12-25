@@ -911,6 +911,10 @@ FocusScope {
                     wrapMode: Text.Wrap
                 }
             }
+
+            TouchScroll {
+                view: previewChain
+            }
         }
 
         RowLayout {
@@ -1082,6 +1086,10 @@ FocusScope {
                     }
                 }
             }
+
+            TouchScroll {
+                view: submissionView
+            }
         }
 
         Flickable {
@@ -1134,6 +1142,10 @@ FocusScope {
                     text: qsTr("Cancel")
                     onClicked: root.closeEditor(false)
                 }
+            }
+
+            TouchScroll {
+                view: editor
             }
         }
     }

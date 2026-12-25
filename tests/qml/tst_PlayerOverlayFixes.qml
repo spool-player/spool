@@ -32,6 +32,7 @@ TestCase {
         id: app
         property bool busy: false
         property bool playbackTransition: false
+        property bool playbackStarting: false
         property bool playbackRetrying: false
         property bool hasOneShotFiles: false
         property string busyText: ""
@@ -147,6 +148,10 @@ TestCase {
         property string groupId: ""
         property string groupName: ""
         property var groups: []
+        property var seeks: []
+        function requestSeek(seconds) {
+            seeks = seeks.concat([seconds])
+        }
         signal groupChanged
         function refreshGroups() {
         }
@@ -241,6 +246,9 @@ TestCase {
         function selectSubtitle(idx) {
             selectedSubtitleIndex = idx
         }
+        function canBeSecondSubtitle(index) {
+            return true
+        }
         function selectSecondarySubtitle(idx) {
             secondarySubtitleIndex = idx
         }
@@ -265,6 +273,9 @@ TestCase {
         function seek(s) {
             positionSeconds = s
         }
+        function previewSeekBy(delta) {
+            positionSeconds = Math.max(0, Math.min(durationSeconds, positionSeconds + delta))
+        }
         function togglePause() {
             paused = !paused
         }
@@ -277,6 +288,12 @@ TestCase {
         function setVolume(v) {
             volume = v
         }
+        function setLevelsForNow(v, silent) {
+            volume = v
+            muted = silent
+        }
+        signal titleReplaced
+        signal seekRequested
         property int stopCalls: 0
         function stopWithReason() {
             ++stopCalls
@@ -1096,6 +1113,267 @@ TestCase {
         testCase.height = Math.min(600, testCase.Window.window.height)
         ThemeModule.Metrics.viewportWidth = testCase.width
         ThemeModule.Metrics.viewportHeight = testCase.height
+    }
+
+    // In a group the server moves everyone, this player included. One that
+    // seeks by itself is pulled back.
+    function test_doubleTapInAGroupAsksTheGroup() {
+        capabilities.groupPlayback = true
+        group.enabled = true
+        group.seeks = []
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            overlay.touchSkip(10, 10)
+            overlay.touchSkip(10, 20)
+            compare(player.positionSeconds, 15, "nothing moves before the group does")
+            compare(group.seeks, [25, 35], "a further tap adds to one still on its way")
+            player.positionSeconds = 35
+            overlay.touchSkip(-10, -10)
+            compare(group.seeks, [25, 35, 25])
+        } finally {
+            capabilities.groupPlayback = false
+            group.enabled = false
+        }
+    }
+
+    // Dragged past either end of the film and back, the finger is over the
+    // place it started from again.
+    function test_scrubPastTheEndsComesBack() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.dragSeekTo(-40)
+        compare(overlay.scrubSeconds, 0)
+        overlay.dragSeekTo(0)
+        compare(overlay.scrubSeconds, 15)
+        overlay.dragSeekTo(200)
+        compare(overlay.scrubSeconds, 90)
+        overlay.dragSeekTo(5)
+        compare(overlay.scrubSeconds, 20)
+        overlay.cancelSeekPreview()
+        compare(overlay.scrubbing, false)
+    }
+
+    // The player guards against a second Back for a moment after a start. That
+    // must not hold off one that calls off a film nobody has seen yet.
+    function test_backDuringAStart_data() {
+        return [
+                    {
+                        tag: "phone, still starting",
+                        phone: true,
+                        starting: true,
+                        stops: 1
+                    },
+                    {
+                        tag: "phone, just started",
+                        phone: true,
+                        starting: false,
+                        stops: 1
+                    },
+                    {
+                        tag: "television, still starting",
+                        phone: false,
+                        starting: true,
+                        stops: 1
+                    },
+                    {
+                        tag: "television, still starting under its controls",
+                        phone: false,
+                        starting: true,
+                        controls: true,
+                        stops: 1
+                    },
+                    {
+                        tag: "television, just started",
+                        phone: false,
+                        starting: false,
+                        stops: 0
+                    }
+                ]
+    }
+
+    function test_backDuringAStart(data) {
+        const previousTouch = Platform.touchscreen
+        const previousTv = Platform.isTV
+        try {
+            Platform.touchscreen = data.phone
+            Platform.isTV = !data.phone
+            player.backAllowed = false
+            app.playbackStarting = data.starting
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            if (data.controls)
+                overlay.showControls("actions")
+            else
+                overlay.hideControls()
+            player.stopCalls = 0
+            verify(overlay.back(), "Back is the player's either way")
+            compare(player.stopCalls, data.stops)
+        } finally {
+            Platform.touchscreen = previousTouch
+            Platform.isTV = previousTv
+            player.backAllowed = true
+            app.playbackStarting = false
+        }
+    }
+
+    // On a desktop Escape and the mouse's Back keep waiting out the guard, as
+    // they always have.
+    function test_desktopBackWaitsForTheGuard() {
+        const before = [Platform.touchscreen, Platform.isTV]
+        try {
+            Platform.touchscreen = Platform.isTV = false
+            player.backAllowed = false
+            app.playbackStarting = true
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            player.stopCalls = 0
+            verify(overlay.back())
+            compare(player.stopCalls, 0)
+            player.backAllowed = true
+            verify(overlay.back())
+            compare(player.stopCalls, 1)
+        } finally {
+            Platform.touchscreen = before[0]
+            Platform.isTV = before[1]
+            player.backAllowed = true
+            app.playbackStarting = false
+        }
+    }
+
+    function test_backEndsADragForGood() {
+        const previousTouch = Platform.touchscreen
+        try {
+            Platform.touchscreen = true
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            overlay.hideControls()
+            waitForRendering(overlay)
+            const before = player.positionSeconds
+            const touch = touchEvent(overlay)
+            touch.press(0, overlay, 500, 300).commit()
+            for (let x = 520; x <= 700; x += 20) {
+                touch.move(0, overlay, x, 300).commit()
+                wait(20)
+            }
+            tryCompare(overlay, "scrubbing", true)
+            verify(overlay.back())
+            compare(overlay.scrubbing, false)
+            for (let x = 720; x <= 860; x += 20) {
+                touch.move(0, overlay, x, 300).commit()
+                wait(20)
+            }
+            compare(overlay.scrubbing, false, "the finger brings nothing back")
+            touch.release(0, overlay, 860, 300).commit()
+            compare(player.positionSeconds, before)
+        } finally {
+            Platform.touchscreen = previousTouch
+        }
+    }
+
+    function test_skipSaysWhatWasLeft() {
+        const before = player.positionSeconds
+        const length = player.durationSeconds
+        try {
+            player.durationSeconds = 6
+            player.positionSeconds = 1
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            compare(overlay.touchSkip(10, 10), 5)
+        } finally {
+            player.durationSeconds = length
+            player.positionSeconds = before
+        }
+    }
+
+    // The surface that reads swipes on the picture covers the whole player. A
+    // finger on a button must still reach the button.
+    function test_touchReachesTheButtonsOverThePicture() {
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        try {
+            Platform.isTV = false
+            Platform.touchscreen = true
+            ThemeModule.Metrics.coarsePointer = true
+            fitPointerViewport(412)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            verify(findChild(overlay, "playerTouchSurface").enabled)
+            overlay.showControlsFromPointer()
+            waitForRendering(overlay)
+            const settingsButton = findChild(overlay, "playerSettingsButton")
+            verify(settingsButton && settingsButton.visible)
+            const touch = touchEvent(settingsButton)
+            touch.press(0, settingsButton).commit()
+            wait(30)
+            touch.release(0, settingsButton).commit()
+            tryCompare(overlay, "menuKind", "debug")
+            compare(overlay.controlsVisible, true)
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+            ThemeModule.Metrics.coarsePointer = false
+        }
+    }
+
+    function test_gesturesWhileNothingMoves_data() {
+        return [
+                    {
+                        tag: "out of data",
+                        loaded: true
+                    },
+                    {
+                        tag: "loading",
+                        loaded: false
+                    }
+                ]
+    }
+
+    // A film that waits for data, or has yet to open, can still be sent
+    // elsewhere, over the sign that says so as well.
+    function test_gesturesWhileNothingMoves(data) {
+        const before = [Platform.isTV, Platform.touchscreen, player.positionSeconds]
+        try {
+            Platform.isTV = false
+            Platform.touchscreen = true
+            ThemeModule.Metrics.coarsePointer = true
+            fitPointerViewport(412)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            player.positionSeconds = 20
+            player.fileLoaded = data.loaded
+            player.bufferingShown = data.loaded
+            app.busy = !data.loaded
+            overlay.hideControls()
+            waitForRendering(overlay)
+            verify(Utils.find(overlay, it => it.objectName === "playbackBusyBadge").visible)
+
+            const touch = touchEvent(overlay)
+            const y = overlay.height / 2
+            for (let tap = 0; tap < 2; ++tap) {
+                touch.press(0, overlay, overlay.width * 0.85, y).commit()
+                touch.release(0, overlay, overlay.width * 0.85, y).commit()
+            }
+            compare(player.positionSeconds, 30, "a double tap skips")
+
+            touch.press(0, overlay, overlay.width / 2, y).commit()
+            for (let step = 1; step <= 8; ++step) {
+                touch.move(0, overlay, overlay.width / 2 + step * 16, y).commit()
+                wait(10)
+            }
+            verify(overlay.scrubbing, "a finger across the sign seeks")
+            touch.release(0, overlay, overlay.width / 2 + 128, y).commit()
+            verify(!overlay.scrubbing)
+            verify(player.positionSeconds > 35, "to where it was lifted")
+        } finally {
+            player.fileLoaded = true
+            player.bufferingShown = false
+            app.busy = false
+            Platform.isTV = before[0]
+            Platform.touchscreen = before[1]
+            player.positionSeconds = before[2]
+            ThemeModule.Metrics.coarsePointer = false
+        }
     }
 
     function test_settingsMenuScroll_data() {

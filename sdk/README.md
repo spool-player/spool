@@ -86,6 +86,27 @@ no Node or browser globals, and Qt's engine lacks some newer built-ins such as `
 
 This is a reviewed, in-process profile, not a sandbox: install providers you trust.
 
+### Error codes
+
+Throw `new Error('snake_case_code')` (`[a-z][a-z0-9_]{0,47}`) to fail an operation.
+Any code is legal; Spool recognises these reserved codes (beside `http_NNN`) in one
+classifier so every surface agrees on what they mean:
+
+| Code | HTTP equivalents | What Spool does |
+| --- | --- | --- |
+| `auth_required` | `http_401` | Marks the account as needing sign-in again; keeps offline plays until signed in |
+| `forbidden` | `http_403` | Refuses without retrying or expiring sign-in; drops queued offline plays |
+| `not_found` | `http_404`, `http_410` | Treats the item as gone (authoritative lookup miss); drops queued offline plays |
+| `conflict` | `http_409` | Reports a state conflict (used by conditional writes); queued offline plays are tried again |
+| `rate_limited` | `http_429` | Shows "Too many requests. Try again in a moment."; defers lookups and pauses outbox rounds |
+| `unavailable` | — | Marks the account's connection failed; defers lookups and keeps offline plays |
+| `timeout` | `http_408`, `http_504` | Reports a slow server; defers lookups and keeps offline plays |
+| `unsupported` | `http_405`, `http_501` | Treats the operation as unsupported; queued offline plays are tried again |
+| `invalid_request` | `http_400`, `http_422` | Reports an unaccepted request; drops queued offline plays |
+| `cancelled` | — | Ignored as a cancelled action (neutral to account health and play failures) |
+
+Any other snake_case code stays legal and classifies as `Other`.
+
 ### Provider logging
 
 Both hosts expose `isLogEnabled(level)` and `log(level, message, fields?)` for
@@ -239,6 +260,30 @@ throughput from the stream's CDN or peers. If the service has no suitable
 bounded endpoint, omit `speedTest`; retain explicit quality/source choices
 instead of inventing a measurement. Per-account measurements are appropriate
 for a fixed media server, not interchangeable across arbitrary stream origins.
+
+## Chosen tracks
+
+A server that converts a video sends one audio track, and draws picture
+subtitles such as PGS into the picture. `resolve` therefore says which tracks the
+viewer wants: `audioStreamIndex` and `subtitleStreamIndex`, numbered like
+`Stream.index`. A subtitle of `-1` is Off. An absent one is no choice yet, so the
+server's own default applies.
+
+- A provider whose server builds the stream must ask it for these tracks. One
+  that always plays the file itself can ignore them.
+- Say in the answer which tracks the server put in the stream, from what the
+  server says and never from the request: `audioStreamIndex`, and
+  `subtitleStreamIndex` for a subtitle in the stream or the picture (`-1`:
+  none). Without them Spool ticks only what the stream itself shows, and does
+  not remember the choice for the series.
+- Naming a track must not turn a direct play into a conversion, and a direct
+  play must not change anything on the server.
+- Refuse a track by failing `resolve`. Spool then plays the title without it.
+- Return the source's tracks in `streams`, not only those of the converted
+  stream. Spool lists them all. When the viewer picks one the stream lacks, it
+  resolves once more at the same position, with the new number.
+- Mark a subtitle `external`, with a `url`, only when it comes as a file beside
+  the stream. Spool shows and hides those without resolving again.
 
 ## Offline downloads
 

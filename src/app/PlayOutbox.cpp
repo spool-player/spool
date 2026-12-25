@@ -243,11 +243,11 @@ QCoro::Task<void> PlayOutbox::sendAll()
         } catch (const std::exception& error) {
             if (!guard)
                 co_return;
-            const QString detail = QString::fromUtf8(error.what());
-            if (!UserErrorFormatter::mayPass(detail))
+            const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
+            if (!UserErrorFormatter::mayPass(family))
                 settle(play);
             // One item's own trouble does not hold up the rest.
-            else if (UserErrorFormatter::classify(detail) != UserErrorFormatter::Family::Other)
+            else if (family != UserErrorFormatter::Family::Other)
                 away.insert(account);
         }
         if (!guard)

@@ -5,6 +5,7 @@ Surface {
     id: root
     property string text: ""
     property bool selected: false
+    property alias textSizePx: label.font.pixelSize
     focused: activeFocus || selected
     radius: Theme.radiusSmall
     implicitWidth: label.implicitWidth + 18

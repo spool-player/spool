@@ -1,6 +1,7 @@
 #include "SourceHub.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/UserErrorFormatter.h"
 #include "ItemStateLedger.h"
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
@@ -403,7 +404,8 @@ public:
         m_source.clear();
     }
 
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode, bool autoAdvance) override
+    QCoro::Task<PlaybackSession> resolvePlayback(
+        MovieItem item, bool forceTranscode, bool autoAdvance, StreamChoice streams) override
     {
         const QString account = m_hub->accountOf(item.id);
         const QPointer<Provider> provider(m_hub->owner(item.id));
@@ -421,10 +423,7 @@ public:
         point(account);
         if (!current())
             throw std::runtime_error("source_changed");
-        const SeriesTrackScope scope
-            = item.itemType == QLatin1String("Episode") && m_hub->accountOf(item.seriesId) == account
-            ? SeriesTrackScope { account, item.seriesId }
-            : SeriesTrackScope {};
+        const SeriesTrackScope scope = m_hub->seriesTrackScope(item);
         item.id = rawId(item.id);
         item.seriesId = rawId(item.seriesId);
         item.seasonId = rawId(item.seasonId);
@@ -444,7 +443,8 @@ public:
         else if (!m_hub->m_registry->accountOriginAllowed(account, wanted))
             wanted.clear();
         emit mediaOriginWanted(wanted, item.itemType);
-        PlaybackSession session = co_await playback->resolvePlayback(std::move(item), forceTranscode, autoAdvance);
+        PlaybackSession session
+            = co_await playback->resolvePlayback(std::move(item), forceTranscode, autoAdvance, std::move(streams));
         if (!current() || hub->m_playbackAccount != account) {
             // A newer play, perhaps on another account, superseded this one.
             // A live stream it opened on the server holds a tuner until its
@@ -905,6 +905,14 @@ QString SourceHub::scoped(const QString& accountId, const QString& rawId)
     return rawId.isEmpty() ? QString() : prefixOf(accountId) + QLatin1Char(':') + rawId;
 }
 
+SeriesTrackScope SourceHub::seriesTrackScope(const MovieItem& item) const
+{
+    const QString account = accountOf(item.id);
+    return item.itemType == QLatin1String("Episode") && accountOf(item.seriesId) == account
+        ? SeriesTrackScope { account, item.seriesId }
+        : SeriesTrackScope {};
+}
+
 QString SourceHub::accountOf(const QString& scopedId) const
 {
     if (scopedId.size() <= kPrefix || scopedId.at(kPrefix) != QLatin1Char(':'))
@@ -1354,9 +1362,8 @@ void SourceHub::runItemAction(const QString& actionId, const QString& itemId, co
         [] {},
         [this](const std::exception_ptr& error) {
             const auto code = exceptionMessage(error);
-            emit toastRequested(code.contains(QStringLiteral("http_403"))
-                        || code.contains(QStringLiteral("permission_denied"))
-                        || code.contains(QStringLiteral("action_unavailable"))
+            emit toastRequested(UserErrorFormatter::classify(code) == UserErrorFormatter::Family::Permission
+                        || code == QLatin1String("action_unavailable")
                     ? tr("This action is not permitted for this account.")
                     : tr("The action could not be completed. Reopen the menu to refresh available actions."),
                 true);
@@ -2139,56 +2146,24 @@ QString SourceHub::failureSource(const QPointer<SourceHub>& hub, const QString& 
 
 SourceHub::ItemLookupFailure SourceHub::classifyItemLookupFailure(const QString& detail)
 {
+    // Unmounted local storage and DNS "host/server ... not found" messages stay transient
+    // so saved queues are never pruned on a disconnected drive or lookup failure.
+    static const QRegularExpression storageOrDns(
+        QStringLiteral(
+            R"(\b(?:media[_ ]unavailable|file[_ ]not[_ ]found)\b|\b(?:host|server)\b[^\r\n]{0,128}\bnot found\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression accountState(
+        QStringLiteral(R"(\b(?:account[_ ]locked|signed[_ ]out|not[_ ]signed[_ ]in|logged[_ ]out)\b)"),
+        QRegularExpression::CaseInsensitiveOption);
     const QString head = detail.trimmed().left(512);
-    const QString lower = head.toLower();
-    // Prefer exact structured codes when the runtime or provider supplies one.
-    if (lower == QStringLiteral("network_error") || lower == QStringLiteral("network_offline")
-        || lower == QStringLiteral("operation_timeout") || lower == QStringLiteral("request_timeout")
-        || lower == QStringLiteral("gateway_timeout") || lower == QStringLiteral("timeout")
-        || lower == QStringLiteral("timed_out") || lower == QStringLiteral("etimedout")
-        || lower == QStringLiteral("connection_error") || lower == QStringLiteral("connection_failed")
-        || lower == QStringLiteral("connection_refused") || lower == QStringLiteral("connection_reset")
-        || lower == QStringLiteral("econnrefused") || lower == QStringLiteral("econnreset")
-        || lower == QStringLiteral("server_unreachable") || lower == QStringLiteral("host_not_found")
-        || lower == QStringLiteral("enotfound") || lower == QStringLiteral("eai_again")
-        || lower == QStringLiteral("dns_error") || lower == QStringLiteral("dns_failed")
-        || lower == QStringLiteral("dns_failure") || lower == QStringLiteral("offline")
-        || lower == QStringLiteral("provider_offline") || lower == QStringLiteral("rate_limited")
-        || lower == QStringLiteral("too_many_requests") || lower == QStringLiteral("service_unavailable")
-        || lower == QStringLiteral("temporarily_unavailable") || lower == QStringLiteral("operation_limit")
-        || lower == QStringLiteral("source_unavailable") || lower == QStringLiteral("media_unavailable")
-        || lower == QStringLiteral("file_not_found") || lower == QStringLiteral("http_408")
-        || lower == QStringLiteral("http_429"))
+    if (storageOrDns.match(head).hasMatch())
         return ItemLookupFailure::Transient;
-    if (lower == QStringLiteral("http_404") || lower == QStringLiteral("http_410")
-        || lower == QStringLiteral("not_found") || lower == QStringLiteral("item_not_found"))
-        return ItemLookupFailure::Authoritative;
-    if (lower == QStringLiteral("http_401") || lower == QStringLiteral("http_403")
-        || lower == QStringLiteral("auth_required") || lower == QStringLiteral("invalid_token")
-        || lower == QStringLiteral("invalid_config") || lower == QStringLiteral("permission_denied")
-        || lower == QStringLiteral("forbidden") || lower == QStringLiteral("unauthorized")
-        || lower == QStringLiteral("account_locked") || lower == QStringLiteral("signed_out")
-        || lower == QStringLiteral("not_signed_in") || lower == QStringLiteral("logged_out"))
+    const auto family = UserErrorFormatter::classify(head);
+    if (family == UserErrorFormatter::Family::SignIn || family == UserErrorFormatter::Family::Permission
+        || accountState.match(head).hasMatch())
         return ItemLookupFailure::AccountLevel;
-
-    const auto matches = [&](const char *pattern) {
-        return QRegularExpression(QString::fromLatin1(pattern), QRegularExpression::CaseInsensitiveOption)
-            .match(head)
-            .hasMatch();
-    };
-    // Check transient patterns first so DNS messages like "Host example.com not found"
-    // or "server not found" and unmounted storage errors are deferred rather than pruned.
-    if (matches(
-            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:408|429|5[0-9]{2})\b|\b(?:timeout|timed_out|timed out|operation_timeout|request_timeout|gateway_timeout|etimedout|rate_limited|too_many_requests|offline|provider_offline|network_error|network_offline|connection_error|connection_failed|connection_refused|connection_reset|connection refused|connection reset|econnrefused|econnreset|server_unreachable|host_not_found|host not found|enotfound|eai_again|dns_error|dns_failed|dns_failure|dns failure|dns lookup|could not resolve|network is unreachable|couldn't connect|failed to connect|network request failed|no network|not connected|service_unavailable|temporarily_unavailable|operation_limit|source_unavailable|media_unavailable|media unavailable|file_not_found|file not found)\b|\b(?:host|server)\b[^\r\n]{0,128}\bnot found\b)"))
-        return ItemLookupFailure::Transient;
-    if (matches(
-            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:401|403)\b|\b(?:401\s+unauthorized|403\s+forbidden|unauthorized|forbidden|permission_denied|permission denied|auth_required|invalid_token|invalid_config|account_locked|account locked|signed_out|signed out|not_signed_in|not signed in|logged_out|logged out|session expired|sign.in expired|expired authentication|expired sign.in)\b)"))
-        return ItemLookupFailure::AccountLevel;
-    if (matches(
-            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:404|410)\b|\b(?:404\s+not found|410\s+gone|not_found|item_not_found|item not found)\b)"))
+    if (family == UserErrorFormatter::Family::NotFound)
         return ItemLookupFailure::Authoritative;
-    // Unrecognized or free-text errors default to transient so the saved queue
-    // is never pruned without an authoritative or explicit account-level answer.
     return ItemLookupFailure::Transient;
 }
 

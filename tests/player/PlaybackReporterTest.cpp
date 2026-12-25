@@ -64,7 +64,7 @@ public:
     {
         return context;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool, StreamChoice) override
     {
         co_return PlaybackSession {};
     }

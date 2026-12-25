@@ -28,6 +28,8 @@ FocusScope {
         }
     }
     signal guideRequested
+    // Something of the shell's lies over the player.
+    property bool dialogOpen: false
     readonly property bool smartTvPlatform: Platform.isTV
     readonly property bool touchscreenControls: Boolean(Platform.touchscreen)
     readonly property bool fullscreenAvailable: !smartTvPlatform && Platform.hasDesktopPointer
@@ -363,7 +365,7 @@ FocusScope {
                             "action": "picture",
                             "label": qsTr("Picture size")
                         })
-        if (!audioOnly && hasPlayer && player.selectedSubtitleIndex > 0 && player.subtitleTracks.length > 2)
+        if (!audioOnly && hasPlayer && player.selectedSubtitleIndex > 0 && secondSubtitleChoices.length > 1)
             values.push({
                             "action": "secondary",
                             "label": qsTr("Second subtitle")
@@ -392,6 +394,18 @@ FocusScope {
                     })
         return values
     }
+    readonly property var secondSubtitleChoices: {
+        const choices = []
+        const tracks = hasPlayer ? player.subtitleTracks : []
+        for (let track = 0; track < tracks.length; ++track) {
+            if (track !== player.selectedSubtitleIndex && player.canBeSecondSubtitle(track))
+                choices.push({
+                                 "label": tracks[track],
+                                 "track": track
+                             })
+        }
+        return choices
+    }
     property var qualityOptions: []
     property var sourceOptions: []
 
@@ -404,17 +418,8 @@ FocusScope {
     readonly property var menuOptions: {
         if (menuKind === "picture")
             return pictureOptions
-        if (menuKind === "secondary") {
-            const choices = []
-            for (let track = 0; track < player.subtitleTracks.length; ++track) {
-                if (track !== player.selectedSubtitleIndex)
-                    choices.push({
-                                     "label": player.subtitleTracks[track],
-                                     "track": track
-                                 })
-            }
-            return choices
-        }
+        if (menuKind === "secondary")
+            return secondSubtitleChoices
         if (menuKind === "subtitles")
             return hasPlayer ? player.subtitleTracks : []
         if (menuKind === "audio")
@@ -643,6 +648,34 @@ FocusScope {
             player.previewSeekBy(delta)
     }
 
+    // A double tap on the picture. The picture is what is being watched, so
+    // the controls stay as they are; the tap shows its own feedback. A group
+    // moves only once its server has answered, so there a run of taps counts
+    // from where the first one found the film.
+    property real touchSkipAnchor: 0
+    // Returns how far the run has really moved.
+    function touchSkip(delta, total) {
+        if (!canSeek || !hasPlayer)
+            return 0
+        scrubbing = false
+        if (total === delta)
+            touchSkipAnchor = player.seekAnchorSeconds()
+        const target = clampSeconds(touchSkipAnchor + total)
+        if (syncPlayActive)
+            seekTo(target)
+        else
+            player.previewSeekBy(delta)
+        maybeRestartAutohide()
+        return Math.round(Math.abs(target - touchSkipAnchor))
+    }
+
+    function setPictureFilled(fill) {
+        if (audioOnly || !hasPlayer || !player.pictureModeAvailable)
+            return false
+        player.setPictureMode(fill ? "fill" : "fit")
+        return true
+    }
+
     function canPreviewSeek() {
         return canSeek && (!controlsVisible || focusZone === "timeline")
     }
@@ -661,6 +694,21 @@ FocusScope {
             scrubbing = true
         }
         scrubSeconds = clampSeconds(scrubSeconds + delta)
+    }
+
+    // A finger scrubbing across the picture says how far it is from where it
+    // went down, not how far it has just moved: a drag stopped by either end
+    // of the film still comes back to where it began.
+    property real dragSeekAnchor: 0
+    function dragSeekTo(offset) {
+        if (!hasPlayer || !canSeek)
+            return
+        showControls("timeline")
+        if (!scrubbing) {
+            dragSeekAnchor = player.seekAnchorSeconds()
+            scrubbing = true
+        }
+        scrubSeconds = clampSeconds(dragSeekAnchor + offset)
     }
 
     function showRemoteSeekPreview(seconds, active) {
@@ -1397,8 +1445,13 @@ FocusScope {
         }
     }
 
+    // A play still on its way is called off at once. After its first picture a
+    // television holds a second Back off for a moment.
+    readonly property bool backStops: hasPlayer && (player.backAllowed || touchscreenControls || (Platform.isTV
+                                                                                                  && App.playbackStarting))
+
     function stopPlayback(reason) {
-        if (hasPlayer && player.backAllowed) {
+        if (backStops) {
             if (reason === "overlay-back")
                 playbackBackRequested(currentQueueItem)
             player.stopWithReason(reason, true)
@@ -1417,6 +1470,7 @@ FocusScope {
         // Back abandons a scrub — a held seek included — rather than leaving
         // playback, so read it before the input hand-back clears it.
         const wasScrubbing = scrubbing
+        chrome.letGoOfPicture()
         input.reset()
         if (wasScrubbing) {
             scrubbing = false
@@ -1462,7 +1516,7 @@ FocusScope {
         if (touchscreenControls || desktopControlsAvailable)
             return leavePlayback()
 
-        if (controlsVisible)
+        if (controlsVisible && !App.playbackStarting)
             return hideControls()
         return stopPlayback("overlay-back")
     }
@@ -1818,6 +1872,10 @@ FocusScope {
             overlay: browsePanelLoader.host
             onDismissed: browsePanelLoader.host.closeBrowsePanel()
         }
+    }
+
+    transform: Translate {
+        y: chrome.pullOffset
     }
 
     PlayerOverlayChrome {

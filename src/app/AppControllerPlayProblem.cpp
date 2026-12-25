@@ -222,9 +222,12 @@ bool AppController::beginAttempt(PlayAttempt attempt)
     const QPointer<AppController> guard(this);
     if (m_player->sessionActive() && !m_player->playbackStarted())
         m_openingReplaced = true;
+    // From the dialog the same start goes on, with what was chosen for it.
+    const StreamChoice chosen = attempt.itemId == m_playProblemItem ? m_player->awaitedTracks() : StreamChoice {};
     const auto generation = cancelPendingPlaybackRequests(false, !attempt.afterEnd);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return false;
+    m_player->awaitTracks(chosen);
     m_liveTv->dropPending();
     if (attempt.asker != PlayAttempt::Asker::Group)
         m_group->press();

@@ -53,8 +53,9 @@ FocusScope {
     Accessible.description: addTile ? "" : [providerName.length > 0 ? providerName + (providerVersion.length > 0
                                                                                       ? ", installed provider version "
                                                                                         + providerVersion : "") : "",
-                                            errorText, "Press Menu or hold for options"].filter(part => part.length
-                                                                                                        > 0).join(". ")
+                                            errorText, Metrics.coarsePointer ? "Hold for options" :
+                                                                               "Press Menu or hold for options"].filter(
+                                          part => part.length > 0).join(". ")
     Accessible.onPressAction: root.accepted()
 
     Rectangle {

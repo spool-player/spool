@@ -596,7 +596,7 @@ FocusScope {
             }
             ActionButton {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Metrics.scaled(56)
+                Layout.preferredHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(56))
                 visible: root.step === "server"
                 text: root.busy ? "Connecting…" : "Connect"
                 iconName: "arrow_forward"
@@ -738,7 +738,7 @@ FocusScope {
             ActionButton {
                 id: submit
                 Layout.fillWidth: true
-                Layout.preferredHeight: Metrics.scaled(56)
+                Layout.preferredHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(56))
                 visible: root.step === "account"
                 text: root.busy ? "Signing in…" : "Sign in"
                 iconName: "login"
@@ -796,6 +796,10 @@ FocusScope {
                 running: root.busy
                 visible: running
             }
+        }
+
+        TouchScroll {
+            view: viewport
         }
     }
     Loader {

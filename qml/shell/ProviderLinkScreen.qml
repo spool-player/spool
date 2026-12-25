@@ -149,6 +149,10 @@ FocusScope {
                 if (currentItem)
                     currentItem.accepted()
             }
+
+            TouchScroll {
+                view: choicesList
+            }
         }
         TextFieldRow {
             id: pin

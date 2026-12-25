@@ -179,6 +179,10 @@ OverlayDialog {
                 }
             }
         }
+
+        TouchScroll {
+            view: shortcutsList
+        }
     }
 
     ActionButton {

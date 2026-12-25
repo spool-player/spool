@@ -196,6 +196,10 @@ public:
     void finishReports(int timeoutMs);
     Q_INVOKABLE void goHome();
     Q_INVOKABLE void openLibrary(int index);
+    // What a viewer asks for by hand: everything on Home, or the listing on
+    // screen, asked for again while what is there stays until the answer.
+    Q_INVOKABLE void refreshHome();
+    Q_INVOKABLE void refreshLibrary();
     // Calls off what is still on its way to playing, up to its first picture.
     // False when nothing is, or when it is only the current stream changing.
     Q_INVOKABLE bool cancelPendingPlayback();
@@ -418,10 +422,23 @@ private:
     void refreshBrowse();
     // Lets the playing live channel go and waits for its stream to close.
     QCoro::Task<void> releaseLiveStream();
+    enum class PlayStart {
+        Fresh, // a title, with the tracks its series remembers
+        Rejoin, // the same film, which stopped, from the given position
+        Seek, // the playing film, from the given position
+        Replace, // the playing film in another stream, wherever it is by then
+        Tracks, // the same, for as long as the viewer waits for a track
+    };
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
-        int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
-        std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {},
-        bool resumeQueueItem = false, bool autoAdvance = false);
+        PlayStart start = PlayStart::Fresh, std::optional<bool> initialMute = {},
+        std::optional<SeriesTrackPreferences> carriedTracks = {}, bool resumeQueueItem = false,
+        bool autoAdvance = false);
+    QCoro::Task<SeriesTrackPreferences> rememberedTracks(SeriesTrackScope scope);
+    void restartForTracks();
+    void playsOn();
+    void awaitOrSelectTrack(TrackKind kind, int streamIndex);
+    QCoro::Task<std::optional<PlaybackSession>> resolveWithTracks(MovieItem item, bool forceTranscode, PlayStart start,
+        SeriesTrackPreferences remembered, bool autoAdvance, RequestGeneration::Token generation);
     using PlayDestination = PlayAttempt::Destination;
     PlayDestination userPlayDestination() const;
     bool destinationIsCurrent(const PlayDestination& destination) const;
@@ -592,9 +609,6 @@ private:
     QString m_activePlayMethod;
     QString m_playingAccountId;
     bool m_retryQueueWhenStopped = false;
-    // -2 leaves track selection to preferences. -1 explicitly disables subtitles.
-    int m_activeAudioStreamIndex = -2;
-    int m_activeSubtitleStreamIndex = -2;
     RebufferMonitor m_rebuffer;
     QElapsedTimer m_rebufferClock;
     QTimer m_rebufferTick;
@@ -631,6 +645,8 @@ private:
     QString m_playbackRetryMessage;
     bool m_playbackRetrying = false;
     qint64 m_retryPositionTicks = 0;
+    // Fresh until the title reaches the player: no tracks to go back to yet.
+    PlayStart m_retryStart = PlayStart::Fresh;
     QList<QUrl> m_lastLocalFiles;
     bool m_lastLocalMuted = false;
     quint64 m_playbackTransitionGeneration = 0;

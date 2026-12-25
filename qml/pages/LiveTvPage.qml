@@ -406,7 +406,7 @@ FocusScope {
                     }
 
                     width: channelList.width
-                    height: Metrics.scaled(72)
+                    height: Math.max(Metrics.touchTargetPx, Metrics.scaled(72))
 
                     Surface {
                         anchors.fill: parent

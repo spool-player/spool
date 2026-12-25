@@ -131,6 +131,8 @@ public:
         return !id.isEmpty() && id == scoped(accountId, rawId(id));
     }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
+    // Whose remembered tracks an episode uses; invalid for anything else.
+    SeriesTrackScope seriesTrackScope(const MovieItem& item) const;
     // accountOf(), and the saved account while its source is away. Empty when
     // two of those share the digits an ID starts with.
     QString ownerOf(const QString& scopedId) const;
