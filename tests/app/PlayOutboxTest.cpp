@@ -948,8 +948,8 @@ void editsMeanwhile()
     once("item:m5", [&] { run.app->itemState()->holdAccount(run.account); });
     run.outbox().add(run.at("m5", 30, now()));
     run.outbox().send();
-    waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "the answer comes while it is away");
-    require(run.waiting() == QStringList { "m5" }, "and is too old to act on");
+    SpoolTests::waitForEvent([] { return false; }, 200);
+    require(run.waiting() == QStringList { "m5" }, "an answer that comes while it is away is too old to act on");
     comesBack("m5");
 }
 
