@@ -127,7 +127,10 @@ bool PlaybackPositionTracker::update(double seconds)
     m_hasMpvPosition = true;
     m_positionClock.restart();
     const bool changed = std::abs(m_positionSeconds - clamped) >= 0.05;
-    m_confirmedSeconds = m_positionSeconds = clamped;
+    m_positionSeconds = clamped;
+    // A restart can report the landing point even when no data follows.
+    if (m_played)
+        m_confirmedSeconds = clamped;
     return changed;
 }
 

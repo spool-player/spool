@@ -57,15 +57,20 @@ SPOOL_TEST_MAIN("playback-position-tracker")
     ended.reset();
     ended.setDuration(100.0);
     require(ended.played(), "a file played from its beginning needs no more proof");
+    ended.update(12.0);
     ended.beginSeek(99.0);
     land(ended);
     require(!ended.played(), "a seek alone was taken for playback");
     ended.update(99.0);
     require(!ended.played(), "a report of the seek's own target was taken for playback");
+    ended.update(99.0);
+    require(near(ended.confirmedPosition(), 12.0), "repeated target samples overwrote the last played position");
     ended.update(99.04);
+    require(near(ended.confirmedPosition(), 99.04), "movement below the repaint threshold did not confirm the seek");
     require(ended.played(), "a clock that moved on after a seek was not taken for playback");
     ended.reset(99.0);
     require(!ended.played(), "a start near the end was taken for playback");
+    require(near(ended.confirmedPosition(), 99.0), "the resume seed was lost before the first sample");
     ended.update(99.0);
     require(ended.played(), "a file that starts where it was asked to did not count as playing");
 
@@ -74,6 +79,7 @@ SPOOL_TEST_MAIN("playback-position-tracker")
     land(tracker);
     require(!tracker.seekInFlight(), "a settled seek stayed in flight");
     tracker.update(78.5);
+    require(near(tracker.confirmedPosition(), 41.0), "a rounded landing was taken for playback");
     require(near(tracker.position(), 78.5), "mpv's own position after a seek was not taken");
 
     // The bug this is built around: a second gesture measures from where the

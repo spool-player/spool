@@ -25,7 +25,7 @@ public:
     void clear();
 
     double position() const;
-    // The resume seed until mpv supplies a sample. Seek targets only drive the UI.
+    // The resume seed or last played position. A seek needs a moving clock.
     double confirmedPosition() const
     {
         return m_confirmedSeconds;

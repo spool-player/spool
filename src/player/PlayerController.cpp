@@ -1985,7 +1985,7 @@ void PlayerController::playSession(
     m_backgroundTeardownTimer.stop();
     if (m_sessionActive && !m_localPlaylist) {
         const auto previous = m_session;
-        const qint64 position = playbackPositionTicks(m_positionTracker.confirmedPosition());
+        const qint64 position = playbackPositionTicks(progressPosition());
         emitPlaybackCheckpoint(position, false);
         const QString transition = restartActive && previous.itemId == session.itemId ? QStringLiteral("restart")
             : session.autoAdvance                                                     ? QStringLiteral("advance")
@@ -1993,8 +1993,7 @@ void PlayerController::playSession(
         const quint64 reportId = m_reporter.stop(position, false, effectivePlaybackSpeed(), false, transition);
         emit playbackStopped(previous.itemId, position, false, false, reportId, false);
     } else if (m_localPlaylist && m_localEntryId >= 0) {
-        emit localEntryEnded(
-            QString::number(m_localEntryId), playbackPositionTicks(m_positionTracker.confirmedPosition()), false);
+        emit localEntryEnded(QString::number(m_localEntryId), playbackPositionTicks(progressPosition()), false);
     }
     if (generation != m_playGeneration)
         return;
@@ -2138,7 +2137,7 @@ void PlayerController::playSession(
     m_seekable = false;
     m_seekDispatchReady = false;
     m_buffering = false;
-    m_seeking = m_mpvSeeking = false;
+    m_seeking = m_mpvSeeking = m_seekWhilePaused = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_initialSubtitleAdds = 0;
@@ -2564,7 +2563,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     m_pendingSeekFlags.clear();
     m_initialTrackSelectionPending = false;
     m_initialSubtitleAdds = 0;
-    m_seeking = m_mpvSeeking = false;
+    m_seeking = m_mpvSeeking = m_seekWhilePaused = false;
     m_buffering = false;
     m_errorText.clear();
     if (secondarySubtitleIndex() > 0)
@@ -3346,6 +3345,7 @@ void PlayerController::stepChapter(int delta)
     // it says so -- but it is still a seek, and the samples on the way to it
     // belong to where playback was, not to where it is going.
     m_segmentSeekFrom = m_positionTracker.position();
+    m_seekWhilePaused = m_paused;
     m_positionTracker.beginBlindSeek();
     setSegmentPrompt({});
     updateUiPositionTimer();
@@ -4280,9 +4280,18 @@ void PlayerController::setAdvancesAfterEnd(std::function<bool(const QString&, bo
     m_advancesAfterEnd = std::move(advances);
 }
 
+double PlayerController::progressPosition() const
+{
+    // A seek made while paused deliberately parks playback. Pausing while
+    // waiting for a playing seek to load does not have that meaning.
+    if ((m_paused && m_seekWhilePaused) || m_session.live)
+        return sampledPositionSeconds().value_or(m_positionTracker.confirmedPosition());
+    return m_positionTracker.confirmedPosition();
+}
+
 void PlayerController::sendProgressReport(bool paused, const QString& reason)
 {
-    const double position = m_positionTracker.confirmedPosition();
+    const double position = progressPosition();
     m_pausedReportSeconds = paused ? std::optional(position) : std::nullopt;
     m_reporter.reportProgress(playbackPositionTicks(position), paused, effectivePlaybackSpeed(), m_volume.load(),
         m_muted.load(), reason, m_buffering, knownRuntimeTicks());
@@ -4293,7 +4302,7 @@ void PlayerController::reportProgressNow(bool paused, bool checkpoint, const QSt
     // The timer runs exactly while this session has reports to make.
     if (!m_sessionActive || !m_progressTimer.isActive())
         return;
-    const double position = m_positionTracker.confirmedPosition();
+    const double position = progressPosition();
     m_progressTimer.start(paused ? kPausedReportMs : kPlayingReportMs);
     if (m_reporter.retryingProgress() || !paused || !m_pausedReportSeconds
         || std::abs(*m_pausedReportSeconds - position) >= kSamePauseSeconds)
@@ -4360,9 +4369,13 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
             || PlaybackFailurePolicy::watchedOnStop(explicitStop, failed || !m_errorText.isEmpty(), m_fileLoaded,
                 m_positionTracker.hasPlaybackPosition() && !m_pendingSeek && !m_seeking, m_positionTracker.position(),
                 m_positionTracker.duration(), m_watchedThresholdPercent));
-    const qint64 positionTicks = reachedEnd && session.runtimeTicks > 0
-        ? session.runtimeTicks
-        : playbackPositionTicks(m_positionTracker.confirmedPosition());
+    // An explicit stop has a settled native snapshot, even if the viewer
+    // paused immediately after the jump. An interruption has no such intent.
+    const double position = explicitStop || reachedEnd
+        ? sampledPositionSeconds().value_or(m_positionTracker.confirmedPosition())
+        : m_positionTracker.confirmedPosition();
+    const qint64 positionTicks
+        = reachedEnd && session.runtimeTicks > 0 ? session.runtimeTicks : playbackPositionTicks(position);
     emitPlaybackCheckpoint(positionTicks, watched);
     quint64 reportId = 0;
     if (!m_localPlaylist)
@@ -4445,7 +4458,7 @@ void PlayerController::resetPlaybackUiState()
     m_paused = false;
     m_pauseCommandState.clear();
     m_buffering = false;
-    m_seeking = m_mpvSeeking = false;
+    m_seeking = m_mpvSeeking = m_seekWhilePaused = false;
     m_seekable = false;
     m_scrubbing = false;
     m_pendingSeek = false;
@@ -4515,6 +4528,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
         return true;
     }
     m_seeking = true;
+    m_seekWhilePaused = m_paused;
     // A seek waiting for its first dispatch is re-aimed rather than counted
     // again: only one command is going out, so only one restart comes back.
     if (m_pendingSeek)
@@ -5301,7 +5315,9 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                         emit localEntrySkipped(message);
                     }
                     emit localEntryEnded(QString::number(m_localEntryId),
-                        playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);
+                        playbackPositionTicks(
+                            completed ? m_positionTracker.position() : m_positionTracker.confirmedPosition()),
+                        completed);
                 }
                 if (generation != m_mpvEventGeneration)
                     return;
@@ -5416,8 +5432,7 @@ bool PlayerController::playedSinceSeek() const
 qint64 PlayerController::resumeTicks() const
 {
     // A viewer who had just sought somewhere wants to be there.
-    return playbackPositionTicks(
-        playedSinceSeek() ? m_positionTracker.confirmedPosition() : m_positionTracker.position());
+    return playbackPositionTicks(m_positionTracker.position());
 }
 
 bool PlayerController::positionAdvancing() const

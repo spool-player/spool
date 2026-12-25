@@ -669,6 +669,7 @@ private:
         });
     }
     void startProgressReporting();
+    double progressPosition() const;
     void sendProgressReport(bool paused, const QString& reason);
     void reportProgressNow(bool paused, bool checkpoint, const QString& reason);
     // Zero while unknown and for a live stream.
@@ -826,6 +827,7 @@ private:
     QElapsedTimer m_lastStall;
     bool m_seeking = false;
     bool m_mpvSeeking = false;
+    bool m_seekWhilePaused = false;
     bool m_waitingForData = false;
     bool m_scrubbing = false;
     bool m_pendingSeek = false;

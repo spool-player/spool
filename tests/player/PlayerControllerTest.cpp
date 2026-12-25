@@ -258,6 +258,42 @@ struct PlayerControllerTestAccess {
             "an output change selects the new sink's default stack");
     }
 
+    static void runInterruptedSeekContract(NativeAppWindow& window, PlaybackSource& source)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, &source, nullptr, {});
+        player.m_sessionActive = player.m_fileLoaded = player.m_seekDispatchReady = true;
+        player.m_session.itemId = QStringLiteral("film");
+        auto& clock = player.m_positionTracker;
+        clock.setDuration(40.0);
+        clock.update(6.0);
+        player.startProgressReporting();
+        clock.beginSeek(39.0);
+        clock.seekQueued(clock.issuedSeeks());
+        clock.seekStarted();
+        player.m_paused = true; // Paused while waiting for the seek's data.
+
+        qint64 saved = -1;
+        qint64 retry = -1;
+        QObject::connect(
+            &player, &PlayerController::playbackStopped, &player, [&](const QString&, qint64 ticks) { saved = ticks; });
+        QObject::connect(&player, &PlayerController::playbackInterrupted, &player,
+            [&](const QString&, qint64 ticks) { retry = ticks; });
+
+        const auto generation = player.m_mpvEventGeneration;
+        mpv_event restart { MPV_EVENT_PLAYBACK_RESTART, 0, 0, nullptr };
+        player.handleMpvEvent(&restart, generation, nullptr);
+        player.setPositionSeconds(39.0, true);
+        player.reportForBackground();
+        require(player.sampledPositionSeconds() == 39.0, "mpv reported the landed target once");
+        mpv_event_end_file end {};
+        end.reason = MPV_END_FILE_REASON_EOF;
+        mpv_event eof { MPV_EVENT_END_FILE, 0, 0, &end };
+        player.handleMpvEvent(&eof, generation, nullptr);
+        require(retry == 390'000'000, "an interruption retries the jump");
+        require(saved == 60'000'000, "an interrupted jump preserves the last played position");
+    }
+
     static void runResumeEofContract(NativeAppWindow& window)
     {
         using SpoolTests::require;
@@ -3816,6 +3852,10 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+    RecordingSource interrupted;
+    PlayerControllerTestAccess::runInterruptedSeekContract(window, interrupted);
+    require(!interrupted.progress.empty() && interrupted.progress.back().seconds == 6.0 && interrupted.stopped == 6.0,
+        "progress and stop tell the server the last played position");
     PlayerControllerTestAccess::runSavedLevels(window);
     PlayerControllerTestAccess::runAudioDeviceContract(window);
     PlayerControllerTestAccess::runAudioFilterTrialContract(window);
