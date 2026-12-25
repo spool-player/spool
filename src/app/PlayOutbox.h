@@ -4,6 +4,7 @@
 
 #include <QCoroTask>
 
+#include <QFuture>
 #include <QHash>
 #include <QObject>
 #include <QString>
@@ -56,6 +57,7 @@ private:
     void save();
     void prune();
     QCoro::Task<void> sendAll();
+    QCoro::Task<void> tellDated(const QString& account, const std::vector<Entry>& entries);
     QCoro::Task<void> tell(PastPlay play);
     // It is still the latest of its item, and nothing here is in its way.
     bool mayTell(const PastPlay& play) const;
@@ -74,6 +76,7 @@ private:
     // The same as this window last read or saved them. Another window's plays
     // stay in the file for that window, or for the next start.
     std::vector<Entry> m_saved;
+    QFuture<bool> m_lastSave;
     QTimer m_retry;
     bool m_sending = false;
     bool m_sendAgain = false;

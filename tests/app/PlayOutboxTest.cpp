@@ -59,6 +59,7 @@ public:
     };
     QTcpServer listener;
     QMap<QString, Item> items;
+    std::function<QJsonArray(const QJsonArray&)> pastPlays;
     QStringList writes; // "played:m1", "position:m1", "stop:m1"
     bool away = false;
     qint64 clockMs = 0; // ahead of this device
@@ -101,7 +102,10 @@ private:
         const int status = refuses.value(what, 200);
         if (const auto act = onRequest)
             act(what + ':' + id);
-        if (what == "item") {
+        if (what == "pastPlays") {
+            const auto plays = QJsonDocument::fromJson(id.toUtf8()).array();
+            body = QJsonDocument(QJsonObject { { "results", pastPlays(plays) } }).toJson(QJsonDocument::Compact);
+        } else if (what == "item") {
             const Item item = items.value(id);
             QJsonObject row { { "id", id }, { "title", "Film " + id }, { "type", "Movie" },
                 { "runtimeTicks", QString::number(runtime) }, { "played", item.played },
@@ -187,6 +191,10 @@ export function createSource(config) {
     };
 }
 )JS";
+        if (server.pastPlays)
+            package.files["logic/provider.mjs"].replace("describe()",
+                "pastPlays(args, host) { return ask(host, 'pastPlays', {id: JSON.stringify(args.plays)}); }, "
+                "describe()");
         const QString installs = directory.filePath("providers");
         require(ProviderPackage::install(package, installs).has_value(), "the provider installs");
         registry = std::make_unique<ProviderRegistry>(&database);
@@ -453,6 +461,94 @@ void plane()
     require(ended, "closing it counts as watched");
     waitUntil([&] { return run.waiting().isEmpty(); }, "the play is settled");
     require(server.writes.isEmpty() && server.items["m1"].position == 24 * kSecond, "by the TV, which came later");
+}
+
+void datedPlays()
+{
+    QTemporaryDir directory;
+    Server server;
+    QList<QJsonArray> batches;
+    server.pastPlays = [&](const QJsonArray& plays) {
+        batches.append(plays);
+        QJsonArray results;
+        if (batches.size() == 2)
+            return QJsonArray { "applied", "superseded", "rejected" }; // last answer lost
+        for (qsizetype i = 0; i < plays.size(); ++i)
+            results.append("applied");
+        return results;
+    };
+    Run run(directory, server);
+    MovieGridModel page(run.hub->itemStates());
+    page.setMovies(QCoro::waitFor(run.hub->fetchItemsByIds({ run.id("51") })));
+    server.items["51"] = { 40 * kSecond };
+    const qint64 start = now() - kMinuteMs;
+    for (int i = 53; i >= 0; --i)
+        run.outbox().add(run.at(QString::number(i), i == 50 ? 59 : 30, start + i, i == 50));
+    run.outbox().send();
+    waitUntil([&] { return !batches.empty() || !server.writes.empty(); }, "the source is asked");
+    require(server.writes.empty(), "a source with pastPlays gets no undated write");
+    waitUntil([&] { return run.waiting() == QStringList { "53" }; }, "only the play without an answer waits");
+    require(batches.size() == 2 && batches.first().size() == 50 && batches.last().size() == 4, "at most 50 per call");
+    for (int i = 0; i < 54; ++i) {
+        const auto play = batches[i / 50][i % 50].toObject();
+        require(play["itemId"] == QString::number(i) && play["deviceAt"].toInteger() == start + i
+                && play["positionTicks"] == QString::number((i == 50 ? 59 : 30) * kSecond)
+                && play["runtimeTicks"] == QString::number(60 * kSecond) && play["played"].toBool() == (i == 50),
+            "raw ids, original dates, ticks as strings and watched marks, oldest first");
+    }
+    waitUntil(
+        [&] { return page.movies().front().resumeTicks == 40 * kSecond; }, "superseded shows the server position");
+    server.refuses["pastPlays"] = 403;
+    run.outbox().send();
+    waitUntil([&] { return batches.size() == 3 && !run.hub->inFlightRequests(); }, "the next call failed");
+    require(run.waiting() == QStringList { "53" } && server.writes.empty(), "even a permanent error is not a verdict");
+    server.refuses.clear();
+    server.onRequest = [&](const QString& what) {
+        if (what.startsWith("pastPlays:")) {
+            require(!run.app->itemState()->mayWritePlay(run.id("53")), "the batch holds the item's write queue");
+            run.app->itemState()->setPlayed(run.id("53"), true);
+        }
+    };
+    run.outbox().send();
+    waitUntil([&] { return run.waiting().isEmpty() && !run.app->itemState()->writesPending(); },
+        "the next attempt and the edit following it succeed");
+    require(server.writes == QStringList { "played:53" }, "the edit made during the write follows it once");
+    require(batches.size() == 4 && batches[2] == QJsonArray { batches[1].last() } && batches[3] == batches[2],
+        "only the unanswered play is retried, with exactly the same identity");
+}
+
+void sharedPlay()
+{
+    QTemporaryDir directory;
+    Server server;
+    QStringList sent;
+    server.pastPlays = [&](const QJsonArray& plays) {
+        QJsonArray results;
+        for (const auto& play : plays) {
+            sent.append(play.toObject()["itemId"].toString());
+            results.append("applied");
+        }
+        return results;
+    };
+    Run first(directory, server);
+    QStringList settled;
+    QObject::connect(&first.outbox(), &PlayOutbox::settled, [&](const QString& id) { settled.append(id); });
+    first.outbox().add(first.at("shared", 30, now()));
+    require(first.waiting() == QStringList { "shared" }, "the play is saved before the second window opens");
+    server.onRequest = [&](const QString& what) {
+        if (what.startsWith("pastPlays:")) {
+            server.onRequest = {};
+            first.outbox().send();
+        }
+    };
+    Run second(directory, server);
+    waitUntil([&] { return second.waiting().isEmpty(); }, "the second window settles the play");
+    first.outbox().add(first.at("next", 40, now()));
+    first.backUntil([&] { return first.waiting().isEmpty(); }, "the first window can still send a new play");
+    require(sent == QStringList { "shared", "next" } && server.writes.empty(),
+        "the other window sends it neither during the call nor afterwards");
+    require(settled == QStringList { first.id("shared"), first.id("next") },
+        "the first window releases both plays for a library refresh");
 }
 
 void newerStays()
@@ -930,6 +1026,8 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    datedPlays();
+    sharedPlay();
     newerStays();
     wrongClocks();
     errorKinds();
