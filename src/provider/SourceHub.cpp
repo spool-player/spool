@@ -833,7 +833,12 @@ bool SourceHub::accountEnabled(const QString& accountId) const
     return !m_registry->removingAccount(accountId) && (found == accounts.end() || found->enabled);
 }
 
-std::optional<qint64> SourceHub::serverClockOffset(const QString& accountId) const
+bool SourceHub::signInExpired(const QString& accountId) const
+{
+    return m_registry->signInExpired(accountId);
+}
+
+qint64 SourceHub::serverClockOffset(const QString& accountId) const
 {
     return m_registry->serverClockOffset(accountId);
 }

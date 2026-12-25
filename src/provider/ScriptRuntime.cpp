@@ -17,7 +17,6 @@
 #include <atomic>
 #include <cmath>
 #include <deque>
-#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -743,7 +742,6 @@ struct ScriptRuntime::Private {
     ScriptWorker *worker = nullptr;
     std::atomic<int> queued = 0;
     std::shared_ptr<std::atomic<int>> inFlight = std::make_shared<std::atomic<int>>(0);
-    static constexpr qint64 kNoClock = std::numeric_limits<qint64>::min();
     QHash<QString, quint64> sourceGenerations;
     QHash<QString, std::shared_ptr<std::atomic<qint64>>> serverClocks;
     quint64 nextGeneration = 0;
@@ -819,7 +817,7 @@ QCoro::Task<QVariantMap> ScriptRuntime::addSource(QString sourceId, QVariantMap 
     if (source == d->sourceGenerations.end())
         source = d->sourceGenerations.insert(sourceId, ++d->nextGeneration);
     const quint64 generation = source.value();
-    const auto serverClock = std::make_shared<std::atomic<qint64>>(Private::kNoClock);
+    const auto serverClock = std::make_shared<std::atomic<qint64>>(0);
     d->serverClocks.insert(sourceId, serverClock);
     QMetaObject::invokeMethod(
         d->worker,
@@ -937,11 +935,10 @@ int ScriptRuntime::inFlightOperations() const
     return d->inFlight->load(std::memory_order_relaxed);
 }
 
-std::optional<qint64> ScriptRuntime::serverClockOffset(const QString& sourceId) const
+qint64 ScriptRuntime::serverClockOffset(const QString& sourceId) const
 {
     const auto clock = d->serverClocks.value(sourceId);
-    const qint64 offset = clock ? clock->load() : Private::kNoClock;
-    return offset == Private::kNoClock ? std::nullopt : std::optional(offset);
+    return clock ? clock->load() : 0;
 }
 
 } // namespace Spool

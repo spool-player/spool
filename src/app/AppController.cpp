@@ -229,8 +229,15 @@ AppController::AppController(
     m_content = new ContentModelController(m_catalog, m_ledger, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);
     m_itemState = new UserItemStateController(provider->itemState(), m_ledger, m_catalog, this, player->reporter());
-    m_outbox = new PlayOutbox(database, provider, this);
-    connect(player->reporter(), &PlaybackReporter::stopUnsent, m_outbox, &PlayOutbox::add);
+    m_outbox = new PlayOutbox(database, provider, m_itemState, this);
+    connect(player->reporter(), &PlaybackReporter::reached, m_outbox, [this](const PastPlay& play, quint64 reportId) {
+        // A download is reported to the library on this device only.
+        const QStringList origins = m_downloadOrigins ? m_downloadOrigins(play.itemId) : QStringList {};
+        if (origins.isEmpty() && reportId)
+            m_outbox->add(play, reportId);
+        for (const QString& id : play.played ? origins : origins.mid(0, 1))
+            m_outbox->add({ id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played });
+    });
     connect(m_itemState, &UserItemStateController::playUnsent, m_outbox, &PlayOutbox::add);
     connect(m_itemState, &UserItemStateController::playSuperseded, m_outbox, &PlayOutbox::remove);
     connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);
@@ -311,12 +318,8 @@ AppController::AppController(
         connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             if (state != Qt::ApplicationActive) {
-                if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended) {
+                if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
                     m_playQueue->flushPersistence();
-                    // The system may end the app from here on without a word.
-                    m_player->reporter()->noteUnsentStops();
-                    m_itemState->noteUnsentPlays();
-                }
                 if (m_awaySinceMs == 0)
                     m_awaySinceMs = now;
                 return;
@@ -557,14 +560,6 @@ AppController::AppController(
             if (m_historyPlaybackItem.id == itemId)
                 m_watchHistory.record(
                     m_historyPlaybackAccount, m_historyPlaybackItem, positionTicks, durationTicks, watched);
-            // A download is reported to the library on this device only.
-            if (m_historyPlaybackItem.id != itemId || !isWatchableType(m_historyPlaybackItem.itemType))
-                return;
-            QStringList origins = m_downloadOrigins ? m_downloadOrigins(itemId) : QStringList {};
-            if (!watched)
-                origins = origins.mid(0, 1);
-            for (const QString& id : std::as_const(origins))
-                m_outbox->add({ id, QDateTime::currentMSecsSinceEpoch(), positionTicks, durationTicks, watched });
         });
     connect(m_player, &PlayerController::playbackStopped, this, &AppController::handlePlaybackStopped);
     connect(m_player, &PlayerController::playbackSeekOutsideStream, this,
@@ -2247,6 +2242,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     session.initialMute = initialMute;
     session.autoAdvance = autoAdvance;
     session.played = playItem.played;
+    session.datePlayed = playItem.datePlayed;
     m_activePlaybackLive = session.live;
     if (session.live)
         m_retryPositionTicks = 0;
@@ -2269,6 +2265,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     emit playbackSourcesChanged();
     m_historyPlaybackAccount = m_playingAccountId;
     m_historyPlaybackItem = playItem;
+    m_outbox->begin(m_downloadOrigins ? m_downloadOrigins(playItem.id) : QStringList {});
     if (restartActive) {
         m_player->setFileAudioDelayMs(fileAudioDelayMs);
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
@@ -2331,19 +2328,17 @@ void AppController::finishReports(int timeoutMs)
     const auto busy = [this] {
         return m_player->reporter()->stopInFlight() || m_itemState->writesPending() || m_group->leaveInFlight();
     };
-    if (busy()) {
-        QEventLoop loop;
-        QTimer poll;
-        connect(&poll, &QTimer::timeout, &loop, [&] {
-            if (!busy())
-                loop.quit();
-        });
-        poll.start(10);
-        QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
-        loop.exec(QEventLoop::ExcludeUserInputEvents);
-    }
-    m_player->reporter()->noteUnsentStops();
-    m_itemState->noteUnsentPlays();
+    if (!busy())
+        return;
+    QEventLoop loop;
+    QTimer poll;
+    connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (!busy())
+            loop.quit();
+    });
+    poll.start(10);
+    QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
 }
 
 void AppController::clearError()

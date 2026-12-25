@@ -313,26 +313,6 @@ SPOOL_TEST_MAIN("portable-provider")
              QVariantMap { { "datePlayed", "2026-01-01T00:00:00Z" } } })
         require(!answer({ { "userState", bad } }).userState, "a malformed or empty state is dropped whole");
 
-    const std::vector<PastPlay> plays { { "film", 1'700'000'000'000, 42, 600, true },
-        { "episode", 1'700'000'100'000, 7, 0, std::nullopt } };
-    configure("pastPlays", { { "result", QVariantMap { { "results", QVariantList { "applied", "superseded" } } } } });
-    require(QCoro::waitFor(provider->recordPastPlays(plays))
-            == std::vector { PastPlayResult::Applied, PastPlayResult::Superseded },
-        "each past play gets its own result");
-    require(lastArgs().value("plays").toList()
-            == QVariantList { QVariantMap { { "itemId", "film" }, { "deviceAt", 1'700'000'000'000.0 },
-                                  { "positionTicks", "42" }, { "runtimeTicks", "600" }, { "played", true } },
-                QVariantMap {
-                    { "itemId", "episode" }, { "deviceAt", 1'700'000'100'000.0 }, { "positionTicks", "7" } } },
-        "past plays keep their order and leave out what is unknown");
-    for (const QVariantList& bad : { QVariantList { "applied" }, QVariantList { "applied", "maybe" } }) {
-        configure("pastPlays", { { "result", QVariantMap { { "results", bad } } } });
-        rejects(provider->recordPastPlays(plays), "provider_error");
-    }
-    QCoro::waitFor(provider->call("remove", { { "operations", QVariantList { "pastPlays" } } }));
-    rejects(provider->recordPastPlays(plays), "unsupported_operation");
-    rejects(disabled->recordPastPlays(plays), "unsupported_capability");
-
     // Pickers chain: a stream, then consent for the origin it redirects to.
     QStringList shown;
     QString dismiss;

@@ -1049,42 +1049,6 @@ QCoro::Task<void> PortableProvider::setItemPlaybackPosition(QString itemId, qint
         { { QStringLiteral("itemId"), itemId }, { QStringLiteral("positionTicks"), QString::number(positionTicks) } });
 }
 
-QCoro::Task<std::vector<PastPlayResult>> PortableProvider::recordPastPlays(std::vector<PastPlay> plays)
-{
-    if (plays.empty())
-        co_return {};
-    if (static_cast<qsizetype>(plays.size()) > MaximumPastPlays)
-        throw std::runtime_error("argument_limit");
-    QVariantList entries;
-    for (const PastPlay& play : plays) {
-        QVariantMap entry { { QStringLiteral("itemId"), play.itemId },
-            { QStringLiteral("deviceAt"), static_cast<double>(play.deviceAtMs) },
-            { QStringLiteral("positionTicks"), QString::number(play.positionTicks) } };
-        if (play.runtimeTicks > 0)
-            entry.insert(QStringLiteral("runtimeTicks"), QString::number(play.runtimeTicks));
-        if (play.played)
-            entry.insert(QStringLiteral("played"), *play.played);
-        entries.append(entry);
-    }
-    const QVariantMap reply = co_await call(QStringLiteral("pastPlays"), { { QStringLiteral("plays"), entries } });
-    std::vector<PastPlayResult> results;
-    for (const QVariant& value : reply.value(QStringLiteral("results")).toList()) {
-        const QString word = value.toString();
-        if (word == QLatin1String("applied"))
-            results.push_back(PastPlayResult::Applied);
-        else if (word == QLatin1String("superseded"))
-            results.push_back(PastPlayResult::Superseded);
-        else if (word == QLatin1String("rejected"))
-            results.push_back(PastPlayResult::Rejected);
-        else
-            throw std::runtime_error("provider_error");
-    }
-    // Results matched to the wrong plays would drop ones never recorded.
-    if (results.size() != plays.size())
-        throw std::runtime_error("provider_error");
-    co_return results;
-}
-
 QString PortableProvider::imageUrl(const ImageRequest& request) const
 {
     if (request.tag.isEmpty())

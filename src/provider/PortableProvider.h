@@ -122,7 +122,6 @@ public:
     QCoro::Task<void> setItemFavorite(QString itemId, bool favorite) override;
     QCoro::Task<void> setItemPlayed(QString itemId, bool played) override;
     QCoro::Task<void> setItemPlaybackPosition(QString itemId, qint64 positionTicks) override;
-    QCoro::Task<std::vector<PastPlayResult>> recordPastPlays(std::vector<PastPlay> plays) override;
 
     QString imageUrl(const ImageRequest& request) const override;
     // With the source's artwork headers, for an address imageUrl() gave that

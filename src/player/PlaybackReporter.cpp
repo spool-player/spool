@@ -1,7 +1,6 @@
 #include "PlaybackReporter.h"
 
 #include "../common/AsyncTask.h"
-#include "../common/UserErrorFormatter.h"
 
 #include <QDateTime>
 
@@ -13,7 +12,11 @@ namespace {
 
     constexpr int kReportRetryDelayMs = 5000;
     constexpr int kMaxStopReportAttempts = 3;
+    constexpr qint64 kReachedMs = 30'000;
     const QString kTick = QStringLiteral("tick");
+    // What is played and can be marked as watched, as in ItemTypes.js.
+    const QStringList kWatchable { QStringLiteral("Movie"), QStringLiteral("Episode"), QStringLiteral("Video"),
+        QStringLiteral("MusicVideo") };
 
 } // namespace
 
@@ -40,6 +43,7 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
     m_report->kept = m_report->context && m_report->context->reportsPlayback();
     m_report->known = { .played = session.played,
         .resumeTicks = normalizedResumeTicks(session.startTimeTicks, session.runtimeTicks) };
+    m_report->movedToTicks = session.startTimeTicks;
     m_report->id = ++m_nextReportId;
     m_startPlaybackRate = playbackRate;
     m_startVolume = volume;
@@ -113,6 +117,7 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     m_pendingDetails.runtimeTicks = runtimeTicks;
     m_pendingDetails.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     m_progressPending = true;
+    noteReached(m_report, positionTicks, reason == kTick);
     sendProgress();
 }
 
@@ -134,6 +139,7 @@ quint64 PlaybackReporter::stop(
     details.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     details.transition = transition;
     m_stopTails.insert(report->session.itemId, report);
+    noteReached(report, positionTicks);
     m_startRetryTimer.stop();
     m_progressRetryTimer.stop();
     m_progressPending = false;
@@ -179,6 +185,7 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
             report->session, report->stopPositionTicks, report->stopFailed, report->stopPlaybackRate),
         [this, report](const PlaybackReply& reply) {
             takeReply(report, reply);
+            report->stopTold = true;
             if (report->kept)
                 emit stopAccepted(report->id);
             finishStop(report);
@@ -191,8 +198,6 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
             qWarning() << "player: playback stop report attempt" << attempt << "failed:" << exceptionMessage(error);
             emit reportFailed(QStringLiteral("playback stop"), exceptionMessage(error));
             if (report->ended || !report->waiting.isEmpty() || attempt >= kMaxStopReportAttempts) {
-                if (UserErrorFormatter::mayPass(exceptionMessage(error)))
-                    noteUnsent(report);
                 finishStop(report);
                 return;
             }
@@ -202,23 +207,30 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
         "playback stop report");
 }
 
-void PlaybackReporter::noteUnsentStops()
+void PlaybackReporter::noteReached(const ReportPtr& report, qint64 positionTicks, bool tick)
 {
-    const auto stops = m_stopTails.values();
-    for (const ReportPtr& report : stops)
-        noteUnsent(report);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!isSamePosition(positionTicks, report->movedToTicks)) {
+        report->movedToTicks = positionTicks;
+        report->movedAtMs = now;
+    }
+    if (tick && now - report->reachedAtMs < kReachedMs)
+        return;
+    report->reachedAtMs = now;
+    sayReached(report);
 }
 
-void PlaybackReporter::noteUnsent(const ReportPtr& report)
+void PlaybackReporter::sayReached(const ReportPtr& report)
 {
     const auto& session = report->session;
-    // What waits for this stop is newer.
-    if (!report->kept || report->ended || report->watched || session.live || !report->waiting.isEmpty()
-        || !isWatchableType(session.itemType))
+    if (session.live || !kWatchable.contains(session.itemType) || (!report->movedAtMs && !report->watched))
         return;
-    const qint64 runtime = session.runtimeTicks > 0 ? session.runtimeTicks : session.report.runtimeTicks;
-    emit stopUnsent(
-        { session.itemId, session.report.deviceAtMs, report->stopPositionTicks, runtime, false }, report->id);
+    // The watched mark is a write of its own, after the stop.
+    emit reached({ session.itemId, report->watched ? QDateTime::currentMSecsSinceEpoch() : report->movedAtMs,
+                     report->movedToTicks,
+                     session.runtimeTicks > 0 ? session.runtimeTicks : session.report.runtimeTicks, report->watched,
+                     { report->known.played, report->known.resumeTicks, session.datePlayed, report->stopTold } },
+        report->kept && !report->active ? report->id : 0);
 }
 
 void PlaybackReporter::loseStop(const ReportPtr& report)
@@ -226,7 +238,7 @@ void PlaybackReporter::loseStop(const ReportPtr& report)
     const auto& session = report->session;
     UserState ended;
     // What waits for this stop is newer.
-    if (!report->stopFailed && !session.live && report->waiting.isEmpty() && isWatchableType(session.itemType)) {
+    if (!report->stopFailed && !session.live && report->waiting.isEmpty() && kWatchable.contains(session.itemType)) {
         if (report->watched)
             ended.played = true;
         else
@@ -244,8 +256,10 @@ void PlaybackReporter::finishStop(const ReportPtr& report)
     report->stopFinished = true;
     if (m_stopTails.value(report->session.itemId) == report)
         m_stopTails.remove(report->session.itemId);
-    if (report->watched)
+    if (report->watched) {
+        sayReached(report);
         emit watchedPersistenceRequested(report->session.itemId, report->id);
+    }
     emit stopSettled(report->id);
     for (const auto& write : std::exchange(report->waiting, {}))
         write();

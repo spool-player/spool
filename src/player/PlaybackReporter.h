@@ -39,8 +39,10 @@ public:
         const QString& transition = {});
     // A stop report is on its way. One waiting to be retried does not count.
     bool stopInFlight() const;
-    // Spool may be closed: says stopUnsent() of every stop still without an answer.
-    void noteUnsentStops();
+    bool holdsStop(const QString& itemId) const
+    {
+        return m_stopTails.contains(itemId);
+    }
     // Wait for a sent stop, or retire its retry before a newer write.
     bool deferUntilStopped(const QString& itemId, std::function<void()> write);
 
@@ -60,9 +62,9 @@ signals:
     // because it was told here. `ended`: what the stop would have made of
     // that, or nothing.
     void stopLost(const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended);
-    // The source may never hear from here where this play ended. One watched to
-    // the end is written as watched instead.
-    void stopUnsent(const Spool::PastPlay& play, quint64 reportId);
+    // Where a play is by now: every 30 s, when something happens, and as it
+    // ends. `reportId`: its stop, which its source has yet to take.
+    void reached(const Spool::PastPlay& play, quint64 reportId);
     void started(const QString& itemId);
     // The source says the running session is over, and why.
     void endedBySource(const QVariantMap& issue);
@@ -76,6 +78,10 @@ private:
         QPointer<PlaybackSource> context;
         quint64 id = 0;
         qint64 stopPositionTicks = 0;
+        // Where the play last moved to, and when. No time until it moves.
+        qint64 movedToTicks = 0;
+        qint64 movedAtMs = 0;
+        qint64 reachedAtMs = 0;
         double stopPlaybackRate = 1.0;
         bool active = true;
         // Its source keeps what is reported.
@@ -88,6 +94,7 @@ private:
         bool stopFailed = false;
         bool watched = false;
         bool stopFinished = false;
+        bool stopTold = false;
         bool stopRetryWaiting = false;
         // The source ended the play, so its reports are not sent again.
         bool ended = false;
@@ -100,7 +107,8 @@ private:
     void sendStopIfReady(const ReportPtr& report);
     void sendStop(const ReportPtr& report, int attempt);
     void finishStop(const ReportPtr& report);
-    void noteUnsent(const ReportPtr& report);
+    void noteReached(const ReportPtr& report, qint64 positionTicks, bool tick = false);
+    void sayReached(const ReportPtr& report);
     void loseStop(const ReportPtr& report);
     void takeReply(const ReportPtr& report, const PlaybackReply& reply);
     bool contextCurrent(const ReportPtr& report) const;

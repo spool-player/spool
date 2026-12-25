@@ -655,12 +655,6 @@ bool isPlayableItem(const MovieItem& item)
         || item.itemType == QStringLiteral("Trailer");
 }
 
-bool isWatchableType(const QString& itemType)
-{
-    return itemType == QStringLiteral("Movie") || itemType == QStringLiteral("Episode")
-        || itemType == QStringLiteral("Video") || itemType == QStringLiteral("MusicVideo");
-}
-
 int effectiveEpisodeEnd(const MovieItem& item)
 {
     if (item.episodeNumber > 0 && item.episodeNumberEnd > item.episodeNumber)

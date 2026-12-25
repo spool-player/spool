@@ -1802,11 +1802,11 @@ QVariantMap ProviderRegistry::playbackNetworkProfile(const QString& accountId, c
         { QStringLiteral("transport-samples"), networkSamples(points) } };
 }
 
-std::optional<qint64> ProviderRegistry::serverClockOffset(const QString& accountId) const
+qint64 ProviderRegistry::serverClockOffset(const QString& accountId) const
 {
     const auto state = m_running.value(accountId);
     const ScriptRuntime *runtime = m_modules.value(state.module).runtime;
-    return runtime ? runtime->serverClockOffset(state.runtimeId) : std::nullopt;
+    return runtime ? runtime->serverClockOffset(state.runtimeId) : 0;
 }
 
 void ProviderRegistry::rememberPlaybackOrigin(const QString& accountId, const QUrl& origin)
