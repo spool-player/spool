@@ -136,19 +136,19 @@ TestCase {
 
     QtObject {
         id: fakeRouter
-        signal routeChanged
+        property string route: "libraryGrid"
     }
 
     QtObject {
         id: fakeBrowse
         property bool loadFailed: false
-        signal loadErrorChanged
+        property string loadError: ""
     }
 
     QtObject {
         id: fakeLiveTv
         property bool loadFailed: false
-        signal loadErrorChanged
+        property string loadError: ""
     }
 
     QtObject {
@@ -304,5 +304,49 @@ TestCase {
         compare(label.color, Theme.textPrimary)
         fakeRouter.routeChanged()
         compare(toast.message, "Signed in")
+    }
+
+    function test_duplicateInlineLibraryErrorToastIsSuppressed() {
+        toast.router = fakeRouter
+        toast.browse = fakeBrowse
+        toast.liveTv = fakeLiveTv
+        toast.app = fakeApp
+        fakeRouter.route = "libraryGrid"
+        fakeBrowse.loadFailed = false
+        fakeBrowse.loadError = ""
+
+        const sentence = "Spool could not complete this action. Try again."
+
+        // Unscoped provider error shown just before the inline library card appears is dismissed.
+        toast.show(sentence, 0, true, false)
+        compare(toast.message, sentence)
+        fakeBrowse.loadError = sentence
+        fakeBrowse.loadFailed = true
+        fakeBrowse.loadErrorChanged()
+        compare(toast.message, "")
+
+        // A queued duplicate behind an info toast is also dropped when the card appears.
+        fakeBrowse.loadFailed = false
+        toast.show("Signed in")
+        toast.show(sentence, 0, true, false)
+        fakeBrowse.loadFailed = true
+        fakeBrowse.loadErrorChanged()
+        toast.showNext()
+        compare(toast.message, "")
+
+        // A duplicate arriving while the inline card is already up is ignored.
+        toast.show(sentence, 0, true, false)
+        compare(toast.message, "")
+
+        // An unrelated error still shows, and the same sentence shows again on another route.
+        toast.show("Could not save watch history.", 0, true, false)
+        compare(toast.message, "Could not save watch history.")
+        toast.showNext()
+
+        fakeRouter.route = "home"
+        toast.show(sentence, 0, true, false)
+        compare(toast.message, sentence)
+        fakeBrowse.loadFailed = false
+        fakeBrowse.loadError = ""
     }
 }

@@ -54,6 +54,15 @@ Item {
         Accessible.announce(text, assertive ? Accessible.Assertive : Accessible.Polite)
     }
 
+    function inlineErrorText() {
+        const route = root.router && root.router.route !== undefined ? String(root.router.route) : ""
+        if (root.browse && root.browse.loadFailed && (route === "" || route === "libraryGrid"))
+            return String(root.browse.loadError || "")
+        if (root.liveTv && root.liveTv.loadFailed && (route === "" || route === "liveTv"))
+            return String(root.liveTv.loadError || "")
+        return ""
+    }
+
     function show(text, durationMs, isError, pageScoped) {
         const normalized = String(text || "")
         if (normalized.length === 0)
@@ -61,6 +70,8 @@ Item {
         const duration = durationMs > 0 ? durationMs : defaultDurationMs
         const errorFlag = Boolean(isError)
         const scopedFlag = Boolean(pageScoped)
+        if (errorFlag && normalized === inlineErrorText())
+            return
         if (message.length === 0) {
             clearAction()
             display(normalized, duration, errorFlag, errorFlag, scopedFlag)
@@ -164,6 +175,19 @@ Item {
         }
     }
 
+    function dismissMatchingErrors(text) {
+        if (!text || text.length === 0)
+            return
+        pending = pending.filter(entry => !(entry.isError && entry.text === text))
+        if (isError && message === text) {
+            timer.stop()
+            message = ""
+            isError = false
+            pageScoped = false
+            showNext()
+        }
+    }
+
     Connections {
         target: root.app
         enabled: root.app !== null && root.app !== undefined
@@ -185,6 +209,7 @@ Item {
         ignoreUnknownSignals: true
         function onRouteChanged() {
             root.dismissPageErrors()
+            root.dismissMatchingErrors(root.inlineErrorText())
         }
     }
 
@@ -193,8 +218,10 @@ Item {
         enabled: root.browse !== null && root.browse !== undefined
         ignoreUnknownSignals: true
         function onLoadErrorChanged() {
-            if (root.browse && root.browse.loadFailed)
+            if (root.browse && root.browse.loadFailed) {
                 root.dismissPageErrors()
+                root.dismissMatchingErrors(root.inlineErrorText())
+            }
         }
     }
 
@@ -203,8 +230,10 @@ Item {
         enabled: root.liveTv !== null && root.liveTv !== undefined
         ignoreUnknownSignals: true
         function onLoadErrorChanged() {
-            if (root.liveTv && root.liveTv.loadFailed)
+            if (root.liveTv && root.liveTv.loadFailed) {
                 root.dismissPageErrors()
+                root.dismissMatchingErrors(root.inlineErrorText())
+            }
         }
     }
 
