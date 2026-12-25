@@ -48,17 +48,18 @@ start_xvfb() {
   Xvfb -displayfd 3 -screen 0 2048x1200x24 -nolisten tcp +extension GLX \
     3>"$work/display-number" >"$work/xvfb.log" 2>&1 &
   xvfb_pid=$!
+  # Xvfb writes the number and its newline separately; only a whole line counts.
+  local number='' ready=0
   for _ in {1..100}; do
-    [[ -s "$work/display-number" ]] && break
+    { read -r number <"$work/display-number"; } 2>/dev/null && { ready=1; break; }
     kill -0 "$xvfb_pid" 2>/dev/null || break
     sleep 0.1
   done
-  if ! kill -0 "$xvfb_pid" 2>/dev/null || [[ ! -s "$work/display-number" ]]; then
+  if ! kill -0 "$xvfb_pid" 2>/dev/null || [[ "$ready" != 1 ]]; then
     cat "$work/xvfb.log" >&2
     echo 'error: isolated Xvfb GLX display did not become ready' >&2
     exit 1
   fi
-  read -r number <"$work/display-number"
   [[ "$number" =~ ^[0-9]+$ ]] || { echo 'error: invalid Xvfb display number' >&2; exit 1; }
   export DISPLAY=":$number"
 }
