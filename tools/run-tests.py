@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 PHASES = ("traditional", "e2e")
@@ -51,6 +52,17 @@ def main():
     # External tools may run alongside the single native supervisor, but never
     # multiply native worker counts across directory-specific executables.
     environment["SPOOL_TEST_WORKERS"] = str(args.workers)
+    # QTemporaryDir and the control sockets both need room under sun_path.
+    # Start the private compositor inside this environment so it can set its
+    # own XDG_RUNTIME_DIR for Wayland clients.
+    if os.name == "posix":
+        with tempfile.TemporaryDirectory(prefix="sp-", dir="/tmp") as runtime:
+            environment.update(TMPDIR=runtime, XDG_RUNTIME_DIR=runtime)
+            return run_phases(args, build, ctest, environment)
+    return run_phases(args, build, ctest, environment)
+
+
+def run_phases(args, build, ctest, environment):
     state = {"format": 1, "buildDir": str(build), "phases": []}
     failed = False
     for phase in (phase for phase in PHASES if args.phase is None or phase in args.phase):
