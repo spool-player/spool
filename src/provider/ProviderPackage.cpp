@@ -117,12 +117,16 @@ namespace {
     }
 
     // A page's WorkerScript runs in an engine of its own, out of reach of
-    // removeWeakCollections().
+    // removeWeakCollections(). Only an object that begins a line counts: a
+    // comment or a string about one must not stop an installation.
     bool startsWorker(const QString& name, const QByteArray& data)
     {
-        static const QRegularExpression worker(QStringLiteral(R"(\bWorkerScript\s*\{)"));
-        return name.endsWith(QStringLiteral(".qml"), Qt::CaseInsensitive)
-            && worker.match(QString::fromUtf8(data)).hasMatch();
+        static const QRegularExpression comment(
+            QStringLiteral(R"(/\*.*?(?:\*/|\z))"), QRegularExpression::DotMatchesEverythingOption);
+        static const QRegularExpression worker(
+            QStringLiteral(R"(^[ \t]*WorkerScript\s*\{)"), QRegularExpression::MultilineOption);
+        return name.endsWith(QStringLiteral(".qml"), Qt::CaseInsensitive) && data.contains("WorkerScript")
+            && worker.match(QString::fromUtf8(data).remove(comment)).hasMatch();
     }
 
     std::optional<qint64> octal(const char *field, int length)

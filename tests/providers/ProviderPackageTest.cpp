@@ -213,9 +213,15 @@ SPOOL_TEST_MAIN("provider-package-unpack")
                             6)),
                 "Native binaries"),
         "native binaries are refused whatever their name");
-    require(rejects(withEntry("ui/Page.qml", "import QtQuick\nItem { WorkerScript { source: \"w.mjs\" } }"),
+    require(rejects(withEntry("ui/Page.qml", "import QtQuick\nItem {\n    WorkerScript { source: \"w.mjs\" }\n}"),
                 "Worker scripts"),
         "a page cannot start a JavaScript engine that Spool does not prepare");
+    require(ProviderPackage::read(
+                withEntry("ui/Page.qml",
+                    "import QtQuick\n// WorkerScript { source: \"old.js\" }\n/* before:\nWorkerScript {\n} */\n"
+                    "Item { property string note: \"WorkerScript { }\" }"))
+                .has_value(),
+        "a comment or a string about a worker does not stop an installation");
     require(rejects(withEntry("LOGIC/provider.mjs", "x"), "Duplicate path"), "case-folded duplicates are refused");
     require(rejects(withEntry("LOGIC/another.mjs", "x"), "Duplicate path"),
         "different casing of an implicit parent directory is refused");
