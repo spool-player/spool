@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AccountState.h"
 #include "ProviderExtensionData.h"
 #include "ProviderMediaPage.h"
 #include "ProviderPackage.h"
@@ -12,6 +13,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QPromise>
+#include <QQueue>
 #include <QSet>
 #include <QThreadPool>
 #include <QTimer>
@@ -152,6 +154,8 @@ public:
     {
         return accountListUnreadable() || accountSaved(id) || m_backupAccounts.contains(id) || !m_backupsReadable;
     }
+    // Where the account stands. An ID that names no account is Gone.
+    AccountPhase phase(const QString& accountId) const;
     // Accounts whose source is meant to run: while it does not, what belongs to
     // them is unavailable, not gone.
     QStringList expectedAccountIds() const;
@@ -292,6 +296,11 @@ public:
     void endContext(const QString& sourceId);
 
 signals:
+    // An account changed phase, or its data needs handling in the phase it is
+    // in. One is told at a time, in order, and stays true until everybody has heard
+    // it: an account a listener asks to change does so in a turn of its own. A
+    // source this takes away goes only then, so it still takes a last report.
+    void accountChanged(const Spool::AccountTransition& change);
     void modulesChanged();
     void accountsChanged();
     void restoredChanged();
@@ -301,11 +310,7 @@ signals:
     void networkConsentChanged();
     void sourceStarted(Spool::Provider *provider);
     void sourceStopped(const QString& accountId);
-    void sourceRestarting(const QString& accountId);
-    void accountRemovalStarted(const QString& accountId);
-    void accountRemovalFailed(const QString& accountId);
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
-    void accountIdentityRevoked(const QString& accountId, bool restarting = false);
     void activationConfigurationChanged(const QString& accountId);
     void accountAdded(const QString& accountId);
     // A deliberate removal, once the new account list is on disk.
@@ -336,6 +341,8 @@ private:
         QPointer<Provider> provider;
         QList<QUrl> origins;
         bool draft = false;
+        // Being stopped: attached for a last report, but no longer in use.
+        bool leaving = false;
         QVariantMap setupConfiguration;
         bool enableOnCommit = false;
         QVariantMap declaredCapabilities;
@@ -352,14 +359,30 @@ private:
     };
 
     ProviderAccount *account(const QString& id);
+    // phase() of an account with a source, not counting a removal still being saved.
+    AccountPhase sourcePhase(const ProviderAccount& account) const;
     ScriptRuntime *runtimeFor(ProviderModule& module);
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
     QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
     void forgetAccount(const QString& accountId, bool signOut);
+    // Adds the account a sign-in ended with, as `newId` unless it is already here.
+    QString admit(const Running& draft, const QVariantMap& result, const QString& newId);
     void retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
         QVariantMap& options, QVariantMap& endpoints) const;
-    void stop(const QString& sourceId, bool revokeIdentity = false);
+    // Announces where an account stands once what decides its phase is written.
+    void transition(const QString& accountId, AccountData data = AccountData::Keep);
+    // The same for every account that moved.
+    void transitionAll();
+    // True while a transition is being told: `request` then runs afterwards, so
+    // a listener must not wait for it. Begins every request that can add, move
+    // or remove an account.
+    bool postponed(std::function<void()> request);
+    // Tells listeners who have more to do than keep the data, while the source is there.
+    void announceStop(const QString& sourceId, AccountData data);
+    void stop(const QString& sourceId, AccountData data = AccountData::Keep);
+    // Stops a source whose code is being replaced, or stopped responding.
+    void stopForReplacement(const QString& sourceId);
     void stopPublished(const QString& accountId, bool signOut = false);
     QString runtimeSourceId(const QString& sourceId) const;
     bool lastUsedIdentity(const ProviderAccount& candidate) const;
@@ -461,6 +484,11 @@ private:
     QHash<QString, QHash<QString, quint64>> m_networkPointSamples;
     QTimer m_networkSaveTimer;
     QSet<QString> m_removingAccounts;
+    // The phase last announced for each account that is not Gone.
+    QHash<QString, AccountPhase> m_announced;
+    // The transition being told, and those that follow it.
+    QQueue<AccountTransition> m_transitions;
+    int m_postponed = 0;
     std::shared_ptr<QPromise<bool>> m_consentPromise;
     QString m_consentSource;
     QString m_consentScope;

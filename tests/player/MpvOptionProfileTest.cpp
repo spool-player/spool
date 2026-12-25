@@ -318,8 +318,8 @@ SPOOL_TEST_MAIN("mpv-option-profile")
             QByteArrayLiteral("/tmp/mpv.log"), QByteArrayLiteral("64M"), QByteArrayLiteral("32M"), 1, false);
     require(valueFor(androidDirect, "vo") == "mediacodec_embed",
         "Android direct output should present through MediaCodec's own surface");
-    require(valueFor(androidDirect, "hwdec") == "mediacodec",
-        "Android direct output should decode straight into that surface rather than copying back");
+    require(valueFor(androidDirect, "hwdec") == "mediacodec,mediacodec-copy",
+        "Android direct output should decode straight into that surface, and copy back only without one");
     require(valueFor(androidDirect, "scale").isEmpty(),
         "direct output does not reach libplacebo, so a render quality profile would be meaningless");
 

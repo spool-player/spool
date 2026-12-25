@@ -249,6 +249,8 @@ SPOOL_TEST_MAIN("playback-source-switch")
     Access::heavyBuffering(*f.app);
     turn(50);
     require(f.app->bufferingPrompt().isEmpty(), "an accepted offer is not made again for the same film either");
+    require(f.player->sessionActive() && f.app->playbackRetryMessage().isEmpty(),
+        "a failed source switch cannot offer to restart the original copy");
     // Quality settings are read for the account playback requests go to.
     QString preferencesAccount;
     f.hub->setPlaybackPreferenceResolver([&](const QString& account) {

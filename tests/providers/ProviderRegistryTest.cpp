@@ -429,8 +429,9 @@ void profileStartupChoices()
         const QString frank = signIn(registry, QStringLiteral("frank"), QStringLiteral("server-4"), {},
             QVariantMap { { QStringLiteral("signOutDelay"), 60000 } });
         bool removedIdentityRevoked = false;
-        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, &registry,
-            [&](const QString& id) { removedIdentityRevoked |= id == frank; });
+        QObject::connect(&registry, &ProviderRegistry::accountChanged, &registry, [&](const AccountTransition& change) {
+            removedIdentityRevoked |= change.accountId == frank && change.data == AccountData::Forget;
+        });
         registry.removeAccount(frank);
         require(row(registry, frank).value(QStringLiteral("removing")).toBool(),
             "an active profile immediately shows removal while sign-out is pending");
@@ -1487,13 +1488,15 @@ SPOOL_TEST_MAIN("provider-registry")
     const auto removed = registry.keptAccountIds();
     QSet<QString> revoked;
     QSet<QString> restarting;
-    const auto restart = QObject::connect(
-        &registry, &ProviderRegistry::sourceRestarting, [&](const QString& id) { restarting.insert(id); });
-    const auto removal = QObject::connect(
-        &registry, &ProviderRegistry::accountIdentityRevoked, [&](const QString& id) { revoked.insert(id); });
+    const auto removal
+        = QObject::connect(&registry, &ProviderRegistry::accountChanged, [&](const AccountTransition& change) {
+              if (change.data == AccountData::Forget)
+                  revoked.insert(change.accountId);
+              else if (change.data == AccountData::Hold || change.data == AccountData::Suspend)
+                  restarting.insert(change.accountId);
+          });
     QCoro::waitFor(registry.uninstall(QStringLiteral("fixture.test")));
     QObject::disconnect(removal);
-    QObject::disconnect(restart);
     require(restarting.isEmpty(), "uninstall never suspends watched writes for a removed identity");
     require(revoked == removed, "uninstall revokes every account, including the disabled viewer");
     require(!registry.module(QStringLiteral("fixture.test")) && registry.accountList().empty()

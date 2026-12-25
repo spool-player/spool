@@ -24,6 +24,8 @@
 namespace Spool {
 
 class DatabaseManager;
+class ItemStateLedger;
+class ItemStateRead;
 class LibraryPrefetchController;
 
 class SettingsController;
@@ -68,8 +70,8 @@ class HomeModelController final : public QObject {
     Q_PROPERTY(QVariantList providerChoices READ providerChoices NOTIFY providerScopeChanged)
 
 public:
-    HomeModelController(DatabaseManager *database, Catalog *catalog, LibraryPrefetchController *prefetch,
-        LibraryListModel& libraries, QObject *parent = nullptr);
+    HomeModelController(DatabaseManager *database, Catalog *catalog, ItemStateLedger *ledger,
+        LibraryPrefetchController *prefetch, LibraryListModel& libraries, QObject *parent = nullptr);
 
     MovieGridModel *resumeItems()
     {
@@ -107,22 +109,20 @@ public:
     // Refuses to turn off the last provider that can fill Home.
     Q_INVOKABLE bool setProviderShown(const QString& moduleId, bool shown);
     Q_INVOKABLE void showAllProviders();
-    bool applyCachedPayload(const QJsonObject& payload);
+    bool applyCachedPayload(const QJsonObject& payload, const ItemStateRead *read = nullptr);
     void loadCachedPayload();
     void refresh(const std::vector<LibraryItem>& libraries);
     void setLibrariesLoading(bool loading);
     void publishLibraries(const std::vector<LibraryItem>& libraries, const QSet<QString>& unansweredAccounts);
     void recordLibraryUse(const LibraryItem& library);
     void upsertResumeItem(MovieItem item, qint64 positionTicks);
-    bool showsResumeItem(const QString& itemId) const;
-    void updateResumeTicks(const QString& itemId, qint64 positionTicks);
-    void updateFavorite(const QString& itemId, bool favorite);
-    void updatePlayed(const QString& itemId, bool played);
+    // Whether a state the source announced leaves Continue Watching and Next Up
+    // as they are, so that they need not be fetched again.
+    bool keepsPlaybackRows(const QString& itemId, const UserState& state) const;
+    // Playback of an item ended here; its new state is about to be published.
+    void notePlaybackStopped(const MovieItem& item, qint64 positionTicks, bool watched, const MovieItem& successor);
     void advanceNextUp(const MovieItem& completed, const MovieItem& successor);
-    using Release = std::function<void(const std::function<bool(const QString&)>&)>;
-    void refreshPlaybackRows(Release release = {});
-    // Stops holding these items to what this session last did with them.
-    void releaseLocalState(const std::function<bool(const QString&)>& released);
+    void refreshPlaybackRows();
     void invalidate(const std::function<bool(const QString&)>& isAvailable = {});
     void reset();
 
@@ -132,6 +132,8 @@ signals:
     void providerScopeChanged();
 
 private:
+    // Which rows list the item; what the rows show follows the ledger itself.
+    void applyChange(const QString& itemId, const UserState& state, bool local);
     struct LatestLibrarySection {
         int order = 0;
         LibraryItem library;
@@ -144,16 +146,17 @@ private:
     };
     QCoro::Task<void> refreshAsync(std::vector<LibraryItem> libraries, RequestGeneration::Token generation);
     QCoro::Task<std::vector<MovieItem>> fetchLatestLibraryItems(LibraryItem library);
-    bool updateLatestLibraryRows(std::vector<PendingLatestLibrarySection> sections);
-    QJsonObject payloadFromSections(const std::vector<MovieItem>& resumeItems,
-        const std::vector<MovieItem>& nextUpItems, const std::vector<PendingLatestLibrarySection>& sections) const;
+    bool updateLatestLibraryRows(
+        std::vector<PendingLatestLibrarySection> sections, const ItemStateRead *read = nullptr);
+    QJsonObject shownPayload() const;
     friend struct HomeModelControllerTestAccess;
     QCoro::Task<void> loadCachedPayloadAsync();
     QString payloadCacheKey() const;
     // False when an empty Home was not saved because something did not answer.
-    bool saveCachedPayload(const QJsonObject& payload, bool feedsComplete);
-    QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token generation, Release release);
-    void reconcilePlaybackRows(std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp);
+    bool saveCachedPayload(bool feedsComplete);
+    QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token generation);
+    void reconcilePlaybackRows(
+        std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp, const ItemStateRead *read);
 
     void updateProviderScope();
     void setHiddenProviderIds(QStringList moduleIds);
@@ -162,6 +165,7 @@ private:
     QCoro::Task<std::vector<MovieItem>> fetchNextUpEpisodes(std::shared_ptr<QSet<QString>> failed);
     DatabaseManager *m_database = nullptr;
     Catalog *m_api = nullptr;
+    ItemStateLedger *m_ledger = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     SourceHub *m_sources = nullptr;
     SettingsController *m_settings = nullptr;
@@ -181,7 +185,6 @@ private:
     RequestGeneration m_generation;
     RequestGeneration m_playbackRowsGeneration;
     RequestGeneration m_cacheGeneration;
-    QSet<QString> m_locallyPlayed;
     QHash<QString, MovieItem> m_optimisticNextUp;
     bool m_refreshInFlight = false;
     bool m_librariesLoading = false;

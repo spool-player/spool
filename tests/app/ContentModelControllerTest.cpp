@@ -8,6 +8,7 @@
 #include "common/AsyncTask.h"
 #include "common/MetaJson.h"
 #include "provider/Catalog.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/SearchSource.h"
 
 #include "TestMain.h"
@@ -41,6 +42,7 @@ using Spool::BrowseKind;
 using Spool::Catalog;
 using Spool::ContentModelController;
 using Spool::HomeModelController;
+using Spool::ItemStateLedger;
 using Spool::LibraryItem;
 using Spool::LibraryPrefetchController;
 using Spool::MovieGridModel;
@@ -65,6 +67,9 @@ LibraryItem makeLibrary(const QString& id, const QString& name, const QString& c
 
 class TestCatalog final : public Catalog, public SearchSource {
 public:
+    // Set where an answer is held back while something changes here: what
+    // leaves SourceHub carries that change.
+    ItemStateLedger *ledger = nullptr;
     std::optional<std::vector<MovieItem>> episodeRows;
     bool failContext = false;
     QString scopeKey = QStringLiteral("test-scope");
@@ -127,7 +132,10 @@ public:
         if (pendingDetails) {
             auto future = pendingDetails->future();
             auto awaitable = qCoro(future);
-            co_return co_await awaitable.takeResult();
+            MovieItem item = co_await awaitable.takeResult();
+            if (ledger)
+                ledger->overlay(item);
+            co_return item;
         }
         if (current.contains(itemId))
             co_return current.value(itemId);
@@ -180,8 +188,9 @@ public:
     QCoro::Task<std::vector<MovieItem>> fetchResumeItems(int limit = 24) override
     {
         Q_UNUSED(limit);
-        if (pendingResume) {
-            auto future = pendingResume->future();
+        // It holds one request; the next is a new one.
+        if (const auto pending = std::exchange(pendingResume, nullptr)) {
+            auto future = pending->future();
             auto awaitable = qCoro(future);
             auto rows = co_await awaitable.takeResult();
             ++completedHomeRequests;
@@ -522,6 +531,19 @@ bool waitForPersonRows(ContentModelController& controller, int timeoutMs)
     return !controller.personItemsBusy();
 }
 
+// As AppController connects them.
+void follow(Spool::UserItemStateController& state, HomeModelController& home, ContentModelController& content)
+{
+    using Spool::UserItemStateController;
+    QObject::connect(
+        &state, &UserItemStateController::playbackStopped, &home, &HomeModelController::notePlaybackStopped);
+    QObject::connect(
+        &state, &UserItemStateController::playbackRowsStale, &home, &HomeModelController::refreshPlaybackRows);
+    QObject::connect(&state, &UserItemStateController::itemsRead, &content, &ContentModelController::refreshItems);
+    QObject::connect(
+        &content, &ContentModelController::loadedDuringChange, &state, &UserItemStateController::noteSourceChanges);
+}
+
 // What this session recorded for an item outranks the source only until the
 // source reports a change to it. Another device's progress has to reach Home
 // and the open details page, and resume from the right place.
@@ -529,11 +551,13 @@ void sourceChangesReplaceLocalState()
 {
     constexpr qint64 second = 10'000'000;
     TestCatalog catalog;
-    LibraryPrefetchController prefetch(&catalog);
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
     Spool::LibraryListModel libraries;
-    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
-    ContentModelController content(&catalog, &prefetch);
-    Spool::UserItemStateController state(nullptr, nullptr, &home, &content, nullptr, &catalog);
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+    ContentModelController content(&catalog, &ledger, &prefetch);
+    Spool::UserItemStateController state(nullptr, &ledger, &catalog);
+    follow(state, home, content);
     MovieItem first;
     first.id = QStringLiteral("account01:episode-1");
     first.seriesId = QStringLiteral("account01:series-1");
@@ -609,7 +633,7 @@ void sourceChangesReplaceLocalState()
     onSource(0, true);
     settle(3200);
     MovieItem probe = first;
-    require(!catalog.applyLocalPlaybackState(probe) && content.detailItem().played && !home.resumeItems()->count(),
+    require(!ledger.overlay(probe) && content.detailItem().played && !home.resumeItems()->count(),
         "an accepted stop without an echo reconciles the server's completion decision");
     onSource(900, false);
     state.refreshFromSource();
@@ -619,18 +643,26 @@ void sourceChangesReplaceLocalState()
 void changesDuringDetailLoad()
 {
     TestCatalog catalog;
-    LibraryPrefetchController prefetch(&catalog);
-    ContentModelController content(&catalog, &prefetch);
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
+    Spool::LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+    ContentModelController content(&catalog, &ledger, &prefetch);
+    Spool::UserItemStateController state(nullptr, &ledger, &catalog);
+    follow(state, home, content);
+    int answered = 0;
+    QObject::connect(&state, &Spool::UserItemStateController::itemsRead, &content, [&] { ++answered; });
     MovieItem old;
     old.id = QStringLiteral("movie");
     auto gate = std::make_shared<QPromise<MovieItem>>();
     gate->start();
     catalog.pendingDetails = gate;
     content.loadItemDetail(old.id);
-    content.refreshItems([&](const QString& id) { return id == old.id; });
     catalog.current[old.id] = old;
     catalog.current[old.id].favorite = true;
     catalog.pendingDetails.reset();
+    state.noteSourceChange(old.id);
+    waitUntil([&] { return answered == 1; }, "the change is dealt with while the details still load");
     gate->addResult(old);
     gate->finish();
     waitUntil([&] { return !content.detailItemBusy() && content.detailItem().favorite; },
@@ -640,8 +672,13 @@ void changesDuringDetailLoad()
 void splitRefresh(bool rowFirst)
 {
     TestCatalog catalog;
-    LibraryPrefetchController prefetch(&catalog);
-    ContentModelController content(&catalog, &prefetch);
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
+    Spool::LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+    ContentModelController content(&catalog, &ledger, &prefetch);
+    Spool::UserItemStateController state(nullptr, &ledger, &catalog);
+    follow(state, home, content);
     MovieItem a;
     a.id = "a";
     a.itemType = "Episode";
@@ -668,15 +705,19 @@ void splitRefresh(bool rowFirst)
         gate->start();
         catalog.pendingDetails = gate;
     }
-    content.refreshItems([&](const QString& id) { return id == a.id; });
+    state.noteSourceChange(a.id);
     if (rowFirst) {
+        waitUntil([&] { return content.detailItemBusy(); }, "the open details are fetched again");
         gate->addResult(b);
         gate->finish();
     }
-    waitUntil([&] { return !content.detailItemBusy(); }, "split detail refresh completes");
+    waitUntil([&] { return !content.detailItemBusy() && content.detailItem().resumeTicks == a.resumeTicks; },
+        "split detail refresh completes");
     for (const auto& item : { content.detailItem(), content.detailSeasonAt(0) })
-        require(item.favorite && !item.played && item.resumeTicks == a.resumeTicks,
+        require(!item.played && item.resumeTicks == a.resumeTicks,
             "the split row and detail show the aggregate in either reply order");
+    require(content.detailSeasonAt(0).favorite && !content.detailItem().favorite,
+        "each shows the heart of the episode its button changes");
 }
 
 } // namespace
@@ -686,8 +727,9 @@ SPOOL_TEST_MAIN("content-model-controller")
     QCoreApplication app(argc, argv);
 
     TestCatalog catalog;
-    LibraryPrefetchController prefetch(&catalog);
-    ContentModelController controller(&catalog, &prefetch);
+    ItemStateLedger ledger;
+    LibraryPrefetchController prefetch(&catalog, &ledger);
+    ContentModelController controller(&catalog, &ledger, &prefetch);
     MovieItem displayedDetail;
     QObject::connect(&controller, &ContentModelController::detailItemChanged, &controller,
         [&] { displayedDetail = controller.detailItem(); });
@@ -705,16 +747,16 @@ SPOOL_TEST_MAIN("content-model-controller")
         loop.exec();
     }
     require(displayedDetail.id == QStringLiteral("movie-1"), "item details did not finish loading");
-    controller.updateResumeTicks(QStringLiteral("movie-1"), 120LL * 10'000'000);
+    ledger.publish(QStringLiteral("movie-1"), { .resumeTicks = 120LL * 10'000'000 }, true);
     require(displayedDetail.resumeTicks == 120LL * 10'000'000,
         "first playback did not refresh the displayed detail position");
-    controller.updateResumeTicks(QStringLiteral("movie-1"), 240LL * 10'000'000);
+    ledger.publish(QStringLiteral("movie-1"), { .resumeTicks = 240LL * 10'000'000 }, true);
     require(
         displayedDetail.resumeTicks == 240LL * 10'000'000, "resumed playback left the displayed detail position stale");
-    controller.updateResumeTicks(QStringLiteral("another-movie"), 360LL * 10'000'000);
+    ledger.publish(QStringLiteral("another-movie"), { .resumeTicks = 360LL * 10'000'000 }, true);
     require(displayedDetail.resumeTicks == 240LL * 10'000'000,
         "another item's playback changed the displayed detail position");
-    Spool::UserItemStateController itemState(nullptr, nullptr, nullptr, &controller, nullptr);
+    Spool::UserItemStateController itemState(nullptr, &ledger);
     const MovieItem stoppedItem = displayedDetail;
     itemState.recordPlaybackStopped(stoppedItem, stoppedItem.id, stoppedItem.runtimeTicks, true, {}, 0);
     require(displayedDetail.played && displayedDetail.resumeTicks == 0,
@@ -725,6 +767,7 @@ SPOOL_TEST_MAIN("content-model-controller")
     auto replayDetails = std::make_shared<QPromise<MovieItem>>();
     replayDetails->start();
     catalog.pendingDetails = replayDetails;
+    catalog.ledger = &ledger;
     const MovieItem watchedItem = displayedDetail;
     controller.loadItemDetail(watchedItem.id);
     itemState.recordPlaybackStopped(watchedItem, watchedItem.id, 1LL * 10'000'000, false, {}, 0);
@@ -734,13 +777,13 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(displayedDetail.played && displayedDetail.resumeTicks == 0,
         "a short replay and stale details must not unwatch a completed item");
     catalog.pendingDetails.reset();
-    controller.updatePlayed(QStringLiteral("movie-1"), false);
+    ledger.publish(QStringLiteral("movie-1"), { .played = false }, true);
     require(!displayedDetail.played && displayedDetail.resumeTicks == 0,
         "marking an item unwatched left stale detail state");
-    controller.updateFavorite(QStringLiteral("movie-1"), true);
+    ledger.publish(QStringLiteral("movie-1"), { .favorite = true }, true);
     require(displayedDetail.favorite, "favorite update left stale detail state");
 
-    SearchController search(&catalog, &prefetch);
+    SearchController search(&catalog, &ledger, &prefetch);
     require(waitForSearch(search, 1000), "mixed search did not finish with all result types");
     require(search.movieResults()->rowCount() == 1, "mixed search did not partition its movie result");
     require(search.seriesResults()->rowCount() == 1, "mixed search did not partition its series result");
@@ -779,7 +822,7 @@ SPOOL_TEST_MAIN("content-model-controller")
         "playlist browse page was not fetched");
     require(playlistPage.items.size() == 1, "playlist browse response was not exposed as one item");
 
-    MovieGridModel playlistModel;
+    MovieGridModel playlistModel { nullptr };
     playlistModel.setMovies(playlistPage.items);
     const MovieItem playlistRow = playlistModel.get(0);
     require(playlistRow.id == QStringLiteral("playlist-movie-1"),
@@ -887,7 +930,7 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(boxSetRow.itemType == QStringLiteral("Movie"), "box set child type was not preserved");
 
     Spool::LibraryListModel libraries;
-    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
     const std::vector<LibraryItem> homeLibraries {
         makeLibrary(QStringLiteral("shows-id"), QStringLiteral("Shows"), QStringLiteral("tvshows")),
         makeLibrary(QStringLiteral("single-show-id"), QStringLiteral("Single Show"), QStringLiteral("tvshows")),
@@ -961,8 +1004,9 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(latestStructureChanges == 0, "home emitted a row-structure change for content-only updates");
 
     TestCatalog changingCatalog;
-    LibraryPrefetchController changingPrefetch(&changingCatalog);
-    HomeModelController changingHome(nullptr, &changingCatalog, &changingPrefetch, libraries);
+    ItemStateLedger changingLedger;
+    LibraryPrefetchController changingPrefetch(&changingCatalog, &changingLedger);
+    HomeModelController changingHome(nullptr, &changingCatalog, &changingLedger, &changingPrefetch, libraries);
     const LibraryItem removedLibrary
         = makeLibrary(QStringLiteral("removed:movies"), QStringLiteral("Removed"), QStringLiteral("movies"));
     const LibraryItem retainedLibrary
@@ -1055,11 +1099,13 @@ SPOOL_TEST_MAIN("content-model-controller")
         "a delayed latest response must not resurrect a removed account's library");
 
     TestCatalog playbackCatalog;
-    LibraryPrefetchController playbackPrefetch(&playbackCatalog);
-    HomeModelController playbackHome(nullptr, &playbackCatalog, &playbackPrefetch, libraries);
-    ContentModelController playbackContent(&playbackCatalog, &playbackPrefetch);
-    Spool::BrowseSessionController playbackBrowse(&playbackPrefetch);
-    Spool::UserItemStateController playbackState(nullptr, &playbackBrowse, &playbackHome, &playbackContent, nullptr);
+    ItemStateLedger playbackLedger;
+    LibraryPrefetchController playbackPrefetch(&playbackCatalog, &playbackLedger);
+    HomeModelController playbackHome(nullptr, &playbackCatalog, &playbackLedger, &playbackPrefetch, libraries);
+    ContentModelController playbackContent(&playbackCatalog, &playbackLedger, &playbackPrefetch);
+    Spool::BrowseSessionController playbackBrowse(&playbackLedger, &playbackPrefetch);
+    Spool::UserItemStateController playbackState(nullptr, &playbackLedger);
+    follow(playbackState, playbackHome, playbackContent);
     MovieItem completedEpisode;
     completedEpisode.id = QStringLiteral("account01:episode-1");
     completedEpisode.seriesId = QStringLiteral("account01:series-1");
@@ -1110,7 +1156,7 @@ SPOOL_TEST_MAIN("content-model-controller")
     playbackCatalog.nextUpRows = { completedEpisode };
     playbackHome.refresh(homeLibraries);
     playbackHome.advanceNextUp(completedEpisode, successor);
-    playbackHome.updatePlayed(completedEpisode.id, true);
+    playbackLedger.publish(completedEpisode.id, { .played = true }, true);
     playbackCatalog.pendingResume.reset();
     playbackCatalog.nextUpRows = { successor };
     playbackHome.refreshPlaybackRows();
@@ -1183,17 +1229,20 @@ SPOOL_TEST_MAIN("content-model-controller")
     require(playbackBrowse.applyCachedPage(progressCacheKey) == 1
             && playbackBrowse.items()->get(0).resumeTicks == 140'000'000,
         "hydrating cached browse rows must use the newer stopped position");
-    playbackState.applyPlayed(successor.id, true);
-    playbackState.applyPlayed(successor.id, false);
+    playbackState.keep(successor.id, { .played = true });
+    playbackState.keep(successor.id, { .played = false });
     require(playbackBrowse.applyCachedPage(progressCacheKey) == 1 && !playbackBrowse.items()->get(0).played
             && playbackBrowse.items()->get(0).resumeTicks == 0,
         "marking an episode unwatched must clear cached progress without marking it played");
+    playbackState.keep(successor.id, { .favorite = true });
+    require(playbackBrowse.applyCachedPage(progressCacheKey) == 1 && playbackBrowse.items()->get(0).favorite,
+        "a favourite set since a page was fetched shows when that page opens");
     cachedProgress.items.front().resumeTicks = 160'000'000;
     playbackPrefetch.storePage(progressCacheKey, cachedProgress);
-    playbackContent.reset();
+    playbackLedger.publish(successor.id, {}, false);
     require(playbackBrowse.applyCachedPage(progressCacheKey) == 1
             && playbackBrowse.items()->get(0).resumeTicks == 160'000'000,
-        "session reset must discard old local precedence and accept the new server state");
+        "without local precedence the new server state counts");
 
     // Multi-episode watched marking (coveredItemIds), HomeModelController latest range,
     // resume dedupe, and ContentModelController detail enrichment.
@@ -1227,12 +1276,13 @@ SPOOL_TEST_MAIN("content-model-controller")
 
         RecordingStateSink sink;
         TestCatalog multiCatalog;
-        LibraryPrefetchController multiPrefetch(&multiCatalog);
+        ItemStateLedger multiLedger;
+        LibraryPrefetchController multiPrefetch(&multiCatalog, &multiLedger);
         Spool::LibraryListModel multiLibraries;
-        ContentModelController multiContent(&multiCatalog, &multiPrefetch);
-        Spool::BrowseSessionController multiBrowse(&multiPrefetch);
-        HomeModelController multiHome(nullptr, &multiCatalog, &multiPrefetch, multiLibraries);
-        Spool::UserItemStateController multiState(&sink, &multiBrowse, &multiHome, &multiContent, nullptr);
+        ContentModelController multiContent(&multiCatalog, &multiLedger, &multiPrefetch);
+        HomeModelController multiHome(nullptr, &multiCatalog, &multiLedger, &multiPrefetch, multiLibraries);
+        Spool::UserItemStateController multiState(&sink, &multiLedger);
+        follow(multiState, multiHome, multiContent);
 
         MovieItem ep1;
         ep1.id = QStringLiteral("plex:101");

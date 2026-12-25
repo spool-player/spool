@@ -616,7 +616,9 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         // No render-quality options here: libplacebo is not in this path, so
         // there is nothing for them to tune.
         options.push_back({ "vo", needsVideoSurface ? "mediacodec_embed" : "null" });
-        options.push_back({ "hwdec", "mediacodec" });
+        // The second while the app is away: without a surface to decode into,
+        // mpv would otherwise decode a 4K film in software.
+        options.push_back({ "hwdec", "mediacodec,mediacodec-copy" });
         options.push_back({ "audio-fallback-to-null", "yes" });
         if (normalizedAudioOutput != QStringLiteral("auto"))
             options.push_back({ "ao", normalizedAudioOutput.toUtf8() });

@@ -7,6 +7,7 @@
 #include "common/RequestGeneration.h"
 #include "player/PlaybackReporter.h"
 #include "provider/LiveTvSource.h"
+#include "provider/SourceHub.h"
 
 #include <QCoreApplication>
 #include <QCoroFuture>
@@ -46,6 +47,8 @@ public:
     // provider may: the total then reads as the rows so far.
     bool cursorPaging = false;
     bool failChannels = false;
+    std::vector<MovieItem> onNow;
+    std::function<void(int offset)> pageAsked;
     std::vector<GuideCall> guideCalls;
     QStringList cancelled;
     QHash<QString, LiveGuideRange> ranges;
@@ -55,6 +58,8 @@ public:
     {
         channelOffsets.append(offset);
         channelCursors.append(query.cursor);
+        if (pageAsked)
+            pageAsked(offset);
         if (failChannels)
             throw std::runtime_error("http_503");
         const std::vector<MovieItem>& all = lineups.value(accountId);
@@ -85,7 +90,7 @@ public:
 
     QCoro::Task<std::vector<MovieItem>> fetchOnNow(int) override
     {
-        co_return {};
+        co_return onNow;
     }
 
     QCoro::Task<LiveGuideRange> fetchGuideRange(QString accountId) override
@@ -429,7 +434,8 @@ void lineupPagesUntilExhausted()
     for (int i = 0; i < 250; ++i)
         lineup.push_back(channel(QStringLiteral("a:ch%1").arg(i), QString::number(i + 1)));
     source.lineups.insert(QStringLiteral("a"), lineup);
-    LiveTvController live(&source,
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger,
         { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
             [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&) {} });
     live.refresh();
@@ -439,6 +445,87 @@ void lineupPagesUntilExhausted()
     require(source.channelCursors
             == QList<std::optional<QString>> { std::nullopt, QStringLiteral("after-100"), QStringLiteral("after-200") },
         "each page asks after the cursor the last one gave");
+}
+
+// Two people can share a television. What one of them has must be gone before
+// the other's own has loaded, and when it cannot load.
+void channelsStayWithTheirAccount()
+{
+    const QString a = QStringLiteral("aaaaaaaa-0000-4000-8000-000000000001");
+    const QString b = QStringLiteral("bbbbbbbb-0000-4000-8000-000000000002");
+    const auto on = [](const QString& account, const char *id, const char *number) {
+        return channel(SourceHub::scoped(account, QLatin1String(id)), QLatin1String(number));
+    };
+    FakeLiveTv source;
+    source.lineups.insert(a, { on(a, "one", "1"), on(a, "two", "2") });
+    source.lineups.insert(b, { on(b, "one", "1") });
+    source.onNow = { on(a, "one", "1"), on(b, "one", "1") };
+    QStringList offering { a, b };
+    QStringList tuned;
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger,
+        { [&] {
+             QVariantList accounts;
+             for (const QString& id : offering)
+                 accounts.append(QVariantMap { { "id", id } });
+             return accounts;
+         },
+            [&](const QString& id) { return SourceHub::belongsTo(id, a) ? a : b; },
+            [&](const MovieItem& item) { tuned.append(item.id); } });
+    live.refresh();
+    live.refreshOnNow();
+    settle([&] { return !live.loading() && live.onNow()->count() == 2; });
+    live.notePlaying(on(a, "one", "1"));
+    live.notePlaying(on(a, "two", "2"));
+    source.failChannels = true;
+    const auto shows
+        = [&](int channels) { return live.channels()->count() == channels && live.guide()->rowCount() == channels; };
+
+    // A refresh that fails leaves an account its own channels.
+    live.refresh();
+    settle([&] { return !live.loading(); });
+    require(shows(2) && !live.loadFailed(), "a failed refresh keeps the lineup it was to refresh");
+    live.setAccountId(b);
+    require(shows(0), "another account does not start out with them");
+    settle([&] { return !live.loading(); });
+    require(shows(0) && live.loadFailed(), "nor get them when its own cannot load");
+
+    source.failChannels = false;
+    live.setAccountId(a);
+    settle([&] { return !live.loading(); });
+    require(shows(2), "they are back with their account");
+    offering.removeFirst();
+    live.dropAccount(a);
+    require(shows(0) && !live.loading() && live.guideEndMs() == 0, "an account that goes takes its lineup along");
+    require(live.onNow()->count() == 1 && live.onNow()->get(0).id == on(b, "one", "1").id,
+        "and its part of On Now, no more");
+    require(live.targetChannel().id.isEmpty() && !live.lastChannel() && tuned.isEmpty(),
+        "and leaves no channel to go back to");
+}
+
+// A lineup lands whole, after its last page.
+void changesWhileALineupLoads()
+{
+    FakeLiveTv source;
+    std::vector<MovieItem> lineup;
+    for (int i = 0; i < 150; ++i)
+        lineup.push_back(channel(QStringLiteral("a:ch%1").arg(i), QString::number(i + 1)));
+    source.lineups.insert("a", lineup);
+    ItemStateLedger ledger;
+    source.pageAsked = [&](int offset) {
+        if (offset == 0)
+            return;
+        ledger.publish("a:ch3", { .favorite = true }, true);
+        ledger.publish("a:ch4", { .favorite = true }, false);
+    };
+    LiveTvController live(&source, &ledger,
+        { [] { return QVariantList { QVariantMap { { "id", "a" } } }; },
+            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&) {} });
+    live.refresh();
+    settle([&] { return !live.loading(); });
+    require(live.channels()->count() == 150 && live.channels()->get(3).favorite,
+        "a heart set while the later pages load is on its channel");
+    require(live.channels()->get(4).favorite, "and so is one its source announces");
 }
 
 void guideJoinsBlockEdges()
@@ -531,7 +618,8 @@ void lineupZappingAndNumbers()
     source.ranges.insert(QStringLiteral("a"), { 1000, 5000 });
     source.ranges.insert(QStringLiteral("b"), { 1000, 9000 });
     std::vector<QString> tuned;
-    LiveTvController live(&source,
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger,
         { [] {
              return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } },
                  QVariantMap { { QStringLiteral("id"), QStringLiteral("b") } } };
@@ -621,7 +709,8 @@ void zapPressesGather()
 {
     FakeLiveTv source;
     Tuner tuner;
-    LiveTvController live(&source, tunerHooks(tuner));
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger, tunerHooks(tuner));
     tuner.started = [&](const MovieItem& item) { live.notePlaying(item); };
     twentyChannels(source, live);
     live.playChannel(0);
@@ -665,7 +754,8 @@ void releaseComesFirst()
 {
     FakeLiveTv source;
     Tuner tuner;
-    LiveTvController live(&source, tunerHooks(tuner));
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger, tunerHooks(tuner));
     tuner.started = [&](const MovieItem& item) { live.notePlaying(item); };
     twentyChannels(source, live);
     live.playChannel(0);
@@ -707,7 +797,8 @@ void slowOpensAreWaitedFor()
 {
     FakeLiveTv source;
     Tuner tuner;
-    LiveTvController live(&source, tunerHooks(tuner));
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger, tunerHooks(tuner));
     tuner.started = [&](const MovieItem& item) { live.notePlaying(item); };
     twentyChannels(source, live);
     live.playChannel(0);
@@ -738,7 +829,8 @@ void replayedChannelIsSteppedFrom()
 {
     FakeLiveTv source;
     std::vector<QString> tuned;
-    LiveTvController live(&source,
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger,
         { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
             [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); },
             [&](const MovieItem& item) { tuned.push_back(item.id); } });
@@ -789,7 +881,8 @@ void lineupFailureStates()
     source.lineups[QStringLiteral("a")] = { ch };
     source.failChannels = true;
 
-    LiveTvController live(&source,
+    ItemStateLedger ledger;
+    LiveTvController live(&source, &ledger,
         { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
             [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&) {} });
     QStringList toasts;
@@ -826,6 +919,8 @@ SPOOL_TEST_MAIN("live-tv-models")
     guideKeepsRecentBlocks();
     lineupZappingAndNumbers();
     lineupPagesUntilExhausted();
+    channelsStayWithTheirAccount();
+    changesWhileALineupLoads();
     zapPressesGather();
     releaseComesFirst();
     slowOpensAreWaitedFor();

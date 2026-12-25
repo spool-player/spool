@@ -107,7 +107,6 @@ SettingsSyncController::SettingsSyncController(SettingsController *settings, Dat
             --m_pendingLocalCommits;
     });
     connect(registry, &ProviderRegistry::accountsChanged, this, &SettingsSyncController::reconcileAccounts);
-    connect(registry, &ProviderRegistry::accountRemoved, this, &SettingsSyncController::reconcileAccounts);
     connect(registry, &ProviderRegistry::restoredChanged, this, &SettingsSyncController::reconcileAccounts);
     connect(registry, &ProviderRegistry::capabilitiesChanged, this, [this](const QString& account) {
         if (account == m_accountId) {

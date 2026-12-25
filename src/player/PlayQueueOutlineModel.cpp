@@ -81,7 +81,13 @@ PlayQueueOutlineModel::PlayQueueOutlineModel(PlayQueueController *queue, QObject
     connect(queue, &QAbstractItemModel::rowsInserted, this, invalidate);
     connect(queue, &QAbstractItemModel::rowsRemoved, this, invalidate);
     connect(queue, &QAbstractItemModel::rowsMoved, this, invalidate);
-    connect(queue, &QAbstractItemModel::dataChanged, this, invalidate);
+    connect(queue, &QAbstractItemModel::dataChanged, this,
+        [invalidate](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
+            // Only what the viewer did with a row names its progress. No fold
+            // depends on that.
+            if (!roles.contains(PlayQueueController::ProgressRole))
+                invalidate();
+        });
     // The playing row decides where the run holding it is split.
     connect(queue, &PlayQueueController::currentIndexChanged, this, invalidate);
     connect(queue, &PlayQueueController::queueChanged, this, invalidate);

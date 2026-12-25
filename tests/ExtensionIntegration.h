@@ -11,6 +11,7 @@
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
 #include "cache/DatabaseManager.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderCapabilities.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
@@ -148,8 +149,9 @@ public:
         downloads = std::make_unique<Spool::DownloadManager>(hub.get(), directory.filePath("downloads"));
         QCoro::waitFor(settings->loadLocalAsync());
         QCoro::waitFor(sync->loadLocalAsync());
-        prefetch = std::make_unique<Spool::LibraryPrefetchController>(hub->catalog());
-        home = std::make_unique<Spool::HomeModelController>(&database, hub->catalog(), prefetch.get(), libraries);
+        prefetch = std::make_unique<Spool::LibraryPrefetchController>(hub->catalog(), hub->itemStates());
+        home = std::make_unique<Spool::HomeModelController>(
+            &database, hub->catalog(), hub->itemStates(), prefetch.get(), libraries);
         home->attachSettings(settings.get());
     }
     void expose(QQmlEngine *engine)

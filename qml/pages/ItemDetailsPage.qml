@@ -22,7 +22,11 @@ FocusScope {
     readonly property var similarRow: detailRowsLoader.item ? detailRowsLoader.item.similarRow : null
     readonly property var seasonPickerList: seasonPickerPanel.menuList
     readonly property var sourcePickerList: sourcePickerPanel.menuList
-    readonly property var routeContext: RoutePolicy.detailsContext(shell ? shell.routeArgs : ({}), Browse)
+    readonly property var routeContext: {
+        void routeItemRevision
+        return RoutePolicy.detailsContext(shell ? shell.routeArgs : ({}), Browse)
+    }
+    property int routeItemRevision: 0
     readonly property var itemModel: routeContext.model
     readonly property int selectedIndex: routeContext.index
     readonly property var routeItem: routeContext.item
@@ -238,8 +242,8 @@ FocusScope {
                                                                                                     || 0) > 0)
     readonly property string currentSeasonId: typeText === "Season" ? String(item.movieId || "") : seasonIdText
 
-    property bool favoriteState: false
-    property bool playedState: false
+    readonly property bool favoriteState: Boolean(item.favorite)
+    readonly property bool playedState: Boolean(item.played)
     property bool overflowOpen: false
     property int providerActionsRequest: -1
     property var providerActions: []
@@ -658,7 +662,6 @@ FocusScope {
     }
 
     Component.onCompleted: {
-        syncUserState()
         updateDetailCounts()
         rebuildSeasonEntries()
         scheduleActiveRouteRefresh()
@@ -720,10 +723,8 @@ FocusScope {
     }
 
     onFullDetailItemChanged: {
-        if (fullDetailItem.movieId) {
-            syncUserState()
+        if (fullDetailItem.movieId)
             Qt.callLater(root.refreshDetailRows)
-        }
     }
 
     onRouteActiveChanged: {
@@ -793,7 +794,6 @@ FocusScope {
     property string returnChip: ""
 
     function enterRoute(resetFocus) {
-        syncUserState()
         if (resetFocus) {
             const marked = String(shell && shell.routeArgs.rowKey || "")
             if (marked.length > 0) {
@@ -840,14 +840,11 @@ FocusScope {
     }
 
     Connections {
-        target: ItemState
-        function onFavoriteChanged(itemId, favorite) {
-            if ((root.item.movieId || "") === itemId)
-                root.favoriteState = favorite
-        }
-        function onPlayedChanged(itemId, played) {
-            if ((root.item.movieId || "") === itemId)
-                root.playedState = played
+        target: root.itemModel
+        ignoreUnknownSignals: true
+        function onDataChanged(first, last) {
+            if (first.row <= root.selectedIndex && root.selectedIndex <= last.row)
+                root.routeItemRevision += 1
         }
     }
 
@@ -1161,12 +1158,6 @@ FocusScope {
         }
         if (shell)
             shell.openDetailsAt(Content.detailSeasonOptions, index, "season-selector", detailsReturnRoute)
-    }
-
-    function syncUserState() {
-        const current = item || ({})
-        favoriteState = Boolean(current.favorite)
-        playedState = Boolean(current.played)
     }
 
     function focusDefaultAction() {

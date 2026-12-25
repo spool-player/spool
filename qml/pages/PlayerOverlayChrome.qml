@@ -17,6 +17,7 @@ Item {
     readonly property real hudReservedHeight: hud.visible ? hud.height + hud.anchors.bottomMargin + root.dp(16) : 0
     readonly property real backButtonRight: backButton.x + backButton.width
     readonly property real backButtonTop: backButton.y
+    readonly property real backButtonBottom: backButton.y + backButton.height
     property alias upNext: upNextCard
     property int lastPointerX: -1
     property int lastPointerY: -1
@@ -102,8 +103,13 @@ Item {
     }
 
     function routeMenuKey(key, repeat) {
-        if (overlay.debugAction(menuList.currentIndex) === "speed" && InputKeys.isHorizontal(key)) {
+        const action = overlay.debugAction(menuList.currentIndex)
+        if (action === "speed" && InputKeys.isHorizontal(key)) {
             overlay.adjustPlaybackSpeed(key === Qt.Key_Left ? -1 : 1)
+            return true
+        }
+        if (action === "volume" && InputKeys.isHorizontal(key)) {
+            overlay.adjustAppVolume(key === Qt.Key_Left ? -1 : 1)
             return true
         }
         return menuList.routeKey(key, "press", repeat)
@@ -199,12 +205,12 @@ Item {
                 color: Theme.overlayScrim
             }
             GradientStop {
-                position: 0.55
+                position: 0.45
                 color: Theme.overlayScrimMid
             }
             GradientStop {
                 position: 1
-                color: Theme.overlayScrimStrong
+                color: "#E0000000"
             }
         }
     }
@@ -440,9 +446,9 @@ Item {
 
         ColumnLayout {
             id: hudColumn
-            // Two rows of controls need more than the fixed height, so they
-            // grow upward from the foot instead.
-            height: actionRow.singleRow && !hud.compactHud ? parent.height : undefined
+            // Two rows of controls or an error bar need more than the fixed
+            // height, so they grow upward from the foot instead.
+            height: actionRow.singleRow && !hud.compactHud && !errorRow.visible ? parent.height : undefined
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -507,13 +513,70 @@ Item {
                 overlay: root.overlay
             }
 
-            AppText {
-                Layout.fillWidth: true
-                visible: root.overlay.hasPlayer && root.overlay.player.errorText.length > 0
-                text: root.overlay.hasPlayer ? root.overlay.player.errorText : ""
-                color: Theme.errorText
-                font.pixelSize: root.dp(18)
-                wrapMode: Text.Wrap
+            Surface {
+                id: errorRow
+                objectName: "playerErrorRow"
+                readonly property int padding: root.dp(12)
+                visible: root.overlay.hasError
+                baseColor: Theme.errorPanel
+                border.color: Qt.alpha(Theme.errorText, 0.35)
+                Layout.fillWidth: hud.compactHud
+                Layout.maximumWidth: hudColumn.width
+                implicitWidth: errorContent.implicitWidth + padding * 2
+                implicitHeight: errorContent.implicitHeight + padding * 2
+
+                GridLayout {
+                    id: errorContent
+                    anchors.fill: parent
+                    anchors.margins: errorRow.padding
+                    columns: hud.compactHud ? 1 : 2
+                    columnSpacing: root.dp(16)
+                    rowSpacing: root.dp(10)
+
+                    AppText {
+                        objectName: "playerErrorText"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: {
+                            if (!root.overlay.hasError)
+                                return ""
+                            const error = root.overlay.player.errorText
+                            return App.hasOneShotFiles ? qsTr(
+                                                             "%1\nSpool can’t reopen this file. Open it again from the other app.").arg(
+                                                             error) : error
+                        }
+                        color: Theme.errorText
+                        opacity: root.overlay.retryingPlayback ? 0.6 : 1
+                        font.pixelSize: root.dp(18)
+                        wrapMode: Text.Wrap
+                    }
+
+                    RowLayout {
+                        visible: root.overlay.retryingPlayback
+                        spacing: root.dp(8)
+                        BusySpinner {
+                            Layout.preferredWidth: root.dp(20)
+                            Layout.preferredHeight: root.dp(20)
+                        }
+                        AppText {
+                            objectName: "playerRetryingLabel"
+                            text: qsTr("Trying again...")
+                            color: Theme.textPrimary
+                            font.pixelSize: root.dp(18)
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    ActionButton {
+                        objectName: "playerRetryButton"
+                        visible: root.overlay.retryButtonVisible
+                        Layout.fillWidth: hud.compactHud
+                        kind: "primary"
+                        text: qsTr("Try again")
+                        focused: root.overlay.isControlsActive() && root.overlay.focusZone === "errorRetry"
+                        onClicked: root.overlay.retryPlayback()
+                    }
+                }
             }
         }
     }
@@ -641,7 +704,8 @@ Item {
                 const detail = String(root.overlay.menuDetail(i) || "")
                 const textW = Math.ceil(Math.max(dropdownLabelFont.advanceWidth(label), dropdownDetailFont.advanceWidth(
                                                      detail)))
-                const hasStepper = root.overlay.debugAction(i) === "speed"
+                const action = root.overlay.debugAction(i)
+                const hasStepper = action === "speed" || action === "volume"
                 const needed = textW + rowMargins + bodyMargins + scrollAllowance + (hasStepper ? stepperW : checkWidth)
                       + root.dp(8)
                 if (needed > widest)
@@ -733,28 +797,48 @@ Item {
                     delegate: MenuRow {
                         required property int index
                         required property var modelData
+                        readonly property string rowDebugAction: root.overlay.debugAction(index)
                         width: Math.max(0, menuList.width - (menuScrollBar.visible ? menuScrollBar.width : 0))
                         label: root.overlay.menuLabel(modelData)
                         detail: root.overlay.menuDetail(index)
-                        detailObjectName: root.overlay.debugAction(index) === "repeat" ? "playerRepeatDetail" :
-                                                                                         root.overlay.debugAction(
-                                                                                             index) === "sleep"
-                                                                                         ? "playerSleepDetail" : ""
-                        compact: menuDialog.dropdown || root.overlay.touchscreenControls
+                        detailObjectName: rowDebugAction === "repeat" ? "playerRepeatDetail" : rowDebugAction
+                                                                        === "shuffle" ? "playerShuffleDetail" :
+                                                                                        rowDebugAction === "sleep"
+                                                                                        ? "playerSleepDetail" : ""
+                        compact: menuDialog.dropdown
+                        minimumRowHeight: {
+                            if (!root.overlay.touchscreenControls)
+                                return Metrics.touchTargetPx
+                            const target = Math.max(48, Metrics.touchTargetPx)
+                            // Account for MenuRow's vertical pill insets.
+                            return stepperVisible ? Math.max(target, root.dp(48)) + Metrics.scaled(8) : target
+                        }
                         labelElide: menuDialog.dropdown ? Text.ElideMiddle : Text.ElideRight
                         checked: root.overlay.menuItemSelected(index)
                         Accessible.role: Accessible.MenuItem
-                        Accessible.name: detail ? label + ", " + detail : label
+                        Accessible.name: {
+                            const parts = [label]
+                            if (stepperVisible && stepperText.length > 0)
+                                parts.push(stepperText)
+                            if (detail.length > 0)
+                                parts.push(detail)
+                            return parts.join(", ")
+                        }
                         Accessible.focusable: true
                         Accessible.focused: highlighted && visible
                         Accessible.checked: checked
                         Accessible.onPressAction: root.overlay.activateMenuItem(index)
                         highlighted: menuList.currentIndex === index
-                        stepperVisible: root.overlay.debugAction(index) === "speed"
-                        stepperEnabled: !root.overlay.syncPlayActive
-                        stepperText: root.overlay.formatPlaybackSpeed(root.overlay.player.effectivePlaybackSpeed)
+                        stepperVisible: rowDebugAction === "speed" || rowDebugAction === "volume"
+                        stepperEnabled: rowDebugAction === "speed" ? !root.overlay.syncPlayActive :
+                                                                     root.overlay.appVolumeAvailable
+                        stepperText: rowDebugAction === "volume" ? (root.overlay.hasPlayer ? Math.round(
+                                                                                                 root.overlay.player.volume)
+                                                                                             + "%" : "100%") :
+                                                                   root.overlay.formatPlaybackSpeed(
+                                                                       root.overlay.player.effectivePlaybackSpeed)
                         stepperEditText: Number(root.overlay.player.effectivePlaybackSpeed || 1).toFixed(2)
-                        stepperEditable: stepperVisible && root.overlay.desktopControlsAvailable
+                        stepperEditable: rowDebugAction === "speed" && root.overlay.desktopControlsAvailable
                         onStepperAccepted: text => {
                             stepperInvalid = !root.overlay.applyPlaybackSpeedText(text)
                             if (!stepperInvalid)
@@ -762,13 +846,20 @@ Item {
                         }
                         onDecreaseRequested: {
                             menuList.currentIndex = index
-                            root.overlay.adjustPlaybackSpeed(-1)
+                            if (rowDebugAction === "volume")
+                                root.overlay.adjustAppVolume(-1)
+                            else
+                                root.overlay.adjustPlaybackSpeed(-1)
                         }
                         onIncreaseRequested: {
                             menuList.currentIndex = index
-                            root.overlay.adjustPlaybackSpeed(1)
+                            if (rowDebugAction === "volume")
+                                root.overlay.adjustAppVolume(1)
+                            else
+                                root.overlay.adjustPlaybackSpeed(1)
                         }
-                        onHovered: menuList.currentIndex = index
+                        // MenuRow paints hover separately. Scrolling or opening a
+                        // submenu under a resting pointer must not move focus.
                         onActivated: {
                             menuList.currentIndex = index
                             root.overlay.activateMenuItem(index)

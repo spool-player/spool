@@ -10,9 +10,9 @@ namespace Spool {
 // What a source says it holds for one item, in a report's answer or a
 // `changed` event. An absent field says nothing.
 struct UserState {
-    std::optional<bool> played;
-    std::optional<bool> favorite;
-    std::optional<qint64> resumeTicks;
+    std::optional<bool> played {};
+    std::optional<bool> favorite {};
+    std::optional<qint64> resumeTicks {};
 };
 
 // A source's answer to a playback report. A source with nothing to say

@@ -248,7 +248,7 @@ public:
     explicit QmlSurfaceFixture(QQmlEngine *engine)
         : QObject(engine)
         , m_engine(engine)
-        , m_search(&m_source, nullptr)
+        , m_search(&m_source, nullptr, nullptr)
     {
         m_source.requested = [this](const QString& query) { emit searchRequested(query); };
         install("SurfaceFixture", this);
@@ -376,7 +376,7 @@ private:
     std::unique_ptr<SpoolTests::SearchFixture> m_picture;
     SurfaceSearchSource m_source;
     Spool::SearchController m_search;
-    Spool::PlayQueueController m_queue;
+    Spool::PlayQueueController m_queue { nullptr };
 };
 
 class QmlTestSetup final : public QObject {

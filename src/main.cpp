@@ -1335,8 +1335,6 @@ int main(int argc, char **argv)
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
     controller->attachRemoteTargets(&remoteTargets);
-    QObject::connect(&providers, &Spool::ProviderRegistry::accountIdentityRevoked, controller.get(),
-        &Spool::AppController::revokeAccountIdentity);
     controller->attachSettingsSync(&settingsSync);
     controller->settings()->attachSync(&settingsSync);
 #if defined(SPOOL_WEBOS)
@@ -1437,14 +1435,14 @@ int main(int argc, char **argv)
     // Shutdown sequence (runs while the event loop and scene graph are still
     // alive, before any of the unique_ptrs below get destructed):
     //   1. Tear mpv down — stops audio/decode threads and frees the render
-    //      context. mpv_terminate_destroy joins everything synchronously.
+    //      context. In a window that shows nothing, the renderer keeps the
+    //      unloaded core until the scene graph goes with `window`. `app` waits
+    //      for the end of every core before it goes.
     //   2. Clear the QQuickView's source so QML items unbind from the
     //      `appController` / `nativeWindow` context properties before those
     //      objects are destroyed. Otherwise the bindings keep evaluating
     //      against null pointers and emit a flood of "Cannot read property
     //      'X' of null" warnings during the unwind.
-    //   3. Take the scene graph down, and with it a render context that step 1
-    //      could not free. mpv aborts if its core goes first.
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [controller = controller.get(), &window]() {
         Spool::Diagnostics::setInstanceState(QStringLiteral("shutting_down"));
         Spool::Diagnostics::Phase shutdownPhase(QStringLiteral("shutdown"), QStringLiteral("aboutToQuit"));
@@ -1466,16 +1464,6 @@ int main(int argc, char **argv)
             window.setSource(QUrl());
         }
         logLine("aboutToQuit: QML source cleared");
-#ifndef SPOOL_APPLE_MOBILE
-        // The player destroys the mpv core next. If its release above got no
-        // frame, the scene graph still holds the core's render context.
-        {
-            Spool::Diagnostics::Phase phase(QStringLiteral("shutdown"), QStringLiteral("release_scene_graph"));
-            window.setPersistentSceneGraph(false);
-            window.hide();
-            window.releaseResources();
-        }
-#endif
     });
 
 #ifdef Q_OS_WIN
@@ -1561,30 +1549,7 @@ int main(int argc, char **argv)
         });
     controller->initialize();
     auto router = std::make_unique<Spool::RouterController>(QStringLiteral("home"));
-    QTimer identityRouteReset;
-    identityRouteReset.setSingleShot(true);
-    bool identityRoutePending = false;
-    QObject::connect(&providers, &Spool::ProviderRegistry::accountIdentityRevoked, &identityRouteReset,
-        [&identityRouteReset, &identityRoutePending](const QString&) {
-            identityRoutePending = true;
-            identityRouteReset.start(0);
-        });
-    QObject::connect(&providers, &Spool::ProviderRegistry::sourceStarted, &identityRouteReset,
-        [&identityRouteReset, &identityRoutePending](Spool::Provider *) {
-            if (identityRoutePending)
-                identityRouteReset.start(0);
-        });
-    QObject::connect(&identityRouteReset, &QTimer::timeout, router.get(),
-        [&providers, &identityRoutePending, router = router.get()] {
-            bool active = false;
-            for (const QVariant& value : providers.accounts()) {
-                const QVariantMap account = value.toMap();
-                active |= account.value(QStringLiteral("enabled")).toBool()
-                    && account.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active");
-            }
-            router->resetForViewerChange(active);
-            identityRoutePending = !active;
-        });
+    router->followAccounts(&providers);
     Spool::ApplicationHooks applicationHooks;
     applicationHooks.player = player.get();
     applicationHooks.settings = controller->settings();

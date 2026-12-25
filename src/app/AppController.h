@@ -48,6 +48,7 @@ class PlaybackSource;
 class SourceHub;
 class SettingsSyncController;
 class StreamQualityControl;
+class ItemStateLedger;
 class UserItemStateController;
 class TlsTrustController;
 // The composition root: it owns the source-agnostic controllers, wires them
@@ -63,6 +64,9 @@ class AppController final : public QObject {
     // shell can hold the player surface up instead of dropping to the page
     // behind it for the length of a negotiate.
     Q_PROPERTY(bool playbackTransition MEMBER m_playbackTransition NOTIFY playbackTransitionChanged)
+    Q_PROPERTY(QString playbackRetryMessage READ playbackRetryMessage NOTIFY playbackRetryMessageChanged)
+    Q_PROPERTY(bool playbackRetrying READ playbackRetrying NOTIFY playbackRetryingChanged)
+    Q_PROPERTY(bool hasOneShotFiles READ hasOneShotFiles NOTIFY localFilesChanged)
     Q_PROPERTY(QString busyText MEMBER m_busyText NOTIFY busyChanged)
     Q_PROPERTY(QString errorText MEMBER m_errorText NOTIFY errorTextChanged)
     Q_PROPERTY(QString startupError READ startupError NOTIFY startupErrorChanged)
@@ -96,7 +100,6 @@ public:
     {
         m_remoteTargets = targets;
     }
-    void revokeAccountIdentity(const QString& accountId, bool restarting = false);
 
     WatchHistoryModel *watchHistory()
     {
@@ -166,8 +169,8 @@ public:
 
     Q_INVOKABLE void initialize();
     void shutdown();
-    // Waits for the last stop report and item writes on their way to a source,
-    // which go with the providers. Runs its own event loop.
+    // Waits for the last stop report, item writes and the group's farewell on
+    // their way to a source, which go with the providers. Runs its own event loop.
     void finishReports(int timeoutMs);
     Q_INVOKABLE void goHome();
     Q_INVOKABLE void openLibrary(int index);
@@ -181,11 +184,21 @@ public:
     // `positionTicks` into a cut `runtimeTicks` long.
     Q_INVOKABLE void playItemIdFrom(const QString& itemId, qint64 positionTicks, qint64 runtimeTicks);
     Q_INVOKABLE void playLocalFiles(const QList<QUrl>& urls, bool append = false);
-    bool playExternalFiles(const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted);
+    bool playExternalFiles(const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted, bool retrying = false);
     // Validated same-user automation; shares group/local semantics with inbound controls.
     bool handleLocalControl(const QVariantMap& command);
     Q_INVOKABLE void transferPlaybackToRemote();
     void stopPlayback();
+    Q_INVOKABLE void retryPlayback();
+    bool hasOneShotFiles() const;
+    QString playbackRetryMessage() const
+    {
+        return m_playbackRetryMessage;
+    }
+    bool playbackRetrying() const
+    {
+        return m_playbackRetrying;
+    }
     void stepLocalPlaybackQueue(int direction);
     Q_INVOKABLE void playQueueNext();
     Q_INVOKABLE void playQueuePrevious();
@@ -298,6 +311,9 @@ public:
 signals:
     void busyChanged();
     void playbackTransitionChanged();
+    void playbackRetryMessageChanged();
+    void playbackRetryingChanged();
+    void localFilesChanged();
     void sleepTimerChanged();
     void upNextItemChanged();
     void upNextCountdownChanged();
@@ -321,10 +337,16 @@ signals:
 private:
     int claimInstanceSlot();
     void setBusy(bool busy, const QString& busyText = {});
+    void setPlaybackRetrying(bool retrying);
+    void offerPlaybackRetry(const QString& message);
+    void clearPlaybackRetry();
+    void rememberLocalQueue();
+    void setLastLocalFiles(QList<QUrl> files);
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetVisibleModels();
-    void suspendAccountItems(const QString& accountId);
+    void followAccount(const AccountTransition& change);
+    void retryQueue(const QString& accountId, bool rolledBack = false);
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
     bool hasMissingSourceLibraries() const;
@@ -380,8 +402,7 @@ private:
     bool inGroup() const;
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
-    // Its saved position is asked for again before the queue resumes it.
-    void markQueueItemStale(const QString& itemId);
+    bool restorePreviousQuality();
     void playbackStartFailed(const std::exception_ptr& error);
     void showPlaybackFailure(const QString& message);
     // Whether the end of the playing item may move the queue on, and whether
@@ -430,6 +451,7 @@ private:
     DatabaseManager *m_database = nullptr;
     SourceHub *m_provider = nullptr;
     Catalog *m_catalog = nullptr;
+    ItemStateLedger *m_ledger = nullptr;
     PlaybackSource *m_playback = nullptr;
     // Null when the provider lacks the matching capability.
     StreamQualityControl *m_quality = nullptr;
@@ -438,7 +460,6 @@ private:
     ArtworkService *m_artwork = nullptr;
     PlayerController *m_player = nullptr;
     PlayQueueController *m_playQueue = nullptr;
-    QSet<QString> m_staleQueueItems;
     ContentModelController *m_content = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;
@@ -476,8 +497,9 @@ private:
     QString m_activePlayMethod;
     QString m_playingAccountId;
     bool m_retryQueueWhenStopped = false;
-    int m_activeAudioStreamIndex = -1;
-    int m_activeSubtitleStreamIndex = -1;
+    // -2 leaves track selection to preferences. -1 explicitly disables subtitles.
+    int m_activeAudioStreamIndex = -2;
+    int m_activeSubtitleStreamIndex = -2;
     RebufferMonitor m_rebuffer;
     QElapsedTimer m_rebufferClock;
     QTimer m_rebufferTick;
@@ -487,6 +509,11 @@ private:
     QSet<QString> m_offeredSourcePrompts; // by the title's first copy
     bool m_busy = false;
     bool m_playbackTransition = false;
+    QString m_playbackRetryMessage;
+    bool m_playbackRetrying = false;
+    qint64 m_retryPositionTicks = 0;
+    QList<QUrl> m_lastLocalFiles;
+    bool m_lastLocalMuted = false;
     quint64 m_playbackTransitionGeneration = 0;
     // A lookup accepted on the user's behalf is still the current intent;
     // completion notifications must not treat its target as stale.
@@ -507,6 +534,9 @@ private:
     QString m_startupError;
     ToastCooldown m_problemCooldown;
     RequestGeneration m_libraryLoadGeneration;
+    // The first page of the grid, while it is on its way.
+    std::optional<RequestGeneration::Token> m_firstPageLoad;
+    bool m_refreshBrowseAgain = false;
     RequestGeneration m_libraryFilterOptionsGeneration;
     LibraryQueryPlan m_libraryQueryPlan;
     int m_librarySourceOffset = 0;

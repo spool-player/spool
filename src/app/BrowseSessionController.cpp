@@ -59,9 +59,12 @@ namespace {
 
 } // namespace
 
-BrowseSessionController::BrowseSessionController(LibraryPrefetchController *prefetch, QObject *parent)
+BrowseSessionController::BrowseSessionController(
+    ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent)
     : QObject(parent)
+    , m_ledger(ledger)
     , m_prefetch(prefetch)
+    , m_items(ledger)
 {
     // Lead blocks wait for scrolling to pause; a fling across a library must
     // not queue a fetch for every block it passes.
@@ -77,6 +80,7 @@ BrowseSessionController::BrowseSessionController(LibraryPrefetchController *pref
         if (m_indexRetryKey == m_cacheKey && alphabetical() && !m_index.exact())
             emit indexRequested();
     });
+    m_items.setFetchedAgain();
     m_refreshTimer.setSingleShot(true);
     connect(&m_refreshTimer, &QTimer::timeout, this, [this] {
         if (!m_descriptor.isValid())
@@ -100,10 +104,16 @@ void BrowseSessionController::setShowing(bool showing)
         m_refreshTimer.start(0);
 }
 
-void BrowseSessionController::noteContentChanged()
+void BrowseSessionController::noteContentChanged(Outdated rows)
 {
     if (!m_descriptor.isValid())
         return;
+    if (rows >= Outdated::OnTheirWay)
+        m_staleBlocks.insert(m_pendingBlocks.cbegin(), m_pendingBlocks.cend());
+    if (rows == Outdated::All) {
+        for (const auto& block : m_loadedBlocks)
+            m_staleBlocks.insert(block.first);
+    }
     if (!m_showing) {
         markStale();
         return;
@@ -243,15 +253,10 @@ void BrowseSessionController::resetPaging(const QString& cacheKey)
 
 void BrowseSessionController::beginRefresh()
 {
-    // The caller retires in-flight fetches, not the rows already on screen.
-    // Keep loaded blocks and the index, but free slots owned by those fetches.
+    // The rows on screen stay, and blocks on their way are still good: the
+    // ledger lays over them what was said of their items meanwhile.
     clearStale();
     clearLoadError();
-    m_blockTimer.stop();
-    cancelPendingRetries();
-    m_pendingBlocks.clear();
-    m_abandonedBlocks.clear();
-    m_wantedBlocks.clear();
     m_blockFailures.clear();
     cancelSeek();
     setLoadingMore(true);
@@ -267,9 +272,11 @@ void BrowseSessionController::cancelPendingRetries()
 
 void BrowseSessionController::resetSparseState()
 {
+    m_listing.invalidate();
     m_blockTimer.stop();
     cancelPendingRetries();
     m_loadedBlocks.clear();
+    m_staleBlocks.clear();
     m_pendingBlocks.clear();
     m_abandonedBlocks.clear();
     m_blockFailures.clear();
@@ -331,9 +338,11 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
     const bool sparseListing = !append && page.seekable && page.startIndex == 0 && supportsSparse(m_descriptor.kind)
         && page.totalRecordCount > static_cast<int>(page.items.size());
     if (sparseListing) {
-        // A refresh of the same listing keeps the rows already loaded.
+        // A refresh of the same listing keeps the rows already loaded, until
+        // stale ones on screen have their replacements.
         if (m_items.isSparse() && m_items.rowCount() == page.totalRecordCount && m_cacheKey == cacheKey) {
             m_items.setRows(0, page.items);
+            m_staleBlocks.erase(0);
             observeRows(0, page.items);
         } else {
             beginSparseListing(page);
@@ -344,10 +353,11 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
         if (page.limit > 0)
             m_pageSize = page.limit;
         m_hasMore = false;
-        m_loadingMore = false;
+        m_loadingMore = viewportPending();
         if (m_prefetch)
             m_prefetch->prefetchPosters(page.items);
         emit pagingChanged();
+        scheduleMissing();
         return;
     }
 
@@ -359,7 +369,7 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
     if (lastRow >= 0)
         rows.push_back(m_items.movieAt(lastRow));
     rows.insert(rows.end(), page.items.cbegin(), page.items.cend());
-    rows = collapseMultiEpisodeItems(std::move(rows));
+    rows = m_ledger->joinEpisodes(std::move(rows));
     if (lastRow >= 0) {
         if (rows.front().coveredItemIds != m_items.movieAt(lastRow).coveredItemIds)
             m_items.replaceMovie(lastRow, rows.front());
@@ -425,15 +435,34 @@ void BrowseSessionController::applyBlock(int start, const PagedMovieItems& page,
         noteAlphabetChanged();
     }
     evictBlocks();
-    const bool viewportPending = std::any_of(m_pendingBlocks.begin(), m_pendingBlocks.end(),
-        [this](int block) { return block + m_blockSize > m_viewFirst && block <= m_viewLast; });
-    if (m_loadingMore != viewportPending) {
-        m_loadingMore = viewportPending;
-        emit pagingChanged();
-    }
+    setLoadingMore(viewportPending());
     if (!m_seekKey.isEmpty() && m_seekWaitingFor == start)
         stepSeek();
+    if (m_staleBlocks.contains(start)) // Something changed after it was asked for.
+        scheduleBlocks();
     pumpBlocks();
+}
+
+bool BrowseSessionController::viewportPending() const
+{
+    return std::any_of(m_pendingBlocks.begin(), m_pendingBlocks.end(),
+        [this](int block) { return block + m_blockSize > m_viewFirst && block <= m_viewLast; });
+}
+
+void BrowseSessionController::scheduleMissing()
+{
+    bool missing = !m_staleBlocks.empty();
+    for (int start = m_viewFirst / m_blockSize * m_blockSize; start <= m_viewLast; start += m_blockSize)
+        missing |= !m_loadedBlocks.contains(start);
+    if (missing)
+        scheduleBlocks();
+}
+
+void BrowseSessionController::giveUpBlock(int start)
+{
+    std::erase(m_pendingBlocks, start);
+    if (m_loadedBlocks.contains(start))
+        m_staleBlocks.insert(start);
 }
 
 void BrowseSessionController::blockFailed(int start)
@@ -441,7 +470,7 @@ void BrowseSessionController::blockFailed(int start)
     // The fetch given up on, not one asked for again since.
     if (m_abandonedBlocks.erase(start) > 0)
         return;
-    m_pendingBlocks.erase(std::remove(m_pendingBlocks.begin(), m_pendingBlocks.end(), start), m_pendingBlocks.end());
+    giveUpBlock(start);
     if (!m_seekKey.isEmpty() && m_seekWaitingFor == start)
         cancelSeek();
     if (m_loadingMore && m_pendingBlocks.empty()) {
@@ -504,7 +533,7 @@ void BrowseSessionController::scheduleBlocks()
     std::deque<int> wanted;
     auto want = [&](int block) {
         const int start = block * m_blockSize;
-        if (block < 0 || start >= count || m_loadedBlocks.contains(start))
+        if (block < 0 || start >= count || (m_loadedBlocks.contains(start) && !m_staleBlocks.contains(start)))
             return;
         if (std::find(wanted.begin(), wanted.end(), start) == wanted.end())
             wanted.push_back(start);
@@ -531,15 +560,13 @@ void BrowseSessionController::scheduleBlocks()
     // Fetches the view has left by more than a couple of blocks give up their
     // slots, so a jump is not stuck behind rows nobody is looking at any more.
     const int anchor = (count - 1) / m_blockSize * m_blockSize;
-    for (auto it = m_pendingBlocks.begin(); it != m_pendingBlocks.end();) {
-        const int block = *it / m_blockSize;
-        if (*it > 0 && (block < firstBlock - 2 || block > lastBlock + 2) && *it != m_seekWaitingFor && *it != anchor) {
-            const int start = *it;
-            it = m_pendingBlocks.erase(it);
+    for (const int start : std::vector(m_pendingBlocks)) {
+        const int block = start / m_blockSize;
+        if (start > 0 && (block < firstBlock - 2 || block > lastBlock + 2) && start != m_seekWaitingFor
+            && start != anchor) {
+            giveUpBlock(start);
             m_abandonedBlocks.insert(start);
             emit blockAbandoned(start);
-        } else {
-            ++it;
         }
     }
     const bool jumped = std::abs(firstBlock - m_lastScheduledBlock) > lastBlock - firstBlock + 2;
@@ -557,10 +584,11 @@ void BrowseSessionController::pumpBlocks()
     while (static_cast<int>(m_pendingBlocks.size()) < kMaxPendingBlocks && !m_wantedBlocks.empty()) {
         const int start = m_wantedBlocks.front();
         m_wantedBlocks.pop_front();
-        if (m_loadedBlocks.contains(start)
+        if ((m_loadedBlocks.contains(start) && !m_staleBlocks.contains(start))
             || std::find(m_pendingBlocks.begin(), m_pendingBlocks.end(), start) != m_pendingBlocks.end())
             continue;
         m_pendingBlocks.push_back(start);
+        m_staleBlocks.erase(start);
         if (start + m_blockSize > m_viewFirst && start <= m_viewLast && !m_loadingMore) {
             m_loadingMore = true;
             emit pagingChanged();
@@ -721,9 +749,11 @@ void BrowseSessionController::setLoadingMore(bool loading)
 
 bool BrowseSessionController::failLoad(const QString& message)
 {
-    setLoadingMore(false);
-    if (m_items.rowCount() > 0)
+    setLoadingMore(viewportPending());
+    if (m_items.rowCount() > 0) {
+        scheduleMissing();
         return false;
+    }
     const QString normalized = message.trimmed().isEmpty()
         ? QStringLiteral("Spool could not complete this action. Try again.")
         : message.trimmed();
@@ -785,21 +815,6 @@ void BrowseSessionController::prefetchNextPage()
 {
     if (!m_loadingMore && m_hasMore)
         emit moreItemsRequested();
-}
-
-void BrowseSessionController::updateResumeTicks(const QString& itemId, qint64 positionTicks)
-{
-    m_items.updateResumeTicks(itemId, positionTicks);
-}
-
-void BrowseSessionController::updateFavorite(const QString& itemId, bool favorite)
-{
-    m_items.updateFavorite(itemId, favorite);
-}
-
-void BrowseSessionController::updatePlayed(const QString& itemId, bool played)
-{
-    m_items.updatePlayed(itemId, played);
 }
 
 void BrowseSessionController::enterLibrary(

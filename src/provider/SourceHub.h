@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AccountState.h"
 #include "ArtworkSource.h"
 #include "Catalog.h"
 #include "DownloadSource.h"
@@ -24,6 +25,8 @@
 
 namespace Spool {
 
+class ItemStateLedger;
+class ItemStateRead;
 class ProviderRegistry;
 
 // The one Provider the app sees: every enabled account behind it at once.
@@ -51,6 +54,12 @@ class SourceHub final : public Provider,
 public:
     explicit SourceHub(ProviderRegistry *registry, QObject *parent = nullptr);
     ~SourceHub() override;
+
+    // What this session did with items. They leave the hub with it applied.
+    ItemStateLedger *itemStates() const
+    {
+        return m_ledger;
+    }
 
     QString id() const override
     {
@@ -122,6 +131,9 @@ public:
         return !id.isEmpty() && id == scoped(accountId, rawId(id));
     }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
+    // accountOf(), and the saved account while its source is away. Empty when
+    // two of those share the digits an ID starts with.
+    QString ownerOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
     bool accountEnabled(const QString& accountId) const;
@@ -254,6 +266,7 @@ public:
     QCoro::Task<std::vector<BrowseIndexEntry>> fetchBrowseIndex(
         BrowseDescriptor descriptor, QVariantMap queryOptions, QString scope = {}) override;
     QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) override;
+    QCoro::Task<std::vector<MovieItem>> fetchSourceItems(QStringList itemIds) override;
 
     // Every copy of a title search merged into one result, best-ranked first,
     // or empty when the item has no other copy. Keyed by any member's ID.
@@ -280,7 +293,6 @@ public:
     QCoro::Task<std::vector<MovieItem>> searchForControl(QString searchTerm, int limit, QString kind, QString sourceId);
     QCoro::Task<void> searchProgressively(
         QString searchTerm, int limit, SearchUpdate update, bool retry = false) override;
-    void editSearchItems(const std::function<void(MovieItem&)>& edit) override;
     QString searchSourceName(const QString& accountId) const override;
     QCoro::Task<std::vector<MovieItem>> fetchSearchSuggestions(int limit = 20) override;
 
@@ -321,10 +333,9 @@ public:
 
 signals:
     void startupSourcesReady();
+    void accountChanged(const Spool::AccountTransition& change);
     void sourceAvailable(const QString& accountId);
-    void sourceRestarting(const QString& accountId);
-    void accountRemovalStarted(const QString& accountId);
-    void accountRemovalFailed(const QString& accountId);
+    void sourceStopped(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
     // Every account a saved Home may still name.
@@ -380,7 +391,12 @@ private:
     QCoro::Task<QVariantList> fetchItemActions(
         QString itemId, QString itemType, QString containerId, QString entryId, QString scope);
     MovieItem scopedItem(MovieItem item, const QString& accountId) const;
-    std::vector<MovieItem> scopedItems(std::vector<MovieItem> items, const QString& accountId) const;
+    // The answer to `read`, with what is kept for its items and what has been
+    // said of them since; scopedRows() also joins the episodes of a file.
+    std::vector<MovieItem> scopedItems(
+        std::vector<MovieItem> items, const QString& accountId, const ItemStateRead& read) const;
+    std::vector<MovieItem> scopedRows(
+        std::vector<MovieItem> items, const QString& accountId, const ItemStateRead& read) const;
     // "<module id>: <error code>" for a log line about one account's failure.
     static QString failureSource(const QPointer<SourceHub>& hub, const QString& accountId, const std::exception& error);
     template <typename Fetch>
@@ -390,6 +406,9 @@ private:
     void updateHomeAccounts();
     template <typename Fetch> QCoro::Task<std::vector<MovieItem>> gatherHome(HomeQuery query, Fetch fetch, int limit);
     ProviderRegistry *m_registry;
+    ItemStateLedger *m_ledger;
+    // Whether pages browsed it.
+    bool detachSource(const QString& accountId);
     QHash<QString, Entry> m_entries; // by prefix
     QHash<QString, QString> m_homeAccountModules; // every account's module ID, by account ID
     QSet<QString> m_homeUnavailableAccounts;

@@ -35,7 +35,7 @@ struct LiveTvAppTestAccess {
     {
         playing(app, player, channel);
         player.m_sessionActive = false;
-        emit player.playbackInterrupted(channel.id, 0, false, std::nullopt);
+        emit player.playbackInterrupted(channel.id, 0, false, std::nullopt, false);
     }
 };
 } // namespace Spool
