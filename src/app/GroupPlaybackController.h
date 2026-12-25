@@ -264,6 +264,8 @@ private:
     void synchronize(bool due = false);
     void tell(Told& told, const QVariant& value, const QString& action, QVariantMap arguments);
     void tellAgainIn(int ms);
+    // The group's film cannot be had here.
+    void dropOut(const QString& error);
     void forgetPlayback();
     void applyState(const QVariantMap& event);
     void handleCommand(const QVariantMap& event);
@@ -300,6 +302,7 @@ private:
     QSet<QString> m_loadingGroups;
     quint64 m_refreshGeneration = 0;
     int m_leavesInFlight = 0;
+    quint64 m_membership = 0; // counts the groups this member was in
     GroupClock m_clock;
     QTimer m_timeSyncTimer;
     QTimer m_commandTimer;
@@ -338,6 +341,9 @@ private:
     bool m_queueLoading = false;
     bool m_waitingForPlaybackStart = false;
     bool m_replacingSession = false;
+    // Whether the film on screen is the queue's current entry, or still the
+    // one before it.
+    bool m_entryOnScreen = true;
     bool m_commandDue = false;
     bool m_waitingForGroupPlayback = false;
     bool m_playbackDiffValid = false;

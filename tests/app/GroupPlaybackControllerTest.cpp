@@ -86,6 +86,15 @@ struct GroupPlaybackControllerTestAccess {
         }
         return waiting;
     }
+    static void setSeeking(PlayerController& player, bool seeking)
+    {
+        player.m_seeking = seeking;
+        emit player.playbackStateChanged();
+    }
+    static void setItem(PlayerController& player, const QString& itemId)
+    {
+        player.m_session.itemId = itemId;
+    }
     static void setBuffering(PlayerController& player, bool buffering)
     {
         player.m_buffering = buffering;
@@ -203,12 +212,13 @@ export function createSource(configuration, host) {
             }
             take(args);
             if (refusing === true) throw new Error('http_403');
-            if (holdingSends) return new Promise(resolve => heldSends.push(() => resolve({})));
+            if (holdingSends) return new Promise((resolve, reject) =>
+                heldSends.push(lost => lost ? reject(new Error('timeout')) : resolve({})));
             return {};
         },
         holdSends(args) {
             holdingSends = Boolean(args.value);
-            if (!holdingSends) heldSends.splice(0).forEach(fn => fn());
+            if (!holdingSends) heldSends.splice(0).forEach(fn => fn(args.lost));
             return {};
         },
         reach(args) {
@@ -904,6 +914,154 @@ void groupSeeksToTheEnd()
         "standing as close as it can counts as being there");
 }
 
+// A cut of ten minutes stands at its own end, not at the twelfth minute.
+void shorterCopyStandsAtItsOwnEnd()
+{
+    Fixture f;
+    f.join();
+    Access::loaded(*f.player);
+    emit f.player->playbackStateChanged();
+    const int told = f.actionCount(QStringLiteral("buffering"));
+    f.command(QStringLiteral("seek"), 7'200'000'000);
+    Access::loaded(*f.player, f.player->reachablePosition(720), true);
+    emit f.player->playbackStateChanged();
+    waitUntil([&] { return f.actionCount(QStringLiteral("buffering")) > told; }, "the member reports from its end");
+    require(
+        f.lastAction(QStringLiteral("buffering")).value(QStringLiteral("positionTicks")).toLongLong() <= 6'000'000'000,
+        "a shorter copy says where it stands");
+}
+
+// The film on screen speaks only for the entry it was started for.
+void anotherEntrysFilmSaysNothing()
+{
+    const QString ignore = QStringLiteral("ignoreWait");
+    const QString next = QStringLiteral("next");
+    Fixture f;
+    f.join();
+    const auto opens = [&] {
+        Access::opening(*f.player);
+        Access::loaded(*f.player);
+        emit f.player->playbackStateChanged();
+    };
+    // The next film cannot be had here, and the last one, which had stalled,
+    // recovers.
+    f.event(f.queueEvent());
+    waitUntil([&] { return f.queue->count() == 3; }, "the first film is found");
+    opens();
+    Access::setBuffering(*f.player, true);
+    QVariantMap missing = f.startEvent(3000, 0, "NextItem");
+    missing.insert(QStringLiteral("items"),
+        QVariantList { QVariantMap { { QStringLiteral("itemId"), QStringLiteral("missing") },
+            { QStringLiteral("entryId"), QStringLiteral("entry-missing") } } });
+    f.event(missing);
+    waitUntil([&] { return f.server().value(QStringLiteral("ignored")).toBool(); }, "a film nobody has here");
+    Access::setBuffering(*f.player, false);
+    require(f.server().value(QStringLiteral("ignored")).toBool() && !f.server().value(QStringLiteral("ready")).toBool(),
+        "the film before it does not speak for it");
+
+    // The same film twice in a row. Another member ends its first copy sooner.
+    QVariantMap twice = f.startEvent(4000, 0, "NewPlaylist");
+    twice.insert(QStringLiteral("items"),
+        QVariantList { QVariantMap { { QStringLiteral("itemId"), QStringLiteral("a") },
+                           { QStringLiteral("entryId"), QStringLiteral("copy-1") } },
+            QVariantMap { { QStringLiteral("itemId"), QStringLiteral("a") },
+                { QStringLiteral("entryId"), QStringLiteral("copy-2") } } });
+    f.event(twice);
+    waitUntil([&] { return f.queue->count() == 2; }, "the first copy is found");
+    opens();
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdItems")));
+    twice.insert(QStringLiteral("at"), 5000);
+    twice.insert(QStringLiteral("index"), 1);
+    twice.insert(QStringLiteral("reason"), QStringLiteral("NextItem"));
+    f.event(twice);
+    const int waited = f.actionCount(ignore);
+    Access::ended(*f.player, f.hub->scoped(f.account, QStringLiteral("a")), true);
+    require(f.actionCount(next) == 0, "the end of the first copy does not skip the second");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("findItems")));
+    waitUntil([&] { return f.queue->currentIndex() == 1; }, "the second copy is found");
+    QElapsedTimer opening;
+    opening.start();
+    waitUntil([&] { return opening.elapsed() > 2300; }, "it takes its time to open");
+    require(f.actionCount(ignore) == waited, "nor does the first copy's end speak for the second");
+    opens();
+    Access::ended(*f.player, f.hub->scoped(f.account, QStringLiteral("a")), true);
+    require(f.lastAction(next).value(QStringLiteral("entryId")) == QStringLiteral("copy-2"), "its own end does");
+}
+
+// The answer to a request arrives when this member is in another group.
+void answerFromTheGroupBefore()
+{
+    const QString ignore = QStringLiteral("ignoreWait");
+    Fixture f;
+    f.join();
+    f.set(QStringLiteral("holdSends"), true);
+    f.group->setIgnoreWait(true);
+    require(f.actionCount(ignore) == 1, "the first group is asked");
+    f.group->leaveGroup();
+    f.join();
+    const int before = f.actionCount(ignore);
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdSends"),
+        { { QStringLiteral("value"), false }, { QStringLiteral("lost"), true } }));
+    QCoreApplication::processEvents();
+    Access::hurry(*f.group);
+    QCoreApplication::processEvents();
+    require(!f.group->ignoreWait() && f.actionCount(ignore) == before, "its late refusal changes nothing in the next");
+}
+
+// A correction of the drift is over in a moment and not worth a stop. What
+// follows it within that moment may be.
+void seekAfterACorrectionIsReported()
+{
+    const QString buffering = QStringLiteral("buffering");
+    for (const bool sought : { true, false }) {
+        Fixture f;
+        f.join();
+        f.event(f.queueEvent());
+        waitUntil([&] { return f.queue->count() == 3; }, "the film is found");
+        Access::loaded(*f.player);
+        emit f.player->playbackStateChanged();
+        f.command(QStringLiteral("unpause"), 1'000'000'000);
+        require(f.player->seeking(), "the member catches up with the group");
+        if (sought) {
+            f.command(QStringLiteral("seek"), 2'000'000'000);
+        } else {
+            f.event(f.startEvent(3000, 2, "NextItem"));
+            waitUntil([&] { return f.queue->currentIndex() == 2; }, "the next film is found");
+            Access::opening(*f.player);
+            Access::loaded(*f.player);
+            Access::setSeeking(*f.player, true);
+        }
+        const int told = f.actionCount(buffering);
+        QElapsedTimer waiting;
+        waiting.start();
+        waitUntil([&] { return waiting.elapsed() > 600; }, "some time passes");
+        require(f.actionCount(buffering) >= told && f.lastAction(buffering).value(buffering).toBool(),
+            sought ? "a seek somebody asked for is waited for" : "so is the start of another film");
+    }
+}
+
+// The group starts the film again that is still on screen, and this member
+// cannot.
+void failedRestartIsNotWaitedFor()
+{
+    Fixture f;
+    f.group.reset();
+    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    f.group.reset(app.group());
+    f.join();
+    const auto ignored = [&] { return f.server().value(QStringLiteral("ignored")).toBool(); };
+    f.event(f.queueEvent());
+    waitUntil(ignored, "a film that cannot be opened is not waited for");
+    Access::loaded(*f.player);
+    Access::setItem(*f.player, f.hub->scoped(f.account, QStringLiteral("b")));
+    emit f.player->playbackStateChanged();
+    waitUntil([&] { return !ignored(); }, "the member follows again");
+    f.event(f.startEvent(3000, 1, "NextItem"));
+    waitUntil([&] { return ignored() || app.playbackRetrying(); }, "nor is one that cannot be started again");
+    require(!f.player->sessionActive(), "and it does not go on without the group");
+    f.group.release();
+}
+
 // While the group waits for somebody the film stands still here too, but
 // nobody asked for a pause. When somebody does, it has to outlast the wait.
 void pauseDuringAWaitOutlastsIt()
@@ -1008,6 +1166,10 @@ void groupPolicyAndEndOfItem()
 
     // The server never advances the queue itself: the member whose item
     // ends asks for the next one, naming the entry it finished.
+    waitUntil([&] { return f.queue->count() == 3; }, "the group's item is found");
+    Access::loaded(*f.player);
+    emit f.player->playbackStateChanged();
+    Access::ended(*f.player, {}, false);
     emit f.player->playbackStopped(f.hub->scoped(f.account, QStringLiteral("a")), 0, true, true, 1, true);
     emit f.player->playbackStopped(f.hub->scoped(f.account, QStringLiteral("b")), 0, true, true, 2, false);
     emit f.player->playbackStopped(f.hub->scoped(f.account, QStringLiteral("b")), 0, false, false, 3, false);
@@ -1018,6 +1180,8 @@ void groupPolicyAndEndOfItem()
             && f.lastAction(QStringLiteral("next")).value(QStringLiteral("entryId")) == QStringLiteral("entry-b"),
         "reaching the end of the group's item asks the group for the next one");
 
+    Access::loaded(*f.player);
+    emit f.player->playbackStateChanged();
     f.group->setIgnoreWait(true);
     require(f.group->ignoreWait() && f.lastAction(QStringLiteral("ignoreWait")).value(QStringLiteral("value")) == true,
         "this member asks the group not to wait for it");
@@ -1221,6 +1385,11 @@ SPOOL_TEST_MAIN("group-playback-controller")
     nextItemIsWaitedForFromItsAnnouncement();
     serverKnowsHowThingsStand();
     groupSeeksToTheEnd();
+    shorterCopyStandsAtItsOwnEnd();
+    anotherEntrysFilmSaysNothing();
+    answerFromTheGroupBefore();
+    seekAfterACorrectionIsReported();
+    failedRestartIsNotWaitedFor();
     pauseDuringAWaitOutlastsIt();
     groupPolicyAndEndOfItem();
     survivingGroupReply();

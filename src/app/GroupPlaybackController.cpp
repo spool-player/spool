@@ -145,17 +145,14 @@ void GroupPlaybackController::send(const QString& action, QVariantMap arguments,
     if (m_account.isEmpty())
         return;
     arguments.insert(QStringLiteral("action"), action);
+    // An answer says nothing about a group joined after the question.
+    const auto answered = [this, settled, membership = m_membership](const std::exception_ptr& error) {
+        if (settled && membership == m_membership)
+            settled(error);
+    };
     Async::runScoped(
-        this, m_hub->call(m_account, QStringLiteral("groupSend"), arguments),
-        [settled](QVariantMap) {
-            if (settled)
-                settled({});
-        },
-        [settled](const std::exception_ptr& error) {
-            if (settled)
-                settled(error);
-        },
-        "group request");
+        this, m_hub->call(m_account, QStringLiteral("groupSend"), arguments), [answered](QVariantMap) { answered({}); },
+        answered, "group request");
 }
 
 GroupPlaybackController::Settled GroupPlaybackController::report(const char *request)
@@ -211,7 +208,7 @@ void GroupPlaybackController::synchronize(bool due)
     const double target = static_cast<double>(m_scheduledPositionTicks) / kTicksPerSecond;
     const double reachable = m_player->reachablePosition(target);
     if (m_player->paused() && reachable < target && std::abs(reachable - position) < 0.5)
-        position = target;
+        position = std::min(target, m_player->durationSeconds());
     tell(m_toldReady, readiness(ready), QStringLiteral("buffering"),
         { { QStringLiteral("buffering"), !ready }, { QStringLiteral("playing"), !starting && !m_player->paused() },
             { QStringLiteral("positionTicks"),
@@ -223,8 +220,6 @@ void GroupPlaybackController::tell(Told& told, const QVariant& value, const QStr
 {
     told.set(value, true);
     send(action, arguments, [this, &told, serial = told.serial](const std::exception_ptr& error) {
-        if (!enabled())
-            return;
         if (!error && serial == told.serial) {
             m_tellAgainMs = kTellAgainMs;
             return;
@@ -258,6 +253,18 @@ void GroupPlaybackController::stopFollowing()
     m_waitingForPlaybackStart = false;
     synchronize();
     setWaitingForGroupPlayback(false);
+}
+
+void GroupPlaybackController::dropOut(const QString& error)
+{
+    // The group has left the film still on screen, and what the group does
+    // next is not meant for that one.
+    const QPointer<GroupPlaybackController> self(this);
+    m_player->stopWithReason(QStringLiteral("syncplay-group-switch"));
+    if (!self)
+        return;
+    stopFollowing();
+    emit errorText(error);
 }
 
 void GroupPlaybackController::forgetAccount(const QString& accountId)
@@ -561,6 +568,10 @@ void GroupPlaybackController::setIgnoreWait(bool ignore)
 // a round trip of each other can still restart it twice.
 void GroupPlaybackController::handlePlaybackStopped(const QString& itemId, bool reachedEnd, bool autoAdvanceAllowed)
 {
+    // The same film can be in the queue twice, and another member may have
+    // gone on to its second copy just before the first one ended here.
+    if (reachedEnd && autoAdvanceAllowed && !m_entryOnScreen)
+        return;
     if (reachedEnd && autoAdvanceAllowed && !itemId.isEmpty() && itemId == m_entryItemId)
         requestNextItem();
     // A session being replaced is still active here, and a switch to the
@@ -610,6 +621,8 @@ void GroupPlaybackController::handleEvent(const QString& accountId, const QVaria
     if (type == QStringLiteral("joined") || type == QStringLiteral("update")) {
         // A member joins with the server's default: the group waits for it.
         if (type == QStringLiteral("joined")) {
+            if (event.value(QStringLiteral("groupId")).toString() != m_groupId)
+                ++m_membership;
             m_ignoreWait = m_stopped = false;
             m_toldIgnoreWait.set(false, true);
         }
@@ -805,6 +818,8 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
         return;
     }
     m_queueLoading = true;
+    m_entryOnScreen = false;
+    m_suppressSeekBufferingUntilMs = 0;
     m_resumesAfterWait = true;
     synchronize();
     setWaitingForGroupPlayback(true);
@@ -826,8 +841,7 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
             if (!self || generation != m_queueGeneration)
                 return;
             if (!queued) {
-                stopFollowing();
-                emit errorText(QStringLiteral("The group's current item isn't available here."));
+                dropOut(QStringLiteral("The group's current item isn't available here."));
                 return;
             }
             m_waitingForPlaybackStart = true;
@@ -841,14 +855,15 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
             if (generation != m_queueGeneration)
                 return;
             m_queueLoading = false;
-            stopFollowing();
-            emit errorText(exceptionMessage(error));
+            dropOut(exceptionMessage(error));
         },
         "group item");
 }
 
 void GroupPlaybackController::clearGroup()
 {
+    ++m_membership;
+    m_entryOnScreen = true;
     forgetPlayback();
     m_timeSyncTimer.stop();
     m_correctionTimer.stop();
@@ -890,6 +905,7 @@ void GroupPlaybackController::executeScheduledCommand()
         return;
     }
     m_commandDue = false;
+    m_suppressSeekBufferingUntilMs = 0;
     const QString command = m_scheduledCommand;
     qint64 positionTicks = m_scheduledPositionTicks;
     if (command == QStringLiteral("unpause") && m_scheduledServerTimeMs > 0)
@@ -1009,6 +1025,7 @@ void GroupPlaybackController::handlePlayerStateChanged()
     // The film before this one may play until the new one takes its place.
     m_replacingSession = m_replacingSession && loaded;
     if (loaded && !m_replacingSession && std::exchange(m_waitingForPlaybackStart, false)) {
+        m_entryOnScreen = true;
         if (m_commandDue)
             executeScheduledCommand();
     }
