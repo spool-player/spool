@@ -1017,7 +1017,7 @@ void SettingsSyncController::schedule(int delay, bool manual)
         || m_persistenceFailed || m_controlWrites || m_pendingLocalCommits || m_busy)
         return;
     if (!m_manualRequested)
-        delay = std::max(delay, int(std::max<qint64>(0, 30000 - (m_clock.elapsed() - m_lastFailure))));
+        delay = std::max(delay, int(std::max<qint64>(0, FailurePause - (m_clock.elapsed() - m_lastFailure))));
     m_debounce.start(delay);
 }
 
@@ -1102,8 +1102,8 @@ void SettingsSyncController::finishCycle(Token token, bool success)
     if (m_generation.isCurrent(token)) {
         if (!success)
             m_problem = tr("Settings could not be synchronized. Retry.");
-        if (!m_problem.isEmpty() || !m_nativeProblem.isEmpty() || !m_storageProblem.isEmpty())
-            m_lastFailure = m_clock.elapsed();
+        const bool failed = !m_problem.isEmpty() || !m_nativeProblem.isEmpty() || !m_storageProblem.isEmpty();
+        m_lastFailure = failed ? m_clock.elapsed() : NoFailure;
     }
     emit changed();
     emit cycleFinished();
@@ -2022,6 +2022,10 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
             co_return;
         }
     }
+    // Edits and answers made here meanwhile are no refusal by the account:
+    // the round they already asked for sends them.
+    if (m_requested)
+        co_return;
     throw std::runtime_error("Settings changed concurrently. Pending changes are retained; Retry to converge.");
 }
 
