@@ -159,6 +159,25 @@ using Access = GroupPlaybackControllerTestAccess;
 using SpoolTests::require;
 using SpoolTests::waitUntil;
 
+// Hands over all that is posted to this thread, and what comes of it: one
+// round leaves whatever is posted during it to the next.
+void deliver()
+{
+    struct Counter final : QObject {
+        int events = 0;
+        bool eventFilter(QObject *, QEvent *) override
+        {
+            ++events;
+            return false;
+        }
+    } counter;
+    qApp->installEventFilter(&counter);
+    do {
+        counter.events = 0;
+        QCoreApplication::sendPostedEvents();
+    } while (counter.events > 0);
+}
+
 class Fixture {
 public:
     QTemporaryDir directory;
@@ -363,10 +382,13 @@ export function createSource(configuration, host) {
     // says what it knows then. Its answers arrive in the order of the
     // questions: once it finds that nothing happened since it was asked
     // before, all answers until then have arrived and led to nothing new.
+    // An answer that is there before it is waited for comes back without the
+    // event loop, so those before it have to be handed over here.
     QVariantMap settle()
     {
         while (true) {
             const QVariantMap now = server();
+            deliver();
             const QVariant before = std::exchange(settledAt, now.value(QStringLiteral("happened")));
             if (before == settledAt)
                 return now;
@@ -1277,15 +1299,29 @@ void serverKnowsHowThingsStand()
         QVariantMap server = f.settle();
         while (Access::hurry(*f.group))
             server = f.settle();
-        const QString how = QStringLiteral(" after seed %1: %2").arg(seed).arg(story.join(QLatin1Char(' ')));
+        const auto standing = [](bool unwaited, const QString& entry, bool ready) {
+            return QStringLiteral("%1, %2 %3")
+                .arg(unwaited ? QStringLiteral("not waited for") : QStringLiteral("waited for"),
+                    entry.isEmpty() ? QStringLiteral("no entry") : entry,
+                    ready ? QStringLiteral("ready") : QStringLiteral("not ready"));
+        };
+        const bool ignored = stopped || f.group->ignoreWait();
+        // A seek kept for the film's start never lands without a core.
+        const bool ready = f.player->sessionActive() && !starting && !f.player->buffering() && !f.player->seeking();
+        const QString how = QStringLiteral(" after seed %1: %2\n  the server has: %3\n  it should be: %4%5")
+                                .arg(seed)
+                                .arg(story.join(QLatin1Char(' ')),
+                                    standing(server.value(QStringLiteral("ignored")).toBool(),
+                                        server.value(QStringLiteral("entry")).toString(),
+                                        server.value(QStringLiteral("ready")).toBool()),
+                                    standing(ignored, entries.at(index), ready),
+                                    stopped ? QStringLiteral(" (stopped, so the entry does not matter)") : QString());
         const auto check
             = [&](bool right, const QByteArray& message) { require(right, (message + how).toUtf8().constData()); };
         const QString mistaken = server.value(QStringLiteral("mistaken")).toString();
-        check(mistaken.isEmpty(), "no film is ready before it is open" + mistaken.toUtf8());
-        check(server.value(QStringLiteral("ignored")).toBool() == (stopped || f.group->ignoreWait()),
+        check(mistaken.isEmpty(), "no film is ready before it is open: " + mistaken.toUtf8());
+        check(server.value(QStringLiteral("ignored")).toBool() == ignored,
             "the server waits for this member if it should");
-        // A seek kept for the film's start never lands without a core.
-        const bool ready = f.player->sessionActive() && !starting && !f.player->buffering() && !f.player->seeking();
         if (!stopped)
             check(server.value(QStringLiteral("entry")) == entries.at(index)
                     && server.value(QStringLiteral("ready")).toBool() == ready,
