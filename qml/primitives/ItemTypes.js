@@ -37,6 +37,7 @@ const TYPE_ICONS = {
 }
 
 const WATCHABLE_TYPES = ["Movie", "Episode", "Video", "MusicVideo", "Series", "Season", "BoxSet"]
+const CONTAINER_TYPES = ["Series", "Season", "BoxSet"]
 
 // What the play queue takes: the same list as isPlayableItem in
 // src/media/MediaTypes.cpp. Live TV also needs its account to offer tuning.
@@ -55,6 +56,22 @@ function icon(type) {
 
 function supportsWatchedState(type) {
     return WATCHABLE_TYPES.indexOf(String(type || "")) >= 0
+}
+
+function isContainer(type) {
+    return CONTAINER_TYPES.indexOf(String(type || "")) >= 0
+}
+
+function unplayedCount(item) {
+    if (!item || item.tunable || !isContainer(item.itemType) || item.unplayedCount === undefined
+            || item.unplayedCount === null)
+        return -1
+    const count = Number(item.unplayedCount)
+    return Number.isFinite(count) && count >= 0 ? Math.floor(count) : -1
+}
+
+function unplayedLabel(count) {
+    return count > 99 ? "99+" : count > 0 ? String(count) : ""
 }
 
 // Whether the play queue takes this item. One from a model says so itself;
@@ -90,5 +107,14 @@ function progress(item) {
 }
 
 function isWatched(item) {
-    return Boolean(item) && !item.tunable && supportsWatchedState(item.itemType) && Boolean(item.played)
+    if (!item || item.tunable || !supportsWatchedState(item.itemType))
+        return false
+    if (isContainer(item.itemType)) {
+        if (Number(item.recursiveItemCount || 0) <= 0)
+            return false
+        const unplayed = unplayedCount(item)
+        if (unplayed >= 0)
+            return unplayed === 0
+    }
+    return Boolean(item.played)
 }

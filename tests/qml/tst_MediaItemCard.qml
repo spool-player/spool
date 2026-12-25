@@ -232,7 +232,54 @@ TestCase {
                                })
                     }
 
-                    // Played square card
+                    // Series with 3 episodes left (focused on TV, with MediaRow's focus outline)
+                    Primitives.MediaItemCard {
+                        id: focusedSeriesCard
+                        width: stage.posterW
+                        height: Math.round(width * 1.5) + Metrics.scaled(46)
+                        kind: "poster"
+                        focused: !stage.compact
+                        fallbackTint: "#2A3644"
+                        item: ({
+                                   "itemType": "Series",
+                                   "title": "Northern Line",
+                                   "year": 2024,
+                                   "recursiveItemCount": 12,
+                                   "unplayedCount": 3,
+                                   "played": false
+                               })
+
+                        Rectangle {
+                            visible: focusedSeriesCard.focused
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            height: focusedSeriesCard.focusOutlineHeight
+                            color: "transparent"
+                            radius: Math.max(0, Theme.radiusMedium - Theme.focusBorderWidth)
+                            border.width: Theme.focusBorderWidth
+                            border.color: Theme.accent
+                        }
+                    }
+
+                    // Narrow 120px poster with BOTH source pill and 99+ count
+                    Primitives.MediaItemCard {
+                        width: 120
+                        height: Math.round(width * 1.5) + Metrics.scaled(46)
+                        kind: "poster"
+                        badgeText: "Living Room Server"
+                        fallbackTint: "#F5F2EB"
+                        item: ({
+                                   "itemType": "Series",
+                                   "title": "Long Archive",
+                                   "year": 2025,
+                                   "recursiveItemCount": 140,
+                                   "unplayedCount": 120,
+                                   "played": false
+                               })
+                    }
+
+                    // Watched series (0 left -> tick)
                     Primitives.MediaItemCard {
                         width: stage.posterW
                         height: width + Metrics.scaled(46)
@@ -242,6 +289,24 @@ TestCase {
                                    "itemType": "Series",
                                    "title": "Winter Harbor",
                                    "year": 2021,
+                                   "recursiveItemCount": 12,
+                                   "unplayedCount": 0,
+                                   "played": true
+                               })
+                    }
+
+                    // Empty series reporting played (must show NO tick)
+                    Primitives.MediaItemCard {
+                        width: stage.posterW
+                        height: Math.round(width * 1.5) + Metrics.scaled(46)
+                        kind: "poster"
+                        fallbackTint: "#333842"
+                        item: ({
+                                   "itemType": "Series",
+                                   "title": "Empty Show",
+                                   "year": 2026,
+                                   "recursiveItemCount": 0,
+                                   "unplayedCount": 0,
                                    "played": true
                                })
                     }
@@ -306,8 +371,22 @@ TestCase {
                         showChevron: true
                         item: ({
                                    "itemType": "Series",
+                                   "title": "Northern Line",
+                                   "recursiveItemCount": 12,
+                                   "unplayedCount": 3,
+                                   "played": false
+                               })
+                    }
+
+                    Primitives.MediaListRow {
+                        Layout.fillWidth: true
+                        kind: "poster"
+                        showChevron: true
+                        item: ({
+                                   "itemType": "Series",
                                    "title": "Winter Harbor",
                                    "recursiveItemCount": 12,
+                                   "unplayedCount": 0,
                                    "played": true
                                })
                     }
@@ -466,6 +545,7 @@ TestCase {
                                                    "item": {
                                                        "itemType": supportedTypes[j],
                                                        "title": "Sample " + supportedTypes[j],
+                                                       "recursiveItemCount": 12,
                                                        "played": true
                                                    }
                                                })
@@ -784,6 +864,174 @@ TestCase {
                                                    }
                                                })
         compare(findByObjectName(audioRow, "mediaRowStateMark").visible, false)
+    }
+
+    function test_containerUnplayedCountAndEmptyContainers() {
+        const threeLeft = createTemporaryObject(cardComponent, testCase, {
+                                                    "item": {
+                                                        "itemType": "Series",
+                                                        "title": "Northern Line",
+                                                        "recursiveItemCount": 12,
+                                                        "unplayedCount": 3,
+                                                        "played": false
+                                                    }
+                                                })
+        compare(findByObjectName(threeLeft, "mediaCardStateBadge").visible, true)
+        compare(findByObjectName(threeLeft, "mediaCardStateLabel").visible, false)
+        compare(findByObjectName(threeLeft, "mediaCardStateCount").visible, true)
+        compare(findByObjectName(threeLeft, "mediaCardStateCount").text, "3")
+
+        const zeroLeft = createTemporaryObject(cardComponent, testCase, {
+                                                   "item": {
+                                                       "itemType": "Series",
+                                                       "title": "Finished Show",
+                                                       "recursiveItemCount": 12,
+                                                       "unplayedCount": 0,
+                                                       "played": false
+                                                   }
+                                               })
+        compare(findByObjectName(zeroLeft, "mediaCardStateBadge").visible, true)
+        compare(findByObjectName(zeroLeft, "mediaCardStateLabel").visible, true)
+        compare(findByObjectName(zeroLeft, "mediaCardStateCount").visible, false)
+
+        const manyLeft = createTemporaryObject(cardComponent, testCase, {
+                                                   "item": {
+                                                       "itemType": "Season",
+                                                       "title": "Season 1",
+                                                       "recursiveItemCount": 140,
+                                                       "unplayedCount": 120,
+                                                       "played": false
+                                                   }
+                                               })
+        compare(findByObjectName(manyLeft, "mediaCardStateCount").text, "99+")
+
+        const unknown = createTemporaryObject(cardComponent, testCase, {
+                                                  "item": {
+                                                      "itemType": "Series",
+                                                      "title": "Unknown Show",
+                                                      "recursiveItemCount": 12,
+                                                      "unplayedCount": -1,
+                                                      "played": false
+                                                  }
+                                              })
+        compare(findByObjectName(unknown, "mediaCardStateBadge").visible, false)
+
+        // Empty or wholly missing containers never show a watched tick.
+        for (const type of ["Series", "Season", "BoxSet"]) {
+            for (const count of [-1, 0]) {
+                const empty = createTemporaryObject(cardComponent, testCase, {
+                                                        "item": {
+                                                            "itemType": type,
+                                                            "title": "Empty " + type,
+                                                            "recursiveItemCount": 0,
+                                                            "unplayedCount": count,
+                                                            "played": true
+                                                        }
+                                                    })
+                compare(findByObjectName(empty, "mediaCardStateBadge").visible, false, "empty " + type
+                        + " with unplayedCount=" + count + " must not tick")
+            }
+        }
+
+        // Narrow 120px poster with both source pill and "99+" must not overlap.
+        const narrow = createTemporaryObject(cardComponent, testCase, {
+                                                 "width": 120,
+                                                 "height": 240,
+                                                 "kind": "poster",
+                                                 "badgeText": "Home Media Server",
+                                                 "item": {
+                                                     "itemType": "Series",
+                                                     "title": "Long Archive",
+                                                     "recursiveItemCount": 140,
+                                                     "unplayedCount": 120,
+                                                     "played": false
+                                                 }
+                                             })
+        waitForRendering(narrow)
+        const sourceBadge = findByObjectName(narrow, "mediaCardSourceBadge")
+        const stateBadge = findByObjectName(narrow, "mediaCardStateBadge")
+        verify(stateBadge.visible)
+        verify(!sourceBadge.visible || sourceBadge.x + sourceBadge.width < stateBadge.x,
+               "source pill must clear 99+ state pill on 120px poster")
+
+        // List row shows "3 of 12 left" and trailing "3", and tick when 0 left.
+        const seriesRow = createTemporaryObject(rowComponent, testCase, {
+                                                    "kind": "poster",
+                                                    "item": {
+                                                        "itemType": "Series",
+                                                        "title": "Northern Line",
+                                                        "recursiveItemCount": 12,
+                                                        "unplayedCount": 3,
+                                                        "played": false
+                                                    }
+                                                })
+        compare(seriesRow.subtitleText(), "3 of 12 left")
+        compare(findByObjectName(seriesRow, "mediaRowStateCount").visible, true)
+        compare(findByObjectName(seriesRow, "mediaRowStateCount").text, "3")
+        compare(findByObjectName(seriesRow, "mediaRowStateMark").visible, false)
+
+        const watchedSeriesRow = createTemporaryObject(rowComponent, testCase, {
+                                                           "kind": "poster",
+                                                           "item": {
+                                                               "itemType": "Series",
+                                                               "title": "Winter Harbor",
+                                                               "recursiveItemCount": 12,
+                                                               "unplayedCount": 0,
+                                                               "played": true
+                                                           }
+                                                       })
+        compare(watchedSeriesRow.subtitleText(), "12 items")
+        compare(findByObjectName(watchedSeriesRow, "mediaRowStateCount").visible, false)
+        compare(findByObjectName(watchedSeriesRow, "mediaRowStateMark").visible, true)
+
+        const emptyRow = createTemporaryObject(rowComponent, testCase, {
+                                                   "kind": "poster",
+                                                   "item": {
+                                                       "itemType": "Series",
+                                                       "title": "Empty Show",
+                                                       "recursiveItemCount": 0,
+                                                       "unplayedCount": 0,
+                                                       "played": true
+                                                   }
+                                               })
+        compare(findByObjectName(emptyRow, "mediaRowStateCount").visible, false)
+        compare(findByObjectName(emptyRow, "mediaRowStateMark").visible, false)
+
+        // Live model update switches a series delegate between count and tick without recreation.
+        const list = createTemporaryObject(dynamicListComponent, testCase)
+        waitForRendering(list)
+        const delegate = list.itemAtIndex(0)
+        const badge = findByObjectName(delegate, "mediaCardStateBadge")
+        const countLabel = findByObjectName(delegate, "mediaCardStateCount")
+        const tick = findByObjectName(delegate, "mediaCardStateLabel")
+        list.model.setRow(0, {
+                              "item": {
+                                  "movieId": "aaaaaaaa:s1",
+                                  "title": "Northern Line",
+                                  "itemType": "Series",
+                                  "recursiveItemCount": 12,
+                                  "unplayedCount": 1,
+                                  "played": false
+                              }
+                          })
+        compare(list.itemAtIndex(0), delegate)
+        compare(badge.visible, true)
+        compare(countLabel.visible, true)
+        compare(countLabel.text, "1")
+        compare(tick.visible, false)
+        list.model.setRow(0, {
+                              "item": {
+                                  "movieId": "aaaaaaaa:s1",
+                                  "title": "Northern Line",
+                                  "itemType": "Series",
+                                  "recursiveItemCount": 12,
+                                  "unplayedCount": 0,
+                                  "played": true
+                              }
+                          })
+        compare(list.itemAtIndex(0), delegate)
+        compare(countLabel.visible, false)
+        compare(tick.visible, true)
     }
 
     function test_captureVisualReviewScreenshots() {

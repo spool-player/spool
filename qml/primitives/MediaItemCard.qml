@@ -38,8 +38,12 @@ Item {
     readonly property real titleAvailableHeight: Math.max(0, height - art.height - Metrics.scaled(10) - metadataHeight)
     readonly property real effectiveProgress: !showWatchState ? 0 : progress >= 0 ? Math.min(1, progress) :
                                                                                     ItemTypes.progress(item)
-    // The bar says it while something is under way; the tick says it after.
-    readonly property bool watchedMarkShown: showWatchState && effectiveProgress <= 0 && ItemTypes.isWatched(item)
+    // The bar says it while something is under way; the count or tick says the rest.
+    readonly property string unplayedLabel: showWatchState && effectiveProgress <= 0 ? ItemTypes.unplayedLabel(
+                                                                                           ItemTypes.unplayedCount(
+                                                                                               item)) : ""
+    readonly property bool watchedMarkShown: showWatchState && effectiveProgress <= 0 && unplayedLabel.length === 0
+                                             && ItemTypes.isWatched(item)
     readonly property bool artworkReady: art.artworkReady
     readonly property real focusOutlineHeight: Math.min(height - Metrics.scaled(6), (metadataLabel.visible
                                                                                      ? metadataLabel.y
@@ -149,17 +153,31 @@ Item {
         anchors.top: art.top
         anchors.margins: Metrics.scaled(8)
         overlay: true
-        visible: root.watchedMarkShown
-        height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
-        width: height
+        visible: root.watchedMarkShown || root.unplayedLabel.length > 0
+        height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight, stateCount.implicitHeight) + Metrics.scaled(10)
+        width: root.unplayedLabel.length > 0 ? Math.max(height, Math.ceil(stateCount.implicitWidth) + Metrics.scaled(
+                                                            14)) : height
 
         MaterialIcon {
             id: stateMark
             objectName: "mediaCardStateLabel"
             anchors.centerIn: parent
+            visible: root.watchedMarkShown
             name: "check"
             iconSize: sourceBadge.iconSize
             iconColor: Theme.textPrimary
+        }
+
+        AppText {
+            id: stateCount
+            objectName: "mediaCardStateCount"
+            anchors.centerIn: parent
+            visible: root.unplayedLabel.length > 0
+            text: root.unplayedLabel
+            color: Theme.textPrimary
+            font.pixelSize: Metrics.metaSizePx
+            font.weight: Font.DemiBold
+            maximumLineCount: 1
         }
     }
 
