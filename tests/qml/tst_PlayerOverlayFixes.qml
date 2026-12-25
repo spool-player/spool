@@ -1677,6 +1677,12 @@ TestCase {
             for (const tv of [false, true]) {
                 const name = tv ? "sleep-tv-1920x1080" : "sleep-phone-412x915"
                 capture(name, tv ? 1920 : 412, tv ? 1080 : 915, 100, tv, !tv, ov => ov.openMenu("sleep"))
+                capture(name + "-end", tv ? 1920 : 412, tv ? 1080 : 915, 100, tv, !tv, ov => {
+                    ov.openMenu("sleep")
+                    waitForRendering(ov)
+                    for (let i = 1; i < ov.menuOptions.length; ++i)
+                        verify(ov.routeKey(Qt.Key_Down, "press", false))
+                })
                 app.setSleepTimerMinutes(240)
                 capture(name + "-running", tv ? 1920 : 412, tv ? 1080 : 915, 100, tv, !tv, ov => ov.openMenu("sleep"))
                 app.setSleepTimerMinutes(0)
