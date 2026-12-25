@@ -648,6 +648,9 @@ TestCase {
 
     function test_expiredWhileHidden() {
         const view = form()
+        // Only the polls below count, however long a round takes.
+        findChild(view, "signInCodePoll").interval = 3600000
+        let asked = Date.now()
         view.startCode()
         tryCompare(view, "code", "000001")
         provider.pollError = "http_404"
@@ -655,10 +658,10 @@ TestCase {
         // A late first poll must also break a run of immediate rejections.
         for (const age of [31000, 31000, 2000, 31000, 2000]) {
             const expected = provider.starts + 1
-            const remaining = view.firstPollUntil - Date.now()
-            verify(remaining > 25000 && remaining <= 30000)
+            verify(view.firstPollUntil >= asked + 30000 && view.firstPollUntil <= Date.now() + 30000)
             view.visible = false
-            view.firstPollUntil -= age
+            asked = Date.now()
+            view.firstPollUntil = asked + 30000 - age
             view.visible = true
             view.pollCode()
             tryCompare(provider, "starts", expected)
