@@ -1550,6 +1550,14 @@ QFuture<bool> DatabaseManager::updateSetting(
     return future;
 }
 
+std::optional<QString> DatabaseManager::savedNow(const QString& key)
+{
+    QVariantMap values;
+    if (m_worker && m_thread.isRunning())
+        QMetaObject::invokeMethod(m_worker, [&] { values = m_worker->values({ key }); }, Qt::BlockingQueuedConnection);
+    return values.isEmpty() ? std::nullopt : std::optional(values.value(key).toString());
+}
+
 void DatabaseManager::flush()
 {
     if (m_worker && m_thread.isRunning())

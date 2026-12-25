@@ -556,6 +556,10 @@ private:
     // By account, what this window last read from the credential store or put
     // there. Only the credential thread uses it.
     std::shared_ptr<QHash<QString, QString>> m_storedSecrets = std::make_shared<QHash<QString, QString>>();
+    // Under the lock all windows share, on m_credentialPool: `work` learns who is
+    // on the saved account list, none when that cannot be read. False without
+    // the lock.
+    bool withCredentials(const std::function<void(const std::optional<QSet<QString>>& listed)>& work);
     QThreadPool m_credentialPool;
 };
 

@@ -24,6 +24,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QMetaObject>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -448,6 +449,14 @@ namespace {
         return QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Compact));
     }
 
+    // `now` with what another window renewed in `saved` since this one held `before`.
+    QString changedSecret(const QString& saved, const QString& before, const QString& now)
+    {
+        const auto body = [](const QString& text) { return QJsonDocument::fromJson(text.toUtf8()).object(); };
+        const auto held = body(saved);
+        return held.isEmpty() ? now : secretOf(SavedChanges::apply(held, body(before), body(now)).toVariantMap());
+    }
+
     // Makes in the saved list what changed here between `before`, as this
     // window last read or saved it, and `after`. The rest is another window's:
     // a viewer removed there stays removed unless they signed in here again.
@@ -798,11 +807,27 @@ void ProviderRegistry::finishRemoval(const QString& id, bool starting)
         return;
     Async::background(
         [this, id, done] {
-            if (CredentialStore::remove(id) && done)
-                QMetaObject::invokeMethod(
-                    this, [this, id] { m_database->finishAccountRemoval(id, false, true); }, Qt::QueuedConnection);
+            withCredentials([&](const auto& listed) {
+                if (!(listed && listed->contains(id)) && CredentialStore::remove(id) && done)
+                    QMetaObject::invokeMethod(
+                        this, [this, id] { m_database->finishAccountRemoval(id, false, true); }, Qt::QueuedConnection);
+            });
         },
         &m_credentialPool);
+}
+
+bool ProviderRegistry::withCredentials(const std::function<void(const std::optional<QSet<QString>>& listed)>& work)
+{
+    QLockFile lock(m_database->stateDirectory() + QStringLiteral("/credentials.lock"));
+    lock.setStaleLockTime(0);
+    // A keyring can take seconds. A full disk or a folder that cannot be written
+    // keeps every window from a lock, and must not cost a renewed sign-in.
+    if (!lock.tryLock(30000) && lock.error() == QLockFile::LockFailedError)
+        return false;
+    const auto list = m_database->savedNow(kAccountsKey);
+    work(list ? std::optional(rowIds(QJsonDocument::fromJson(list->toUtf8())[QStringLiteral("accounts")].toArray()))
+              : std::nullopt);
+    return true;
 }
 
 QSet<QString> ProviderRegistry::keptAccountIds() const
@@ -1831,19 +1856,19 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
         [before = m_savedList, list, signedIn = m_signedIn, named](
             const QString& stored) { return changedAccountList(stored, *before, list, signedIn, *named); },
         removal);
-    // The credential store follows the account list, never leads it: only
-    // once the list is committed is a credential saved for an account it
-    // adds or removed for one it drops. A list that was not saved (the disk
-    // filled, the session saves nothing) leaves the credentials of the
-    // accounts durable state holds, and lets those take a new secret.
+    // The credential store follows the account list, never leads it: once
+    // this save has run, a credential goes to an account that is on the saved
+    // list at that moment, and is removed for one that is not. So a list that
+    // was not saved (the disk filled, the session saves nothing) still lets
+    // the accounts durable state holds take a new secret.
     // Runs where saved finishes, on the database thread, in commit order;
     // the destructor flushes the database before this pool goes.
     // The caller gets the commit's own answer, which nothing done about the
     // credentials can change: a removal acts on what the list now says.
     const QPointer<ProviderRegistry> guard(this);
     saved.then(QtFuture::Launch::Sync,
-        [this, guard, credentials, before = m_savedList, list, named, secrets, removal, stored = m_savedAccountIds,
-            signedIn = m_signedIn](QFuture<bool> result) {
+        [this, guard, credentials, before = m_savedList, list, named, secrets, removal, signedIn = m_signedIn](
+            QFuture<bool> result) {
             const bool committed = result.result();
             if (committed)
                 *before = list;
@@ -1861,34 +1886,42 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
                     Qt::QueuedConnection);
             if (!credentials)
                 return;
-            QHash<QString, QString> saving = secrets;
             // The transaction also found earlier sign-ins in damaged copies.
             const QStringList removing = committed && removal ? removal->ids : QStringList {};
-            saving.removeIf([&held = committed ? *named : stored](
-                                QHash<QString, QString>::iterator entry) { return !held.contains(entry.key()); });
-            if (saving.isEmpty() && removing.isEmpty())
+            if (secrets.isEmpty() && removing.isEmpty())
                 return;
             // One thread, so saves land in the order they were made.
             Async::background(
-                [this, guard, saving, removing, signedIn, known = m_storedSecrets] {
+                [this, guard, saving = secrets, removing, signedIn, known = m_storedSecrets]() mutable {
+                    saving.removeIf([&](QHash<QString, QString>::iterator entry) {
+                        return known->value(entry.key()) == entry.value() && !signedIn.contains(entry.key());
+                    });
+                    if (saving.isEmpty() && removing.isEmpty())
+                        return;
                     QStringList succeeded;
                     QStringList failed;
-                    for (auto it = saving.cbegin(); it != saving.cend(); ++it) {
-                        // Another window may have renewed one unchanged here.
-                        if (known->value(it.key()) == it.value() && !signedIn.contains(it.key()))
-                            continue;
-                        if (CredentialStore::save(it.key(), it.value())) {
-                            known->insert(it.key(), it.value());
-                            succeeded.append(it.key());
-                        } else {
-                            known->remove(it.key());
-                            failed.append(it.key());
+                    const bool locked = withCredentials([&](const auto& listed) {
+                        for (auto it = saving.cbegin(); it != saving.cend(); ++it) {
+                            if (listed ? !listed->contains(it.key()) : !known->contains(it.key()))
+                                continue;
+                            const auto stored
+                                = signedIn.contains(it.key()) ? QString() : CredentialStore::load(it.key());
+                            const auto secret = changedSecret(stored, known->value(it.key()), it.value());
+                            if (CredentialStore::save(it.key(), secret)) {
+                                known->insert(it.key(), it.value());
+                                succeeded.append(it.key());
+                            } else {
+                                failed.append(it.key());
+                            }
                         }
-                    }
-                    for (const QString& id : removing) {
-                        known->remove(id);
-                        CredentialStore::remove(id);
-                    }
+                        for (const QString& id : removing) {
+                            known->remove(id);
+                            if (!listed || !listed->contains(id))
+                                CredentialStore::remove(id);
+                        }
+                    });
+                    if (!locked)
+                        failed = saving.keys();
                     if (succeeded.isEmpty() && failed.isEmpty())
                         return;
                     QMetaObject::invokeMethod(

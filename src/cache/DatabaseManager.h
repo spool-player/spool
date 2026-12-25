@@ -116,6 +116,8 @@ public:
     QFuture<bool> updateSetting(const QString& key, SettingChange change, std::shared_ptr<AccountRemoval> removal = {});
     // One transaction; a key in `changes` is saved as updateSetting would.
     QCoro::Task<void> saveSettings(QVariantMap serializedValues, SettingChanges changes = {});
+    // Blocking, for worker threads: what is saved now, null when it cannot be read.
+    std::optional<QString> savedNow(const QString& key);
     // Returns once every write queued so far has run.
     void flush();
 
