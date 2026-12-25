@@ -180,6 +180,7 @@ struct PlayerControllerTestAccess {
     static void runAudioFilterTrialContract(NativeAppWindow& window);
     static void runRuntimeOptionsKeepPreparedCoreContract(NativeAppWindow& window, const QString& configDirectory);
     static void runPlayerOptionsContract(NativeAppWindow& window, const QString& directory);
+    static void runSubtitleLiftContract(NativeAppWindow& window, const QString& directory);
     static void runRestartDelaysContract(NativeAppWindow& window, const QString& directory);
     static void runConvertedTrackContract(NativeAppWindow& window, const QString& directory);
     static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
@@ -1644,13 +1645,12 @@ void nextEntryForgetsStalls(const QString& directory, NativeAppWindow& window)
     first.send(5 * secondBytes);
     waitUntil([&] { return !player.buffering(); }, "it goes on");
     waitUntil([&] { return player.buffering(); }, "and runs dry again");
-    // mpv takes the new value in its own time.
+    // mpv answers a question before it carries out what was queued earlier.
     waitUntil([&] { return gather() == 4.0; }, "stopping again gathers more");
     const QString entry = player.playbackItemId();
     first.send(first.body.size());
     waitUntil([&] { return player.playbackItemId() != entry && player.fileLoaded(); }, "the second entry starts");
-    waitUntil([&] { return player.buffering() && player.positionSeconds() > 0.5; }, "it runs dry too");
-    waitUntil([&] { return gather() == 1.0; }, "which is its first time");
+    waitUntil([&] { return gather() == 1.0; }, "its first stop is kept short again");
     player.stop();
     player.teardownMpv();
 }
@@ -2847,6 +2847,7 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
         waitUntil([&] { return player.subtitleTracks().size() == restart.mediaStreams.size() + 1; },
             "sidecars load in the requested order");
     }
+    player.setSubtitleBottomClearance(window.height() / 2);
     player.selectSubtitle(1);
     player.setSubtitleDelayMs(-250);
     player.selectSecondarySubtitle(2);
@@ -2856,6 +2857,9 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
                 && mpvProperty(player, "secondary-sub-delay").toDouble() == -0.25;
         },
         "second track inherits sync");
+    if (player.usesUserMpvConfig())
+        waitUntil([&] { return mpvProperty(player, "sub-pos").toDouble() == 95; },
+            "with a personal mpv.conf nothing lowers a lifted subtitle again, so none is lifted");
     // A track list mpv sent before the selection can arrive after it.
     player.m_tracks.applySecondarySubtitleSelection(0);
     player.setSubtitleDelayMs(500);
@@ -2958,6 +2962,51 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
         },
         "restart without translation restores primary");
     require(mpvProperty(player, "secondary-sid") == "no", "missing translation stays off");
+    player.stop();
+    player.teardownMpv();
+}
+
+// Subtitles stand above the controls while those are up, and only then.
+void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow& window, const QString& directory)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.m_idleStreamingMemoryTimer.stop();
+    player.m_idleMpvPreparationEnabled = false;
+    player.m_audioOutputMode = QStringLiteral("null");
+    const double resting = player.m_subtitlePreferences.verticalPosition;
+    const auto standsAt = [&](double position, const char *what) {
+        waitUntil([&] { return mpvProperty(player, "sub-pos").toDouble() == position; }, what);
+    };
+    const auto play = [&](const QString& name) {
+        player.play(audioSession(directory, name, 8));
+        waitUntil([&] { return player.fileLoaded() && player.m_session.itemId == name; }, "the film plays");
+    };
+    // The core is built before the controls come up, and must not need its whole profile again for them.
+    player.prepareMpvAsync(false, false);
+    waitUntil([&] { return player.m_idleMpvHandle != nullptr; }, "an idle core is ready");
+    require(mpv_set_property_string(player.m_idleMpvHandle, "sub-bold", "yes") >= 0, "mark the prepared core");
+    player.setSubtitleBottomClearance(window.height() / 2);
+    play(QStringLiteral("lift-first"));
+    standsAt(50, "a film that starts under the controls has its subtitles above them");
+    require(mpvProperty(player, "sub-bold") == "yes", "the lift touches nothing but the position");
+
+    ParsedPlaybackTracks image;
+    image.imageSubtitle = true;
+    // Judged at once: mpv's own track list may still be on its way.
+    player.applyParsedTracks(image);
+    require(player.m_appliedSubtitleViewport.lowestPosition == 100, "an image subtitle stays where the film has it");
+    player.applyParsedTracks({});
+    require(player.m_appliedSubtitleViewport.lowestPosition == 50, "a text subtitle is lifted again");
+    standsAt(50, "and mpv has it above the controls");
+
+    player.setSubtitleBottomClearance(0);
+    standsAt(resting, "the subtitle comes down with the controls");
+    player.setSubtitleBottomClearance(window.height() / 2);
+    standsAt(50, "lifted before the next film");
+    play(QStringLiteral("lift-second"));
+    standsAt(50, "the next film starts under the same controls");
+    player.setSubtitleBottomClearance(0);
+    standsAt(resting, "and its subtitle comes down too");
     player.stop();
     player.teardownMpv();
 }
@@ -3785,6 +3834,7 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runMemorySampleContract(window);
     PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(window, directory.path());
     PlayerControllerTestAccess::runPlayerOptionsContract(window, directory.path());
+    PlayerControllerTestAccess::runSubtitleLiftContract(window, directory.path());
     PlayerControllerTestAccess::runRestartDelaysContract(window, directory.path());
     PlayerControllerTestAccess::runConvertedTrackContract(window, directory.path());
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)

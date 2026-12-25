@@ -14,6 +14,9 @@ Item {
     property bool playbackNotice: false
     property bool retryInPlayer: false
     property var fallbackTarget: null
+    // The page on screen, and whether the player hides it.
+    property var page: null
+    property bool pageCovered: false
     property bool actionFocused: retryActionVisible
     readonly property bool retryActionVisible: playbackNotice && actionText.length > 0
     property var app: typeof App !== "undefined" ? App : null
@@ -162,8 +165,16 @@ Item {
     }
 
     function dismissPageErrors() {
-        pending = pending.filter(entry => !entry.pageScoped)
-        if (message.length > 0 && pageScoped) {
+        dismissErrors(entry => entry.pageScoped)
+    }
+
+    function dismissErrors(superseded) {
+        pending = pending.filter(entry => !superseded(entry))
+        if (message.length > 0 && !actionText && superseded({
+                                                                "text": message,
+                                                                "isError": isError,
+                                                                "pageScoped": pageScoped
+                                                            })) {
             timer.stop()
             message = ""
             isError = false
@@ -184,6 +195,17 @@ Item {
         }
         function onPageErrorToast(message) {
             root.show(message, 0, true, true)
+        }
+    }
+
+    // A source reports a failure just before the page shows it: that toast goes
+    // as the page's message comes up. Coming back to the page is no new failure.
+    Connections {
+        target: root.page
+        ignoreUnknownSignals: true
+        function onLoadErrorTextChanged() {
+            if (!root.pageCovered)
+                root.dismissErrors(entry => entry.isError && entry.text === root.page.loadErrorText)
         }
     }
 

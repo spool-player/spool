@@ -1,3 +1,4 @@
+import QtCore as Core
 import QtQuick
 import QtQuick.Window
 import QtTest
@@ -551,6 +552,249 @@ TestCase {
         choice.dismissed()
         // The focus is on the bar now, so what the viewer picked gets through.
         tryCompare(shell, "fileInputBlocked", false)
+    }
+
+    // Hidden, and takes the focus back whenever it loses it.
+    Component {
+        id: insistentComponent
+        FocusScope {
+            property int taken: 0
+            visible: false
+            onActiveFocusChanged: if (activeFocus) {
+                                      ++taken
+                                  } else {
+                                      Qt.callLater(forceActiveFocus)
+                                  }
+        }
+    }
+    function focusItem() {
+        return testCase.Window.window.activeFocusItem
+    }
+    function inShell(item) {
+        for (let up = item; up; up = up.parent) {
+            if (up === shellLoader.item)
+                return true
+        }
+        return false
+    }
+
+    // Whatever took the focus out of the shell, the next key counts again.
+    function test_focusAboveTheShellComesBack_data() {
+        return [
+                    {
+                        tag: "keys in use",
+                        keyboard: true
+                    },
+                    {
+                        tag: "touch in use",
+                        keyboard: false
+                    }
+                ]
+    }
+    function test_focusAboveTheShellComesBack(data) {
+        const shell = openShell(false)
+        shell.pushRoute("settings")
+        tryVerify(() => shell.activePage && shell.activePage.activeFocus)
+        Metrics.keyboardFocusActive = data.keyboard
+        // What a closing popup does when it has nothing to return to.
+        shellLoader.focus = false
+        verify(!inShell(focusItem()))
+        tryCompare(shell, "activeFocus", true)
+        keyClick(Qt.Key_Back)
+        compare(Router.route, "home")
+        shellLoader.focus = Qt.binding(() => shellLoader.active)
+    }
+
+    // A menu gives the focus back to where it came from, also when another
+    // page has taken over by then.
+    function test_focusLeavesAHiddenPage() {
+        const shell = openShell(false)
+        const stack = findChild(shell, "shellRouteStack")
+        const home = shell.activePage
+        shell.pushRoute("settings")
+        tryVerify(() => shell.activePage !== home && shell.activePage.activeFocus)
+        verify(!home.visible)
+        home.forceActiveFocus()
+        verify(!shell.activePage.activeFocus)
+        tryVerify(() => shell.activePage.activeFocus && focusItem().visible)
+        verify(stack.activeFocus)
+    }
+
+    function test_aHiddenItemThatInsistsKeepsNoKeyFromTheShell() {
+        const shell = openShell(false)
+        shell.pushRoute("settings")
+        tryVerify(() => shell.activePage && shell.activePage.activeFocus)
+        const insistent = createTemporaryObject(insistentComponent, shell)
+        insistent.forceActiveFocus()
+        wait(100)
+        verify(insistent.taken <= 3, "taken " + insistent.taken + " times")
+        keyClick(Qt.Key_Back)
+        compare(Router.route, "home")
+        insistent.destroy()
+    }
+
+    // Accounts begins without a history when nobody is watching any more.
+    function test_backLeavesAPageWithoutHistory() {
+        const shell = openShell(false)
+        Router.reset("settings")
+        tryVerify(() => shell.activePage && shell.activePage.activeFocus)
+        compare(Router.canPop, false)
+        keyClick(Qt.Key_Back)
+        compare(Router.route, "home")
+    }
+
+    // Settings on a computer. Tests that open a file dialog need Qt's own,
+    // which is all there is on Linux without a desktop portal.
+    function openDesktopSettings() {
+        const shell = openShell(false)
+        Spool.Platform.isTV = false
+        Spool.Platform.hasDesktopPointer = true
+        shell.pushRoute("settings")
+        tryVerify(() => shell.fileDropDialog && shell.activePage && shell.activePage.activeFocus)
+        return shell
+    }
+    function openFileDialog(shell) {
+        keyClick(Qt.Key_O, Qt.ControlModifier)
+        const dialog = Array.from(shell.fileDropDialog.children).find(child => child.item?.backKey !== undefined).item
+        verify(dialog.visible)
+        // Whatever wants the focus back asks for it a turn later.
+        wait(0)
+        verify(focusItem() && !inShell(focusItem()), "the dialog keeps the keys")
+        return dialog
+    }
+
+    function test_theFileDialogKeepsTheKeysDuringPlayback() {
+        if (Qt.platform.os !== "linux")
+            skip("Others open the system's dialog")
+        const shell = openDesktopSettings()
+        try {
+            Player.sessionActive = true
+            Player.visible = true
+            tryVerify(() => shell.playerExpanded && shell.activeTarget?.overlay && shell.activeTarget.activeFocus)
+            const surface = shell.activeTarget
+            shell.activePage.forceActiveFocus()
+            tryCompare(surface, "activeFocus", true, 5000, "a page behind the player does not get the keys")
+            const dialog = openFileDialog(shell)
+            keyClick(Qt.Key_Escape)
+            tryCompare(dialog, "visible", false)
+            tryCompare(surface, "activeFocus", true)
+            compare(shell.playerExpanded, true, "that Back was the dialog's")
+        } finally {
+            Player.visible = false
+            Player.sessionActive = false
+        }
+    }
+
+    function test_aBackAcrossTheFileDialogCountsOnce() {
+        if (Qt.platform.os !== "linux")
+            skip("Others open the system's dialog")
+        const shell = openDesktopSettings()
+        openFileDialog(shell)
+        keyPress(Qt.Key_Escape)
+        tryCompare(shell, "activeFocus", true)
+        keyClick(Qt.Key_Shift)
+        keyRelease(Qt.Key_Escape)
+        compare(Router.route, "settings", "the dialog's Back ends with its release")
+
+        shell.pushRoute("settingsSync")
+        tryVerify(() => shell.activePage?.advancedExpanded === false && shell.activePage.activeFocus)
+        // Back at once, with the page still about to choose its first row.
+        keyPress(Qt.Key_Escape)
+        wait(0)
+        verify(shell.activePage.activeFocus, "the page that left does not take the focus back")
+        const dialog = openFileDialog(shell)
+        keyRelease(Qt.Key_Escape)
+        dialog.reject()
+        tryCompare(shell, "activeFocus", true)
+        keyClick(Qt.Key_Escape)
+        compare(Router.route, "home", "the next Back is a new one")
+    }
+
+    // Its menu would run what it offered there on the new page.
+    QtObject {
+        id: homeRow
+        property int moved: 0
+        function beginMoveById(libraryId) {
+            ++moved
+        }
+    }
+    function test_theItemMenuGoesWithItsPage() {
+        const shell = openShell(false)
+        shell.openLibraryMenu({
+                                  libraryId: "den:films",
+                                  name: "Films"
+                              }, null, {
+                                  row: homeRow
+                              })
+        compare(shell.itemMenuOpen, true)
+        keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        compare(Router.route, "settings")
+        compare(shell.itemMenuOpen, false)
+        tryVerify(() => shell.activePage.activeFocus && focusItem().visible)
+        keyClick(Qt.Key_Return)
+        wait(0)
+        compare(homeRow.moved, 0)
+    }
+
+    // OK acts on its release here, and only where it went down.
+    function test_aHeldOkStaysWithItsButton() {
+        const shell = openDesktopSettings()
+        failOnWarning(/'activate' of null/)
+        function openChoice() {
+            findChild(shell, "shellNavigationBar").openFilesRequested()
+            tryVerify(() => focusItem()?.activatesOnRelease === true)
+            return shell.activeTarget
+        }
+        const menu = openChoice()
+        keyPress(Qt.Key_Return)
+        keyClick(Qt.Key_Down)
+        keyRelease(Qt.Key_Return)
+        compare(menu.stage, "choice", "the other row was not chosen")
+        keyClick(Qt.Key_Up)
+        keyPress(Qt.Key_Return)
+        keyClick(Qt.Key_Space)
+        compare(menu.stage, "choice", "OK is still down")
+        keyClick(Qt.Key_Escape)
+        compare(menu.stage, "")
+        keyRelease(Qt.Key_Return)
+        verify(inShell(focusItem()))
+
+        const folder = Downloads.destination
+        Downloads.setDestination(Core.StandardPaths.writableLocation(Core.StandardPaths.TempLocation))
+        const chosen = Downloads.destination
+        verify(chosen !== folder)
+        shell.openDownloads("", null, true)
+        tryVerify(() => focusItem()?.activatesOnRelease === true)
+        keyPress(Qt.Key_Return)
+        keyClick(Qt.Key_Right)
+        keyRelease(Qt.Key_Return)
+        compare(Downloads.destination, chosen, "the folder was not reset")
+        Downloads.resetDestination()
+    }
+
+    function test_theFileDialogGivesTheKeyboardBack() {
+        if (Qt.platform.os !== "linux")
+            skip("Others open the system's dialog")
+        const shell = openDesktopSettings()
+        for (const key of [Qt.Key_Escape, Qt.Key_Back, Qt.Key_Escape]) {
+            openFileDialog(shell)
+            keyClick(key)
+            tryCompare(shell, "activeFocus", true)
+            compare(Router.route, "settings", "that Back was the dialog's")
+        }
+        // A held OK would go on to open the first file there.
+        findChild(shell, "shellNavigationBar").openFilesRequested()
+        tryCompare(shell, "activeTarget", findChild(shell, "openChoice").parent.parent)
+        tryVerify(() => focusItem().activatesOnRelease !== undefined)
+        keyPress(Qt.Key_Return)
+        verify(inShell(focusItem()), "nothing opens before the key is up")
+        keyRelease(Qt.Key_Return)
+        tryVerify(() => !inShell(focusItem()))
+        keyClick(Qt.Key_Escape)
+        tryCompare(shell, "activeFocus", true)
+        InputKeys.focus(shell.activePage)
+        keyClick(Qt.Key_Escape)
+        compare(Router.route, "home", "and this one is the page's")
     }
 
     // Folded into More on a narrow screen, Open is a row of a menu, and an

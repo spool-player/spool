@@ -40,6 +40,7 @@ public:
     Q_INVOKABLE void setImmersive(bool) { }
     Q_INVOKABLE void setScreenBrightness(qreal) { }
     Q_INVOKABLE void goHome() { }
+    Q_INVOKABLE void setMenuItem(const QVariant&) { }
     // Closing the dialog, as AppController does; the test opens it.
     Q_INVOKABLE void dismissPlayProblem()
     {
@@ -217,6 +218,7 @@ public:
         placeholders->insert("playbackStarting", false);
         placeholders->insert("playProblem", QVariantMap {});
         placeholders->insert("pagesLeft", 0);
+        placeholders->insert("menuItem", QVariantMap {});
         placeholders->insert("startingPlayItemId", QString());
         placeholders->insert("signIns", QStringList {});
         placeholders->insert("visible", false);
@@ -235,7 +237,7 @@ public:
         context->setContextProperty("ProviderCapabilities", new Spool::ProviderCapabilities(this));
         context->setContextProperty("Router", new Spool::RouterController(QStringLiteral("settingsSync"), this));
         for (const auto *name :
-            { "Player", "Store", "App", "Group", "NativeWindow", "PlayQueue", "Browse", "TlsTrust" })
+            { "Player", "Store", "App", "Group", "NativeWindow", "PlayQueue", "Browse", "TlsTrust", "ItemState" })
             context->setContextProperty(name, placeholders);
     }
     Q_INVOKABLE QVariantMap stats(QString identity) const

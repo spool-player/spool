@@ -247,7 +247,8 @@ Item {
         id: backButton
         objectName: "playerBackButton"
         readonly property bool focused: root.overlay.isControlsActive() && root.overlay.focusZone === "back"
-        readonly property bool highlighted: focused || backHover.hovered
+        readonly property bool highlighted: focused || (!root.overlay.modalOpen && backHover.hovered
+                                                        && Metrics.pointerActive)
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.margins: hud.compactHud ? Metrics.pageMarginPx : root.dp(40)

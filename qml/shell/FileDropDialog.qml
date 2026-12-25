@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import "../theme"
 import "../primitives"
+import "../pages"
 
 FocusScope {
     id: root
@@ -263,7 +264,7 @@ FocusScope {
     Loader {
         id: filePicker
         active: false
-        sourceComponent: FileDialog {
+        sourceComponent: DesktopFileDialog {
             title: "Open files or Spool provider packages (.szo)"
             fileMode: FileDialog.OpenFiles
             nameFilters: ["All files (*)"]

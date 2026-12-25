@@ -124,6 +124,15 @@ namespace {
         return codec.toUpper();
     }
 
+    // The codecs mpv draws as pictures (sub/sd_lavc.c).
+    bool isImageSubtitle(const QString& codec)
+    {
+        static const QStringList codecs { QStringLiteral("hdmv_pgs_subtitle"), QStringLiteral("dvd_subtitle"),
+            QStringLiteral("dvb_subtitle"), QStringLiteral("dvb_teletext"), QStringLiteral("xsub"),
+            QStringLiteral("arib_caption") };
+        return codecs.contains(codec);
+    }
+
     QString cleanTrackTitle(QString title)
     {
         title = title.trimmed();
@@ -374,9 +383,9 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
             const QString title = cleanTrackTitle(nodeString(mapValue(track, "title")));
             const bool forced = nodeFlag(mapValue(track, "forced"));
             const bool external = nodeFlag(mapValue(track, "external"));
+            const QString codec = nodeString(mapValue(track, "codec"));
 
-            result.subtitleLabels.push_back(
-                subtitleLabel(language, title, nodeString(mapValue(track, "codec")), forced, external, id));
+            result.subtitleLabels.push_back(subtitleLabel(language, title, codec, forced, external, id));
             result.subtitleFiles.push_back(external ? nodeString(mapValue(track, "external-filename")) : QString());
             result.subtitleIds.push_back(id);
             appendTrackPreference(result.subtitlePreferences, nodeString(mapValue(track, "lang")), title, forced);
@@ -388,10 +397,12 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
             }
             if (nodeFlag(mapValue(track, "selected"))) {
                 // Both tracks are selected. Their order in the file is unrelated to their role.
-                if (nodeInt(mapValue(track, "main-selection")) == 1)
+                if (nodeInt(mapValue(track, "main-selection")) == 1) {
                     result.secondarySubtitleIndex = result.subtitleIds.size() - 1;
-                else
+                } else {
                     result.selectedSubtitleIndex = result.subtitleIds.size() - 1;
+                    result.imageSubtitle = isImageSubtitle(codec);
+                }
             }
         } else if (type == QStringLiteral("audio")) {
             const QString language = prettyLanguage(nodeString(mapValue(track, "lang")));

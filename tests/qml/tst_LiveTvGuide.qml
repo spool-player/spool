@@ -257,6 +257,8 @@ TestCase {
         const empty = findChild(page, "liveTvEmpty")
         verify(placeholder && retry && empty)
         verify(placeholder.visible)
+        verify(page.loadErrorText.length > 0)
+        compare(placeholder.detail, page.loadErrorText)
         verify(!empty.visible)
         tryVerify(() => retry.activeFocus)
         const before = liveTv.refreshCalls
@@ -817,6 +819,53 @@ TestCase {
             verify(watchButton.visible)
             Screens.save(testCase, page, "programme-" + size.name)
             verify(page.back())
+            page.destroy()
+            wait(0)
+        }
+    }
+
+    function test_selectedProgrammeProgressClearsTimeText() {
+        for (const size of [
+                 {
+                     width: 400,
+                     height: 920,
+                     touch: false
+                 },
+                 {
+                     width: 850,
+                     height: 760,
+                     touch: false
+                 },
+                 {
+                     width: 1280,
+                     height: 800,
+                     touch: false
+                 },
+                 {
+                     width: 1920,
+                     height: 1080,
+                     touch: false
+                 }
+             ]) {
+            openGuide(size)
+            ThemeModule.Metrics.keyboardFocusActive = true
+            page.focusEntry()
+            waitForRendering(page)
+            const bars = findAllByObjectName(page, "programmeElapsed", [])
+            const focusedBar = bars.find(bar => bar.visible && bar.parent && bar.color === ThemeModule.Theme.accentText)
+            verify(focusedBar, "focused on-now programme bar visible at " + size.width + "x" + size.height)
+            const cell = focusedBar.parent
+            const copy = findChild(cell, "guideCellCopy")
+            verify(copy && copy.visible && copy.children.length >= 2)
+            const timeLabel = copy.children[1]
+            const copyBottom = copy.mapToItem(cell, 0, copy.height).y
+            const timeBottom = timeLabel.mapToItem(cell, 0, timeLabel.height).y
+            verify(copyBottom <= focusedBar.y, "programme copy box overlaps progress bar at " + size.width + "x"
+                   + size.height + " (copyBottom=" + copyBottom + ", barTop=" + focusedBar.y + ")")
+            verify(timeBottom <= focusedBar.y, "time text overlaps progress bar at " + size.width + "x" + size.height
+                   + " (timeBottom=" + timeBottom + ", barTop=" + focusedBar.y + ")")
+            verify(copy.implicitHeight <= copy.height + 1, "programme copy clipped at " + size.width + "x"
+                   + size.height + " (implicitHeight=" + copy.implicitHeight + ", height=" + copy.height + ")")
             page.destroy()
             wait(0)
         }
