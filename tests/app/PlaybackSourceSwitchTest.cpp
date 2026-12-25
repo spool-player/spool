@@ -826,11 +826,14 @@ void positionAtTheHandover(Fixture& f)
         f.player->selectAudio(kFrench);
         c.asked(1, "French is asked for");
         waitUntil([&] { return f.player->positionSeconds() > before + 1.0; }, "the film runs on");
-        // Both streams run on with the clock, so each is read at the change.
+        // Both streams run on with the clock, so each is read at the change:
+        // the old one as the app has its answer, before it saves the progress.
         std::optional<double> left;
         std::optional<double> entered;
         QElapsedTimer since;
-        const auto leaving = QObject::connect(f.player.get(), &PlayerController::playbackStopped, f.app.get(), [&] {
+        const auto leaving = QObject::connect(f.app.get(), &AppController::busyChanged, f.app.get(), [&] {
+            if (left)
+                return;
             left = f.player->positionSeconds();
             since.start();
         });
