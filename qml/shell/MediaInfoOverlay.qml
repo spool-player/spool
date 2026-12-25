@@ -12,7 +12,8 @@ OverlayDialog {
 
     preferredWidth: 1120
     minimumHeight: 240
-    padding: 28
+    padding: sheet ? 16 : 28
+    sheet: Metrics.sheetMenus
     panelColor: Theme.bgRaised
     property var item: ({})
     property var shell
@@ -209,7 +210,7 @@ OverlayDialog {
                 })
     }
     function actionAt(index) {
-        return closeBtn
+        return sheet ? closeIcon : closeBtn
     }
     function focusAction(index) {
         currentActionIndex = Math.max(0, Math.min(actionCount - 1, index))
@@ -297,12 +298,22 @@ OverlayDialog {
         }
         ActionButton {
             id: closeBtn
+            visible: !root.sheet
             text: "Close"
             iconName: "close"
             focus: root.currentActionIndex === root.closeActionIndex
             onClicked: root.closeOverlay()
             onActiveFocusChanged: if (activeFocus)
                                       root.currentActionIndex = root.closeActionIndex
+        }
+        IconButton {
+            id: closeIcon
+            visible: root.sheet
+            Layout.alignment: Qt.AlignTop
+            chromeless: true
+            iconName: "close"
+            accessibleName: qsTr("Close")
+            onClicked: root.closeOverlay()
         }
     }
 
@@ -351,15 +362,17 @@ OverlayDialog {
                     required property var modelData
                     readonly property var source: modelData || ({})
                     Layout.fillWidth: true
-                    Layout.preferredHeight: sourceColumn.implicitHeight + 24
-                    baseColor: Theme.bgPanel
+                    Layout.preferredHeight: sourceColumn.implicitHeight + sourceColumn.anchors.margins * 2
+                    // A sheet is narrow enough without a card around the cards.
+                    baseColor: root.sheet ? "transparent" : Theme.bgPanel
+                    border.width: root.sheet ? 0 : 1
 
                     ColumnLayout {
                         id: sourceColumn
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
-                        anchors.margins: 12
+                        anchors.margins: root.sheet ? 0 : 12
                         spacing: 12
                         SectionHeader {
                             Layout.fillWidth: true
@@ -367,7 +380,9 @@ OverlayDialog {
                         }
                         GridLayout {
                             Layout.fillWidth: true
-                            columns: Metrics.lane(root.width) === "wide" ? 4 : 2
+                            columns: Metrics.lane(root.width) === "wide" || (Metrics.mobileLayout && !root.sheet) ? 4 :
+                                                                                                                    2
+                            uniformCellWidths: Metrics.mobileLayout
                             columnSpacing: Metrics.scaled(18)
                             rowSpacing: Metrics.scaled(12)
                             Repeater {
@@ -375,6 +390,8 @@ OverlayDialog {
                                 Pair {
                                     required property var modelData
                                     Layout.fillWidth: true
+                                    Layout.columnSpan: Metrics.mobileLayout && modelData.label === "Path"
+                                                       ? parent.columns : 1
                                     label: modelData.label
                                     value: modelData.value
                                 }
@@ -405,6 +422,8 @@ OverlayDialog {
                                             text: root.streamHeading(stream)
                                             font.pixelSize: Metrics.bodySizePx
                                             font.weight: Font.DemiBold
+                                            wrapMode: root.sheet ? Text.Wrap : Text.NoWrap
+                                            maximumLineCount: root.sheet ? 2 : 1
                                             elide: Text.ElideRight
                                         }
                                     }

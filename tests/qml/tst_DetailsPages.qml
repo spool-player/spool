@@ -478,6 +478,29 @@ TestCase {
         compare(bar.visible, data.shown)
     }
 
+    // Pinned over a touch screen it cut the names of the cast in half.
+    function test_technicalDetailsScrollOnAHandset() {
+        ThemeModule.Metrics.mobileLayout = true
+        content.detailInfo = {
+            "resolution": "4K UHD",
+            "videoCodec": "HEVC"
+        }
+        openDetails({
+                        "movieId": "film",
+                        "itemType": "Movie",
+                        "title": "Film",
+                        "playable": true
+                    }, 412, 915)
+        const bar = findChild(page, "detailTechnicalBar")
+        tryVerify(() => bar.visible && bar.width > 0)
+        const flick = findChild(page, "detailHeroCopy").parent.parent.parent.parent
+        verify(flick.contentY !== undefined)
+        const top = bar.mapToItem(page, 0, 0).y
+        flick.contentHeight = flick.height + 200
+        flick.contentY = 60
+        tryVerify(() => Math.round(top - bar.mapToItem(page, 0, 0).y) === 60)
+    }
+
     function test_oneCopyInAPlaylistIsNotTakenForAnother() {
         const copy = entry => {
             return {
