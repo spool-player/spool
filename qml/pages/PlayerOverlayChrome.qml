@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQml.Models
 import Spool
 import "../theme"
 import "../primitives"
@@ -102,14 +103,16 @@ Item {
             syncPlayMenu.item.activate()
     }
 
+    function selectTimeRow(index) {
+        menuList.currentIndex = index
+        menuList.positionViewAtIndex(index, ListView.Contain)
+    }
+
     function routeMenuKey(key, repeat) {
-        const action = overlay.debugAction(menuList.currentIndex)
-        if (action === "speed" && InputKeys.isHorizontal(key)) {
-            overlay.adjustPlaybackSpeed(key === Qt.Key_Left ? -1 : 1)
-            return true
-        }
-        if (action === "volume" && InputKeys.isHorizontal(key)) {
-            overlay.adjustAppVolume(key === Qt.Key_Left ? -1 : 1)
+        if (overlay.menuKind === "goTo")
+            overlay.firstDigit = -1
+        if (InputKeys.isHorizontal(key) && menuList.currentItem?.stepperVisible) {
+            menuList.currentItem.adjust(key === Qt.Key_Left ? -1 : 1)
             return true
         }
         return menuList.routeKey(key, "press", repeat)
@@ -119,19 +122,44 @@ Item {
         menuList.activate()
     }
 
+    // Whether a press here is the picture's rather than a control's or an open
+    // panel's.
+    function pictureAt(position) {
+        return !overlay.audioSyncVisible && !overlay.subtitleSettingsVisible && !overlay.queuePanelVisible &&
+                !overlay.chaptersPanelVisible && !overlay.browsePanelVisible && !overlay.isMenuOpen() &&
+                !syncPlayMenuOpen && !containsControl(backButton, position) && !containsControl(hud, position) &&
+                !containsControl(skipSegment, position) && !containsControl(upNextCard, position)
+    }
+
+    readonly property alias pullOffset: touchSurface.pullOffset
+    function letGoOfPicture() {
+        touchSurface.letGo()
+    }
+
+    PlayerTouchSurface {
+        id: touchSurface
+        // The whole panel, cut-out strips included, and beneath every control:
+        // it takes each touch it is offered, so one on top would leave the
+        // buttons dead.
+        parent: root.parent
+        anchors.fill: parent
+        z: -1
+        overlay: root.overlay
+        levels: NativeWindow
+        blockedAt: (x, y) => !root.pictureAt(mapToItem(root, x, y))
+    }
+
     TapHandler {
         property bool surfaceTap: false
         acceptedButtons: Qt.LeftButton
+        acceptedDevices: root.overlay.touchscreenControls ? PointerDevice.AllDevices & ~PointerDevice.TouchScreen :
+                                                            PointerDevice.AllDevices
         onPressedChanged: {
             if (!pressed)
                 return
             const overSegment = root.containsControl(skipSegment, point.position)
             const overUpNext = root.containsControl(upNextCard, point.position)
-            surfaceTap = root.overlay.touchscreenControls && !root.overlay.audioSyncVisible &&
-                    !root.overlay.subtitleSettingsVisible && !root.overlay.queuePanelVisible &&
-                    !root.overlay.chaptersPanelVisible && !root.overlay.browsePanelVisible && !root.overlay.isMenuOpen(
-                        ) && !root.syncPlayMenuOpen && !root.containsControl(backButton, point.position) && !root.containsControl(
-                        hud, point.position) && !overSegment && !overUpNext
+            surfaceTap = root.overlay.touchscreenControls && root.pictureAt(point.position)
 
             if (root.overlay.touchscreenControls || overSegment || overUpNext)
                 return
@@ -698,7 +726,7 @@ Item {
             const stepperW = Math.max(Metrics.touchTargetPx, Metrics.scaled(34)) * 2 + Math.max(Metrics.touchTargetPx,
                                                                                                 Metrics.scaled(54))
                   + Metrics.scaled(12)
-            let widest = root.dp(220)
+            let widest = root.overlay.menuKind === "goTo" ? Metrics.scaled(340) : root.dp(220)
             for (let i = 0; i < options.length; ++i) {
                 const label = String(root.overlay.menuLabel(options[i]) || "")
                 const detail = String(root.overlay.menuDetail(i) || "")
@@ -737,6 +765,8 @@ Item {
                 return Math.max(root.dp(16), Math.min(centred, parent.width - width - root.dp(16)))
             }
             y: {
+                if (root.overlay.touchscreenControls && Qt.inputMethod.visible)
+                    return 0
                 if (!menuDialog.dropdown)
                     return (parent.height - height) / 2
                 return Math.max(menuDialog.dropdownInset, menuDialog.dropdownBottom - height)
@@ -780,6 +810,9 @@ Item {
                     Layout.preferredHeight: visible ? Math.min(contentHeight, root.dp(420)) : 0
                     visible: count > 0
                     model: root.overlay.menuOptions
+                    // The list is a focus scope. Focus the row itself to leave its number editor.
+                    onCurrentItemChanged: if (root.overlay.menuKind === "goTo")
+                                              currentItem?.forceActiveFocus()
                     onDismissed: root.overlay.closeMenu()
                     onAccepted: index => root.overlay.activateMenuItem(index)
 
@@ -794,7 +827,24 @@ Item {
                         z: 2
                     }
 
-                    delegate: MenuRow {
+                    delegate: DelegateChooser {
+                        role: "action"
+                        DelegateChoice {
+                            roleValue: "seekTime"
+                            ActionButton {
+                                width: menuList.width
+                                height: Math.max(48, implicitHeight)
+                                kind: "primary"
+                                text: root.overlay.jumpLabel
+                                focused: ListView.isCurrentItem && Metrics.keyboardFocusActive
+                                onClicked: root.overlay.activateMenuItem(root.overlay.timeRows)
+                            }
+                        }
+                        DelegateChoice {
+                            delegate: menuList.optionRow
+                        }
+                    }
+                    readonly property Component optionRow: MenuRow {
                         required property int index
                         required property var modelData
                         readonly property string rowDebugAction: root.overlay.debugAction(index)
@@ -827,42 +877,51 @@ Item {
                         Accessible.focusable: true
                         Accessible.focused: highlighted && visible
                         Accessible.checked: checked
-                        Accessible.onPressAction: root.overlay.activateMenuItem(index)
                         highlighted: menuList.currentIndex === index
-                        stepperVisible: rowDebugAction === "speed" || rowDebugAction === "volume"
-                        stepperEnabled: rowDebugAction === "speed" ? !root.overlay.syncPlayActive :
-                                                                     root.overlay.appVolumeAvailable
-                        stepperText: rowDebugAction === "volume" ? (root.overlay.hasPlayer ? Math.round(
-                                                                                                 root.overlay.player.volume)
-                                                                                             + "%" : "100%") :
-                                                                   root.overlay.formatPlaybackSpeed(
-                                                                       root.overlay.player.effectivePlaybackSpeed)
-                        stepperEditText: Number(root.overlay.player.effectivePlaybackSpeed || 1).toFixed(2)
-                        stepperEditable: rowDebugAction === "speed" && root.overlay.desktopControlsAvailable
+                        stepperDigits: root.overlay.menuKind === "goTo"
+                        stepperVisible: stepperDigits || rowDebugAction === "speed" || rowDebugAction === "volume"
+                        stepperEnabled: stepperDigits || (rowDebugAction === "speed" ? !root.overlay.syncPlayActive :
+                                                                                       root.overlay.appVolumeAvailable)
+                        stepperText: {
+                            const player = root.overlay.player
+                            if (stepperDigits)
+                                return String(root.overlay.jumpTime[index]).padStart(2, "0")
+                            if (rowDebugAction === "volume")
+                                return Math.round(player?.volume ?? 100) + "%"
+                            return root.overlay.formatPlaybackSpeed(player.effectivePlaybackSpeed)
+                        }
+                        stepperEditText: stepperDigits ? stepperText : Number(
+                                                             root.overlay.player.effectivePlaybackSpeed || 1).toFixed(2)
+                        stepperEditable: stepperDigits ? !root.overlay.smartTvPlatform : rowDebugAction === "speed"
+                                                         && root.overlay.desktopControlsAvailable
                         onStepperAccepted: text => {
+                            if (stepperDigits)
+                                return root.overlay.editTime(index, Number(text))
                             stepperInvalid = !root.overlay.applyPlaybackSpeedText(text)
                             if (!stepperInvalid)
-                                menuList.forceActiveFocus()
+                                forceActiveFocus()
                         }
-                        onDecreaseRequested: {
+                        onDecreaseRequested: adjust(-1)
+                        onIncreaseRequested: adjust(1)
+                        function adjust(step) {
                             menuList.currentIndex = index
-                            if (rowDebugAction === "volume")
-                                root.overlay.adjustAppVolume(-1)
+                            forceActiveFocus()
+                            stepperInvalid = false
+                            if (stepperDigits)
+                                root.overlay.editTime(index, root.overlay.jumpTime[index] + step)
+                            else if (rowDebugAction === "volume")
+                                root.overlay.adjustAppVolume(step)
                             else
-                                root.overlay.adjustPlaybackSpeed(-1)
-                        }
-                        onIncreaseRequested: {
-                            menuList.currentIndex = index
-                            if (rowDebugAction === "volume")
-                                root.overlay.adjustAppVolume(1)
-                            else
-                                root.overlay.adjustPlaybackSpeed(1)
+                                root.overlay.adjustPlaybackSpeed(step)
                         }
                         // MenuRow paints hover separately. Scrolling or opening a
                         // submenu under a resting pointer must not move focus.
                         onActivated: {
                             menuList.currentIndex = index
-                            root.overlay.activateMenuItem(index)
+                            if (stepperDigits)
+                                root.overlay.firstDigit = -1
+                            else
+                                root.overlay.activateMenuItem(index)
                         }
                     }
                 }

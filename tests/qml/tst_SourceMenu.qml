@@ -57,6 +57,13 @@ TestCase {
     }
 
     QtObject {
+        id: downloads
+        property bool supported: false
+        property bool enabled: false
+        property var jobs: []
+    }
+
+    QtObject {
         id: app
         property bool busy: false
         property string busyText: ""
@@ -162,10 +169,14 @@ TestCase {
         property string pictureMode: "fit"
         property var subtitleTracks: ["Off", "English - PGS", "French - SRT", "Spanish - DVD"]
         property int secondarySubtitleIndex: 0
+        property int leftOutSubtitle: -1
         function releaseMpvKeys() {
         }
         function setPictureMode(mode) {
             pictureMode = mode
+        }
+        function canBeSecondSubtitle(index) {
+            return index !== leftOutSubtitle
         }
         function selectSecondarySubtitle(index) {
             secondarySubtitleIndex = index
@@ -232,6 +243,7 @@ TestCase {
 
     function initTestCase() {
         SurfaceFixture.install("Sources", sources)
+        SurfaceFixture.install("Downloads", downloads)
         SurfaceFixture.install("App", app)
         SurfaceFixture.install("Content", content)
         SurfaceFixture.install("Browse", browse)
@@ -315,6 +327,9 @@ TestCase {
         overlay.routeKey(Qt.Key_Up, "press", false)
         overlay.activate()
         compare(player.secondarySubtitleIndex, 0)
+        player.leftOutSubtitle = 2
+        compare(overlay.secondSubtitleChoices.map(choice => choice.track), [0, 3])
+        player.leftOutSubtitle = -1
         player.selectedSubtitleIndex = primary
         player.secondarySubtitleIndex = secondary
         player.pictureMode = "fit"

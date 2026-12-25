@@ -250,6 +250,8 @@ FocusScope {
             return false
         if (row.key === "action/downloads")
             return downloadsAvailable
+        if (row.key === "downloads/onMobileData")
+            return Downloads.supported && Downloads.enabled && Downloads.mobile
         if (row.key === "action/downloadDestination")
             return Downloads.supported && Downloads.enabled && !Downloads.mobile && Downloads.canChooseFolder
         if (row.key === "action/mobileDownloadDestination")
@@ -1288,7 +1290,7 @@ FocusScope {
         TextFieldRow {
             id: searchField
             width: parent.width
-            implicitHeight: Metrics.scaled(56)
+            implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(56))
             iconName: "search"
             accessibleName: "Search settings"
             placeholderText: "Search settings by name, value or keyword"

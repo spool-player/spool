@@ -131,12 +131,19 @@ public:
         return !id.isEmpty() && id == scoped(accountId, rawId(id));
     }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
+    // Whose remembered tracks an episode uses; invalid for anything else.
+    SeriesTrackScope seriesTrackScope(const MovieItem& item) const;
     // accountOf(), and the saved account while its source is away. Empty when
     // two of those share the digits an ID starts with.
     QString ownerOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
     bool accountEnabled(const QString& accountId) const;
+    bool signInExpired(const QString& accountId) const;
+    qint64 serverClockOffset(const QString& accountId) const;
+    // Whether this item's account is saved and switched on, though its source
+    // may not run yet. Before the saved accounts are read, any may turn up.
+    bool accountExpected(const QString& scopedId) const;
     QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;
@@ -239,6 +246,7 @@ public:
         QStringList authoritativeFailedAccounts;
         QStringList accountFailedAccounts;
         bool hadTransientFailures = false;
+        std::exception_ptr failure = {}; // the last account's own error
     };
     static ItemLookupFailure classifyItemLookupFailure(const QString& detail);
     QCoro::Task<ItemLookup> fetchItemLookup(QStringList itemIds);
@@ -267,6 +275,8 @@ public:
         BrowseDescriptor descriptor, QVariantMap queryOptions, QString scope = {}) override;
     QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) override;
     QCoro::Task<std::vector<MovieItem>> fetchSourceItems(QStringList itemIds) override;
+    // The same with a single request, for a server that may well be away.
+    QCoro::Task<std::vector<MovieItem>> glanceAtItems(QStringList itemIds);
 
     // Every copy of a title search merged into one result, best-ranked first,
     // or empty when the item has no other copy. Keyed by any member's ID.
@@ -286,6 +296,16 @@ public:
     void returnPlaybackTo(const QString& scopedId);
     // Ranks a copy that stalled heavily this session below the others.
     void noteHeavyBuffering(const QString& scopedId);
+    // When Play can't start: the copy's server by the name people gave it, else
+    // its provider's, never an address; the first other copy ranked playable as
+    // {itemId, name}, empty without one, never one of `refused`, from
+    // `onlyAccount` when one is given, and `preferred` for as long as it can
+    // play; and its account's health as Providers lists it, {issues,
+    // hasSettings}.
+    Q_INVOKABLE QString sourceNameOf(const QString& scopedId) const;
+    Q_INVOKABLE QVariantMap otherPlayableSource(const QString& scopedId, const QStringList& refused = {},
+        const QString& preferred = {}, const QString& onlyAccount = {}) const;
+    QVariantMap accountHealth(const QString& accountId) const;
 
     // SearchSource: the selected viewer on every independent server, ranked
     // together as the answers arrive.
@@ -334,10 +354,14 @@ public:
 signals:
     void startupSourcesReady();
     void accountChanged(const Spool::AccountTransition& change);
+    void accountRemoved(const QString& accountId);
     void sourceAvailable(const QString& accountId);
     void sourceStopped(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
+    // An account answered again or stopped answering: which copies can play
+    // may have changed.
+    void sourceRanksChanged();
     // Every account a saved Home may still name.
     void homeOwnersChanged(const QSet<QString>& owners);
     void accountEvent(const QString& accountId, const QString& type, const QVariantMap& payload);
@@ -367,6 +391,8 @@ private:
     struct SearchRun;
 
     void refresh();
+    // Whether the account's last answer was a failure that may pass.
+    bool setTransientlyUnavailable(const QString& accountId, bool unavailable);
     void pushPlaybackContext();
     void startNextSpeedTest();
     void cancelSpeedTest();

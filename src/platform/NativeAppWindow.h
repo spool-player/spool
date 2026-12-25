@@ -20,6 +20,8 @@ class NativeAppWindow final : public QQuickView {
     Q_PROPERTY(int overlayWidth READ overlayWidth NOTIFY overlayRevisionChanged)
     Q_PROPERTY(int overlayHeight READ overlayHeight NOTIFY overlayRevisionChanged)
     Q_PROPERTY(qint64 systemMemoryBytes READ systemMemoryBytes CONSTANT)
+    Q_PROPERTY(bool touchLevelsAvailable READ touchLevelsAvailable CONSTANT)
+    Q_PROPERTY(double ownScreenBrightness READ ownScreenBrightness)
     Q_PROPERTY(bool fullScreen READ fullScreen NOTIFY fullScreenChanged)
     Q_PROPERTY(bool hdrOutput READ hdrOutput NOTIFY hdrOutputChanged)
     Q_PROPERTY(qreal hdrSdrWhiteNits READ hdrSdrWhiteNits NOTIFY hdrOutputChanged)
@@ -99,6 +101,24 @@ public:
     // it. Only a platform where that is a thing a user asks for implements
     // it; elsewhere a window is closed, not exited.
     Q_INVOKABLE void exitToLauncher();
+    // On a handset Back at the top of the app is the system's to carry out, so
+    // it can show where it leads; this says when that is. Elsewhere, and on a
+    // handset too old for it, Back still arrives and leaveApp() answers it.
+    Q_INVOKABLE void setBackLeavesApp(bool leaves);
+    Q_INVOKABLE void leaveApp();
+    // The buzz a handset gives when a long press takes. Silent where there is
+    // no such thing, and where the user has turned it off.
+    Q_INVOKABLE void hapticLongPress();
+    // Whether a finger on the picture may set levels, and the panel's
+    // brightness for it, 0 to 1. What this window asked for is below 0 while
+    // the panel is left to the device, and asking for that hands it back.
+    bool touchLevelsAvailable() const;
+    double ownScreenBrightness() const
+    {
+        return m_ownScreenBrightness;
+    }
+    Q_INVOKABLE double screenBrightness() const;
+    Q_INVOKABLE void setScreenBrightness(double level);
 #ifdef Q_OS_MACOS
     Q_INVOKABLE void setTitlebarVisible(bool visible);
     void configureMacOSTitlebar();
@@ -240,6 +260,7 @@ private:
     Qt::MouseButton m_pointerNavigationButton = Qt::NoButton;
     std::unique_ptr<PlatformData> m_platform;
     bool m_immersive = false;
+    double m_ownScreenBrightness = -1;
 };
 
 } // namespace Spool

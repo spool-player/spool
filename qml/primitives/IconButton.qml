@@ -15,6 +15,8 @@ T.Control {
     // visual control scale, bounded by both dimensions of the actual button.
     property real iconRatio: railStyle ? 0.545 : 0.5
     property string accessibleName: ""
+    property color iconColor: root.selected ? Theme.accent : root.focusRingVisible || root.pointerHovered
+                                              ? Theme.textPrimary : Theme.textSecondary
     // A click normally leaves the keyboard selection on what was clicked, so
     // a remote or a keyboard carries on from there. A button that navigates
     // away wants the opposite: the selection belongs to the page it opens,
@@ -28,6 +30,9 @@ T.Control {
     // Lists can own the actual focus while routing OK to a row action.
     property bool focused: false
     readonly property bool focusRingVisible: focused || (Metrics.keyboardFocusActive && root.activeFocus)
+    // Under a finger the page that is open is a filled pill. An outline there
+    // reads as the keyboard's, which has its own when it is in use.
+    readonly property bool pillShown: railStyle && selected && Metrics.mobileLayout && !focusRingVisible
     signal clicked
 
     width: Math.max(Metrics.touchTargetPx, Metrics.scaled(44))
@@ -49,16 +54,26 @@ T.Control {
 
     background: Rectangle {
         radius: Theme.radiusSmall
-        color: root.chromeless ? (tap.pressed ? Theme.bgHover : "transparent") : tap.pressed ? Theme.bgHover : root.railStyle
-                                                                                               && root.selected
-                                                                                               ? Theme.accentPanel :
-                                                                                                 root.selected
-                                                                                                 ? Theme.bgPanel :
-                                                                                                   "transparent"
-        border.width: root.focusRingVisible ? Theme.focusBorderWidth : !root.chromeless && (root.selected || root.pointerHovered)
-                                              ? Theme.hoverBorderWidth : 0
+        color: root.pillShown ? "transparent" : root.chromeless ? (tap.showPressed ? Theme.bgHover : "transparent") :
+                                                                  tap.showPressed ? Theme.bgHover : root.railStyle
+                                                                                    && root.selected
+                                                                                    ? Theme.accentPanel : root.selected
+                                                                                      ? Theme.bgPanel : "transparent"
+        border.width: root.pillShown ? 0 : root.focusRingVisible ? Theme.focusBorderWidth : !root.chromeless && (
+                                                                       root.selected || root.pointerHovered)
+                                                                   ? Theme.hoverBorderWidth : 0
         border.color: root.focusRingVisible ? Theme.accent : root.selected ? Theme.accent : Theme.borderStrong
         antialiasing: true
+
+        Rectangle {
+            objectName: "railPill"
+            visible: root.pillShown
+            anchors.centerIn: parent
+            width: parent.width
+            height: Math.round(parent.height * 0.68)
+            radius: height / 2
+            color: tap.showPressed ? Theme.bgHover : Theme.focusedFill
+        }
 
         Rectangle {
             visible: border.width > 0
@@ -78,8 +93,7 @@ T.Control {
             visible: root.iconName.length > 0
             name: root.iconName
             iconSize: Math.round(Math.min(root.width, root.height, Metrics.scaled(44)) * root.iconRatio)
-            iconColor: root.selected ? Theme.accent : root.focusRingVisible || root.pointerHovered ? Theme.textPrimary :
-                                                                                                     Theme.textSecondary
+            iconColor: root.iconColor
             Accessible.ignored: true
         }
 
@@ -97,9 +111,9 @@ T.Control {
         }
     }
 
-    TapHandler {
+    TouchTapHandler {
         id: tap
-        onTapped: {
+        onActivated: {
             if (root.focusOnClick)
                 InputKeys.focus(root)
             root.clicked()

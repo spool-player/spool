@@ -49,8 +49,11 @@ public:
         std::function<QVariantList()> accounts;
         // The account a scoped item ID belongs to.
         std::function<QString(const QString&)> accountOf;
-        // Tunes a channel item.
-        std::function<void(const MovieItem&)> play;
+        // Tunes a channel item: one the viewer pressed, or a step from the
+        // channel before it.
+        std::function<void(const MovieItem&, bool pressed)> play;
+        // A step away from this channel, which tunes a moment later.
+        std::function<void(const QString& from)> stepped = {};
     };
 
     LiveTvController(LiveTvSource *source, ItemStateLedger *ledger, Hooks hooks, Catalog *catalog = nullptr,
@@ -137,6 +140,13 @@ public:
     // Stop or Back: presses and digits still gathering tune nothing once the
     // viewer has left.
     void cancelPending();
+    // The same once something else is on its way: that came after the presses.
+    void dropPending();
+    // Another channel is about to open for the presses so far.
+    bool stepping() const
+    {
+        return m_zapTimer.isActive();
+    }
 
 signals:
     void accountsChanged();
@@ -157,7 +167,7 @@ private:
     void loadLineup();
     void loadGuideRange();
     bool zap(int step);
-    void tune(const MovieItem& channel);
+    void tune(const MovieItem& channel, bool pressed = false);
     void setTarget(const MovieItem& channel);
     void setLoading(bool loading);
     void setLoadError(const QString& message);

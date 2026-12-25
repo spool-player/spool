@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../common/StateFile.h"
+#include "../media/MediaTypes.h"
 #include "../provider/DownloadSource.h"
 #include <QHash>
 #include <QObject>
@@ -10,6 +11,7 @@
 
 class QNetworkAccessManager;
 class QNetworkRequest;
+class QTimer;
 namespace Spool {
 class SourceHub;
 class AndroidDownloadStorage;
@@ -27,7 +29,17 @@ class DownloadManager final : public QObject {
     Q_PROPERTY(bool opened READ opened NOTIFY openedChanged)
     Q_PROPERTY(QString selectionItemId READ selectionItemId NOTIFY openedChanged)
     Q_PROPERTY(QStringList selectionCoveredItemIds READ selectionCoveredItemIds NOTIFY openedChanged)
+    Q_PROPERTY(QVariantMap selectionAbout READ selectionAbout NOTIFY openedChanged)
+    // For a season or a series being asked about: its episodes, or empty.
+    // loading, failed, total, present (already here or on their way),
+    // bytes (what the rest needs, 0 when the server does not say).
+    Q_PROPERTY(QVariantMap selectionEpisodes READ selectionEpisodes NOTIFY selectionEpisodesChanged)
+    // Moves only when a title's mark does, so every card may depend on it.
+    Q_PROPERTY(int marksRevision READ marksRevision NOTIFY marksChanged)
+    Q_PROPERTY(bool empty READ empty NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
+    // What a download can still use in the download folder, or -1 if unknown.
+    Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY changed)
 public:
     DownloadManager(
         SourceHub *sources, QString dataRoot, TlsTrustController *trust = nullptr, QObject *parent = nullptr);
@@ -46,6 +58,12 @@ public:
         return m_enabled;
     }
     void setEnabled(bool enabled);
+    // Mobile data costs money, and so may a hotspot: downloads wait for another
+    // network while a metered one is in use, unless the viewer allows it.
+    void setMetered(bool metered);
+    void setAllowMobileData(bool allowed);
+    // The network may be back: waiting downloads try at once.
+    void retryWaiting();
     static bool mobile();
     static bool canChooseFolder();
     static QVariantList destinationChoices();
@@ -59,19 +77,43 @@ public:
     }
     QStringList selectionCoveredItemIds() const
     {
-        return m_selectionCoveredIds;
+        return m_selectionAbout.value(QStringLiteral("coveredItemIds")).toStringList();
     }
     QString problem() const
     {
         return m_problem.isEmpty() ? lockedNotice() : m_problem;
     }
-    // A multi-episode row names the other items of its file and the file, so
-    // a download of any of them counts as this item's download.
-    Q_INVOKABLE void open(
-        const QString& itemId = {}, const QStringList& coveredItemIds = {}, const QString& mediaFileId = {});
+    qint64 freeBytes() const;
+    int marksRevision() const
+    {
+        return m_marksRevision;
+    }
+    bool empty() const
+    {
+        return m_order.isEmpty();
+    }
+    // "done" for a title on this device, "busy" for one on its way, or empty.
+    Q_INVOKABLE QString markFor(const QString& itemId) const;
+    QVariantMap selectionAbout() const
+    {
+        return m_selectionAbout;
+    }
+    QVariantMap selectionEpisodes() const
+    {
+        return m_selectionEpisodes;
+    }
+    // `about` is what the screen already knows of the item, by the names
+    // DownloadStatus.js gives it. A multi-episode row names the other items of
+    // its file and the file, so a download of any of them counts as this one's.
+    Q_INVOKABLE void open(const QString& itemId = {}, const QVariantMap& about = {});
     Q_INVOKABLE QVariantList folderEntries(const QString& path) const;
     Q_INVOKABLE void close();
-    Q_INVOKABLE void start(const QString& itemId, const QVariantMap& option);
+    Q_INVOKABLE void start(const QString& itemId, const QVariantMap& option, const QVariantMap& about = {});
+    // Every episode of the season or series being asked about that is not here
+    // yet, in the order they are watched.
+    Q_INVOKABLE void startEpisodes(const QVariantMap& option);
+    // Goes ahead on a metered network, for this download alone.
+    Q_INVOKABLE void downloadNow(const QString& id);
     Q_INVOKABLE void pause(const QString& id);
     Q_INVOKABLE void resume(const QString& id);
     Q_INVOKABLE void cancel(const QString& id);
@@ -81,6 +123,8 @@ public:
     Q_INVOKABLE void resetDestination();
     Q_INVOKABLE void chooseFolder();
     Q_INVOKABLE QString offlineItemId(const QString& id) const;
+    // The items this file holds where it was downloaded from, the one chosen first.
+    QStringList originItemIds(const QString& offlineItemId) const;
     Q_INVOKABLE QVariantMap statusFor(const QString& itemId, const QStringList& coveredItemIds = {}) const;
     Q_INVOKABLE void cancelAll();
     Q_INVOKABLE void clearFinished();
@@ -90,12 +134,56 @@ signals:
     void openedChanged();
     void libraryChanged();
     void toastRequested(const QString& message, bool isError);
+    // News of downloads the viewer may want to look at.
+    void announced(const QString& message);
+    void selectionEpisodesChanged();
+    void marksChanged();
 
 private:
     struct Job;
     QCoro::Task<void> prepare(std::shared_ptr<Job> job, int generation);
     void startQueued();
     void stop(const std::shared_ptr<Job>& job);
+    // Says why nothing may start, or false.
+    bool refuseStart();
+    std::shared_ptr<Job> addJob(const QString& itemId, const QVariantMap& option, const QVariantMap& about);
+    // Announces bytes received, a few times a second.
+    void notifyChanged();
+    void reportProgress();
+    void updateMarks();
+    // Whether a title's account can hand over files: now, once its source has
+    // started, or not at all.
+    enum class Account { Ready, Starting, Gone };
+    Account accountFor(const Job& job) const;
+    // What a queued download waits for besides its turn: "wifi", "network",
+    // or empty.
+    QString waitingFor(const Job& job) const;
+    // Back into the queue at its own place, keeping what it has.
+    void requeue(const std::shared_ptr<Job>& job);
+    // Its server could not be reached. Every download of that account waits
+    // while one at a time finds out whether it is back.
+    void waitForConnection(const std::shared_ptr<Job>& job);
+    // The server answered and then broke off. Goes on where it stopped, unless
+    // that keeps happening without a byte of progress.
+    void connectionBroke(const std::shared_ptr<Job>& job);
+    void holdAccount(const std::shared_ptr<Job>& job, int milliseconds);
+    void connected(const Job& job);
+    // Nothing more fits: the queue behind this download is paused with it.
+    void stopForSpace(const std::shared_ptr<Job>& job, qint64 needed, qint64 available);
+    void writeFailed(const std::shared_ptr<Job>& job);
+    std::shared_ptr<Job> nextQueued() const;
+    bool waitsForWifi(const Job& job) const;
+    void meteredChanged();
+    void loadSelectionEpisodes();
+    void countSelectionEpisodes();
+    void announceBatch(const Job& ended);
+    // The parts of pause, cancel and remove without the save, the signals and
+    // the next start, so a bulk action does each of those once.
+    bool pauseJob(const std::shared_ptr<Job>& job);
+    bool cancelJob(const std::shared_ptr<Job>& job);
+    bool removeJob(const std::shared_ptr<Job>& job);
+    // Saves and announces what the calls above changed, then starts what may.
+    void settle();
     static void discardPartial(const std::shared_ptr<Job>& job);
     bool checkSpace(const std::shared_ptr<Job>& job);
     // Releasing an acquired plan must not depend on the manager's lifetime:
@@ -104,7 +192,8 @@ private:
     void transfer(const std::shared_ptr<Job>& job, DownloadPlan plan);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
     void consume(const std::shared_ptr<Job>& job);
-    void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false);
+    void finish(
+        const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false, int pausedForSpace = 0);
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     bool persist();
     StateFile openList();
@@ -129,6 +218,9 @@ private:
     QStringList m_order;
     QStringList m_queue;
     static constexpr int maximumActiveDownloads = 2;
+    static constexpr int progressIntervalMs = 200;
+    // Tries in a row that brought nothing although the server could be reached.
+    static constexpr int maximumDrops = 3;
     static constexpr int listVersion = 2;
     bool m_startingQueued = false;
     mutable QVariantList m_jobsSnapshot;
@@ -142,7 +234,26 @@ private:
 #endif
     bool m_opened = false;
     QString m_selectionItemId;
-    QStringList m_selectionCoveredIds;
-    QString m_selectionMediaFileId;
+    QVariantMap m_selectionAbout;
+    QVariantMap m_selectionEpisodes;
+    std::vector<MovieItem> m_episodes;
+    int m_episodesRequest = 0;
+    // Item id to whether it is on this device already.
+    QHash<QString, bool> m_marks;
+    int m_marksRevision = 0;
+    QTimer *m_progressTimer;
+    struct Hold {
+        int misses = 0;
+        // Nothing of this account starts until its next try is due.
+        bool resting = false;
+        int round = 0;
+        // The last download that tried, so that one title's own trouble does
+        // not keep the others from trying.
+        QString tried;
+    };
+    QHash<QString, Hold> m_holds;
+    int m_holdRound = 0;
+    bool m_metered = false;
+    bool m_allowMobileData = false;
 };
 } // namespace Spool

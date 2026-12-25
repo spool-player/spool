@@ -30,7 +30,9 @@ WatchHistoryModel::WatchHistoryModel(QString filePath, QObject *parent)
     : QAbstractListModel(parent)
     , m_filePath(std::move(filePath))
 {
-    load();
+    const StateFile file = StateFile::open(m_filePath, historyVersion);
+    m_fileStatus = file.status;
+    m_entries = entriesOf(file.root);
 }
 
 int WatchHistoryModel::rowCount(const QModelIndex& parent) const
@@ -103,29 +105,13 @@ bool WatchHistoryModel::hasHistory() const
     return std::ranges::any_of(m_entries, [this](const Entry& entry) { return accountVisible(entry.accountId); });
 }
 
-void WatchHistoryModel::setAccounts(QSet<QString> retained, const QSet<QString>& visible, bool prune)
+void WatchHistoryModel::setAccounts(const QSet<QString>& retained, const QSet<QString>& visible)
 {
-    if (!prune) {
-        for (const Entry& entry : m_entries)
-            retained.insert(entry.accountId);
-    }
-    const auto exposed = visible & retained;
-    if (m_retained == retained && m_visible == exposed
-        && std::ranges::all_of(m_entries, [&](const Entry& entry) { return retained.contains(entry.accountId); }))
-        return;
     m_retained = retained;
-    auto entries = m_entries;
-    const bool pruned = std::erase_if(entries, [&](const Entry& entry) { return !retained.contains(entry.accountId); });
-    if (!pruned && m_visible == exposed)
+    const auto exposed = visible & retained;
+    if (m_visible == exposed)
         return;
-    if (pruned && !save(entries)) {
-        // Never leave another account's rows visible, even when storage fails.
-        // Keep the old vector so the next reconciliation can retry the prune.
-        entries = m_entries;
-        emit saveFailed();
-    }
     beginResetModel();
-    m_entries = std::move(entries);
     m_visible = exposed;
     rebuildRows();
     endResetModel();
@@ -171,7 +157,7 @@ void WatchHistoryModel::record(const QString& accountId, const MovieItem& item, 
     entry.completed = completed;
     entry.watchedAt = watchedAt.toUTC();
 
-    auto entries = m_entries;
+    auto entries = latest();
     const auto previous
         = std::ranges::find_if(entries, [&](const Entry& old) { return old.matches(accountId, item.id); });
     if (previous != entries.end()) {
@@ -202,16 +188,16 @@ void WatchHistoryModel::remove(const QString& accountId, const QString& itemId)
 {
     if (!accountVisible(accountId))
         return;
-    auto entries = m_entries;
+    auto entries = latest();
     if (std::erase_if(entries, [&](const Entry& entry) { return entry.matches(accountId, itemId); }))
         replace(std::move(entries));
 }
 
-void WatchHistoryModel::clearAccount(const QString& accountId)
+bool WatchHistoryModel::clearAccount(const QString& accountId)
 {
-    auto entries = m_entries;
-    if (std::erase_if(entries, [&](const Entry& entry) { return entry.accountId == accountId; }))
-        replace(std::move(entries));
+    auto entries = latest();
+    const bool found = std::erase_if(entries, [&](const Entry& entry) { return entry.accountId == accountId; });
+    return (!found || replace(std::move(entries))) && !locked();
 }
 
 void WatchHistoryModel::clearAll()
@@ -224,7 +210,7 @@ void WatchHistoryModel::setCompleted(const QString& accountId, const QString& it
 {
     if (!accountVisible(accountId))
         return;
-    auto entries = m_entries;
+    auto entries = latest();
     for (auto& entry : entries) {
         if (!entry.matches(accountId, itemId))
             continue;
@@ -250,11 +236,11 @@ void WatchHistoryModel::rebuildRows()
     }
 }
 
-void WatchHistoryModel::replace(std::vector<Entry> entries)
+bool WatchHistoryModel::replace(std::vector<Entry> entries)
 {
     if (!save(entries)) {
         emit saveFailed();
-        return;
+        return false;
     }
     if (locked() && !std::exchange(m_lockAnnounced, true))
         emit savedHistoryLocked(m_fileStatus == StateFile::Status::Newer
@@ -266,14 +252,19 @@ void WatchHistoryModel::replace(std::vector<Entry> entries)
     rebuildRows();
     endResetModel();
     emit countChanged();
+    return true;
 }
 
-void WatchHistoryModel::load()
+std::vector<WatchHistoryModel::Entry> WatchHistoryModel::latest() const
 {
     const StateFile file = StateFile::open(m_filePath, historyVersion);
-    m_fileStatus = file.status;
+    return locked() || file.status != StateFile::Status::Ready ? m_entries : entriesOf(file.root);
+}
 
-    for (const auto& value : file.root.value(QStringLiteral("entries")).toArray()) {
+std::vector<WatchHistoryModel::Entry> WatchHistoryModel::entriesOf(const QJsonObject& root)
+{
+    std::vector<Entry> entries;
+    for (const auto& value : root.value(QStringLiteral("entries")).toArray()) {
         const auto row = value.toObject();
         Entry entry;
         entry.accountId = row.value(QStringLiteral("accountId")).toString();
@@ -294,17 +285,18 @@ void WatchHistoryModel::load()
             || (entry.durationTicks > 0 && entry.positionTicks > entry.durationTicks))
             continue;
         entry.completed = completed.toBool();
-        m_entries.push_back(std::move(entry));
+        entries.push_back(std::move(entry));
     }
-    std::ranges::stable_sort(m_entries, std::greater {}, &Entry::watchedAt);
+    std::ranges::stable_sort(entries, std::greater {}, &Entry::watchedAt);
     QSet<QPair<QString, QString>> seen;
-    std::erase_if(m_entries, [&](const Entry& entry) {
+    std::erase_if(entries, [&](const Entry& entry) {
         const auto key = qMakePair(entry.accountId, entry.itemId);
         if (seen.contains(key) || seen.size() >= MaxEntries)
             return true;
         seen.insert(key);
         return false;
     });
+    return entries;
 }
 
 bool WatchHistoryModel::locked() const

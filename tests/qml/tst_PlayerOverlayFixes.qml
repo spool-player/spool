@@ -4,6 +4,7 @@ import Spool
 import "../../qml/pages" as Pages
 import "../../qml/shell" as Shell
 import "../../qml/theme" as ThemeModule
+import "qrc:/qt/qml/Spool/qml/theme" as PlayerTheme
 import "SurfaceTestUtils.js" as Utils
 
 TestCase {
@@ -32,6 +33,7 @@ TestCase {
         id: app
         property bool busy: false
         property bool playbackTransition: false
+        property bool playbackStarting: false
         property bool playbackRetrying: false
         property bool hasOneShotFiles: false
         property string busyText: ""
@@ -50,7 +52,13 @@ TestCase {
         property var bufferingPrompt: ({})
         property real upNextRemainingSeconds: 0
         property string sleepTimerMode: "off"
-        property int sleepTimerMinutes: 0
+        function setSleepTimerMinutes(minutes) {
+            sleepTimerMode = minutes < 0 ? "afterCurrent" : minutes > 0 ? "timed" : "off"
+            sleepTimerRemainingSeconds = Math.max(0, minutes * 60)
+        }
+        function extendSleepTimer() {
+            sleepTimerRemainingSeconds += 900
+        }
         property int sleepTimerRemainingSeconds: 0
         function streamingQualityOptions() {
             return []
@@ -98,6 +106,7 @@ TestCase {
 
     QtObject {
         id: settings
+        property var settingsSchema: []
         property var values: ({
                                   "playback/showVolumeSlider": true
                               })
@@ -140,6 +149,17 @@ TestCase {
         property string groupId: ""
         property string groupName: ""
         property var groups: []
+        property var seeks: []
+        property var pauseRequests: []
+        function requestPause(paused) {
+            pauseRequests.push(paused)
+        }
+        function requestTogglePause() {
+            pauseRequests.push("toggle")
+        }
+        function requestSeek(seconds) {
+            seeks = seeks.concat([seconds])
+        }
         signal groupChanged
         function refreshGroups() {
         }
@@ -148,6 +168,12 @@ TestCase {
     QtObject {
         id: nativeWindow
         property bool fullScreen: false
+        property bool hdrOutput: false
+        property real hdrSdrWhiteNits: 203
+        property int overlayX: 0
+        property int overlayY: 0
+        property int overlayWidth: 0
+        property int overlayHeight: 0
         property real systemMemoryBytes: 0
         function toggleFullScreen() {
             fullScreen = !fullScreen
@@ -156,6 +182,8 @@ TestCase {
 
     QtObject {
         id: player
+        property bool hdrPlayback: false
+        property bool embeddedVideoOutput: false
         property bool sessionActive: true
         property bool fileLoaded: true
         property bool live: false
@@ -207,6 +235,10 @@ TestCase {
         property bool muted: false
         property double positionSeconds: 15
         property double durationSeconds: 90
+        property double bufferedEnd: 0
+        function bufferedUntil() {
+            return bufferedEnd
+        }
         property double activeSegmentEndSeconds: 30
         property string activeSegmentType: "Intro"
         property real playbackSpeed: 1
@@ -233,6 +265,9 @@ TestCase {
         function selectSubtitle(idx) {
             selectedSubtitleIndex = idx
         }
+        function canBeSecondSubtitle(index) {
+            return true
+        }
         function selectSecondarySubtitle(idx) {
             secondarySubtitleIndex = idx
         }
@@ -257,6 +292,9 @@ TestCase {
         function seek(s) {
             positionSeconds = s
         }
+        function previewSeekBy(delta) {
+            positionSeconds = Math.max(0, Math.min(durationSeconds, positionSeconds + delta))
+        }
         function togglePause() {
             paused = !paused
         }
@@ -269,6 +307,12 @@ TestCase {
         function setVolume(v) {
             volume = v
         }
+        function setLevelsForNow(v, silent) {
+            volume = v
+            muted = silent
+        }
+        signal titleReplaced
+        signal seekRequested
         property int stopCalls: 0
         function stopWithReason() {
             ++stopCalls
@@ -433,6 +477,7 @@ TestCase {
         testCase.width = 1440
         testCase.height = 900
 
+        app.setSleepTimerMinutes(0)
         app.playingItemId = "mov-01"
         app.playbackTransition = false
         app.playbackRetrying = false
@@ -855,8 +900,7 @@ TestCase {
         verify(backBtn.visible && banner.visible)
         verify(!rectsIntersect(rectIn(backBtn, overlay), rectIn(banner, overlay)),
                "Live banner must not intersect Back button")
-        verify(durationLabel.text.indexOf("Ends at") < 0, "Live bar must not show Ends at: " + durationLabel.text)
-        verify(durationLabel.text.indexOf("0:06") < 0, "Live bar must not show stream duration: " + durationLabel.text)
+        compare(durationLabel.text, overlay.liveUntil, "only the programme end belongs on a live bar")
         verify(durationLabel.text.indexOf("until") >= 0, "Live bar with programme times shows until: "
                + durationLabel.text)
         compare(overlay.overlayTitle, "Global Evening Briefing", "Live title line shows programme title")
@@ -1089,6 +1133,267 @@ TestCase {
         ThemeModule.Metrics.viewportHeight = testCase.height
     }
 
+    // In a group the server moves everyone, this player included. One that
+    // seeks by itself is pulled back.
+    function test_doubleTapInAGroupAsksTheGroup() {
+        capabilities.groupPlayback = true
+        group.enabled = true
+        group.seeks = []
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            overlay.touchSkip(10, 10)
+            overlay.touchSkip(10, 20)
+            compare(player.positionSeconds, 15, "nothing moves before the group does")
+            compare(group.seeks, [25, 35], "a further tap adds to one still on its way")
+            player.positionSeconds = 35
+            overlay.touchSkip(-10, -10)
+            compare(group.seeks, [25, 35, 25])
+        } finally {
+            capabilities.groupPlayback = false
+            group.enabled = false
+        }
+    }
+
+    // Dragged past either end of the film and back, the finger is over the
+    // place it started from again.
+    function test_scrubPastTheEndsComesBack() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.dragSeekTo(-40)
+        compare(overlay.scrubSeconds, 0)
+        overlay.dragSeekTo(0)
+        compare(overlay.scrubSeconds, 15)
+        overlay.dragSeekTo(200)
+        compare(overlay.scrubSeconds, 90)
+        overlay.dragSeekTo(5)
+        compare(overlay.scrubSeconds, 20)
+        overlay.cancelSeekPreview()
+        compare(overlay.scrubbing, false)
+    }
+
+    // The player guards against a second Back for a moment after a start. That
+    // must not hold off one that calls off a film nobody has seen yet.
+    function test_backDuringAStart_data() {
+        return [
+                    {
+                        tag: "phone, still starting",
+                        phone: true,
+                        starting: true,
+                        stops: 1
+                    },
+                    {
+                        tag: "phone, just started",
+                        phone: true,
+                        starting: false,
+                        stops: 1
+                    },
+                    {
+                        tag: "television, still starting",
+                        phone: false,
+                        starting: true,
+                        stops: 1
+                    },
+                    {
+                        tag: "television, still starting under its controls",
+                        phone: false,
+                        starting: true,
+                        controls: true,
+                        stops: 1
+                    },
+                    {
+                        tag: "television, just started",
+                        phone: false,
+                        starting: false,
+                        stops: 0
+                    }
+                ]
+    }
+
+    function test_backDuringAStart(data) {
+        const previousTouch = Platform.touchscreen
+        const previousTv = Platform.isTV
+        try {
+            Platform.touchscreen = data.phone
+            Platform.isTV = !data.phone
+            player.backAllowed = false
+            app.playbackStarting = data.starting
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            if (data.controls)
+                overlay.showControls("actions")
+            else
+                overlay.hideControls()
+            player.stopCalls = 0
+            verify(overlay.back(), "Back is the player's either way")
+            compare(player.stopCalls, data.stops)
+        } finally {
+            Platform.touchscreen = previousTouch
+            Platform.isTV = previousTv
+            player.backAllowed = true
+            app.playbackStarting = false
+        }
+    }
+
+    // On a desktop Escape and the mouse's Back keep waiting out the guard, as
+    // they always have.
+    function test_desktopBackWaitsForTheGuard() {
+        const before = [Platform.touchscreen, Platform.isTV]
+        try {
+            Platform.touchscreen = Platform.isTV = false
+            player.backAllowed = false
+            app.playbackStarting = true
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            player.stopCalls = 0
+            verify(overlay.back())
+            compare(player.stopCalls, 0)
+            player.backAllowed = true
+            verify(overlay.back())
+            compare(player.stopCalls, 1)
+        } finally {
+            Platform.touchscreen = before[0]
+            Platform.isTV = before[1]
+            player.backAllowed = true
+            app.playbackStarting = false
+        }
+    }
+
+    function test_backEndsADragForGood() {
+        const previousTouch = Platform.touchscreen
+        try {
+            Platform.touchscreen = true
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            overlay.hideControls()
+            waitForRendering(overlay)
+            const before = player.positionSeconds
+            const touch = touchEvent(overlay)
+            touch.press(0, overlay, 500, 300).commit()
+            for (let x = 520; x <= 700; x += 20) {
+                touch.move(0, overlay, x, 300).commit()
+                wait(20)
+            }
+            tryCompare(overlay, "scrubbing", true)
+            verify(overlay.back())
+            compare(overlay.scrubbing, false)
+            for (let x = 720; x <= 860; x += 20) {
+                touch.move(0, overlay, x, 300).commit()
+                wait(20)
+            }
+            compare(overlay.scrubbing, false, "the finger brings nothing back")
+            touch.release(0, overlay, 860, 300).commit()
+            compare(player.positionSeconds, before)
+        } finally {
+            Platform.touchscreen = previousTouch
+        }
+    }
+
+    function test_skipSaysWhatWasLeft() {
+        const before = player.positionSeconds
+        const length = player.durationSeconds
+        try {
+            player.durationSeconds = 6
+            player.positionSeconds = 1
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            compare(overlay.touchSkip(10, 10), 5)
+        } finally {
+            player.durationSeconds = length
+            player.positionSeconds = before
+        }
+    }
+
+    // The surface that reads swipes on the picture covers the whole player. A
+    // finger on a button must still reach the button.
+    function test_touchReachesTheButtonsOverThePicture() {
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        try {
+            Platform.isTV = false
+            Platform.touchscreen = true
+            ThemeModule.Metrics.coarsePointer = true
+            fitPointerViewport(412)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            verify(findChild(overlay, "playerTouchSurface").enabled)
+            overlay.showControlsFromPointer()
+            waitForRendering(overlay)
+            const settingsButton = findChild(overlay, "playerSettingsButton")
+            verify(settingsButton && settingsButton.visible)
+            const touch = touchEvent(settingsButton)
+            touch.press(0, settingsButton).commit()
+            wait(30)
+            touch.release(0, settingsButton).commit()
+            tryCompare(overlay, "menuKind", "debug")
+            compare(overlay.controlsVisible, true)
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+            ThemeModule.Metrics.coarsePointer = false
+        }
+    }
+
+    function test_gesturesWhileNothingMoves_data() {
+        return [
+                    {
+                        tag: "out of data",
+                        loaded: true
+                    },
+                    {
+                        tag: "loading",
+                        loaded: false
+                    }
+                ]
+    }
+
+    // A film that waits for data, or has yet to open, can still be sent
+    // elsewhere, over the sign that says so as well.
+    function test_gesturesWhileNothingMoves(data) {
+        const before = [Platform.isTV, Platform.touchscreen, player.positionSeconds]
+        try {
+            Platform.isTV = false
+            Platform.touchscreen = true
+            ThemeModule.Metrics.coarsePointer = true
+            fitPointerViewport(412)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            player.positionSeconds = 20
+            player.fileLoaded = data.loaded
+            player.bufferingShown = data.loaded
+            app.busy = !data.loaded
+            overlay.hideControls()
+            waitForRendering(overlay)
+            verify(Utils.find(overlay, it => it.objectName === "playbackBusyBadge").visible)
+
+            const touch = touchEvent(overlay)
+            const y = overlay.height / 2
+            for (let tap = 0; tap < 2; ++tap) {
+                touch.press(0, overlay, overlay.width * 0.85, y).commit()
+                touch.release(0, overlay, overlay.width * 0.85, y).commit()
+            }
+            compare(player.positionSeconds, 30, "a double tap skips")
+
+            touch.press(0, overlay, overlay.width / 2, y).commit()
+            for (let step = 1; step <= 8; ++step) {
+                touch.move(0, overlay, overlay.width / 2 + step * 16, y).commit()
+                wait(10)
+            }
+            verify(overlay.scrubbing, "a finger across the sign seeks")
+            touch.release(0, overlay, overlay.width / 2 + 128, y).commit()
+            verify(!overlay.scrubbing)
+            verify(player.positionSeconds > 35, "to where it was lifted")
+        } finally {
+            player.fileLoaded = true
+            player.bufferingShown = false
+            app.busy = false
+            Platform.isTV = before[0]
+            Platform.touchscreen = before[1]
+            player.positionSeconds = before[2]
+            ThemeModule.Metrics.coarsePointer = false
+        }
+    }
+
     function test_settingsMenuScroll_data() {
         return [
                     {
@@ -1296,6 +1601,374 @@ TestCase {
         capabilities.groupPlayback = true
         group.enabled = true
         verify(!overlay.debugOptions.some(o => o.action === "shuffle"), "group session hides Shuffle")
+    }
+
+    function test_beginningWhileWaitingForAnotherMember() {
+        capabilities.groupPlayback = true
+        group.enabled = true
+        group.waitingForPlayback = true
+        player.paused = true
+        group.seeks = []
+        group.pauseRequests = []
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay.syncPlayWaiting)
+            overlay.openMenu("debug")
+            overlay.activateMenuItem(overlay.menuOptions.findIndex(o => o.action === "beginning"))
+            compare(group.seeks, [0])
+            compare(group.pauseRequests, [false], "a toggle would pause everyone during a wait")
+        } finally {
+            group.waitingForPlayback = player.paused = false
+        }
+    }
+
+    Component {
+        id: routedPlayer
+        Shell.KeyRouter {
+            anchors.fill: parent
+            activeTarget: page
+            textInputActive: Window.activeFocusItem instanceof TextInput
+            Shell.VideoSurface {
+                id: page
+                active: true
+                anchors.fill: parent
+            }
+        }
+    }
+
+    function test_leaveNumberField_data() {
+        return [
+                    {
+                        tag: "enter"
+                    },
+                    {
+                        tag: "digits"
+                    },
+                    {
+                        tag: "label"
+                    },
+                    {
+                        tag: "screen reader"
+                    }
+                ]
+    }
+
+    function test_leaveNumberField(data) {
+        player.positionSeconds = 0
+        player.durationSeconds = 4000
+        const overlay = createTemporaryObject(routedPlayer, testCase).activeTarget.requireOverlay()
+        overlay.openMenu("goTo")
+        const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
+        tryVerify(() => menu.itemAtIndex(3) !== null)
+        waitForRendering(menu)
+        const minutes = menu.itemAtIndex(1)
+        if (data.tag === "screen reader") {
+            minutes.Accessible.pressAction()
+            compare(menu.currentIndex, 1)
+            return
+        }
+        const input = findChild(minutes, "menuRowStepperInput")
+        mouseClick(input)
+        waitForRendering(overlay)
+        verify(input.activeFocus, "the video surface leaves focus in the field")
+        keyClick(Qt.Key_3)
+        keyClick(Qt.Key_0)
+        compare(overlay.jumpTime[1], 30)
+        verify(input.activeFocus)
+        if (data.tag === "label")
+            mouseClick(menu.itemAtIndex(2), 20, 15)
+        else
+            keyClick(Qt.Key_Down)
+        compare(menu.currentIndex, 2)
+        verify(!input.activeFocus, "the previous number releases the keyboard")
+        if (data.tag === "enter") {
+            keyClick(Qt.Key_Down)
+            compare(menu.currentIndex, 3)
+            keyClick(Qt.Key_Return)
+            compare(player.positionSeconds, 1800)
+        } else {
+            keyClick(Qt.Key_1)
+            keyClick(Qt.Key_5)
+            compare(overlay.jumpTime, [0, 30, 15])
+            compare(menu.currentIndex, 3)
+        }
+    }
+
+    function test_stepWhileEditingSpeed_data() {
+        return [
+                    {
+                        tag: "focused",
+                        invalid: false
+                    },
+                    {
+                        tag: "refused",
+                        invalid: true
+                    }
+                ]
+    }
+
+    function test_stepWhileEditingSpeed(data) {
+        const overlay = createTemporaryObject(routedPlayer, testCase).activeTarget.requireOverlay()
+        overlay.openMenu("debug")
+        const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
+        const index = overlay.debugOptions.findIndex(o => o.action === "speed")
+        waitForRendering(menu)
+        menu.currentIndex = index
+        menu.positionViewAtIndex(index, ListView.Contain)
+        waitForRendering(menu)
+        const row = menu.itemAtIndex(index)
+        const input = findChild(row, "menuRowStepperInput")
+        mouseClick(input)
+        waitForRendering(overlay)
+        verify(input.activeFocus)
+        if (data.invalid) {
+            input.selectAll()
+            keyClick(Qt.Key_9)
+            keyClick(Qt.Key_Return)
+            verify(row.stepperInvalid)
+        }
+        mouseClick(findChild(row, "menuRowStepperIncrease"))
+        compare(player.playbackSpeed, 1.25)
+        verify(!row.stepperInvalid)
+        compare(row.stepperEditText, "1.25")
+        verify(!input.activeFocus)
+        compare(input.text, "1.25")
+        keyClick(Qt.Key_Return)
+        compare(player.playbackSpeed, 1.25)
+        mouseClick(input)
+        mouseClick(findChild(row, "menuRowStepperDecrease"))
+        compare(input.text, "1.00")
+    }
+
+    function test_goToTime() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        player.durationSeconds = 4000
+        function openTime() {
+            overlay.openMenu("debug")
+            const row = overlay.menuOptions.findIndex(o => o.action === "goTo")
+            verify(row >= 0)
+            overlay.activateMenuItem(row)
+            tryCompare(overlay, "menuKind", "goTo")
+            wait(1)
+        }
+        openTime()
+        for (const digit of "010230")
+            verify(overlay.routeKey(Qt.Key_0 + Number(digit), "press", false, Qt.NoModifier))
+        overlay.activate()
+        compare(player.positionSeconds, 3750)
+        openTime()
+        overlay.routeKey(Qt.Key_Right, "press", false)
+        overlay.routeKey(Qt.Key_Right, "press", true)
+        compare(overlay.jumpTime[0], 3, "a held arrow keeps stepping")
+        for (let i = 0; i < 3; ++i)
+            overlay.routeKey(Qt.Key_Down, "press", false)
+        overlay.activate()
+        compare(player.positionSeconds, 4000)
+        overlay.openMenu("debug")
+        player.paused = true
+        overlay.activateMenuItem(overlay.menuOptions.findIndex(o => o.action === "beginning"))
+        verify(!player.paused)
+        compare(player.positionSeconds, 0)
+        player.live = true
+        verify(overlay.canSeek)
+        verify(!overlay.debugOptions.some(o => ["goTo", "beginning"].includes(o.action)))
+        player.seekable = false
+        verify(!overlay.debugOptions.some(o => ["goTo", "beginning"].includes(o.action)))
+    }
+
+    function test_goToShortTitle() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.openMenu("goTo")
+        compare(overlay.menuOptions.length, 3)
+        const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
+        tryVerify(() => menu.itemAtIndex(2) !== null)
+        compare(menu.itemAtIndex(0).label, "Minutes")
+        for (const digit of "0245")
+            overlay.routeKey(Qt.Key_0 + Number(digit), "press", false)
+        compare(menu.currentIndex, 2)
+        compare(menu.itemAtIndex(2).text, "Go to 1:30")
+        compare(menu.itemAtIndex(2).kind, "primary")
+        overlay.activate()
+        compare(player.positionSeconds, 90)
+    }
+
+    function timeProfile(w, h, zoom) {
+        // The test page is on disk, the chrome comes from Spool's QML resources.
+        for (const metrics of [ThemeModule.Metrics, PlayerTheme.Metrics]) {
+            metrics.viewportWidth = testCase.width = w
+            metrics.viewportHeight = testCase.height = h
+            metrics.baselinePx = Platform.touchscreen ? 720 : 1440
+            metrics.zoomPercent = zoom
+            metrics.coarsePointer = metrics.mobileLayout = Boolean(Platform.touchscreen)
+            metrics.keyboardFocusActive = Platform.isTV
+        }
+    }
+
+    function tapNumber(field) {
+        const touch = touchEvent(field)
+        touch.press(0, field).commit()
+        wait(30)
+        touch.release(0, field).commit()
+    }
+
+    function test_goToByTouch_data() {
+        return [
+                    {
+                        tag: "phone",
+                        touch: true
+                    },
+                    {
+                        tag: "desktop",
+                        touch: false
+                    }
+                ]
+    }
+
+    function test_goToByTouch(data) {
+        const previous = Platform.touchscreen
+        try {
+            Platform.touchscreen = data.touch
+            timeProfile(data.touch ? 412 : 1280, data.touch ? 915 : 800, data.touch ? 150 : 100)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            player.durationSeconds = 7200
+            overlay.openMenu("goTo")
+            const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
+            tryVerify(() => menu.itemAtIndex(3) !== null)
+            waitForRendering(menu)
+            const go = menu.itemAtIndex(3)
+            verify(go.y + go.height <= menu.contentY + menu.height + 1, "Go fits without scrolling")
+            const plus = findChild(menu.itemAtIndex(1), "menuRowStepperIncrease")
+            if (data.touch)
+                verify(plus.width >= 48 && plus.height >= 48)
+            mouseClick(plus)
+            compare(overlay.jumpTime[1], 1)
+            menu.currentIndex = 0
+            const minutes = menu.itemAtIndex(1)
+            mouseClick(minutes, 24, minutes.height / 3)
+            compare(menu.currentIndex, 1)
+            const field = findChild(minutes, "menuRowStepperInput")
+            verify(field && field.visible)
+            if (data.touch)
+                verify(field.width >= 48 && field.height >= 48)
+            verify(field.inputMethodHints & Qt.ImhDigitsOnly)
+            menu.currentIndex = 0
+            if (data.touch)
+                tapNumber(field)
+            else
+                mouseClick(field)
+            tryCompare(menu, "currentIndex", 1)
+            tryVerify(() => field.activeFocus && field.selectedText === "01")
+            keyClick(Qt.Key_3)
+            keyClick(Qt.Key_0)
+            compare(overlay.jumpTime[1], 30)
+            mouseClick(menu.itemAtIndex(3))
+            tryCompare(player, "positionSeconds", 1815)
+        } finally {
+            Platform.touchscreen = previous
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
+    }
+
+    function test_bufferedRange() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.showControls("timeline")
+        const range = findChild(overlay, "bufferedRange")
+        verify(range && !range.visible)
+        player.bufferedEnd = 45
+        tryVerify(() => range.visible, 2000)
+        fuzzyCompare(range.x + range.width, range.parent.width / 2, 1)
+        overlay.dragSeekTo(-12)
+        verify(!range.visible)
+        wait(1100)
+        verify(!range.visible)
+        overlay.cancelSeekPreview()
+        verify(range.visible)
+        player.bufferedEnd = 0
+        tryVerify(() => !range.visible, 2000)
+    }
+
+    function test_sleepChoicesAndRunningTimer() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.openMenu("sleep")
+        compare(overlay.menuOptions.map(o => o.label), ["End of this item", "15 minutes", "30 minutes", "45 minutes",
+                                                        "60 minutes", "90 minutes", "2 hours", "3 hours", "4 hours"])
+        overlay.activateMenuItem(8)
+        compare(app.sleepTimerRemainingSeconds, 14400)
+        app.sleepTimerRemainingSeconds -= 12
+        overlay.openMenu("sleep")
+        compare(overlay.menuOptions.map(o => o.label), ["Add 15 minutes", "Turn off"])
+        compare(overlay.menuDetail(0), "3:59:48 remaining")
+        overlay.activateMenuItem(0)
+        compare(app.sleepTimerRemainingSeconds, 15288)
+        overlay.openMenu("sleep")
+        waitForRendering(overlay)
+        verify(overlay.routeKey(Qt.Key_Down, "press", false))
+        // AppController notifies the mode and remaining time together every second.
+        app.sleepTimerRemainingSeconds--
+        app.sleepTimerModeChanged()
+        compare(overlay.menuDetail(0), "4:14:47 remaining")
+        waitForRendering(overlay)
+        overlay.activate()
+        compare(app.sleepTimerMode, "off")
+        overlay.openMenu("sleep")
+        overlay.activateMenuItem(0)
+        compare(app.sleepTimerMode, "afterCurrent")
+        overlay.openMenu("sleep")
+        compare(overlay.menuOptions.map(o => o.label), ["Turn off"])
+        overlay.activateMenuItem(0)
+        compare(app.sleepTimerMode, "off")
+    }
+
+    function test_colourKeys() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const trigger = (key, setting, action) => {
+            settings[setting] = action
+            overlay.routeKey(key, "press", false)
+            overlay.routeKey(key, "release", false)
+            settings[setting] = ""
+        }
+        trigger(Qt.Key_Red, "redButtonAction", "mute")
+        verify(player.muted)
+        player.audioPassthroughEnabled = true
+        trigger(Qt.Key_Red, "redButtonAction", "mute")
+        verify(player.muted)
+        trigger(Qt.Key_Green, "greenButtonAction", "showInfo")
+        verify(player.debugOsdVisible)
+        trigger(Qt.Key_Green, "greenButtonAction", "showInfo")
+        trigger(Qt.Key_Yellow, "yellowButtonAction", "sleep")
+        compare(overlay.menuKind, "sleep")
+        overlay.closeMenu()
+        capabilities.groupPlayback = true
+        group.enabled = true
+        trigger(Qt.Key_Yellow, "yellowButtonAction", "sleep")
+        compare(overlay.menuKind, "")
+        trigger(Qt.Key_Blue, "blueButtonAction", "subtitleSettings")
+        verify(overlay.subtitleSettingsVisible)
+    }
+
+    function test_touchFullscreenNeedsDesktopWindow() {
+        const touch = Platform.touchscreen
+        const desktop = Platform.hasDesktopPointer
+        try {
+            Platform.touchscreen = true
+            Platform.hasDesktopPointer = true
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            overlay.actionIndex = overlay.barActions.indexOf("fullscreen")
+            verify(overlay.actionIndex >= 0)
+            overlay.activateAction()
+            verify(nativeWindow.fullScreen)
+            verify(overlay.back())
+            verify(!nativeWindow.fullScreen)
+            Platform.hasDesktopPointer = false
+            verify(!overlay.utilityActions.includes("fullscreen"))
+            overlay.toggleFullScreen()
+            verify(!nativeWindow.fullScreen)
+        } finally {
+            Platform.touchscreen = touch
+            Platform.hasDesktopPointer = desktop
+            nativeWindow.fullScreen = false
+        }
     }
 
     function test_noGuideWithoutLiveTv() {
@@ -1521,11 +2194,50 @@ TestCase {
         verify(durationLabel.text.indexOf("×") < 0, "returning to 1x removes speed indicator from seek label")
     }
 
+    function test_captureGoTo() {
+        if (!TestScreenshots.directory)
+            return
+        const before = [Platform.isTV, Platform.touchscreen, Platform.hasDesktopPointer]
+        try {
+            for (const [w, h, zoom] of [[412, 915, 100], [412, 915, 150], [1280, 800, 100], [1920, 1080, 100]]) {
+                Platform.isTV = w === 1920
+                Platform.touchscreen = w === 412
+                Platform.hasDesktopPointer = w === 1280
+                timeProfile(w, h, zoom)
+                player.durationSeconds = 7200
+                player.positionSeconds = 3750
+                const frame = createTemporaryObject(framedOverlayComponent, testCase, {
+                                                        width: w,
+                                                        height: h
+                                                    })
+                frame.overlay.openMenu("goTo")
+                const menu = Utils.list(findChild(frame, "playerOptionMenu"))
+                tryVerify(() => menu.itemAtIndex(3) !== null)
+                waitForRendering(frame)
+                if (Platform.touchscreen && zoom === 100) {
+                    const field = findChild(menu.itemAtIndex(1), "menuRowStepperInput")
+                    tapNumber(field)
+                    tryVerify(() => field.activeFocus)
+                    compare(menu.currentIndex, 1)
+                }
+                screenshot.save(testCase, frame, "r2-go-to-" + w + "-" + zoom)
+                frame.destroy()
+            }
+        } finally {
+            Platform.isTV = before[0]
+            Platform.touchscreen = before[1]
+            Platform.hasDesktopPointer = before[2]
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
+    }
+
     function test_captureTouchRemoteScreenshots() {
         if (!TestScreenshots.directory)
             return
         const previousTv = Platform.isTV
         const previousTouch = Platform.touchscreen
+        const previousDesktop = Platform.hasDesktopPointer
         const previousZoom = ThemeModule.Metrics.zoomPercent
         const previousW = testCase.width
         const previousH = testCase.height
@@ -1533,6 +2245,7 @@ TestCase {
         function capture(name, w, h, zoom, isTv, isTouch, setupFn) {
             Platform.isTV = isTv
             Platform.touchscreen = isTouch
+            Platform.hasDesktopPointer = !isTv && !isTouch
             ThemeModule.Metrics.viewportWidth = w
             ThemeModule.Metrics.viewportHeight = h
             ThemeModule.Metrics.zoomPercent = zoom
@@ -1578,6 +2291,20 @@ TestCase {
                 playQueue.shuffled = true
                 ov.openMenu("debug")
             })
+
+            for (const tv of [false, true]) {
+                const name = tv ? "sleep-tv-1920x1080" : "sleep-phone-412x915"
+                capture(name, tv ? 1920 : 412, tv ? 1080 : 915, 100, tv, !tv, ov => ov.openMenu("sleep"))
+                capture(name + "-end", tv ? 1920 : 412, tv ? 1080 : 915, 100, tv, !tv, ov => {
+                    ov.openMenu("sleep")
+                    waitForRendering(ov)
+                    for (let i = 1; i < ov.menuOptions.length; ++i)
+                        verify(ov.routeKey(Qt.Key_Down, "press", false))
+                })
+                app.setSleepTimerMinutes(240)
+                capture(name + "-running", tv ? 1920 : 412, tv ? 1080 : 915, 100, tv, !tv, ov => ov.openMenu("sleep"))
+                app.setSleepTimerMinutes(0)
+            }
 
             // Item 4: Live TV Guide button in transport bar
             capture("live-guide-412x915", 412, 915, 100, false, true, function (ov) {
@@ -1648,6 +2375,7 @@ TestCase {
         } finally {
             Platform.isTV = previousTv
             Platform.touchscreen = previousTouch
+            Platform.hasDesktopPointer = previousDesktop
             ThemeModule.Metrics.zoomPercent = previousZoom
             ThemeModule.Metrics.viewportWidth = previousW
             ThemeModule.Metrics.viewportHeight = previousH

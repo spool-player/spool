@@ -21,6 +21,8 @@ Item {
     property string leadingText: ""
     property real leadingWidth: Metrics.scaled(26)
     property string trailingText: ""
+    // "done" when the title is on this device, "busy" while it is on its way.
+    property string downloadMark: ""
     property bool suppressDefaultSubtitle: false
     property string fallbackIcon: ""
     property bool highlighted: false
@@ -74,6 +76,9 @@ Item {
             const series = value("seriesName")
             return [series, code].filter(part => part.length > 0).join(" · ")
         }
+        const unplayed = ItemTypes.unplayedCount(item)
+        if (unplayed > 0)
+            return unplayed + " left"
         const year = Number(item && item.year ? item.year : 0)
         const yearText = year > 0 ? String(year) : ""
         if (type === "Season") {
@@ -110,7 +115,9 @@ Item {
         anchors.leftMargin: -Metrics.scaled(8)
         anchors.rightMargin: -Metrics.scaled(8)
         radius: Theme.radiusSmall
-        color: row.highlighted ? Theme.bgHover : hover.hovered ? Qt.alpha(Theme.bgHover, 0.5) : "transparent"
+        color: row.highlighted || tap.showPressed ? Theme.bgHover : hover.hovered ? Qt.alpha(Theme.bgHover, 0.5) :
+                                                                                    "transparent"
+
         border.width: row.highlighted && row.actionIndex < 0 ? Theme.focusBorderWidth : 0
         border.color: Theme.accent
     }
@@ -188,6 +195,16 @@ Item {
             }
         }
 
+        MaterialIcon {
+            objectName: "mediaRowDownloadMark"
+            visible: row.downloadMark.length > 0
+            Layout.alignment: Qt.AlignVCenter
+            name: row.downloadMark === "done" ? "download_done" : "downloading"
+            iconSize: Metrics.scaled(16)
+            iconColor: row.downloadMark === "done" ? Theme.accent : Theme.textMuted
+            Accessible.name: row.downloadMark === "done" ? qsTr("Downloaded") : qsTr("Not downloaded yet")
+        }
+
         SecondaryText {
             visible: row.trailingText.length > 0
             Layout.alignment: Qt.AlignVCenter
@@ -237,8 +254,9 @@ Item {
         }
     }
 
-    TapHandler {
-        onTapped: {
+    TouchTapHandler {
+        id: tap
+        onActivated: {
             row.actionIndex = -1
             row.activated()
         }

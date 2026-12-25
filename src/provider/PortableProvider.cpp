@@ -1,5 +1,6 @@
 #include "PortableProvider.h"
 
+#include "ProviderIssue.h"
 #include "ProviderLogging.h"
 #include "ProviderRegistry.h"
 
@@ -26,6 +27,27 @@ namespace {
     // consent for the CDN origin it redirects to). Bounded so a provider that
     // keeps asking cannot hold the viewer in pickers forever.
     constexpr int maxPickRounds = 4;
+
+    Loudness resolvedLoudness(const QVariantMap& values)
+    {
+        const auto number = [&](const char *key, double low, double high) -> std::optional<double> {
+            const auto value = values.value(QString::fromLatin1(key));
+            const double n = value.toDouble();
+            if (value.typeId() != QMetaType::Double || !std::isfinite(n) || n < low || n > high)
+                return {};
+            return n;
+        };
+        const auto reference = number("referenceLufs", -60, 0);
+        if (!reference && values.contains(QStringLiteral("referenceLufs")))
+            return {};
+        const auto gain = [&](const char *key) -> std::optional<double> {
+            if (auto db = number(key, -60, 60))
+                return *db - 18 - reference.value_or(-18);
+            return {};
+        };
+        return { gain("trackGainDb"), gain("albumGainDb"), number("trackPeak", 0.000001, 1000),
+            number("albumPeak", 0.000001, 1000) };
+    }
 
     QString moduleOf(const ProviderRegistry *registry, const QString& accountId)
     {
@@ -210,7 +232,8 @@ public:
         return true;
     }
 
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode, bool autoAdvance) override
+    QCoro::Task<PlaybackSession> resolvePlayback(
+        MovieItem item, bool forceTranscode, bool autoAdvance, StreamChoice streams) override
     {
         const QPointer<Playback> guard(this);
         const quint64 generation = ++m_resolveGeneration;
@@ -224,6 +247,10 @@ public:
         args.insert(QStringLiteral("forceTranscode"), forceTranscode);
         if (autoAdvance)
             args.insert(QStringLiteral("autoAdvance"), true);
+        if (streams.audio)
+            args.insert(QStringLiteral("audioStreamIndex"), *streams.audio);
+        if (streams.subtitle)
+            args.insert(QStringLiteral("subtitleStreamIndex"), *streams.subtitle);
         QVariantMap result = co_await m_owner->call(QStringLiteral("resolve"), args);
         // A provider that offers a choice (releases, files, mirrors, origin
         // consent) hands the viewer its own picker and resolves again with
@@ -248,10 +275,22 @@ public:
             result = co_await m_owner->call(QStringLiteral("resolve"), args);
         }
 
+        // The provider's own reason there is nothing to play.
+        if (result.contains(QStringLiteral("unavailable")))
+            ProviderIssue::throwUnavailable(result.value(QStringLiteral("unavailable")));
+
         PlaybackSession session;
         session.itemId = item.id;
         session.title = item.title;
         session.itemType = item.itemType;
+        session.requestedStreams = streams;
+        const auto delivered = [&result](const QString& name) {
+            bool known = false;
+            const int index = result.value(name).toInt(&known);
+            return known ? std::optional(index) : std::nullopt;
+        };
+        session.deliveredStreams
+            = { delivered(QStringLiteral("audioStreamIndex")), delivered(QStringLiteral("subtitleStreamIndex")) };
         session.url = result.value(QStringLiteral("url")).toString();
         if (session.url.isEmpty()) {
             logUnplayable(m_owner->m_registry, m_owner->m_accountId, "resolve",
@@ -261,6 +300,7 @@ public:
         session.mediaSourceId = result.value(QStringLiteral("variantId")).toString();
         session.playSessionId = result.value(QStringLiteral("playSessionId")).toString();
         session.playMethod = result.value(QStringLiteral("playMethod"), QStringLiteral("DirectPlay")).toString();
+        session.loudness = resolvedLoudness(result.value(QStringLiteral("loudness")).toMap());
         session.container = result.value(QStringLiteral("container")).toString();
         session.startTimeTicks = item.resumeTicks;
         bool validOrigin = false;
@@ -564,8 +604,13 @@ QCoro::Task<DownloadPlan> PortableProvider::negotiateDownload(DownloadRequest re
         }
         if (cancelled)
             throw std::runtime_error("download_cancelled");
-        const QVariantMap choice
-            = co_await registry->pick(accountId, result.value(QStringLiteral("pick")).toMap(), scope);
+        const QVariantMap question = result.value(QStringLiteral("pick")).toMap();
+        const QVariantList variants = question.value(QStringLiteral("variants")).toList();
+        QVariantMap choice;
+        if (request.firstVariant && !variants.isEmpty())
+            choice.insert(QStringLiteral("variantId"), variants.front().toMap().value(QStringLiteral("id")));
+        else
+            choice = co_await registry->pick(accountId, question, scope);
         if (!guard || !registry)
             throw std::runtime_error("source_unavailable");
         if (cancelled || choice.isEmpty())
@@ -1042,42 +1087,6 @@ QCoro::Task<void> PortableProvider::setItemPlaybackPosition(QString itemId, qint
 {
     co_await call(QStringLiteral("progress"),
         { { QStringLiteral("itemId"), itemId }, { QStringLiteral("positionTicks"), QString::number(positionTicks) } });
-}
-
-QCoro::Task<std::vector<PastPlayResult>> PortableProvider::recordPastPlays(std::vector<PastPlay> plays)
-{
-    if (plays.empty())
-        co_return {};
-    if (static_cast<qsizetype>(plays.size()) > MaximumPastPlays)
-        throw std::runtime_error("argument_limit");
-    QVariantList entries;
-    for (const PastPlay& play : plays) {
-        QVariantMap entry { { QStringLiteral("itemId"), play.itemId },
-            { QStringLiteral("deviceAt"), static_cast<double>(play.deviceAtMs) },
-            { QStringLiteral("positionTicks"), QString::number(play.positionTicks) } };
-        if (play.runtimeTicks > 0)
-            entry.insert(QStringLiteral("runtimeTicks"), QString::number(play.runtimeTicks));
-        if (play.played)
-            entry.insert(QStringLiteral("played"), *play.played);
-        entries.append(entry);
-    }
-    const QVariantMap reply = co_await call(QStringLiteral("pastPlays"), { { QStringLiteral("plays"), entries } });
-    std::vector<PastPlayResult> results;
-    for (const QVariant& value : reply.value(QStringLiteral("results")).toList()) {
-        const QString word = value.toString();
-        if (word == QLatin1String("applied"))
-            results.push_back(PastPlayResult::Applied);
-        else if (word == QLatin1String("superseded"))
-            results.push_back(PastPlayResult::Superseded);
-        else if (word == QLatin1String("rejected"))
-            results.push_back(PastPlayResult::Rejected);
-        else
-            throw std::runtime_error("provider_error");
-    }
-    // Results matched to the wrong plays would drop ones never recorded.
-    if (results.size() != plays.size())
-        throw std::runtime_error("provider_error");
-    co_return results;
 }
 
 QString PortableProvider::imageUrl(const ImageRequest& request) const

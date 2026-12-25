@@ -22,7 +22,7 @@ FocusScope {
     // focus-driven chrome (mediaInfoBar), filter chips, or transient keyboard
     // height so moving focus or toggling chips never re-flows the grid.
     readonly property real computedGridHeight: {
-        const topChrome = contentTopMargin + Metrics.scaled(44) + 12 + Metrics.scaled(6)
+        const topChrome = contentTopMargin + toolbarHeight + 12 + Metrics.scaled(6)
         const bottomChrome = Theme.technicalMetadataMode === "Always" ? (mediaInfoBar.implicitHeight + Metrics.scaled(
                                                                              10)) : 0
         return Math.max(0, height - topChrome - bottomChrome)
@@ -55,8 +55,9 @@ FocusScope {
     readonly property bool largeZoom: Metrics.uiScalePercent >= 150
     readonly property bool smallZoom: Metrics.uiScalePercent <= 100
     readonly property int contentTopMargin: Math.max(Metrics.scaled(8), Math.round(Metrics.pageMarginPx * 0.4))
+    readonly property int toolbarHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(44))
     // Menus open just under the toolbar, whatever the interface scale.
-    readonly property real menuTop: contentTopMargin + Metrics.scaled(44) + 8
+    readonly property real menuTop: contentTopMargin + toolbarHeight + 8
     property bool sortOpen: false
     property bool filtersOpen: false
     property Item filterMenuReturnFocus: filterButton
@@ -186,9 +187,9 @@ FocusScope {
         property bool badge: false
         signal activated
 
-        implicitWidth: compact ? Metrics.scaled(42) : Math.max(Metrics.scaled(90), labelText.implicitWidth + Metrics.scaled(
-                                                                   42))
-        implicitHeight: Metrics.scaled(42)
+        implicitWidth: compact ? Math.max(Metrics.sheetMenus ? 48 : Metrics.touchTargetPx, Metrics.scaled(42)) :
+                                 Math.max(Metrics.scaled(90), labelText.implicitWidth + Metrics.scaled(42))
+        implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(42))
         activeFocusOnTab: visible
         focus: true
         Accessible.role: Accessible.Button
@@ -1297,7 +1298,7 @@ FocusScope {
                 Keys.onEnterPressed: root.openLibraryMenu()
                 Keys.onSpacePressed: root.openLibraryMenu()
                 Layout.fillWidth: true
-                Layout.preferredHeight: Metrics.scaled(44)
+                Layout.preferredHeight: root.toolbarHeight
                 focus: true
 
                 Rectangle {
@@ -1679,17 +1680,12 @@ FocusScope {
                 }
                 function scheduleGeometryRelayout() {
                     if (!geometryRelayout.running)
-                        geometryAnchorIndex = topLeftVisibleIndex()
+                        geometryAnchorIndex = shapeAnchor()
                     geometryRelayout.restart()
                 }
 
                 function applyGeometryRelayout() {
-                    forceLayout()
-                    const anchor = count > 0 ? Math.max(0, Math.min(geometryAnchorIndex, count - 1)) : -1
-                    if (anchor === 0)
-                        positionViewAtBeginning()
-                    else if (anchor > 0)
-                        positionViewAtIndex(anchor, GridView.Beginning)
+                    restoreShapeAnchor(geometryAnchorIndex)
                     geometryAnchorIndex = -1
                     requestMoreIfNeeded()
                 }
@@ -1786,12 +1782,16 @@ FocusScope {
 
                         width: grid.cellWidth - Metrics.gapPx
                         height: grid.cellHeight
+                        downloadMark: root.shell && root.shell.downloadMark ? root.shell.downloadMark(item
+                                                                                                      && item.movieId) :
+                                                                              ""
                         shell: root.shell
                         kind: root.squareArtwork ? "square" : "poster"
                         preferEpisodeTitle: false
                         useSeriesPoster: true
                         focused: Metrics.keyboardFocusActive && root.navigationFocusVisible && grid.activeFocus &&
                                  !root.barActive && gridDelegate.GridView.isCurrentItem
+                        pressed: gridPointer.pressedIndex === index
                         artworkVisible: true
                         // Buffered delegates must not enter the render queue:
                         // scrolling cancels old requests and loads the viewport
@@ -1930,7 +1930,15 @@ FocusScope {
                     }
                 }
 
+                pullable: true
+                PullToRefresh {
+                    view: grid
+                    busy: Browse.loadingMore
+                    onRequested: App.refreshLibrary()
+                }
+
                 GridPointerArea {
+                    id: gridPointer
                     view: grid
                     onActivated: (index, button) => root.activatePointerIndex(index, button)
                     onContextRequested: index => {

@@ -419,6 +419,12 @@ OverlayDialog {
                                     }
                                     SecondaryText {
                                         Layout.fillWidth: true
+                                        visible: stream.type === "Audio" && root.itemId === App.playingItemId && Player.fileLoaded
+                                                 && Player.levellingInfo.length > 0
+                                        text: qsTr("Levelling: %1").arg(Player.levellingInfo)
+                                    }
+                                    SecondaryText {
+                                        Layout.fillWidth: true
                                         visible: text.length > 0
                                         text: root.streamFlags(stream)
                                         color: Theme.textMuted
@@ -429,6 +435,10 @@ OverlayDialog {
                     }
                 }
             }
+        }
+
+        TouchScroll {
+            view: infoFlick
         }
     }
 }

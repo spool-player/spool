@@ -160,6 +160,7 @@ public:
         return get(currentIndex());
     }
     bool hasPlaylistItems() const;
+    bool albumInOrder() const;
     MovieItem currentItem() const
     {
         const int index = currentIndex();
@@ -189,7 +190,8 @@ public:
     bool addToQueue(const MovieItem& item);
     // Queue a whole season or series in one go, either next or at the end.
     bool addToQueue(const std::vector<MovieItem>& items, bool next);
-    void enqueueEpisodeSuccessors(const MovieItem& episode);
+    // `asking` is held for as long as the lookup is out.
+    void enqueueEpisodeSuccessors(const MovieItem& episode, const std::shared_ptr<void>& asking = {});
     void cancelEpisodeSuccessors();
     MovieItem nextUnplayedEpisode(const MovieItem& episode) const;
     void applyUserState(const QString& itemId, const UserState& state) override;
@@ -202,7 +204,8 @@ signals:
     void queueChanged();
     void currentIndexChanged();
 
-    void successorLookupFinished(bool ready);
+    // Nothing follows, or `error` says why nobody knows.
+    void successorLookupFinished(bool ready, const std::exception_ptr& error = {});
 
 private:
     static bool isQueueable(const MovieItem& item);

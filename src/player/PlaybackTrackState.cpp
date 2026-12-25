@@ -12,12 +12,16 @@ QStringList PlaybackTrackState::subtitleTracks() const
 
 bool PlaybackTrackState::subtitlesEnabled() const
 {
-    return m_subtitlesEnabled;
+    return m_shownSubtitle != 0;
 }
 
 int PlaybackTrackState::selectedSubtitleIndex() const
 {
-    return m_selectedSubtitleIndex;
+    if (m_shownSubtitle.value_or(0) > 0)
+        return *m_shownSubtitle;
+    if (!m_picture.stream || !m_picture.maybeThere())
+        return 0;
+    return m_picture.confirmed ? rowForStream(TrackKind::Subtitle, *m_picture.stream) : -1;
 }
 
 QStringList PlaybackTrackState::audioTracks() const
@@ -61,12 +65,14 @@ void PlaybackTrackState::resetForPlayback(
     m_subtitlePreferences = { SeriesTrackPreference {} };
     m_subtitleTracks = { QStringLiteral("Off") };
     m_subtitleIds = { -1 };
+    m_subtitleStreams = { -1 };
     m_markedSubtitles.clear();
-    m_selectedSubtitleIndex = 0;
+    m_picture = {};
+    m_shownSubtitle.reset();
     m_secondarySubtitleIndex = 0;
-    m_subtitlesEnabled = true;
     m_audioTracks.clear();
     m_audioIds.clear();
+    m_audioStreams.clear();
     m_selectedAudioIndex = -1;
     // Chapters belong to the item, even when a retry or quality change
     // replaces the underlying streams and their track IDs.
@@ -101,34 +107,35 @@ std::optional<int> PlaybackTrackState::takeRememberedTrackTarget(TrackKind kind)
 
 std::optional<int> PlaybackTrackState::markedSubtitleTarget(const QString& preferredLanguage) const
 {
+    const int shown = selectedSubtitleIndex();
     // A subtitle on without a mark is a file beside the film: it stays.
-    if (m_markedSubtitles.isEmpty()
-        || (m_selectedSubtitleIndex > 0 && !m_markedSubtitles.contains(m_selectedSubtitleIndex)))
+    if (m_markedSubtitles.isEmpty() || (shown > 0 && !m_markedSubtitles.contains(shown)))
         return std::nullopt;
     const QString language = PlaybackTrackParser::languageKey(preferredLanguage);
     const auto preferred
         = [&](int index) { return !language.isEmpty() && m_subtitlePreferences.value(index).key == language; };
-    if (m_selectedSubtitleIndex > 0 && (language.isEmpty() || preferred(m_selectedSubtitleIndex)))
+    if (shown > 0 && (language.isEmpty() || preferred(shown)))
         return std::nullopt;
     const auto match = std::find_if(m_markedSubtitles.cbegin(), m_markedSubtitles.cend(), preferred);
     if (match != m_markedSubtitles.cend())
         return *match;
     // mpv leaves a forced track off when the sound is in another language.
-    return m_selectedSubtitleIndex > 0 ? std::nullopt : std::optional<int>(m_markedSubtitles.first());
+    return shown > 0 ? std::nullopt : std::optional<int>(m_markedSubtitles.first());
 }
 
 std::optional<int> PlaybackTrackState::forcedSubtitleTarget(const QString& preferredLanguage) const
 {
+    const int shown = selectedSubtitleIndex();
     // Without a language, a track is known by its title.
     const auto isLanguage = [](const QString& key) { return key.startsWith(QLatin1String("lang:")); };
-    const auto selected = m_subtitlePreferences.value(m_selectedSubtitleIndex);
+    const auto selected = m_subtitlePreferences.value(shown);
     const QString sound = m_audioPreferences.value(m_selectedAudioIndex).key;
     for (const QString& language : { PlaybackTrackParser::languageKey(preferredLanguage), sound }) {
         const auto fits = [&](const SeriesTrackPreference& track) { return track.forced && track.key == language; };
         if (!isLanguage(language))
             continue;
         if (fits(selected))
-            return m_selectedSubtitleIndex;
+            return shown;
         const auto match = std::find_if(m_subtitlePreferences.cbegin(), m_subtitlePreferences.cend(), fits);
         if (match != m_subtitlePreferences.cend())
             return int(match - m_subtitlePreferences.cbegin());
@@ -136,7 +143,7 @@ std::optional<int> PlaybackTrackState::forcedSubtitleTarget(const QString& prefe
     if (!selected.forced)
         return std::nullopt;
     // mpv takes every file beside the film. One in a third language helps nobody.
-    return isLanguage(sound) && isLanguage(selected.key) ? 0 : m_selectedSubtitleIndex;
+    return isLanguage(sound) && isLanguage(selected.key) ? 0 : shown;
 }
 
 std::optional<SeriesTrackPreference> PlaybackTrackState::explicitTrackPreference(TrackKind kind, int index)
@@ -156,8 +163,7 @@ SeriesTrackPreferences PlaybackTrackState::selectedTrackPreferences() const
             ? std::optional(preferences[index])
             : std::nullopt;
     };
-    return { at(m_audioPreferences, m_selectedAudioIndex),
-        at(m_subtitlePreferences, m_subtitlesEnabled ? m_selectedSubtitleIndex : 0) };
+    return { at(m_audioPreferences, m_selectedAudioIndex), at(m_subtitlePreferences, selectedSubtitleIndex()) };
 }
 
 bool PlaybackTrackState::explicitlySelected(TrackKind kind) const
@@ -177,15 +183,19 @@ void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
 {
     m_subtitleTracks = tracks.subtitleLabels;
     m_subtitleIds = tracks.subtitleIds;
+    m_subtitleStreams = tracks.subtitleStreams;
     m_markedSubtitles = tracks.markedSubtitles;
+    m_picture = tracks.picture;
     m_subtitlePreferences = tracks.subtitlePreferences;
-    m_selectedSubtitleIndex = tracks.selectedSubtitleIndex;
-    m_secondarySubtitleIndex = tracks.secondarySubtitleIndex;
     // Before it opens a file, mpv lists no tracks at all. That does not turn subtitles off for the coming film.
-    if (tracks.hasVideo || !tracks.audioIds.isEmpty() || tracks.subtitleIds.size() > 1)
-        m_subtitlesEnabled = tracks.selectedSubtitleIndex > 0;
+    if (tracks.any())
+        m_shownSubtitle = tracks.selectedSubtitleIndex;
+    else if (m_shownSubtitle > 0)
+        m_shownSubtitle.reset();
+    m_secondarySubtitleIndex = tracks.secondarySubtitleIndex;
     m_audioTracks = tracks.audioLabels;
     m_audioIds = tracks.audioIds;
+    m_audioStreams = tracks.audioStreams;
     m_audioPreferences = tracks.audioPreferences;
     m_selectedAudioIndex = tracks.selectedAudioIndex;
 }
@@ -205,7 +215,7 @@ bool PlaybackTrackState::setCurrentChapter(int chapter)
 
 std::optional<int> PlaybackTrackState::toggleSubtitleTarget() const
 {
-    if (m_selectedSubtitleIndex > 0)
+    if (selectedSubtitleIndex() != 0)
         return 0;
     return m_subtitleTracks.size() > 1 ? std::optional<int>(1) : std::optional<int>(0);
 }
@@ -214,12 +224,12 @@ std::optional<int> PlaybackTrackState::cycleSubtitleTarget() const
 {
     if (m_subtitleTracks.size() <= 1)
         return std::nullopt;
-    return (m_selectedSubtitleIndex + 1) % m_subtitleTracks.size();
+    return (selectedSubtitleIndex() + 1) % m_subtitleTracks.size();
 }
 
 std::optional<int> PlaybackTrackState::enableSubtitleTarget() const
 {
-    if (m_selectedSubtitleIndex > 0 || m_subtitleTracks.size() <= 1)
+    if (selectedSubtitleIndex() != 0 || m_subtitleTracks.size() <= 1)
         return std::nullopt;
     return 1;
 }
@@ -231,19 +241,69 @@ std::optional<int> PlaybackTrackState::cycleAudioTarget() const
     return (m_selectedAudioIndex + 1) % m_audioTracks.size();
 }
 
+int PlaybackTrackState::streamIndex(TrackKind kind, int index) const
+{
+    return (kind == TrackKind::Audio ? m_audioStreams : m_subtitleStreams).value(index, -1);
+}
+
+int PlaybackTrackState::rowForStream(TrackKind kind, int streamIndex) const
+{
+    if (streamIndex < 0)
+        return kind == TrackKind::Audio ? -1 : 0;
+    return int((kind == TrackKind::Audio ? m_audioStreams : m_subtitleStreams).indexOf(streamIndex));
+}
+
+bool PlaybackTrackState::needsNewStream(TrackKind kind, int index) const
+{
+    const QList<int>& ids = kind == TrackKind::Audio ? m_audioIds : m_subtitleIds;
+    if (index < 0 || index >= ids.size())
+        return false;
+    const bool inStream = ids[index] != ParsedPlaybackTracks::kNotInStream;
+    if (kind == TrackKind::Audio)
+        return !inStream;
+    const int stream = streamIndex(kind, index);
+    if (!inStream)
+        return !(m_picture.confirmed && m_picture.holds(stream));
+    // A file the source does not know cannot be asked for.
+    if (index > 0 && stream < 0)
+        return false;
+    // A drawn subtitle only leaves the picture with the stream. Once a stream
+    // was asked for without one, that is believed until the server says else.
+    return m_picture.maybeThere();
+}
+
+StreamChoice PlaybackTrackState::playingStreams() const
+{
+    StreamChoice playing;
+    const int audio = streamIndex(TrackKind::Audio, m_selectedAudioIndex);
+    if (audio >= 0)
+        playing.audio = audio;
+    if (m_shownSubtitle.value_or(0) > 0)
+        playing.subtitle = streamIndex(TrackKind::Subtitle, *m_shownSubtitle);
+    else if (m_picture.confirmed || !m_picture.maybeThere())
+        playing.subtitle = m_picture.stream;
+    return playing;
+}
+
 std::optional<QByteArrayList> PlaybackTrackState::subtitleCommand(int index) const
 {
     if (index < 0 || index >= m_subtitleIds.size())
         return std::nullopt;
-
-    const int trackId = m_subtitleIds[index];
+    int trackId = m_subtitleIds[index];
+    if (trackId == ParsedPlaybackTracks::kNotInStream) {
+        if (!m_picture.holds(streamIndex(TrackKind::Subtitle, index)))
+            return std::nullopt;
+        // A subtitle in the picture needs mpv to show none of its own.
+        trackId = -1;
+    }
     return QByteArrayList { QByteArrayLiteral("no-osd"), QByteArrayLiteral("set"), QByteArrayLiteral("sid"),
         trackId < 0 ? QByteArrayLiteral("no") : QByteArray::number(trackId) };
 }
 
 std::optional<QByteArrayList> PlaybackTrackState::secondarySubtitleCommand(int index) const
 {
-    if (index != 0 && (m_selectedSubtitleIndex <= 0 || index == m_selectedSubtitleIndex))
+    if (index != 0
+        && (selectedSubtitleIndex() <= 0 || index == selectedSubtitleIndex() || m_subtitleIds.value(index, -1) < 0))
         return std::nullopt;
     auto command = subtitleCommand(index);
     if (command)
@@ -253,7 +313,7 @@ std::optional<QByteArrayList> PlaybackTrackState::secondarySubtitleCommand(int i
 
 std::optional<QByteArrayList> PlaybackTrackState::audioCommand(int index) const
 {
-    if (index < 0 || index >= m_audioIds.size())
+    if (index < 0 || index >= m_audioIds.size() || m_audioIds[index] == ParsedPlaybackTracks::kNotInStream)
         return std::nullopt;
 
     const int trackId = m_audioIds[index];
@@ -266,8 +326,7 @@ void PlaybackTrackState::applySubtitleSelection(int index)
     if (index < 0 || index >= m_subtitleIds.size())
         return;
 
-    m_selectedSubtitleIndex = index;
-    m_subtitlesEnabled = m_subtitleIds[index] >= 0;
+    m_shownSubtitle = m_subtitleIds[index] == ParsedPlaybackTracks::kNotInStream ? 0 : index;
 }
 
 void PlaybackTrackState::applyAudioSelection(int index)

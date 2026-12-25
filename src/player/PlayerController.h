@@ -87,6 +87,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
     Q_PROPERTY(bool hasChapters READ hasChapters NOTIFY chaptersChanged)
     Q_PROPERTY(int currentChapter READ currentChapter NOTIFY chaptersChanged)
+    Q_PROPERTY(QString levellingInfo READ levellingInfo NOTIFY tracksChanged)
     Q_PROPERTY(bool audioPassthroughEnabled READ audioPassthroughEnabled NOTIFY audioPassthroughEnabledChanged)
     Q_PROPERTY(bool audioFilterBypassed READ audioFilterBypassed NOTIFY audioFilterBypassedChanged)
     Q_PROPERTY(bool toneMappingVisualizationEnabled READ toneMappingVisualizationEnabled WRITE
@@ -208,7 +209,17 @@ public:
     int selectedAudioIndex() const;
     SeriesTrackPreferences selectedTrackPreferences() const;
     bool backAllowed() const;
+    // The file has opened and its first picture or sound is out.
+    bool playbackStarted() const
+    {
+        return m_fileLoaded && m_seekDispatchReady;
+    }
     double positionSeconds() const;
+    Q_INVOKABLE double bufferedUntil() const
+    {
+        return m_sessionActive && !m_seeking && m_networkBufferSeconds > 0 ? positionSeconds() + m_networkBufferSeconds
+                                                                           : 0;
+    }
     double estimatedPositionSeconds() const;
     double durationSeconds() const;
     bool positionAdvancing() const;
@@ -287,6 +298,8 @@ public:
     Q_INVOKABLE void seekBack();
     Q_INVOKABLE void seekForward();
     Q_INVOKABLE void seek(double seconds);
+    // A group's clock putting this player right: a seek nobody asked for.
+    void keepInStep(double seconds);
     // Where seek() goes when asked for this place: the last moment of a film is
     // left to play.
     double reachablePosition(double seconds) const;
@@ -319,6 +332,11 @@ public:
         return m_tracks.secondarySubtitleIndex();
     }
     Q_INVOKABLE void selectSecondarySubtitle(int index);
+    // Not for a subtitle the server would have to draw into the picture.
+    Q_INVOKABLE bool canBeSecondSubtitle(int index) const
+    {
+        return m_tracks.secondarySubtitleCommand(index).has_value();
+    }
     QString pictureMode() const
     {
         return m_pictureMode;
@@ -326,6 +344,32 @@ public:
     bool pictureModeAvailable() const;
     Q_INVOKABLE void setPictureMode(const QString& mode);
     QString playbackMethod() const;
+    // Tracks the viewer chose and does not have yet, by stream number: the one
+    // place that says so. A choice replaces the one of its kind; it ends when
+    // it plays, when the viewer returns to what plays, or when it fails.
+    const StreamChoice& awaitedTracks() const
+    {
+        return m_tracks.awaited();
+    }
+    // Keeps a choice made before its film has tracks to choose from.
+    void awaitTrack(TrackKind kind, int streamIndex);
+    void awaitTracks(const StreamChoice& tracks)
+    {
+        m_tracks.awaited() = tracks;
+    }
+    void forgetAwaitedTracks()
+    {
+        m_tracks.awaited() = {};
+    }
+    // What a new stream of this film should have: what is awaited, else what
+    // plays, else what the server was last asked for.
+    StreamChoice wantedStreams() const
+    {
+        return m_tracks.awaited().orElse(m_playingStreams).orElse(m_session.requestedStreams);
+    }
+    // The one of these subtitles that comes on by itself, as the film marks it
+    // and, for some settings, as the audio stream beside it needs.
+    std::optional<int> subtitleBySetting(const QList<MediaStreamInfo>& streams, std::optional<int> audio) const;
     Q_INVOKABLE void selectSubtitleStreamIndex(int streamIndex);
     Q_INVOKABLE void cycleAudio();
     Q_INVOKABLE void selectAudio(int index);
@@ -361,6 +405,11 @@ public:
     Q_INVOKABLE void setSubtitleDelayMs(int delayMs);
     Q_INVOKABLE void setAudioOutputMode(const QString& mode);
     void setAlsaBufferMs(int milliseconds);
+    void setVolumeLevelling(bool enabled)
+    {
+        m_volumeLevelling = enabled;
+    }
+    QString levellingInfo() const;
     void setAudioPassthrough(const QString& mode);
     // Applies to the next thing that plays: the render options are set on a
     // fresh mpv core, and every play request builds one.
@@ -387,7 +436,13 @@ public:
     {
         return m_renderQuality;
     }
+    void loadLevels(std::optional<int> volume, std::optional<bool> muted);
     Q_INVOKABLE void setVolume(int volume);
+    // A level set on the picture. It lasts while the player stays open, also
+    // into the next item, and restoreLevels() puts the one before it back.
+    // Anything else that sets a level is a choice to keep.
+    Q_INVOKABLE void setLevelsForNow(int volume, bool muted);
+    void restoreLevels();
     Q_INVOKABLE void adjustVolume(int delta);
     Q_INVOKABLE void setMuted(bool muted);
     Q_INVOKABLE void toggleMuted();
@@ -447,8 +502,11 @@ signals:
     void pictureFailed(const QString& message);
     void playbackSeekOutsideStream(const QString& itemId, qint64 positionTicks);
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
-        bool retryableCodecFailure, int audioStreamIndex, int subtitleStreamIndex, std::optional<bool> retryMute);
-    void streamSelectionChanged(int audioStreamIndex, int subtitleStreamIndex);
+        bool retryableCodecFailure, std::optional<bool> retryMute);
+    // What the viewer waits for changed: see awaitedTracks().
+    void awaitedTracksChanged(TrackKind kind);
+    // The server was asked for a track and sent another.
+    void trackUnavailable();
     void seriesTrackPreferenceChanged(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
     void transportCapabilitiesChanged();
@@ -462,6 +520,14 @@ signals:
     void subtitleDelayMsChanged();
     void audioOutputModeChanged();
     void volumeChanged();
+    // Whoever asked for it: a remote, a group, a key or the page. A level
+    // asked for may be the one there is, which changes nothing but is meant.
+    void seekRequested();
+    void volumeRequested();
+    void volumeChosen(int volume);
+    void muteChosen(bool muted);
+    // Another title from here on, not the same one at another quality.
+    void titleReplaced();
     void playbackSpeedChanged();
     void effectivePlaybackSpeedChanged();
     void localPlaylistChanged();
@@ -507,16 +573,20 @@ private:
     QVariantList m_localPlaylistEntries;
     static void logColorDiagnostics(mpv_handle *handle);
     bool usesUserMpvConfig() const;
-    int uiTrackIndexForStream(const QString& type, int streamIndex, int firstUiIndex) const;
-    int streamIndexForUiTrack(const QString& type, int uiIndex, int firstUiIndex) const;
+    void restoreSubtitleRow(int row, bool overrideSubtitleDefaults);
+    void notePlayingStreams();
     void updateReportedStreamSelection(bool sendProgress);
     bool hasSeriesTrackContext() const;
     void selectTrack(TrackKind kind, int index, bool remember = true);
     bool applyTrackSelection(TrackKind kind, int index, bool overrideSubtitleDefaults);
     void requestInitialTrackList();
-    void applyParsedTracks(const ParsedPlaybackTracks& tracks);
+    void applyParsedTracks(ParsedPlaybackTracks tracks);
     void restoreInitialTrackSelection();
+    void selectStream(TrackKind kind, int streamIndex);
+    void settleAwaitedTrack(TrackKind kind);
+    void noteChosenTrack(TrackKind kind, int index, bool remember);
     bool choosesSubtitle() const;
+    std::optional<int> subtitleBySetting(const PlaybackTrackState& tracks) const;
     void chooseSubtitle();
     enum class MpvOptionApplyMode {
         Initial,
@@ -621,6 +691,8 @@ private:
     double seekAnchorPosition();
     void resetPlaybackUiState();
     void restoreSessionMute();
+    void applyVolume(int volume);
+    void applyMuted(bool muted);
     void resetRenderStrain();
     bool applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionApplyMode mode, mpv_handle *handle);
     bool applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_handle *handle, bool preserveTrackSelection = false,
@@ -767,6 +839,9 @@ private:
     bool m_directVideoOutput = false;
     bool m_hardwareDecoding = true;
     QByteArray m_softwareRenderer;
+    bool m_volumeLevelling = true;
+    MpvOptionProfile::Levelling m_levelling;
+    Loudness m_replayGain;
     QByteArray m_audioSpdifCodecs;
     QByteArray m_mpvLogLevel;
     std::atomic<int> m_mpvLogLevelRank { 30 };
@@ -814,6 +889,7 @@ private:
     QString m_pictureMode = QStringLiteral("fit");
     QPointer<PlaybackSource> m_seriesTrackSource;
     bool m_initialTrackSelectionPending = false;
+    StreamChoice m_playingStreams;
     int m_initialSubtitleAdds = 0;
     bool m_backAllowed = true;
     QString m_title;
@@ -849,6 +925,15 @@ private:
         bool known;
     };
     std::optional<MuteState> m_restoreMute;
+    struct VolumeState {
+        int volume;
+        bool known;
+    };
+    std::optional<VolumeState> m_volumeBefore;
+    std::optional<MuteState> m_muteBefore;
+    quint64 m_volumeSerial = 0;
+    // The core that has yet to answer for the last level set.
+    std::optional<quint64> m_volumePendingGeneration;
     double m_playbackSpeed = 1.0;
     double m_syncPlaybackSpeed = 1.0;
     bool m_syncPlaybackSpeedActive = false;

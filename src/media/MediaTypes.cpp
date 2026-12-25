@@ -601,6 +601,11 @@ bool MovieItem::isPlayable() const
     return isPlayableItem(*this);
 }
 
+bool MovieItem::isLookupOnly() const
+{
+    return !playable && isPlayableItem(*this);
+}
+
 QString MovieItem::playActionLabel() const
 {
     return normalizedResumeTicks(resumeTicks, runtimeTicks) > 0 ? QStringLiteral("Resume") : QStringLiteral("Play");
