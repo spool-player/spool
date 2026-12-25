@@ -74,6 +74,10 @@ void quitsWithoutACoreThatHangs(const char *program)
 {
     QProcess app;
     app.setProcessChannelMode(QProcess::MergedChannels);
+    // Without a console Windows would send the log to the debugger.
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("QT_FORCE_STDERR_LOGGING"), QStringLiteral("1"));
+    app.setProcessEnvironment(environment);
     QElapsedTimer clock;
     clock.start();
     app.start(QString::fromLocal8Bit(program), { "--child", "mpv-core", "--hang" });
