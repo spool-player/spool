@@ -30,6 +30,7 @@ FocusScope {
     signal guideRequested
     readonly property bool smartTvPlatform: Platform.isTV
     readonly property bool touchscreenControls: Boolean(Platform.touchscreen)
+    readonly property bool fullscreenAvailable: !smartTvPlatform && Platform.hasDesktopPointer
     readonly property bool desktopControlsAvailable: !smartTvPlatform && !touchscreenControls
     // mpv's software volume/mute scales PCM buffers on webOS (Starfish/Pulse/ALSA),
     // iOS/tvOS (AudioUnit) and Android (AudioTrack/OpenSL ES), except when SPDIF
@@ -258,7 +259,7 @@ FocusScope {
             values.push("chapters")
         if (syncPlay)
             values.push("syncplay")
-        if (desktopControlsAvailable && !audioOnly)
+        if (fullscreenAvailable && !audioOnly)
             values.push("fullscreen")
         values.push("debug")
         return values
@@ -1361,7 +1362,7 @@ FocusScope {
     }
 
     function toggleFullScreen() {
-        if (desktopControlsAvailable)
+        if (fullscreenAvailable)
             NativeWindow.toggleFullScreen()
     }
 
@@ -1469,13 +1470,11 @@ FocusScope {
         if (hasError)
             return leavePlayback()
 
-        if (touchscreenControls)
-            return leavePlayback()
-        if (desktopControlsAvailable && NativeWindow.fullScreen) {
+        if (fullscreenAvailable && NativeWindow.fullScreen) {
             toggleFullScreen()
             return true
         }
-        if (desktopControlsAvailable)
+        if (touchscreenControls || desktopControlsAvailable)
             return leavePlayback()
 
         if (controlsVisible)

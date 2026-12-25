@@ -1327,6 +1327,30 @@ TestCase {
         verify(overlay.subtitleSettingsVisible)
     }
 
+    function test_touchFullscreenNeedsDesktopWindow() {
+        const touch = Platform.touchscreen
+        const desktop = Platform.hasDesktopPointer
+        try {
+            Platform.touchscreen = true
+            Platform.hasDesktopPointer = true
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            overlay.actionIndex = overlay.barActions.indexOf("fullscreen")
+            verify(overlay.actionIndex >= 0)
+            overlay.activateAction()
+            verify(nativeWindow.fullScreen)
+            verify(overlay.back())
+            verify(!nativeWindow.fullScreen)
+            Platform.hasDesktopPointer = false
+            verify(!overlay.utilityActions.includes("fullscreen"))
+            overlay.toggleFullScreen()
+            verify(!nativeWindow.fullScreen)
+        } finally {
+            Platform.touchscreen = touch
+            Platform.hasDesktopPointer = desktop
+            nativeWindow.fullScreen = false
+        }
+    }
+
     function test_noGuideWithoutLiveTv() {
         capabilities.liveTv = false
         player.live = true
