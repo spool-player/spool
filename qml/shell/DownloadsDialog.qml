@@ -788,10 +788,9 @@ OverlayDialog {
 
     Loader {
         id: rowMenu
+        // Without a size of its own: the sheet has one.
         objectName: "downloadRowMenu"
         parent: root
-        anchors.fill: parent
-        z: 5
         readonly property var job: root.jobs.find(job => job.id === root.menuJobId)
         active: root.rowMenus && !!job
         onActiveChanged: if (!active)

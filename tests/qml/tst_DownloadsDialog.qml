@@ -502,6 +502,7 @@ TestCase {
         tryVerify(() => rowMenu(dialog), 1000, "a tap has nothing better to do for a running download")
         compare(labels(), ["Pause", "Cancel download"])
         verify(rowMenu(dialog).sheetShown, "in the sheet every menu on a phone is")
+        verify(rowMenu(dialog).height < phone.height / 2, "no higher than its rows, got " + rowMenu(dialog).height)
         const menuList = findChild(rowMenu(dialog), "downloadActions")
         tryVerify(() => menuList.itemAtIndex(0))
         const first = menuList.itemAtIndex(0)
