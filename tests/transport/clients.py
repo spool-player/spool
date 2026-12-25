@@ -90,6 +90,7 @@ class App:
     def __init__(self, job):
         self.url = ORIGIN + f"/{job['bitrate']}.mp4"
         self.response_seen = False
+        self.screen = []
         home = Path.cwd() / "home"
         home.mkdir(mode=0o700)
         env = {
@@ -180,6 +181,15 @@ class App:
         status["network"]["response-seen"] = self.response_seen
         state = status["playback"]
         position = state["sampledPosition"] if state["ready"] else None
+        self.screen.append(
+            {
+                "s": time.monotonic(),
+                "clock": state["position"],
+                "waiting": state["buffering"],
+                "sign": state["bufferingShown"],
+                "seeking": position is None,
+            }
+        )
         return position, state["buffering"], state["failed"], status["network"]
 
     def close(self):
@@ -199,6 +209,28 @@ def probes(sock, samples):
         except TimeoutError:
             continue
         samples.append((time.monotonic(), struct.unpack("!d", packet)[0]))
+
+
+def screen_fault(screen):
+    """What a viewer would call wrong. The clock never goes back unless they
+    seek, and a sign explains a picture that stands still, but not a hiccup."""
+    since = last = None
+    for look in screen:
+        if look["seeking"]:
+            since = last = None
+            continue
+        if last and look["clock"] < last["clock"] - 0.2:
+            return "clock-went-back"
+        last = look
+        if not look["waiting"]:
+            since = None
+        elif since is None:
+            since = look["s"]
+        stood = 0 if since is None else look["s"] - since
+        # The app's half second, give or take a poll on a busy PC.
+        if look["sign"] and stood < 0.3 or not look["sign"] and stood > 1:
+            return "wrong-sign"
+    return None
 
 
 def observe(client, job, start):
@@ -279,6 +311,8 @@ def play(job):
         start = start_clock()
         result = observe(client, job, start)
         if job["spool"]:
+            if result["status"] == "ok":
+                result["status"] = screen_fault(client.screen) or "ok"
             Path("snapshot").touch()
             wait_for("sampled")
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)

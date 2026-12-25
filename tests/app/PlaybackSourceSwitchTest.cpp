@@ -31,6 +31,10 @@ struct PlaybackSourceSwitchTestAccess {
     {
         app.offerBetterSource(app.m_activePlaybackItem.id);
     }
+    static void forgetOffers(AppController& app)
+    {
+        app.m_offeredSourcePrompts.clear();
+    }
 };
 } // namespace Spool
 
@@ -93,6 +97,8 @@ export function createSource(configuration, host) {
     const log = [];
     let runtime = '1000000000';
     let failing = false;
+    let holding = false;
+    const held = [];
     let headers = {};
     const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
         runtimeTicks: runtime,
@@ -101,7 +107,15 @@ export function createSource(configuration, host) {
         describe() { return {capabilities: {search: true, reporting: true}}; },
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
         search() { return {items: [film()], exhausted: true}; },
-        details() { return {item: film()}; },
+        details() {
+            if (!holding) return {item: film()};
+            return new Promise(resolve => held.push(() => resolve({item: film()})));
+        },
+        holdDetails(args) {
+            holding = Boolean(args.holding);
+            if (!holding) held.splice(0).forEach(fn => fn());
+            return {held: held.length};
+        },
         setRuntime(args) { runtime = args.runtime; return {}; },
         failResolves(args) { failing = Boolean(args.failing); return {}; },
         setHeaders(args) { headers = args.headers || {}; return {}; },
@@ -190,6 +204,23 @@ SPOOL_TEST_MAIN("playback-source-switch")
         "a copy chosen on details resumes from the progress the page showed, scaled to its length");
     require(f.app->playbackAlternates() == f.hub->alternatesOf(a), "the player offers both copies");
 
+    // A lookup started for an earlier playback has nothing to say about this one.
+    int offers = 0;
+    const auto counting
+        = QObject::connect(f.app.get(), &AppController::bufferingPromptChanged, f.app.get(), [&] { ++offers; });
+    f.configure(f.second, "holdDetails", { { QStringLiteral("holding"), true } });
+    Access::heavyBuffering(*f.app);
+    // The film before stays loaded until the new one replaces it.
+    bool replaced = false;
+    const auto replacing
+        = QObject::connect(f.player.get(), &PlayerController::playbackStopped, f.app.get(), [&] { replaced = true; });
+    f.app->playItemIdFrom(a, 4 * second, 50 * second);
+    waitUntil([&] { return replaced && f.player->fileLoaded(); }, "the film starts again");
+    QObject::disconnect(replacing);
+    f.configure(f.second, "holdDetails", { { QStringLiteral("holding"), false } });
+    turn(200);
+    require(offers == 0, "no offer from before the restart");
+    QObject::disconnect(counting);
     // The offer needs a copy that should play better than the one buffering.
     // Each copy's details are fetched first, so each offer is decided at once.
     QCoro::waitFor(f.hub->sourceChoices(a));
@@ -213,9 +244,15 @@ SPOOL_TEST_MAIN("playback-source-switch")
 
     // A switch that fails to start leaves everything on the copy still playing.
     f.configure(f.second, "failResolves", { { QStringLiteral("failing"), true } });
-    f.app->switchPlaybackSource(b);
+    Access::forgetOffers(*f.app);
+    Access::heavyBuffering(*f.app);
+    waitUntil([&] { return !f.app->bufferingPrompt().isEmpty(); }, "another film gets its own offer");
+    f.app->acceptBufferingPrompt();
     waitUntil([&] { return !f.resolves(f.second).isEmpty() && !f.app->property("busy").toBool(); },
         "the failed switch finishes");
+    Access::heavyBuffering(*f.app);
+    turn(50);
+    require(f.app->bufferingPrompt().isEmpty(), "an accepted offer is not made again for the same film either");
     require(f.player->sessionActive() && f.app->playbackRetryMessage().isEmpty(),
         "a failed source switch cannot offer to restart the original copy");
     // Quality settings are read for the account playback requests go to.

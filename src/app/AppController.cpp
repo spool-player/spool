@@ -417,7 +417,12 @@ AppController::AppController(
                 return;
             Async::runScoped(
                 this, startPlayback(item, true), []() {},
-                [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "group playback startup");
+                [this](const std::exception_ptr& error) {
+                    // The film the group starts again must not go on without it.
+                    m_player->stopWithReason(QStringLiteral("syncplay-group-switch"));
+                    playbackStartFailed(error);
+                },
+                "group playback startup");
         });
     }
     connect(
@@ -2856,6 +2861,8 @@ void AppController::setPlaybackTransition(bool transition)
 void AppController::offerPlaybackRetry(const QString& message)
 {
     setPlaybackRetrying(false);
+    if (!m_player->sessionActive())
+        m_group->stopFollowing();
     if (inGroup() || (m_activePlaybackItem.id.isEmpty() && m_lastLocalFiles.isEmpty()) || hasOneShotFiles()) {
         showErrorToast(message);
         return;

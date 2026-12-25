@@ -62,6 +62,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QString title READ title NOTIFY playbackStateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY playbackStateChanged)
     Q_PROPERTY(bool buffering READ buffering NOTIFY playbackStateChanged)
+    Q_PROPERTY(bool bufferingShown READ bufferingShown NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seeking READ seeking NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seekable READ seekable NOTIFY playbackStateChanged)
     Q_PROPERTY(bool live READ live NOTIFY playbackStateChanged)
@@ -123,6 +124,12 @@ public:
     }
     QString errorText() const;
     bool buffering() const;
+    // Out of data for long enough that the viewer should be told why nothing
+    // moves. Not while paused, when nothing is meant to.
+    bool bufferingShown() const
+    {
+        return m_fileLoaded && (m_buffering || m_seeking) && !m_paused && !m_bufferingNoticeTimer.isActive();
+    }
     bool playbackReady() const
     {
         return m_seekDispatchReady;
@@ -280,6 +287,9 @@ public:
     Q_INVOKABLE void seekBack();
     Q_INVOKABLE void seekForward();
     Q_INVOKABLE void seek(double seconds);
+    // Where seek() goes when asked for this place: the last moment of a film is
+    // left to play.
+    double reachablePosition(double seconds) const;
     Q_INVOKABLE void previewSeekBy(double deltaSeconds);
     // Where a fresh seek gesture should start from: the target of a seek still
     // in flight, so chained gestures compound instead of cancelling out.
@@ -605,6 +615,7 @@ private:
     void updateUiPositionTimer();
     bool requestMpvPositionRefresh(const char *reason);
     double clampedPosition(double seconds) const;
+    bool playedSinceSeek() const;
     double seekAnchorPosition();
     void resetPlaybackUiState();
     void restoreSessionMute();
@@ -619,6 +630,8 @@ private:
     void checkPicture();
     void judgePicture(const QByteArray& answer);
     void losePicture();
+    // Where to take the film up again after a failure.
+    qint64 resumeTicks() const;
     void changePlaybackSpeed(double speed, bool syncOverride, bool clearSyncOverride = false);
     void updateHdrOutput(bool applySubtitleOptions);
     // Ask the window what it is presenting into and tell mpv, once a session
@@ -728,7 +741,11 @@ private:
     QElapsedTimer m_mpvEventClock;
     QElapsedTimer m_pauseRequestClock;
     bool m_buffering = false;
+    QTimer m_bufferingNoticeTimer;
+    QElapsedTimer m_lastStall;
     bool m_seeking = false;
+    bool m_mpvSeeking = false;
+    bool m_waitingForData = false;
     bool m_scrubbing = false;
     bool m_pendingSeek = false;
     double m_pendingSeekTargetSeconds = 0.0;

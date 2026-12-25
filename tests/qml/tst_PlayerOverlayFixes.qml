@@ -170,7 +170,7 @@ TestCase {
             positionSeconds += 10
         }
         property bool paused: false
-        property bool buffering: false
+        property bool bufferingShown: false
         property bool seeking: false
         property bool backAllowed: true
         property string mediaKind: "video"
@@ -598,6 +598,65 @@ TestCase {
         }
     }
 
+    function test_signWhileOutOfData() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const sign = Utils.find(overlay, it => it.objectName === "playbackBusyBadge")
+        verify(!sign.visible)
+        player.bufferingShown = true
+        verify(sign.visible)
+        compare(sign.message, "Buffering…")
+        app.busy = true
+        app.busyText = "Changing quality…"
+        compare(sign.message, "Changing quality…", "what the viewer asked for comes first")
+        app.busy = false
+        app.busyText = ""
+        player.bufferingShown = false
+        verify(!sign.visible)
+    }
+
+    function test_busyTextHasItsOwnGround_data() {
+        return [
+                    {
+                        tag: "phone",
+                        width: 320,
+                        height: 640
+                    },
+                    {
+                        tag: "desktop",
+                        width: 1280,
+                        height: 720
+                    },
+                    {
+                        tag: "tv",
+                        width: 1920,
+                        height: 1080
+                    }
+                ]
+    }
+
+    function test_busyTextHasItsOwnGround(data) {
+        const overlay = createTemporaryObject(overlayComponent, testCase, {
+                                                  width: data.width,
+                                                  height: data.height
+                                              })
+        const ground = Utils.find(overlay, it => it.objectName === "playbackBusyGround")
+        app.busy = true
+        verify(!ground.visible, "nothing to say, nothing shown")
+        for (const text of ["Buffering…", "Trying a compatible server stream…"]) {
+            app.busyText = text
+            verify(ground.visible)
+            const label = Utils.find(ground, it => it.text === text)
+            const left = label.mapToItem(ground, 0, 0)
+            verify(left.x > 0 && left.y > 0 && left.x + label.width < ground.width && left.y + label.height
+                   < ground.height, "the dark ground reaches past the text on every side")
+            verify(label.paintedWidth <= label.width + 1)
+            const place = ground.mapToItem(overlay, 0, 0)
+            verify(place.x >= 0 && place.x + ground.width <= overlay.width, "all of it is on the screen")
+        }
+        app.busy = false
+        app.busyText = ""
+    }
+
     function test_chapterFocusDuringRestart() {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         overlay.showControls("actions")
@@ -797,7 +856,8 @@ TestCase {
         verify(!rectsIntersect(rectIn(backBtn, overlay), rectIn(banner, overlay)),
                "Live banner must not intersect Back button")
         verify(durationLabel.text.indexOf("Ends at") < 0, "Live bar must not show Ends at: " + durationLabel.text)
-        verify(durationLabel.text.indexOf("0:06") < 0, "Live bar must not show stream duration: " + durationLabel.text)
+        // "until 10:06" is a time of day.
+        verify(!/\b0:06\b/.test(durationLabel.text), "Live bar must not show stream duration: " + durationLabel.text)
         verify(durationLabel.text.indexOf("until") >= 0, "Live bar with programme times shows until: "
                + durationLabel.text)
         compare(overlay.overlayTitle, "Global Evening Briefing", "Live title line shows programme title")

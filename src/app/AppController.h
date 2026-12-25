@@ -506,7 +506,7 @@ private:
     QString m_rebufferItemId;
     QVariantMap m_bufferingPrompt;
     QTimer m_bufferingPromptExpiry;
-    QSet<QString> m_dismissedSourcePrompts; // by the title's first copy
+    QSet<QString> m_offeredSourcePrompts; // by the title's first copy
     bool m_busy = false;
     bool m_playbackTransition = false;
     QString m_playbackRetryMessage;

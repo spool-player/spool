@@ -85,6 +85,18 @@ class SimulatorTest(unittest.TestCase):
         self.assertEqual(result["wasted_bytes"], 50)
         client.seek.assert_called_once()
 
+    def test_screen_during_a_stall(self):
+        def look(s, clock, waiting=False, sign=False, seeking=False):
+            return {"s": s, "clock": clock, "waiting": waiting, "sign": sign, "seeking": seeking}
+
+        stall = [look(0, 5), look(0.1, 5, True), look(0.7, 5, True, True), look(2, 5, True, True), look(2.1, 5)]
+        self.assertIsNone(clients.screen_fault(stall))
+        self.assertIsNone(clients.screen_fault(stall + [look(3, 6), look(3.1, 6, seeking=True), look(4, 2)]))
+        self.assertEqual(clients.screen_fault(stall + [look(3, 4.7)]), "clock-went-back")
+        self.assertEqual(clients.screen_fault([look(0, 5, True), look(0.1, 5, True, True)]), "wrong-sign")
+        self.assertEqual(clients.screen_fault([look(0, 5, True), look(1.2, 5, True)]), "wrong-sign")
+        self.assertEqual(clients.screen_fault([look(0, 5, False, True)]), "wrong-sign")
+
     def test_comparison_and_spread(self):
         def summary(*durations):
             return simulator.aggregate([{"status": "ok", "stall_s": t} for t in durations])
