@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../qml/shell" as Shell
+import "../../qml/theme" as ThemeModule
 
 TestCase {
     id: testCase
@@ -291,6 +292,36 @@ TestCase {
         compare(home.visible, true)
         compare(host.activeRoute, "home")
         compare(lastTransition().cache, "hit")
+    }
+
+    // By touch, focus is not moved from page to page. The page left behind
+    // still may not keep it: closing the player hands focus to the stack, and
+    // the search field, hidden by then, brought the keyboard up over a film.
+    function test_hiddenPageGivesUpItsField() {
+        const metrics = ThemeModule.Metrics
+        const previousKeyboard = metrics.keyboardFocusActive
+        try {
+            metrics.keyboardFocusActive = false
+            const name = sourceName("search") + "Field"
+            verify(RouteStackTest.writePage(name, pageQml.replace(/\}$/,
+                                                                  'TextInput { objectName: "field"; focus: true } }')))
+            const sources = Object.assign({}, host.sources)
+            sources.search = RouteStackTest.source(name)
+            host.sources = sources
+            start("home")
+            navigate("home")
+            navigate("search")
+            const field = findChild(host.activeItem, "field")
+            verify(field)
+            field.forceActiveFocus()
+            verify(field.activeFocus)
+            navigate("home")
+            host.forceActiveFocus()
+            compare(field.activeFocus, false)
+            verify(host.activeFocus, "keys still reach the shell")
+        } finally {
+            metrics.keyboardFocusActive = previousKeyboard
+        }
     }
 
     function test_backgroundErrorEvictsWithoutInterruptingActiveTransition() {

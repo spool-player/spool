@@ -324,18 +324,22 @@ SPOOL_TEST_MAIN("source-hub")
              QStringLiteral("media_unavailable"), QStringLiteral("media unavailable"), QStringLiteral("file_not_found"),
              QStringLiteral("file not found"), QStringLiteral("action_cancelled"), QStringLiteral("provider_error"),
              QStringLiteral("unexpected extension failure"), QStringLiteral("http_500"), QStringLiteral("http_503"),
-             QStringLiteral("http_429"), QStringLiteral("offline") }) {
+             QStringLiteral("http_429"), QStringLiteral("rate_limited"), QStringLiteral("unavailable"),
+             QStringLiteral("conflict"), QStringLiteral("unsupported"), QStringLiteral("invalid_request"),
+             QStringLiteral("offline") }) {
         require(SourceHub::classifyItemLookupFailure(code) == SourceHub::ItemLookupFailure::Transient,
             "transient, storage-unavailable, DNS host-not-found, source_unavailable and unknown/free-text errors "
             "classify as transient");
     }
     for (const QString& code : { QStringLiteral("http_404"), QStringLiteral("http_410"), QStringLiteral("not_found"),
-             QStringLiteral("404 Not Found"), QStringLiteral("item_not_found"), QStringLiteral("item not found") }) {
+             QStringLiteral("404 Not Found"), QStringLiteral("410 Gone"), QStringLiteral("item_not_found"),
+             QStringLiteral("item not found") }) {
         require(SourceHub::classifyItemLookupFailure(code) == SourceHub::ItemLookupFailure::Authoritative,
             "404 and explicit item not-found errors classify as authoritative");
     }
-    for (const QString& code : { QStringLiteral("http_401"), QStringLiteral("http_403"),
-             QStringLiteral("account_locked"), QStringLiteral("signed_out"), QStringLiteral("invalid_token") }) {
+    for (const QString& code : { QStringLiteral("http_401"), QStringLiteral("http_403"), QStringLiteral("forbidden"),
+             QStringLiteral("auth_required"), QStringLiteral("account_locked"), QStringLiteral("signed_out"),
+             QStringLiteral("not_signed_in"), QStringLiteral("logged_out"), QStringLiteral("invalid_token") }) {
         require(SourceHub::classifyItemLookupFailure(code) == SourceHub::ItemLookupFailure::AccountLevel,
             "explicit 401/403, lock and sign-out errors classify as account-level");
     }
@@ -693,6 +697,9 @@ SPOOL_TEST_MAIN("source-hub")
             const QVariantMap origin = identityHub.originOf(identityHub.scoped(account, QStringLiteral("lib")));
             require(origin.value(QStringLiteral("serverName")).toString() == QStringLiteral("media.example:32400"),
                 "machine IDs and generic names display the usable host and port, never username or secrets");
+            const QString named = identityHub.sourceNameOf(identityHub.scoped(account, QStringLiteral("lib")));
+            require(!named.isEmpty() && !named.contains(QStringLiteral("media")) && !named.contains(QLatin1Char(':')),
+                "why something can't play names the provider instead, never an address");
         }
         std::vector<MovieItem> results;
         QCoro::waitFor(identityHub.searchProgressively(

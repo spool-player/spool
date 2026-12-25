@@ -228,6 +228,7 @@ namespace {
     constexpr uint64_t kFullscreenSetReply = 0x6673000000000000ULL;
     constexpr uint64_t kSeekReply = 0x736b000000000000ULL;
     constexpr uint64_t kQueuedSetReply = 0x7173000000000000ULL;
+    constexpr uint64_t kVolumeSetReply = 0x766f000000000000ULL;
     constexpr uint64_t kFullscreenObservation = 0x666f000000000000ULL;
     constexpr uint64_t kOutputDiagnosticObservation = 0x6f64000000000000ULL;
     constexpr uint64_t kPictureReply = 0x7063000000000000ULL;
@@ -2066,13 +2067,17 @@ void PlayerController::playSession(
         return;
     if (session.initialMute && !m_restoreMute) {
         m_restoreMute = MuteState { m_muted.load(), m_muteKnown };
-        setMuted(*session.initialMute);
+        applyMuted(*session.initialMute);
     }
     if (generation != m_playGeneration)
         return;
 
-    if (!sameItem)
+    if (!sameItem) {
         m_segmentTracker.reset();
+        emit titleReplaced();
+        if (generation != m_playGeneration)
+            return;
+    }
     auto previousSegments = sameItem ? std::move(m_session.segments) : std::vector<MediaSegment>();
     m_session = session;
     m_session.report.transition = restartingSession ? QStringLiteral("restart") : QString();
@@ -2135,8 +2140,9 @@ void PlayerController::playSession(
     m_pendingSeekFlags.clear();
     m_initialSubtitleAdds = 0;
     const bool carrySecondary = (restartingSession || session.switchingSource) && secondarySubtitleIndex() > 0;
-    m_initialTrackSelectionPending = session.restoreStreamSelection || session.seriesTrackPreferences.audio
-        || session.seriesTrackPreferences.subtitle || carrySecondary;
+    m_playingStreams = session.restoreStreams;
+    m_initialTrackSelectionPending = session.restoreStreams.any() || session.seriesTrackPreferences.audio
+        || session.seriesTrackPreferences.subtitle || carrySecondary || m_tracks.awaited().any();
     m_tracks.resetForPlayback(session.seriesTrackPreferences, carrySecondary, restartingSession);
     m_savedSubtitleLayout.clear();
     m_backAllowed = false;
@@ -2296,6 +2302,8 @@ void PlayerController::completePlaySessionLoad(
         m_lentFiles.push_back(lent);
     }
 #endif
+    m_levelling = {};
+    m_replayGain = {};
     if (m_localPlaylist) {
         // A cover is artwork, not a picture to open a video output for.
         if (!setAsyncMpvProperty(handle, "audio-display", "no"))
@@ -2313,6 +2321,13 @@ void PlayerController::completePlaySessionLoad(
         return;
     }
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
+    m_levelling = MpvOptionProfile::levelling(
+        m_volumeLevelling, m_mediaKind == QLatin1String("audio"), session.albumInOrder, session.loudness);
+    if (!m_levelling.replaygain.isEmpty()) {
+        if (!loadFileOptions.isEmpty())
+            loadFileOptions += ',';
+        loadFileOptions += m_levelling.options();
+    }
     if (m_sessionThreadedStreaming || m_logStreamingPerformance)
         m_networkTimer.start();
     QByteArrayList loadCommand { QByteArrayLiteral("loadfile"), urlBytes, QByteArrayLiteral("replace"),
@@ -2391,36 +2406,36 @@ bool PlayerController::loadLocalFiles(const QList<LocalFile>& files, double star
         return false;
     for (const LocalFile& entry : files) {
         const QUrl& url = entry.url;
+        QByteArray path;
+        QByteArrayList options;
+        bool playlist = false;
         if (LentFile::is(url)) {
             if (!entry.lent)
                 return false;
             m_lentFiles.push_back(entry.lent);
             // Only this file was lent. A list or an index inside it could name
             // anything else Spool may read, so mpv follows nothing it names.
-            const QByteArray path = entry.lent.location();
-            QByteArray options("access-references=no");
-            if (startSeconds >= 0.001)
-                options += ",start=" + QByteArray::number(startSeconds, 'f', 3);
-            startSeconds = 0;
-            const char *command[] = { "loadfile", path.constData(), "append", "-1", options.constData(), nullptr };
-            if (mpv_command(handle, command) < 0)
-                return false;
-            continue;
+            path = entry.lent.location();
+            options.append("access-references=no");
+        } else {
+            path = (url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded)).toUtf8();
+            // Only expand lists on disk. A remote list could block the GUI thread.
+            const QString suffix = QFileInfo(url.path()).suffix().toLower();
+            playlist = url.isLocalFile()
+                && (suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8")
+                    || suffix == QStringLiteral("pls"));
         }
-        // Preserve local/UNC paths. Playlist interpretation and expansion belong to mpv.
-        // Only a playlist on disk is named as one: read over the network it
-        // would hold up this thread, and a live one is a stream, not a list.
-        const QByteArray path = (url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded)).toUtf8();
-        const QString suffix = QFileInfo(url.path()).suffix().toLower();
-        const bool playlist = url.isLocalFile()
-            && (suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8") || suffix == QStringLiteral("pls"));
-        // A core-wide start would seek every successor to the failed file's
-        // timestamp. Give only the resumed entry a file-local start option.
-        const bool resume = !playlist && startSeconds >= 0.001;
-        const QByteArray option = resume ? "start=" + QByteArray::number(startSeconds, 'f', 3) : QByteArray();
-        const char *command[] = { playlist ? "loadlist" : "loadfile", path.constData(), "append",
-            resume ? "-1" : nullptr, option.constData(), nullptr };
+        // mpv advances on its own. Resume and levelling must belong to the entry.
+        if (!playlist && startSeconds >= 0.001)
+            options.append("start=" + QByteArray::number(startSeconds, 'f', 3));
         startSeconds = 0;
+        const bool audio = namesAudio(entry.lent ? entry.lent.name : looseTitle(url));
+        const auto level = MpvOptionProfile::levelling(m_volumeLevelling, audio, false, {});
+        if (!level.replaygain.isEmpty())
+            options.append(level.options());
+        const QByteArray option = options.join(',');
+        const char *command[] = { playlist ? "loadlist" : "loadfile", path.constData(), "append",
+            option.isEmpty() ? nullptr : "-1", option.constData(), nullptr };
         if (mpv_command(handle, command) < 0)
             return false;
     }
@@ -2519,6 +2534,8 @@ void PlayerController::beginLocalEntry(qint64 entryId)
         m_audioFilterRetryEntry = -1;
     const qint64 startTicks = m_localEntryStarted && entryId != m_localEntryId ? 0 : m_session.startTimeTicks;
     m_localEntryStarted = true;
+    if (entryId != m_localEntryId)
+        emit titleReplaced();
     m_localEntryId = entryId;
     refreshLocalPlaylist();
     m_session = {};
@@ -2797,6 +2814,15 @@ void PlayerController::seek(double seconds)
 {
     if (!std::isfinite(seconds))
         return;
+    if (m_sessionActive)
+        emit seekRequested();
+    keepInStep(seconds);
+}
+
+void PlayerController::keepInStep(double seconds)
+{
+    if (!std::isfinite(seconds))
+        return;
 
     const double clampedSeconds = m_positionTracker.clamp(seconds);
     // Use absolute+exact so a committed click lands on the requested frame.
@@ -2990,13 +3016,7 @@ void PlayerController::selectSubtitle(int index)
 
 void PlayerController::selectSubtitleStreamIndex(int streamIndex)
 {
-    const int uiIndex = streamIndex < 0 ? 0 : uiTrackIndexForStream(QStringLiteral("Subtitle"), streamIndex, 1);
-    if (uiIndex < 0) {
-        qWarning() << "player: source subtitle stream index not found" << streamIndex;
-        return;
-    }
-    qInfo() << "player: selecting source subtitle stream" << streamIndex << "uiIndex" << uiIndex;
-    selectSubtitle(uiIndex);
+    selectStream(TrackKind::Subtitle, std::max(-1, streamIndex));
 }
 
 void PlayerController::selectAudio(int index)
@@ -3006,13 +3026,28 @@ void PlayerController::selectAudio(int index)
 
 void PlayerController::selectAudioStreamIndex(int streamIndex)
 {
-    const int uiIndex = uiTrackIndexForStream(QStringLiteral("Audio"), streamIndex, 0);
-    if (uiIndex < 0) {
-        qWarning() << "player: source audio stream index not found" << streamIndex;
+    selectStream(TrackKind::Audio, streamIndex);
+}
+
+void PlayerController::selectStream(TrackKind kind, int streamIndex)
+{
+    if (!m_sessionActive)
+        return;
+    const int row = m_tracks.rowForStream(kind, streamIndex);
+    // Its row may still be on the way: the film, or its subtitle files, load.
+    if (!m_fileLoaded || m_initialTrackSelectionPending || (row < 0 && m_initialSubtitleAdds > 0)) {
+        awaitTrack(kind, streamIndex);
+        m_initialTrackSelectionPending = true;
         return;
     }
-    qInfo() << "player: selecting source audio stream" << streamIndex << "uiIndex" << uiIndex;
-    selectAudio(uiIndex);
+    qInfo() << "player: selecting source stream" << streamIndex << "row" << row;
+    if (row >= 0)
+        selectTrack(kind, row);
+}
+
+void PlayerController::awaitTrack(TrackKind kind, int streamIndex)
+{
+    m_tracks.awaited().of(kind) = streamIndex;
 }
 
 bool PlayerController::hasSeriesTrackContext() const
@@ -3021,16 +3056,60 @@ bool PlayerController::hasSeriesTrackContext() const
         && m_api->reportingContext(m_session.itemId) == m_seriesTrackSource;
 }
 
-void PlayerController::selectTrack(TrackKind kind, int index, bool remember)
+void PlayerController::noteChosenTrack(TrackKind kind, int index, bool remember)
 {
-    if (!applyTrackSelection(kind, index, true))
-        return;
     const auto preference = m_tracks.explicitTrackPreference(kind, index);
     if (remember && m_sessionActive && hasSeriesTrackContext())
         emit seriesTrackPreferenceChanged(m_session.seriesTrackScope, kind, preference);
+}
+
+void PlayerController::selectTrack(TrackKind kind, int index, bool remember)
+{
+    auto& awaited = m_tracks.awaited().of(kind);
+    const int selected = kind == TrackKind::Audio ? selectedAudioIndex() : selectedSubtitleIndex();
+    if (m_sessionActive && m_tracks.needsNewStream(kind, index) && !(awaited && index == selected)) {
+        const int stream = m_tracks.streamIndex(kind, index);
+        if (awaited == stream)
+            return;
+        qInfo() << "player: the chosen track needs another stream" << stream;
+        awaited = stream;
+        emit awaitedTracksChanged(kind);
+        return;
+    }
+    if (std::exchange(awaited, std::nullopt))
+        emit awaitedTracksChanged(kind);
+    if (!applyTrackSelection(kind, index, true))
+        return;
+    noteChosenTrack(kind, index, remember);
     if (!m_initialTrackSelectionPending)
         updateReportedStreamSelection(true);
     emit tracksChanged();
+}
+
+// The film's tracks are known: a choice made before that, or that this stream
+// was asked for, now plays, needs another stream, or cannot be had.
+void PlayerController::settleAwaitedTrack(TrackKind kind)
+{
+    auto& awaited = m_tracks.awaited().of(kind);
+    if (!awaited)
+        return;
+    const int stream = *awaited;
+    const int row = m_tracks.rowForStream(kind, stream);
+    if (row >= 0 && !m_tracks.needsNewStream(kind, row)) {
+        awaited.reset();
+        if (applyTrackSelection(kind, row, true))
+            noteChosenTrack(kind, row, true);
+        return;
+    }
+    if (row >= 0 && m_session.requestedStreams.of(kind) != stream) {
+        emit awaitedTracksChanged(kind);
+        return;
+    }
+    awaited.reset();
+    const auto playing = m_tracks.playingStreams().of(kind);
+    qInfo() << "player: the chosen stream did not come" << stream << "playing" << playing.value_or(-1);
+    if (playing && playing != stream)
+        emit trackUnavailable();
 }
 
 bool PlayerController::applyTrackSelection(TrackKind kind, int index, bool overrideSubtitleDefaults)
@@ -3056,7 +3135,6 @@ bool PlayerController::applyTrackSelection(TrackKind kind, int index, bool overr
             if (overrideSubtitleDefaults || m_tracks.isForcedSubtitle(index))
                 mpvCommand({ "no-osd", "set", "sub-forced-events-only", "no" });
         }
-        updateSubtitleViewport();
     }
     return true;
 }
@@ -3068,14 +3146,18 @@ void PlayerController::requestInitialTrackList()
     auto *handle = m_mpvLifecycle.handle();
     if (!handle || mpv_get_property_async(handle, kInitialTrackListReply, "track-list", MPV_FORMAT_NODE) < 0) {
         m_initialTrackSelectionPending = false;
+        forgetAwaitedTracks();
         updateReportedStreamSelection(true);
     }
 }
 
-void PlayerController::applyParsedTracks(const ParsedPlaybackTracks& tracks)
+void PlayerController::applyParsedTracks(ParsedPlaybackTracks tracks)
 {
+    PlaybackTrackParser::addSourceStreams(tracks, m_session);
     m_tracks.applyParsedTracks(tracks);
-    if (selectedSubtitleIndex() == 0 && secondarySubtitleIndex() > 0)
+    m_replayGain = tracks.replayGain;
+    m_imageSubtitle = tracks.imageSubtitle;
+    if (selectedSubtitleIndex() <= 0 && secondarySubtitleIndex() > 0)
         selectSecondarySubtitle(0);
     updateSubtitleViewport();
 }
@@ -3088,23 +3170,26 @@ void PlayerController::restoreInitialTrackSelection()
     const bool restoreByIdentity = m_session.switchingSource || hasSeriesTrackContext();
     const auto rememberedSubtitle
         = restoreByIdentity ? m_tracks.takeRememberedTrackTarget(TrackKind::Subtitle) : std::nullopt;
-    if (m_session.restoreStreamSelection) {
-        const int audio = uiTrackIndexForStream(QStringLiteral("Audio"), m_session.audioStreamIndex, 0);
-        const int subtitle = m_session.subtitleStreamIndex < 0
-            ? 0
-            : uiTrackIndexForStream(QStringLiteral("Subtitle"), m_session.subtitleStreamIndex, 1);
+    if (const auto stream = m_session.restoreStreams.audio) {
         if (!m_tracks.explicitlySelected(TrackKind::Audio))
-            applyTrackSelection(TrackKind::Audio, audio, false);
-        if (!m_tracks.explicitlySelected(TrackKind::Subtitle))
-            applyTrackSelection(TrackKind::Subtitle, subtitle, rememberedSubtitle == subtitle);
+            applyTrackSelection(TrackKind::Audio, m_tracks.rowForStream(TrackKind::Audio, *stream), false);
     } else if (restoreByIdentity) {
         if (const auto audio = m_tracks.takeRememberedTrackTarget(TrackKind::Audio))
             applyTrackSelection(TrackKind::Audio, *audio, false);
-        if (rememberedSubtitle)
-            applyTrackSelection(TrackKind::Subtitle, *rememberedSubtitle, true);
     }
-    if (!m_session.restoreStreamSelection && !rememberedSubtitle)
+    if (const auto stream = m_session.restoreStreams.subtitle) {
+        const int subtitle = m_tracks.rowForStream(TrackKind::Subtitle, *stream);
+        if (!m_tracks.explicitlySelected(TrackKind::Subtitle))
+            restoreSubtitleRow(subtitle, rememberedSubtitle == subtitle);
+    } else if (rememberedSubtitle) {
+        restoreSubtitleRow(*rememberedSubtitle, true);
+    } else {
         chooseSubtitle();
+    }
+    // A new stream asked for below keeps what this one really brought.
+    notePlayingStreams();
+    settleAwaitedTrack(TrackKind::Audio);
+    settleAwaitedTrack(TrackKind::Subtitle);
     const int secondary = m_tracks.takeSecondarySubtitleTarget();
     if (secondary > 0)
         selectSecondarySubtitle(secondary);
@@ -3117,65 +3202,86 @@ bool PlayerController::choosesSubtitle() const
         && m_subtitlePreferences.mode != QLatin1String("Always");
 }
 
+// The row the setting shows by itself, if that differs from what mpv does.
+std::optional<int> PlayerController::subtitleBySetting(const PlaybackTrackState& tracks) const
+{
+    const auto& preferences = m_subtitlePreferences;
+    if (!choosesSubtitle())
+        return std::nullopt;
+    if (MpvOptionProfile::choosesMarkedSubtitles(preferences))
+        return tracks.markedSubtitleTarget(preferences.language);
+    // Smart may want a full one.
+    if (preferences.mode == QLatin1String("OnlyForced") || tracks.isForcedSubtitle(tracks.selectedSubtitleIndex()))
+        return tracks.forcedSubtitleTarget(preferences.language);
+    return std::nullopt;
+}
+
+std::optional<int> PlayerController::subtitleBySetting(
+    const QList<MediaStreamInfo>& streams, std::optional<int> audio) const
+{
+    PlaybackSession source;
+    source.playMethod = QStringLiteral("Transcode");
+    source.mediaStreams = streams;
+    ParsedPlaybackTracks parsed;
+    parsed.hasVideo = true;
+    for (const MediaStreamInfo& stream : streams) {
+        if (stream.index == audio) {
+            parsed.audioPreferences = { { PlaybackTrackParser::languageKey(stream.language), 1, false } };
+            parsed.selectedAudioIndex = 0;
+        }
+    }
+    PlaybackTrackParser::addSourceStreams(parsed, source);
+    PlaybackTrackState tracks;
+    tracks.applyParsedTracks(parsed);
+    const int row = subtitleBySetting(tracks).value_or(0);
+    return row > 0 ? std::optional(tracks.streamIndex(TrackKind::Subtitle, row)) : std::nullopt;
+}
+
 void PlayerController::chooseSubtitle()
 {
     if (!choosesSubtitle() || m_tracks.explicitlySelected(TrackKind::Subtitle))
         return;
-    const auto& preferences = m_subtitlePreferences;
-    const bool onlyForced = preferences.mode == QLatin1String("OnlyForced");
-    const int chosen = m_tracks.selectedSubtitleIndex();
-    std::optional<int> target;
-    if (MpvOptionProfile::choosesMarkedSubtitles(preferences))
-        target = m_tracks.markedSubtitleTarget(preferences.language);
-    else if (onlyForced || m_tracks.isForcedSubtitle(chosen)) // Smart may want a full one.
-        target = m_tracks.forcedSubtitleTarget(preferences.language);
+    const bool onlyForced = m_subtitlePreferences.mode == QLatin1String("OnlyForced");
+    const auto target = subtitleBySetting(m_tracks);
     // The film before may have shown a forced track.
     if (onlyForced)
         setAsyncMpvProperty(m_mpvLifecycle.handle(), "sub-forced-events-only", "yes");
-    if (target && (onlyForced || *target != chosen))
+    // One this stream lacks was asked for before it played.
+    if (target && !m_tracks.needsNewStream(TrackKind::Subtitle, *target)
+        && (onlyForced || *target != selectedSubtitleIndex()))
         applyTrackSelection(TrackKind::Subtitle, *target, false);
 }
 
-int PlayerController::uiTrackIndexForStream(const QString& type, int streamIndex, int firstUiIndex) const
+// The same rule as for a press: while a subtitle may be drawn into the picture,
+// text does not go over it and Off does not hide it. Either needs a stream of
+// its own, unless this one was already asked for it.
+void PlayerController::restoreSubtitleRow(int row, bool overrideSubtitleDefaults)
 {
-    int uiIndex = firstUiIndex;
-    for (const MediaStreamInfo& stream : m_session.mediaStreams) {
-        if (stream.type.compare(type, Qt::CaseInsensitive) != 0)
-            continue;
-        if (stream.index == streamIndex)
-            return uiIndex;
-        ++uiIndex;
+    if (!m_tracks.needsNewStream(TrackKind::Subtitle, row) || !m_tracks.subtitleCommand(row)) {
+        applyTrackSelection(TrackKind::Subtitle, row, overrideSubtitleDefaults);
+        return;
     }
-    return -1;
+    applyTrackSelection(TrackKind::Subtitle, 0, false);
+    const int stream = m_tracks.streamIndex(TrackKind::Subtitle, row);
+    if (m_session.requestedStreams.subtitle != stream && !m_tracks.awaited().subtitle)
+        m_tracks.awaited().subtitle = stream;
 }
 
-int PlayerController::streamIndexForUiTrack(const QString& type, int uiIndex, int firstUiIndex) const
+void PlayerController::notePlayingStreams()
 {
-    if (uiIndex < firstUiIndex)
-        return -1;
-    int candidateUiIndex = firstUiIndex;
-    for (const MediaStreamInfo& stream : m_session.mediaStreams) {
-        if (stream.type.compare(type, Qt::CaseInsensitive) != 0)
-            continue;
-        if (candidateUiIndex == uiIndex)
-            return stream.index;
-        ++candidateUiIndex;
-    }
-    return -1;
+    // Before a file loads and after it ends there are no tracks to go by.
+    if (!m_tracks.audioTracks().isEmpty() || m_tracks.subtitleTracks().size() > 1)
+        m_playingStreams = m_tracks.playingStreams();
 }
 
 void PlayerController::updateReportedStreamSelection(bool sendProgress)
 {
     if (m_localPlaylist)
         return;
-    const int previousAudio = m_session.audioStreamIndex;
-    const int previousSubtitle = m_session.subtitleStreamIndex;
-    m_session.audioStreamIndex = streamIndexForUiTrack(QStringLiteral("Audio"), m_tracks.selectedAudioIndex(), 0);
-    m_session.subtitleStreamIndex = m_tracks.subtitlesEnabled()
-        ? streamIndexForUiTrack(QStringLiteral("Subtitle"), m_tracks.selectedSubtitleIndex(), 1)
-        : -1;
-    if (previousAudio != m_session.audioStreamIndex || previousSubtitle != m_session.subtitleStreamIndex)
-        emit streamSelectionChanged(m_session.audioStreamIndex, m_session.subtitleStreamIndex);
+    const StreamChoice playing = m_tracks.playingStreams();
+    m_session.audioStreamIndex = playing.audio.value_or(-1);
+    m_session.subtitleStreamIndex = playing.subtitle.value_or(-1);
+    notePlayingStreams();
     const bool reportChanged = m_reporter.setStreamIndexes(m_session.audioStreamIndex, m_session.subtitleStreamIndex);
     if (reportChanged && sendProgress && m_sessionActive)
         sendProgressReport(m_paused, QStringLiteral("track"));
@@ -3614,6 +3720,19 @@ void PlayerController::setAlsaBufferMs(int milliseconds)
     discardPreparedMpvForOptionChange("ALSA buffer change");
 }
 
+QString PlayerController::levellingInfo() const
+{
+    if (m_levelling.replaygain.isEmpty())
+        return {};
+    const bool album = m_levelling.album;
+    if (m_levelling.replaygain == "no")
+        return (album ? tr("%1 dB (album, server)") : tr("%1 dB (track, server)")).arg(m_levelling.gainDb, 0, 'f', 1);
+    if (!m_replayGain.trackGainDb)
+        return {};
+    const auto tags = MpvOptionProfile::levelling(true, true, album, m_replayGain);
+    return (album ? tr("%1 dB (album, file tags)") : tr("%1 dB (track, file tags)")).arg(tags.gainDb, 0, 'f', 1);
+}
+
 void PlayerController::setAudioPassthrough(const QString& mode)
 {
     const QByteArray codecs = mode == QLatin1String("all") ? QByteArrayLiteral("ac3,eac3,dts,dts-hd,truehd")
@@ -3626,7 +3745,52 @@ void PlayerController::setAudioPassthrough(const QString& mode)
     discardPreparedMpvForOptionChange("audio passthrough change");
 }
 
+void PlayerController::loadLevels(std::optional<int> volume, std::optional<bool> muted)
+{
+    // Leave an unchosen level to mpv.conf. Preparation and adoption already
+    // reconcile both values with the core.
+    if (volume)
+        applyVolume(*volume);
+    if (muted)
+        applyMuted(*muted);
+}
+
 void PlayerController::setVolume(int volume)
+{
+    m_volumeBefore.reset();
+    emit volumeRequested();
+    applyVolume(volume);
+    emit volumeChosen(m_volume.load());
+}
+
+void PlayerController::setLevelsForNow(int volume, bool muted)
+{
+    if (!m_volumeBefore)
+        m_volumeBefore = VolumeState { m_volume.load(), m_volumeKnown };
+    // A mute that ends with the session has already kept what to go back to.
+    if (!m_muteBefore)
+        m_muteBefore = m_restoreMute.value_or(MuteState { m_muted.load(), m_muteKnown });
+    applyMuted(muted);
+    applyVolume(volume);
+}
+
+void PlayerController::restoreLevels()
+{
+    // For the next core, as in restoreSessionMute().
+    bool changed = false;
+    if (const auto before = std::exchange(m_volumeBefore, std::nullopt)) {
+        m_volumeKnown = before->known;
+        changed = m_volume.exchange(before->volume) != before->volume;
+    }
+    if (const auto before = std::exchange(m_muteBefore, std::nullopt)) {
+        m_muteKnown = before->known;
+        changed = m_muted.exchange(before->muted) != before->muted || changed;
+    }
+    if (changed)
+        emit volumeChanged();
+}
+
+void PlayerController::applyVolume(int volume)
 {
     m_volumeKnown = true;
     const int clampedVolume = qBound(0, volume, 100);
@@ -3634,8 +3798,11 @@ void PlayerController::setVolume(int volume)
         return;
 
     m_volume = clampedVolume;
-    mpvCommand({ QByteArrayLiteral("no-osd"), QByteArrayLiteral("set"), QByteArrayLiteral("volume"),
-        QByteArray::number(clampedVolume) });
+    m_volumeSerial = (m_volumeSerial + 1) & kMpvReplySerialMask;
+    if (mpvCommand({ QByteArrayLiteral("no-osd"), QByteArrayLiteral("set"), QByteArrayLiteral("volume"),
+                       QByteArray::number(clampedVolume) },
+            kVolumeSetReply | m_volumeSerial))
+        m_volumePendingGeneration = m_mpvEventGeneration;
     emit volumeChanged();
     if (m_sessionActive && !m_localPlaylist)
         sendProgressReport(m_paused, QStringLiteral("volume"));
@@ -3648,6 +3815,15 @@ void PlayerController::adjustVolume(int delta)
     setVolume(m_volume.load() + std::clamp(delta, -100, 100));
 }
 void PlayerController::setMuted(bool muted)
+{
+    m_muteBefore.reset();
+    emit volumeRequested();
+    applyMuted(muted);
+    if (!m_restoreMute)
+        emit muteChosen(muted);
+}
+
+void PlayerController::applyMuted(bool muted)
 {
     m_muteKnown = true;
     if (m_muted.load() == muted)
@@ -3794,7 +3970,7 @@ void PlayerController::previewSubtitlePreferences(const SubtitlePreferences& pre
 SubtitleViewport PlayerController::subtitleViewport() const
 {
     // Image subtitles keep their resting position even while controls are up.
-    const int clearance = m_tracks.selectedSubtitleIsBitmap() ? 0 : m_subtitleBottomClearance;
+    const int clearance = m_imageSubtitle ? 0 : m_subtitleBottomClearance;
     if (!m_window)
         return { 0, 0, clearance };
     return { m_window->width(), m_window->height(), clearance };
@@ -4175,8 +4351,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     // Synchronous load rejection, startup errors and a stream breaking after
     // FILE_LOADED all finish here. A stop handler may already have replaced us.
     if (failed && generation == m_playGeneration)
-        emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, session.audioStreamIndex,
-            session.subtitleStreamIndex, retryMute);
+        emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, retryMute);
 }
 
 void PlayerController::setDirectVideoOutput(bool direct)
@@ -4333,6 +4508,8 @@ bool PlayerController::beginRelativeSeekCommand(double deltaSeconds)
 {
     if (!std::isfinite(deltaSeconds) || deltaSeconds == 0.0)
         return false;
+    if (m_sessionActive)
+        emit seekRequested();
 
     const double optimisticTarget = clampedPosition(seekAnchorPosition() + deltaSeconds);
     qInfo() << "player: relative keyframe seek" << deltaSeconds << "absoluteTarget=" << optimisticTarget;
@@ -4414,15 +4591,13 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 mpvCommand({ QByteArrayLiteral("script-binding"), QByteArrayLiteral("stats/display-stats-toggle") });
             // Do not auto-select sidecars; they participate in the same
             // remembered selection as embedded tracks.
-            const auto reply = m_initialTrackSelectionPending ? kInitialSubtitleAddReply : 0;
             for (const MediaStreamInfo& stream : std::as_const(m_session.mediaStreams)) {
                 if (!stream.isExternal || stream.deliveryUrl.isEmpty())
                     continue;
                 const QByteArray flags = stream.isForced ? QByteArrayLiteral("auto+forced") : QByteArrayLiteral("auto");
                 if (mpvCommand({ QByteArrayLiteral("sub-add"), stream.deliveryUrl.toUtf8(), flags,
                                    stream.title.toUtf8(), stream.language.toUtf8() },
-                        reply)
-                    && reply)
+                        kInitialSubtitleAddReply))
                     ++m_initialSubtitleAdds;
             }
             if (m_initialSubtitleAdds == 0 && (m_initialTrackSelectionPending || choosesSubtitle()))
@@ -4565,8 +4740,17 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         }
         if (event->reply_userdata == kInitialSubtitleAddReply) {
             postMpvEvent(generation, [this] {
-                if (m_initialTrackSelectionPending && m_initialSubtitleAdds > 0 && --m_initialSubtitleAdds == 0)
+                if (m_initialSubtitleAdds > 0 && --m_initialSubtitleAdds == 0
+                    && (m_initialTrackSelectionPending || choosesSubtitle()))
                     requestInitialTrackList();
+            });
+            break;
+        }
+        if ((event->reply_userdata & kMpvReplyKindMask) == kVolumeSetReply) {
+            const auto serial = event->reply_userdata & kMpvReplySerialMask;
+            postMpvEvent(generation, [this, serial] {
+                if (serial == m_volumeSerial)
+                    m_volumePendingGeneration.reset();
             });
             break;
         }
@@ -4689,6 +4873,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     emit tracksChanged();
                 } else {
                     m_initialTrackSelectionPending = false;
+                    forgetAwaitedTracks();
                 }
                 updateReportedStreamSelection(true);
             });
@@ -4753,6 +4938,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 postMpvEvent(generation, [this] { checkPicture(); });
             break;
         }
+        if (property && property->format == MPV_FORMAT_NONE && strcmp(property->name, "demuxer-cache-duration") == 0)
+            postMpvEvent(generation, [this] { m_networkBufferSeconds = 0; });
         if (!property || !property->data)
             break;
         if (strcmp(property->name, "audio-out-params/hr-channels") == 0 && property->format == MPV_FORMAT_STRING) {
@@ -4880,6 +5067,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         } else if (strcmp(property->name, "volume") == 0 && property->format == MPV_FORMAT_DOUBLE) {
             const auto volume = static_cast<int>(std::round(*static_cast<double *>(property->data)));
             postMpvEvent(generation, [this, volume]() {
+                // Several levels in a row are answered in turn; only the last
+                // one says anything new.
+                if (!m_sessionActive || m_volumePendingGeneration == m_mpvEventGeneration)
+                    return;
                 m_volumeKnown = true;
                 const int clampedVolume = qBound(0, volume, 100);
                 if (m_volume.load() == clampedVolume)

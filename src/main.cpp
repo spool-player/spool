@@ -18,6 +18,7 @@
 #include "app/SettingsSyncController.h"
 #include "app/ShortcutRegistry.h"
 #include "app/SignIn.h"
+#include "app/TouchSpeed.h"
 #include "app/TrickplayPreviewItem.h"
 #include "app/TrickplayService.h"
 #include "app/UserItemStateController.h"
@@ -36,6 +37,7 @@
 #include "media/MediaTypes.h"
 #include "platform/CoreDumps.h"
 #include "platform/NativeAppWindow.h"
+#include "platform/NetworkInUse.h"
 #include "platform/PlatformApplicationServices.h"
 #include "platform/PlatformCapabilities.h"
 #include "platform/PlatformPaths.h"
@@ -1302,6 +1304,7 @@ int main(int argc, char **argv)
     appController = controller.get();
     if (!databaseInitError.isEmpty())
         controller->setStartupError(databaseInitError);
+    controller->setDownloadOrigins([&downloads](const QString& id) { return downloads.originItemIds(id); });
     // The support report's provider sections, read when the viewer opens the
     // export; cleared before the registry, store and settings go away.
     Spool::Diagnostics::Report::setSection(QStringLiteral("providers"), [&providers, &store] {
@@ -1327,10 +1330,11 @@ int main(int argc, char **argv)
                 if (account.enabled && providers.sourceRunning(account.id))
                     visible.insert(account.id);
             }
-            history->setAccounts(retained, visible, providers.accountListSaved());
+            history->setAccounts(retained, visible);
         });
     Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
-        Spool::persistentDataRoot(), QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+        *controller->watchHistory(), Spool::persistentDataRoot(),
+        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
@@ -1345,6 +1349,24 @@ int main(int argc, char **argv)
         controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateDownloadsEnabled);
     updateDownloadsEnabled();
 #endif
+    // A phone in a pocket sleeps through its retries.
+    QObject::connect(
+        &app, &QGuiApplication::applicationStateChanged, &downloads, [&downloads](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive)
+                downloads.retryWaiting();
+        });
+    if (Spool::DownloadManager::mobile()) {
+        const auto updateMobileData = [&downloads, settings = controller->settings()] {
+            downloads.setAllowMobileData(settings->value(QStringLiteral("downloads/onMobileData")).toBool());
+        };
+        QObject::connect(
+            controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateMobileData);
+        updateMobileData();
+        Spool::watchNetworkInUse(&downloads, [&downloads](bool metered) {
+            downloads.setMetered(metered);
+            downloads.retryWaiting();
+        });
+    }
     const auto updateTrickplayDecoding = [&hub, &trickplay, &remoteTrickplay, settings = controller->settings()] {
         const bool accurate = settings->value(QStringLiteral("playback/accurateTrickplay")).toBool();
         const bool enabled = settings->value(QStringLiteral("playback/seekPreviews")).toBool();
@@ -1375,13 +1397,8 @@ int main(int argc, char **argv)
     });
     QObject::connect(controller->settings(), &Spool::SettingsController::serverOverridesChanged, &hub,
         &Spool::SourceHub::refreshPlaybackPreferences);
-    QObject::connect(&providers, &Spool::ProviderRegistry::accountsChanged, controller->settings(),
-        [&providers, settings = controller->settings()] {
-            if (providers.restored() && !providers.accountListUnreadable())
-                settings->retainServerOverrides(providers.keptAccountIds().values());
-        });
     QObject::connect(
-        &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);
+        &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showAccountProblem);
     player->setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
     QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::showProblem);
     // The update schedule hears the preference, the foreground and playback.
@@ -1645,6 +1662,7 @@ int main(int argc, char **argv)
     qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
     qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
     qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
+    qmlRegisterType<Spool::TouchSpeed>("Spool", 1, 0, "TouchSpeed");
     // Give completed identity/credential reads a chance to start provider HTTP
     // work before compiling the full shell. Never wait on network or user input.
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, QDeadlineTimer(5));

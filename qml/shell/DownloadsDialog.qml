@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Spool
 import "../theme"
 import "../primitives"
+import "DownloadStatus.js" as DownloadStatus
 
 OverlayDialog {
     id: root
@@ -12,6 +13,8 @@ OverlayDialog {
     preferredWidth: 680
     minimumHeight: 220
     padding: 20
+    sheet: Metrics.sheetMenus
+    sheetFills: rowMenus && list.visible
 
     property var downloads: Downloads
     property var sources: Sources
@@ -20,30 +23,50 @@ OverlayDialog {
     property bool inputActive: true
     property bool choosingAgain: false
     property string selectedJobId: ""
-    property var deletionJob: null
-    property bool cancelling: false
+    // What is being asked about: "", "cancel", "delete", "remove", "cancelAll"
+    // or "removeEnded". The first three are about confirmedJob.
+    property string confirming: ""
+    property var confirmedJob: ({})
+    // The title whose actions are open, on a phone.
+    property string menuJobId: ""
+    // A copy: every look into the service's own list converts it again.
+    readonly property var jobs: Array.from(root.downloads.jobs)
     readonly property string itemId: root.downloads.selectionItemId
     readonly property var itemStatus: {
-        const jobs = root.downloads.jobs
+        void jobs
         return itemId ? root.downloads.statusFor(itemId, root.downloads.selectionCoveredItemIds) : ({})
     }
     readonly property bool selecting: root.downloads.enabled && !!itemId && (!itemStatus.id || choosingAgain)
-    readonly property var options: selecting ? root.sources.downloadOptions(itemId) : []
-    readonly property var visibleJobs: itemId ? root.downloads.jobs.filter(job => job.itemId === itemId || job.id
-                                                                                  === itemStatus.id) :
-                                                root.downloads.jobs
-    readonly property var selectedJob: visibleJobs.find(job => job.id === selectedJobId) || visibleJobs[Math.max(0,
-                                                                                                                 list.currentIndex)]
-                                       || ({})
-    readonly property bool activeJob: selectedJob.state === "preparing" || selectedJob.state === "downloading"
-    readonly property bool pendingJob: activeJob || selectedJob.state === "queued" || selectedJob.state === "paused"
+    // A season or a series is asked about as one; its rows are the versions
+    // every one of its episodes is saved in.
+    readonly property var episodes: root.downloads.selectionEpisodes
+    readonly property bool severalEpisodes: Object.keys(episodes).length > 0
+    readonly property int missingEpisodes: Number(episodes.total || 0) - Number(episodes.present || 0)
+    readonly property bool tooLarge: severalEpisodes && root.downloads.freeBytes >= 0 && Number(episodes.bytes)
+                                     > root.downloads.freeBytes
+    readonly property string selectionTitle: String(root.downloads.selectionAbout.title || "")
+    readonly property var options: selecting && (!severalEpisodes || missingEpisodes > 0) ? root.sources.downloadOptions(itemId) :
+                                                                                            []
+    readonly property var visibleJobs: itemId ? jobs.filter(job => job.itemId === itemId || job.id === itemStatus.id) :
+                                                jobs
+    readonly property var selectedJob: visibleJobs.find(job => job.id === selectedJobId) || visibleJobs[0] || ({})
+    readonly property bool listing: !editingDestination && !selecting
+    // Actions on the whole list, not on one title's own download.
+    readonly property bool listingAll: listing && !itemId
+    // A phone has no room for one title's buttons under the list of all.
+    readonly property bool rowMenus: sheet && listingAll
+    readonly property var unfinishedJobs: root.jobs.filter(DownloadStatus.unfinished)
+    readonly property int endedCount: root.jobs.filter(DownloadStatus.ended).length
+    readonly property var offered: listing ? DownloadStatus.offers(selectedJob, root.downloads.enabled) : []
+    readonly property Item exitButton: sheet ? sheetCloseButton : closeButton
     readonly property string selectedState: String(selectedJob.state || "")
     readonly property bool folderControls: root.downloads.enabled && root.downloads.canChooseFolder && (
                                                !root.downloads.mobile || destinationExpanded)
     readonly property bool editingDestination: destinationExpanded && folderControls
     readonly property bool folderBrowsing: editingDestination && Platform.isWebOS
     readonly property var rows: folderBrowsing ? root.downloads.folderEntries(folderPath.text) : selecting ? options :
-                                                                                                             visibleJobs
+                                                                                                             DownloadStatus.grouped(
+                                                                                                                 visibleJobs)
 
     property bool reconcilingRows: false
 
@@ -56,7 +79,12 @@ OverlayDialog {
         const keepId = selectedJobId
         const previousIndex = list.currentIndex
         reconcilingRows = true
+        let heading = ""
         for (let index = 0; index < rows.length; ++index) {
+            if (rows[index].section)
+                heading = rows[index].series
+            // Under its series' name an episode does without it.
+            const headed = !selecting && heading !== "" && rows[index].series === heading
             const rowKey = selecting ? "option:" + index : String(rows[index].id)
             let existing = index
             while (existing < downloadRows.count && downloadRows.get(existing).entryKey !== rowKey)
@@ -64,22 +92,115 @@ OverlayDialog {
             if (existing === downloadRows.count)
                 downloadRows.insert(index, {
                                         entryKey: rowKey,
+                                        headed: headed,
                                         record: rows[index]
                                     })
             else {
                 if (existing !== index)
                     downloadRows.move(existing, index, 1)
+                downloadRows.setProperty(index, "headed", headed)
                 downloadRows.setProperty(index, "record", rows[index])
             }
         }
         if (downloadRows.count > rows.length)
             downloadRows.remove(rows.length, downloadRows.count - rows.length)
         const selectedIndex = selecting ? -1 : rows.findIndex(job => job.id === keepId)
-        list.currentIndex = rows.length > 0 ? selectedIndex >= 0 ? selectedIndex : Math.max(0, Math.min(previousIndex,
-                                                                                                        rows.length
-                                                                                                        - 1)) : -1
+        list.currentIndex = selectedIndex >= 0 ? selectedIndex : nearestRow(previousIndex)
         selectedJobId = !selecting && list.currentIndex >= 0 ? rows[list.currentIndex].id : ""
         reconcilingRows = false
+    }
+
+    // The row at this place, or the next one that is not a heading.
+    function nearestRow(index) {
+        if (rows.length === 0)
+            return -1
+        const wanted = Math.max(0, Math.min(index, rows.length - 1))
+        return rows[wanted].section ? wanted + 1 : wanted
+    }
+
+    function selectRow(index) {
+        list.currentIndex = index
+        InputKeys.focus(list)
+    }
+
+    // What a tap on a title does: the one thing its state asks for.
+    function activateJob(job) {
+        const phase = DownloadStatus.phase(job)
+        if (phase === "paused")
+            root.downloads.resume(job.id)
+        else if (phase === "failed" || job.state === "cancelled")
+            root.downloads.retry(job.id)
+        else if (phase === "done" && !job.missing)
+            play(job)
+        else if (rowMenus)
+            menuJobId = job.id
+    }
+
+    // One of DownloadStatus.offers.
+    function act(action, job) {
+        // What is lost for good is asked about, when there is anything.
+        if (action === "delete" || ((action === "cancel" || action === "remove") && DownloadStatus.partial(job) > 0))
+            confirm(action, job)
+        else if (action === "now")
+            root.downloads.downloadNow(job.id)
+        else if (action === "play")
+            play(job)
+        else
+            root.downloads[action](job.id)
+    }
+
+    function play(job) {
+        const offlineId = root.downloads.offlineItemId(job.id)
+        if (offlineId) {
+            root.downloads.close()
+            root.app.playItemId(offlineId)
+        }
+    }
+
+    function confirm(question, job) {
+        confirmedJob = job || {}
+        confirming = question
+    }
+
+    function summary() {
+        const running = jobs.filter(job => job.state === "preparing" || job.state === "downloading").length
+        const waiting = jobs.filter(job => job.state === "queued").length
+        const kept = jobs.filter(job => DownloadStatus.phase(job) === "done" && !job.missing).reduce((sum, job) => sum
+                                                                                                                   + Number(job.received),
+        0)
+        return [running > 0 ? running + " downloading" : "", waiting > 0 ? waiting + " waiting" : "", kept > 0 ? Format.bytes(
+                                                                                                                     kept) + " on this device" :
+                                                                                                                 "", root.downloads.freeBytes
+                >= 0 ? Format.bytes(root.downloads.freeBytes) + " free" : ""].filter(Boolean).join(" · ")
+    }
+
+    // "12 episodes · 2 already in Downloads · about 14.2 GB · 31.0 GB free"
+    function episodesText() {
+        if (episodes.loading)
+            return "Counting episodes…"
+        if (episodes.failed)
+            return "Spool could not list these episodes. Check the connection and try again."
+        const total = Number(episodes.total)
+        const present = Number(episodes.present)
+        const bytes = Number(episodes.bytes)
+        const free = root.downloads.freeBytes
+        if (tooLarge)
+            return "The original files need about " + Format.bytes(bytes) + ". " + Format.bytes(free) + " free."
+        return [total + (total === 1 ? " episode" : " episodes"), present > 0 ? present + " already in Downloads" : "",
+                bytes > 0 ? "originals about " + Format.bytes(bytes) : "", free >= 0 ? Format.bytes(free) + " free" :
+                                                                                       ""].filter(Boolean).join(" · ")
+    }
+
+    function choose(option) {
+        const id = root.itemId
+        if (severalEpisodes) {
+            root.downloads.startEpisodes(option)
+        } else {
+            root.downloads.start(id, option)
+            // The whole list follows: the buttons are about the new download.
+            selectedJobId = String(root.downloads.statusFor(id, []).id || selectedJobId)
+        }
+        root.choosingAgain = false
     }
 
     function conciseError(error) {
@@ -90,20 +211,22 @@ OverlayDialog {
         const received = Format.bytes(job.received)
         switch (job.state) {
         case "queued":
-            return "Queued · Waiting for a download slot"
+            return DownloadStatus.waiting(job) || "Waiting"
         case "paused":
             return "Paused · " + received + (Number(job.total) > 0 ? " of " + Format.bytes(job.total) : " received")
         case "preparing":
-            return "Preparing download…"
+            return "Preparing…"
         case "downloading":
             return Number(job.total) > 0 ? Math.min(100, Math.floor(Number(job.received) / Number(job.total) * 100))
                                            + "% · " + received + " of " + Format.bytes(job.total) : received
                                            + " received · Downloading…"
 
         case "complete":
-            return "Downloaded · " + received
+            return job.missing === "drive" ? conciseError(job.error) : job.missing ? "Failed · " + conciseError(
+                                                                                         job.error) : "Downloaded · "
+                                                                                     + received
         case "failed":
-            return "Failed"
+            return job.error ? "Failed · " + conciseError(job.error) : "Failed"
         case "cancelled":
             return "Cancelled"
         default:
@@ -119,30 +242,26 @@ OverlayDialog {
         } else if (selecting && options.length === 1) {
             InputKeys.focus(downloadButton)
         } else if (list.count > 0) {
-            list.currentIndex = Math.max(0, Math.min(list.currentIndex, list.count - 1))
-            if (!selecting && visibleJobs[list.currentIndex])
-                selectedJobId = visibleJobs[list.currentIndex].id
+            list.currentIndex = nearestRow(list.currentIndex)
+            if (!selecting && rows[list.currentIndex])
+                selectedJobId = rows[list.currentIndex].id
             InputKeys.focus(list)
         } else {
-            InputKeys.focus(closeButton)
+            InputKeys.focus(exitButton)
         }
+    }
+
+    function focusAfterRemoval() {
+        if (!confirming)
+            focusEntry()
     }
 
     function focusJobAction() {
         if (!inputActive)
             return
-        if (pauseButton.visible)
-            InputKeys.focus(pauseButton)
-        else if (resumeButton.visible)
-            InputKeys.focus(resumeButton)
-        else if (cancelButton.visible)
-            InputKeys.focus(cancelButton)
-        else if (playButton.visible)
-            InputKeys.focus(playButton)
-        else if (retryButton.visible)
-            InputKeys.focus(retryButton)
-        else
-            InputKeys.focus(closeButton)
+        InputKeys.focus([pauseButton, resumeButton, cancelButton, playButton, retryButton].find(button
+                                                                                                => button.visible)
+                        || exitButton)
     }
 
     function chooseDestination() {
@@ -173,8 +292,8 @@ OverlayDialog {
             controls.push(destinationChoices.itemAt(index))
         if (list.count > 0)
             controls.push(list)
-        controls.push(pauseButton, resumeButton, cancelButton, retryButton, chooseVersionButton, playButton,
-                      removeButton, closeButton)
+        controls.push(downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton, chooseVersionButton,
+                      playButton, removeButton, cancelAllButton, removeEndedButton, exitButton)
         const available = controls.filter(control => control && control.visible && control.enabled)
         const index = available.indexOf(current)
         if (index >= 0)
@@ -184,8 +303,10 @@ OverlayDialog {
     function routeKey(key, phase, repeat) {
         if (InputKeys.isBack(key, false, false))
             return false
-        if (deletionJob)
+        if (confirming)
             return deletionDialog.item ? deletionDialog.item.routeKey(key, phase, repeat) : true
+        if (rowMenu.item)
+            return rowMenu.item.routeKey(key, phase, repeat)
         const current = root.Window.window ? root.Window.window.activeFocusItem : null
         if (InputKeys.isAccept(key))
             return !InputKeys.isTextInputItem(current)
@@ -196,24 +317,35 @@ OverlayDialog {
         if (phase !== "press")
             return true
         if (list.activeFocus && (key === Qt.Key_Up || key === Qt.Key_Down)) {
-            const nextIndex = list.currentIndex + (key === Qt.Key_Down ? 1 : -1)
+            const step = key === Qt.Key_Down ? 1 : -1
+            let nextIndex = list.currentIndex + step
+            if (rows[nextIndex] && rows[nextIndex].section)
+                nextIndex += step
             if (nextIndex >= 0 && nextIndex < list.count) {
                 list.currentIndex = nextIndex
                 list.positionViewAtIndex(nextIndex, ListView.Contain)
                 return true
             }
         }
+        if (rowMenus && list.activeFocus && key === Qt.Key_Right) {
+            menuJobId = selectedJobId
+            return true
+        }
         moveFocus(current, key === Qt.Key_Down || key === Qt.Key_Right)
         return true
     }
 
     function activate() {
-        if (deletionJob) {
+        if (confirming) {
             if (deletionDialog.item)
                 deletionDialog.item.activate()
             return
         }
-        const current = root.Window.window ? root.Window.window.activeFocusItem : null
+        if (rowMenu.item) {
+            rowMenu.item.activate()
+            return
+        }
+        const current = InputKeys.focusedChild(root)
         if (list.activeFocus && list.currentItem)
             list.currentItem.activated()
         else if (current && typeof current.activate === "function")
@@ -223,9 +355,19 @@ OverlayDialog {
     }
 
     function back() {
-        if (deletionJob) {
-            deletionJob = null
-            Qt.callLater(() => InputKeys.focus(cancelling ? cancelButton : removeButton))
+        if (confirming) {
+            const asked = {
+                "cancel": cancelButton,
+                "delete": removeButton,
+                "remove": removeButton,
+                "cancelAll": cancelAllButton,
+                "removeEnded": removeEndedButton
+            }[confirming]
+            confirming = ""
+            Qt.callLater(() => InputKeys.focus(asked.visible ? asked : list))
+        } else if (rowMenu.item) {
+            menuJobId = ""
+            Qt.callLater(() => InputKeys.focus(list))
         } else if (folderPath.editing) {
             Qt.inputMethod.hide()
             InputKeys.focus(chooseFolderButton)
@@ -242,10 +384,25 @@ OverlayDialog {
         return true
     }
 
+    // Beside rows sized for a phone, the system's own text size is too large.
+    component Note: SecondaryText {
+        Binding on font.pixelSize {
+            when: Metrics.mobileLayout
+            value: Metrics.metaSizePx + Metrics.scaled(1)
+        }
+    }
+
     onDismissed: back()
     onInputActiveChanged: if (inputActive)
                               Qt.callLater(focusEntry)
     onRowsChanged: Qt.callLater(syncRows)
+    // A season's versions show once its episodes are counted.
+    readonly property bool answerable: selecting && options.length > 0
+    onAnswerableChanged: if (answerable)
+                             Qt.callLater(function () {
+                                 syncRows()
+                                 focusEntry()
+                             })
     onSelectingChanged: Qt.callLater(function () {
         syncRows()
         focusEntry()
@@ -261,27 +418,47 @@ OverlayDialog {
         Qt.callLater(focusEntry)
     }
 
-    AppText {
+    RowLayout {
         Layout.fillWidth: true
-        text: root.editingDestination ? "Download folder" : root.selecting ? "Download" : "Downloads"
-        font.pixelSize: Metrics.titleSizePx
-        font.weight: Font.DemiBold
+        AppText {
+            objectName: "downloadsTitle"
+            Layout.fillWidth: true
+            text: root.editingDestination ? "Download folder" : !root.selecting ? "Downloads" : root.severalEpisodes
+                                                                                  ? "Download " + root.selectionTitle :
+                                                                                    "Download"
+            wrapMode: Text.WordWrap
+            font.pixelSize: Metrics.titleSizePx
+            font.weight: Font.DemiBold
+        }
+        IconButton {
+            id: sheetCloseButton
+            objectName: "closeDownloadsSheet"
+            visible: root.sheet
+            iconName: "close"
+            accessibleName: root.editingDestination ? "Done" : "Close"
+            chromeless: true
+            onClicked: root.back()
+        }
     }
 
-    SecondaryText {
+    Note {
+        objectName: "downloadsSummary"
         Layout.fillWidth: true
+        visible: text.length > 0
         text: root.editingDestination ? Platform.isWebOS
                                         ? "Choose a folder on a USB drive, such as /media/usb/Spool. Avoid the TV's own storage and check free space. Changes apply only to new downloads." :
                                           "Folder changes apply only to new downloads. Existing files stay where they are." :
                                           !root.downloads.enabled
                                           ? "Downloads are off. Enable Allow downloads in Settings → Downloads to save new files. Existing files remain available offline." :
-                                            root.selecting
-                                            ? "Choose the version to save. Converted versions are prepared by your server." :
-                                              "Downloads can be paused and resumed, including after restarting Spool. Downloaded files are available offline."
+                                            root.selecting ? root.severalEpisodes ? root.episodesText() :
+                                                                                    "Choose the version to save. Converted versions are prepared by your server." :
+                                                                                    root.listingAll && root.jobs.length
+                                                                                    > 0 ? root.summary() : ""
+        color: root.tooLarge ? Theme.errorText : Theme.textSecondary
         wrapMode: Text.WordWrap
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
         visible: !!root.downloads.problem
         text: root.conciseError(root.downloads.problem)
@@ -292,7 +469,7 @@ OverlayDialog {
         Accessible.name: text
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
         visible: !root.downloads.mobile || root.destinationExpanded
         text: "Save new downloads to: " + root.downloads.destination
@@ -302,7 +479,7 @@ OverlayDialog {
         Accessible.name: "Save new downloads to " + root.downloads.destination
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
         visible: !root.editingDestination && root.selecting && root.options.length === 1
         text: visible ? String(root.options[0].label) : ""
@@ -311,16 +488,15 @@ OverlayDialog {
 
     ActionButton {
         id: downloadButton
+        objectName: "startDownloadButton"
         visible: !root.editingDestination && root.selecting && root.options.length === 1
-        text: "Download"
+        text: !root.severalEpisodes ? "Download" : root.missingEpisodes === 1 ? "Download 1 episode" : "Download "
+                                                                                + root.missingEpisodes + " episodes"
         kind: "primary"
-        onClicked: {
-            root.downloads.start(root.itemId, root.options[0])
-            root.choosingAgain = false
-        }
+        onClicked: root.choose(root.options[0])
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
         visible: root.downloads.mobile && !root.downloads.canChooseFolder
         text: "Stored in Spool on this device."
@@ -375,7 +551,7 @@ OverlayDialog {
         }
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
         visible: root.destinationExpanded && root.downloads.mobile
         text: "Folder changes apply only to new downloads. App storage is removed when you uninstall Spool."
@@ -407,45 +583,75 @@ OverlayDialog {
         PendingRowGuard {}
 
         onCurrentIndexChanged: {
-            if (!root.reconcilingRows && !root.selecting && root.visibleJobs[currentIndex])
-                root.selectedJobId = root.visibleJobs[currentIndex].id
+            const row = root.rows[currentIndex]
+            if (!root.reconcilingRows && !root.selecting && row && !row.section)
+                root.selectedJobId = row.id
         }
         delegate: MenuRow {
             id: downloadRow
             required property int index
+            required property bool headed
             required property var record
             readonly property var modelData: record
             readonly property bool active: modelData.state === "preparing" || modelData.state === "downloading"
             readonly property bool unknown: active && (modelData.state === "preparing" || Number(modelData.total) <= 0)
-            width: list.width
+            // The button beside the row is not part of it: each has its own taps.
+            width: list.width - (root.rowMenus && !section ? rowMenuButton.width : 0)
             rowHeight: Metrics.scaled(root.folderBrowsing ? 56 : root.selecting ? 76 : active ? 100 : 80)
-            label: root.folderBrowsing || root.selecting ? String(modelData.label) : String(modelData.title)
+            readonly property bool job: !root.folderBrowsing && !root.selecting
+            section: job && modelData.section === true
+            label: root.folderBrowsing || root.selecting ? String(modelData.label) : String(headed && modelData.titleInSeries
+                                                                                            || modelData.title)
             detail: root.folderBrowsing ? "" : root.selecting ? modelData.mode === "original" ? "Original file" :
                                                                                                 "Converted by server" :
-                                                                                                [root.statusText(
-                                                                                                     modelData), String(
-                                                                                                     modelData.quality
-                                                                                                     || "")].filter(
-                                                                                                    Boolean).join(" · ")
-            iconName: root.folderBrowsing ? "folder" : root.selecting ? "download" : modelData.state === "complete"
-                                                                        ? "download_done" : "download"
-            highlighted: list.activeFocus && list.currentIndex === index
-            Accessible.description: detail
-            onHovered: list.currentIndex = index
+                                                                                                root.statusText(
+                                                                                                    modelData)
+            detailLines: job ? 3 : 1
+            iconName: root.folderBrowsing ? "folder" : job ? DownloadStatus.icon(modelData) : "download"
+            // A finger leaves no focus behind, and the buttons below act on
+            // this row.
+            highlighted: list.currentIndex === index && list.activeFocus
+            selectionShown: Metrics.keyboardFocusActive ? highlighted : list.currentIndex === index && job &&
+                                                          !root.rowMenus
+            Accessible.name: section ? modelData.spoken : label
+            // Crossing the list to reach a button must not change which title
+            // the button is for.
+            onHovered: if (!job)
+                           list.currentIndex = index
+            onHeld: if (job) {
+                        root.selectRow(index)
+                        if (root.rowMenus)
+                            root.menuJobId = modelData.id
+                    }
             onActivated: {
-                list.currentIndex = index
-                InputKeys.focus(list)
+                root.selectRow(index)
                 if (root.folderBrowsing) {
                     folderPath.text = modelData.path
                     list.currentIndex = 0
                     Qt.callLater(() => InputKeys.focus(list))
                 } else if (root.selecting) {
-                    root.downloads.start(root.itemId, modelData)
-                    root.choosingAgain = false
+                    root.choose(modelData)
                 } else {
                     root.selectedJobId = modelData.id
-                    Qt.callLater(root.focusJobAction)
+                    root.activateJob(modelData)
                 }
+            }
+            TapHandler {
+                enabled: downloadRow.job && !downloadRow.section
+                acceptedButtons: Qt.RightButton
+                onTapped: root.selectRow(downloadRow.index)
+            }
+            IconButton {
+                id: rowMenuButton
+                objectName: "downloadRowMenuButton"
+                x: parent.width
+                height: parent.height
+                visible: root.rowMenus && !downloadRow.section
+                iconName: "more_vert"
+                accessibleName: "More for " + downloadRow.label
+                chromeless: true
+                focusOnClick: false
+                onClicked: root.menuJobId = downloadRow.modelData.id
             }
             Rectangle {
                 anchors.left: parent.left
@@ -481,116 +687,95 @@ OverlayDialog {
             }
         }
         ListScrollBar {
+            // Its strip would take the taps meant for the buttons beside the rows.
+            interactive: !root.rowMenus
             anchors.top: parent.top
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             flickable: list
         }
+
+        TouchScroll {
+            view: list
+        }
     }
 
-    SecondaryText {
+    Note {
         Layout.fillWidth: true
-        visible: !root.editingDestination && list.count === 0
+        visible: !root.editingDestination && list.count === 0 && !root.severalEpisodes
         text: root.selecting ? "No download versions are available for this item." :
-                               "Nothing downloaded yet. Use Download… in an item's menu."
+                               "Nothing downloaded yet. Open a film or an episode and press Download."
         wrapMode: Text.WordWrap
-    }
-
-    SecondaryText {
-        Layout.fillWidth: true
-        visible: !root.editingDestination && !root.selecting && !!root.selectedJob.error
-        text: root.conciseError(root.selectedJob.error)
-        color: Theme.errorText
-        wrapMode: Text.WordWrap
-        maximumLineCount: 2
-        elide: Text.ElideRight
-        Accessible.name: text
     }
 
     Flow {
         id: footerRow
         objectName: "downloadsFooter"
         Layout.fillWidth: true
+        visible: !root.rowMenus || root.unfinishedJobs.length > 1 || root.endedCount > 0
         spacing: Metrics.scaled(8)
-        ActionButton {
+        JobButton {
+            id: downloadNowButton
+            objectName: "downloadNowButton"
+            action: "now"
+            onClicked: Qt.callLater(root.focusJobAction)
+        }
+        JobButton {
             id: pauseButton
             objectName: "pauseDownloadButton"
-            visible: !root.editingDestination && !root.selecting && (root.activeJob || root.selectedJob.state
-                                                                     === "queued")
-            text: "Pause"
-            onClicked: root.downloads.pause(root.selectedJob.id)
+            action: "pause"
         }
-        ActionButton {
+        JobButton {
             id: resumeButton
             objectName: "resumeDownloadButton"
-            visible: root.downloads.enabled && !root.editingDestination && !root.selecting && root.selectedJob.state
-                     === "paused"
-            text: "Resume"
-            onClicked: root.downloads.resume(root.selectedJob.id)
+            action: "resume"
         }
-        ActionButton {
+        JobButton {
             id: cancelButton
             objectName: "cancelDownloadButton"
-            visible: !root.editingDestination && !root.selecting && root.pendingJob
-            text: "Cancel download"
-            onClicked: {
-                if (Number(root.selectedJob.received) > 0) {
-                    root.cancelling = true
-                    root.deletionJob = root.selectedJob
-                } else {
-                    root.downloads.cancel(root.selectedJob.id)
-                }
-            }
+            action: "cancel"
         }
-        ActionButton {
+        JobButton {
             id: retryButton
-            visible: root.downloads.enabled && !root.editingDestination && !root.selecting && (root.selectedJob.state
-                                                                                               === "failed"
-                                                                                               || root.selectedJob.state
-                                                                                               === "cancelled")
-            text: "Retry"
-            onClicked: root.downloads.retry(root.selectedJob.id)
+            action: "retry"
         }
         ActionButton {
             id: chooseVersionButton
-            visible: root.downloads.enabled && !root.editingDestination && !root.selecting && !!root.itemId
-                     && root.selectedJob.state === "failed"
+            visible: root.downloads.enabled && root.listing && !!root.itemId && root.selectedJob.state === "failed"
             text: "Choose another version"
             onClicked: root.choosingAgain = true
         }
-        ActionButton {
+        JobButton {
             id: playButton
             objectName: "downloadsPlayOffline"
-            visible: !root.editingDestination && !root.selecting && root.selectedJob.state === "complete"
-            text: "Play offline"
+            action: "play"
             iconName: "play_arrow"
             kind: "primary"
-            onClicked: {
-                const offlineId = root.downloads.offlineItemId(root.selectedJob.id)
-                if (offlineId) {
-                    root.downloads.close()
-                    root.app.playItemId(offlineId)
-                }
-            }
         }
-        ActionButton {
+        JobButton {
             id: removeButton
             objectName: "removeDownloadButton"
-            visible: !root.editingDestination && !root.selecting && !!root.selectedJob.id && !root.pendingJob
-            text: root.selectedJob.state === "complete" ? "Delete downloaded file" : "Remove"
-            onClicked: {
-                if (root.selectedJob.state === "complete") {
-                    root.cancelling = false
-                    root.deletionJob = root.selectedJob
-                } else {
-                    root.downloads.remove(root.selectedJob.id)
-                    Qt.callLater(root.focusEntry)
-                }
-            }
+            action: root.offered.includes("remove") ? "remove" : "delete"
+            onClicked: Qt.callLater(root.focusAfterRemoval)
+        }
+        ActionButton {
+            id: cancelAllButton
+            objectName: "cancelAllDownloadsButton"
+            visible: root.listingAll && root.unfinishedJobs.length > 1
+            text: "Cancel all"
+            onClicked: root.confirm("cancelAll", null)
+        }
+        ActionButton {
+            id: removeEndedButton
+            objectName: "removeFailedDownloadsButton"
+            visible: root.listingAll && root.endedCount > 0
+            text: "Remove failed"
+            onClicked: root.confirm("removeEnded", null)
         }
         ActionButton {
             id: closeButton
             objectName: "closeDownloadsButton"
+            visible: !root.sheet
             text: root.editingDestination ? "Done" : "Close"
             onClicked: {
                 if (root.editingDestination) {
@@ -600,6 +785,33 @@ OverlayDialog {
                     root.downloads.close()
                 }
             }
+        }
+    }
+    component JobButton: ActionButton {
+        required property string action
+        visible: !root.rowMenus && root.offered.includes(action)
+        text: DownloadStatus.actions[action].label
+        onClicked: root.act(action, root.selectedJob)
+    }
+
+    Loader {
+        id: rowMenu
+        // Without a size of its own: the sheet has one.
+        objectName: "downloadRowMenu"
+        parent: root
+        readonly property var job: root.jobs.find(job => job.id === root.menuJobId)
+        active: root.rowMenus && !!job
+        onActiveChanged: if (!active)
+                             Qt.callLater(() => root.menuJobId = "")
+        sourceComponent: DownloadActionsSheet {
+            title: rowMenu.job ? String(rowMenu.job.title) : ""
+            offered: rowMenu.job ? DownloadStatus.offers(rowMenu.job, root.downloads.enabled).join(",") : ""
+            onChosen: action => {
+                const job = rowMenu.job
+                root.menuJobId = ""
+                root.act(action, job)
+            }
+            onSheetDismissed: root.back()
         }
     }
 
@@ -626,24 +838,55 @@ OverlayDialog {
 
     Loader {
         id: deletionDialog
+        objectName: "downloadsQuestion"
         parent: root
         anchors.fill: parent
         z: 10
-        active: root.deletionJob !== null
+        active: root.confirming !== ""
         sourceComponent: ConfirmationDialog {
-            title: root.cancelling ? "Cancel download?" : "Delete downloaded file?"
-            message: root.cancelling ? Format.bytes(root.deletionJob ? root.deletionJob.received : 0)
-                                       + " downloaded so far will be discarded." : "Delete “" + String(root.deletionJob
-                                                                                                       ? root.deletionJob.title :
-                                                                                                         "") + "” from this device? The server copy is not changed."
-            confirmText: root.cancelling ? "Cancel download" : "Delete file"
+            // The count and the size follow the list while the question stands.
+            readonly property string question: root.confirming
+            readonly property var asked: question === "cancelAll" ? root.unfinishedJobs : question === "removeEnded"
+                                                                    ? root.jobs.filter(DownloadStatus.ended) :
+                                                                      root.jobs.filter(job => job.id
+                                                                                              === root.confirmedJob.id)
+            readonly property int count: asked.length
+            readonly property real partial: asked.reduce((sum, job) => sum + DownloadStatus.partial(job), 0)
+            readonly property string loss: partial > 0 ? Format.bytes(partial)
+                                                         + " downloaded so far will be discarded." : ""
+            title: ({
+                        "cancel": "Cancel download?",
+                        "delete": "Delete downloaded file?",
+                        "remove": "Remove this download?",
+                        "cancelAll": "Cancel " + count + " downloads?",
+                        "removeEnded": "Remove " + count + " failed " + (count === 1 ? "download" : "downloads")
+                                       + " from the list?"
+                    })[question] || ""
+            message: question === "delete" ? "Delete “" + String(root.confirmedJob.title)
+                                             + "” from this device? The server copy is not changed." : question
+                                             === "removeEnded" ? [loss, "Downloaded files stay on this device."].filter(
+                                                                     Boolean).join(" ") : loss
+                                                                 || "Nothing has been downloaded yet."
+            confirmText: ({
+                              "cancel": "Cancel download",
+                              "delete": "Delete file",
+                              "remove": "Remove",
+                              "cancelAll": "Cancel all",
+                              "removeEnded": "Remove"
+                          })[question] || ""
+            cancelText: question === "cancel" || question === "cancelAll" ? "Keep downloading" : "Cancel"
             destructive: true
             onAccepted: {
-                if (root.cancelling)
-                    root.downloads.cancel(root.deletionJob.id)
+                const id = String(root.confirmedJob.id || "")
+                root.confirming = ""
+                if (question === "cancelAll")
+                    root.downloads.cancelAll()
+                else if (question === "removeEnded")
+                    root.downloads.clearFinished()
+                else if (question === "cancel")
+                    root.downloads.cancel(id)
                 else
-                    root.downloads.remove(root.deletionJob.id)
-                root.deletionJob = null
+                    root.downloads.remove(id)
                 Qt.callLater(root.focusEntry)
             }
             onDismissed: root.back()

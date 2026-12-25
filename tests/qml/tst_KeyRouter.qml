@@ -42,6 +42,22 @@ TestCase {
             readonly property bool activatesOnRelease: true
         }
 
+        // A field that took focus along with its page: nothing to step out to.
+        FocusScope {
+            id: pageField
+            property bool stepsOut: false
+            property int asked: 0
+            function releaseTextInput() {
+                ++asked
+                return stepsOut
+            }
+
+            Item {
+                id: pageFieldInput
+                focus: true
+            }
+        }
+
         QtObject {
             id: target
             property bool directionRelease: true
@@ -747,6 +763,54 @@ TestCase {
             ThemeModule.Metrics.pointerActive = prevPointer
             ThemeModule.Metrics.coarsePointer = prevCoarse
             ThemeModule.Metrics.keyboardFocusActive = prevKeyboard
+        }
+    }
+
+    // Asking every parent of the field once reached the router itself, which
+    // asked them all again until the stack ran out. Android then put the whole
+    // app away for a Back that should have left the search page.
+    function test_steppingOutOfAFieldEndsAtTheRouter() {
+        pageFieldInput.forceActiveFocus()
+        tryVerify(() => pageFieldInput.activeFocus)
+        pageField.asked = 0
+        pageField.stepsOut = false
+        compare(keyRouter.releaseTextInput(), false)
+        compare(pageField.asked, 1)
+        pageField.stepsOut = true
+        compare(keyRouter.releaseTextInput(), true)
+        compare(pageField.asked, 2)
+        keyRouter.forceActiveFocus()
+    }
+
+    // Back on a handset is a swipe from the edge. It must not ring the page
+    // it returns to as though a keyboard had been picked up; any other key is
+    // one.
+    function test_handsetBackIsNotAKeyboard() {
+        const metrics = ThemeModule.Metrics
+        const previousCoarse = metrics.coarsePointer
+        const previousKeyboard = metrics.keyboardFocusActive
+        const press = key => keyRouter.dispatch({
+                                                    "key": key,
+                                                    "text": "",
+                                                    "modifiers": Qt.NoModifier,
+                                                    "isAutoRepeat": false
+                                                }, "press")
+        routeResult = false
+        try {
+            metrics.coarsePointer = true
+            metrics.keyboardFocusActive = false
+            verify(press(Qt.Key_Back))
+            compare(backCalls, 1)
+            compare(metrics.keyboardFocusActive, false)
+            press(Qt.Key_Down)
+            compare(metrics.keyboardFocusActive, true)
+            metrics.coarsePointer = false
+            metrics.keyboardFocusActive = false
+            press(Qt.Key_Back)
+            compare(metrics.keyboardFocusActive, true, "a remote's Back is a key like any other")
+        } finally {
+            metrics.coarsePointer = previousCoarse
+            metrics.keyboardFocusActive = previousKeyboard
         }
     }
 }

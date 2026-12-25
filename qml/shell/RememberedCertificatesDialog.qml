@@ -141,6 +141,10 @@ FocusScope {
                     text: "No certificates are remembered."
                     color: Theme.textSecondary
                 }
+
+                TouchScroll {
+                    view: certificates
+                }
             }
 
             RowLayout {

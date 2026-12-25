@@ -2,6 +2,7 @@
 #include "../player/AudioFilters.h"
 
 #include "../media/MediaTypes.h"
+#include "../platform/PlatformCapabilities.h"
 #include "../platform/PlatformSettingsPolicy.h"
 
 #include <QLocale>
@@ -141,7 +142,8 @@ namespace {
         { "skipBack30", "Skip back 30 s" }, { "skipForward30", "Skip forward 30 s" },
         { "skipBack90", "Skip back 90 s" }, { "skipForward90", "Skip forward 90 s" },
         { "skipBackAndEnableSubs", "Skip back 10 s + enable subs" }, { "skipSegment", "Skip intro / outro" },
-        { "guide", "Open guide" }, { "showInfo", "Show info" }, { "stop", "Stop playback" } };
+        { "mute", "Mute" }, { "subtitleSettings", "Subtitle settings" }, { "sleep", "Sleep timer" },
+        { "guide", "Open guide" }, { "showInfo", "Playback info" }, { "stop", "Stop playback" } };
 
     SettingSpec toggleSpec(const char *key, const char *group, const char *title, const char *description,
         bool defaultOn, SettingTarget target)
@@ -226,6 +228,8 @@ namespace {
             return QStringLiteral("desktop");
         case SettingPlatform::WebOS:
             return QStringLiteral("webos");
+        case SettingPlatform::ColourKeys:
+            return QStringLiteral("colourKeys");
         case SettingPlatform::Android:
             return QStringLiteral("android");
         case SettingPlatform::MacOS:
@@ -307,6 +311,13 @@ SettingSpec SettingSpec::onWebOS() const
     return spec;
 }
 
+SettingSpec SettingSpec::withColourKeys() const
+{
+    auto spec = *this;
+    spec.platform = SettingPlatform::ColourKeys;
+    return spec;
+}
+
 SettingSpec SettingSpec::onAndroid() const
 {
     SettingSpec spec = *this;
@@ -354,10 +365,11 @@ namespace {
         static const QStringList keys { QStringLiteral("i18n/locale"), QStringLiteral("theme/accent"),
             QStringLiteral("theme/reducedMotion"), QStringLiteral("theme/technicalMetadata"),
             QStringLiteral("audio/language"), QStringLiteral("audio/trackMode"),
-            QStringLiteral("playback/rememberSeriesAudioTrack"), QString::fromLatin1(kAutoAdvanceEpisodesKey),
-            QString::fromLatin1(AudioFilters::ProfileKey), QStringLiteral("playback/autoSkipIntro"),
-            QStringLiteral("playback/autoSkipCredits"), QStringLiteral("playback/preferRemux"),
-            QStringLiteral("subtitles/language"), QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
+            QStringLiteral("playback/volumeLevelling"), QStringLiteral("playback/rememberSeriesAudioTrack"),
+            QString::fromLatin1(kAutoAdvanceEpisodesKey), QString::fromLatin1(AudioFilters::ProfileKey),
+            QStringLiteral("playback/autoSkipIntro"), QStringLiteral("playback/autoSkipCredits"),
+            QStringLiteral("playback/preferRemux"), QStringLiteral("subtitles/language"),
+            QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
             QStringLiteral("subtitles/scalePercent"), QStringLiteral("subtitles/verticalPositionPercent"),
             QStringLiteral("subtitles/alwaysOverridePositionAndSize"), QStringLiteral("subtitles/allowInBlackBars"),
             QStringLiteral("subtitles/overrideTextColor"), QStringLiteral("subtitles/textColor"),
@@ -406,7 +418,8 @@ namespace {
             QStringLiteral("playback/streamingReceiveWindowMode"),
             QStringLiteral("playback/maxExtraStreamingMemoryMiB"),
             // Tied to this device's receiver and storage, but kept with it in sync.
-            QStringLiteral("playback/audioPassthrough"), QStringLiteral("downloads/enabled") };
+            QStringLiteral("playback/audioPassthrough"), QStringLiteral("downloads/enabled"),
+            QStringLiteral("downloads/onMobileData") };
         return keys;
     }
 
@@ -428,6 +441,7 @@ namespace {
             QStringLiteral("playback/logStreamingPerformance"),
             // mpv config paths name this filesystem.
             QStringLiteral("playback/mpvConfigDirectory"), QStringLiteral("playback/mpvConfigMode"),
+            QStringLiteral("playback/volume"), QStringLiteral("playback/muted"),
             // Security: accepting remote commands must never be switched on remotely.
             QStringLiteral("remote/acceptCommands")
         };
@@ -512,6 +526,9 @@ const QVector<SettingSpec>& settingSpecs()
                 "90", 50, 100, 1, "%", SettingTarget::External),
             sliderSpec("settings/audioDelayMs", "Playback", "Audio sync", "", "0", -2000, 2000, 10, "ms",
                 SettingTarget::AudioDelay),
+            sliderSpec("playback/volume", "Playback", "App volume", "", "100", 0, 100, 1, "%", SettingTarget::External)
+                .onDesktop(),
+            toggleSpec("playback/muted", "Playback", "Mute", "", false, SettingTarget::External).onDesktop(),
             toggleSpec("playback/showVolumeSlider", "Playback", "Volume slider in the player", "", true,
                 SettingTarget::PlayerVolumeSlider)
                 .onDesktop(),
@@ -578,6 +595,9 @@ const QVector<SettingSpec>& settingSpecs()
                 .onWebOS()
                 .advanced()
                 .whenSetTo("settings/audioOutputMode", "alsa"),
+            toggleSpec("playback/volumeLevelling", "Playback", "Volume levelling",
+                "Plays music at an even volume using loudness data from the server or the file.", true,
+                SettingTarget::VolumeLevelling),
             selectSpec("playback/audioPassthrough", "Playback", "Audio passthrough",
                 "Sends surround soundtracks to an AV receiver or soundbar undecoded. Leave off unless one is "
                 "connected over HDMI or optical",
@@ -806,19 +826,19 @@ const QVector<SettingSpec>& settingSpecs()
             selectSpec(
                 "input/redButton", "Remote buttons", "Red", "", "none", kButtonActionChoices, SettingTarget::RedButton)
                 .expert()
-                .onWebOS(),
+                .withColourKeys(),
             selectSpec("input/greenButton", "Remote buttons", "Green", "", "skipBackAndEnableSubs",
                 kButtonActionChoices, SettingTarget::GreenButton)
                 .expert()
-                .onWebOS(),
+                .withColourKeys(),
             selectSpec("input/yellowButton", "Remote buttons", "Yellow", "", "none", kButtonActionChoices,
                 SettingTarget::YellowButton)
                 .expert()
-                .onWebOS(),
+                .withColourKeys(),
             selectSpec("input/blueButton", "Remote buttons", "Blue", "", "none", kButtonActionChoices,
                 SettingTarget::BlueButton)
                 .expert()
-                .onWebOS(),
+                .withColourKeys(),
 
             // Only platforms with an in-app installer expose this preference.
             toggleSpec("updates/automatic", "Updates", "Automatic updates", "", true, SettingTarget::AutomaticUpdates)
@@ -832,6 +852,9 @@ const QVector<SettingSpec>& settingSpecs()
                 "For a USB drive plugged into this TV. Off by default because the TV's own storage is small", false,
                 SettingTarget::External)
                 .onWebOS(),
+            toggleSpec("downloads/onMobileData", "Downloads", "Download on mobile data",
+                "Also on a hotspot or other Wi-Fi with a data limit. When off, downloads wait", false,
+                SettingTarget::External),
             pageSpec("action/downloads", "Downloads", "Downloads", "Manage downloads and play saved files offline",
                 SettingType::Action),
             pageSpec("action/downloadDestination", "Downloads", "Download folder", "Applies only to new downloads",
@@ -1122,6 +1145,10 @@ bool settingSupportedOnPlatform(const SettingSpec& spec)
 {
     if (spec.platform == SettingPlatform::All)
         return true;
+    if (spec.platform == SettingPlatform::ColourKeys) {
+        const auto& platform = platformCapabilities();
+        return platform.isWebOS || (platform.isAndroid && platform.isTV);
+    }
 #ifdef Q_OS_MACOS
     if (spec.platform == SettingPlatform::MacOS)
         return true;

@@ -100,6 +100,10 @@ SPOOL_TEST_MAIN("playback-track-parser")
         const_cast<char *>("codec"),
         const_cast<char *>("audio-channels"),
         const_cast<char *>("selected"),
+        const_cast<char *>("replaygain-track-gain"),
+        const_cast<char *>("replaygain-track-peak"),
+        const_cast<char *>("replaygain-album-gain"),
+        const_cast<char *>("replaygain-album-peak"),
     };
     mpv_node audioValues[] = {
         stringNode("audio"),
@@ -109,9 +113,13 @@ SPOOL_TEST_MAIN("playback-track-parser")
         stringNode("aac"),
         intNode(6),
         flagNode(true),
+        doubleNode(-2.5),
+        doubleNode(0.75),
+        doubleNode(4),
+        doubleNode(1),
     };
     mpv_node_list audioMap {
-        7,
+        11,
         audioValues,
         audioKeys,
     };
@@ -129,17 +137,22 @@ SPOOL_TEST_MAIN("playback-track-parser")
 
     const ParsedPlaybackTracks tracks = PlaybackTrackParser::parseTracks(&tracksNode);
     require(tracks.subtitleIds == QList<int>({ -1, 3 }), "subtitle ids were not parsed");
-    require(tracks.subtitleBitmap == QList<bool>({ false, true }), "PGS subtitle should be flagged as bitmap");
+    require(tracks.imageSubtitle, "the PGS subtitle shown is an image");
     require(tracks.subtitleLabels == QStringList({ QStringLiteral("Off"), QStringLiteral("English (Forced) - PGS") }),
         "subtitle labels were not normalized");
     subtitleValues[4] = stringNode("subrip");
-    require(PlaybackTrackParser::parseTracks(&tracksNode).subtitleBitmap == QList<bool>({ false, false }),
-        "SRT subtitle should not be flagged as bitmap");
+    require(!PlaybackTrackParser::parseTracks(&tracksNode).imageSubtitle, "SRT is not an image");
     subtitleValues[4] = stringNode("hdmv_pgs_subtitle");
     require(tracks.selectedSubtitleIndex == 1, "selected subtitle was not preserved");
     require(tracks.audioIds == QList<int>({ 7 }), "audio ids were not parsed");
     require(tracks.audioLabels == QStringList({ QStringLiteral("Japanese (Main) - 6ch, AAC") }),
         "audio labels were not normalized");
+    require(tracks.replayGain.trackGainDb == -2.5 && tracks.replayGain.trackPeak == 0.75
+            && tracks.replayGain.albumGainDb == 4 && tracks.replayGain.albumPeak == 1,
+        "read ReplayGain from the selected audio track for media info");
+    audioValues[6] = flagNode(false);
+    require(!PlaybackTrackParser::parseTracks(&tracksNode).replayGain.trackGainDb, "ignore other tracks' gains");
+    audioValues[6] = flagNode(true);
     require(tracks.selectedAudioIndex == 0, "selected audio track was not preserved");
 
     auto laterEpisodeTracks = [&] {

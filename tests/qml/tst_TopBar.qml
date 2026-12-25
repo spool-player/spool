@@ -68,6 +68,12 @@ TestCase {
             onContentRequested: contentFocus.forceActiveFocus()
         }
     }
+    Component {
+        id: spyComponent
+        SignalSpy {
+            signalName: "downloadsRequested"
+        }
+    }
     SignalSpy {
         id: navSpy
         signalName: "navigate"
@@ -397,7 +403,106 @@ TestCase {
         compare(bar.groupMenuOpen, false)
     }
 
+    // An unfolded phone and a tablet hold the bar down their left side.
+    function test_sideRailStacksAndOpensItsMenusBesideIt() {
+        ThemeModule.Metrics.coarsePointer = true
+        capabilities.groupPlayback = true
+        remote.available = true
+        bar.downloadsAvailable = true
+        bar.edge = "left"
+        bar.width = 68
+        bar.height = 700
+        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together", "Downloads"]
+        tryVerify(() => button("Watch together").mapToItem(bar, 0, 0).y > button("Settings").mapToItem(bar, 0, 0).y)
+        let previousBottom = 0
+        for (const name of names) {
+            const cell = button(name).parent
+            const place = cell.mapToItem(bar, 0, 0)
+            verify(place.y >= previousBottom - 0.5, name + " overlaps the one above")
+            verify(place.y + cell.height <= bar.height + 0.5, name + " runs off the rail")
+            verify(place.x >= -0.5 && place.x + cell.width <= bar.width + 0.5, name + " is wider than the rail")
+            verify(Math.min(cell.width, cell.height) >= ThemeModule.Metrics.touchTargetPx, name
+                   + " is too small for a finger")
+
+            previousBottom = place.y + cell.height
+        }
+        bar.focusIndex(0)
+        verify(bar.routeKey(Qt.Key_Down, "press", false))
+        verify(button("Search").activeFocus)
+        verify(bar.routeKey(Qt.Key_Up, "press", false))
+        compare(bar.focusedIndex(), 0)
+        verify(bar.routeKey(Qt.Key_Right, "press", false))
+        compare(contentSpy.count, 1)
+        let downloads = 0
+        bar.downloadsRequested.connect(() => {
+            ++downloads
+        })
+        bar.focusIndex(bar.lastIndex())
+        bar.activate()
+        compare(downloads, 1)
+        verify(bar.routeKey(Qt.Key_Up, "press", false))
+        bar.activate()
+        tryVerify(() => bar.groupMenuOpen)
+        const loader = findChild(bar, "groupMenuLoader")
+        tryVerify(() => loader.height > 40)
+        const place = loader.mapToItem(testCase, 0, 0)
+        verify(place.x >= bar.width && place.x + loader.width <= testCase.width, "the menu opens beside the rail")
+        verify(place.y >= 0 && place.y + loader.height <= testCase.height, "the menu stays on the screen")
+        verify(bar.back())
+    }
+
+    // To a finger an outline is the keyboard's; the open page is a filled pill.
+    function test_openPageIsAPillUnderAFinger() {
+        const home = button("My Media")
+        const pill = findChild(home, "railPill")
+        bar.focusIndex(1)
+        compare(pill.visible, false)
+        verify(home.background.border.width > 0)
+        ThemeModule.Metrics.mobileLayout = true
+        try {
+            compare(home.selected, true)
+            compare(pill.visible, true)
+            compare(home.background.border.width, 0)
+            compare(findChild(button("Settings"), "railPill").visible, false)
+            bar.focusIndex(0)
+            tryVerify(() => home.activeFocus)
+            compare(pill.visible, false, "a keyboard on it gets its ring")
+            verify(home.background.border.width > 0)
+        } finally {
+            ThemeModule.Metrics.mobileLayout = false
+        }
+    }
+
+    Rectangle {
+        id: page
+        anchors.fill: parent
+        z: -1
+        property int opened: 0
+        TapHandler {
+            onTapped: ++page.opened
+        }
+    }
+
+    // A finger that puts a menu away does not also open the film beneath it.
+    function test_tapOutsideAMenuOnlyClosesIt() {
+        ThemeModule.Metrics.coarsePointer = true
+        capabilities.groupPlayback = true
+        bar.openGroupMenu()
+        tryVerify(() => bar.groupMenuOpen)
+        page.opened = 0
+        const touch = touchEvent(testCase)
+        touch.press(0, testCase, 300, 600).commit()
+        touch.release(0, testCase, 300, 600).commit()
+        tryVerify(() => !bar.groupMenuOpen)
+        compare(page.opened, 0)
+        wait(400)
+        touch.press(0, testCase, 300, 600).commit()
+        touch.release(0, testCase, 300, 600).commit()
+        compare(page.opened, 1, "with the menu gone the page has its touches back")
+    }
+
     function cleanup() {
+        ThemeModule.Metrics.coarsePointer = false
         Audit.applyViewport(ThemeModule.Metrics, 1920, 1080, 100, false)
     }
 
@@ -407,18 +512,20 @@ TestCase {
         waitForRendering(item, 50)
     }
 
-    function test_sevenCellsNoOverlapAt412Scale150() {
+    function test_eightCellsNoOverlapAt412Scale150() {
         Audit.applyViewport(ThemeModule.Metrics, 412, 915, 150, false)
         bar.width = 412
         bar.height = ThemeModule.Metrics.topBarHeightPx
         bar.edge = "bottom"
         capabilities.groupPlayback = true
         remote.available = true
+        bar.downloadsAvailable = true
         bar.openFilesAvailable = true
         const openFilesBtn = findChild(bar, "shellOpenFiles")
         verify(openFilesBtn, "Open should be laid out inside TopBar")
         tryVerify(() => openFilesBtn.visible && openFilesBtn.width > 0)
-        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together", "Open…"]
+        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together", "Downloads",
+                       "Open…"]
         const controls = names.map(name => button(name))
         for (let i = 0; i < controls.length; ++i) {
             verify(controls[i], "missing control " + names[i])
@@ -429,11 +536,11 @@ TestCase {
                                         }) === "", 5000, Audit.auditTree(bar, bar, {
                                                                              interactiveItems: controls
                                                                          }))
-        // Remote/keyboard navigation walks through all 7 cells including Open files.
+        // Remote/keyboard navigation walks through all 8 cells including Open files.
         bar.focusIndex(0)
-        for (let step = 0; step < 6; ++step)
+        for (let step = 0; step < 7; ++step)
             verify(bar.routeKey(Qt.Key_Right, "press", false))
-        compare(bar.focusedIndex(), 6)
+        compare(bar.focusedIndex(), 7)
         verify(openFilesBtn.activeFocus)
         let opened = 0
         bar.openFilesRequested.connect(() => {
@@ -441,6 +548,50 @@ TestCase {
         })
         bar.activate()
         compare(opened, 1)
+    }
+
+    // The list of what is on its way here is not a level down as long as one
+    // more button fits beside More.
+    function test_downloadsStayInTheBarOfAPhone_data() {
+        return [
+                    {
+                        tag: "room for one",
+                        width: 384,
+                        inBar: true
+                    },
+                    {
+                        tag: "no room",
+                        width: 330,
+                        inBar: false
+                    }
+                ]
+    }
+    function test_downloadsStayInTheBarOfAPhone(data) {
+        Audit.applyViewport(ThemeModule.Metrics, data.width, 900, 100, true)
+        ThemeModule.Metrics.coarsePointer = true
+        ThemeModule.Metrics.pixelsPerMm = 6.3
+        bar.width = data.width
+        bar.height = ThemeModule.Metrics.touchTargetPx + 10
+        bar.edge = "bottom"
+        capabilities.groupPlayback = true
+        remote.available = true
+        bar.openFilesAvailable = true
+        bar.downloadsAvailable = true
+        const downloads = findChild(bar, "shellDownloads")
+        const more = findChild(bar, "navMoreButton")
+        tryVerify(() => more.visible)
+        compare(downloads.visible, data.inBar)
+        compare(bar.moreEntries.some(entry => entry.id === "downloads"), !data.inBar, "it is in one place")
+        settle(bar)
+        compare(Audit.auditTree(bar, bar), "")
+        const asked = createTemporaryObject(spyComponent, testCase, {
+                                                "target": bar
+                                            })
+        bar.focusIndex(bar.lastIndex() - (data.inBar ? 1 : 0))
+        bar.activate()
+        if (!data.inBar)
+            bar.activateMoreEntry(bar.moreEntries.findIndex(entry => entry.id === "downloads"))
+        compare(asked.count, 1)
     }
 
     function test_moreCellAt320Scale150OpensAllThreeActions() {
@@ -529,9 +680,10 @@ TestCase {
         compare(bar.moreMenuOpen, false)
     }
 
-    function test_sevenCellsMatrixAudit() {
+    function test_eightCellsMatrixAudit() {
         capabilities.groupPlayback = true
         remote.available = true
+        bar.downloadsAvailable = true
         bar.openFilesAvailable = true
         for (const entry of Audit.MATRIX) {
             Audit.applyViewport(ThemeModule.Metrics, entry.w, entry.h, entry.s, false)

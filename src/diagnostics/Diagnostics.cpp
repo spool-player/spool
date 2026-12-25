@@ -493,7 +493,7 @@ QString userError(const QString& detail, UserErrorFormatter::Context context)
     const QString redacted = sanitizedLogMessage(detail, false);
     qInfo().noquote() << "ui message:" << redacted;
     logEvent(QStringLiteral("ui"), QStringLiteral("problem"), { { QStringLiteral("detail"), redacted } });
-    const QString category = UserErrorFormatter::categoryName(UserErrorFormatter::category(detail, context));
+    const QString category = UserErrorFormatter::familyName(UserErrorFormatter::classify(detail, context));
     if (!notAnError(detail.trimmed())) {
         auto& report = reportState();
         QMutexLocker locker(&report.mutex);

@@ -188,6 +188,10 @@ void audioFiltersAreAnOptInPlaybackSetting()
 
 void audioOutputChoicesMatchPlatform()
 {
+    const SettingSpec& levelling = requiredSpec(QStringLiteral("playback/volumeLevelling"));
+    require(levelling.type == SettingType::Toggle && levelling.persisted && settingDefaultValue(levelling).toBool()
+            && levelling.platform == SettingPlatform::All,
+        QStringLiteral("music levelling defaults on for every PCM output"));
     const SettingSpec& audioOutput = requiredSpec(QStringLiteral("settings/audioOutputMode"));
 #ifdef SPOOL_WEBOS
     const QStringList expectedChoices { QStringLiteral("pulse"), QStringLiteral("alsa"),
@@ -414,7 +418,11 @@ void syncPolicyRejectsUnsafeAndUnsupportedValues()
         QStringLiteral("installed font values must require explicit consent"));
     require(settingSyncPolicy(font, QStringLiteral("interface")) == SettingSyncPolicy::PortableDefault,
         QStringLiteral("bundled font values should be portable"));
-    for (const QString& key : { QStringLiteral("appearance/uiScalePercent"), QStringLiteral("remote/acceptCommands"),
+    for (const QString& key : { QStringLiteral("playback/volume"), QStringLiteral("playback/muted") })
+        require(requiredSpec(key).platform == SettingPlatform::Desktop,
+            QStringLiteral("only computers remember %1").arg(key));
+    for (const QString& key : { QStringLiteral("playback/volume"), QStringLiteral("playback/muted"),
+             QStringLiteral("appearance/uiScalePercent"), QStringLiteral("remote/acceptCommands"),
              QStringLiteral("playback/mpvConfigMode"), QStringLiteral("playback/mpvConfigDirectory"),
              QStringLiteral("appearance/systemFileDialogs"), QStringLiteral("appearance/macOSNavigateMenu"),
              QStringLiteral("appearance/appleMediaControls"), QStringLiteral("action/accounts") }) {
@@ -619,6 +627,9 @@ void buttonChoicesAndLabelsExposePlayerActions()
         QStringLiteral("skipForward90"),
         QStringLiteral("skipBackAndEnableSubs"),
         QStringLiteral("skipSegment"),
+        QStringLiteral("mute"),
+        QStringLiteral("subtitleSettings"),
+        QStringLiteral("sleep"),
         QStringLiteral("guide"),
         QStringLiteral("showInfo"),
         QStringLiteral("stop"),
@@ -634,6 +645,7 @@ void buttonChoicesAndLabelsExposePlayerActions()
 
         const QVariantMap row = schemaRow(key);
         require(!row.isEmpty(), QStringLiteral("schema model missed button row %1").arg(key));
+        require(row.value("platform") == "colourKeys", "remote actions need a TV with colour keys");
         const QHash<QString, QString> modelLabels = choicesByLabelFromRow(row);
         require(modelLabels.size() == expectedActions.size(),
             QStringLiteral("schema model button labels changed for %1").arg(key));

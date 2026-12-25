@@ -16,6 +16,8 @@ class PlaybackTrackState final {
 public:
     QStringList subtitleTracks() const;
     bool subtitlesEnabled() const;
+    // The row to tick: what mpv shows, else what the server drew, else Off;
+    // -1 while nobody says whether the one asked for was drawn.
     int selectedSubtitleIndex() const;
     int secondarySubtitleIndex() const
     {
@@ -44,10 +46,6 @@ public:
     {
         return m_subtitlePreferences.value(index).forced;
     }
-    bool selectedSubtitleIsBitmap() const
-    {
-        return m_subtitleBitmap.value(m_selectedSubtitleIndex, false);
-    }
     std::optional<SeriesTrackPreference> explicitTrackPreference(TrackKind kind, int index);
     // The playing tracks by language rather than index, to carry them to
     // another copy of the same title.
@@ -62,6 +60,24 @@ public:
     std::optional<int> cycleSubtitleTarget() const;
     std::optional<int> enableSubtitleTarget() const;
     std::optional<int> cycleAudioTarget() const;
+
+    // The source stream a row stands for, and the row of a stream; -1 for none.
+    int streamIndex(TrackKind kind, int index) const;
+    int rowForStream(TrackKind kind, int streamIndex) const;
+    // Tracks the viewer chose and does not have yet, by stream number. They
+    // outlive a stream: the next one is to bring them.
+    StreamChoice& awaited()
+    {
+        return m_awaited;
+    }
+    const StreamChoice& awaited() const
+    {
+        return m_awaited;
+    }
+    // Whether the server has to send another stream before this row can play.
+    bool needsNewStream(TrackKind kind, int index) const;
+    // The streams playing now, without what only the server knows.
+    StreamChoice playingStreams() const;
 
     std::optional<QByteArrayList> subtitleCommand(int index) const;
     std::optional<QByteArrayList> audioCommand(int index) const;
@@ -80,13 +96,16 @@ private:
     QList<SeriesTrackPreference> m_subtitlePreferences { SeriesTrackPreference {} };
     QStringList m_subtitleTracks { QStringLiteral("Off") };
     QList<int> m_subtitleIds { -1 };
-    QList<bool> m_subtitleBitmap { false };
+    QList<int> m_subtitleStreams { -1 };
     QList<int> m_markedSubtitles;
-    int m_selectedSubtitleIndex = 0;
+    StreamChoice m_awaited;
+    PictureSubtitle m_picture;
+    // The row mpv shows itself, 0 for none; empty until it lists its tracks.
+    std::optional<int> m_shownSubtitle;
     int m_secondarySubtitleIndex = 0;
-    bool m_subtitlesEnabled = true;
     QStringList m_audioTracks;
     QList<int> m_audioIds;
+    QList<int> m_audioStreams;
     int m_selectedAudioIndex = -1;
     QVariantList m_chapters;
     int m_currentChapter = -1;

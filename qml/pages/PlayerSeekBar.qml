@@ -64,7 +64,7 @@ Item {
 
     Layout.fillWidth: true
     property bool compact: false
-    Layout.preferredHeight: compact ? dp(32) : dp(76)
+    Layout.preferredHeight: compact ? dp(32) : Math.max(Metrics.touchTargetPx, dp(76))
 
     RowLayout {
         anchors.left: parent.left
@@ -171,6 +171,31 @@ Item {
         // reads as part of the fill and blurs where playback actually sits.
         radius: Math.max(1, root.dp(2))
         color: Theme.borderStrong
+
+        Rectangle {
+            id: buffered
+            objectName: "bufferedRange"
+            property double fromPosition: 0
+            property double until: 0
+            x: track.width * root.ratio
+            width: root.duration > 0 ? Math.max(0, track.width * Math.min(1, until / root.duration) - x) : 0
+            height: parent.height
+            visible: width > 0 && sample.running && Math.abs(root.position - fromPosition) <= 5
+            color: Theme.textSecondary
+            opacity: 0.62
+
+            Timer {
+                id: sample
+                running: track.visible && !root.liveMode && root.hasPlayer && root.overlay.controlsVisible
+                interval: 1000
+                triggeredOnStart: true
+                repeat: true
+                onTriggered: {
+                    buffered.fromPosition = root.overlay.player.positionSeconds
+                    buffered.until = root.overlay.player.bufferedUntil?.() || 0
+                }
+            }
+        }
 
         Rectangle {
             anchors.left: parent.left

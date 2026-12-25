@@ -5,6 +5,7 @@
 
 #include <QCoreApplication>
 #include <QCoroFuture>
+#include <QDateTime>
 #include <QPromise>
 
 #include <memory>
@@ -33,6 +34,7 @@ public:
         bool reject = false;
         PlaybackReply reply;
     };
+    const char *refusal = "fixture report failure";
     // Given to the reports sent from now on.
     PlaybackReply reply;
     bool holdStart = false;
@@ -62,7 +64,7 @@ public:
     {
         return context;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool, StreamChoice) override
     {
         co_return PlaybackSession {};
     }
@@ -94,7 +96,7 @@ public:
             co_await call->gate.future();
         call->completed = true;
         if (call->reject)
-            throw std::runtime_error("fixture report failure");
+            throw std::runtime_error(refusal);
         co_return call->reply;
     }
     QCoro::Task<PlaybackReply> reportPlaybackStart(
@@ -409,6 +411,66 @@ void acceptedStops()
     require(accepted.size() == 1, "a refused stop is not accepted");
 }
 
+// A last report nobody may ever answer is handed on, to be told later.
+void reachedPositions()
+{
+    constexpr qint64 second = 10'000'000;
+    ReportingSource source;
+    source.holdStop = true;
+    PlaybackReporter reporter(&source);
+    std::vector<std::pair<PastPlay, quint64>> reached;
+    QObject::connect(&reporter, &PlaybackReporter::reached, &reporter,
+        [&](const PastPlay& play, quint64 id) { reached.emplace_back(play, id); });
+    auto film = session();
+    film.itemType = QStringLiteral("Movie");
+    film.runtimeTicks = 100 * second;
+    film.startTimeTicks = 10 * second;
+    film.datePlayed = QStringLiteral("before");
+    reporter.start(film, 1, 100, false);
+    reporter.reportProgress(11 * second, false, 1, 100, false);
+    require(reached.empty(), "a play that has not moved is none");
+    reporter.reportProgress(20 * second, false, 1, 100, false);
+    require(reached.size() == 1 && reached[0].first.itemId == film.itemId && !reached[0].second
+            && reached[0].first.positionTicks == 20 * second && reached[0].first.runtimeTicks == film.runtimeTicks
+            && !reached[0].first.played && reached[0].first.known.datePlayed == film.datePlayed,
+        "one that has is said while it plays on, with what it began from");
+    reporter.reportProgress(25 * second, false, 1, 100, false);
+    require(reached.size() == 1, "now and then");
+    reporter.reportProgress(30 * second, true, 1, 100, false, QStringLiteral("pause"));
+    require(reached.size() == 2, "and at once when it pauses");
+    const qint64 paused = QDateTime::currentMSecsSinceEpoch();
+    SpoolTests::waitForEvent([] { return false; }, 30);
+    const auto stopped = reporter.stop(30 * second, false);
+    require(reached.size() == 3 && reached[2].second == stopped && reached[2].first.positionTicks == 30 * second
+            && reached[2].first.deviceAtMs <= paused,
+        "a stop hours after the pause is no newer than the pause");
+    require(reporter.holdsStop(film.itemId), "the reporter has it until it is answered");
+    source.release(source.calls.size() - 1);
+    require(!reporter.holdsStop(film.itemId), "and no longer");
+
+    reached.clear();
+    reporter.start(film, 1, 100, false);
+    reporter.stop(99 * second, false, 1, true);
+    const qint64 ended = QDateTime::currentMSecsSinceEpoch();
+    SpoolTests::waitForEvent([] { return false; }, 30);
+    source.release(source.calls.size() - 1);
+    require(reached.size() == 2 && reached[1].first.played && reached[1].first.known.stopped
+            && reached[1].first.deviceAtMs <= ended,
+        "a watched mark says when the film last moved, and that the stop was taken");
+
+    reached.clear();
+    auto channel = film;
+    channel.live = true;
+    auto song = film;
+    song.itemType.clear();
+    for (const auto& other : { channel, song }) {
+        reporter.start(other, 1, 100, false);
+        reporter.stop(50 * second, false);
+        source.release(source.calls.size() - 1);
+    }
+    require(reached.empty(), "a channel or a song has no place to keep");
+}
+
 void retryOrdering()
 {
     ReportingSource source;
@@ -565,6 +627,7 @@ SPOOL_TEST_MAIN("playback-reporter")
     stopsWithoutTheirSource();
     endedSessionsAreForgotten();
     acceptedStops();
+    reachedPositions();
     retryOrdering();
     reasonsSurviveRetries();
     reasonsSurviveWaiting();

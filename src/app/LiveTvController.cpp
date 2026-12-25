@@ -262,7 +262,7 @@ void LiveTvController::playChannel(int row)
 {
     if (row < 0 || row >= m_channels.count())
         return;
-    tune(m_channels.movieAt(row));
+    tune(m_channels.movieAt(row), true);
 }
 
 void LiveTvController::playChannelId(const QString& channelId)
@@ -272,13 +272,13 @@ void LiveTvController::playChannelId(const QString& channelId)
         playChannel(row);
 }
 
-void LiveTvController::tune(const MovieItem& channel)
+void LiveTvController::tune(const MovieItem& channel, bool pressed)
 {
     m_zapTimer.stop();
     if (channel.id.isEmpty() || !m_hooks.play)
         return;
     setTarget(channel);
-    m_hooks.play(channel);
+    m_hooks.play(channel, pressed);
 }
 
 void LiveTvController::setTarget(const MovieItem& channel)
@@ -323,6 +323,12 @@ void LiveTvController::cancelPending()
     }
 }
 
+void LiveTvController::dropPending()
+{
+    if (stepping() || m_numberTimer.isActive() || m_pendingZap != 0)
+        cancelPending();
+}
+
 bool LiveTvController::zap(int step)
 {
     // Each press steps from the channel last asked for, which may still be
@@ -340,6 +346,8 @@ bool LiveTvController::zap(int step)
     }
     setTarget(m_channels.movieAt(((row + step) % count + count) % count));
     m_zapTimer.start();
+    if (m_hooks.stepped)
+        m_hooks.stepped(from);
     return true;
 }
 

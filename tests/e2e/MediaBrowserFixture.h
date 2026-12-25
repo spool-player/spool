@@ -56,6 +56,7 @@ public:
     qint64 mediaBytes = 0;
     QList<QJsonObject> reports;
     QStringList playedItems;
+    QList<qint64> savedPositions; // of the movie, told without a play
     QStringList unexpected;
     int detailRequests = 0;
     int detailResponses = 0;

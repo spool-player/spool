@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../cache/DatabaseManager.h"
 #include "AccountState.h"
 #include "ProviderExtensionData.h"
 #include "ProviderMediaPage.h"
@@ -28,8 +29,6 @@
 
 namespace Spool {
 
-class DatabaseManager;
-struct AccountRemoval;
 class PortableProvider;
 class Provider;
 class ProviderUiContext;
@@ -170,10 +169,12 @@ public:
     // accountList() and the saved accounts whose source did not load: what is
     // kept per account is kept for these.
     QSet<QString> keptAccountIds() const;
-    // Those, and the viewers named only in a copy of a damaged list.
+    // Those, the viewers another window added, as of this one's last save, and
+    // those named only in a copy of a damaged list.
     QSet<QString> retainedAccountIds() const
     {
-        return keptAccountIds() | m_backupAccounts;
+        return keptAccountIds() | m_savedAccountIds
+            | QSet<QString>(m_backupAccounts.keyBegin(), m_backupAccounts.keyEnd());
     }
     // Whether an account missing from retainedAccountIds() is known to be gone.
     bool retainedAccountsKnown() const
@@ -224,6 +225,12 @@ public:
         return m_removingAccounts.contains(id);
     }
     int inFlightOperations() const;
+    bool signInExpired(const QString& accountId) const
+    {
+        return m_expired.contains(accountId);
+    }
+    // The server's clock minus this device's, in ms, or zero.
+    qint64 serverClockOffset(const QString& accountId) const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
     QString deviceId() const
     {
@@ -314,21 +321,24 @@ signals:
     void activationConfigurationChanged(const QString& accountId);
     void accountAdded(const QString& accountId);
     // A deliberate removal, once the new account list is on disk.
-    void accountRemoved(const QString& accountId);
+    // Clear what is kept for the account. A listener that could not clears
+    // `done`, and the next start asks again.
+    void accountRemoved(const QString& accountId, bool *done);
     void lastAccountRemoved();
-    void accountOriginsRemoved(const QList<QUrl>& removed, const QList<QUrl>& kept);
+    void accountOriginsRemoving(const QList<QUrl>& removed, const QList<QUrl>& kept);
     // Setup admission precedes activation so its pending/failed tile stays actionable.
     void accountSetupStarted(const QString& accountId);
     // Selection has committed or settled without changing the viewer.
     void accountSelectionFinished(const QString& accountId, bool selected);
-    void problem(const QString& message, bool background = false);
+    // `accountId` names the account whose request failed, when one did.
+    void problem(const QString& message, bool background = false, const QString& accountId = {});
     // A provider component the shell should mount now (a picker).
     void componentRequested(QObject *context);
     // Includes private prepared sources, which are never announced to SourceHub.
     void contextSourceStopped(const QString& sourceId);
 
 private:
-    void reportProblem(const QString& message, bool background = false);
+    void reportProblem(const QString& message, bool background = false, const QString& accountId = {});
     struct CapabilityCall {
         QString capability;
         QString scope;
@@ -365,6 +375,8 @@ private:
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
     QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
+    void finishRemoval(const QString& id, bool starting);
+    void forgetRemovedOrigins(const AccountRemoval& removal, const QSet<QString>& live);
     void forgetAccount(const QString& accountId, bool signOut);
     // Adds the account a sign-in ended with, as `newId` unless it is already here.
     QString admit(const Running& draft, const QVariantMap& result, const QString& newId);
@@ -413,6 +425,7 @@ private:
     void restartModule(const QString& moduleId, bool retryInterrupted = false);
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
+    // Saves only what changed here since the last save.
     QFuture<bool> persist(bool credentials = false, std::shared_ptr<AccountRemoval> removal = {});
     void handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed);
     void registerPackage(ProviderManifest manifest, QUrl root, bool bundled);
@@ -501,11 +514,17 @@ private:
     bool m_restoreFailed = false;
     bool m_invalidAccountList = false;
     bool m_backupsReadable = false;
-    QSet<QString> m_backupAccounts;
+    BackupAccountOrigins m_backupAccounts;
     bool m_accountListSaved = false;
     QFuture<void> m_removalTail;
     std::optional<QFuture<bool>> m_removalSave;
     bool m_saveAgain = false;
+    // The list as restored, then as this window last committed it. Each save
+    // compares with it, on the database thread.
+    std::shared_ptr<QJsonObject> m_savedList = std::make_shared<QJsonObject>();
+    // Viewers who signed in again since. A save names them even if another
+    // window removed them, and a save that waits or fails leaves them here.
+    QSet<QString> m_signedIn;
     // Accounts durable state holds: as restored, then as each account save
     // commits. A save that does not commit writes credentials for these
     // alone and removes none, so the credential store never runs ahead of

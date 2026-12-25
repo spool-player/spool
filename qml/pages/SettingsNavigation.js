@@ -8,6 +8,8 @@ function platformSupported(row, platform) {
         return false
     if (row.platform === "desktop" && platform.isTV)
         return false
+    if (row.platform === "colourKeys" && !(platform.isWebOS || (platform.isAndroid && platform.isTV)))
+        return false
     if (row.platform === "webos" && !platform.isWebOS)
         return false
     if (row.platform === "android" && !platform.isAndroid)

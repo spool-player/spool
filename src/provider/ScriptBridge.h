@@ -103,6 +103,8 @@ struct ScriptAccess {
     QList<OriginGrant> stagedOrigins;
     // Prepared activation sources cannot launch background authenticated work.
     std::shared_ptr<std::atomic_bool> activationApproval;
+    // What the last answer's Date said: the server's clock minus this device's, in ms.
+    std::shared_ptr<std::atomic<qint64>> serverClock;
     QStringList logSecrets;
     ScriptWatchdog *watchdog = nullptr;
     bool allows(const QUrl& url) const;
@@ -110,12 +112,15 @@ struct ScriptAccess {
 
 class SpeedTest;
 
+// The scope of an operation whose failed requests are not tried again.
+inline constexpr QLatin1StringView SingleTryScope("single-try");
+
 // Native requests a JS caller owns: HTTP, timers and LAN discovery, all
 // cancelled together when the owner releases them.
 class ScriptRequests final : public QObject {
     Q_OBJECT
 public:
-    ScriptRequests(ScriptAccess *access, QObject *parent);
+    ScriptRequests(ScriptAccess *access, QObject *parent, bool tryAgain = true);
     ~ScriptRequests() override;
     void http(const QString& address, const QVariantMap& options, QJSValue resolve, QJSValue reject);
     void speedTest(const QVariantMap& options, QJSValue resolve, QJSValue reject);
@@ -137,6 +142,7 @@ private:
     void sendHttp(const std::shared_ptr<HttpCall>& call);
     void startQueuedHttp();
     ScriptAccess *m_access;
+    const bool m_tryAgain;
     const char *m_networkCause = nullptr;
     QSet<QNetworkReply *> m_replies;
     QSet<QTimer *> m_httpRetries;

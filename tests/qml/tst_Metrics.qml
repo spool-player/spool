@@ -13,28 +13,16 @@ TestCase {
     width: 400
     height: 300
 
-    Flickable {
-        id: flick
-        anchors.fill: parent
-        contentWidth: width
-        contentHeight: 5000
-        flickDeceleration: testCase.metrics.flickDecelerationPx
-        maximumFlickVelocity: testCase.metrics.maximumFlickVelocityPx
-    }
-
-    function test_touchFlingCoastsBetweenSwipes() {
-        metrics.coarsePointer = true
-        flick.contentY = 0
-        flick.flick(0, -900)
-        wait(700)
-        const betweenSwipes = flick.contentY
-        verify(flick.flicking, "a moderate touch fling should coast after lifting the finger")
-        wait(100)
-        verify(flick.contentY > betweenSwipes, "content keeps moving between swipes")
-    }
-
-    function cleanup() {
-        flick.cancelFlick()
+    // Android's own lists stop where these do, whatever the speed: it is one
+    // curve, not one brake. TouchScroll applies it to each throw.
+    function test_touchThrowsBrakeAsAndroidDoes() {
+        metrics.mobileLayout = true
+        for (const [speed, distance] of [[500, 58.2], [1000, 194], [2223.9, 778.3], [4000, 2157], [8000, 7188]]) {
+            const travelled = speed * speed / (2 * metrics.flingDecelerationPx(speed))
+            fuzzyCompare(travelled, distance, distance * 0.01, speed + " dp/s")
+        }
+        verify(metrics.flingDecelerationPx(4000) > metrics.flingDecelerationPx(1000), "a harder throw brakes harder")
+        verify(isFinite(metrics.flingDecelerationPx(0)))
     }
 
     readonly property var metrics: Yardstick.Metrics
@@ -125,6 +113,25 @@ TestCase {
 
     // A phone-width container gets one column; the old floor of two produced
     // a pair of unreadably narrow cards.
+    // The rail beside the page must not cost a poster: 1047 dp less the rail.
+    function test_railLeavesTheColumns() {
+        metrics.baselinePx = 720
+        metrics.pixelsPerMm = 160 / 25.4
+        metrics.coarsePointer = true
+        metrics.mobileLayout = true
+        viewport(1047, 790)
+        compare(metrics.columns(1047 - 67), 5)
+        const card = metrics.cardWidth(1047 - 67)
+        verify(card >= metrics.cardScaled(190) * 0.92, "a poster " + card + " wide")
+        // Upright there is no rail to make room for.
+        viewport(384, 900)
+        compare(metrics.columns(384), 2)
+        metrics.mobileLayout = false
+        metrics.baselinePx = 1440
+        viewport(1920, 1080)
+        compare(metrics.columns(1920), 8)
+    }
+
     function test_columnsReachOneAndCapAtTwelve() {
         viewport(1920, 1080)
         compare(metrics.columns(430), 1)

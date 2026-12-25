@@ -10,6 +10,7 @@
 #include <QObject>
 #include <QSet>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -115,9 +116,7 @@ public:
     Q_INVOKABLE bool hasServerOverride(const QString& key, const QString& accountId) const;
     Q_INVOKABLE void setServerValue(const QString& key, const QVariant& value, const QString& accountId);
     Q_INVOKABLE void resetServerValue(const QString& key, const QString& accountId);
-    Q_INVOKABLE void removeServerOverrides(const QString& accountId);
     Q_INVOKABLE QString serverPlaybackSummary(const QString& accountId) const;
-    void retainServerOverrides(const QStringList& accountIds);
     void preparePlayback(const QString& accountId);
     bool playerControlTooltipsEnabled() const
     {
@@ -146,6 +145,7 @@ public:
     QCoro::Task<void> applyDeferredTrackDefaults();
     void cancelRemoteApplications(const QString& key = {}, bool discardSyncLedger = true);
     QCoro::Task<void> loadLocalAsync();
+    void flushLevels();
     Q_INVOKABLE void setValue(const QString& key, const QVariant& value);
     Q_INVOKABLE void previewValue(const QString& key, const QVariant& value);
     Q_INVOKABLE void clearSubtitlePreview();
@@ -262,7 +262,7 @@ private:
     void endAudioFilterTrial(const QString& reason);
     std::optional<AudioFilters::Filter> catalogFilter(const QString& slug, QString& error) const;
     QString commitAudioFilters(const AudioFilters::Profile& filters);
-    void persistServerOverrides();
+    void persistServerOverrides(const QString& accountId);
     void submitValues(QVariantMap values, ChangeOrigin origin);
     void mirrorExternalValue(const QString& key, const QVariant& value);
     void applyExternalValue(const SettingSpec& spec, const QVariant& value);
@@ -278,6 +278,8 @@ private:
     void applySubtitlePreferencesToPlayer();
     void applyMpvConfigPolicy();
 
+    QTimer m_saveLevels;
+    QVariantMap m_pendingLevels;
     DatabaseManager *m_database = nullptr;
     PlayerController *m_player = nullptr;
     ArtworkService *m_artwork = nullptr;

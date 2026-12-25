@@ -17,10 +17,16 @@ FocusScope {
     // where the viewport is narrow enough that the top of it is out of reach
     // of a thumb, and its vertical keys follow it.
     property string edge: "top"
+    // Down the left side of a tablet or an unfolded phone, where both thumbs
+    // rest, rather than across it.
+    readonly property bool sideways: edge === "left"
     signal navigate(string route)
     property var shell
     property bool remoteMenuOpen: false
     property bool moreMenuOpen: false
+    // Something is on this device or on its way here.
+    property bool downloadsAvailable: false
+    signal downloadsRequested
     property bool openFilesAvailable: false
     property bool openFilesEnabled: true
     signal openFilesRequested
@@ -52,20 +58,37 @@ FocusScope {
     // a single "More" cell once cells would fall below the touch floor.
     readonly property int railCellWidth: Math.max(Metrics.scaled(50), Metrics.touchTargetPx)
     readonly property int sideMargin: Metrics.scaled(14)
-    readonly property real availableBarWidth: Math.max(0, width - sideMargin * 2)
-    readonly property int secondaryCount: (remoteVisible ? 1 : 0) + (groupVisible ? 1 : 0) + (openFilesAvailable ? 1 :
-                                                                                                                   0)
+    readonly property real availableBarWidth: Math.max(0, (sideways ? height : width) - sideMargin * 2)
+    readonly property int secondaryCount: [remoteVisible, groupVisible, downloadsAvailable, openFilesAvailable].filter(
+        Boolean).length
     readonly property int allCellCount: railRepeater.count + secondaryCount
     readonly property int minCellWidth: Math.max(44, Metrics.touchTargetPx)
     readonly property bool overflowToMore: secondaryCount > 1 && availableBarWidth > 0 && availableBarWidth
                                            < allCellCount * minCellWidth
-    readonly property int visibleCellCount: railRepeater.count + (overflowToMore ? 1 : secondaryCount)
+    // Downloads keep a button of their own beside More while one more fits.
+    readonly property bool downloadsInBar: downloadsAvailable && (!overflowToMore || availableBarWidth >= (
+                                                                      railRepeater.count + 2) * minCellWidth)
+    readonly property int visibleCellCount: railRepeater.count + (!overflowToMore ? secondaryCount : downloadsInBar ? 2 :
+                                                                                                                      1)
     readonly property int cellWidth: visibleCellCount > 0 && availableBarWidth > 0 ? Math.max(1, Math.min(railCellWidth,
                                                                                                           Math.floor(
                                                                                                               availableBarWidth
                                                                                                               / visibleCellCount))) :
                                                                                      railCellWidth
     readonly property int buttonSize: Math.min(cellWidth, Math.max(Metrics.touchTargetPx, Metrics.scaled(44)))
+
+    // What the bar takes from the height a menu can have, and where a menu of
+    // a given size opens beside it.
+    readonly property real barDepth: sideways ? 0 : height
+    readonly property real menuSpan: sideways && parent ? parent.width - width : width
+
+    function menuX(menuWidth, margin) {
+        return sideways ? width + Metrics.scaled(6) : width - menuWidth - margin
+    }
+    function menuY(menuHeight, gap) {
+        return sideways ? Math.max(gap, height - menuHeight - gap) : edge === "bottom" ? -menuHeight - gap : height
+                                                                                         + gap
+    }
 
     readonly property var moreEntries: {
         const list = []
@@ -83,6 +106,13 @@ FocusScope {
                           "detail": Group.enabled ? qsTr("Active") : "",
                           "enabled": true
                       })
+        if (downloadsAvailable && !downloadsInBar)
+            list.push({
+                          "id": "downloads",
+                          "label": qsTr("Downloads"),
+                          "detail": "",
+                          "enabled": true
+                      })
         if (openFilesAvailable)
             list.push({
                           "id": "openFiles",
@@ -98,12 +128,14 @@ FocusScope {
 
     function trailingControls() {
         if (overflowToMore)
-            return [moreButton]
+            return downloadsInBar ? [downloadsButton, moreButton] : [moreButton]
         const controls = []
         if (remoteVisible)
             controls.push(remoteButton)
         if (groupVisible)
             controls.push(groupButton)
+        if (downloadsAvailable)
+            controls.push(downloadsButton)
         if (openFilesAvailable)
             controls.push(openFilesButton)
         return controls
@@ -183,6 +215,8 @@ FocusScope {
             openRemoteMenu()
         else if (entry.id === "group")
             openGroupMenu()
+        else if (entry.id === "downloads")
+            downloadsRequested()
         else if (entry.id === "openFiles")
             openFilesRequested()
     }
@@ -253,6 +287,8 @@ FocusScope {
             openRemoteMenu()
         else if (target === groupButton)
             openGroupMenu()
+        else if (target === downloadsButton)
+            downloadsRequested()
         else if (target === openFilesButton && openFilesEnabled)
             openFilesRequested()
     }
@@ -290,20 +326,20 @@ FocusScope {
             return menu.routeKey(key, phase, repeat)
         // The rail leaves towards wherever the content is, which is below it
         // on a page and above it once it has moved down within thumb reach.
-        const towardsContent = root.edge === "bottom" ? Qt.Key_Up : Qt.Key_Down
+        const towardsContent = sideways ? Qt.Key_Right : root.edge === "bottom" ? Qt.Key_Up : Qt.Key_Down
         if (key === towardsContent) {
             contentRequested()
             return true
         }
-        if (key === Qt.Key_Right) {
+        if (key === (sideways ? Qt.Key_Down : Qt.Key_Right)) {
             focusIndex(focusedIndex() + 1)
             return true
         }
-        if (key === Qt.Key_Left) {
+        if (key === (sideways ? Qt.Key_Up : Qt.Key_Left)) {
             focusIndex(focusedIndex() - 1)
             return true
         }
-        return InputKeys.isVertical(key)
+        return sideways ? InputKeys.isHorizontal(key) : InputKeys.isVertical(key)
     }
 
     TapHandler {
@@ -318,25 +354,65 @@ FocusScope {
         }
     }
 
+    // With a menu open, a finger anywhere else puts it away and does nothing
+    // more, as on any handset. The handler takes a touch before the area does.
+    MouseArea {
+        objectName: "menuShield"
+        x: -root.x
+        y: -root.y
+        width: root.parent ? root.parent.width : 0
+        height: root.parent ? root.parent.height : 0
+        z: 20
+        visible: root.menuOpen && Metrics.coarsePointer
+        onClicked: root.closeMenus()
+
+        TapHandler {
+            acceptedDevices: PointerDevice.TouchScreen
+            gesturePolicy: TapHandler.ReleaseWithinBounds
+            onTapped: root.closeMenus()
+        }
+    }
+
+    function closeMenus() {
+        closeMoreMenu(false)
+        closeGroupMenu(false)
+        closeRemoteMenu(false)
+    }
+
     Rectangle {
         anchors.fill: parent
         color: Theme.bgRaised
     }
     Rectangle {
         anchors.bottom: parent.bottom
-        width: parent.width
-        height: Theme.hoverBorderWidth
+        anchors.right: parent.right
+        width: root.sideways ? Theme.hoverBorderWidth : parent.width
+        height: root.sideways ? parent.height : Theme.hoverBorderWidth
         color: Theme.border
     }
 
-    RowLayout {
+    component Cell: Item {
+        property bool shown: true
+        visible: shown
+        Layout.preferredWidth: root.sideways ? root.width : shown ? root.cellWidth : 0
+        Layout.preferredHeight: root.sideways ? root.cellWidth : -1
+        Layout.fillHeight: !root.sideways
+        Layout.minimumHeight: 0
+        Layout.maximumHeight: root.sideways ? root.cellWidth : root.height
+    }
+
+    GridLayout {
         anchors.fill: parent
-        anchors.leftMargin: root.sideMargin
-        anchors.rightMargin: root.sideMargin
+        anchors.leftMargin: root.sideways ? 0 : root.sideMargin
+        anchors.rightMargin: anchors.leftMargin
+        anchors.topMargin: root.sideways ? root.sideMargin : 0
+        anchors.bottomMargin: anchors.topMargin
+        columns: root.sideways ? 1 : -1
         // Butted together, so the hit areas tile with nothing between them.
         // The separation the eye sees is padding inside each button, which
         // does not shrink what can be pressed.
-        spacing: 0
+        columnSpacing: 0
+        rowSpacing: 0
 
         Repeater {
             id: railRepeater
@@ -363,7 +439,7 @@ FocusScope {
                 }
             ]
 
-            delegate: Item {
+            delegate: Cell {
                 id: railDelegate
                 required property var modelData
                 readonly property string route: modelData.route
@@ -373,10 +449,6 @@ FocusScope {
                 function hasButtonFocus() {
                     return button.activeFocus
                 }
-                Layout.preferredWidth: root.cellWidth
-                Layout.fillHeight: true
-                Layout.minimumHeight: 0
-                Layout.maximumHeight: root.height
 
                 IconButton {
                     id: button
@@ -408,7 +480,7 @@ FocusScope {
                         anchors.rightMargin: Metrics.scaled(7)
                         anchors.topMargin: Metrics.scaled(7)
                         color: Theme.pending
-                        border.width: Theme.focusBorderWidth
+                        border.width: Metrics.scaled(2)
                         border.color: Theme.bgRaised
                     }
                 }
@@ -416,16 +488,13 @@ FocusScope {
         }
 
         Item {
-            Layout.fillWidth: true
+            Layout.fillWidth: !root.sideways
+            Layout.fillHeight: root.sideways
             Layout.minimumWidth: 0
         }
 
-        Item {
-            visible: !root.overflowToMore && root.remoteVisible
-            Layout.preferredWidth: visible ? root.cellWidth : 0
-            Layout.fillHeight: true
-            Layout.minimumHeight: 0
-            Layout.maximumHeight: root.height
+        Cell {
+            shown: !root.overflowToMore && root.remoteVisible
             IconButton {
                 id: remoteButton
                 anchors.centerIn: parent
@@ -439,13 +508,8 @@ FocusScope {
             }
         }
 
-        Item {
-            visible: !root.overflowToMore && root.groupVisible
-            Layout.alignment: Qt.AlignVCenter
-            Layout.preferredWidth: visible ? root.cellWidth : 0
-            Layout.fillHeight: true
-            Layout.minimumHeight: 0
-            Layout.maximumHeight: root.height
+        Cell {
+            shown: !root.overflowToMore && root.groupVisible
 
             IconButton {
                 id: groupButton
@@ -471,18 +535,30 @@ FocusScope {
                     anchors.rightMargin: Metrics.scaled(7)
                     anchors.topMargin: Metrics.scaled(7)
                     color: Theme.accent
-                    border.width: Theme.focusBorderWidth
+                    border.width: Metrics.scaled(2)
                     border.color: Theme.bgRaised
                 }
             }
         }
 
-        Item {
-            visible: !root.overflowToMore && root.openFilesAvailable
-            Layout.preferredWidth: visible ? root.cellWidth : 0
-            Layout.fillHeight: true
-            Layout.minimumHeight: 0
-            Layout.maximumHeight: root.height
+        Cell {
+            shown: root.downloadsInBar
+
+            IconButton {
+                id: downloadsButton
+                objectName: "shellDownloads"
+                anchors.centerIn: parent
+                width: root.buttonSize
+                height: Math.min(parent.height, root.buttonSize)
+                iconName: "download"
+                accessibleName: qsTr("Downloads")
+                railStyle: true
+                onClicked: root.downloadsRequested()
+            }
+        }
+
+        Cell {
+            shown: !root.overflowToMore && root.openFilesAvailable
 
             IconButton {
                 id: openFilesButton
@@ -498,12 +574,8 @@ FocusScope {
             }
         }
 
-        Item {
-            visible: root.overflowToMore
-            Layout.preferredWidth: visible ? root.cellWidth : 0
-            Layout.fillHeight: true
-            Layout.minimumHeight: 0
-            Layout.maximumHeight: root.height
+        Cell {
+            shown: root.overflowToMore
 
             IconButton {
                 id: moreButton
@@ -527,7 +599,7 @@ FocusScope {
                     anchors.rightMargin: Metrics.scaled(7)
                     anchors.topMargin: Metrics.scaled(7)
                     color: Theme.accent
-                    border.width: Theme.focusBorderWidth
+                    border.width: Metrics.scaled(2)
                     border.color: Theme.bgRaised
                 }
             }
@@ -538,16 +610,18 @@ FocusScope {
         id: moreMenuPanel
         objectName: "navMoreMenuPanel"
         open: root.moreMenuOpen
-        width: Math.min(root.width - root.sideMargin * 2, Metrics.scaled(280))
+        width: Math.min(root.menuSpan - root.sideMargin * 2, Metrics.scaled(280))
         openHeight: Math.min(moreMenuList.contentHeight + Metrics.scaled(16), root.parent ? Math.max(Metrics.scaled(120),
                                                                                                      root.parent.height
-                                                                                                     - root.height
+                                                                                                     - root.barDepth
                                                                                                      - Metrics.scaled(
                                                                                                          20)) : Metrics.scaled(
                                                                                                 280))
-        x: Math.max(root.sideMargin, root.width - width - root.sideMargin)
-        y: root.edge === "bottom" ? -height - Metrics.scaled(6) : root.height + Metrics.scaled(6)
+        x: Math.max(root.sideMargin, root.menuX(width, root.sideMargin))
+        y: root.menuY(height, Metrics.scaled(6))
         z: 50
+        scroller: moreMenuList
+        onSheetDismissed: root.closeMoreMenu(true)
 
         MenuListView {
             id: moreMenuList
@@ -580,17 +654,17 @@ FocusScope {
         id: groupMenuLoader
         objectName: "groupMenuLoader"
         visible: active
-        width: Math.min(root.width - Metrics.scaled(28), Metrics.scaled(340))
+        width: Math.min(root.menuSpan - Metrics.scaled(28), Metrics.scaled(340))
         height: item ? item.preferredMenuHeight : 0
         // Avoid mutually exclusive anchors: cached QML can retain both during
         // edge changes and calculate a negative menu height.
-        x: root.width - width - Metrics.scaled(14)
-        y: root.edge === "bottom" ? -height - Metrics.scaled(6) : root.height + Metrics.scaled(6)
+        x: root.menuX(width, Metrics.scaled(14))
+        y: root.menuY(height, Metrics.scaled(6))
         z: 50
         active: root.groupVisible && root.groupMenuLoaded
         sourceComponent: GroupMenu {
-            maximumHeight: root.parent ? Math.max(Metrics.scaled(160), root.parent.height - root.height - Metrics.scaled(
-                                                      20)) : 0
+            maximumHeight: root.parent ? Math.max(Metrics.scaled(160), root.parent.height - root.barDepth
+                                                  - Metrics.scaled(20)) : 0
             onRequestClose: root.closeGroupMenu()
         }
         onLoaded: {
@@ -631,16 +705,16 @@ FocusScope {
         objectName: "remoteMenuLoader"
         active: root.remoteMenuOpen
         visible: active
-        width: Math.min(root.width - Metrics.scaled(28), Metrics.scaled(560))
+        width: Math.min(root.menuSpan - Metrics.scaled(28), Metrics.scaled(560))
         height: Math.min(item ? item.preferredMenuHeight : Metrics.scaled(360), Math.max(Metrics.scaled(200), (root.parent
                                                                                                                ? root.parent.height :
                                                                                                                  Metrics.scaled(
-                                                                                                                     720)) - root.height
+                                                                                                                     720)) - root.barDepth
                                                                                          - Metrics.scaled(20)))
         // Avoid mutually exclusive anchors: cached QML can retain both during
         // edge changes and calculate a negative menu height.
-        x: root.width - width - Metrics.scaled(10)
-        y: root.edge === "bottom" ? -height - Metrics.scaled(10) : root.height + Metrics.scaled(10)
+        x: root.menuX(width, Metrics.scaled(10))
+        y: root.menuY(height, Metrics.scaled(10))
         z: 50
         sourceComponent: RemoteControlPage {
             compact: true

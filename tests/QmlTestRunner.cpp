@@ -5,6 +5,7 @@
 #include "app/SearchController.h"
 #include "app/ShortcutRegistry.h"
 #include "app/SignIn.h"
+#include "app/TouchSpeed.h"
 #include "app/TrickplayPreviewItem.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "media/MediaTypes.h"
@@ -399,8 +400,9 @@ public slots:
             providers->insert("hasAccounts", false);
             engine->rootContext()->setContextProperty("Providers", providers);
         }
-        if (m_accessibility) {
+        if (m_accessibility)
             engine->rootContext()->setContextProperty("accessibilityProbe", m_accessibility.get());
+        if (m_accessibility || qEnvironmentVariableIsSet("SPOOL_PROVIDER_FORMS_TEST")) {
             auto *providers = QQmlPropertyMap::create(engine);
             providers->insert(QStringLiteral("modules"), QVariantList {});
             engine->rootContext()->setContextProperty("Providers", providers);
@@ -421,9 +423,11 @@ public slots:
 
     void applicationAvailable()
     {
+        if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")
+            || qEnvironmentVariableIsSet("SPOOL_SURFACE_TESTS"))
+            qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
         if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
             QCoreApplication::setOrganizationName(QStringLiteral("Spool Tests"));
-            qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
             m_platform->insert("splashPixelsPerDp", 0);
             m_platform->insert("splashCoreWidthDp", 0);
             m_platform->insert("splashCoreWidthFraction", 0.5);
@@ -481,6 +485,7 @@ public slots:
             "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
         qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
+        qmlRegisterType<Spool::TouchSpeed>("Spool", 1, 0, "TouchSpeed");
         if (qEnvironmentVariableIsSet("SPOOL_ARTWORK_INTEGRATION"))
             m_artwork = std::make_unique<ArtworkIntegration>();
         else {

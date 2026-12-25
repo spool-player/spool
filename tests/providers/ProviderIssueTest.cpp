@@ -44,6 +44,28 @@ SPOOL_TEST_MAIN("provider-issue")
     require(
         rejected(issue(QStringLiteral("has_url"), QStringLiteral("error"), QStringLiteral("Go to http://x.invalid"))),
         "a summary with an address");
+    // An address needs no scheme to be one.
+    for (const char *address : { "Failed at 192.0.2.1", "Failed at 192.0.2.1:8096.", "Failed at [2001:db8::1]",
+             "Failed at 2001:db8:0:0:0:0:0:1", "Failed at media.example.net", "Failed at nas.local:8096",
+             "Failed at localhost:8096", "Failed at viewer@nas", "Failed at /library/sections/4",
+             "Failed at C:\\Media\\Film", "Failed at Items/42/PlaybackInfo", "Failed with ?api_key=1234",
+             "Failed with token=1234&user=2", "Failed at x.example", "Failed at media.au", "Failed at nas.fritz.box",
+             "Failed at media.example.museum", "Failed at \u043C\u0435\u0434\u0438\u0430.\u0440\u0444",
+             "Failed at 192.168.1", "Failed at media\u3002example", "Failed at localhost.", "Failed in ../Films/One",
+             "Failed with eyJhbGciOi1Ni", "Failed for 4f9a1c22b8d0", "Failed in Film.2020.mkv" }) {
+        require(rejected(issue(QStringLiteral("has_address"), QStringLiteral("error"), QString::fromUtf8(address))),
+            address);
+    }
+    // Plain sentences stay, with times, versions, initials and names in them.
+    for (const char *words :
+        { "Needs version 1.32.5 or later.", "At 9 a.m. the U.S. list changes, 10:30:15 at the latest.",
+            "These streams are torrents, which need a streaming server.",
+            "Watching in 4K needs a \u2018Premium\u2019 plan (v2).", "Maximum number of streams reached (2 of 2).",
+            "All streams in use: 2/2", "Closed for maintenance until 10:30.", "Back at 10:30pm",
+            "The server\u2019s sign-in ended \u2014 sign in again!", "Le serveur n'a pas r\u00E9pondu\u2026" }) {
+        require(
+            !rejected(issue(QStringLiteral("plain_words"), QStringLiteral("error"), QString::fromUtf8(words))), words);
+    }
     require(rejected(issue(QStringLiteral("two_lines"), QStringLiteral("error"), QStringLiteral("One\nTwo"))),
         "a summary over two lines");
     require(rejected(issue(QStringLiteral("too_long"), QStringLiteral("error"),
@@ -52,6 +74,15 @@ SPOOL_TEST_MAIN("provider-issue")
     require(
         rejected(issue(QStringLiteral("empty"), QStringLiteral("error"), QStringLiteral("   "))), "a blank summary");
     require(!Issue::decodeIssue(QStringLiteral("not a map")).has_value(), "a value that is not an issue");
+    // Words that may not be shown do not take a valid way out with them.
+    for (const char *action : { "signIn", "settings", "retry" }) {
+        const auto kept = Issue::decodeIssue(issue(QStringLiteral("busy_server"), QStringLiteral("error"),
+            QStringLiteral("Ask at media.example.net"), { { QStringLiteral("action"), QLatin1String(action) } }));
+        require(kept && kept->value(QStringLiteral("action")) == QLatin1String(action)
+                && !kept->value(QStringLiteral("summary")).toString().isEmpty()
+                && !kept->value(QStringLiteral("summary")).toString().contains(QStringLiteral("example")),
+            "an action stays, with Spool's own words");
+    }
 
     // Detail lines and labels are dropped on their own; the issue stays.
     const QVariantList details { QStringLiteral("One"), QStringLiteral("Two"), QStringLiteral("see https://x.invalid"),

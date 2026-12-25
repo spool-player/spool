@@ -40,6 +40,10 @@ TestCase {
         function requestSourceChoices() {
             return 0
         }
+        property var versions: []
+        function downloadOptions() {
+            return versions
+        }
         function collectionEditingAvailable() {
             return false
         }
@@ -47,6 +51,19 @@ TestCase {
             return -1
         }
         function cancelItemActions() {
+        }
+    }
+
+    QtObject {
+        id: downloads
+        property bool supported: true
+        property bool enabled: true
+        property var jobs: []
+        function statusFor(itemId, covered) {
+            return jobs.find(job => job.itemId === itemId || covered.includes(job.itemId)) || ({})
+        }
+        function start(itemId, option) {
+            testCase.plays.push(["download", itemId, option.label])
         }
     }
 
@@ -67,8 +84,6 @@ TestCase {
         }
         function playEpisodicContainer(seriesId, seasonId) {
             testCase.plays.push(["playEpisodicContainer", seriesId, seasonId])
-        }
-        function cancelEpisodicPlaybackSelection() {
         }
         function openNamedCollection(kind, name) {
             testCase.collectionOpens.push([kind, name])
@@ -205,6 +220,9 @@ TestCase {
                 "personImageTag": String(person && person.imageTag || "")
             }
         }
+        function openDownloads(itemId) {
+            testCase.plays.push(["openDownloads", itemId])
+        }
         function openItemMenu(item, anchor, context) {
             testCase.menus.push(context)
             return true
@@ -260,6 +278,7 @@ TestCase {
 
     function initTestCase() {
         SurfaceFixture.install("Sources", sources)
+        SurfaceFixture.install("Downloads", downloads)
         SurfaceFixture.install("App", app)
         SurfaceFixture.install("Content", content)
         SurfaceFixture.install("Browse", browse)
@@ -282,6 +301,9 @@ TestCase {
         testCase.width = 1440
         testCase.height = 900
         plays = []
+        sources.versions = []
+        downloads.jobs = []
+        downloads.enabled = true
         seriesOpens = []
         personOpens = []
         detailOpens = []
@@ -751,6 +773,285 @@ TestCase {
         verify(boxPlayed !== null && boxPlayed.visible)
     }
 
+    function downloadFilm() {
+        return {
+            "movieId": "01234567:detail-film",
+            "itemType": "Movie",
+            "title": "Fallen Garden",
+            "playable": true
+        }
+    }
+
+    // The icons stay together: beside Play where a phone has the room, else
+    // under it.
+    function test_phoneActionsShareALine_data() {
+        return [
+                    {
+                        tag: "season, 360",
+                        type: "Season",
+                        width: 360,
+                        oneLine: true
+                    },
+                    {
+                        tag: "episode, 384",
+                        type: "Episode",
+                        width: 384,
+                        oneLine: true
+                    },
+                    {
+                        tag: "begun episode, 360",
+                        type: "Episode",
+                        width: 360,
+                        begun: true,
+                        oneLine: true
+                    },
+                    {
+                        tag: "season, 320",
+                        type: "Season",
+                        width: 320,
+                        oneLine: false
+                    }
+                ]
+    }
+    function test_phoneActionsShareALine(data) {
+        ThemeModule.Metrics.mobileLayout = true
+        ThemeModule.Metrics.coarsePointer = true
+        const baseline = ThemeModule.Metrics.baselinePx
+        ThemeModule.Metrics.baselinePx = 640
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        openDetails({
+                        "movieId": "01234567:phone",
+                        "itemType": data.type,
+                        "title": "Harbor Lights",
+                        "seriesId": "01234567:series",
+                        "seriesName": "Harbor Lights TV",
+                        "seasonId": "01234567:season",
+                        "playable": true,
+                        "playActionLabel": data.begun ? "Resume" : "Play",
+                        "resumeTicks": data.begun ? 6000000000 : 0,
+                        "runtimeTicks": 15000000000
+                    }, data.width, 800)
+        const play = findChild(page, "detailPrimaryAction")
+        tryVerify(() => findChild(page, "detailDownloadAction").visible)
+        const icons = page.orderedActions().filter(action => action.iconRatio !== undefined)
+        compare(icons.length, 4)
+        waitForRendering(page)
+        const place = action => action.mapToItem(page, 0, 0)
+        tryVerify(() => icons.every(icon => Math.abs(place(icon).y - place(icons[0]).y) < 1), 1000,
+        "no icon stands alone")
+        for (let i = 1; i < icons.length; ++i)
+            compare(place(icons[i]).x - place(icons[i - 1]).x, 48)
+        verify(play.width >= play.implicitWidth, "Play has room for its text, got " + play.width)
+        const right = place(icons[3]).x + icons[3].width
+        verify(right <= data.width - page.contentMargin + 0.5, "the last icon ends at " + right)
+        if (data.oneLine) {
+            compare(place(play).y, place(icons[0]).y)
+            fuzzyCompare(right, data.width - page.contentMargin, 1, "Play takes what the icons leave")
+        } else {
+            verify(place(icons[0]).y >= place(play).y + play.height, "Play has a line of its own")
+        }
+        const restart = findChild(page, "detailRestartAction")
+        compare(restart.visible, Boolean(data.begun))
+        if (data.begun)
+            verify(place(restart).y >= place(play).y + play.height, "the longer action stands under them")
+        ThemeModule.Metrics.baselinePx = baseline
+    }
+
+    function test_downloadButton() {
+        openDetails(downloadFilm())
+        const button = findChild(page, "detailDownloadAction")
+        verify(!button.visible, "a source without downloads offers none")
+
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        tryVerify(() => button.visible)
+        compare(button.accessibleName, "Download")
+        const actions = page.orderedActions()
+        compare(actions.indexOf(button), actions.length - 2, "the next stop after favourite, before More")
+        page.focusActionIndex(actions.indexOf(button))
+        page.activate()
+        compare(plays, [["download", "01234567:detail-film", "Original"]], "one version starts at once")
+
+        plays = []
+        sources.versions = [
+                    {
+                        label: "Original"
+                    },
+                    {
+                        label: "Converted"
+                    }
+                ]
+        waitForRendering(page)
+        mouseClick(button)
+        compare(plays, [["openDownloads", "01234567:detail-film"]], "several versions are asked about")
+
+        downloads.enabled = false
+        verify(!button.visible, "downloads turned off")
+    }
+
+    // The page of a series becomes the page of its season.
+    function test_downloadKeepsItsPlaceWhenThePageChangesTitle() {
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        openDetails({
+                        "movieId": "01234567:show",
+                        "itemType": "Series",
+                        "title": "Orbital Watch",
+                        "playable": false
+                    }, 412, 915)
+        waitForRendering(page)
+        const season = {
+            "movieId": "01234567:season",
+            "itemType": "Season",
+            "title": "Season 1",
+            "seriesId": "01234567:show",
+            "seriesName": "Orbital Watch",
+            "playable": false
+        }
+        content.detailItem = season
+        shellFixture.routeArgs = {
+            "itemId": season.movieId,
+            "itemType": season.itemType,
+            "title": season.title,
+            "seriesId": season.seriesId,
+            "seriesName": season.seriesName,
+            "seasonId": "",
+            "snapshot": season
+        }
+        const button = findChild(page, "detailDownloadAction")
+        tryVerify(() => button.visible)
+        waitForRendering(page)
+        const heading = findChild(page, "detailTitle")
+        compare(heading.text, "Season 1")
+        verify(heading.visible && !heading.truncated && heading.contentWidth > 40 && heading.width <= page.width,
+               "the season's name is there to read")
+        const places = page.orderedActions().map(action => action.mapToItem(page, 0, 0))
+        for (let index = 1; index < places.length; ++index)
+            verify(places[index].x > places[index - 1].x || places[index].y > places[index - 1].y,
+                   "every action has a place of its own")
+    }
+
+    function test_downloadSeasonAndSeries() {
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        openDetails({
+                        "movieId": "01234567:season",
+                        "itemType": "Season",
+                        "title": "Season 1",
+                        "seriesId": "01234567:show",
+                        "playable": false
+                    })
+        const button = findChild(page, "detailDownloadAction")
+        verify(button.visible)
+        compare(button.accessibleName, "Download season")
+        mouseClick(button)
+        compare(plays, [["openDownloads", "01234567:season"]], "a season is counted before it starts")
+
+        plays = []
+        page.destroy()
+        openDetails({
+                        "movieId": "01234567:show",
+                        "itemType": "Series",
+                        "title": "Orbital Watch",
+                        "playable": false
+                    })
+        verify(!findChild(page, "detailDownloadAction").visible)
+        page.toggleOverflow()
+        const all = findChild(page, "detailDownloadAllAction")
+        verify(all.visible)
+        page.focusOverflow(page.overflowOptions().indexOf(all))
+        page.activate()
+        compare(plays, [["openDownloads", "01234567:show"]])
+        verify(!page.overflowOpen)
+    }
+
+    function test_downloadButtonStates_data() {
+        return [
+                    {
+                        tag: "queued",
+                        icon: "downloading",
+                        name: "Waiting to download"
+                    },
+                    {
+                        tag: "no connection",
+                        state: "queued",
+                        waiting: "network",
+                        icon: "downloading",
+                        name: "Waiting for a connection"
+                    },
+                    {
+                        tag: "mobile data",
+                        state: "queued",
+                        waiting: "wifi",
+                        icon: "downloading",
+                        name: "Waiting for Wi-Fi without a data limit"
+                    },
+                    {
+                        tag: "preparing",
+                        icon: "downloading",
+                        name: "Preparing download"
+                    },
+                    {
+                        tag: "downloading",
+                        icon: "downloading",
+                        name: "Downloading, 42%"
+                    },
+                    {
+                        tag: "paused",
+                        icon: "pause_circle",
+                        name: "Download paused"
+                    },
+                    {
+                        tag: "failed",
+                        icon: "error",
+                        name: "Download failed",
+                        color: ThemeModule.Theme.errorText
+                    },
+                    {
+                        tag: "complete",
+                        icon: "download_done",
+                        name: "Downloaded",
+                        color: ThemeModule.Theme.accent
+                    }
+                ]
+    }
+    function test_downloadButtonStates(data) {
+        // A finished file stays reachable with downloads turned off.
+        downloads.enabled = false
+        downloads.jobs = [
+                    {
+                        id: "job",
+                        itemId: "01234567:detail-film",
+                        state: data.state || data.tag,
+                        waiting: data.waiting || "",
+                        received: 42,
+                        total: 100
+                    }
+                ]
+        openDetails(downloadFilm())
+        const button = findChild(page, "detailDownloadAction")
+        verify(button.visible)
+        compare(button.iconName, data.icon)
+        compare(button.accessibleName, data.name)
+        if (data.color)
+            compare(button.iconColor, data.color)
+        page.activateDownload()
+        compare(plays, [["openDownloads", "01234567:detail-film"]])
+    }
+
     // The backdrop of a source that sends its token as a header has no
     // address Qt can load.
     function test_protectedBackdropLoads() {
@@ -1114,6 +1415,78 @@ TestCase {
 
         iconBtn.selected = true
         compare(glyph.iconColor, ThemeModule.Theme.accent)
+    }
+
+    // The menu is a sheet on a phone. Thrown away, it must take the keyboard's
+    // place in it along, and a short one must still reach its last row.
+    function test_overflowSheetLeavesNothingBehind() {
+        ThemeModule.Metrics.mobileLayout = true
+        ThemeModule.Metrics.coarsePointer = true
+        const links = []
+        for (let i = 0; i < 12; ++i)
+            links.push({
+                           "name": "Site " + i,
+                           "url": "https://example.invalid/" + i
+                       })
+        openDetails({
+                        "movieId": "01234567:detail-links",
+                        "itemType": "Movie",
+                        "title": "Horizon Drift",
+                        "externalUrls": links,
+                        "playable": true
+                    }, 412, 500, 100)
+        page.toggleOverflow()
+        tryCompare(page, "focusZone", "overflow")
+        const scroller = findChild(page, "detailOverflowScroller") || findChild(testCase, "detailOverflowScroller")
+        verify(scroller)
+        tryVerify(() => scroller.height > 0 && scroller.contentHeight > scroller.height)
+        compare(scroller.interactive, true)
+        const options = page.overflowOptions()
+        page.focusOverflow(options.length - 1)
+        const last = options[options.length - 1]
+        const bottom = last.mapToItem(scroller, 0, last.height).y
+        verify(bottom <= scroller.height + 0.5, "the last row ends at " + bottom + " of " + scroller.height)
+
+        // What cannot be taken back is last on a phone, and where it was for a
+        // remote or a mouse.
+        page.providerActions = [
+                    {
+                        id: "delete",
+                        label: "Delete from server"
+                    },
+                    {
+                        id: "like",
+                        label: "Like"
+                    }
+                ]
+        const labels = () => page.overflowOptions().map(option => option.label)
+        compare(labels().filter(label => label !== "Like").pop(), "Delete from server")
+        verify(labels().indexOf("Like") < labels().indexOf("Media info"))
+        compare(page.overflowOptions().pop().destructive, true)
+        ThemeModule.Metrics.mobileLayout = false
+        verify(labels().indexOf("Delete from server") < labels().indexOf("Like"))
+        verify(page.overflowOptions().every(option => !option.destructive))
+        ThemeModule.Metrics.mobileLayout = true
+
+        let panel = scroller
+        while (panel && panel.sheetDismissed === undefined)
+            panel = panel.parent
+        verify(panel)
+        panel.sheetDismissed()
+        compare(page.overflowOpen, false)
+        compare(page.focusZone, "actions")
+
+        // Choosing puts it away as much as dismissing does, and Enter is then
+        // the button's again.
+        page.toggleOverflow()
+        tryCompare(page, "focusZone", "overflow")
+        page.overflowOptions().find(option => option.label === "Media info").activated()
+        compare(page.overflowOpen, false)
+        compare(page.focusZone, "actions")
+        page.toggleOverflow()
+        page.closeOverflow()
+        wait(0)
+        compare(page.focusZone, "actions", "opening it a moment ago changes nothing later")
     }
 
     function detailsFlickable(rootPage) {

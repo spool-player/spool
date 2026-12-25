@@ -16,6 +16,7 @@
 #include "LibraryQuery.h"
 #include "LiveSessionOpener.h"
 #include "LiveTvController.h"
+#include "PlayAttempt.h"
 #include "PlaybackStopPolicy.h"
 #include "RebufferMonitor.h"
 #include "RemoteTargetsController.h"
@@ -24,6 +25,7 @@
 
 #include <QCoroTask>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QJsonObject>
 #include <QLockFile>
 #include <QObject>
@@ -32,6 +34,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -45,6 +48,7 @@ class Catalog;
 class GroupPlaybackController;
 class LibraryPrefetchController;
 class PlaybackSource;
+class PlayOutbox;
 class SourceHub;
 class SettingsSyncController;
 class StreamQualityControl;
@@ -58,8 +62,12 @@ class AppController final : public QObject {
     Q_OBJECT
     friend struct LiveTvAppTestAccess;
     friend struct PlaybackSourceSwitchTestAccess;
+    friend struct PlaySequenceTestAccess;
     Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ watchHistory CONSTANT)
     Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
+    // A play is on its way: from the tap until its first picture, a failure or
+    // a cancel. Only the play itself sets and clears it, so Back can rely on it.
+    Q_PROPERTY(bool playbackStarting READ playbackStarting NOTIFY playbackStartingChanged)
     // True only while the queue is stepping from one item to the next, so the
     // shell can hold the player surface up instead of dropping to the page
     // behind it for the length of a negotiate.
@@ -74,7 +82,6 @@ class AppController final : public QObject {
     Q_PROPERTY(QString connectionSpeedDescription READ connectionSpeedDescription NOTIFY streamingQualityChanged)
 
     Q_PROPERTY(QString sleepTimerMode READ sleepTimerMode NOTIFY sleepTimerChanged)
-    Q_PROPERTY(int sleepTimerMinutes READ sleepTimerMinutes NOTIFY sleepTimerChanged)
     Q_PROPERTY(int sleepTimerRemainingSeconds READ sleepTimerRemainingSeconds NOTIFY sleepTimerChanged)
     Q_PROPERTY(Spool::MovieItem upNextItem READ upNextItem NOTIFY upNextItemChanged)
     Q_PROPERTY(QString upNextEpisodeCode READ upNextEpisodeCode NOTIFY upNextItemChanged)
@@ -88,6 +95,16 @@ class AppController final : public QObject {
     // {itemId, name, quality, message} while a better copy is offered after
     // heavy buffering; empty otherwise.
     Q_PROPERTY(QVariantMap bufferingPrompt READ bufferingPrompt NOTIFY bufferingPromptChanged)
+    // AppControllerPlayProblem.cpp. Why a Play the viewer asked for could not
+    // start, while its dialog is up: {itemId, accountId, sourceName, issue,
+    // retry, otherSource}; empty otherwise. Once every copy has refused it
+    // names no source and offers only trying again.
+    Q_PROPERTY(QVariantMap playProblem READ playProblem NOTIFY playProblemChanged)
+    // The last such problem of each title, by item ID, until a Play of it
+    // starts, its account's issues change or the account restarts.
+    Q_PROPERTY(QVariantMap playProblems READ playProblems NOTIFY playProblemChanged)
+    // The title a Play the viewer asked for is starting, while busy says it is.
+    Q_PROPERTY(QString startingPlayItemId READ startingPlayItemId NOTIFY playbackStartingChanged)
 
 public:
     AppController(DatabaseManager *database, SourceHub *provider, ArtworkService *artwork, PlayerController *player,
@@ -95,6 +112,11 @@ public:
     void attachSettingsSync(SettingsSyncController *sync)
     {
         m_settingsSync = sync;
+    }
+    // The items a download holds at the source it came from, the one chosen first.
+    void setDownloadOrigins(std::function<QStringList(const QString& itemId)> origins)
+    {
+        m_downloadOrigins = std::move(origins);
     }
     void attachRemoteTargets(RemoteTargetsController *targets)
     {
@@ -174,6 +196,23 @@ public:
     void finishReports(int timeoutMs);
     Q_INVOKABLE void goHome();
     Q_INVOKABLE void openLibrary(int index);
+    // What a viewer asks for by hand: everything on Home, or the listing on
+    // screen, asked for again while what is there stays until the answer.
+    Q_INVOKABLE void refreshHome();
+    Q_INVOKABLE void refreshLibrary();
+    // Calls off what is still on its way to playing, up to its first picture.
+    // False when nothing is, or when it is only the current stream changing.
+    Q_INVOKABLE bool cancelPendingPlayback();
+    // Back, before it moves a page: takes back what the viewer pressed here
+    // while it is still on its way. False when there is nothing like that.
+    Q_INVOKABLE bool callOffPlay();
+    bool playbackStarting() const
+    {
+        return m_attempt && m_attempt->starting();
+    }
+    // Another page took the screen: the dialog and a Play still on its way
+    // belong to the one before.
+    Q_INVOKABLE void leavePage();
     Q_INVOKABLE bool openLibraryById(const QString& libraryId);
     Q_INVOKABLE void playFromModel(QObject *model, int index, bool fromStart = false);
     Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId);
@@ -205,12 +244,9 @@ public:
     Q_INVOKABLE void playQueueItem(int index);
     Q_INVOKABLE void setRepeatMode(const QString& mode);
     QString sleepTimerMode() const;
-    int sleepTimerMinutes() const
-    {
-        return m_playbackStopPolicy.durationMinutes();
-    }
     int sleepTimerRemainingSeconds() const;
     Q_INVOKABLE void setSleepTimerMinutes(int minutes);
+    Q_INVOKABLE void extendSleepTimer();
     Q_INVOKABLE void stopAfterCurrentItem();
     const MovieItem& upNextItem() const
     {
@@ -250,7 +286,6 @@ public:
     Q_INVOKABLE void queueEpisodicContainer(const QString& seriesId, const QString& seasonId, bool next);
     Q_INVOKABLE void playModel(MovieGridModel *model, bool shuffled = false);
     Q_INVOKABLE void playEpisodicContainer(const QString& seriesId, const QString& seasonId = {});
-    Q_INVOKABLE void cancelEpisodicPlaybackSelection();
     // What the browse grid is showing, for the route it is left on, and that
     // listing back again. There is one grid, so another visit may have
     // replaced it; false when nothing had to change.
@@ -277,6 +312,9 @@ public:
     Q_INVOKABLE void showErrorToast(const QString& message);
     void showPageErrorToast(const QString& message);
     void showProblem(const QString& message, bool background = false);
+    // The same, except while something is starting from that account: how that
+    // ends says it.
+    void showAccountProblem(const QString& message, bool background, const QString& accountId);
     void showFailure(const QString& detail, UserErrorFormatter::Context context = UserErrorFormatter::Context::General);
     void showPageFailure(
         const QString& detail, UserErrorFormatter::Context context = UserErrorFormatter::Context::General);
@@ -308,9 +346,26 @@ public:
     Q_INVOKABLE void acceptBufferingPrompt();
     Q_INVOKABLE void dismissBufferingPrompt();
 
+    // AppControllerPlayProblem.cpp.
+    QVariantMap playProblem() const;
+    QVariantMap playProblems() const;
+    // What the viewer asked to play, while their page is all there is to see.
+    QString startingPlayItemId() const;
+    // Closes the dialog; the title's page keeps the problem.
+    Q_INVOKABLE void dismissPlayProblem();
+    // Makes a title's failed request again, or the dialog's when none is named.
+    Q_INVOKABLE void retryPlay(const QString& itemId = {});
+    // Plays the copy the dialog offers, as the viewer asked for the first one.
+    Q_INVOKABLE void playOtherSource();
+    // Signing in again is part of the same request: it is kept while the
+    // viewer signs in, and goes on, or ends, with the sign-in.
+    Q_INVOKABLE void keepPlayForSignIn();
+    Q_INVOKABLE void playAfterSignIn(const QString& accountId, bool signedIn);
+
 signals:
     void busyChanged();
     void playbackTransitionChanged();
+    void playbackStartingChanged();
     void playbackRetryMessageChanged();
     void playbackRetryingChanged();
     void localFilesChanged();
@@ -320,6 +375,7 @@ signals:
     void streamingQualityChanged();
     void playbackSourcesChanged();
     void bufferingPromptChanged();
+    void playProblemChanged();
     void errorTextChanged();
     void startupErrorChanged();
     void initializedChanged();
@@ -366,28 +422,88 @@ private:
     void refreshBrowse();
     // Lets the playing live channel go and waits for its stream to close.
     QCoro::Task<void> releaseLiveStream();
+    enum class PlayStart {
+        Fresh, // a title, with the tracks its series remembers
+        Rejoin, // the same film, which stopped, from the given position
+        Seek, // the playing film, from the given position
+        Replace, // the playing film in another stream, wherever it is by then
+        Tracks, // the same, for as long as the viewer waits for a track
+    };
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
-        int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
-        std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {},
-        bool resumeQueueItem = false, bool autoAdvance = false);
-    // nullopt is an explicitly local internal operation. A user operation captures
-    // even the local selection, so a later target change invalidates its lookup.
-    using PlayDestination = std::optional<RemoteTargetsController::Selection>;
+        PlayStart start = PlayStart::Fresh, std::optional<bool> initialMute = {},
+        std::optional<SeriesTrackPreferences> carriedTracks = {}, bool resumeQueueItem = false,
+        bool autoAdvance = false);
+    QCoro::Task<SeriesTrackPreferences> rememberedTracks(SeriesTrackScope scope);
+    void restartForTracks();
+    void playsOn();
+    void awaitOrSelectTrack(TrackKind kind, int streamIndex);
+    QCoro::Task<std::optional<PlaybackSession>> resolveWithTracks(MovieItem item, bool forceTranscode, PlayStart start,
+        SeriesTrackPreferences remembered, bool autoAdvance, RequestGeneration::Token generation);
+    using PlayDestination = PlayAttempt::Destination;
     PlayDestination userPlayDestination() const;
     bool destinationIsCurrent(const PlayDestination& destination) const;
     bool dispatchRemotePlay(const PlayDestination& destination, std::span<const MovieItem> items, int startIndex,
         bool fromStart, const QString& mode = QStringLiteral("now"),
         std::optional<qint64> positionTicks = std::nullopt);
-    struct CarriedPosition {
-        qint64 positionTicks = 0;
-        qint64 runtimeTicks = 0;
-    };
-    void fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination,
-        const QString& historyAccount = {}, bool muted = false, std::optional<CarriedPosition> carried = {});
-    // One play request spans item details, album/episode expansion and
-    // negotiation. A newer request or an explicit Stop retires every earlier
-    // stage and its callbacks.
-    RequestGeneration::Token cancelPendingPlaybackRequests(bool cancelGroup = false);
+    // Retires everything on its way to the player, the start (PlayAttempt)
+    // that owns it included, before another takes its place or on a Stop.
+    RequestGeneration::Token cancelPendingPlaybackRequests(bool cancelGroup = false, bool pressed = true);
+
+    // One start, in the steps below. Each reads what was asked from m_attempt,
+    // and an answer for a step or a start that is over is dropped.
+    void startAttempt(PlayAttempt attempt);
+    // The same without its first step; false when something took its place.
+    bool beginAttempt(PlayAttempt attempt);
+    // The playing item is opened again, for whoever still waits for it.
+    void continueAttempt(const QString& busyText);
+    void endAttempt();
+    std::optional<PlayAttempt> takeAttempt();
+    void setAttempt(std::optional<PlayAttempt> attempt);
+    void setStage(PlayAttempt::Stage stage);
+    void noteFirstPicture();
+    // Before a request for what is to play; its answer counts while the token
+    // is current and attemptGoesOn().
+    RequestGeneration::Token lookUp(const QString& busyText);
+    // Ends a start whose destination changed while it was being looked up.
+    bool attemptGoesOn();
+    // The start has reached `itemId`; before that, what plays is still the
+    // title before it.
+    bool attemptPlays(const QString& itemId) const;
+    // Something else is being looked up, so what still plays is on its way out.
+    bool replacing() const
+    {
+        return playbackStarting() && m_attempt->lookingUp();
+    }
+    // The same up to the moment the player gets it, which may be the title that
+    // plays, asked for again: its end is not a reason to go on in the queue.
+    bool beforeOpening() const
+    {
+        return playbackStarting() && m_attempt->stage != PlayAttempt::Stage::Opening;
+    }
+    void fetchPlayItem(const QString& historyAccount = {});
+    void playRow(MovieGridModel *model, int index);
+    void playAlbumFrom(const MovieItem& track);
+    void playEpisodeWithContext(const MovieItem& episode, int direction);
+    void playQueuedItem(const MovieItem& item);
+    void playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool shuffled = false);
+    void startQueuedPlayback();
+    void playQueueCurrent();
+    // The queue's current item, resuming where it was asked to.
+    MovieItem queueItemToPlay();
+    // Starts the item the queue has moved to.
+    void playQueueStep(bool fromStart = false, bool autoAdvance = false, bool transition = false);
+
+    // Every start that fails is answered here, by who asked for it.
+    void startFailed(const std::exception_ptr& error);
+    void streamFailed(const QString& detail);
+    // True when it needs no toast: it is now a problem with a dialog, or the
+    // viewer called it off.
+    bool explain(const PlayAttempt& failed, const std::exception_ptr& error);
+    // The stream that plays could not be opened in another way; it plays on.
+    void restartFailed(const std::exception_ptr& error);
+    void showPlaybackFailure(const QString& message);
+    void clearPlaybackWait();
+
     void cancelSleepTimer();
     bool stopIfSleepTimerExpired();
     bool autoAdvanceEpisodes() const;
@@ -395,16 +511,12 @@ private:
     void scheduleUpNextUpdate();
     void updateUpNext();
     void chooseUpNext(UpNextPolicy::Choice choice);
-    void playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool fromStart,
-        PlayDestination destination, std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
+    QString containerOf(const MovieGridModel *model) const;
     bool modelIsOrderedList(MovieGridModel *model) const;
-    void playAlbumFrom(const MovieItem& track, bool fromStart, PlayDestination destination);
     bool inGroup() const;
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
     bool restorePreviousQuality();
-    void playbackStartFailed(const std::exception_ptr& error);
-    void showPlaybackFailure(const QString& message);
     // Whether the end of the playing item may move the queue on, and whether
     // it will, to an item already in the queue.
     bool mayAdvanceAtEnd(bool autoAdvanceAllowed) const;
@@ -415,24 +527,15 @@ private:
     bool enqueueItems(const std::vector<MovieItem>& items, bool next);
     // A uniformly random playable row, or -1 when there is none.
     static int randomPlayableIndex(const std::vector<MovieItem>& items);
-    void playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination,
-        std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
-    void playEpisodeWithContext(const MovieItem& episode, int direction, bool fromStart, PlayDestination destination,
-        std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
-    void playLocalQueueNext(PlayDestination destination);
-    void playLocalQueuePrevious(PlayDestination destination);
-    // `autoAdvance`: Spool moved on by itself or by "next"; the viewer did not
-    // open this item.
-    void playQueueCurrent(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {}, bool muted = false,
-        bool autoAdvance = false);
-    void startQueuedPlayback(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {},
-        bool muted = false, bool autoAdvance = false);
+    void playAdjacentEpisode(int direction, bool local);
+    void playLocalQueueNext(bool local);
+    void playLocalQueuePrevious(bool local);
     // AppControllerRemote.cpp: commands another client sent through a source.
     void handleRemoteCommand(const QString& accountId, const QVariantMap& command);
     void playRemoteItems(const QString& accountId, const QVariantMap& command);
     void queueRemoteItems(const QStringList& itemIds, bool next);
-    // Folder-like containers open their child listing; everything else plays directly.
-    void playOrOpen(const MovieItem& item, bool fromStart = false);
+    // A channel the viewer pressed, or the next one while zapping.
+    void playChannel(const MovieItem& channel, bool pressed);
     void handlePlaybackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd,
         quint64 reportId, bool autoAdvanceAllowed);
 
@@ -447,6 +550,16 @@ private:
     void observeBuffering();
     void offerBetterSource(const QString& itemId);
     void setBufferingPrompt(const QVariantMap& prompt);
+
+    // AppControllerPlayProblem.cpp.
+    std::optional<PlayAttempt::Position> knownPosition(MovieItem item) const;
+    // `item` is about to be asked for, with the position it will resume at.
+    void noteAttemptItem(const MovieItem& item);
+    // `itemId`, played as `asked` was.
+    void playCopy(const QString& itemId, PlayAttempt asked);
+    void offerOtherSource();
+    void connectPlayProblems();
+    void forgetPlayProblems(const std::function<bool(const QString& accountId, const QVariantList& issues)>& stale);
 
     DatabaseManager *m_database = nullptr;
     SourceHub *m_provider = nullptr;
@@ -469,10 +582,9 @@ private:
     SettingsSyncController *m_settingsSync = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     UserItemStateController *m_itemState = nullptr;
+    PlayOutbox *m_outbox = nullptr;
+    std::function<QStringList(const QString&)> m_downloadOrigins;
     SearchController *m_search = nullptr;
-    quint64 m_episodeQueueGeneration = 0;
-    quint64 m_albumQueueGeneration = 0;
-    bool m_episodeQueuePending = false;
     LibraryListModel m_libraries;
     bool m_librariesLoading = false;
     // A listing that missed an account is retried, backing off to a minute,
@@ -497,9 +609,6 @@ private:
     QString m_activePlayMethod;
     QString m_playingAccountId;
     bool m_retryQueueWhenStopped = false;
-    // -2 leaves track selection to preferences. -1 explicitly disables subtitles.
-    int m_activeAudioStreamIndex = -2;
-    int m_activeSubtitleStreamIndex = -2;
     RebufferMonitor m_rebuffer;
     QElapsedTimer m_rebufferClock;
     QTimer m_rebufferTick;
@@ -507,17 +616,40 @@ private:
     QVariantMap m_bufferingPrompt;
     QTimer m_bufferingPromptExpiry;
     QSet<QString> m_offeredSourcePrompts; // by the title's first copy
+    // Hands the attempt to the group and waits for it to start the title.
+    void waitForGroup(const QString& busyText);
+    // A row of the queue panel, or a step to it, while in a group.
+    void playGroupRow(int index, bool autoAdvance = false);
+    std::optional<PlayAttempt> m_attempt;
+    // The player still opens a title that was not the last one asked for. It
+    // may play until that one does, but has nothing to say if it cannot.
+    bool m_openingReplaced = false;
+    std::function<void()> m_waitingRemotePlay; // for a device still busy
+    // The last press that began or ended a play. The next item starting by
+    // itself is none, and does not outdo a Play on its way to another device.
+    RequestGeneration m_press;
+    void sendWaitingRemotePlay();
+    // The tracks each title last played with, for its other copies.
+    QHash<QString, SeriesTrackPreferences> m_playedTracks;
+    struct RememberedProblem {
+        QVariantMap problem;
+        // When it failed, or when the dialog last saw them change.
+        QVariantList accountIssues;
+        PlayAttempt attempt;
+        bool outdated = false; // no longer holds; goes when its dialog does
+    };
+    QHash<QString, RememberedProblem> m_playProblems; // by item ID
+    QString m_playProblemItem; // the one the dialog shows
     bool m_busy = false;
     bool m_playbackTransition = false;
     QString m_playbackRetryMessage;
     bool m_playbackRetrying = false;
     qint64 m_retryPositionTicks = 0;
+    // Fresh until the title reaches the player: no tracks to go back to yet.
+    PlayStart m_retryStart = PlayStart::Fresh;
     QList<QUrl> m_lastLocalFiles;
     bool m_lastLocalMuted = false;
     quint64 m_playbackTransitionGeneration = 0;
-    // A lookup accepted on the user's behalf is still the current intent;
-    // completion notifications must not treat its target as stale.
-    bool m_playbackLookupPending = false;
     PlaybackStopPolicy m_playbackStopPolicy;
     UpNextPolicy m_upNextPolicy;
     UpNextPolicy::Countdown m_upNextCountdown;
@@ -542,10 +674,10 @@ private:
     int m_librarySourceOffset = 0;
     RequestGeneration m_libraryListGeneration;
     RequestGeneration m_playbackLoadGeneration;
-    RequestGeneration m_syncPlayQueueRequestGeneration;
-    RequestGeneration m_remotePlaybackRequestGeneration;
-    // Remote appends; only a new session retires them.
-    RequestGeneration m_remoteQueueGeneration;
+    // Accounts with a request out whose failure gets, or no longer needs, an
+    // answer of its own. An entry lasts as long as what asking() returned.
+    std::shared_ptr<void> asking(const QString& accountId);
+    QStringList m_askedAccounts;
     bool m_shuttingDown = false;
     bool m_codecFallbackAttempted = false;
     // The ceiling a quality change moved away from, kept only until that

@@ -40,7 +40,7 @@ public:
 
     // `release`, when set, lets the playing live session go; `current` says
     // whether this open is still the one wanted. Empty when it is not.
-    QCoro::Task<std::optional<PlaybackSession>> open(MovieItem channel, bool forceTranscode,
+    QCoro::Task<std::optional<PlaybackSession>> open(MovieItem channel, bool forceTranscode, StreamChoice streams,
         std::function<QCoro::Task<void>()> release, std::function<bool()> current);
     // Reports a resolved live session that never reached the player stopped.
     void close(const PlaybackSession& session);

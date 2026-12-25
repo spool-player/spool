@@ -23,7 +23,7 @@ T.Control {
     signal clicked
     focusPolicy: Qt.StrongFocus
     focus: true
-    implicitHeight: Math.max(Metrics.scaled(68), implicitContentHeight + Metrics.scaled(28))
+    implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(68), implicitContentHeight + Metrics.scaled(28))
     leftPadding: Metrics.scaled(14)
     rightPadding: Metrics.scaled(14)
     topPadding: Metrics.scaled(14)
@@ -51,16 +51,17 @@ T.Control {
     onTrailingChanged: placeTrailing()
 
     background: Surface {
-        focused: root.rowFocus
-        hovered: hover.hovered
+        focused: root.rowFocus && Metrics.keyboardFocusActive
+        hovered: (hover.hovered && Metrics.keyboardFocusActive) || tap.showPressed
     }
 
     HoverHandler {
         id: hover
     }
-    TapHandler {
+    TouchTapHandler {
+        id: tap
         enabled: root.pointerActivationEnabled
-        onTapped: {
+        onActivated: {
             if (root.focusPolicy !== Qt.NoFocus)
                 InputKeys.focus(root)
             root.clicked()

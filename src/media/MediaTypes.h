@@ -232,6 +232,9 @@ struct MovieItem {
     Q_PROPERTY(QString dateLastContentAdded MEMBER dateLastContentAdded)
     Q_PROPERTY(int playCount MEMBER playCount)
     Q_PROPERTY(bool playable READ isPlayable)
+    // A playable kind of item the source sent with `playable: false`: it only
+    // lists the title.
+    Q_PROPERTY(bool lookupOnly READ isLookupOnly)
     Q_PROPERTY(QString playActionLabel READ playActionLabel)
     Q_PROPERTY(QString subtitle READ subtitle)
     Q_PROPERTY(QString episodeCode READ episodeCode)
@@ -250,6 +253,7 @@ struct MovieItem {
     Q_PROPERTY(double communityRating MEMBER communityRating)
     Q_PROPERTY(double criticRating MEMBER criticRating)
     Q_PROPERTY(int recursiveItemCount MEMBER recursiveItemCount)
+    Q_PROPERTY(int unplayedCount MEMBER unplayedCount)
     Q_PROPERTY(QString premiereDate MEMBER premiereDate)
     Q_PROPERTY(QString endDate MEMBER endDate)
     Q_PROPERTY(QString status MEMBER status)
@@ -321,6 +325,8 @@ public:
     double communityRating = 0.0;
     double criticRating = 0.0;
     int recursiveItemCount = 0;
+    // Playable descendants still unwatched for a container; -1 when unknown.
+    int unplayedCount = -1;
     QString premiereDate;
     QString endDate;
     QString status;
@@ -346,6 +352,7 @@ public:
     bool tunable = false;
 
     bool isPlayable() const;
+    bool isLookupOnly() const;
     QString playActionLabel() const;
     QString subtitle() const;
     QString episodeCode() const;
@@ -500,7 +507,38 @@ struct PlaybackReportDetails {
     QString transition;
 };
 
+// The audio and subtitle streams a play should have, by the numbers its
+// provider gives them. An empty one is no choice yet; subtitle -1 is Off.
+struct StreamChoice {
+    std::optional<int> audio;
+    std::optional<int> subtitle;
+
+    bool any() const
+    {
+        return audio || subtitle;
+    }
+    std::optional<int>& of(TrackKind kind)
+    {
+        return kind == TrackKind::Audio ? audio : subtitle;
+    }
+    StreamChoice orElse(const StreamChoice& other) const
+    {
+        return { audio ? audio : other.audio, subtitle ? subtitle : other.subtitle };
+    }
+    friend bool operator==(const StreamChoice&, const StreamChoice&) = default;
+};
+
+struct Loudness {
+    // Gains relative to -18 LUFS. Peaks are linear, 1.0 is full scale.
+    std::optional<double> trackGainDb;
+    std::optional<double> albumGainDb;
+    std::optional<double> trackPeak;
+    std::optional<double> albumPeak;
+};
+
 struct PlaybackSession {
+    Loudness loudness;
+    bool albumInOrder = false;
     SeriesTrackScope seriesTrackScope;
     SeriesTrackPreferences seriesTrackPreferences;
     QString itemId;
@@ -531,8 +569,12 @@ struct PlaybackSession {
     std::vector<PlaybackQueueItem> nowPlayingQueue;
     int audioStreamIndex = -1;
     int subtitleStreamIndex = -1;
+    // What the source was asked to put in a converted stream, what it says it
+    // put there (subtitle -1: none), and what the player selects once it loads.
+    StreamChoice requestedStreams;
+    StreamChoice deliveredStreams;
+    StreamChoice restoreStreams;
     bool codecFallback = false;
-    bool restoreStreamSelection = false;
     bool switchingSource = false;
     // Empty when the server owns group queue policy; do not report a local mode.
     QString repeatMode = QStringLiteral("RepeatNone");
@@ -543,7 +585,20 @@ struct PlaybackSession {
     bool autoAdvance = false;
     // Its item's mark when this play was asked for.
     bool played = false;
+    QString datePlayed;
     PlaybackReportDetails report;
+
+    // A server that converts sends what it was asked for, not the whole file.
+    bool converted() const
+    {
+        return playMethod != QLatin1String("DirectPlay");
+    }
+    void restore(const StreamChoice& streams)
+    {
+        restoreStreams = streams;
+        audioStreamIndex = streams.audio.value_or(-1);
+        subtitleStreamIndex = streams.subtitle.value_or(-1);
+    }
 };
 
 QString exceptionMessage(const std::exception_ptr& exception);
@@ -558,6 +613,11 @@ QString sanitizedDiagnosticUrl(QString url, qsizetype maxLength = -1);
 // Provider diagnostics pass false: URL disclosure never applies to provider text.
 QString sanitizedLogMessage(QString message, bool allowDiagnosticUrls = true);
 QUrl serverUrlWithPath(const QString& serverUrl, const QStringList& segments);
+// Sources round the positions they keep, some to whole seconds.
+constexpr bool isSamePosition(qint64 a, qint64 b)
+{
+    return qAbs(a - b) <= 20'000'000;
+}
 bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 playbackPositionTicks(double seconds);

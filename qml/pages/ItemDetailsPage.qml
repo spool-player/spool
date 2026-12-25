@@ -7,9 +7,11 @@ import "../primitives"
 import "../primitives/Artwork.js" as Artwork
 import "../primitives/ItemTypes.js" as ItemTypes
 import "../primitives/ModelAccess.js" as ModelAccess
+import "../shell/DownloadStatus.js" as DownloadStatus
 import "../shell/ItemActivation.js" as ItemActivation
 import "../shell/RoutePolicy.js" as RoutePolicy
 import "SourceChoices.js" as SourceChoices
+import "PlayProblem.js" as PlayProblem
 
 FocusScope {
     id: root
@@ -93,6 +95,40 @@ FocusScope {
     readonly property bool showLetterboxdAction: !Platform.isTV && typeText === "Movie" && letterboxdUrl.length > 0
 
     readonly property bool canPlay: Boolean(item && item.playable)
+    // A playable kind of title whose source says it has nothing to play: the
+    // reason takes the place of Play and Restart.
+    readonly property bool lookupOnly: Boolean(item && item.lookupOnly)
+    readonly property string pageItemId: String(item.movieId || "")
+    // The last Play of this title that could not start, while it still holds.
+    readonly property var playProblem: pageItemId.length > 0 ? (App.playProblems || ({}))[pageItemId] || null : null
+    readonly property string pageAccountId: playProblem ? String(playProblem.accountId || "") : lookupOnly ? String(
+                                                                                                                 Sources.accountOf(
+                                                                                                                     pageItemId)
+                                                                                                                 || "") : ""
+    readonly property var playProblemLine: playProblem ? PlayProblem.lineIssue(playProblem) : ({})
+    // A title its source only lists: the source and why, always; then the
+    // account's own warning, when it has one, with its fix.
+    readonly property var lookupLine: lookupOnly ? PlayProblem.lookupLine(Sources.sourceNameOf(pageItemId)) : ({})
+    readonly property var lookupAccountIssue: {
+        if (!lookupOnly)
+            return null
+        const account = (Providers.accounts || []).find(entry => entry.id === pageAccountId)
+        return PlayProblem.lookupAccountIssue(account ? account.issues : [])
+    }
+    // The first other copy ranked playable; ranks change as copies answer.
+    readonly property var otherSource: {
+        root.sourceChoices
+        return lookupOnly && pageItemId.length > 0 ? Sources.otherPlayableSource(pageItemId) || ({}) : ({})
+    }
+    // One press, one attempt: the button pressed spins while its Play starts.
+    property var pressedAction: null
+    readonly property bool playStarting: String(App.startingPlayItemId || "").length > 0 && (App.startingPlayItemId === pageItemId
+                                                                                             || sourceIds.indexOf(
+                                                                                                 App.startingPlayItemId)
+                                                                                             >= 0 || App.startingPlayItemId
+                                                                                             === String(
+                                                                                                 otherSource.itemId
+                                                                                                 || ""))
     readonly property bool albumDetail: typeText === "MusicAlbum"
     readonly property bool canPlayEpisodicContainer: typeText === "Series" ? String(item.movieId || "").length > 0 : typeText === "Season"
                                                                              && seriesIdText.length > 0
@@ -112,6 +148,23 @@ FocusScope {
             "detail": SourceChoices.detail(row)
         }
     })
+
+    // The title's file on this device, or on its way here.
+    readonly property var downloadJob: {
+        void Downloads.jobs
+        return Downloads.supported && item.movieId ? Downloads.statusFor(String(item.movieId), item.coveredItemIds
+                                                                         || []) : ({})
+    }
+    property int downloadSupportRevision: 0
+    readonly property bool downloadsEpisodes: item.itemType === "Season" || item.itemType === "Series"
+    readonly property var downloadOptions: {
+        void downloadSupportRevision
+        return Downloads.supported && Downloads.enabled && item.movieId && (ItemTypes.isPlayable(item)
+                                                                            || downloadsEpisodes)
+                ? Sources.downloadOptions(String(item.movieId)) : []
+    }
+    readonly property bool showDownload: item.itemType !== "Series" && (DownloadStatus.phase(downloadJob) !== ""
+                                                                        || downloadOptions.length > 0)
 
     readonly property bool hasProgress: Number(item.resumeTicks || 0) > 0 && Number(item.runtimeTicks || 0) > 0
     readonly property string lane: Metrics.lane(width)
@@ -249,6 +302,10 @@ FocusScope {
     property bool overflowOpen: false
     property int providerActionsRequest: -1
     property var providerActions: []
+    // Under a thumb, what cannot be taken back goes to the end by itself.
+    readonly property var lastProviderActions: Metrics.mobileLayout ? providerActions.filter(action => action.id
+                                                                                                       === "delete") :
+                                                                      []
     property string providerActionsStatus: ""
     property bool canEditCollection: false
     readonly property string actionEntryId: routeContext.entryId
@@ -291,6 +348,7 @@ FocusScope {
             })
         }
         function onCapabilitySupportChanged(accountId) {
+            root.downloadSupportRevision += 1
             if (root.overflowOpen)
                 root.loadProviderActions()
         }
@@ -330,10 +388,23 @@ FocusScope {
     focus: true
 
     component DetailAction: ActionButton {
+        id: detailAction
         property string label: ""
         property bool primary: false
         property bool enabledButton: true
+        property bool starting: false
         signal activated
+
+        BusySpinner {
+            objectName: "detailActionSpinner"
+            visible: detailAction.starting && !root.shell?.startPanelVisible
+            anchors.left: parent.left
+            anchors.leftMargin: Metrics.scaled(14)
+            anchors.verticalCenter: parent.verticalCenter
+            width: Metrics.bodySizePx + 6
+            height: width
+            color: detailAction.foreground
+        }
 
         width: Math.min(actionRow.width, primary ? Math.min(Math.max(implicitWidth, Metrics.scaled(190)), Metrics.scaled(
                                                                 320)) : Math.min(Math.max(implicitWidth, Metrics.scaled(
@@ -350,8 +421,8 @@ FocusScope {
         property bool enabledButton: true
         signal activated
 
-        width: Metrics.controlHeightPx
-        height: width
+        width: Metrics.sheetMenus ? Math.max(48, Metrics.scaled(48)) : Metrics.controlHeightPx
+        height: Metrics.controlHeightPx
         chromeless: true
         selected: checked
         enabled: enabledButton
@@ -368,6 +439,16 @@ FocusScope {
         text: label
         kind: "flat"
         onClicked: activated()
+    }
+
+    component ProviderOption: MenuOption {
+        required property var modelData
+        readonly property string providerAction: String(modelData.id || "")
+        iconName: String(modelData.icon || "more_horiz")
+        label: String(modelData.label || "")
+        enabled: modelData.enabled !== false
+        Accessible.description: String(modelData.reason || "")
+        onActivated: root.runProviderAction(providerAction)
     }
 
     component DetailLink: FocusScope {
@@ -436,7 +517,11 @@ FocusScope {
             id: hover
         }
         MouseArea {
+            // A finger may miss the text a little, but never into the link above.
+            readonly property real slack: Math.max(0, (Metrics.touchTargetPx - link.height) / 2)
             anchors.fill: parent
+            anchors.topMargin: link.y > 0 ? 0 : -slack
+            anchors.bottomMargin: -slack
             hoverEnabled: true
             onClicked: link.activated()
         }
@@ -451,6 +536,12 @@ FocusScope {
         // On a chip because Back returned to it: the next Back keeps going.
         property bool returned: false
         readonly property bool hasRows: rows && rows.length > 0
+        // Under a finger a row of chips touches the next: the room between
+        // them belongs to their tap areas. 0 elsewhere.
+        readonly property int touchRowPx: Math.min(48, Metrics.touchTargetPx)
+        readonly property int marginPx: touchRowPx > 0 ? 12 : 17
+        // What a tap area adds above and below its chip.
+        readonly property int touchSlackPx: touchRowPx > 0 ? (touchRowPx - 32) / 2 : 0
         signal activated(var row, var value)
         signal leaveUp
         signal leaveDown
@@ -595,7 +686,7 @@ FocusScope {
         Surface {
             id: block
             width: parent.width
-            implicitHeight: metadataColumn.implicitHeight + 34
+            implicitHeight: metadataColumn.implicitHeight + (panel.marginPx - panel.touchSlackPx) * 2
             height: implicitHeight
             focused: panel.activeFocus
             hovered: panelHover.hovered
@@ -607,8 +698,9 @@ FocusScope {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.margins: 17
-                spacing: 12
+                anchors.margins: panel.marginPx
+                anchors.topMargin: panel.marginPx - panel.touchSlackPx
+                spacing: panel.touchRowPx > 0 ? 0 : 12
 
                 Repeater {
                     model: panel.rows
@@ -617,10 +709,14 @@ FocusScope {
                         required property int index
                         required property var modelData
                         Layout.fillWidth: true
-                        spacing: 16
+                        spacing: panel.touchRowPx > 0 ? 8 : 16
 
                         SecondaryText {
-                            Layout.preferredWidth: Math.min(104, Math.max(72, block.width * 0.1))
+                            Layout.preferredWidth: Math.min(104, Math.max(panel.touchRowPx > 0 ? 56 : 72, block.width
+                                                                          * 0.1))
+                            Layout.preferredHeight: Math.max(panel.touchRowPx, implicitHeight)
+                            Layout.alignment: panel.touchRowPx > 0 ? Qt.AlignTop : Qt.AlignVCenter
+                            verticalAlignment: Text.AlignVCenter
                             text: String(rowDelegate.modelData.label || "")
                             color: panel.browsing && panel.currentRow === rowDelegate.index ? Theme.textPrimary :
                                                                                               Theme.textMuted
@@ -633,24 +729,33 @@ FocusScope {
 
                         Flow {
                             Layout.fillWidth: true
-                            spacing: 8
+                            spacing: panel.touchRowPx > 0 ? 0 : 8
 
                             Repeater {
                                 model: rowDelegate.modelData.values || []
-                                delegate: MetadataChip {
+                                delegate: Item {
                                     id: chip
                                     required property int index
                                     required property var modelData
-                                    text: panel.chipText(modelData)
-                                    selected: panel.browsing && panel.currentRow === rowDelegate.index
-                                              && panel.currentChip === index
-                                    hovered: chipMouse.containsMouse
+                                    implicitWidth: chipLabel.implicitWidth + panel.touchSlackPx
+                                    implicitHeight: Math.max(panel.touchRowPx, chipLabel.implicitHeight)
+
+                                    MetadataChip {
+                                        id: chipLabel
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        height: Math.max(implicitHeight, panel.touchRowPx - panel.touchSlackPx * 2)
+                                        text: panel.chipText(chip.modelData)
+                                        textSizePx: panel.touchRowPx > 0 ? Metrics.bodySizePx : Metrics.metaSizePx
+                                        selected: panel.browsing && panel.currentRow === rowDelegate.index
+                                                  && panel.currentChip === chip.index
+                                        hovered: chipMouse.containsMouse
+                                    }
 
                                     MouseArea {
                                         id: chipMouse
                                         anchors.fill: parent
                                         hoverEnabled: true
-                                        onClicked: panel.activated(rowDelegate.modelData, modelData)
+                                        onClicked: panel.activated(rowDelegate.modelData, chip.modelData)
                                     }
                                 }
                             }
@@ -738,7 +843,6 @@ FocusScope {
             overflowOpen = false
             returnChip = ""
             Content.cancelDetailRequests()
-            App.cancelEpisodicPlaybackSelection()
         }
     }
 
@@ -1121,12 +1225,38 @@ FocusScope {
         })
     }
 
+    function runIssueAction(issue, play) {
+        const action = String(issue && issue.action || "")
+        if (action === "retry" && play)
+            App.retryPlay(pageItemId)
+        else if (action === "retry")
+            Providers.retryAccount(pageAccountId)
+        else if (action.length > 0 && shell)
+            shell.runPlayIssue(action, pageAccountId)
+    }
+
+    function playOtherCopy() {
+        const other = String(otherSource.itemId || "")
+        if (App.busy || other.length <= 0)
+            return
+        pressedAction = lookupOtherAction
+        // As in selectSource: the progress the page shows is where the other
+        // copy resumes.
+        if (hasProgress)
+            App.playItemIdFrom(other, Number(item.resumeTicks), Number(item.runtimeTicks))
+        else
+            App.playItemId(other, false)
+    }
+
     function closeSourcePicker() {
         sourcePickerOpen = false
         focusActionIndex(Math.max(0, orderedActions().indexOf(sourcePickerOpener || sourceAction)))
     }
 
     function selectSource(entry) {
+        if (App.busy)
+            return
+        pressedAction = sourcePickerOpener || sourceAction
         sourcePickerOpen = false
         const itemId = String(entry && entry.itemId || "")
         if (itemId.length <= 0)
@@ -1276,10 +1406,13 @@ FocusScope {
     }
 
     function orderedActions() {
-        return [primaryAction, restartAction, sourceAction, playedAction, favoriteAction, menuAction].filter(function (
-            action) {
-            return action.visible
-        })
+        const icons = [playedAction, favoriteAction, downloadAction, menuAction]
+        const longer = [restartAction, sourceAction]
+        return [lookupOtherAction, lookupFixAction, primaryAction].concat(Metrics.sheetMenus ? icons.concat(longer) :
+                                                                                               longer.concat(icons),
+                                                                          problemFixAction).filter(function (action) {
+                                                                              return action.visible
+                                                                          })
     }
 
     function focusActionIndex(index) {
@@ -1305,13 +1438,16 @@ FocusScope {
         let next = -1
         let nearestRow = Infinity
         let nearestColumn = Infinity
-        const center = current.x + current.width / 2
+        // Actions sit in more than one row container: compare page positions.
+        const from = current.mapToItem(root, 0, 0)
+        const center = from.x + current.width / 2
         for (let index = 0; index < actions.length; ++index) {
             const candidate = actions[index]
-            const rowDistance = (candidate.y - current.y) * delta
+            const at = candidate.mapToItem(root, 0, 0)
+            const rowDistance = (at.y - from.y) * delta
             if (rowDistance <= 1)
                 continue
-            const columnDistance = Math.abs(candidate.x + candidate.width / 2 - center)
+            const columnDistance = Math.abs(at.x + candidate.width / 2 - center)
             if (rowDistance < nearestRow - 1 || (Math.abs(rowDistance - nearestRow) <= 1 && columnDistance
                                                  < nearestColumn)) {
                 next = index
@@ -1323,8 +1459,9 @@ FocusScope {
     }
 
     function activatePrimary(fromStart) {
-        if (App.busy)
+        if (App.busy || lookupOnly)
             return
+        pressedAction = fromStart ? restartAction : primaryAction
         if (canPlayAlbum) {
             App.playModel(Content.detailSeasons, false)
             return
@@ -1353,13 +1490,23 @@ FocusScope {
         if (!showContextPlaybackActions)
             return
         App.playModel(Content.detailSeasons, shuffled === true)
-        overflowOpen = false
+        if (overflowOpen)
+            closeOverflow()
     }
 
     function toggleFavorite() {
         if (!item.movieId)
             return
         ItemState.setFavorite(item.movieId, !favoriteState)
+    }
+
+    // One version of one title needs no question; anything already under way opens where it
+    // can be paused, played or deleted.
+    function activateDownload() {
+        if (DownloadStatus.phase(downloadJob) === "" && downloadOptions.length === 1 && !downloadsEpisodes)
+            Downloads.start(String(item.movieId), downloadOptions[0], DownloadStatus.about(item))
+        else if (shell)
+            shell.openDownloads(String(item.movieId), downloadAction, false, item)
     }
 
     function togglePlayed() {
@@ -1378,6 +1525,8 @@ FocusScope {
             options.push(playAllOption, shuffleOption)
         if (canEditCollection)
             options.push(collectionEditorOption)
+        if (downloadAllOption.visible)
+            options.push(downloadAllOption)
         for (let index = 0; index < providerActionOptions.count; ++index) {
             const option = providerActionOptions.itemAt(index)
             if (option)
@@ -1392,6 +1541,11 @@ FocusScope {
             if (option)
                 options.push(option)
         }
+        for (let index = 0; index < lastProviderOptions.count; ++index) {
+            const option = lastProviderOptions.itemAt(index)
+            if (option)
+                options.push(option)
+        }
         return options.filter(option => option.enabled)
     }
 
@@ -1399,7 +1553,13 @@ FocusScope {
         const options = overflowOptions()
         overflowIndex = Math.max(0, Math.min(index, options.length - 1))
         focusZone = "overflow"
-        InputKeys.focus(options[overflowIndex])
+        const option = options[overflowIndex]
+        InputKeys.focus(option)
+        if (option) {
+            const top = option.mapToItem(menuColumn, 0, 0).y
+            overflowFlick.contentY = Math.max(0, Math.min(top, Math.max(overflowFlick.contentY, top + option.height
+                                                                        - overflowFlick.height)))
+        }
     }
 
     function updateOverflowAnchor() {
@@ -1411,32 +1571,40 @@ FocusScope {
         if (overflowOpen) {
             updateOverflowAnchor()
             Qt.callLater(function () {
-                focusOverflow(0)
+                if (overflowOpen)
+                    focusOverflow(0)
             })
         } else {
-            focusActionIndex(orderedActions().indexOf(menuAction))
+            closeOverflow()
         }
     }
 
-    function runProviderAction(actionId) {
+    // The keyboard goes back to the button that opened it, or its next press
+    // would choose from a menu nobody can see.
+    function closeOverflow() {
         overflowOpen = false
+        focusActionIndex(orderedActions().indexOf(menuAction))
+    }
+
+    function runProviderAction(actionId) {
+        closeOverflow()
         Sources.runItemAction(actionId, String(item.movieId || ""), typeText, actionContainer(), actionEntryId)
     }
 
     function openCollectionEditor() {
-        overflowOpen = false
+        closeOverflow()
         if (shell)
             shell.openCollectionEditor(String(item.movieId || ""), titleText)
     }
 
     function openMediaInfo() {
-        overflowOpen = false
+        closeOverflow()
         if (shell)
             shell.openMediaInfo(item)
     }
 
     function openExternalUrl(url) {
-        overflowOpen = false
+        closeOverflow()
         const target = String(url || "").trim()
         if (!Platform.isTV && target.toLowerCase().indexOf("https://") === 0)
             Qt.openUrlExternally(target)
@@ -1606,13 +1774,15 @@ FocusScope {
         } else if (focusZone === "similar") {
             similarRow.activate()
         } else if (focusZone === "overflow") {
-            const option = overflowOptions()[overflowIndex]
+            const option = overflowOpen ? overflowOptions()[overflowIndex] : null
             if (option === playAllOption)
                 playDetailContext(false)
             else if (option === shuffleOption)
                 playDetailContext(true)
             else if (option === collectionEditorOption)
                 openCollectionEditor()
+            else if (option === downloadAllOption)
+                downloadAllOption.activated()
             else if (option === mediaInfoOption)
                 openMediaInfo()
             else if (option === letterboxdOption)
@@ -1627,10 +1797,18 @@ FocusScope {
                 togglePlayed()
             else if (action === favoriteAction)
                 toggleFavorite()
+            else if (action === downloadAction)
+                activateDownload()
             else if (action === menuAction)
                 toggleOverflow()
             else if (action === restartAction)
                 activatePrimary(true)
+            else if (action === lookupFixAction)
+                runIssueAction(lookupAccountIssue, false)
+            else if (action === lookupOtherAction)
+                playOtherCopy()
+            else if (action === problemFixAction)
+                runIssueAction(playProblem && playProblem.issue, true)
             else
                 activatePrimary(false)
         }
@@ -2175,76 +2353,201 @@ FocusScope {
                         }
                     }
 
+                    // A title its source only lists: why there is no Play,
+                    // and what can be done instead.
+                    ColumnLayout {
+                        objectName: "detailLookupReason"
+                        Layout.fillWidth: true
+                        Layout.topMargin: root.compactEpisodicDetail ? 8 : 18
+                        visible: root.lookupOnly
+                        spacing: Metrics.scaled(12)
+
+                        IssueLine {
+                            objectName: "detailLookupIssue"
+                            Layout.fillWidth: true
+                            issue: root.lookupLine
+                            inline: false
+                        }
+
+                        IssueLine {
+                            objectName: "detailLookupAccountIssue"
+                            Layout.fillWidth: true
+                            visible: root.lookupAccountIssue !== null
+                            issue: root.lookupAccountIssue || ({})
+                            inline: false
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: Metrics.scaled(10)
+                            visible: lookupFixAction.visible || lookupOtherAction.visible
+
+                            DetailAction {
+                                id: lookupOtherAction
+                                objectName: "detailLookupOtherSource"
+                                iconName: starting ? "" : "play_arrow"
+                                label: "Play from " + String(root.otherSource.name || "")
+                                primary: true
+                                visible: root.lookupOnly && String(root.otherSource.itemId || "").length > 0
+                                enabledButton: visible && !App.busy
+                                starting: root.playStarting && root.pressedAction === lookupOtherAction
+                                focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
+                                       && Metrics.keyboardFocusActive && visible
+                                onActivated: root.playOtherCopy()
+                            }
+
+                            DetailAction {
+                                id: lookupFixAction
+                                objectName: "detailLookupAction"
+                                label: String(root.lookupAccountIssue && root.lookupAccountIssue.actionLabel || "")
+                                primary: !lookupOtherAction.visible
+                                visible: root.lookupOnly && String(root.lookupAccountIssue
+                                                                   && root.lookupAccountIssue.action || "").length > 0
+                                focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
+                                       && Metrics.keyboardFocusActive && visible && !lookupOtherAction.visible
+                                onActivated: root.runIssueAction(root.lookupAccountIssue, false)
+                            }
+                        }
+                    }
+
                     Flow {
                         id: actionRow
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        Layout.topMargin: root.compactEpisodicDetail ? 8 : 18
+                        Layout.topMargin: root.lookupOnly ? 4 : root.compactEpisodicDetail ? 8 : 18
                         spacing: Metrics.scaled(10)
 
-                        DetailAction {
-                            id: primaryAction
-                            captionObjectName: root.routeActive ? "detailPrimaryCaption" : ""
-                            iconName: "play_arrow"
-                            label: root.primaryLabel()
-                            primary: true
-                            visible: root.showPrimaryAction
-                            enabledButton: root.showPrimaryAction && !App.busy
-                            // Cold route activation can select Play before it is
-                            // enabled. Keep its local focus aligned with the
-                            // action Enter will activate once loading finishes.
-                            focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
-                                   && Metrics.keyboardFocusActive && enabled
-                            onActivated: root.activatePrimary(false)
+                        // On a phone the icons stand beside Play, or under it
+                        // where it has no room, and the longer actions last.
+                        Flow {
+                            id: playLine
+                            readonly property real besideIcons: width - iconActions.width - spacing
+                            width: Metrics.sheetMenus ? actionRow.width : primaryAction.width
+                            spacing: actionRow.spacing
+
+                            DetailAction {
+                                id: primaryAction
+                                Binding on width {
+                                    when: Metrics.sheetMenus
+                                    value: playLine.besideIcons >= primaryAction.implicitWidth ? playLine.besideIcons :
+                                                                                                 playLine.width
+                                }
+                                captionObjectName: root.routeActive ? "detailPrimaryCaption" : ""
+                                objectName: "detailPrimaryAction"
+                                iconName: starting ? "" : "play_arrow"
+                                label: root.primaryLabel()
+                                primary: true
+                                visible: root.showPrimaryAction && !root.lookupOnly
+                                enabledButton: visible && !App.busy
+                                starting: root.playStarting && root.pressedAction === primaryAction
+                                // Cold route activation can select Play before it is
+                                // enabled. Keep its local focus aligned with the
+                                // action Enter will activate once loading finishes.
+                                focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
+                                       && Metrics.keyboardFocusActive && enabled
+                                onActivated: root.activatePrimary(false)
+                            }
                         }
 
                         DetailAction {
                             id: restartAction
-                            iconName: "replay"
+                            objectName: "detailRestartAction"
+                            iconName: starting ? "" : "replay"
                             label: "Start from beginning"
-                            visible: !root.canPlayEpisodicContainer && root.showPrimaryAction && root.hasProgress
+                            visible: !root.canPlayEpisodicContainer && root.showPrimaryAction && root.hasProgress &&
+                                     !root.lookupOnly
                             enabledButton: visible && !App.busy
+                            starting: root.playStarting && root.pressedAction === restartAction
                             onActivated: root.activatePrimary(true)
                         }
 
                         DetailAction {
                             id: sourceAction
                             objectName: "detailSourceAction"
-                            iconName: "dns"
+                            iconName: starting ? "" : "dns"
+                            starting: root.playStarting && root.pressedAction === sourceAction
                             label: root.sourceEntries.length > 0 ? "Play from " + root.sourceEntries[0].label : ""
                             visible: root.chooseSource && root.showPrimaryAction
                             enabledButton: visible && !App.busy
                             onActivated: root.openSourcePicker(false, sourceAction)
                         }
 
-                        IconAction {
-                            id: playedAction
-                            objectName: "detailPlayedAction"
-                            iconName: root.playedState ? "visibility" : "visibility_off"
-                            label: root.playedState ? "Mark unwatched" : "Mark watched"
-                            checked: root.playedState
-                            visible: root.canMarkWatched && String(root.item.movieId || "").length > 0
-                            enabledButton: visible && Boolean(root.item.movieId)
-                            onActivated: root.togglePlayed()
+                        // One piece, so that none of them wraps alone.
+                        Row {
+                            id: iconActions
+                            parent: Metrics.sheetMenus ? playLine : actionRow
+                            spacing: Metrics.sheetMenus ? 0 : actionRow.spacing
+
+                            IconAction {
+                                id: playedAction
+                                objectName: "detailPlayedAction"
+                                iconName: root.playedState ? "visibility" : "visibility_off"
+                                label: root.playedState ? "Mark unwatched" : "Mark watched"
+                                checked: root.playedState
+                                visible: root.canMarkWatched && String(root.item.movieId || "").length > 0
+                                enabledButton: visible && Boolean(root.item.movieId)
+                                onActivated: root.togglePlayed()
+                            }
+
+                            IconAction {
+                                id: favoriteAction
+                                iconName: root.favoriteState ? "favorite" : "favorite_border"
+                                label: root.favoriteState ? "Remove favourite" : "Add favourite"
+                                checked: root.favoriteState
+                                enabledButton: Boolean(root.item.movieId)
+                                onActivated: root.toggleFavorite()
+                            }
+
+                            IconAction {
+                                id: downloadAction
+                                objectName: "detailDownloadAction"
+                                iconName: DownloadStatus.icon(root.downloadJob)
+                                label: root.item.itemType === "Season" ? "Download season" : DownloadStatus.label(
+                                                                             root.downloadJob)
+                                checked: DownloadStatus.phase(root.downloadJob) === "done"
+                                Binding on iconColor {
+                                    when: DownloadStatus.phase(root.downloadJob) === "failed"
+                                    value: Theme.errorText
+                                }
+                                visible: root.showDownload
+                                onActivated: root.activateDownload()
+                            }
+
+                            IconAction {
+                                id: menuAction
+                                iconName: "menu"
+                                label: "More"
+                                checked: root.overflowOpen
+                                visible: String(root.item.movieId || "").length > 0
+                                enabledButton: Boolean(root.item.movieId)
+                                onActivated: root.toggleOverflow()
+                            }
+                        }
+                    }
+
+                    // The last Play of this title that could not start, and
+                    // its fix under it, until it no longer holds.
+                    ColumnLayout {
+                        objectName: "detailPlayProblem"
+                        Layout.fillWidth: true
+                        visible: root.playProblem !== null && !root.lookupOnly
+                        spacing: Metrics.scaled(10)
+
+                        IssueLine {
+                            objectName: "detailPlayProblemIssue"
+                            Layout.fillWidth: true
+                            issue: root.playProblemLine
+                            inline: true
                         }
 
-                        IconAction {
-                            id: favoriteAction
-                            iconName: root.favoriteState ? "favorite" : "favorite_border"
-                            label: root.favoriteState ? "Remove favourite" : "Add favourite"
-                            checked: root.favoriteState
-                            enabledButton: Boolean(root.item.movieId)
-                            onActivated: root.toggleFavorite()
-                        }
-
-                        IconAction {
-                            id: menuAction
-                            iconName: "menu"
-                            label: "More"
-                            checked: root.overflowOpen
-                            visible: String(root.item.movieId || "").length > 0
-                            enabledButton: Boolean(root.item.movieId)
-                            onActivated: root.toggleOverflow()
+                        DetailAction {
+                            id: problemFixAction
+                            objectName: "detailPlayProblemAction"
+                            label: String(root.playProblemLine.actionLabel || "")
+                            visible: root.playProblem !== null && !root.lookupOnly && String(
+                                         root.playProblemLine.action || "").length > 0
+                            enabledButton: visible && !App.busy
+                            onActivated: root.runIssueAction(root.playProblem.issue, true)
                         }
                     }
 
@@ -2672,6 +2975,10 @@ FocusScope {
                                         width: trackListArea.width
                                         height: albumTracksItem.rowHeight
                                         item: trackItem
+                                        downloadMark: root.shell && root.shell.downloadMark ? root.shell.downloadMark(
+                                                                                                  trackItem
+                                                                                                  && trackItem.movieId) :
+                                                                                              ""
                                         kind: "square"
                                         leadingText: inWindow ? root.trackNumberText(trackItem, trackIndex) : ""
                                         leadingWidth: root.albumHasMultipleDiscs ? Metrics.scaled(40) : Metrics.scaled(
@@ -2799,6 +3106,10 @@ FocusScope {
                 }
             }
         }
+
+        TouchScroll {
+            view: detailsFlick
+        }
     }
 
     TechnicalDetailsBar {
@@ -2817,10 +3128,7 @@ FocusScope {
         anchors.fill: parent
         visible: root.overflowOpen
         z: 39
-        onClicked: {
-            root.overflowOpen = false
-            root.focusActionIndex(root.orderedActions().indexOf(menuAction))
-        }
+        onClicked: root.closeOverflow()
     }
 
     PopupMenuPanel {
@@ -2832,86 +3140,119 @@ FocusScope {
         open: root.overflowOpen
         openHeight: menuColumn.implicitHeight + Metrics.scaled(14)
         z: 40
+        scroller: overflowFlick
+        onSheetDismissed: root.closeOverflow()
 
-        Column {
-            id: menuColumn
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
+        // Large text in a short window makes more menu than a sheet can show.
+        Flickable {
+            id: overflowFlick
+            objectName: "detailOverflowScroller"
+            anchors.fill: parent
             anchors.margins: Metrics.scaled(7)
+            contentHeight: menuColumn.implicitHeight
+            interactive: contentHeight > height
+            clip: interactive
 
-            MenuOption {
-                id: playAllOption
-                visible: root.showContextPlaybackActions
-                iconName: "play_arrow"
-                label: "Play all"
-                onActivated: root.playDetailContext(false)
+            TouchScroll {
+                view: overflowFlick
             }
 
-            MenuOption {
-                id: shuffleOption
-                visible: root.showContextPlaybackActions
-                iconName: "shuffle"
-                label: "Shuffle play"
-                onActivated: root.playDetailContext(true)
-            }
+            Column {
+                id: menuColumn
+                width: overflowFlick.width
 
-            MenuOption {
-                id: collectionEditorOption
-                visible: root.canEditCollection
-                iconName: "edit"
-                label: "Manage entries"
-                onActivated: root.openCollectionEditor()
-            }
-            AppText {
-                width: parent.width
-                visible: root.providerActionsStatus.length > 0
-                text: root.providerActionsStatus
-                color: Theme.textSecondary
-                font.pixelSize: Metrics.bodySizePx
-                wrapMode: Text.WordWrap
-            }
-            Repeater {
-                id: providerActionOptions
-                model: root.overflowOpen ? root.providerActions : []
-
-                delegate: MenuOption {
-                    required property var modelData
-                    readonly property string providerAction: String(modelData.id || "")
-                    iconName: String(modelData.icon || "more_horiz")
-                    label: String(modelData.label || "")
-                    enabled: modelData.enabled !== false
-                    Accessible.description: String(modelData.reason || "")
-                    onActivated: root.runProviderAction(providerAction)
+                MenuOption {
+                    id: playAllOption
+                    visible: root.showContextPlaybackActions
+                    iconName: "play_arrow"
+                    label: "Play all"
+                    onActivated: root.playDetailContext(false)
                 }
-            }
 
-            MenuOption {
-                id: mediaInfoOption
-                visible: root.mediaInfoAvailable
-                iconName: "info"
-                label: "Media info"
-                onActivated: root.openMediaInfo()
-            }
+                MenuOption {
+                    id: shuffleOption
+                    visible: root.showContextPlaybackActions
+                    iconName: "shuffle"
+                    label: "Shuffle play"
+                    onActivated: root.playDetailContext(true)
+                }
 
-            MenuOption {
-                id: letterboxdOption
-                visible: root.showLetterboxdAction
-                iconName: "open_in_new"
-                label: "Open in Letterboxd"
-                onActivated: root.openLetterboxd()
-            }
+                MenuOption {
+                    id: collectionEditorOption
+                    visible: root.canEditCollection
+                    iconName: "edit"
+                    label: "Manage entries"
+                    onActivated: root.openCollectionEditor()
+                }
+                MenuOption {
+                    id: downloadAllOption
+                    objectName: "detailDownloadAllAction"
+                    enabled: visible
+                    visible: root.item.itemType === "Series" && root.downloadOptions.length > 0
+                    iconName: "download"
+                    label: "Download all episodes…"
+                    onActivated: {
+                        root.closeOverflow()
+                        root.activateDownload()
+                    }
+                }
+                AppText {
+                    width: parent.width
+                    visible: root.providerActionsStatus.length > 0
+                    text: root.providerActionsStatus
+                    color: Theme.textSecondary
+                    font.pixelSize: Metrics.bodySizePx
+                    wrapMode: Text.WordWrap
+                }
+                Repeater {
+                    id: providerActionOptions
+                    model: root.overflowOpen ? root.providerActions.filter(action => !root.lastProviderActions.includes(
+                                                                                         action)) : []
+                    delegate: ProviderOption {}
+                }
 
-            Repeater {
-                id: externalLinkOptions
-                model: root.externalLinks
+                MenuOption {
+                    id: mediaInfoOption
+                    visible: root.mediaInfoAvailable
+                    iconName: "info"
+                    label: "Media info"
+                    onActivated: root.openMediaInfo()
+                }
 
-                delegate: MenuOption {
-                    required property var modelData
-                    externalUrl: String(modelData.url || "")
+                MenuOption {
+                    id: letterboxdOption
+                    visible: root.showLetterboxdAction
                     iconName: "open_in_new"
-                    label: "Open in " + String(modelData.name || "")
-                    onActivated: root.openExternalUrl(externalUrl)
+                    label: "Open in Letterboxd"
+                    onActivated: root.openLetterboxd()
+                }
+
+                Repeater {
+                    id: externalLinkOptions
+                    model: root.externalLinks
+
+                    delegate: MenuOption {
+                        required property var modelData
+                        externalUrl: String(modelData.url || "")
+                        iconName: "open_in_new"
+                        label: "Open in " + String(modelData.name || "")
+                        onActivated: root.openExternalUrl(externalUrl)
+                    }
+                }
+
+                Rectangle {
+                    objectName: "detailOverflowSeparator"
+                    width: parent.width
+                    height: 1
+                    visible: root.lastProviderActions.length > 0
+                    color: Theme.border
+                }
+                Repeater {
+                    id: lastProviderOptions
+                    model: root.overflowOpen ? root.lastProviderActions : []
+                    delegate: ProviderOption {
+                        destructive: true
+                    }
                 }
             }
         }

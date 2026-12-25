@@ -184,7 +184,7 @@ public final class LocalMediaPlaybackService extends Service {
                 control(6, position);
             }
         }, MAIN);
-        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        Intent launch = SpoolActivity.launchIntent(this);
         if (launch != null)
             session.setSessionActivity(PendingIntent.getActivity(this, 0, launch, pendingIntentFlags()));
         IntentFilter noisy = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
