@@ -27,6 +27,10 @@ leave it at 0 for automatic selection. The full run covers each profile,
 then each non-link cause in isolation. Repeat `--profile` and `--cause`
 to run a different cross product. The default job limit is four, maximum six.
 
+With `--spool`, a case is only `ok` if the screen was right as well. It is
+`clock-went-back` when the clock jumped back without a seek, and `wrong-sign`
+when a stall longer than a second had no Buffering sign, or a hiccup did.
+
 The quick set watches each case for nine seconds. The full set watches for
 18 seconds, extended to 26 on the train. Use `--seconds` to override this,
 including cutting a trace short. Exit 77 indicates missing prerequisites,

@@ -11,9 +11,11 @@ void PlaybackPositionTracker::reset(double startSeconds)
     const double start = std::isfinite(startSeconds) ? qMax(0.0, startSeconds) : 0.0;
     m_confirmedSeconds = m_positionSeconds = start;
     m_durationSeconds = 0.0;
-    m_issuedSeeks = 0;
-    m_settledSeeks = 0;
+    // The count goes on, so a late answer cannot pass for a newer seek's.
+    m_startedSeeks = m_settledSeeks = m_issuedSeeks;
     m_hasMpvPosition = false;
+    m_played = start <= 0.0;
+    m_sought = false;
     m_positionClock.invalidate();
 }
 
@@ -72,14 +74,14 @@ void PlaybackPositionTracker::beginSeek(double targetSeconds)
 {
     ++m_issuedSeeks;
     m_positionSeconds = clamp(targetSeconds);
-    m_hasMpvPosition = false;
+    expectNewPosition();
     m_positionClock.invalidate();
 }
 
 void PlaybackPositionTracker::beginBlindSeek()
 {
     ++m_issuedSeeks;
-    m_hasMpvPosition = false;
+    expectNewPosition();
     m_positionClock.invalidate();
 }
 
@@ -90,14 +92,19 @@ void PlaybackPositionTracker::replaceSeek(double targetSeconds)
         return;
     }
     m_positionSeconds = clamp(targetSeconds);
-    m_hasMpvPosition = false;
+    expectNewPosition();
     m_positionClock.invalidate();
+}
+
+void PlaybackPositionTracker::expectNewPosition()
+{
+    m_hasMpvPosition = m_played = false;
+    m_sought = true;
 }
 
 void PlaybackPositionTracker::settleSeek()
 {
-    if (seekInFlight())
-        ++m_settledSeeks;
+    m_settledSeeks = qMax(m_settledSeeks, m_startedSeeks);
 }
 
 void PlaybackPositionTracker::abandonSeeks()
@@ -116,6 +123,7 @@ bool PlaybackPositionTracker::update(double seconds)
         return false;
 
     const double clamped = clamp(seconds);
+    m_played |= !m_sought || (m_hasMpvPosition && clamped > m_positionSeconds);
     m_hasMpvPosition = true;
     m_positionClock.restart();
     const bool changed = std::abs(m_positionSeconds - clamped) >= 0.05;

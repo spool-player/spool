@@ -79,6 +79,11 @@ namespace {
     // A pause lands a little after it was asked for. Positions this close are
     // the same pause.
     constexpr double kSamePauseSeconds = 0.5;
+    constexpr qint64 kStallMemoryMs = 120'000;
+    // What a seek to the end leaves to play, and the shortest film it is taken
+    // off. mpv ends a file once the last of its sound is buffered, 0.4 s early.
+    constexpr double kEndMarginSeconds = 0.6;
+    constexpr double kEndMarginFilmSeconds = 5.0;
 
     int mpvLogLevelRank(const QByteArray& level)
     {
@@ -221,6 +226,7 @@ namespace {
     constexpr uint64_t kDemuxerUsageReply = 0x6475000000000000ULL;
     constexpr uint64_t kColorDiagnosticReply = 0x636f000000000000ULL;
     constexpr uint64_t kFullscreenSetReply = 0x6673000000000000ULL;
+    constexpr uint64_t kSeekReply = 0x736b000000000000ULL;
     constexpr uint64_t kQueuedSetReply = 0x7173000000000000ULL;
     constexpr uint64_t kFullscreenObservation = 0x666f000000000000ULL;
     constexpr uint64_t kOutputDiagnosticObservation = 0x6f64000000000000ULL;
@@ -649,6 +655,8 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         m_renderStrainReported = true;
         emit renderQualityStrained(m_outputDroppedFrames + m_delayedFrames);
     });
+    m_bufferingNoticeTimer.setSingleShot(true);
+    connect(&m_bufferingNoticeTimer, &QTimer::timeout, this, &PlayerController::playbackStateChanged);
     connect(&m_backGuardTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive || m_backAllowed)
             return;
@@ -663,6 +671,14 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     connect(&m_seekWatchdogTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive || !(m_seeking || m_positionTracker.seekInFlight()))
             return;
+
+        // Still on its way: the place it goes to has no data yet. With data
+        // there and the film paused, mpv may only finish it on resuming, as it
+        // does at the very start of a film, and a group waits for us to be done.
+        if (m_mpvSeeking && !(m_paused && m_networkBufferSeconds > 0)) {
+            m_seekWatchdogTimer.start();
+            return;
+        }
 
         // mpv coalesces seeks queued in the same iteration into one restart, so
         // a seek can be waiting for a confirmation that will never arrive. Give
@@ -1873,9 +1889,7 @@ void PlayerController::losePicture()
     m_picture = again ? Picture::Retried : Picture::None;
     qWarning() << "player: the film lost its picture; starting it anew=" << again;
     const QString itemId = m_session.itemId;
-    const qint64 positionTicks = m_session.live ? 0
-        : m_fileLoaded                          ? playbackPositionTicks(m_positionTracker.confirmedPosition())
-                                                : m_session.startTimeTicks;
+    const qint64 positionTicks = m_session.live ? 0 : m_fileLoaded ? resumeTicks() : m_session.startTimeTicks;
     const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
     const bool paused = mpvPauseRequestPending() ? m_pauseCommandTarget : m_paused;
     const quint64 generation = m_mpvEventGeneration;
@@ -2108,7 +2122,7 @@ void PlayerController::playSession(
     m_seekable = false;
     m_seekDispatchReady = false;
     m_buffering = false;
-    m_seeking = false;
+    m_seeking = m_mpvSeeking = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_initialSubtitleAdds = 0;
@@ -2521,7 +2535,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     m_pendingSeekFlags.clear();
     m_initialTrackSelectionPending = false;
     m_initialSubtitleAdds = 0;
-    m_seeking = false;
+    m_seeking = m_mpvSeeking = false;
     m_buffering = false;
     m_errorText.clear();
     if (secondarySubtitleIndex() > 0)
@@ -3172,7 +3186,8 @@ void PlayerController::stepChapter(int delta)
     setSegmentPrompt({});
     updateUiPositionTimer();
     m_seekWatchdogTimer.start();
-    if (mpvCommand({ QByteArrayLiteral("add"), QByteArrayLiteral("chapter"), QByteArray::number(delta) }))
+    if (mpvCommand({ QByteArrayLiteral("add"), QByteArrayLiteral("chapter"), QByteArray::number(delta) },
+            kSeekReply | m_positionTracker.issuedSeeks()))
         return;
     m_seekWatchdogTimer.stop();
     m_positionTracker.abandonSeeks();
@@ -4071,6 +4086,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
 
     const auto session = m_session;
     const auto generation = m_playGeneration;
+    const qint64 retryTicks = resumeTicks();
     const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
     const bool codecFailure
         = failed && PlaybackFailurePolicy::isRetryableCodecFailure(session.playMethod, !m_fileLoaded, m_mpvEndError);
@@ -4118,7 +4134,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     // Synchronous load rejection, startup errors and a stream breaking after
     // FILE_LOADED all finish here. A stop handler may already have replaced us.
     if (failed && generation == m_playGeneration)
-        emit playbackLoadFailed(session.itemId, positionTicks, m_errorText, codecFailure, session.audioStreamIndex,
+        emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, session.audioStreamIndex,
             session.subtitleStreamIndex, retryMute);
 }
 
@@ -4168,7 +4184,7 @@ void PlayerController::resetPlaybackUiState()
     m_paused = false;
     m_pauseCommandState.clear();
     m_buffering = false;
-    m_seeking = false;
+    m_seeking = m_mpvSeeking = false;
     m_seekable = false;
     m_scrubbing = false;
     m_pendingSeek = false;
@@ -4219,7 +4235,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     if (!m_sessionActive)
         return false;
 
-    const double clampedTarget = clampedPosition(targetSeconds);
+    const double clampedTarget = reachablePosition(targetSeconds);
     // A keyframe seek can land before its requested target. Use the settled
     // position to decide which segments the viewer is replaying.
     const double seekFrom = m_segmentSeekFrom.value_or(m_positionTracker.position());
@@ -4261,7 +4277,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_seekWatchdogTimer.start();
-    if (mpvCommand(buildSeekCommand(clampedTarget, flags)))
+    if (mpvCommand(buildSeekCommand(clampedTarget, flags), kSeekReply | m_positionTracker.issuedSeeks()))
         return true;
 
     m_seeking = false;
@@ -4293,7 +4309,7 @@ void PlayerController::flushPendingSeek()
     m_pendingSeekFlags.clear();
     m_seekWatchdogTimer.start();
     qInfo() << "player: dispatching deferred seek target=" << target << "flags=" << flags;
-    if (mpvCommand(buildSeekCommand(target, flags)))
+    if (mpvCommand(buildSeekCommand(target, flags), kSeekReply | m_positionTracker.issuedSeeks()))
         return;
 
     m_seeking = false;
@@ -4326,6 +4342,9 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         const auto *start = static_cast<mpv_event_start_file *>(event->data);
         const qint64 entryId = start ? start->playlist_entry_id : -1;
         postMpvEvent(generation, [this, entryId] {
+            // Every way an entry begins comes through here: what the last one
+            // went through says nothing about this one.
+            m_lastStall.invalidate();
             if (m_localPlaylist)
                 beginLocalEntry(entryId);
         });
@@ -4415,11 +4434,16 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         break;
     case MPV_EVENT_SEEK:
         postMpvEvent(generation, [this]() {
+            m_lastStall.invalidate();
+            m_positionTracker.seekStarted();
             // A command forwarded to mpv can seek without a Spool target.
             if (!m_segmentSeekFrom && m_positionTracker.hasPlaybackPosition()) {
                 m_segmentSeekFrom = m_positionTracker.position();
                 setSegmentPrompt({});
             }
+            // The seek to a start position is part of loading the file.
+            if (m_seekDispatchReady)
+                m_positionTracker.expectNewPosition();
         });
         break;
     case MPV_EVENT_SET_PROPERTY_REPLY: {
@@ -4503,6 +4527,11 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 if (m_initialTrackSelectionPending && m_initialSubtitleAdds > 0 && --m_initialSubtitleAdds == 0)
                     requestInitialTrackList();
             });
+            break;
+        }
+        if ((event->reply_userdata & kMpvReplyKindMask) == kSeekReply) {
+            const quint64 seek = event->reply_userdata & kMpvReplySerialMask;
+            postMpvEvent(generation, [this, seek] { m_positionTracker.seekQueued(seek); });
             break;
         }
         if ((event->reply_userdata & kMpvReplyKindMask) != kTransportLoadReply)
@@ -4734,6 +4763,16 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const bool buffering = *static_cast<int *>(property->data);
             postMpvEvent(generation, [this, buffering]() {
                 m_buffering = buffering;
+                if (buffering) {
+                    // A link that runs dry again so soon is too slow for the
+                    // film: gathering more stops it far less often for the same
+                    // total wait. The first stop is mostly a start or a seek,
+                    // and gathering more there only delays it.
+                    const bool again = m_lastStall.isValid() && m_lastStall.elapsed() < kStallMemoryMs;
+                    if (auto *handle = m_mpvLifecycle.handle())
+                        setAsyncMpvProperty(handle, "cache-pause-wait", again ? "4" : "1");
+                    m_lastStall.start();
+                }
                 notifyPlaybackStateChanged();
             });
         } else if (strcmp(property->name, "vo-delayed-frame-count") == 0 && property->format == MPV_FORMAT_INT64) {
@@ -4778,7 +4817,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         } else if (strcmp(property->name, "seeking") == 0 && property->format == MPV_FORMAT_FLAG) {
             const bool seeking = *static_cast<int *>(property->data);
             postMpvEvent(generation, [this, seeking]() {
-                m_seeking = seeking;
+                m_seeking = m_mpvSeeking = seeking;
                 // mpv can clear this before it restarts playback. The seek is
                 // not settled until the restart, so the watchdog stays armed.
                 if (m_seeking || m_positionTracker.seekInFlight())
@@ -4961,8 +5000,9 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             m_mpvEndError = endFileError;
             if (m_localPlaylist) {
                 if (endFileReason != MPV_END_FILE_REASON_REDIRECT) {
-                    const bool completed = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason,
-                                               m_positionTracker.position(), m_positionTracker.duration())
+                    const bool completed
+                        = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason, m_positionTracker.position(),
+                              m_positionTracker.duration(), playedSinceSeek())
                         == PlaybackFailurePolicy::FileEnd::Completed;
                     if (failed) {
                         const auto message = localPlaybackProblem(endFileError, m_session.url);
@@ -4994,15 +5034,15 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const double positionSeconds = m_positionTracker.position();
             const double durationSeconds = m_positionTracker.duration();
             const bool live = m_session.live;
-            const auto fileEnd = live
-                ? PlaybackFailurePolicy::classifyLiveFileEnd(failed, endFileReason)
-                : PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason, positionSeconds, durationSeconds);
+            const auto fileEnd = live ? PlaybackFailurePolicy::classifyLiveFileEnd(failed, endFileReason)
+                                      : PlaybackFailurePolicy::classifyFileEnd(
+                                            failed, endFileReason, positionSeconds, durationSeconds, playedSinceSeek());
             const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
             const bool interrupted = fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted;
             qInfo() << "player: end file (main thread) failed=" << failed << "completed=" << completed
                     << "interrupted=" << interrupted << "position=" << positionSeconds << "duration=" << durationSeconds
-                    << "sessionActive=" << m_sessionActive << "reason=" << endFileReason
-                    << endFileReasonName(endFileReason) << "error=" << endFileError
+                    << "played=" << playedSinceSeek() << "sessionActive=" << m_sessionActive
+                    << "reason=" << endFileReason << endFileReasonName(endFileReason) << "error=" << endFileError
                     << (endFileError < 0 ? mpv_error_string(endFileError) : "");
             if (failed) {
                 m_errorText
@@ -5012,8 +5052,9 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 qWarning() << "player: playback failed method=" << m_session.playMethod
                            << "url=" << sanitizedDiagnosticUrl(m_session.url);
             }
+            const qint64 interruptedTicks = resumeTicks();
+            const bool paused = mpvPauseRequestPending() ? m_pauseCommandTarget : m_paused;
             const QString failedItemId = m_session.itemId;
-            const qint64 failedPositionTicks = playbackPositionTicks(m_positionTracker.confirmedPosition());
             const double startSeconds = static_cast<double>(m_session.startTimeTicks) / 10000000.0;
             // playbackStopped may synchronously start the successor. Schedule
             // against the ending core before emitting it, never its replacement.
@@ -5024,8 +5065,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 return;
             if (interrupted) {
                 // A live stream rejoins at its live edge, never a position.
-                emit playbackInterrupted(failedItemId, live ? 0 : failedPositionTicks,
-                    PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute, false);
+                emit playbackInterrupted(failedItemId, live ? 0 : interruptedTicks,
+                    PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute, paused);
             }
         });
         if (playlistHook)
@@ -5069,7 +5110,27 @@ void PlayerController::notifyPlaybackStateChanged()
     // sample. Seek gestures already publish their optimistic target directly.
     if (wasAdvancing && !m_uiPositionTimer.isActive() && !m_positionTracker.seekInFlight())
         notifyPositionChanged();
+    // A seek is given longer: the viewer asked for it and expects a moment.
+    const bool waiting = m_buffering || m_seeking;
+    if (waiting && !m_waitingForData)
+        m_bufferingNoticeTimer.start(m_buffering ? 500 : 1500);
+    m_waitingForData = waiting;
     emit playbackStateChanged();
+}
+
+bool PlayerController::playedSinceSeek() const
+{
+    // The last moment of a file may pass between two reports of the clock, and
+    // a clip too short to keep one is taken at its word.
+    return m_positionTracker.played() || m_positionTracker.duration() < kEndMarginFilmSeconds
+        || (positionAdvancing() && m_positionTracker.sampleAgeMs() >= 50);
+}
+
+qint64 PlayerController::resumeTicks() const
+{
+    // A viewer who had just sought somewhere wants to be there.
+    return playbackPositionTicks(
+        playedSinceSeek() ? m_positionTracker.confirmedPosition() : m_positionTracker.position());
 }
 
 bool PlayerController::positionAdvancing() const
@@ -5083,6 +5144,8 @@ void PlayerController::updateUiPositionTimer()
     if (!positionAdvancing()) {
         m_uiPositionTimer.stop();
     } else if (!m_uiPositionTimer.isActive()) {
+        // The clock goes on from where it stood, not from when it stopped.
+        m_positionTracker.update(m_positionTracker.position());
         m_uiPositionTimer.start();
     }
 }
@@ -5090,6 +5153,18 @@ void PlayerController::updateUiPositionTimer()
 double PlayerController::clampedPosition(double seconds) const
 {
     return m_positionTracker.clamp(seconds);
+}
+
+double PlayerController::reachablePosition(double seconds) const
+{
+    // Going to the very end leaves a moment to play: an end counts only when
+    // something played before it, or a lost connection would look the same.
+    const double target = clampedPosition(seconds);
+    const double duration = m_positionTracker.duration();
+    if (m_session.live || duration < kEndMarginFilmSeconds)
+        return target;
+    return qMin(
+        target, qMax(m_positionTracker.position(), duration - kEndMarginSeconds * qMax(1.0, effectivePlaybackSpeed())));
 }
 
 double PlayerController::seekAnchorPosition()

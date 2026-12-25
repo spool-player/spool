@@ -34,6 +34,7 @@
 #include <QJsonObject>
 #include <QMetaMethod>
 #include <QNetworkAccessManager>
+#include <QPointer>
 #include <QPromise>
 #include <QQuickWindow>
 #include <QSemaphore>
@@ -196,6 +197,15 @@ struct PlayerControllerTestAccess {
         // Count a second seek, but let mpv deliver a single restart.
         player.m_positionTracker.beginBlindSeek();
         player.m_seekWatchdogTimer.setInterval(200);
+    }
+
+    static void leaveSeekOpen(PlayerController& player)
+    {
+        // mpv finishes some paused seeks, to the start of a film with sound
+        // for one, only once the film resumes.
+        player.m_seeking = player.m_mpvSeeking = true;
+        player.m_positionTracker.beginBlindSeek();
+        player.m_seekWatchdogTimer.start(200);
     }
 
     static void changeStream(PlayerController& player)
@@ -1450,6 +1460,287 @@ void customCacheBudgetDuringPreparation(const QString& directory, NativeAppWindo
 #endif
 
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+// A server that has only sent part of the film and then goes quiet.
+struct StallingOrigin {
+    QTcpServer server;
+    QByteArray body;
+    qint64 available = 0;
+    struct Reply {
+        QPointer<QTcpSocket> socket;
+        qint64 next;
+        qint64 end;
+    };
+    QList<Reply> replies;
+
+    explicit StallingOrigin(const QString& path)
+    {
+        QFile file(path);
+        require(file.open(QIODevice::ReadOnly), "stall fixture opens");
+        body = file.readAll();
+        require(server.listen(QHostAddress::LocalHost), "stalling origin listens");
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] { answer(socket); });
+        });
+    }
+    void answer(QTcpSocket *socket)
+    {
+        const QByteArray request = socket->readAll();
+        const qsizetype range = request.toLower().indexOf("range: bytes=");
+        const QList<QByteArray> bounds
+            = range < 0 ? QList<QByteArray> { "0", "" } : request.mid(range + 13).split('\r').first().split('-');
+        const qint64 first = bounds.at(0).toLongLong();
+        const qint64 end
+            = bounds.at(1).isEmpty() ? body.size() : qMin<qint64>(body.size(), bounds.at(1).toLongLong() + 1);
+        socket->write(
+            "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: audio/wav\r\nContent-Range: bytes "
+            + QByteArray::number(first) + '-' + QByteArray::number(end - 1) + '/' + QByteArray::number(body.size())
+            + "\r\nContent-Length: " + QByteArray::number(end - first) + "\r\n\r\n");
+        if (!request.startsWith("HEAD"))
+            replies.append({ socket, first, end });
+        send(available);
+    }
+    void lose()
+    {
+        server.close();
+        for (const Reply& reply : std::as_const(replies)) {
+            if (reply.socket)
+                reply.socket->abort();
+        }
+    }
+    void send(qint64 upTo)
+    {
+        available = upTo;
+        for (Reply& reply : replies) {
+            const qint64 end = qMin(reply.end, available);
+            if (reply.socket && reply.next < end) {
+                reply.socket->write(body.mid(reply.next, end - reply.next));
+                reply.next = end;
+            }
+        }
+    }
+};
+
+// The film runs out of data: it stops where it is, says so once the stop is
+// long enough to notice, and goes on from there. The clock never runs on over
+// a still picture, and so never jumps back.
+void runningOutOfDataStopsPlayback(const QString& directory, NativeAppWindow& window)
+{
+    PlaybackSession session = audioSession(directory, QStringLiteral("stall"), 40, 6);
+    StallingOrigin origin(QUrl(session.url).toLocalFile());
+    constexpr qint64 second = 8000 * 2 * 6;
+    session.url = QStringLiteral("http://127.0.0.1:%1/film.wav").arg(origin.server.serverPort());
+
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    double shown = 0;
+    double back = 0;
+    // Until the player hears that the film ran dry its clock runs on, and on a
+    // busy machine that news takes longer.
+    double ahead = 0;
+    bool dry = false;
+    const auto look = [&] {
+        const double now = player.positionSeconds();
+        double& jump = player.buffering() && !dry ? ahead : back;
+        jump = qMax(jump, shown - now);
+        dry = player.buffering();
+        shown = now;
+    };
+    const auto watch = [&](int milliseconds) {
+        QElapsedTimer elapsed;
+        for (elapsed.start(); elapsed.elapsed() < milliseconds; look())
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    };
+    const auto until = [&](const std::function<bool()>& done, const char *what) {
+        waitUntil(
+            [&] {
+                look();
+                return done();
+            },
+            what);
+    };
+
+    const auto gather = [&] { return PlayerControllerTestAccess::mpvProperty(player, "cache-pause-wait").toDouble(); };
+
+    // Others read the clock at the very moment a stall ends.
+    QObject::connect(&player, &PlayerController::playbackStateChanged, &player, look);
+    origin.send(3 * second);
+    player.play(session);
+    until([&] { return player.positionSeconds() > 0.5; }, "the film plays from what has arrived");
+    require(!player.buffering(), "nothing is wrong yet");
+    until([&] { return player.buffering(); }, "running out of data is noticed");
+    require(!player.bufferingShown(), "a short stop is not worth a sign");
+    const double stopped = player.positionSeconds();
+    watch(1200);
+    require(player.bufferingShown() && !player.paused(), "a longer one is");
+    require(std::abs(player.positionSeconds() - stopped) < 0.05, "the clock stands still with the picture");
+    require(gather() == 1.0, "a first stop is kept short");
+
+    // Asking for a pause meanwhile holds the film even once there is data.
+    player.setPaused(true);
+    until([&] { return player.paused(); }, "pause is taken during the stall");
+    require(!player.bufferingShown(), "a paused film is not waiting for anything");
+    origin.send(7 * second);
+    until([&] { return !player.buffering(); }, "enough has arrived");
+    watch(300);
+    require(player.paused() && std::abs(player.positionSeconds() - stopped) < 0.05, "it stays paused");
+    player.setPaused(false);
+    until([&] { return player.positionSeconds() > stopped + 0.5; }, "and goes on from the same place");
+
+    until([&] { return player.buffering(); }, "it runs dry again");
+    origin.send(8.5 * second);
+    watch(700);
+    require(player.buffering(), "a second or so would only run dry again");
+    require(back < 0.2 && ahead < 0.5, "the clock never jumped back");
+
+    // A seek out of the stall lands where there is no data either.
+    player.seek(20);
+    watch(4000);
+    require(player.seeking() && player.bufferingShown(), "a seek that waits for data says so, however long it takes");
+    require(player.positionSeconds() == 20, "with the clock at its target");
+    shown = back = 0;
+    origin.send(origin.body.size());
+    until([&] { return player.positionSeconds() > 21; }, "it plays from its target once there is some");
+    require(!player.seeking() && !player.buffering() && !player.bufferingShown(), "without the sign");
+    require(back < 0.2, "the clock never jumped back after the seek");
+
+    // A paused film with data at hand has got where it was going.
+    player.setPaused(true);
+    until([&] { return player.paused(); }, "it pauses");
+    PlayerControllerTestAccess::leaveSeekOpen(player);
+    until([&] { return !player.seeking(); }, "a paused seek is not waited for until the film resumes");
+    player.stop();
+    player.teardownMpv();
+}
+
+// What one entry of a playlist went through says nothing about the next: its
+// first stop is kept short again.
+void nextEntryForgetsStalls(const QString& directory, NativeAppWindow& window)
+{
+    const QString path = QUrl(audioSession(directory, QStringLiteral("stall-entry"), 7, 6).url).toLocalFile();
+    StallingOrigin first(path);
+    StallingOrigin second(path);
+    constexpr qint64 secondBytes = 8000 * 2 * 6;
+    const auto url = [](const StallingOrigin& origin) {
+        return QUrl(QStringLiteral("http://127.0.0.1:%1/film.wav").arg(origin.server.serverPort()));
+    };
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const auto gather = [&] { return PlayerControllerTestAccess::mpvProperty(player, "cache-pause-wait").toDouble(); };
+    first.send(3 * secondBytes);
+    second.send(3 * secondBytes);
+    player.playLocalFiles({ url(first), url(second) });
+    waitUntil([&] { return player.buffering(); }, "the first entry runs dry");
+    first.send(5 * secondBytes);
+    waitUntil([&] { return !player.buffering(); }, "it goes on");
+    waitUntil([&] { return player.buffering(); }, "and runs dry again");
+    QCoreApplication::processEvents();
+    require(gather() == 4.0, "stopping again gathers more");
+    const QString entry = player.playbackItemId();
+    first.send(first.body.size());
+    waitUntil([&] { return player.playbackItemId() != entry && player.fileLoaded(); }, "the second entry starts");
+    waitUntil([&] { return player.buffering() && player.positionSeconds() > 0.5; }, "it runs dry too");
+    QCoreApplication::processEvents();
+    require(gather() == 1.0, "which is its first time");
+    player.stop();
+    player.teardownMpv();
+}
+
+// The connection is lost while a seek near the end still waits for its data.
+// The file then ends at the target without a moment of it having played.
+void unseenEndIsNotAFinishedFilm(const QString& directory, NativeAppWindow& window)
+{
+    enum class End { Lost, LostWhilePaused, Played };
+    for (const End end : { End::Lost, End::LostWhilePaused, End::Played }) {
+        const bool lost = end != End::Played;
+        PlaybackSession session = audioSession(directory, QStringLiteral("unseen-end"), 40, 6);
+        StallingOrigin origin(QUrl(session.url).toLocalFile());
+        session.url = QStringLiteral("http://127.0.0.1:%1/film.wav").arg(origin.server.serverPort());
+        session.itemId = QStringLiteral("film");
+        session.runtimeTicks = 400'000'000;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        bool ended = false;
+        bool finished = false;
+        qint64 saved = 0;
+        qint64 again = -1;
+        bool paused = false;
+        QObject::connect(&player, &PlayerController::playbackStopped, &player,
+            [&](const QString&, qint64 ticks, bool watched, bool reachedEnd, quint64, bool) {
+                ended = true;
+                finished = watched || reachedEnd;
+                saved = ticks;
+            });
+        QObject::connect(&player, &PlayerController::playbackInterrupted, &player,
+            [&](const QString&, qint64 ticks, bool, std::optional<bool>, bool held) {
+                again = ticks;
+                paused = held;
+            });
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
+            [&](const QString&, qint64 ticks, const QString&, bool, int, int, std::optional<bool>) {
+                again = ticks;
+                paused = end == End::LostWhilePaused; // a retry the viewer asks for plays
+            });
+        origin.send(lost ? 8000 * 2 * 6 * 3 : origin.body.size());
+        player.play(session);
+        waitUntil([&] { return player.positionSeconds() > 0.5; }, "the film plays");
+        if (!lost) {
+            player.seek(40);
+            waitUntil([&] { return ended; }, "a film whose end is there plays to it");
+            require(finished && saved == session.runtimeTicks && again < 0, "and is finished");
+            player.teardownMpv();
+            continue;
+        }
+        player.seek(39);
+        QElapsedTimer waiting;
+        waiting.start();
+        waitUntil([&] { return waiting.elapsed() > 1500; }, "nothing comes");
+        require(player.seeking() && !ended, "the seek still waits");
+        if (end == End::LostWhilePaused) {
+            player.setPaused(true);
+            waitUntil([&] { return player.paused(); }, "it is paused meanwhile");
+        }
+        origin.lose();
+        waitUntil([&] { return ended; }, "the lost connection ends the file");
+        require(!finished, "a film is not finished when nothing played after the seek");
+        require(saved < 100'000'000, "nor is its running time saved as the place reached");
+        require(again == 390'000'000, "it is taken up again where the viewer wanted to be");
+        require(paused == (end == End::LostWhilePaused), "and as paused as it was");
+        player.teardownMpv();
+    }
+}
+
+// Seeks that follow each other quickly end in one restart, and a clip can be
+// shorter than what a seek to the end leaves to play.
+void playedEndsAreFinished(const QString& directory, NativeAppWindow& window)
+{
+    const auto finishes = [&](int seconds, const QList<double>& seeks, const char *message) {
+        PlaybackSession session = audioSession(directory, QStringLiteral("played-end"), seconds, 6);
+        session.itemId = QStringLiteral("film");
+        session.runtimeTicks = qint64(seconds) * 10'000'000;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        bool ended = false;
+        bool finished = false;
+        QObject::connect(&player, &PlayerController::playbackStopped, &player,
+            [&](const QString&, qint64, bool, bool reachedEnd, quint64, bool autoAdvance) {
+                ended = true;
+                finished = reachedEnd && autoAdvance;
+            });
+        player.play(session);
+        waitUntil([&] { return player.positionSeconds() > 0.3; }, "the film plays");
+        for (const double seconds : seeks)
+            player.seek(seconds);
+        require(seconds > 5 || player.positionSeconds() == seeks.last(), "a short clip can be sought to its end");
+        waitUntil([&] { return ended; }, "it ends");
+        require(finished, message);
+        player.teardownMpv();
+    };
+    finishes(40, { 38.3, 38.5 }, "two seeks and a second of film are a finished film");
+    finishes(40, { 5, 10, 20, 30, 38.5 }, "so are five");
+    finishes(3, { 2.9 }, "a short clip sought to its end is finished");
+}
+
 void retryFailedLooseFile(const QString& directory, NativeAppWindow& window)
 {
     DatabaseManager database;
@@ -3397,6 +3688,10 @@ SPOOL_TEST_MAIN("player-controller")
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     retryFailedLooseFile(directory.path(), window);
     localPlaylistLifecycle(directory.path(), window);
+    runningOutOfDataStopsPlayback(directory.path(), window);
+    nextEntryForgetsStalls(directory.path(), window);
+    unseenEndIsNotAFinishedFilm(directory.path(), window);
+    playedEndsAreFinished(directory.path(), window);
     libraryItemKeepsItsPlaceWhenAFileTakesOver(directory.path(), window);
     looseFilesPlayAsWhatTheyHold(directory.path(), window);
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)

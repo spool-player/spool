@@ -72,14 +72,14 @@ void AppController::observeBuffering()
 void AppController::offerBetterSource(const QString& itemId)
 {
     const QStringList alternates = playbackAlternates();
-    if (alternates.size() < 2 || m_dismissedSourcePrompts.contains(alternates.constFirst()))
+    if (alternates.size() < 2 || m_offeredSourcePrompts.contains(alternates.constFirst()))
         return;
     qInfo() << "app: heavy buffering; looking for a better source";
     m_provider->noteHeavyBuffering(itemId);
-    Async::runScoped(
-        this, m_provider->sourceChoices(itemId),
-        [this, itemId](const std::vector<RankedSource>& ranked) {
-            if (m_activePlaybackItem.id != itemId || !m_player->sessionActive())
+    Async::runLatest(
+        this, m_provider->sourceChoices(itemId), m_playbackLoadGeneration, m_playbackLoadGeneration.current(),
+        [this, itemId, alternates](const std::vector<RankedSource>& ranked) {
+            if (m_activePlaybackItem.id != itemId || playbackAlternates() != alternates)
                 return;
             // The copy that stalled now ranks below every copy that should play.
             const auto index = SourceRanking::betterCopy(ranked, itemId);
@@ -91,6 +91,8 @@ void AppController::offerBetterSource(const QString& itemId)
             prompt.insert(QStringLiteral("message"),
                 better->quality.isEmpty() ? tr("Buffering a lot. Switch to %1?").arg(name)
                                           : tr("Buffering a lot. Switch to %1 (%2)?").arg(name, better->quality));
+            // Once for this title, whichever copy plays next.
+            m_offeredSourcePrompts.insert(alternates.constFirst());
             setBufferingPrompt(prompt);
         },
         [](const std::exception_ptr&) {}, "buffering source offer");
@@ -106,11 +108,6 @@ void AppController::acceptBufferingPrompt()
 
 void AppController::dismissBufferingPrompt()
 {
-    if (m_bufferingPrompt.isEmpty())
-        return;
-    // Not again for this title, whichever copy plays next.
-    const QStringList alternates = m_provider->alternatesOf(m_activePlaybackItem.id);
-    m_dismissedSourcePrompts.insert(alternates.value(0, m_activePlaybackItem.id));
     setBufferingPrompt({});
 }
 

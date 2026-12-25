@@ -402,6 +402,11 @@ QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
     // range request would open, and hold, a second tuner stream.
     if (session.live)
         options.append(QByteArrayLiteral("curl-parallel-requests=1"));
+    // A downloaded file has nothing to wait for. A one-letter scheme is a
+    // Windows drive.
+    const QUrl url(session.url);
+    if (url.isLocalFile() || url.scheme() == QLatin1String("content") || url.scheme().size() < 2)
+        options.append(QByteArrayLiteral("cache-pause=no"));
     return options.join(',');
 }
 
@@ -511,7 +516,10 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         { "demuxer-lavf-analyzeduration", "1" },
         { "demuxer-lavf-probesize", "1048576" },
         { "cache", "yes" },
-        { "cache-pause", "no" },
+        // A film that runs out of data stops, picture and sound together, until
+        // there is enough to go on. Not on webOS: its sound clock runs on
+        // through such a pause (starfish_split_clock) and playback skips.
+        { "cache-pause", webOS ? "no" : "yes" },
         { "demuxer-max-bytes", demuxerMaxBytes },
         { "demuxer-max-back-bytes", demuxerMaxBackBytes },
         { "curl-enabled", streaming.enabled ? "yes" : "no" },

@@ -1,11 +1,19 @@
 #include "platform/NativeAppWindow.h"
 
+#include <QDeadlineTimer>
 #include <QExposeEvent>
 #include <QRegularExpression>
 #include <QResizeEvent>
 
 namespace Spool {
-struct NativeAppWindow::PlatformData { };
+struct NativeAppWindow::PlatformData {
+#ifndef Q_OS_DARWIN
+    QDeadlineTimer fullscreenDeadline;
+    bool requestedFullscreen = false;
+    bool retryFullscreen = false;
+    bool reportedFullscreen = false;
+#endif
+};
 
 NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
     : QQuickView(parent)
@@ -17,6 +25,38 @@ NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
     setTitle(QStringLiteral("Spool"));
 #ifdef Q_OS_MACOS
     setFlags(flags() | Qt::ExpandedClientAreaHint | Qt::NoTitleBarBackgroundHint);
+#endif
+
+#ifndef Q_OS_DARWIN
+    connect(this, &QWindow::visibilityChanged, this, [this](Visibility state) {
+        auto& data = *m_platform;
+        if (state != FullScreen && state != Windowed)
+            data.fullscreenDeadline = QDeadlineTimer();
+        if (data.reportedFullscreen == fullScreen())
+            return;
+        data.reportedFullscreen = fullScreen();
+        // Keep mpv's observation serial current even for window-manager changes.
+        emit fullScreenChanged();
+
+        if (data.fullscreenDeadline.hasExpired() || data.reportedFullscreen == data.requestedFullscreen)
+            return;
+        if (!data.retryFullscreen) {
+            data.fullscreenDeadline = QDeadlineTimer();
+            return;
+        }
+        // Let Qt finish applying this configure before correcting a stale reply.
+        // Retry only once so a repeated window-manager action always wins.
+        QMetaObject::invokeMethod(
+            this,
+            [this] {
+                auto& data = *m_platform;
+                if (data.fullscreenDeadline.hasExpired() || fullScreen() == data.requestedFullscreen)
+                    return;
+                data.fullscreenDeadline = QDeadlineTimer();
+                setVisibility(data.requestedFullscreen ? FullScreen : Windowed);
+            },
+            Qt::QueuedConnection);
+    });
 #endif
 
     // SPOOL_WINDOW_SIZE=1200x1200 opens on a shape no window manager will
@@ -32,7 +72,13 @@ NativeAppWindow::NativeAppWindow(const QString& appId, QWindow *parent)
 #endif
 }
 
-NativeAppWindow::~NativeAppWindow() = default;
+NativeAppWindow::~NativeAppWindow()
+{
+#ifndef Q_OS_DARWIN
+    // QWindow can hide itself after m_platform has been destroyed.
+    disconnect(this, &QWindow::visibilityChanged, this, nullptr);
+#endif
+}
 
 void NativeAppWindow::setVideoUnderlayActive(bool)
 {
@@ -64,12 +110,23 @@ void NativeAppWindow::bringToFront()
 
 void NativeAppWindow::toggleFullScreen()
 {
+#ifndef Q_OS_DARWIN
+    auto& data = *m_platform;
+    // Only overlapping requests can produce a reply to an earlier press.
+    data.retryFullscreen = !data.fullscreenDeadline.hasExpired();
+    data.requestedFullscreen = !(data.retryFullscreen ? data.requestedFullscreen : fullScreen());
+    data.fullscreenDeadline.setRemainingTime(300);
+    setVisibility(data.requestedFullscreen ? FullScreen : Windowed);
+#else
     if (fullScreen())
         showNormal();
     else
         showFullScreen();
+#endif
     requestActivate();
+#ifdef Q_OS_DARWIN
     emit fullScreenChanged();
+#endif
 }
 
 // The desktop window manager owns this decision; the shell only ever asks
