@@ -40,6 +40,10 @@ struct PlayOutboxTestAccess {
     {
         return box.m_sending;
     }
+    static QTimer& retry(PlayOutbox& box)
+    {
+        return box.m_retry;
+    }
 };
 }
 
@@ -645,6 +649,52 @@ void serverRetry(bool recovers)
     }
 }
 
+enum class RetryCase { StaysAway, Timeout, Later };
+
+void retryTimer(RetryCase reason)
+{
+    QTemporaryDir directory;
+    Server server;
+    qint64 ms = 0;
+    QList<qint64> calls;
+    server.pastPlays = [&](const QJsonArray&) {
+        calls.append(ms);
+        return QJsonArray { reason == RetryCase::Later && ms == 0 ? "later" : "applied" };
+    };
+    if (reason != RetryCase::Later)
+        server.batchError = "timeout";
+    Run run(directory, server);
+    auto& box = run.outbox();
+    PlayOutboxTestAccess::clock(box, ms);
+    auto& timer = PlayOutboxTestAccess::retry(box);
+    const auto idle = [&] { waitUntil([&] { return !PlayOutboxTestAccess::sending(box); }, "the send finishes"); };
+    const auto tick = [&] {
+        require(timer.isActive(), "a retry is scheduled");
+        ms += timer.interval();
+        require(QMetaObject::invokeMethod(&timer, "timeout"), "the retry timer fires");
+        idle();
+    };
+    box.add(run.at("film", 30, now()));
+    box.send();
+    idle();
+    require(calls == QList<qint64> { 0 } && run.waiting() == QStringList { "film" }, "the first attempt waits");
+    if (reason == RetryCase::StaysAway) {
+        for (int i = 0; i < 4; ++i)
+            tick();
+        require(ms == 60 * kMinuteMs && calls.size() == 5 && !run.waiting().isEmpty(),
+            "a quiet hour offline costs only the four usual retries");
+        return;
+    }
+    ms = 5000;
+    server.batchError.clear();
+    emit run.hub->sourceAvailable(run.account);
+    idle();
+    require(calls.size() == 1 && timer.interval() == 5000, "a single early request plans the remaining five seconds");
+    tick();
+    require(calls == QList<qint64> { 0, 10000 } && run.waiting().isEmpty() && timer.interval() == 15 * kMinuteMs,
+        "the play goes without another read and the usual timer resumes");
+}
+
 void catalogueRetry(bool recovering)
 {
     QTemporaryDir directory;
@@ -1189,6 +1239,9 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    retryTimer(RetryCase::StaysAway);
+    retryTimer(RetryCase::Timeout);
+    retryTimer(RetryCase::Later);
     silentAccount();
     serverRetry(false);
     serverRetry(true);

@@ -285,8 +285,12 @@ QCoro::Task<void> PlayOutbox::sendAll()
     for (const auto& [account, play, reportId] : entries) {
         const Provider *source = m_sources->source(account);
         if (!source || !source->ready() || !m_sources->accountEnabled(account) || m_sources->signInExpired(account)
-            || away.contains(account) || m_retryAfter.value(account) > m_now())
+            || away.contains(account))
             continue;
+        if (const auto left = m_retryAfter.value(account) - m_now(); left > 0) {
+            m_retry.start(std::min(int(left), m_retry.remainingTime()));
+            continue;
+        }
         const bool dated = source->capabilities().testFlag(Provider::PastPlays);
         try {
             if (dated) {
