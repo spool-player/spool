@@ -2,6 +2,7 @@
 #include "../common/AsyncTask.h"
 #include "../common/ByteSize.h"
 #include "../common/HttpRequest.h"
+#include "../common/SavedChanges.h"
 #include "../common/StorageSpace.h"
 #include "../common/TlsTrust.h"
 #include "../common/UserErrorFormatter.h"
@@ -139,6 +140,7 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     : QObject(parent)
     , m_sources(sources)
     , m_dataRoot(std::move(dataRoot))
+    , m_transfers(QDir(m_dataRoot).filePath(QStringLiteral("transfers.lock")))
     , m_network(new QNetworkAccessManager(this))
     , m_androidStorage(new AndroidDownloadStorage(this))
 {
@@ -149,7 +151,10 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     m_progressTimer->setInterval(progressIntervalMs);
     connect(m_progressTimer, &QTimer::timeout, this, &DownloadManager::notifyChanged);
     m_destination = defaultDestination();
+    QDir().mkpath(m_dataRoot);
+    m_transfers.setStaleLockTime(0);
     restore();
+    m_saved = list();
     updateMarks();
     connect(m_androidStorage, &AndroidDownloadStorage::folderSelected, this, &DownloadManager::setDestination);
     connect(m_androidStorage, &AndroidDownloadStorage::problem, this, [this](const QString& problem) {
@@ -1672,19 +1677,18 @@ QString DownloadManager::lockedNotice() const
         return {};
     }
 }
-bool DownloadManager::persist()
+QString DownloadManager::lostNotice() const
 {
-    if (lockedNotice().isEmpty() && openList().status == StateFile::Status::Unavailable) {
-        // Busy for a moment, not locked: the next save tries again.
-        m_listStatus = StateFile::Status::Ready;
-        m_problem = tr("Could not save the download list.");
-        return false;
-    }
-    if (const QString notice = lockedNotice(); !notice.isEmpty()) {
-        m_problem = notice;
-        return false;
-    }
-    QDir().mkpath(m_dataRoot);
+    const bool lost = !lockedNotice().isEmpty()
+        || (m_listStatus == StateFile::Status::Missing
+            && !QDir(m_dataRoot).entryList({ QStringLiteral("downloads.json.unreadable-*") }, QDir::Files).isEmpty());
+    if (!m_order.isEmpty() || !lost)
+        return {};
+    return tr("Spool could not read its download list. The files are still on this device, usually in %1.")
+        .arg(m_destination);
+}
+QJsonObject DownloadManager::list() const
+{
     QJsonArray rows;
     for (const auto& id : m_order) {
         const auto job = m_jobs.value(id);
@@ -1699,20 +1703,54 @@ bool DownloadManager::persist()
             { QStringLiteral("error"), job->error }, { QStringLiteral("received"), QString::number(job->received) },
             { QStringLiteral("total"), QString::number(job->total) } }));
     }
-    const QByteArray data = QJsonDocument(
-        QJsonObject { { QStringLiteral("version"), listVersion }, { QStringLiteral("destination"), m_destination },
-            { QStringLiteral("jobs"),
-                rows } }).toJson(QJsonDocument::Compact);
-    QSaveFile file(QDir(m_dataRoot).filePath(QStringLiteral("downloads.json")));
+    return { { QStringLiteral("version"), listVersion }, { QStringLiteral("destination"), m_destination },
+        { QStringLiteral("jobs"), rows } };
+}
+bool DownloadManager::persist()
+{
+    const QString path = QDir(m_dataRoot).filePath(QStringLiteral("downloads.json"));
+    const auto lock = StateFile::lock(path);
+    StateFile saved;
+    if (lockedNotice().isEmpty() && (saved = openList()).status == StateFile::Status::Unavailable) {
+        // Busy for a moment, not locked: the next save tries again.
+        m_listStatus = StateFile::Status::Ready;
+        m_problem = tr("Could not save the download list.");
+        return false;
+    }
+    if (const QString notice = lockedNotice(); !notice.isEmpty()) {
+        m_problem = notice;
+        return false;
+    }
+    const auto now = list();
+    if (now == m_saved) {
+        m_problem.clear();
+        return true;
+    }
+    auto root = now;
+    if (saved.status == StateFile::Status::Ready) {
+        const auto jobs = QStringLiteral("jobs");
+        root = SavedChanges::apply(saved.root, m_saved, now);
+        root.insert(jobs,
+            SavedChanges::apply(
+                saved.root.value(jobs).toArray(), m_saved.value(jobs).toArray(), now.value(jobs).toArray()));
+        root.insert(QStringLiteral("version"), listVersion);
+    }
+    const QByteArray data = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
         m_problem = tr("Could not save the download list.");
         return false;
     }
+    m_saved = now;
+    m_listStatus = StateFile::Status::Ready;
     m_problem.clear();
     return true;
 }
 void DownloadManager::restore()
 {
+    // Another window is writing the unfinished files: they are its to go on
+    // with. Without any lock at all there is no telling, so they go on here.
+    const bool resumes = m_transfers.tryLock(0) || m_transfers.error() != QLockFile::LockFailedError;
     const StateFile file = openList();
     const QJsonObject& root = file.root;
     const QString savedDestination = root.value(QStringLiteral("destination")).toString();
@@ -1760,8 +1798,9 @@ void DownloadManager::restore()
             || job->state == QStringLiteral("queued")) {
             job->state = QStringLiteral("queued");
             job->error.clear();
-            job->stopped = false;
-            m_queue.push_back(job->id);
+            job->stopped = !resumes;
+            if (resumes)
+                m_queue.push_back(job->id);
         }
         m_jobs.insert(job->id, job);
         m_order.push_back(job->id);

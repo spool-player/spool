@@ -53,6 +53,7 @@ OverlayDialog {
     readonly property bool listing: !editingDestination && !selecting
     // Actions on the whole list, not on one title's own download.
     readonly property bool listingAll: listing && !itemId
+    readonly property bool offersFolder: listingAll && !!downloads.lostNotice && !downloads.mobile && !Platform.isWebOS
     // A phone has no room for one title's buttons under the list of all.
     readonly property bool rowMenus: sheet && listingAll
     readonly property var unfinishedJobs: root.jobs.filter(DownloadStatus.unfinished)
@@ -279,10 +280,12 @@ OverlayDialog {
         }
     }
 
+    function folderUrl(path) {
+        return path.startsWith("/") ? "file://" + path.split("/").map(encodeURIComponent).join("/") : path
+    }
+
     function savePath() {
-        const path = folderPath.text.trim()
-        root.downloads.setDestination(path.startsWith("/") ? "file://" + path.split("/").map(encodeURIComponent).join(
-                                                                 "/") : path)
+        root.downloads.setDestination(folderUrl(folderPath.text.trim()))
     }
 
     function moveFocus(current, forward) {
@@ -293,7 +296,7 @@ OverlayDialog {
         if (list.count > 0)
             controls.push(list)
         controls.push(downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton, chooseVersionButton,
-                      playButton, removeButton, cancelAllButton, removeEndedButton, exitButton)
+                      playButton, removeButton, cancelAllButton, removeEndedButton, openFolderButton, exitButton)
         const available = controls.filter(control => control && control.visible && control.enabled)
         const index = available.indexOf(current)
         if (index >= 0)
@@ -703,10 +706,11 @@ OverlayDialog {
     }
 
     Note {
+        objectName: "downloadsEmptyNote"
         Layout.fillWidth: true
         visible: !root.editingDestination && list.count === 0 && !root.severalEpisodes
-        text: root.selecting ? "No download versions are available for this item." :
-                               "Nothing downloaded yet. Open a film or an episode and press Download."
+        text: root.selecting ? "No download versions are available for this item." : root.downloads.lostNotice
+                               || "Nothing downloaded yet. Open a film or an episode and press Download."
         wrapMode: Text.WordWrap
     }
 
@@ -714,7 +718,7 @@ OverlayDialog {
         id: footerRow
         objectName: "downloadsFooter"
         Layout.fillWidth: true
-        visible: !root.rowMenus || root.unfinishedJobs.length > 1 || root.endedCount > 0
+        visible: !root.rowMenus || root.unfinishedJobs.length > 1 || root.endedCount > 0 || root.offersFolder
         spacing: Metrics.scaled(8)
         JobButton {
             id: downloadNowButton
@@ -773,6 +777,13 @@ OverlayDialog {
             visible: root.listingAll && root.endedCount > 0
             text: "Remove failed"
             onClicked: root.confirm("removeEnded", null)
+        }
+        ActionButton {
+            id: openFolderButton
+            objectName: "openDownloadFolderButton"
+            visible: root.offersFolder
+            text: "Open folder"
+            onClicked: Qt.openUrlExternally(root.folderUrl(root.downloads.destination))
         }
         ActionButton {
             id: closeButton

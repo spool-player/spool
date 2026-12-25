@@ -38,6 +38,8 @@ class DownloadManager final : public QObject {
     Q_PROPERTY(int marksRevision READ marksRevision NOTIFY marksChanged)
     Q_PROPERTY(bool empty READ empty NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
+    // Said in place of an empty list when the saved one could not be read.
+    Q_PROPERTY(QString lostNotice READ lostNotice NOTIFY changed)
     // What a download can still use in the download folder, or -1 if unknown.
     Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY changed)
 public:
@@ -83,6 +85,7 @@ public:
     {
         return m_problem.isEmpty() ? lockedNotice() : m_problem;
     }
+    QString lostNotice() const;
     qint64 freeBytes() const;
     int marksRevision() const
     {
@@ -195,6 +198,8 @@ private:
     void finish(
         const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false, int pausedForSpace = 0);
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
+    QJsonObject list() const;
+    // Saves what this window changed since it last read or saved the list.
     bool persist();
     StateFile openList();
     // Empty unless the saved list is locked.
@@ -207,6 +212,9 @@ private:
     static QString defaultDestination();
     QPointer<SourceHub> m_sources;
     QString m_dataRoot;
+    // Held by the one window that goes on with unfinished downloads.
+    QLockFile m_transfers;
+    QJsonObject m_saved;
     QString m_destination;
     QString m_problem;
     // Locked: the saved list stays as it is. Nothing is written and no download

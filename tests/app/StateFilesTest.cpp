@@ -15,6 +15,7 @@
 #include "media/MediaTypes.h"
 #include "models/WatchHistoryModel.h"
 #include "platform/CredentialStore.h"
+#include "player/AudioFilters.h"
 #include "player/PlayQueueController.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderStore.h"
@@ -170,7 +171,8 @@ void downloadRules(SourceHub& hub, const QString& directory)
     write(path, newer);
     {
         DownloadManager downloads(&hub, directory);
-        require(downloads.problem().contains(u"newer version"_s), "a newer download list is reported");
+        require(downloads.problem().contains(u"newer version"_s) && !downloads.lostNotice().isEmpty(),
+            "a newer download list is reported");
         const QString destination = downloads.destination();
         downloads.setEnabled(false);
         downloads.setEnabled(true);
@@ -203,6 +205,13 @@ void downloadRules(SourceHub& hub, const QString& directory)
     {
         DownloadManager downloads(&hub, directory);
         require(downloads.problem().isEmpty(), "a damaged download list does not block downloads");
+        require(downloads.lostNotice().contains(downloads.destination()), "the empty list says where the files are");
+    }
+    {
+        DownloadManager downloads(&hub, directory);
+        require(!downloads.lostNotice().isEmpty(), "and says so again at the next start");
+        downloads.setDestination(QUrl::fromLocalFile(directory));
+        require(downloads.lostNotice().isEmpty(), "until a new list is saved");
     }
     const QStringList copies = setAside(directory, name);
     require(copies.size() == 1 && read(QDir(directory).filePath(copies.front())) == damaged,
@@ -242,6 +251,13 @@ void jsonSamples(SourceHub& hub, const QString& directory)
         require(downloads.statusFor(u"0123abcd:episode-1"_s).value(u"waiting"_s) == u"wifi"_s,
             "an interrupted download does not go on over mobile data");
     }
+
+    // Many downloads with long descriptions: large, not damaged.
+    auto large = QJsonDocument::fromJson(sample("downloads-2.json")).object();
+    large.insert("note", QString(20 * 1024 * 1024, u'x'));
+    write(list, QJsonDocument(large).toJson());
+    require(DownloadManager(&hub, directory).jobs().size() == 2 && setAside(directory, u"downloads.json"_s).isEmpty(),
+        "a large download list loads");
 
     write(list, sample("downloads-2-season.json"));
     {
@@ -813,6 +829,190 @@ void twoWindows(const QString& directory)
         "a list from a newer version is left alone");
 }
 
+// Every list a window reads at its start and saves later: what the other
+// window saved in between stays, and what it removed does not come back.
+void windowsShareLists(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    QStringList lost;
+    const auto expect = [&lost](bool kept, const char *what) {
+        if (!kept)
+            lost.append(QString::fromLatin1(what));
+    };
+    const auto object = [](const QString& text) { return QJsonDocument::fromJson(text.toUtf8()).object(); };
+    const auto installs = QDir(directory).filePath(u"providers"_s);
+    const auto mediaPath = QDir(directory).filePath("film.mkv");
+    write(mediaPath, "film");
+    const auto states = QDir(directory).filePath("states");
+    QString viewer;
+    {
+        Window initial(directory);
+        viewer = initial.addFolder("viewer");
+        initial.saved(QString(ProviderAccountsKey));
+        initial.database.saveSetting(u"settingsSync/accountId"_s, viewer);
+    }
+    {
+        Window first(directory);
+        Window second(directory);
+
+        const auto package = [](const QString& id) {
+            return ProviderFixture::withManifest(
+                ProviderFixture::package(id), { { "optionalCapabilities", QJsonArray { "settingsStorage" } } });
+        };
+        first.registry.setInstallDirectory(installs);
+        second.registry.setInstallDirectory(installs);
+        QCoro::waitFor(first.registry.install(package("fixture.a"), {}, {}, 0, ProviderApproval::Viewer));
+        QCoro::waitFor(second.registry.install(package("fixture.b"), {}, {}, 0, ProviderApproval::Viewer));
+        expect(object(second.saved(u"providers/approvals/1"_s)).keys() == QStringList { "fixture.a", "fixture.b" },
+            "what the viewer allowed a source");
+
+        const auto origins = QString(ProviderOriginsKey);
+        const auto origin = [](const QString& feed) { return QJsonObject { { "channel", "url" }, { "feed", feed } }; };
+        const QJsonObject before { { "fixture.a", origin("https://a.example/") },
+            { "fixture.b", origin("https://b.example/") } };
+        first.database.saveSetting(origins, QString::fromUtf8(QJsonDocument(before).toJson()));
+        first.database.flush();
+        QNetworkAccessManager network;
+        ProviderStore store(&second.registry, &second.database, &network, QUrl(u"https://store.example/"_s));
+        SpoolTests::waitUntil([&] { return !store.installedProviders().isEmpty(); }, "installed sources load");
+        second.database.flush();
+        QCoreApplication::processEvents();
+        auto after = before;
+        after.insert("fixture.c", origin("https://c.example/"));
+        first.database.saveSetting(origins, QString::fromUtf8(QJsonDocument(after).toJson()));
+        first.database.flush();
+        store.uninstall("fixture.b");
+        SpoolTests::waitUntil(
+            [&] { return !object(second.saved(origins)).contains("fixture.b"); }, "the removed source is forgotten");
+        expect(object(second.saved(origins)).keys() == QStringList { "fixture.a", "fixture.c" },
+            "where a source came from");
+
+        const auto hidden = u"home/hiddenProviderIds"_s;
+        first.settings.setValue(hidden, u"one"_s);
+        SpoolTests::waitUntil([&] { return first.saved(hidden) == u"one"_s; }, "the first hidden source is saved");
+        second.settings.setValue(hidden, u"two"_s);
+        SpoolTests::waitUntil([&] { return second.saved(hidden).contains(u"two"_s); }, "the second one too");
+        expect(second.saved(hidden).split(u',').size() == 2, "sources hidden from Home");
+
+        auto chain = AudioFilters::defaults().filters.front().definition().toVariantMap();
+        chain.insert("name", "First");
+        auto another = chain;
+        another.insert("name", "Second");
+        const auto chains = QString::fromLatin1(AudioFilters::ProfileKey);
+        require(first.settings.saveAudioFilter({}, chain).isEmpty(), "a chain is saved in the first window");
+        SpoolTests::waitUntil([&] { return first.saved(chains).contains("First"); }, "the first chain is saved");
+        require(second.settings.saveAudioFilter({}, another).isEmpty(), "and one in the second window");
+        SpoolTests::waitUntil([&] { return second.saved(chains).contains("Second"); }, "the second chain is saved");
+        expect(second.saved(chains).contains("First"), "saved audio chains");
+
+        first.settings.setServerValue(u"playback/unlimitedLocalBitrate"_s, true, viewer);
+        first.database.flush();
+        second.settings.setServerValue(u"playback/preferRemux"_s, true, viewer);
+        expect(object(second.saved(QString(ServerOverridesKey))).value(viewer).toObject().size() == 2,
+            "playback settings of one account");
+
+        SettingsSyncController firstSync(&first.settings, &first.database, &first.registry, nullptr, QByteArray("one"));
+        SettingsSyncController secondSync(
+            &second.settings, &second.database, &second.registry, nullptr, QByteArray("two"));
+        QCoro::waitFor(firstSync.loadLocalAsync());
+        QCoro::waitFor(secondSync.loadLocalAsync());
+        const auto exclusions = u"settingsSync/overrides"_s;
+        firstSync.setSettingEnabled(u"theme/accent"_s, false);
+        SpoolTests::waitUntil([&] { return first.saved(exclusions).contains("theme/accent"); }, "exclusion is saved");
+        secondSync.setSettingEnabled(u"i18n/locale"_s, false);
+        SpoolTests::waitUntil([&] { return second.saved(exclusions).contains("i18n/locale"); }, "the other one too");
+        expect(second.saved(exclusions).contains("theme/accent"), "settings kept out of sync");
+
+        std::vector<LibraryItem> shown(2);
+        shown[0].id = "library-1";
+        shown[1].id = "library-2";
+        first.libraries.setLibraries(shown);
+        second.libraries.setLibraries(shown);
+        first.libraries.hideLibrary("library-1");
+        second.libraries.hideLibrary("library-2");
+        LibraryListModel next;
+        next.setLibraries(shown);
+        expect(next.rowCount() == 0, "hidden libraries");
+
+        // The older sign-in of a window that never saw the newer one.
+        first.registry.restartAccount(viewer, { { "token", "newer" } });
+        SpoolTests::waitUntil([&] { return CredentialStore::load(viewer).contains("newer"); }, "a sign-in is renewed");
+        second.signIn("someone");
+        const auto someone = second.registry.accountList().back().id;
+        SpoolTests::waitUntil([&] { return !CredentialStore::load(someone).isEmpty(); }, "another sign-in is stored");
+        QCoreApplication::processEvents();
+        second.registry.setAccountEnabled(someone, false);
+        second.database.flush();
+        expect(CredentialStore::load(viewer).contains("newer"), "a renewed sign-in");
+    }
+    {
+        LocalProvider first(viewer, { directory }, nullptr, {}, states);
+        LocalProvider second(viewer, { directory }, nullptr, {}, states);
+        first.scan();
+        second.scan();
+        const auto id = QCoro::waitFor(first.searchItems(u"film"_s, 1)).front().id;
+        QCoro::waitFor(first.setItemFavorite(id, true));
+        first.shutdown();
+        QCoro::waitFor(second.setItemPlaybackPosition(id, 1234));
+        second.shutdown();
+        const auto saved = QJsonDocument::fromJson(read(QDir(states).filePath(id + u".json"_s))).object();
+        require(saved.value("resumeTicks").toString() == u"1234"_s, "the second window's own change is saved");
+        expect(saved.value("favorite").toBool(), "a favourite among files on this device");
+    }
+    {
+        const auto list = QDir(directory).filePath("downloads.json");
+        const auto rows = [&] {
+            QStringList items;
+            for (const auto& row : QJsonDocument::fromJson(read(list)).object().value("jobs").toArray())
+                items.append(
+                    row.toObject().value("itemId").toString() + u' ' + row.toObject().value("state").toString());
+            return items;
+        };
+        const auto job = [&](const QString& item, const QString& state) {
+            return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
+                { "path", QDir(directory).filePath(item) }, { "state", state } };
+        };
+        QJsonArray jobs { job("kept", "complete"), job("gone", "failed"), job("done", "downloading") };
+        const auto save
+            = [&] { write(list, QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()); };
+        save();
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        SourceHub hub(&registry);
+        {
+            DownloadManager second(&hub, directory);
+            {
+                DownloadManager third(&hub, directory);
+                third.remove(third.statusFor("gone").value("id").toString());
+            }
+            auto finished = jobs[2].toObject();
+            finished.insert("state", "complete");
+            jobs = { jobs[0], finished, job("added", "complete") };
+            save();
+            second.setDestination(QUrl::fromLocalFile(directory));
+        }
+        require(read(list).contains("\"destination\":\"" + directory.toUtf8() + '"'), "its own change is saved");
+        expect(rows() == QStringList { "kept complete", "done complete", "added complete" }, "the list of downloads");
+    }
+    require(lost.isEmpty(), qPrintable(u"another window's save is kept, but lost: "_s + lost.join(u"; "_s)));
+}
+
+void oneWindowDownloads(const QString& directory)
+{
+    write(QDir(directory).filePath(u"downloads.json"_s), sample("downloads-2.json"));
+    Window window(directory);
+    SourceHub hub(&window.registry);
+    DownloadManager first(&hub, directory);
+    DownloadManager second(&hub, directory);
+    // With its account gone, a download that goes on ends there and then.
+    emit hub.browseSourcesChanged();
+    const auto state = [](const DownloadManager& downloads) {
+        return downloads.statusFor(u"0123abcd:episode-1"_s).value("state").toString();
+    };
+    require(state(first) == u"failed"_s && state(second) == u"queued"_s,
+        "a second window leaves the file the first one is writing alone");
+}
+
 // The list is read under the writer's lock, so a save that waited for another
 // process builds on what that one wrote.
 void waitsForAnotherProcess(const QString& directory)
@@ -858,9 +1058,9 @@ void cleanupIsRepeated(const QString& directory)
         kept = initial.addFolder("second");
     }
     const auto marker = u"providers/removed/1/"_s + gone;
-    const auto use = [&](Window& window, const QString& id) {
+    const auto use = [&](Window& window, const QString& id, const QString& version = "http1") {
         window.history.record(id, film(), 100, 200, false);
-        window.settings.setServerValue(httpVersion, "http1", id);
+        window.settings.setServerValue(httpVersion, version, id);
         window.database.saveSeriesTrackPreference(
             { id, "series" }, TrackKind::Audio, SeriesTrackPreference { "lang:en", 1, false });
         window.database.saveSetting("settingsSync/state/" + id, "ledger");
@@ -886,7 +1086,7 @@ void cleanupIsRepeated(const QString& directory)
         require(!traces(first, gone).contains(true) && !QDir(progress(gone)).exists(),
             "a removal clears the viewer's data at once");
         require(!traces(first, kept).contains(false), "and leaves the other viewer's");
-        use(second, gone);
+        use(second, gone, "tcp");
         require(!traces(second, gone).contains(false), "the other window still writes for the removed viewer");
     }
     QFile::setPermissions(progress(gone), QFileDevice::ReadOwner | QFileDevice::ExeOwner);
@@ -1582,6 +1782,8 @@ SPOOL_TEST_MAIN("state-files")
     viewerReturns(directory("returned"));
     createdTogether(directory("created-together"));
     twoWindows(directory("two-windows"));
+    windowsShareLists(directory("shared-lists"));
+    oneWindowDownloads(directory("one-window-downloads"));
     waitsForAnotherProcess(directory("another-process"));
     signInDuringRemoval(directory("sign-in-during-removal"));
     removedWhileStarting(directory("removed-while-starting"));
