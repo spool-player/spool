@@ -85,6 +85,14 @@ SPOOL_TEST_MAIN("playback-position-tracker")
                 p.update(39);
             },
             6 },
+        { "paused jump lands after the stream rejoins",
+            [](auto& p) {
+                p.beginSeek(39, true);
+                p.clear();
+                p.restart(39);
+                p.update(39);
+            },
+            39 },
         { "paused jump before replacement loads", [](auto& p) { p.restart(39, true); }, 6 },
     };
     bool passed = true;

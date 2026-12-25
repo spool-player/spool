@@ -12,6 +12,7 @@ void PlaybackPositionTracker::reset(double startSeconds)
     m_confirmedSeconds = m_positionSeconds;
     m_played = m_positionSeconds <= 0.0;
     m_sought = false;
+    m_parked = false;
 }
 
 void PlaybackPositionTracker::restart(double startSeconds, bool parked)
@@ -20,7 +21,8 @@ void PlaybackPositionTracker::restart(double startSeconds, bool parked)
     m_durationSeconds = 0.0;
     // The count goes on, so a late answer cannot pass for a newer seek's.
     m_startedSeeks = m_settledSeeks = m_issuedSeeks;
-    expectNewPosition(parked);
+    // A paused seek can get its first sample only on the replacement stream.
+    expectNewPosition(parked || (m_parked && !m_hasMpvPosition));
     m_positionClock.invalidate();
 }
 
