@@ -224,7 +224,9 @@ private:
     QTimer m_refreshTimer;
     QElapsedTimer m_clock;
     qint64 m_lastAttempt = -60000;
-    qint64 m_lastFailure = -30000;
+    static constexpr qint64 FailurePause = 30000;
+    static constexpr qint64 NoFailure = -FailurePause;
+    qint64 m_lastFailure = NoFailure;
     bool m_enabled = true;
     bool m_loaded = false;
     // What was saved could not be read: it is neither used nor replaced.
