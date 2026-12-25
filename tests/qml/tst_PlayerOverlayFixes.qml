@@ -856,7 +856,8 @@ TestCase {
         verify(!rectsIntersect(rectIn(backBtn, overlay), rectIn(banner, overlay)),
                "Live banner must not intersect Back button")
         verify(durationLabel.text.indexOf("Ends at") < 0, "Live bar must not show Ends at: " + durationLabel.text)
-        verify(durationLabel.text.indexOf("0:06") < 0, "Live bar must not show stream duration: " + durationLabel.text)
+        // "until 10:06" is a time of day.
+        verify(!/\b0:06\b/.test(durationLabel.text), "Live bar must not show stream duration: " + durationLabel.text)
         verify(durationLabel.text.indexOf("until") >= 0, "Live bar with programme times shows until: "
                + durationLabel.text)
         compare(overlay.overlayTitle, "Global Evening Briefing", "Live title line shows programme title")
