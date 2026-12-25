@@ -861,9 +861,16 @@ void clockDriftAndDisconnect()
     Access::drift(*f.group, *f.player, 50);
     require(f.group->syncMethod() == QStringLiteral("None") && f.player->effectivePlaybackSpeed() == 1,
         "small drift is measured without correction");
+    int asked = 0;
+    const auto asking
+        = QObject::connect(f.player.get(), &PlayerController::seekRequested, f.player.get(), [&] { ++asked; });
     Access::drift(*f.group, *f.player, 1000);
     require(f.group->syncMethod().startsWith(QStringLiteral("Skip")) && f.player->positionSeconds() == 11,
         "large clock drift seeks to the clock-derived target");
+    require(asked == 0, "but nobody asked for it, so a finger choosing a place keeps its seek");
+    f.player->seek(12);
+    require(asked == 1, "as a seek somebody makes does not");
+    QObject::disconnect(asking);
     f.group->requestUnpauseWhenReady();
     f.event({ { QStringLiteral("type"), QStringLiteral("left") } });
     require(!f.group->enabled() && !f.group->waitingForPlayback() && !f.group->playbackDiffValid()
