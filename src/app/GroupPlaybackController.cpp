@@ -552,10 +552,10 @@ void GroupPlaybackController::setIgnoreWait(bool ignore)
         return;
     m_ignoreWait = ignore;
     emit groupChanged();
-    const quint64 before = m_toldIgnoreWait.serial;
+    // The answer may be there before synchronize() returns.
+    if (m_toldIgnoreWait.value != QVariant(m_ignoreWait || m_stopped))
+        m_ignoreWaitChoice = m_toldIgnoreWait.serial + 1;
     synchronize();
-    if (m_toldIgnoreWait.serial != before)
-        m_ignoreWaitChoice = m_toldIgnoreWait.serial;
 }
 
 // The server never moves a group's queue on by itself: a member asks when
