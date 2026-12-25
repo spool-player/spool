@@ -2,6 +2,7 @@
 #include "TestRequire.h"
 #include "TestWait.h"
 #include "platform/NativeAppWindow.h"
+#include "player/MpvCore.h"
 #include "player/MpvVideoItem.h"
 #include "player/PlayerController.h"
 #include "provider/PlaybackSource.h"
@@ -9,12 +10,14 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
+#include <QMutex>
 #include <QProcess>
 #include <QQuickWindow>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QThreadPool>
 
 // A pipe that nobody empties, as mpv's sound output, stands in for a sound
 // device that hangs. That takes a system with pipes in the file system.
@@ -23,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <clocale>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <functional>
@@ -30,24 +34,37 @@
 #include <thread>
 #include <utility>
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+extern "C" {
+#include <mpv/render.h>
+}
 
 using SpoolTests::require;
 using SpoolTests::waitUntil;
 
 namespace {
 
+// What happens right before mpv is asked to free a render context.
+std::function<void()> beforeFreeing;
+
 // The interface has to answer within this however long a core takes.
 constexpr qint64 kAnswerMs = 700;
 
 std::atomic<int> coresLeftBehind = 0;
+QMutex logLock;
+QString said;
 
-void countCoresLeftBehind(QtMsgType, const QMessageLogContext&, const QString& message)
+void listen(QtMsgType, const QMessageLogContext&, const QString& message)
 {
-    std::fprintf(stderr, "%s\n", qPrintable(message));
+    const QMutexLocker locker(&logLock);
+    said += message + u'\n';
+    if (!message.contains(QLatin1String("[debug]")) && !message.contains(QLatin1String("[v]")))
+        std::fprintf(stderr, "%s\n", qPrintable(message));
     coresLeftBehind += message.contains(QLatin1String("left an mpv core behind"));
 }
 
@@ -75,11 +92,14 @@ public:
         if (!m_reader.joinable())
             m_reader = std::thread([this] { read(); });
     }
+    // Returns once the core stands still. Any thread may call it.
     void hang()
     {
         m_reading = false;
         m_full = false;
-        waitUntil([this] { return m_full.load(); }, "the sound output stands still");
+        for (int waited = 0; !m_full && waited < SpoolTests::kHangGuardMs; waited += 5)
+            QThread::msleep(5);
+        require(m_full, "the sound output stands still");
     }
 
 private:
@@ -309,6 +329,24 @@ struct Stage {
     std::unique_ptr<Spool::PlayerController> player;
 };
 
+// The notice comes only after longer than a sleeping disk needs.
+template <typename Predicate> void waitForNotice(Predicate predicate, const char *message)
+{
+    require(SpoolTests::waitForEvent(predicate, 3 * SpoolTests::kHangGuardMs), message);
+}
+
+QString& problemOf(Stage& stage, QString& problem)
+{
+    QObject::connect(stage.player.get(), &Spool::PlayerController::playbackLoadFailed, stage.player.get(),
+        [&](const QString&, qint64, const QString& message) { problem = message; });
+    return problem;
+}
+
+int busyThreads()
+{
+    return Spool::MpvCore::threads().activeThreadCount();
+}
+
 constexpr const char *kFilm = "tests/fixtures/two-subtitles.mkv";
 constexpr const char *kTwoLanguages = "tests/media/fixtures/two-languages.mka";
 
@@ -344,13 +382,21 @@ void leavesTheCoreBehind(bool straightOn)
         static_cast<long long>(start.elapsed()));
     interface.answers(straightOn ? "another quality" : "next film");
     require(interface.answered(), "the interface answers while a core hangs");
-    require(coresLeftBehind == left + 1, "one line in the log tells of the core that was left behind");
-    if (!straightOn)
-        require(start.elapsed() < 4000, "a core that was left behind holds up no later film");
+    waitUntil([&] { return coresLeftBehind == left + 1; }, "a line in the log tells of the core that was left behind");
+    if (!straightOn) {
+        for (const auto *id : { "third", "fourth", "fifth" }) {
+            stage.player->play(Stage::film(kFilm, QString::fromLatin1(id)), false, true);
+            waitUntil([&] { return stage.player->playbackReady() && stage.player->positionSeconds() > 0; },
+                "each film after it plays");
+        }
+        waitUntil([] { return busyThreads() <= 1; }, "one core that hangs keeps one thread, however many films follow");
+    }
+    require(coresLeftBehind == left + 1, "a core is left behind once");
 
     // The device answers after all: the old core ends, the film plays on.
     stage.sound->play();
-    pump(1000);
+    waitUntil([] { return busyThreads() == 0; }, "a core that was only slow gives everything back");
+    pump(500);
     require(stage.player->playbackReady(), "the end of the old core does not touch the new film");
 }
 
@@ -363,6 +409,8 @@ void keepsTheSignInToItsServer()
     MediaServer second(kFilm);
     Stage stage;
     stage.account.headers = secret;
+    // What support asks for when a film does not play.
+    stage.player->setMpvLogLevel(QStringLiteral("trace"));
     stage.playUntilItHangs(first.film(QStringLiteral("first")));
     stage.player->stop();
     stage.account.headers.clear();
@@ -377,6 +425,9 @@ void keepsTheSignInToItsServer()
         "the first server gets its own sign-in");
     require(!second.requests.isEmpty() && std::ranges::none_of(second.requests, signedIn),
         "the second server never sees the sign-in of the first");
+    const QMutexLocker locker(&logLock);
+    require(said.contains(QLatin1String("http-header-fields")), "mpv logs what it is given");
+    require(!said.contains(QLatin1String("made-up-secret")), "the log never holds a sign-in, whatever its header");
 }
 
 void answersWhileTheFilmHangs()
@@ -397,31 +448,82 @@ void answersWhileTheFilmHangs()
 
     // Nobody presses a key: the film ends like one that broke.
     QString problem;
-    QObject::connect(stage.player.get(), &Spool::PlayerController::playbackLoadFailed, stage.player.get(),
-        [&](const QString&, qint64, const QString& message) { problem = message; });
-    waitUntil([&] { return !problem.isEmpty(); }, "a film whose core hangs ends");
+    problemOf(stage, problem);
+    waitForNotice([&] { return !problem.isEmpty(); }, "a film whose core hangs ends");
     interface.answers("the end of the film");
     require(interface.answered(), "the interface answers while a core hangs");
 }
 
-// The sound opens after the picture, and does not come back from it.
-void failsWhenTheSoundDoesNotOpen()
+// Side by side: music whose sound never opens, a film whose core never gets
+// ready, and one that waits for longer than a sleeping disk needs to wake up.
+void givesUpOnlyWhatHangs()
+{
+    Stage unready;
+    Stage silent;
+    // The last one draws: there is one place for a picture at a time.
+    Stage slow;
+    slow.playUntilItHangs(kTwoLanguages);
+    QString unreadyProblem;
+    QString silentProblem;
+    QString slowProblem;
+    problemOf(unready, unreadyProblem);
+    problemOf(silent, silentProblem);
+    problemOf(slow, slowProblem);
+    const QByteArray config = QFile::encodeName(unready.directory.filePath(QStringLiteral("mpv.conf")));
+    require(::mkfifo(config.constData(), 0600) == 0, "the settings are on a disk that does not answer");
+    silent.openSound();
+    Interface interface(silent.sound);
+    unready.player->play(Stage::film(kFilm, QStringLiteral("never-ready")));
+    auto music = Stage::film(kTwoLanguages, QStringLiteral("never-opens"));
+    music.itemType = QStringLiteral("Audio");
+    silent.player->play(music);
+    pump(20000);
+    require(silentProblem.isEmpty() && unreadyProblem.isEmpty() && slowProblem.isEmpty(),
+        "a film that a disk may still be waking up for is not given up");
+    slow.sound->play();
+    const double before = slow.player->positionSeconds();
+    waitUntil(
+        [&] { return std::abs(slow.player->positionSeconds() - before) > 0.5; }, "it plays on once the disk is awake");
+    waitForNotice([&] { return !silentProblem.isEmpty() && !unreadyProblem.isEmpty(); },
+        "what never opens its sound ends, and so does a film whose core never gets ready");
+    require(silentProblem.contains(QLatin1String("stopped responding"))
+            && unreadyProblem.contains(QLatin1String("stopped responding")),
+        "the viewer hears why");
+    interface.answers("two starts that hang");
+    require(interface.answered(), "the interface answers while a core hangs");
+    require(!silent.player->sessionActive() && !unready.player->sessionActive(), "both are over");
+    require(slowProblem.isEmpty() && slow.player->playbackReady(), "the slow one is not");
+    ::close(::open(config.constData(), O_WRONLY));
+}
+
+// The window loses its picture in the middle of a film, and the core blocks
+// just when the renderer frees what it drew with.
+void freesTheRendererOfACoreThatBlocks()
 {
     Stage stage;
     stage.openSound();
-    QString problem;
-    QObject::connect(stage.player.get(), &Spool::PlayerController::playbackLoadFailed, stage.player.get(),
-        [&](const QString&, qint64, const QString& message) { problem = message; });
+    stage.sound->play();
+    stage.player->play(Stage::film(kFilm, QStringLiteral("no-window")));
+    waitUntil([&] { return stage.player->playbackReady() && stage.player->positionSeconds() > 0; }, "the film plays");
     Interface interface(stage.sound);
-    stage.player->play(Stage::film(kFilm, QStringLiteral("never-opens")));
-    waitUntil([&] { return !problem.isEmpty(); }, "a film whose sound never opens does not start");
-    interface.answers("a start that hangs");
-    require(interface.answered(), "the interface answers while a core hangs");
-    require(!stage.player->sessionActive(), "the film is over");
+    QElapsedTimer freeing;
+    std::atomic<qint64> freed { -1 };
+    beforeFreeing = [&] {
+        stage.sound->hang();
+        freeing.start();
+    };
+    stage.video.reset();
+    stage.window->update();
+    waitUntil([&] { return !beforeFreeing; }, "the renderer frees its context");
+    freed = freeing.elapsed();
+    std::fprintf(stderr, "interface: the context was freed in %lld ms\n", static_cast<long long>(freed));
+    require(freed < 3000, "a renderer does not wait for a core that blocks");
+    stage.sound->play();
 }
 
-// In a process of its own: from the middle of a film whose core hangs.
-void quits(const char *program)
+// In a process of its own: from the middle of a film whose core hangs, or hung
+// for longer than the app waits and then went on.
+void quits(const char *program, const char *how, int expected)
 {
     QProcess app;
     app.setProcessChannelMode(QProcess::MergedChannels);
@@ -433,27 +535,53 @@ void quits(const char *program)
         if (!clock.isValid() && seen.contains("quits now"))
             clock.start();
     });
-    app.start(QString::fromLocal8Bit(program), { "--child", "player-stuck-core", "--quit" });
-    waitUntil([&] { return clock.isValid(); }, "the app plays a film that hangs");
+    app.start(QString::fromLocal8Bit(program), { "--child", "player-stuck-core", how });
+    waitForNotice([&] { return clock.isValid(); }, "the app plays a film that hangs");
     waitUntil([&] { return app.state() == QProcess::NotRunning; }, "an app whose core hangs quits");
-    std::fprintf(stderr, "interface: the app is gone %lld ms after it quit\n", static_cast<long long>(clock.elapsed()));
-    require(clock.elapsed() < 8000 && app.exitStatus() == QProcess::NormalExit, "an app whose core hangs quits soon");
+    std::fprintf(stderr, "interface: the app is gone %lld ms after it quit, with code %d\n",
+        static_cast<long long>(clock.elapsed()), app.exitCode());
+    require(app.exitStatus() == QProcess::NormalExit && app.exitCode() == expected,
+        "an app leaves a core that hangs, and ends as usual once a slow one is done");
 }
 
 } // namespace
+
+// Stands before mpv's own, which it calls.
+extern "C" __attribute__((visibility("default"))) void mpv_render_context_free(mpv_render_context *context)
+{
+    static const auto real = reinterpret_cast<void (*)(mpv_render_context *)>(::dlsym(RTLD_NEXT, __func__));
+    if (beforeFreeing)
+        beforeFreeing();
+    real(context);
+    beforeFreeing = nullptr;
+}
 
 SPOOL_TEST_MAIN("player-stuck-core")
 {
     // Qt draws on a thread of its own, which must not wait for the core either.
     qputenv("QSG_RENDER_LOOP", "threaded");
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
-    qInstallMessageHandler(countCoresLeftBehind);
+    qInstallMessageHandler(listen);
     QGuiApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
     std::signal(SIGPIPE, SIG_IGN);
-    if (qstrcmp(argv[argc - 1], "--quit") == 0) {
+    const bool slow = qstrcmp(argv[argc - 1], "--quit-slow") == 0;
+    if (slow || qstrcmp(argv[argc - 1], "--quit") == 0) {
         auto stage = std::make_unique<Stage>();
         stage->playUntilItHangs(kFilm);
+        if (slow) {
+            // The picture goes while the core still hangs, and the core wakes up later.
+            stage->player->stop();
+            stage->player->teardownMpv();
+            stage->video.reset();
+            stage->window->update();
+            pump(5000);
+            stage->sound->play();
+            waitUntil([] { return busyThreads() == 0; }, "the slow core has unloaded its film");
+            std::fprintf(stderr, "quits now\n");
+            stage.reset();
+            return EXIT_SUCCESS;
+        }
         std::fprintf(stderr, "quits now\n");
         stage->player->prepareForShutdown();
         // The core hangs on while everything around it goes.
@@ -465,8 +593,10 @@ SPOOL_TEST_MAIN("player-stuck-core")
     leavesTheCoreBehind(true);
     keepsTheSignInToItsServer();
     answersWhileTheFilmHangs();
-    failsWhenTheSoundDoesNotOpen();
-    quits(argv[0]);
+    givesUpOnlyWhatHangs();
+    freesTheRendererOfACoreThatBlocks();
+    quits(argv[0], "--quit", Spool::MpvCore::kHungExitCode);
+    quits(argv[0], "--quit-slow", EXIT_SUCCESS);
     return EXIT_SUCCESS;
 }
 

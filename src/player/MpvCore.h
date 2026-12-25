@@ -4,8 +4,11 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -23,8 +26,9 @@ public:
     // leaves at once, without destructors and with an exit code of its own.
     static constexpr int kQuitLimitMs = 10000;
     static constexpr int kHungExitCode = 86;
-    // A core that has not unloaded its film by then hangs. It is left behind:
-    // the next film starts without waiting for it, and so does the app's end.
+    // A core that has not unloaded its film by then is left behind: the next
+    // film starts without waiting for it, and so does the app's end. One that
+    // was only slow still finishes, and then counts no more.
     static constexpr int kUnloadLimitMs = 4000;
     static QThreadPool& threads();
 
@@ -34,25 +38,14 @@ public:
 
     // For the player, which has stopped reading the core's events. The core
     // unloads what it plays even while a renderer keeps it. The future is ready
-    // once that is done, or once the core is gone.
+    // once that is done, or once the core is gone. On the GUI thread.
     static std::shared_future<void> retire(std::shared_ptr<MpvCore> core);
-    std::shared_future<void> unloaded() const
-    {
-        return m_unloaded.future();
-    }
 
-    // For the renderer. mpv frees a render context only once the core has let
-    // go of it, however long that takes, so ask first. A core that has been
-    // retired is only waited for on request.
-    bool freesRenderContext(bool wait);
-    // Keeps a core, and the render context nobody can free, until the app ends.
-    static void leaveBehind(std::shared_ptr<MpvCore> core);
-
-    // For work that needs mpv's answers: in order, and never on the GUI thread.
-    QThreadPool& steps()
-    {
-        return m_steps;
-    }
+    // For the renderer: mpv frees a render context only once the core has let
+    // go of it, however long that takes. Ready, and told, once it has. A film
+    // that plays on may look for a video output again after the context is freed.
+    std::shared_future<void> releaseVideo(std::function<void()> released);
+    void videoReleased();
 
     MpvCore(const MpvCore&) = delete;
     MpvCore& operator=(const MpvCore&) = delete;
@@ -80,8 +73,22 @@ private:
         }
         void set()
         {
-            if (!std::exchange(m_set, true))
+            std::vector<std::function<void()>> waiting;
+            {
+                const std::lock_guard lock(m_lock);
+                if (std::exchange(m_set, true))
+                    return;
                 m_promise.set_value();
+                waiting.swap(m_waiting);
+            }
+            for (const auto& told : waiting)
+                told();
+        }
+        void then(std::function<void()> told)
+        {
+            if (const std::lock_guard lock(m_lock); !m_set)
+                return m_waiting.push_back(std::move(told));
+            told();
         }
         std::shared_future<void> future() const
         {
@@ -91,18 +98,19 @@ private:
     private:
         std::promise<void> m_promise;
         const std::shared_future<void> m_future { m_promise.get_future().share() };
+        std::mutex m_lock;
         bool m_set = false;
+        std::vector<std::function<void()>> m_waiting;
     };
 
     explicit MpvCore(mpv_handle *handle);
     ~MpvCore();
-    bool has(const char *property) const;
     bool unloading();
 
     mpv_handle *const m_handle;
     std::atomic<uint64_t> m_hook { 0 };
     std::atomic_bool m_retired { false };
-    QThreadPool m_steps;
+    std::string m_wantedVideo;
     bool m_stopSent = false;
     bool m_stopped = false;
     // The order matters: first mpv goes, then what it borrowed, then the word.

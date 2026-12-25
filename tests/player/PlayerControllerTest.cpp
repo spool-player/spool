@@ -340,6 +340,62 @@ struct PlayerControllerTestAccess {
         }
     }
 
+    // Nobody reads the events of this core, so mpv refuses every question. A
+    // film whose core owes no answer is not given up.
+    static void runRefusedQuestionContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        auto *handle = mpv_create();
+        require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0,
+            "an idle core starts");
+        QSemaphore reading;
+        require(player.m_mpvLifecycle.adopt(MpvCore::own(handle), [&](mpv_event *) { reading.acquire(); }),
+            "the player takes the core");
+        while (mpv_get_property_async(handle, 0, "pause", MPV_FORMAT_FLAG) >= 0) {
+        }
+        player.m_sessionActive = true;
+        for (int tick = 0; tick < 100; ++tick)
+            player.checkMpvAnswers();
+        require(player.m_sessionActive, "a full event queue does not end the film");
+        player.m_sessionActive = false;
+        reading.release(100000);
+
+        // Its late end would take the picture from the next film.
+        player.m_mpvOptionPlatform = MpvOptionProfile::Platform::WebOS;
+        player.teardownMpv();
+        require(player.m_retiringLimit.isForever(), "on a TV the next film waits for the last core to let go");
+    }
+
+    // Back right after a jump: the restart has come, mpv's clock has not.
+    static void runLandingContract(NativeAppWindow& window, const QString& film)
+    {
+        using SpoolTests::require;
+        using SpoolTests::waitUntil;
+        PlayerController player(&window, nullptr, nullptr, {});
+        PlaybackSession session;
+        session.itemId = QStringLiteral("landing");
+        session.itemType = QStringLiteral("Audio");
+        session.url = QUrl::fromLocalFile(film).toString();
+        player.play(session);
+        waitUntil([&] { return player.sampledPositionSeconds().value_or(0) > 0.3; }, "the film plays");
+        qint64 saved = -1;
+        bool left = false;
+        QObject::connect(
+            &player, &PlayerController::playbackStopped, &player, [&](const QString&, qint64 ticks) { saved = ticks; });
+        player.seek(12);
+        QObject::connect(&player, &PlayerController::playbackStateChanged, &player, [&] {
+            const auto& clock = player.m_positionTracker;
+            if (left || player.m_seeking || clock.seekInFlight() || clock.hasPlaybackPosition())
+                return;
+            left = true;
+            player.stop();
+        });
+        waitUntil([&] { return left; }, "the jump lands");
+        require(saved >= 115'000'000 && saved <= 130'000'000, "leaving right after a jump saves where it landed");
+        player.teardownMpv();
+    }
+
     static void runResumeEofContract(NativeAppWindow& window)
     {
         using SpoolTests::require;
@@ -1961,6 +2017,32 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
     gapless.stop();
     gapless.teardownMpv();
 
+    // Next, and at once the row it leads to is moved: in the order of the keys.
+    PlayerController edited(&window, nullptr, nullptr, {});
+    edited.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    QList<QUrl> queue;
+    for (const auto *name : { "edited-a", "edited-b", "edited-c" })
+        queue.append(QUrl(audioSession(directory, QString::fromLatin1(name), 10).url));
+    edited.playLocalFiles(queue);
+    waitUntil([&] { return edited.fileLoaded() && edited.localPlaylistEntries().size() == 3; }, "the queue plays");
+    const auto titles = [&] {
+        QStringList titles;
+        for (const QVariant& entry : edited.localPlaylistEntries())
+            titles.append(entry.toMap().value(QStringLiteral("title")).toString().chopped(4));
+        return titles;
+    };
+    edited.stepLocalPlaylist(1);
+    require(edited.moveLocalPlaylistRange(1, 1, 2), "a row moves");
+    require(titles() == QStringList { "edited-a", "edited-c", "edited-b" }, "the viewer sees the new order at once");
+    waitUntil(
+        [&] { return edited.fileLoaded() && edited.title() != QLatin1String("edited-a.wav"); }, "the next file starts");
+    require(edited.title() == QLatin1String("edited-b.wav"), "a move right after Next does not change what Next meant");
+    const QUrl gone = QUrl::fromLocalFile(directory + QStringLiteral("/gone.m3u"));
+    require(!edited.appendLocalFiles({ gone }) && edited.localPlaylistEntries().size() == 3,
+        "a list that cannot be read has not joined the queue");
+    edited.stop();
+    edited.teardownMpv();
+
     QFile empty(directory + QStringLiteral("/native-empty.m3u"));
     require(empty.open(QIODevice::WriteOnly), "empty native playlist fixture opens");
     require(empty.write("#EXTM3U\n") == 8, "empty native playlist fixture writes");
@@ -2980,6 +3062,20 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
                     && mpvProperty(player, "sub-image-position") == "none";
             },
             "turning off the translation restores the personal layout");
+        // On, off and on again before mpv has answered.
+        for (const int index : { 1, 0, 1 })
+            player.selectSecondarySubtitle(index);
+        waitUntil([&] { return player.secondarySubtitleIndex() == 1 && mpvProperty(player, "sub-pos") != "62.000000"; },
+            "the translation is on");
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 200);
+        player.selectSecondarySubtitle(0);
+        waitUntil(
+            [&] {
+                return mpvProperty(player, "sub-pos").toDouble() == 62
+                    && mpvProperty(player, "sub-ass-override") == "force"
+                    && mpvProperty(player, "sub-image-position") == "none";
+            },
+            "changing one's mind quickly keeps the personal layout");
     }
     player.selectSecondarySubtitle(1);
     waitUntil([&] { return player.secondarySubtitleIndex() == 1 && mpvProperty(player, "secondary-sid") == "1"; },
@@ -3917,6 +4013,9 @@ SPOOL_TEST_MAIN("player-controller")
             && interrupted.stopped == 6.0,
         "retry, progress and stop tell the server the last played position");
     PlayerControllerTestAccess::runParkedSeekContract(window);
+    PlayerControllerTestAccess::runRefusedQuestionContract(window);
+    PlayerControllerTestAccess::runLandingContract(
+        window, QUrl(audioSession(directory.path(), QStringLiteral("landing"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runSavedLevels(window);
     PlayerControllerTestAccess::runAudioDeviceContract(window);
     PlayerControllerTestAccess::runAudioFilterTrialContract(window);

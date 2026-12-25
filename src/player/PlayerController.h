@@ -21,6 +21,7 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSemaphore>
 #include <QSslCertificate>
 #include <QStringList>
 #include <QTimer>
@@ -579,13 +580,14 @@ private:
     void completePlaySessionLoad(
         const PlaybackSession& session, const QList<LocalFile>& localFiles, quint64 generation);
     void refreshLocalPlaylist();
-    static QVariantList readLocalPlaylist(mpv_handle *handle);
-    static bool commandLocalEntry(mpv_handle *handle, const char *command, const QString& entryId);
-    // False without a local playlist to edit.
-    bool editLocalPlaylist(std::function<bool(mpv_handle *)> edit = {}, std::function<void(bool)> done = {});
-    void releaseLentFiles(const QByteArray& playing);
+    // Reads mpv's own list, behind everything it was asked before.
+    void readLocalPlaylist();
+    void setLocalPlaylist(const QVariantList& playlist);
+    QByteArray localPlaylistIndex(const QString& entryId);
+    bool commandLocalPlaylist(const QByteArrayList& command);
+    void releaseLentFiles();
     void beginLocalEntry(qint64 entryId);
-    bool loadLocalFiles(const QList<LocalFile>& files, double startSeconds = 0, std::function<void(bool)> done = {});
+    bool loadLocalFiles(const QList<LocalFile>& files, double startSeconds = 0);
     void setMediaKind(const QString& kind);
     bool m_localPlaylist = false;
     bool m_liveStreamReleased = false;
@@ -594,7 +596,7 @@ private:
     QVariantList m_localPlaylistEntries;
     // mpv's own list, as it was last read.
     QVariantList m_mpvPlaylist;
-    int m_localPlaylistEdits = 0;
+    quint64 m_playlistSerial = 0;
     static void logColorDiagnostics(mpv_handle *handle);
     bool usesUserMpvConfig() const;
     void restoreSubtitleRow(int row, bool overrideSubtitleDefaults);
@@ -679,7 +681,7 @@ private:
     void audioFilterRefused(quint64 serial);
     void noteAudioOutput(const QByteArray& option, const QString& driver, const QVariantMap& devices);
     void scheduleMpvTeardown();
-    void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle);
+    void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle, const QByteArray& headers = {});
     bool mpvPauseRequestPending() const;
     void sendMpvPauseRequest();
     void applyMpvPauseState(bool paused);
@@ -702,6 +704,8 @@ private:
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
     bool playbackPositionSettled() const;
+    void readLanding();
+    void restoreSubtitleLayout();
     bool mpvCommand(QByteArrayList command, quint64 replyId = 0);
     bool beginSeekCommand(double targetSeconds, const QByteArray& flags);
     QByteArrayList buildSeekCommand(double targetSeconds, const QByteArray& flags) const;
@@ -835,6 +839,10 @@ private:
     void checkMpvAnswers();
     QTimer m_aliveTimer;
     int m_aliveMisses = 0;
+    // The answer to readLanding(), from the thread that reads mpv's events.
+    std::atomic<quint64> m_landingSerial { 0 };
+    std::atomic<double> m_landingSeconds { 0 };
+    QSemaphore m_landingAnswered;
     bool m_visible = false;
     bool m_sessionActive = false;
     bool m_fileLoaded = false;
@@ -920,6 +928,7 @@ private:
     Picture m_picture = Picture::None;
     PlaybackTrackState m_tracks;
     std::vector<MpvOption> m_savedSubtitleLayout;
+    int m_subtitleLayoutReads = 0;
     QString m_pictureMode = QStringLiteral("fit");
     QPointer<PlaybackSource> m_seriesTrackSource;
     bool m_initialTrackSelectionPending = false;

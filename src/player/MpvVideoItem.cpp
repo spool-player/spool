@@ -5,6 +5,7 @@
 #endif
 
 #include <QColor>
+#include <QDeadlineTimer>
 #include <QEventLoop>
 #include <QMetaObject>
 #include <QMutexLocker>
@@ -41,6 +42,8 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
+#include <future>
 #include <utility>
 #include <vector>
 
@@ -110,7 +113,7 @@ namespace {
         bool needsHandoff() const
         {
             return m_pending.dirty || std::any_of(m_released.cbegin(), m_released.cend(), [](const auto& released) {
-                return released.second->freesRenderContext(false);
+                return ready(released);
             });
         }
         mpv_handle *nextHandle() const
@@ -160,22 +163,22 @@ namespace {
         {
             if (m_pending.dirty)
                 detachContext();
-            freeContexts(false);
-            for (const auto& released : m_released)
-                MpvCore::threads().start([unloaded = released.second->unloaded(), link = m_link] {
-                    unloaded.wait();
-                    link->post([](MpvVideoItem *item) { item->update(); });
-                });
+            freeContexts();
         }
 
-        // The graphics device may go next. A core that hangs keeps its context.
+        // The graphics device may go next. A core that has not let go of its
+        // context by then keeps it until the app ends, and mpv aborts when a
+        // core goes before its context, so it is kept as well.
         void finish()
         {
             disconnectWindow();
             detachContext();
-            freeContexts(true);
-            for (auto& released : m_released)
-                MpvCore::leaveBehind(std::move(released.second));
+            const QDeadlineTimer limit(2000);
+            for (const Released& released : m_released)
+                released.done.wait_for(std::chrono::milliseconds(limit.remainingTime()));
+            freeContexts();
+            for (Released& released : m_released)
+                new std::shared_ptr<MpvCore>(std::move(released.core));
             m_released.clear();
         }
 
@@ -221,17 +224,32 @@ namespace {
             resetFrames();
             if (auto *context = m_link->context.exchange(nullptr)) {
                 mpv_render_context_set_update_callback(context, nullptr, nullptr);
-                m_released.emplace_back(context, std::move(m_core));
+                auto done
+                    = m_core->releaseVideo([link = m_link] { link->post([](MpvVideoItem *item) { item->update(); }); });
+                m_released.push_back({ context, std::move(m_core), std::move(done) });
             }
             m_core.reset();
         }
 
-        void freeContexts(bool wait)
+        // A context of a film that is over, with the core that still uses it.
+        struct Released {
+            mpv_render_context *context;
+            std::shared_ptr<MpvCore> core;
+            std::shared_future<void> done;
+        };
+
+        static bool ready(const Released& released)
         {
-            std::erase_if(m_released, [wait](const auto& released) {
-                if (!released.second->freesRenderContext(wait))
+            return released.done.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        }
+
+        void freeContexts()
+        {
+            std::erase_if(m_released, [](const Released& released) {
+                if (!ready(released))
                     return false;
-                mpv_render_context_free(released.first);
+                mpv_render_context_free(released.context);
+                released.core->videoReleased();
                 return true;
             });
         }
@@ -278,8 +296,7 @@ namespace {
         MpvVideoItem::HandleSnapshot m_pending {};
         // The core the render context belongs to.
         std::shared_ptr<MpvCore> m_core;
-        // Contexts of films that are over, each with the core that still uses it.
-        std::vector<std::pair<mpv_render_context *, std::shared_ptr<MpvCore>>> m_released;
+        std::vector<Released> m_released;
         bool m_hasRenderedFrame = false;
         bool m_hasRenderedVideoFrame = false;
         bool m_swapPending = false;

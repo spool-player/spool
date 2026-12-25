@@ -7,15 +7,40 @@ extern "C" {
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QDebug>
+#include <QTimer>
 
-#include <chrono>
+#include <algorithm>
 #include <cstdlib>
 #include <limits>
 #include <utility>
 
 namespace Spool {
 namespace {
-    std::atomic<int> g_leftBehind { 0 };
+    // The cores with a film still to unload. Only the GUI thread looks here.
+    struct Retired {
+        std::shared_future<void> unloaded;
+        QDeadlineTimer limit { MpvCore::kUnloadLimitMs };
+        bool told = false;
+    };
+    std::vector<Retired> g_retired;
+
+    // Whether one of them hangs. The log gets a word of each.
+    bool leftBehind()
+    {
+        std::erase_if(g_retired, [](const Retired& core) {
+            return core.unloaded.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        });
+        bool hangs = false;
+        for (Retired& core : g_retired) {
+            if (!core.limit.hasExpired())
+                continue;
+            hangs = true;
+            if (!std::exchange(core.told, true))
+                qWarning() << "player: left an mpv core behind that has not unloaded its film after"
+                           << MpvCore::kUnloadLimitMs << "ms";
+        }
+        return hangs;
+    }
 }
 
 // Each core has a thread of its own, so that one that hangs holds up no other.
@@ -26,14 +51,15 @@ QThreadPool& MpvCore::threads()
         pool->setMaxThreadCount(std::numeric_limits<int>::max());
         qAddPostRoutine([] {
             const QDeadlineTimer limit(kQuitLimitMs);
-            while (g_leftBehind == 0 && !limit.hasExpired()) {
-                if (threads().waitForDone(100) && g_leftBehind == 0)
-                    return;
+            while (!threads().waitForDone(100)) {
+                const bool hangs = leftBehind();
+                if (!hangs && !limit.hasExpired())
+                    continue;
+                if (!hangs)
+                    qCritical() << "player: an mpv core still hangs" << kQuitLimitMs
+                                << "ms after quitting; leaving without it";
+                std::_Exit(kHungExitCode);
             }
-            if (g_leftBehind == 0)
-                qCritical() << "player: an mpv core still hangs" << kQuitLimitMs
-                            << "ms after quitting; leaving without it";
-            std::_Exit(kHungExitCode);
         });
         return *pool;
     }();
@@ -48,7 +74,6 @@ std::shared_ptr<MpvCore> MpvCore::own(mpv_handle *handle)
 MpvCore::MpvCore(mpv_handle *handle)
     : m_handle(handle)
 {
-    m_steps.setMaxThreadCount(1);
 }
 
 MpvCore::~MpvCore()
@@ -74,43 +99,45 @@ void MpvCore::continueHook()
         threads().start([core = shared_from_this(), id] { mpv_hook_continue(core->m_handle, id); });
 }
 
-bool MpvCore::freesRenderContext(bool wait)
+std::shared_future<void> MpvCore::releaseVideo(std::function<void()> released)
 {
-    auto answer = unloaded();
-    if (!m_retired) {
-        const auto asked = std::make_shared<std::promise<void>>();
-        answer = asked->get_future().share();
-        threads().start([core = shared_from_this(), asked] {
-            core->has("vo");
-            asked->set_value();
-        });
-        wait = true;
+    if (m_retired) {
+        m_unloaded.then(std::move(released));
+        return m_unloaded.future();
     }
-    return answer.wait_for(std::chrono::milliseconds(wait ? kUnloadLimitMs / 2 : 0)) == std::future_status::ready;
+    // Without a track mpv closes the video output, and opens none again.
+    auto done = std::make_shared<Unloaded>();
+    done->then(std::move(released));
+    threads().start([core = shared_from_this(), done] {
+        if (char *wanted = mpv_get_property_string(core->m_handle, "options/vid")) {
+            core->m_wantedVideo = wanted;
+            mpv_free(wanted);
+        }
+        mpv_set_property_string(core->m_handle, "vid", "no");
+        done->set();
+    });
+    return done->future();
 }
 
-void MpvCore::leaveBehind(std::shared_ptr<MpvCore> core)
+void MpvCore::videoReleased()
 {
-    ++g_leftBehind;
-    new std::shared_ptr<MpvCore>(std::move(core));
+    if (const char *wanted = m_wantedVideo.c_str(); !m_wantedVideo.empty())
+        mpv_set_property_async(m_handle, 0, "options/vid", MPV_FORMAT_STRING, &wanted);
 }
 
 std::shared_future<void> MpvCore::retire(std::shared_ptr<MpvCore> core)
 {
-    auto unloaded = core->unloaded();
+    auto unloaded = core->m_unloaded.future();
     core->m_retired = true;
-    threads().start([unloaded] {
-        if (unloaded.wait_for(std::chrono::milliseconds(kUnloadLimitMs)) == std::future_status::ready)
-            return;
-        qWarning() << "player: left an mpv core behind that has not unloaded its film after" << kUnloadLimitMs << "ms";
-        ++g_leftBehind;
-        unloaded.wait();
-        --g_leftBehind;
-    });
+    g_retired.push_back({ unloaded });
+    if (auto *app = QCoreApplication::instance())
+        QTimer::singleShot(kUnloadLimitMs + 50, Qt::PreciseTimer, app, [] { leftBehind(); });
     if (core.use_count() > 1) {
         threads().start([core = std::move(core)] {
             while (core.use_count() > 1) {
                 if (!core->unloading()) {
+                    // mpv has closed them, though a renderer may keep the core.
+                    core->m_borrowed.clear();
                     core->m_unloaded.set();
                     qInfo() << "player: unloaded an mpv core its renderer still holds";
                     break;
@@ -121,22 +148,21 @@ std::shared_future<void> MpvCore::retire(std::shared_ptr<MpvCore> core)
     return unloaded;
 }
 
-bool MpvCore::has(const char *property) const
-{
-    char *value = mpv_get_property_string(m_handle, property);
-    mpv_free(value);
-    return value != nullptr;
-}
-
 // One step on the way to an idle core. False once nothing is left of the film.
 bool MpvCore::unloading()
 {
     constexpr uint64_t StopReply = std::numeric_limits<uint64_t>::max();
+    const auto has = [this](const char *name) {
+        char *value = mpv_get_property_string(m_handle, name);
+        mpv_free(value);
+        return value != nullptr;
+    };
     // Through the queue, behind a load that may still be in it. A client that
     // left too many events unread is refused until it has read them.
     const char *stop[] = { "stop", nullptr };
     m_stopSent = m_stopSent || mpv_command_async(m_handle, StopReply, stop) >= 0;
-    continueHook();
+    if (const uint64_t id = m_hook.exchange(0))
+        mpv_hook_continue(m_handle, id);
     // Gapless playback keeps the audio output open for longer than the file.
     // Without a video output nothing holds the render context any more.
     const bool empty = m_stopped && !has("path") && !has("current-ao") && !has("current-vo");
