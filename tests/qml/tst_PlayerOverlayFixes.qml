@@ -1322,7 +1322,14 @@ TestCase {
         overlay.activateMenuItem(0)
         compare(app.sleepTimerRemainingSeconds, 15288)
         overlay.openMenu("sleep")
-        overlay.activateMenuItem(1)
+        waitForRendering(overlay)
+        verify(overlay.routeKey(Qt.Key_Down, "press", false))
+        // AppController notifies the mode and remaining time together every second.
+        app.sleepTimerRemainingSeconds--
+        app.sleepTimerModeChanged()
+        compare(overlay.menuDetail(0), "4:14:47 remaining")
+        waitForRendering(overlay)
+        overlay.activate()
         compare(app.sleepTimerMode, "off")
         overlay.openMenu("sleep")
         overlay.activateMenuItem(8)
