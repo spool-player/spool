@@ -917,6 +917,22 @@ void backCallsOffAPendingPlay()
     f.release(QStringLiteral("resolve:m1"));
     turn(300);
     require(f.errorToasts == 0 && !f.player->sessionActive(), "the next item does not come after it");
+    require(f.queue().size() == 2, "and the queue is still there");
+
+    // What a group plays next opens here on the group's word.
+    Fixture g;
+    g.app->group()->joinGroup(g.scoped("room"));
+    waitUntil([&] { return g.app->group()->enabled(); }, "the fixture joins the group");
+    g.app->playQueue()->playNow(g.movies(2), 1, false);
+    g.hold(QStringLiteral("resolve:m1"));
+    emit g.app->group()->queuePlaybackRequested(0);
+    waitUntil([&] { return g.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "the group's next film is resolved");
+    require(g.app->cancelPendingPlayback() && !g.busy(), "Back is taken there too");
+    g.release(QStringLiteral("resolve:m1"));
+    turn(300);
+    require(!g.player->sessionActive() && !g.toldWhy(), "nothing plays here");
+    // That the group stops waiting for it is GroupPlaybackControllerTest's.
+    require(g.app->group()->enabled() && g.queue().size() == 2, "and the member and the queue stay in the group");
 }
 
 // The library list and a page of films were asked for before the play, and

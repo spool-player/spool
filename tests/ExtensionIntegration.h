@@ -38,6 +38,7 @@ public:
     {
     }
     Q_INVOKABLE void setImmersive(bool) { }
+    Q_INVOKABLE void setScreenBrightness(qreal) { }
     Q_INVOKABLE void goHome() { }
     // Closing the dialog, as AppController does; the test opens it.
     Q_INVOKABLE void dismissPlayProblem()
@@ -54,6 +55,14 @@ public:
     {
         const bool starting = !value(QStringLiteral("startingPlayItemId")).toString().isEmpty();
         insert(QStringLiteral("startingPlayItemId"), QString());
+        return starting;
+    }
+    // A start that is still on its way, and the gap it is to fill.
+    Q_INVOKABLE bool cancelPendingPlayback()
+    {
+        const bool starting = value(QStringLiteral("playbackStarting")).toBool();
+        for (const auto *key : { "playbackStarting", "playbackTransition", "busy" })
+            insert(QLatin1String(key), false);
         return starting;
     }
     // Every sign-in the shell reported, as "account" or "account failed".

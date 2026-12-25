@@ -298,7 +298,8 @@ KeyRouter {
                                                                                                                 || conflictPrompt.item
                                                                                                                 || navigationTarget
     backFirst: function (target) {
-        return target === navigationTarget && !textInputActive && !navBar.menuOpen && App.callOffPlay()
+        return target === navigationTarget && !textInputActive && !navBar.menuOpen && (App.callOffPlay()
+                                                                                       || root.callOffNextItem())
     }
     backHandler: function (asked) {
         return root.back(asked === routeStack)
@@ -670,11 +671,35 @@ KeyRouter {
                 root.preparePlaybackBackNavigation(PlayQueue.currentEntry)
                 root.focusPlayerInput()
             } else if (!miniPlayer.localMinimized && !App.playbackTransition) {
-                root.finishPlaybackBackNavigation()
-                root.navigationTarget = routeStack
-                InputKeys.focus(routeStack)
+                root.playerClosed()
             }
         }
+    }
+
+    function playerClosed() {
+        finishPlaybackBackNavigation()
+        navigationTarget = routeStack
+        InputKeys.focus(routeStack)
+    }
+
+    // The next item covers the screen while it loads, and so does what a group
+    // starts here. Back is about that one, not about the page nobody sees, and
+    // closes the player as it always does: music goes on in the mini player.
+    function callOffNextItem() {
+        const betweenItems = App.playbackTransition
+        if (playerExpanded || miniPlayer.localMinimized || !(betweenItems || App.playbackStarting && busyValue))
+            return false
+        if (miniPlayer.canMinimize) {
+            minimizeAudioPlayback()
+            return true
+        }
+        if (!App.cancelPendingPlayback())
+            return false
+        if (betweenItems) {
+            preparePlaybackBackNavigation(PlayQueue.currentEntry)
+            playerClosed()
+        }
+        return true
     }
 
     function focusPlayerInput() {
@@ -1079,7 +1104,7 @@ KeyRouter {
             }
             return true
         }
-        return pageBack.back(pageAsked)
+        return callOffNextItem() || pageBack.back(pageAsked)
     }
 
     function forward() {
@@ -1124,13 +1149,18 @@ KeyRouter {
         Downloads.open(itemId || "", DownloadStatus.about(item))
     }
 
+    readonly property var viewDownloads: () => openDownloads("")
+
     Connections {
         target: Downloads
         function onAnnounced(message) {
-            toast.showAction(message, "View", () => root.openDownloads(""), toast.actionDurationMs, true)
+            // The open list says it itself.
+            if (!Downloads.opened)
+                toast.showAction(message, "View", root.viewDownloads, toast.actionDurationMs, true)
         }
         function onOpenedChanged() {
             if (Downloads.opened) {
+                toast.withdraw(root.viewDownloads)
                 if (!root.downloadsReturnFocus)
                     root.downloadsReturnFocus = root.navigationTarget
             } else {

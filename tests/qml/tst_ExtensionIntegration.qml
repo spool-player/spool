@@ -304,9 +304,15 @@ TestCase {
 
     // The shell with its startup screen gone, on a television or a phone.
     property var platformBefore: null
+    property string routeBefore: ""
+    // What the shell of a phone leaves behind.
+    property var metricsBefore: []
     function openShell(phone) {
         tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
         platformBefore = [Spool.Platform.isTV, Spool.Platform.isMobile, Spool.Platform.hasDesktopPointer]
+        routeBefore = Router.route
+        metricsBefore = ["mobileLayout", "coarsePointer", "baselinePx", "keyboardFocusActive"].map(name => [name,
+        Metrics[name]])
         Spool.Platform.isTV = !phone
         Spool.Platform.isMobile = phone
         Spool.Platform.hasDesktopPointer = false
@@ -325,11 +331,16 @@ TestCase {
         shellLoader.active = false
         App.initialized = false
         App.startingPlayItemId = ""
+        App.cancelPendingPlayback()
+        PlayQueue.currentEntry = {}
+        Router.reset(routeBefore)
+        Downloads.close()
         testCase.width = 1280
         Spool.Platform.isTV = platformBefore[0]
         Spool.Platform.isMobile = platformBefore[1]
         Spool.Platform.hasDesktopPointer = platformBefore[2]
         platformBefore = null
+        metricsBefore.forEach(([name, value]) => Metrics[name] = value)
     }
 
     // The page would otherwise take Back for itself and leave the film coming.
@@ -345,6 +356,94 @@ TestCase {
         compare(page.advancedExpanded, true, "and leaves the page alone")
         keyClick(Qt.Key_Back)
         compare(page.advancedExpanded, false, "the next one is the page's")
+    }
+
+    // The next item covers the screen while it loads, so Back is about that
+    // one, and not about the page nobody sees.
+    function test_backWhileTheNextItemLoads_data() {
+        return [
+                    {
+                        tag: "film on a television",
+                        phone: false,
+                        type: "Movie",
+                        gap: true,
+                        route: "itemDetails"
+                    },
+                    {
+                        tag: "film on a phone",
+                        phone: true,
+                        type: "Movie",
+                        gap: true,
+                        route: "itemDetails"
+                    },
+                    {
+                        tag: "film the group plays next",
+                        phone: true,
+                        type: "Movie",
+                        gap: false,
+                        route: "settings"
+                    },
+                    {
+                        tag: "music on a television",
+                        phone: false,
+                        type: "Audio",
+                        gap: true,
+                        route: "itemDetails"
+                    },
+                    {
+                        tag: "music on a phone",
+                        phone: true,
+                        type: "Audio",
+                        gap: true,
+                        playsOn: true,
+                        route: "settings"
+                    },
+                    {
+                        tag: "music in the mini player",
+                        phone: true,
+                        type: "Audio",
+                        gap: true,
+                        minimized: true,
+                        playsOn: true,
+                        route: "home"
+                    }
+                ]
+    }
+    function test_backWhileTheNextItemLoads(data) {
+        const shell = openShell(data.phone)
+        Router.reset("home")
+        Router.push("settings")
+        const mini = findChild(shell, "shellMiniPlayer")
+        PlayQueue.currentEntry = {
+            "movieId": "den:next",
+            "title": "Next",
+            "itemType": data.type
+        }
+        App.playbackTransition = data.gap
+        mini.localMinimized = Boolean(data.minimized)
+        App.playbackStarting = true
+        App.busy = true
+        keyClick(Qt.Key_Back)
+        compare(App.playbackStarting, Boolean(data.playsOn), "only music goes on")
+        compare(Router.route, data.route)
+        compare(mini.localMinimized, Boolean(data.playsOn))
+        verify(!shell.playerHoldsScreen, "and nothing holds the screen any more")
+    }
+
+    // The message leads to the list, and would only cover its last rows there.
+    function test_downloadNewsStaysOffItsList() {
+        const shell = openShell(true)
+        const message = findChild(shell, "toastMessage")
+        Downloads.announced("Downloading 12 episodes")
+        compare(message.text, "Downloading 12 episodes")
+        shell.openDownloads("")
+        compare(message.text, "", "opening the list takes it away")
+        Downloads.announced("Den: 12 episodes downloaded")
+        compare(message.text, "", "and the open list says the rest itself")
+        Downloads.close()
+        App.toastMessage("Something else", false)
+        shell.openDownloads("")
+        compare(message.text, "Something else", "other messages stay")
     }
 
     // Folded into More on a narrow screen, Open is a row of a menu, and an
