@@ -356,6 +356,7 @@ private:
         QVariantMap setupConfiguration;
         bool enableOnCommit = false;
         QVariantMap declaredCapabilities;
+        bool pastPlays = false;
         QVariantMap capabilities;
         QHash<QString, quint64> capabilityRevisions;
         QHash<quint64, CapabilityCall> capabilityCalls;

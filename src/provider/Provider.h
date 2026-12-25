@@ -50,6 +50,8 @@ public:
         DownloadTranscode = 1u << 10,
         // Channels, a programme guide and live playback.
         LiveTv = 1u << 11,
+        // The source implements the optional dated write under userState.
+        PastPlays = 1u << 12,
     };
     Q_DECLARE_FLAGS(Capabilities, Capability)
     Q_FLAG(Capabilities)
