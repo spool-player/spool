@@ -889,8 +889,9 @@ TestCase {
                 return top >= 0 && top + button.height <= scene.height
             })
             keyClick(Qt.Key_Select)
-            tryVerify(() => !conflictPrompt.active && Settings.values[keys[1]] === there[1] && Settings.values[keys[2]]
-                            === there[2] && record("first", keys[0]) === here[0])
+            tryCompare(conflictPrompt, "active", false)
+            tryVerify(() => record("first", keys[0]) === here[0])
+            tryVerify(() => Settings.values[keys[1]] === there[1] && Settings.values[keys[2]] === there[2])
             Settings.setValue("appearance/uiScalePercent", zoom)
             tryCompare(Metrics, "zoomPercent", zoom)
             restore()
