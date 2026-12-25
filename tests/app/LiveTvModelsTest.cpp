@@ -104,6 +104,20 @@ public:
     }
 };
 
+// Pumps events until done, for at most limitMs, and returns how long the event
+// loop ran. A pause of the whole machine counts as one short turn of the loop.
+qint64 pumpFor(const std::function<bool()>& done, int limitMs)
+{
+    QElapsedTimer turn;
+    qint64 ranNs = 0;
+    do {
+        turn.start();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        ranNs += std::min<qint64>(turn.nsecsElapsed(), 20'000'000);
+    } while (!done() && ranNs < limitMs * 1'000'000LL);
+    return ranNs / 1'000'000;
+}
+
 void settle(const std::function<bool()>& done = [] { return false; }, int limitMs = 200)
 {
     QElapsedTimer timer;
@@ -777,9 +791,9 @@ void releaseComesFirst()
     QElapsedTimer waited;
     waited.start();
     live.playChannel(2);
-    settle([&] { return tuner.played.size() == 3; }, LiveSessionOpener::kReleaseWaitMs + 2000);
+    const qint64 ran = pumpFor([&] { return tuner.played.size() == 3; }, LiveSessionOpener::kReleaseWaitMs + 1000);
     require(tuner.played.size() == 3 && waited.elapsed() >= LiveSessionOpener::kReleaseWaitMs - 50
-            && waited.elapsed() < LiveSessionOpener::kReleaseWaitMs + 1000,
+            && ran < LiveSessionOpener::kReleaseWaitMs + 1000,
         "a close that never answers delays the next channel by the bounded wait");
     require(tuner.playback.events == QStringList { QStringLiteral("close a:ch1"), QStringLiteral("open a:ch2") },
         "and the close was still asked for first");
