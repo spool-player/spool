@@ -196,8 +196,21 @@ SPOOL_TEST_MAIN("playback-source-switch")
     // Resuming from another copy's progress starts this copy at the same
     // point of its own length: 4 s into a 50 s cut is 8 s into this 100 s one.
     constexpr qint64 second = 10'000'000;
+    bool again = false;
+    const auto pressing = QObject::connect(f.player.get(), &PlayerController::playbackStateChanged, f.app.get(), [&] {
+        if (again || !f.player->fileLoaded())
+            return;
+        again = true;
+        require(!f.player->playbackStarted() && f.app->playbackStarting(), "the file is open and shows nothing yet");
+        f.app->playItemIdFrom(a, 4 * second, 50 * second);
+        require(f.app->startingPlayItemId() == a, "Play on a title that ran dry before its first picture starts it");
+        f.app->playItemIdFrom(a, 4 * second, 50 * second);
+    });
     f.app->playItemIdFrom(a, 4 * second, 50 * second);
+    waitUntil([&] { return again && f.resolves(f.first).size() > 1; }, "with a new stream");
+    QObject::disconnect(pressing);
     waitUntil([&] { return f.player->fileLoaded() || !f.player->errorText().isEmpty(); }, "the first copy loads");
+    require(f.resolves(f.first).size() == 2, "and one alone, however often it is pressed");
     require(f.player->fileLoaded() && f.app->playingItemId() == a, qPrintable(f.player->errorText()));
     require(f.resolves(f.first).constLast().toMap().value(QStringLiteral("positionTicks")).toString().toLongLong()
             == 8 * second,
