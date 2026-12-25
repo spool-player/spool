@@ -213,6 +213,9 @@ SPOOL_TEST_MAIN("provider-package-unpack")
                             6)),
                 "Native binaries"),
         "native binaries are refused whatever their name");
+    require(rejects(withEntry("ui/Page.qml", "import QtQuick\nItem { WorkerScript { source: \"w.mjs\" } }"),
+                "Worker scripts"),
+        "a page cannot start a JavaScript engine that Spool does not prepare");
     require(rejects(withEntry("LOGIC/provider.mjs", "x"), "Duplicate path"), "case-folded duplicates are refused");
     require(rejects(withEntry("LOGIC/another.mjs", "x"), "Duplicate path"),
         "different casing of an implicit parent directory is refused");

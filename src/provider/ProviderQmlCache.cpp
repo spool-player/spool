@@ -1,5 +1,7 @@
 #include "ProviderQmlCache.h"
 
+#include "WeakCollections.h"
+
 #include <QCoreApplication>
 #include <QDirIterator>
 #include <QEvent>
@@ -18,6 +20,8 @@ ProviderQmlCache::ProviderQmlCache(QQmlEngine *engine)
     , m_engine(engine)
 {
     Q_ASSERT(engine->thread() == QThread::currentThread());
+    // The app creates this before any provider page can load in the engine.
+    removeWeakCollections(engine);
     m_timer.setSingleShot(true);
     connect(&m_timer, &QTimer::timeout, this, [this] {
         if (m_stopped || m_advancePosted)
