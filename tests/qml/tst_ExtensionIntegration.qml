@@ -157,12 +157,16 @@ TestCase {
         tryVerify(() => record("first", key) === "1")
         Settings.setValue(key, before)
         cycle()
+        // The upload above may still have been waiting for its readback.
+        tryVerify(() => record("first", key) === before && state(key).status === "synced", 5000,
+        "The next test needs the original accent on both sides")
     }
 
     function test_conflictsTogether() {
         tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
         const keys = ["subtitles/textColor", "theme/accent", "theme/technicalMetadata"]
         const before = keys.map(key => Settings.values[key])
+        const zoom = Settings.uiScalePercent
         const here = ["#ffff00", "1", "Hidden"]
         const there = ["#00ffff", "2", "On details only"]
         function disagree() {
@@ -174,7 +178,8 @@ TestCase {
             SettingsSync.resetSettingOverrides()
             cycle()
             tryVerify(() => conflictPrompt.item && conflictPrompt.item.buttons[0].activeFocus)
-            tryVerify(() => Object.keys(SettingsSync.settingConflicts).length === 3)
+            tryVerify(() => Object.keys(SettingsSync.settingConflicts).length === 3, 5000,
+            "Expected conflicts for text colour, accent colour and technical details")
         }
         function restore() {
             keys.forEach((key, i) => Settings.setValue(key, before[i]))
@@ -183,46 +188,54 @@ TestCase {
                                                                              "first", key) === before[i] && state(
                                                                              key).status === "synced"))
         }
-        announcements.clear()
-        disagree()
-        const dialog = conflictPrompt.item
-        verify(accessibilityProbe.inspect(dialog).description.includes("1 of 3"), dialog.Accessible.description)
-        tryVerify(() => announcements.signalArguments.some(args => args[0] === dialog && args[1].includes("1 of 3")
-                                                                   && args[2] === Accessible.Assertive))
-        compare(dialog.buttons.length, 5)
-        compare(accessibilityProbe.inspect(dialog.buttons[3]).name, "Keep this device’s for all")
-        compare(accessibilityProbe.inspect(dialog.buttons[4]).name, "Use the account’s for all")
-        keyClick(Qt.Key_Down)
-        keyClick(Qt.Key_Return)
-        tryVerify(() => dialog.Accessible.description.includes("2 of 3") && dialog.buttons[0].activeFocus)
-        tryVerify(() => announcements.signalArguments.some(args => args[0] === dialog && args[1].includes("2 of 3")))
-        // A zoomed dialog can be taller than the viewport. Remote focus
-        // needs to bring the final answer on screen before Select.
-        Settings.setValue("appearance/uiScalePercent", 180)
-        tryCompare(Metrics, "zoomPercent", 180)
-        verify(waitForRendering(dialog))
-        for (let i = 0; i < 4; ++i)
+        try {
+            announcements.clear()
+            disagree()
+            const dialog = conflictPrompt.item
+            verify(accessibilityProbe.inspect(dialog).description.includes("1 of 3"), dialog.Accessible.description)
+            tryVerify(() => announcements.signalArguments.some(args => args[0] === dialog && args[1].includes("1 of 3")
+                                                                       && args[2] === Accessible.Assertive))
+            compare(dialog.buttons.length, 5)
+            compare(accessibilityProbe.inspect(dialog.buttons[3]).name, "Keep this device’s for all")
+            compare(accessibilityProbe.inspect(dialog.buttons[4]).name, "Use the account’s for all")
             keyClick(Qt.Key_Down)
-        verify(dialog.buttons[4].activeFocus)
-        tryVerify(() => {
-            const button = dialog.buttons[4]
-            const top = button.mapToItem(scene, 0, 0).y
-            return top >= 0 && top + button.height <= scene.height
-        })
-        keyClick(Qt.Key_Select)
-        tryVerify(() => !conflictPrompt.active && Settings.values[keys[1]] === there[1] && Settings.values[keys[2]]
-                        === there[2] && record("first", keys[0]) === here[0])
-        Settings.setValue("appearance/uiScalePercent", 100)
-        tryCompare(Metrics, "zoomPercent", 100)
-        restore()
-        disagree()
-        const keepAll = conflictPrompt.item.buttons[3]
-        verify(waitForRendering(keepAll))
-        const touch = touchEvent(keepAll)
-        touch.press(0, keepAll).commit()
-        touch.release(0, keepAll).commit()
-        tryVerify(() => !conflictPrompt.active && keys.every((key, i) => record("first", key) === here[i]))
-        restore()
+            keyClick(Qt.Key_Return)
+            tryVerify(() => dialog.Accessible.description.includes("2 of 3") && dialog.buttons[0].activeFocus)
+            tryVerify(() => announcements.signalArguments.some(args => args[0] === dialog && args[1].includes(
+                                                                           "2 of 3")))
+
+            // A zoomed dialog can be taller than the viewport. Remote focus
+            // needs to bring the final answer on screen before Select.
+            Settings.setValue("appearance/uiScalePercent", 180)
+            tryCompare(Metrics, "zoomPercent", 180)
+            verify(waitForRendering(dialog))
+            for (let i = 0; i < 4; ++i)
+                keyClick(Qt.Key_Down)
+            verify(dialog.buttons[4].activeFocus)
+            tryVerify(() => {
+                const button = dialog.buttons[4]
+                const top = button.mapToItem(scene, 0, 0).y
+                return top >= 0 && top + button.height <= scene.height
+            })
+            keyClick(Qt.Key_Select)
+            tryVerify(() => !conflictPrompt.active && Settings.values[keys[1]] === there[1] && Settings.values[keys[2]]
+                            === there[2] && record("first", keys[0]) === here[0])
+            Settings.setValue("appearance/uiScalePercent", zoom)
+            tryCompare(Metrics, "zoomPercent", zoom)
+            restore()
+            disagree()
+            const keepAll = conflictPrompt.item.buttons[3]
+            verify(waitForRendering(keepAll))
+            const touch = touchEvent(keepAll)
+            touch.press(0, keepAll).commit()
+            touch.release(0, keepAll).commit()
+            tryVerify(() => !conflictPrompt.active && keys.every((key, i) => record("first", key) === here[i]))
+        } finally {
+            Settings.setValue("appearance/uiScalePercent", zoom)
+            SettingsSync.resetSettingOverrides()
+            SettingsSync.resolveSettingConflicts(keys, true)
+            restore()
+        }
     }
 
     function test_deviceFontOptIn() {
