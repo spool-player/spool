@@ -234,6 +234,8 @@ set(SPOOL_PLATFORM_SOURCES
 set(SPOOL_PLAYER_SOURCES
     src/player/AndroidZeroCopyPolicy.cpp
     src/player/AndroidZeroCopyPolicy.h
+    src/player/MpvCore.cpp
+    src/player/MpvCore.h
     src/player/MpvLifecycle.cpp
     src/player/MpvLifecycle.h
     src/player/MpvOptionProfile.cpp
@@ -379,11 +381,11 @@ set(SPOOL_SHELL_SOURCES
     src/common/AsyncTask.h
     src/common/ByteSize.cpp
     src/common/ByteSize.h
-    src/common/LentFile.cpp
-    src/common/LentFile.h
     src/common/LogRotation.h
     src/common/MetaJson.h
     src/common/HttpRequest.cpp
+    src/common/LentFile.cpp
+    src/common/LentFile.h
     src/common/QrCode.cpp
     src/common/QrCode.h
     src/common/qrcodegen/qrcodegen.cpp
@@ -425,6 +427,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/ItemStateLedger.cpp
+    src/provider/ItemStateLedger.h
     src/provider/PlaybackReply.cpp
     src/provider/PlaybackReply.h
     src/provider/ProviderIssue.cpp
@@ -437,6 +441,7 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderQmlCache.h
     src/provider/MediaDomain.cpp
     src/provider/ProviderRegistry.cpp
+    src/provider/AccountState.h
     src/provider/ProviderRegistry.h
     src/provider/ProviderStore.cpp
     src/provider/ProviderStore.h
@@ -1100,6 +1105,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         state-files tests/app/StateFilesTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
         home-model-controller tests/app/HomeModelControllerTest.cpp
+        item-state-ledger tests/app/ItemStateLedgerTest.cpp
         live-tv-models tests/app/LiveTvModelsTest.cpp
         live-tv-app tests/app/LiveTvAppTest.cpp
         app-controller tests/app/AppControllerTest.cpp
@@ -1190,6 +1196,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         provider-issue tests/providers/ProviderIssueTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
+        account-transitions tests/providers/AccountTransitionsTest.cpp
         artwork-authentication tests/providers/ArtworkAuthenticationTest.cpp
         provider-extension-data tests/providers/ProviderExtensionDataTest.cpp
         source-hub tests/providers/SourceHubTest.cpp
@@ -1226,7 +1233,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         playback-position-tracker tests/player/PlaybackPositionTrackerTest.cpp
         audio-route-lookup tests/platform/AudioRouteLookupTest.cpp
         audio-sync-policy tests/player/AudioSyncPolicyTest.cpp
+        android-direct-output tests/player/AndroidDirectOutputTest.cpp
         android-zero-copy-policy tests/player/AndroidZeroCopyPolicyTest.cpp
+        mpv-core tests/player/MpvCoreTest.cpp
         mpv-option-profile tests/player/MpvOptionProfileTest.cpp
         render-target-profile tests/player/RenderTargetProfileTest.cpp
         playback-failure-policy tests/player/PlaybackFailurePolicyTest.cpp
@@ -1560,6 +1569,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_E2E_SOURCES tests/TestRunner.cpp tests/CrashReport.cpp tests/QmlTestRunner.cpp
         tests/ExtensionIntegration.h tests/ArtworkIntegration.h tests/HomeSearchFixture.h
         tests/player/MpvVideoItemTest.cpp tests/player/MpvFullscreenTest.cpp tests/player/PlayerControllerTest.cpp
+        tests/player/PlayerQuitHiddenTest.cpp
         tests/player/PlayerSetupBenchmark.cpp tests/e2e/AppJourneyTest.cpp tests/e2e/AppJourneyEmbyTest.cpp
         tests/e2e/AppJourneyQuitCrashTest.cpp
         tests/e2e/MediaBrowserFixture.cpp)
@@ -1828,6 +1838,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         find_package(Threads REQUIRED)
         add_executable(mpv-lifecycle-tests
             tests/player/MpvLifecycleTest.cpp
+            src/player/MpvCore.cpp
             src/player/MpvLifecycle.cpp)
         target_include_directories(mpv-lifecycle-tests PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -1882,6 +1893,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 --libmpv "${SPOOL_CURL_TEST_MPV}")
             # Runs nginx, openssl keygen, network-shaper, and libmpv concurrently.
             set_tests_properties(transport-protocols PROPERTIES LABELS traditional PROCESSORS 2 COST 20 TIMEOUT 300)
+            add_test(NAME transport-simulator COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/test_simulator.py")
+            set_tests_properties(transport-simulator PROPERTIES LABELS traditional)
             add_test(NAME jellyfin-latency-e2e COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/jellyfin_latency_e2e.py"
                 --libmpv "${SPOOL_CURL_TEST_MPV}"
@@ -1894,6 +1908,13 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 --libmpv "${SPOOL_CURL_TEST_MPV}")
             set_tests_properties(transport-packet-performance PROPERTIES LABELS performance
                 RUN_SERIAL TRUE RESOURCE_LOCK transport-network TIMEOUT 2400 SKIP_RETURN_CODE 77)
+            add_test(NAME transport-routed-playback COMMAND bash
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/test-transport-netns.sh"
+                --quick --libmpv "${SPOOL_CURL_TEST_MPV}"
+                --transport-helper "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/transport-routed-playback.json")
+            set_tests_properties(transport-routed-playback PROPERTIES LABELS performance
+                RUN_SERIAL TRUE RESOURCE_LOCK transport-network TIMEOUT 120 SKIP_RETURN_CODE 77)
             add_test(NAME transport-lan-slow-origin COMMAND bash
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/test-transport-netns.sh"
                 --libmpv "${SPOOL_CURL_TEST_MPV}" --lan-slow-origin)

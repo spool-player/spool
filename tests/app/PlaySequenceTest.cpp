@@ -120,7 +120,7 @@ public:
             const auto pending = m_item.takePendingHandle();
             if (!pending.dirty)
                 return;
-            m_link->context = pending.handle ? reinterpret_cast<mpv_render_context *>(this) : nullptr;
+            m_link->context = pending.core ? reinterpret_cast<mpv_render_context *>(this) : nullptr;
             for (const auto& completed : { pending.attachCompleted, pending.releaseCompleted }) {
                 if (completed)
                     *completed = true;
@@ -242,7 +242,7 @@ public:
     std::unique_ptr<PlayerController> player;
     std::unique_ptr<RemoteTargetsController> remote;
     std::unique_ptr<AppController> app;
-    MovieGridModel tracks;
+    MovieGridModel tracks { nullptr };
     QString account;
     QStringList messages;
     // Every item the player was given, in order; "file" is one from outside.

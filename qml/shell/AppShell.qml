@@ -279,9 +279,8 @@ KeyRouter {
         return root.globalShortcut(key, phase, repeat, modifiers)
     }
     readonly property var player: Player
-    readonly property bool hasPlayer: true
-    readonly property bool playerSessionActive: hasPlayer && player.sessionActive
-    readonly property bool playerExpanded: hasPlayer && miniPlayer.playerExpanded
+    readonly property bool playerSessionActive: player.sessionActive
+    readonly property bool playerExpanded: miniPlayer.playerExpanded
     // The player owns the screen for a whole queue step, not only while a file
     // is decoding. mpv drops the surface the instant it reports end-of-file and
     // the next item takes most of a second to negotiate, so keying the shell on
@@ -296,7 +295,7 @@ KeyRouter {
     // at the top, the gesture bar at the bottom, a cutout at either side.
     // Read from the shell rather than from the layer it insets, because an
     // item that moves itself by its own safe area never settles.
-    readonly property bool interfaceSharesScreen: !(root.hasPlayer && root.playerHoldsScreen)
+    readonly property bool interfaceSharesScreen: !root.playerHoldsScreen
     readonly property real safeTopPx: interfaceSharesScreen ? root.SafeArea.margins.top : 0
     readonly property real safeBottomPx: interfaceSharesScreen ? root.SafeArea.margins.bottom : 0
     readonly property real safeLeftPx: interfaceSharesScreen ? root.SafeArea.margins.left : 0
@@ -1344,7 +1343,7 @@ KeyRouter {
         Rectangle {
             anchors.fill: parent
             color: Theme.bg
-            visible: !(root.hasPlayer && root.playerHoldsScreen)
+            visible: !root.playerHoldsScreen
         }
 
         Item {
@@ -1355,7 +1354,7 @@ KeyRouter {
             anchors.bottomMargin: root.keyboardAvoidance + root.safeBottomPx
             anchors.leftMargin: root.safeLeftPx
             anchors.rightMargin: root.safeRightPx
-            visible: App.initialized && !(root.hasPlayer && root.playerHoldsScreen)
+            visible: App.initialized && !root.playerHoldsScreen
             enabled: visible
 
             TopBar {
@@ -1404,7 +1403,7 @@ KeyRouter {
                 route: root.route
                 shell: root
                 startupReady: App.initialized
-                focus: !(root.hasPlayer && root.playerHoldsScreen)
+                focus: !root.playerHoldsScreen
                 onActiveFocusChanged: if (activeFocus)
                                           root.navigationTarget = routeStack
             }
@@ -1635,7 +1634,7 @@ KeyRouter {
             // Stepping to the next item is the one case where the busy state should
             // show over the player: the surface is being held deliberately and
             // would otherwise be a frozen last frame with no sign of progress.
-            active: App.playbackTransition || (root.busyValue && !(root.hasPlayer && root.playerHoldsScreen))
+            active: App.playbackTransition || (root.busyValue && !root.playerHoldsScreen)
             asynchronous: true
             source: active ? "BusyOverlay.qml" : ""
 
@@ -1800,7 +1799,7 @@ KeyRouter {
         Loader {
             anchors.fill: parent
             z: 61
-            active: root.diagnosticsVisible && !(root.hasPlayer && root.playerHoldsScreen)
+            active: root.diagnosticsVisible && !root.playerHoldsScreen
             sourceComponent: DiagnosticsOverlay {
                 route: root.route
                 focusedItemId: RoutePolicy.itemIdFor(root.currentMediaItem())

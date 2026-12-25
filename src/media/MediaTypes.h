@@ -545,6 +545,8 @@ struct PlaybackSession {
     bool live = false;
     // Spool moved on to this item by itself or by "next".
     bool autoAdvance = false;
+    // Its item's mark when this play was asked for.
+    bool played = false;
     PlaybackReportDetails report;
 };
 

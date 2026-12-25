@@ -1,3 +1,4 @@
+#include "ItemStateLedger.h"
 #include "ProviderRegistry.h"
 #include "SourceHub.h"
 
@@ -424,12 +425,13 @@ QCoro::Task<PagedMovieItems> SourceHub::remoteQueue(QString targetId, std::optio
     if (cursor)
         arguments.insert("cursor", *cursor);
     QPointer<SourceHub> guard(this);
+    const ItemStateRead read(m_ledger);
     QPointer<Provider> owner(source(account));
     auto page = co_await m_registry->callSourceMediaPage(account, "remoteQueue", arguments, 50, scope);
     if (!guard || !owner || owner != source(account) || !remoteAvailable(account))
         throw std::runtime_error("cancelled");
     PagedMovieItems result;
-    result.items = scopedItems(std::move(page.items), account);
+    result.items = scopedItems(std::move(page.items), account, read);
     result.nextCursor = std::move(page.cursor);
     result.exhausted = page.exhausted;
     result.limit = 50;

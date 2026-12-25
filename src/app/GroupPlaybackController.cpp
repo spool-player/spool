@@ -256,9 +256,10 @@ void GroupPlaybackController::leaveGroup()
         return;
     const QString account = m_account;
     clearGroup();
+    ++m_leavesInFlight;
     Async::runScoped(
-        this, m_hub->call(account, QStringLiteral("groupLeave")), [](QVariantMap) { },
-        [](const std::exception_ptr&) { }, "group leave");
+        this, m_hub->call(account, QStringLiteral("groupLeave")), [this](QVariantMap) { --m_leavesInFlight; },
+        [this](const std::exception_ptr&) { --m_leavesInFlight; }, "group leave");
 }
 
 void GroupPlaybackController::requestUnpauseWhenReady()

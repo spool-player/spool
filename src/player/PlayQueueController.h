@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../media/MediaTypes.h"
+#include "../provider/ItemStateLedger.h"
 // Full definition, not a forward declaration: moc needs the pointed-to type
 // of a Q_PROPERTY to be complete. The outline only forward-declares this
 // controller in turn, so there is no cycle.
@@ -22,7 +23,7 @@ namespace Spool {
 class PlaybackSource;
 class DatabaseManager;
 
-class PlayQueueController final : public QAbstractListModel {
+class PlayQueueController final : public QAbstractListModel, public ItemStateFollower {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY queueChanged)
     Q_PROPERTY(int currentIndex READ currentIndex NOTIFY currentIndexChanged)
@@ -77,7 +78,7 @@ public:
         UserQueuedRole,
     };
 
-    explicit PlayQueueController(PlaybackSource *api = nullptr, QObject *parent = nullptr);
+    explicit PlayQueueController(ItemStateLedger *ledger, PlaybackSource *api = nullptr, QObject *parent = nullptr);
 
     // Durable local state only. External queues may use the model, but never
     // replace the saved local queue, even after external control ends.
@@ -86,7 +87,8 @@ public:
     void flushPersistence();
     void discardPersistedQueue();
     // Removes the owned items from the queue and from what is saved of it.
-    void forgetItems(const std::function<bool(const QString&)>& owned);
+    // Whether this queue, or what waits to join it, had any.
+    bool forgetItems(const std::function<bool(const QString&)>& owned);
     struct ResolvedItems {
         std::vector<MovieItem> items;
         bool hadTransientFailures = false;
@@ -191,8 +193,8 @@ public:
     void enqueueEpisodeSuccessors(const MovieItem& episode, const std::shared_ptr<void>& asking = {});
     void cancelEpisodeSuccessors();
     MovieItem nextUnplayedEpisode(const MovieItem& episode) const;
-    bool updateResumeTicks(const QString& itemId, qint64 resumeTicks);
-    bool updatePlayed(const QString& itemId, bool played);
+    void applyUserState(const QString& itemId, const UserState& state) override;
+    void visitItems(const ItemVisitor& visit) const override;
     bool updatePeople(const QString& itemId, const QList<PersonItem>& people);
     // Another copy of the playing title takes its place in the queue.
     bool replaceCurrent(const MovieItem& item);
@@ -209,6 +211,8 @@ private:
     // The row an incoming episode joins instead of adding one: a row for the
     // same file that is playing or still to play. Played history is left as
     // it was, so queueing that file again adds it again.
+    // Two episodes of one file as the row that plays both.
+    MovieItem joined(const MovieItem& left, const MovieItem& right) const;
     int mergeTargetRow(const MovieItem& item) const;
     void replaceEntry(int row, const MovieItem& item);
     QCoro::Task<void> runRestore(ItemResolver resolve, bool isRetry);

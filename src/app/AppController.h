@@ -51,6 +51,7 @@ class PlaybackSource;
 class SourceHub;
 class SettingsSyncController;
 class StreamQualityControl;
+class ItemStateLedger;
 class UserItemStateController;
 class TlsTrustController;
 // The composition root: it owns the source-agnostic controllers, wires them
@@ -86,6 +87,7 @@ class AppController final : public QObject {
     Q_PROPERTY(QString upNextEpisodeCode READ upNextEpisodeCode NOTIFY upNextItemChanged)
     Q_PROPERTY(int upNextRemainingSeconds READ upNextRemainingSeconds NOTIFY upNextCountdownChanged)
     Q_PROPERTY(double upNextProgress READ upNextProgress NOTIFY upNextCountdownChanged)
+    Q_PROPERTY(bool upNextHasCredits READ upNextHasCredits NOTIFY upNextCountdownChanged)
     // The playing item and its other copies (empty when it has none, or when
     // a group or live stream pins the source).
     Q_PROPERTY(QString playingItemId READ playingItemId NOTIFY playbackSourcesChanged)
@@ -115,7 +117,6 @@ public:
     {
         m_remoteTargets = targets;
     }
-    void revokeAccountIdentity(const QString& accountId, bool restarting = false);
 
     WatchHistoryModel *watchHistory()
     {
@@ -185,8 +186,8 @@ public:
 
     Q_INVOKABLE void initialize();
     void shutdown();
-    // Waits for the last stop report and item writes on their way to a source,
-    // which go with the providers. Runs its own event loop.
+    // Waits for the last stop report, item writes and the group's farewell on
+    // their way to a source, which go with the providers. Runs its own event loop.
     void finishReports(int timeoutMs);
     Q_INVOKABLE void goHome();
     Q_INVOKABLE void openLibrary(int index);
@@ -253,6 +254,10 @@ public:
     double upNextProgress() const
     {
         return m_upNextCountdown.progress;
+    }
+    bool upNextHasCredits() const
+    {
+        return m_upNextCountdown.hasCredits;
     }
     Q_INVOKABLE void setUpNextScrubbing(bool scrubbing);
     Q_INVOKABLE void playUpNext();
@@ -387,7 +392,8 @@ private:
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetVisibleModels();
-    void suspendAccountItems(const QString& accountId);
+    void followAccount(const AccountTransition& change);
+    void retryQueue(const QString& accountId, bool rolledBack = false);
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
     bool hasMissingSourceLibraries() const;
@@ -489,8 +495,6 @@ private:
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
     bool restorePreviousQuality();
-    // Its saved position is asked for again before the queue resumes it.
-    void markQueueItemStale(const QString& itemId);
     // Whether the end of the playing item may move the queue on, and whether
     // it will, to an item already in the queue.
     bool mayAdvanceAtEnd(bool autoAdvanceAllowed) const;
@@ -538,6 +542,7 @@ private:
     DatabaseManager *m_database = nullptr;
     SourceHub *m_provider = nullptr;
     Catalog *m_catalog = nullptr;
+    ItemStateLedger *m_ledger = nullptr;
     PlaybackSource *m_playback = nullptr;
     // Null when the provider lacks the matching capability.
     StreamQualityControl *m_quality = nullptr;
@@ -546,7 +551,6 @@ private:
     ArtworkService *m_artwork = nullptr;
     PlayerController *m_player = nullptr;
     PlayQueueController *m_playQueue = nullptr;
-    QSet<QString> m_staleQueueItems;
     ContentModelController *m_content = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;
@@ -636,6 +640,9 @@ private:
     QString m_startupError;
     ToastCooldown m_problemCooldown;
     RequestGeneration m_libraryLoadGeneration;
+    // The first page of the grid, while it is on its way.
+    std::optional<RequestGeneration::Token> m_firstPageLoad;
+    bool m_refreshBrowseAgain = false;
     RequestGeneration m_libraryFilterOptionsGeneration;
     LibraryQueryPlan m_libraryQueryPlan;
     int m_librarySourceOffset = 0;

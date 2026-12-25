@@ -82,7 +82,7 @@ export function createSource(configuration, host) {
     const QString otherAccount = add(QStringLiteral("other"));
     waitUntil([&] { return hub.sources().size() == 2; }, "both group-capable accounts start");
     PlayerController player(nullptr, hub.playback(), nullptr, {});
-    PlayQueueController queue(hub.playback());
+    PlayQueueController queue(nullptr, hub.playback());
     GroupPlaybackController group(&hub, &player, &queue);
     group.joinGroup(hub.scoped(joinedAccount, QStringLiteral("watching")));
     waitUntil([&] { return group.enabled(); }, "current account joins its group");
@@ -99,7 +99,7 @@ export function createSource(configuration, host) {
     offer(otherAccount, true);
     offer(joinedAccount, false);
     require(group.available(), "another account keeps aggregate group availability true");
-    require(!group.enabled() && group.currentGroupId().isEmpty() && !group.waitingForPlayback(),
+    require(!group.enabled() && group.currentGroupName().isEmpty() && !group.waitingForPlayback(),
         "current-account capability withdrawal releases active group and pending playback ownership");
 }
 

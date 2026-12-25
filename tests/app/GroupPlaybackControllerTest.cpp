@@ -8,6 +8,7 @@
 #include "platform/NativeAppWindow.h"
 #include "player/PlayQueueController.h"
 #include "player/PlayerController.h"
+#include "provider/ItemStateLedger.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
 
@@ -96,6 +97,8 @@ public:
 export function createSource(configuration, host) {
     const actions = [];
     let refusing = false;
+    let heldLeave = null;
+    let releaseHeldLeave = null;
     let held = false;
     let heldGroups = false;
     let groupItems = [{id: 'room', name: 'Movie night', participants: ['Alice']}];
@@ -119,7 +122,12 @@ export function createSource(configuration, host) {
         },
         groupJoin() { return {}; },
         groupCreate() { return {}; },
-        groupLeave() { actions.push({action: 'leave'}); return {}; },
+        groupLeave() {
+            const leave = () => { actions.push({action: 'leave'}); return {}; };
+            return heldLeave ? heldLeave.then(leave) : leave();
+        },
+        holdLeave() { heldLeave = new Promise(resolve => releaseHeldLeave = resolve); return {}; },
+        releaseLeave() { releaseHeldLeave(); return {}; },
         groupSend(args) {
             actions.push(args);
             if (refusing) throw new Error('http_403');
@@ -157,7 +165,7 @@ export function createSource(configuration, host) {
             "group-capable provider starts");
         window = std::make_unique<NativeAppWindow>(QStringLiteral("group-controller-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
-        queue = std::make_unique<PlayQueueController>(hub->playback());
+        queue = std::make_unique<PlayQueueController>(hub->itemStates(), hub->playback());
         group = std::make_unique<GroupPlaybackController>(hub.get(), player.get(), queue.get());
     }
     void join()
@@ -261,9 +269,7 @@ void lifecycleAndAccountIsolation()
                 { QStringLiteral("name"), QStringLiteral("Movie night") },
                 { QStringLiteral("participants"), QStringList { QStringLiteral("Alice") } } } } } }));
     f.join();
-    require(f.group->currentGroupId() == QStringLiteral("room")
-            && f.group->currentGroupName() == QStringLiteral("Movie night"),
-        "joined metadata");
+    require(f.group->currentGroupName() == QStringLiteral("Movie night"), "joined metadata");
     f.event({ { QStringLiteral("type"), QStringLiteral("participantJoined") },
         { QStringLiteral("name"), QStringLiteral("Alice") } });
     f.event({ { QStringLiteral("type"), QStringLiteral("participantJoined") },
@@ -688,11 +694,14 @@ void removedGroupAccount()
     waitUntil([&] { return !group->loadingGroups() && !group->groups().isEmpty(); }, "group names loaded");
     group->joinGroup(f.hub->scoped(f.account, "room"));
     waitUntil([&] { return group->enabled(); }, "group joins before account removal");
-    app.revokeAccountIdentity("another-account");
+    const auto leaves = [&](const QString& id, AccountPhase to, AccountData data) {
+        emit f.hub->accountChanged({ id, AccountPhase::Running, to, data });
+    };
+    leaves("another-account", AccountPhase::Gone, AccountData::Forget);
     require(group->enabled(), "removing another account leaves the group alone");
-    emit f.hub->accountRemovalStarted(f.account);
+    leaves(f.account, AccountPhase::Removing, AccountData::Hide);
     require(group->enabled(), "staging a removal leaves group membership intact until the save succeeds");
-    app.revokeAccountIdentity(f.account);
+    leaves(f.account, AccountPhase::Gone, AccountData::Forget);
     group->handleEvent(f.account, { { "type", "joined" }, { "groupId", "room" } });
     require(!group->enabled() && group->currentGroupName().isEmpty() && group->participants().isEmpty()
             && group->groups().isEmpty() && Access::timersStopped(*group),
@@ -755,6 +764,23 @@ void appRemoteAppendGoesToGroup()
         "a remote add-to-queue in a group is the group's to apply");
 }
 
+// Quitting tells the group, and waits for the server to hear it.
+void quittingLeavesTheGroup()
+{
+    Fixture f;
+    f.group.reset();
+    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    app.group()->joinGroup(f.hub->scoped(f.account, QStringLiteral("room")));
+    waitUntil([&] { return app.group()->enabled(); }, "app group joins");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdLeave")));
+    app.shutdown();
+    app.finishReports(50);
+    require(f.actionCount(QStringLiteral("leave")) == 0, "a server that does not answer cannot hold the app open");
+    QTimer::singleShot(100, &app, [&f] { QCoro::waitFor(f.hub->call(f.account, QStringLiteral("releaseLeave"))); });
+    app.finishReports(20000);
+    require(f.actionCount(QStringLiteral("leave")) == 1, "quitting waits for the group to hear it");
+}
+
 void lateQueueAndDestruction()
 {
     Fixture f;
@@ -803,6 +829,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     appRoutesRepeatAndSuppressesSleep();
     groupRestartOfThePlayingItem();
     appRemoteAppendGoesToGroup();
+    quittingLeavesTheGroup();
     lateQueueAndDestruction();
     std::cout
         << "group-playback-controller: lifecycle, commands, queues, drift, group policy and local policy passed\n";

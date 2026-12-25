@@ -615,17 +615,16 @@ SPOOL_TEST_MAIN("provider-store")
                 && !registry.module(id) && !QFileInfo::exists(QDir(registry.installDirectory()).filePath(id)),
             "inspection binds actual bytes without registering code or writing an installed package");
         store.installInspected(QStringLiteral("not-the-token"));
-        require(!registry.module(id) && store.inspectedPackage().value("token") == token,
-            "a guessed token cannot authorize installation");
-        store.cancelInspection(QStringLiteral("unrelated-operation"));
-        require(store.inspectedPackage().value("token") == token, "another operation cannot cancel this consent");
+        require(!registry.module(id), "a guessed token cannot authorize installation");
         store.cancelInspection(token);
         store.installInspected(token);
-        require(
-            store.inspectedPackage().isEmpty() && !registry.module(id), "cancelled consent cannot later be replayed");
+        require(!registry.module(id) && store.busy().isEmpty(), "cancelled consent cannot later be replayed");
 
         const QString approved = inspect(first).value("token").toString();
         writeFile(second);
+        // Neither a guess nor another operation's cancel spends this consent.
+        store.installInspected(QStringLiteral("not-the-token"));
+        store.cancelInspection(QStringLiteral("unrelated-operation"));
         store.installInspected(approved);
         store.addFromUrl(QString());
         require(!installationOutcomes.contains(approved), "an unrelated global error cannot finish a local install");
@@ -691,8 +690,7 @@ SPOOL_TEST_MAIN("provider-store")
             const QString request = store.inspectFile(fileUrl);
             waitUntil([&] { return inspectionOutcomes.contains(request); }, "a newer host's package is inspected");
             require(!inspectionOutcomes.value(request).value("error").toString().isEmpty()
-                    && inspectionOutcomes.value(request).value("preview").toMap().isEmpty()
-                    && store.inspectedPackage().isEmpty(),
+                    && inspectionOutcomes.value(request).value("preview").toMap().isEmpty(),
                 "a sideloaded package needing a capability this host lacks is refused before consent");
             require(registry.module(id) && registry.module(id)->manifest.version == "1.1.0"
                     && QFileInfo::exists(QDir(registry.installDirectory()).filePath(id + "/1.1.0")),
@@ -751,7 +749,7 @@ SPOOL_TEST_MAIN("provider-store")
             = inspect(ProviderFixture::archive(ProviderFixture::package(revisedId))).value("token").toString();
         QCoro::waitFor(registry.install(ProviderFixture::package(revisedId, QStringLiteral("1.1.0"))));
         store.installInspected(revised);
-        require(store.inspectedPackage().isEmpty() && registry.module(revisedId)->manifest.version == "1.1.0",
+        require(registry.module(revisedId)->manifest.version == "1.1.0",
             "replacement after preview invalidates consent before stale activation");
 
         writeFile(QByteArrayLiteral("not a package"));
@@ -988,7 +986,7 @@ SPOOL_TEST_MAIN("provider-store")
         QObject::connect(&store, &ProviderStore::problem, [&](const QString&) { ++rejected; });
         store.inspectFile(QUrl::fromLocalFile(directory.filePath(QStringLiteral("review.szo"))));
         waitUntil([&] { return rejected == 1; }, "restricted policy returns its queued inspection error");
-        require(rejected == 1 && store.inspectedPackage().isEmpty() && store.busy().isEmpty(),
+        require(rejected == 1 && store.busy().isEmpty(),
             "restricted source policies reject local inspection without any code or disk work");
     }
 

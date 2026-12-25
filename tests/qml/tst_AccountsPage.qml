@@ -297,6 +297,49 @@ TestCase {
         compare(findChild(page, "personTile:a3"), null)
     }
 
+    function test_failedProfileSaysWhy() {
+        const reason = "The server refused the connection."
+        twoPeople()
+        const rows = fixture.providers.accounts.slice()
+        const failure = {
+            locked: false,
+            connectionState: "failed",
+            issues: [
+                {
+                    code: "connection_failed",
+                    severity: "error",
+                    summary: reason,
+                    details: [],
+                    action: "retry",
+                    actionLabel: "Try again"
+                }
+            ]
+        }
+        const failed = rows.slice()
+        failed[1] = Object.assign({}, rows[1], failure)
+        fixture.providers.accounts = failed
+        open()
+        const tile = control("personTile:a1b")
+        const label = findChild(tile, "profileError")
+        compare(tile.detail, "Can't connect")
+        verify(label.visible)
+        compare(label.text, reason)
+        verify(tile.Accessible.description.includes(reason))
+        tryVerify(() => tile.height >= label.mapToItem(tile, 0, label.height).y, 5000,
+        "the tile makes room for the reason")
+        verify(!findChild(control("personTile:a1"), "profileError").visible)
+
+        // The card speaks for the person in use, so their tile does not repeat it.
+        const current = rows.slice()
+        current[0] = Object.assign({}, rows[0], failure, {
+                                       running: false
+                                   })
+        fixture.providers.accounts = current
+        tryVerify(() => control("personTile:a1").detail === "Can't connect")
+        verify(control("sourceCard:set-a1").Accessible.description.includes(reason))
+        verify(!findChild(control("personTile:a1"), "profileError").visible)
+    }
+
     function test_labelPerState_data() {
         const signIn = {
             needsSignIn: true,

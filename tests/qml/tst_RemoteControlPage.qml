@@ -560,7 +560,7 @@ TestCase {
                                                        })]
         const view = findChild(item, "remoteControlsList")
         direction(item, Qt.Key_Down)
-        verify(waitForRendering(item))
+        verify(waitForPolish(item.Window.window))
         const film = Utils.text(view.itemAtIndex(item.focusedIndex - 1), "Occurrence 0")
         const music = Utils.text(view.currentItem, "Northern Lights")
         verify(film && music)
@@ -569,7 +569,7 @@ TestCase {
 
     function test_queueMutationKeepsFocusedRowInView() {
         const item = openQueue(25)
-        verify(waitForRendering(item))
+        verify(waitForPolish(item.Window.window))
         item.focusedKey = "entry:20"
         item.revealFocusedRow()
         const view = findChild(item, "remoteControlsList")
@@ -584,7 +584,7 @@ TestCase {
         remote.state = Object.assign({}, remote.state, {
                                          currentEntryId: "20"
                                      })
-        waitForPolish(view)
+        verify(waitForPolish(item.Window.window))
         const afterSkip = view.mapToItem(item, 0, 0).y
         Metrics.pointerActive = false
         compare(afterSkip, top)
@@ -601,7 +601,7 @@ TestCase {
         remote.busy = false
         tryVerify(() => item.focusedIndex >= 0 && view.currentItem && view.currentItem.y >= view.contentY - 1
                         && view.currentItem.y + view.currentItem.height <= view.contentY + view.height + 1)
-        waitForPolish(view)
+        verify(waitForPolish(item.Window.window))
         compare(item.focusedKey, "entry:21")
         compare(item.queueAction, "")
         compare(view.currentItem.y, y)
@@ -699,7 +699,7 @@ TestCase {
         Metrics.keyboardFocusActive = false
         const view = findChild(item, "remoteControlsList")
         view.positionViewAtIndex(item.focusedIndex, ListView.Beginning)
-        waitForPolish(view)
+        verify(waitForPolish(item.Window.window))
         const row = view.itemAtIndex(item.focusedIndex)
         verify(row && !row.showArt && row.showMore)
         const more = Utils.find(row, child => child.iconName === "more_vert")
@@ -790,7 +790,7 @@ TestCase {
         const view = findChild(item, "remoteControlsList")
         tryVerify(() => view.contentHeight > 2000)
         view.positionViewAtIndex(36, ListView.Beginning)
-        waitForPolish(view)
+        verify(waitForPolish(item.Window.window))
         const y = view.contentY
         verify(y > 0)
         const index = view.indexAt(5, y + 20)
@@ -803,7 +803,7 @@ TestCase {
                                          volume: 45
                                      })
         remote.queue = entries.slice()
-        waitForPolish(view)
+        verify(waitForPolish(item.Window.window))
         compare(view.contentY, y)
         compare(view.itemAtIndex(index), delegate)
         const forward = findChild(item, "remote-forward")
@@ -815,7 +815,7 @@ TestCase {
         for (const size of [[1047, 790], [790, 1047], [915, 412], [384, 900]]) {
             Metrics.viewportWidth = item.width = size[0]
             Metrics.viewportHeight = item.height = size[1]
-            verify(waitForRendering(item))
+            verify(waitForPolish(item.Window.window))
             compare(view.contentY, y)
             verify(item.queueOpen && remote.queueVisible)
             compare(remote.selectedTargetId, "account/target")
@@ -851,7 +851,6 @@ TestCase {
                                          ]
                                      })
         const item = page()
-        verify(waitForRendering(item))
         const headings = item.rows.filter(row => row.section)
         compare(headings.map(row => row.label), ["Sound", "Audio", "Subtitles", "Playback", "Queue", "Devices"])
         verify(headings.every(row => !item.actionable(row)))
@@ -911,7 +910,7 @@ TestCase {
                                                width: 1047,
                                                height: 790
                                            })
-        verify(waitForRendering(item))
+        verify(waitForPolish(item.Window.window))
         const list = findChild(item, "remoteControlsList")
         const chooser = item.rows.findIndex(row => row.key === "chooser")
         verify(chooser > 0)
@@ -944,8 +943,7 @@ TestCase {
     function test_volumeDragDuringCommand() {
         preparePlayback()
         const item = page()
-        verify(waitForRendering(item))
-        // The first frame can precede layout of the volume delegate.
+        // The list creates the volume delegate on demand.
         tryVerify(() => findChild(item, "remoteVolume")?.width > 100)
         const slider = findChild(item, "remoteVolume")
         mousePress(slider, slider.width / 4, slider.height / 2)
@@ -1051,7 +1049,8 @@ TestCase {
                                                compact: data.compact
                                            })
         verify(item)
-        verify(waitForRendering(item))
+        // A frame can finish while the controls layout still has a zero-width seek bar.
+        verify(waitForPolish(item.Window.window))
         const seek = findChild(item, "remoteSeekBar")
         const view = findChild(item, "remoteControlsList")
         verify(seek && view)

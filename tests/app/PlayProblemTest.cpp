@@ -554,7 +554,7 @@ void onePressIsOneAnswer()
     f.configure(f.den, "setMode", { { QStringLiteral("mode"), QStringLiteral("nothing_to_play") } });
     f.app->dismissPlayProblem();
     f.toasts.clear();
-    MovieGridModel watching;
+    MovieGridModel watching(nullptr);
     watching.setMovies(QCoro::waitFor(f.hub->fetchResumeItems(10)));
     int half = -1;
     for (int row = 0; row < watching.count(); ++row) {
@@ -636,7 +636,7 @@ void onePressIsOneAnswer()
     MovieItem folder = aItem;
     folder.id = f.hub->scoped(f.den, QStringLiteral("folder"));
     folder.itemType = QStringLiteral("Folder");
-    MovieGridModel shelf;
+    MovieGridModel shelf(nullptr);
     shelf.setMovies({ folder });
     f.app->playFromModel(&shelf, 0);
     require(f.app->property("startingPlayItemId").toString().isEmpty(), "opening a folder starts no Play");
@@ -869,7 +869,7 @@ void onePlayAtATime()
     Fixture f;
     const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
     f.mode(f.den, "http_500");
-    MovieGridModel watching;
+    MovieGridModel watching(nullptr);
     watching.setMovies({ QCoro::waitFor(f.hub->fetchItemDetails(a)) });
     const auto settle = [&](const char *what) {
         f.configure(f.den, "release", {});
@@ -990,7 +990,7 @@ void everyFailureHasOneAnswer()
     f.toasts.clear();
     f.mode(f.loft, "http_500");
     f.configure(f.loft, "holdNext", {});
-    emit f.player->playbackInterrupted(b, 250'000'000, true, std::nullopt);
+    emit f.player->playbackInterrupted(b, 250'000'000, true, std::nullopt, false);
     require(f.app->playbackRetrying(), "Spool reconnects on its own");
     f.app->showAccountProblem(QStringLiteral("Can't connect to Loft."), true, f.loft);
     require(f.toasts.isEmpty(), "the account's notice waits for the reconnect");

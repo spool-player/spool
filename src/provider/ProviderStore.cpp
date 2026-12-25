@@ -1083,11 +1083,6 @@ void ProviderStore::addFromUrl(const QString& input)
     Async::runScoped(this, add(this, feed), [] { }, [](const std::exception_ptr&) { }, "provider add");
 }
 
-QVariantMap ProviderStore::inspectedPackage() const
-{
-    return m_inspection ? m_inspection->preview : QVariantMap {};
-}
-
 QString ProviderStore::provenance(const QString& id) const
 {
     const ProviderModule *module = m_registry ? m_registry->module(id) : nullptr;
@@ -1236,10 +1231,7 @@ void ProviderStore::cancelInspection(const QString& operationId)
         && (!m_inspection || operationId != m_inspection->token))
         return;
     ++m_inspectionGeneration;
-    if (m_inspection) {
-        m_inspection.reset();
-        emit inspectedPackageChanged();
-    }
+    m_inspection.reset();
 }
 
 void ProviderStore::failInspection(const QString& requestId, const QString& error)
@@ -1449,7 +1441,6 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
     inspection->package = std::move(*result.package);
     m_inspection = std::move(inspection);
     const QVariantMap preview = m_inspection->preview;
-    emit inspectedPackageChanged();
     emit fileInspectionFinished(requestId, preview, {});
 }
 
@@ -1478,7 +1469,6 @@ void ProviderStore::installInspected(const QString& token)
         QVariantMap { { QStringLiteral("name"), inspection->package.manifest.name },
             { QStringLiteral("operationToken"), inspection->token }, { QStringLiteral("received"), 0 },
             { QStringLiteral("total"), -1 } });
-    emit inspectedPackageChanged();
     setBusy(id, QStringLiteral("installing"));
     Async::runScoped(
         this, installInspectedAsync(std::move(inspection)), [] { }, [](const std::exception_ptr&) { },

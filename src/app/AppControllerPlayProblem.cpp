@@ -6,6 +6,7 @@
 
 #include "../diagnostics/Diagnostics.h"
 #include "../player/PlayerController.h"
+#include "../provider/ItemStateLedger.h"
 #include "../provider/ProviderIssue.h"
 #include "../provider/SourceHub.h"
 #include "ContentModelController.h"
@@ -34,11 +35,6 @@ void AppController::connectPlayProblems()
         offerOtherSource();
     });
     connect(m_provider, &SourceHub::sourceRanksChanged, this, &AppController::offerOtherSource);
-    connect(m_provider, &SourceHub::sourceAvailable, this, [this](const QString& restarted) {
-        forgetPlayProblems(
-            [&restarted](const QString& accountId, const QVariantList&) { return accountId == restarted; });
-        offerOtherSource();
-    });
     connect(m_player, &PlayerController::playbackStateChanged, this, &AppController::noteFirstPicture);
     // A session that ended before its first picture has its own answer on the
     // way, or none; either way it is no longer starting.
@@ -332,7 +328,7 @@ void AppController::leavePage()
 
 std::optional<PlayAttempt::Position> AppController::knownPosition(MovieItem item) const
 {
-    m_catalog->applyLocalPlaybackState(item);
+    m_ledger->overlay(item);
     return isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks)
         ? std::optional(PlayAttempt::Position { item.resumeTicks, item.runtimeTicks })
         : std::nullopt;
