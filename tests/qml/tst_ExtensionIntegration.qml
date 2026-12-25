@@ -289,7 +289,9 @@ TestCase {
         restore()
         disagree()
         const keepAll = conflictPrompt.item.buttons[3]
-        verify(waitForRendering(keepAll))
+        // Laid out is enough for a touch: a prompt that is drawn already and
+        // does not change draws no further frame to wait for.
+        verify(waitForItemPolished(keepAll))
         const touch = touchEvent(keepAll)
         touch.press(0, keepAll).commit()
         touch.release(0, keepAll).commit()
