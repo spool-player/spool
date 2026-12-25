@@ -181,7 +181,10 @@ KeyRouter {
     // One title's page after another is the same route. A Play still on its
     // way, or why it failed, belongs to the page it was pressed on.
     readonly property string pageKey: [route, routeArgs.itemId || "", routeArgs.personId || ""].join(" ")
-    onPageKeyChanged: App.leavePage()
+    onPageKeyChanged: if (!closingPlayer)
+                          App.leavePage()
+    // The page behind the player changes to what played last. Nobody leaves it.
+    property bool closingPlayer: false
 
     // Back is how an Android app is left, and at the top of the stack there is
     // nowhere further to go. Nothing here ever exited, so the press did
@@ -741,7 +744,9 @@ KeyRouter {
     }
 
     function playerClosed() {
+        closingPlayer = true
         finishPlaybackBackNavigation()
+        closingPlayer = false
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
     }
