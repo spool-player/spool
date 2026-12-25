@@ -64,27 +64,24 @@ SPOOL_TEST_MAIN("native-window-input")
 
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_DARWIN)
     window.showNormal();
-    window.toggleFullScreen();
-    window.toggleFullScreen();
-    // Simulate the compositor acknowledging the first press after the second.
-    window.showFullScreen();
-    QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
-    require(!window.fullScreen(), "a late fullscreen reply cannot undo a rapid exit");
-
     int changes = 0;
     QObject::connect(&window, &Spool::NativeAppWindow::fullScreenChanged, [&] { ++changes; });
+    window.toggleFullScreen();
+    window.toggleFullScreen();
+    require(!window.fullScreen() && changes == 2, "a second press takes the first one back");
+    // Nothing on this platform answers late, so this is the window manager's own action.
+    // mpv-video-item-fullscreen covers late answers with a real compositor.
     window.showFullScreen();
     QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
-    require(window.fullScreen() && changes == 1, "a repeated window manager action wins and notifies the player");
+    require(window.fullScreen() && changes == 3, "a window manager action after rapid presses wins");
     window.showNormal();
-    require(!window.fullScreen() && changes == 2, "window manager exit notifies the player");
+    require(!window.fullScreen() && changes == 4, "window manager exit notifies the player");
 
     window.toggleFullScreen();
     window.toggleFullScreen();
     window.showFullScreen();
     window.toggleFullScreen();
-    QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
-    require(window.fullScreen(), "a press during a late reply toggles the requested state");
+    require(!window.fullScreen(), "a press after a window manager action starts from what the window shows");
 #endif
 
     return 0;
