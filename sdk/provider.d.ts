@@ -192,7 +192,8 @@ export interface Item {
     /** 100 ns ticks; send as a decimal string when beyond 2^53. */
     runtimeTicks?: number | string; resumeTicks?: number | string;
     favorite?: boolean; played?: boolean; playCount?: number; childCount?: number;
-    /** For a series, season or collection: how many of its playable descendants this user has not finished. Omit when unknown; 0 means all are played. */
+    /** For a series, season or collection: how many of its playable descendants this user has not finished.
+     *  Omit when unknown or when the container has no playable descendants, because 0 shows a watched tick. */
     unplayedCount?: number;
     virtual?: boolean;
     datePlayed?: string; dateCreated?: string; dateUpdated?: string; premiereDate?: string; endDate?: string; status?: string;

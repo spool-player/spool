@@ -39,10 +39,9 @@ Item {
     readonly property real effectiveProgress: !showWatchState ? 0 : progress >= 0 ? Math.min(1, progress) :
                                                                                     ItemTypes.progress(item)
     // The bar says it while something is under way; the count or tick says the rest.
-    readonly property string unplayedLabel: showWatchState && effectiveProgress <= 0 ? ItemTypes.unplayedLabel(item) :
-                                                                                       ""
-
-    readonly property bool watchedMarkShown: showWatchState && effectiveProgress <= 0 && ItemTypes.isWatched(item)
+    readonly property bool showsState: showWatchState && effectiveProgress <= 0
+    readonly property string unplayedLabel: showsState ? ItemTypes.unplayedLabel(item) : ""
+    readonly property bool watchedMarkShown: showsState && ItemTypes.isWatched(item)
     readonly property bool artworkReady: art.artworkReady
     readonly property real focusOutlineHeight: Math.min(height - Metrics.scaled(6), (metadataLabel.visible
                                                                                      ? metadataLabel.y

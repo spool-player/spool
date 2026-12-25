@@ -43,7 +43,6 @@ Item {
     readonly property real artWidth: square ? artHeight : poster ? Math.round(artHeight / 1.5) : Math.round(artHeight
                                                                                                             * 16 / 9)
     readonly property real effectiveProgress: progress >= 0 ? Math.min(1, progress) : ItemTypes.progress(item)
-    readonly property string unplayedLabel: effectiveProgress <= 0 ? ItemTypes.unplayedLabel(item) : ""
 
     signal activated
     signal actionTriggered(string action)
@@ -196,16 +195,6 @@ Item {
             visible: row.trailingText.length > 0
             Layout.alignment: Qt.AlignVCenter
             text: row.trailingText
-            color: Theme.textMuted
-            font.pixelSize: Metrics.metaSizePx
-            maximumLineCount: 1
-        }
-
-        SecondaryText {
-            objectName: "mediaRowStateCount"
-            visible: row.unplayedLabel.length > 0
-            Layout.alignment: Qt.AlignVCenter
-            text: row.unplayedLabel
             color: Theme.textMuted
             font.pixelSize: Metrics.metaSizePx
             maximumLineCount: 1

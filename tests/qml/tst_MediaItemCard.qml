@@ -930,7 +930,7 @@ TestCase {
         verify(!sourceBadge.visible || sourceBadge.x + sourceBadge.width < stateBadge.x,
                "source pill must clear 99+ state pill on 120px poster")
 
-        // List row shows "40 left" (never "40 of 3 left") and trailing "40", and tick when 0 left.
+        // List row shows "40 left" under the title (no duplicate trailing count), and tick when 0 left.
         const seriesRow = createTemporaryObject(rowComponent, testCase, {
                                                     "kind": "poster",
                                                     "item": {
@@ -942,8 +942,6 @@ TestCase {
                                                     }
                                                 })
         compare(seriesRow.subtitleText(), "40 left")
-        compare(findByObjectName(seriesRow, "mediaRowStateCount").visible, true)
-        compare(findByObjectName(seriesRow, "mediaRowStateCount").text, "40")
         compare(findByObjectName(seriesRow, "mediaRowStateMark").visible, false)
 
         const watchedSeriesRow = createTemporaryObject(rowComponent, testCase, {
@@ -957,7 +955,6 @@ TestCase {
                                                            }
                                                        })
         compare(watchedSeriesRow.subtitleText(), "12 items")
-        compare(findByObjectName(watchedSeriesRow, "mediaRowStateCount").visible, false)
         compare(findByObjectName(watchedSeriesRow, "mediaRowStateMark").visible, true)
 
         // Live model update switches a series delegate between count and tick without recreation.

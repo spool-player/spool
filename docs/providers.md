@@ -265,9 +265,10 @@ resume update.
 
 `Item.unplayedCount` (and `UserState.unplayedCount`) is an optional non-negative
 integer for `Series`, `Season` and `BoxSet` giving how many playable descendants
-remain unwatched (`0` means all are played; omit when unknown). Local episode
-watched changes update loaded parent series and seasons immediately through
-`ItemStateLedger`, and the source's later read replaces the estimate.
+remain unwatched (`0` shows a watched tick; omit when unknown or when the
+container has no playable descendants). Local episode watched changes update
+loaded parent series and seasons immediately through `ItemStateLedger`, and the
+source's later read replaces the estimate.
 
 Search dedupes same-server item IDs, then dedupes across independent sources using
 database identifiers scoped to the media type. Identifier namespaces are case-insensitive;
