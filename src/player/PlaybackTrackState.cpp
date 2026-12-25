@@ -182,10 +182,15 @@ bool PlaybackTrackState::clearChapters()
 
 void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
 {
-    const auto selected = [](quint64 request, const QList<int>& ids, int row, const QList<int>& listed, int listedRow) {
-        const qsizetype chosen = request && row >= 0 && row < ids.size() ? listed.indexOf(ids[row]) : -1;
-        return chosen < 0 ? listedRow : int(chosen);
-    };
+    const auto selected
+        = [](quint64& request, const QList<int>& ids, int row, const QList<int>& listed, int listedRow) {
+              const qsizetype chosen = request && row >= 0 && row < ids.size() ? listed.indexOf(ids[row]) : -1;
+              if (chosen >= 0)
+                  return int(chosen);
+              // The chosen track is gone, and the choice with it.
+              request = 0;
+              return listedRow;
+          };
     const int shown = selected(m_subtitleRequest, m_subtitleIds, m_shownSubtitle.value_or(-1), tracks.subtitleIds,
         tracks.selectedSubtitleIndex);
     m_secondarySubtitleIndex = selected(
