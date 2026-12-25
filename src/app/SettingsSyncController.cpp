@@ -1928,6 +1928,7 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
         return document.entries;
     };
     auto observed = decode(response);
+    bool accountAgrees = false;
     for (int attempt = 0; attempt != 2; ++attempt) {
         observeDocument(observed, readGenerations);
         QVariantMap candidates;
@@ -2013,17 +2014,18 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
         for (const auto& key : acknowledged)
             if (captured.value(key) == keyGeneration(key))
                 m_confirmed.insert(key);
-        const auto repaired = Doc::encode(documentToWrite(observed), retainDocumentKey, maximum);
-        if (!conflict && repaired == Doc::encode(observed, retainDocumentKey, maximum))
+        const auto stored = Doc::encode(observed, retainDocumentKey, maximum);
+        if (!conflict && Doc::encode(documentToWrite(observed), retainDocumentKey, maximum) == stored)
             co_return;
+        accountAgrees = !conflict && stored == encoded;
         if (m_pendingLocalCommits) {
             m_requested = true;
             co_return;
         }
     }
-    // Edits and answers made here meanwhile are no refusal by the account:
-    // the round they already asked for sends them.
-    if (m_requested)
+    // The account keeps what it is sent, so what is left was changed here
+    // meanwhile. The round that change asked for sends it.
+    if (accountAgrees && m_requested)
         co_return;
     throw std::runtime_error("Settings changed concurrently. Pending changes are retained; Retry to converge.");
 }
