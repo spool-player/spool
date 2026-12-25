@@ -3297,6 +3297,22 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                     && sampleAge <= playback["pauseRequestAgeMs"].toInteger(-1) && stoppedPosition > 14.5;
             },
             "saved movie did not report its advanced position after pause");
+        // As a download opens, Spool asks its server once what it holds of the
+        // title: without that, a play told later could undo a mark made on
+        // another device. The play itself needs no answer.
+        const int offlineRequests = fixture.authenticatedRequests - authenticatedBeforeOffline;
+        if (offlineRequests != 1 || !fixture.offlineRequests.value(0).contains(QLatin1String("/Items?"))) {
+            throw std::runtime_error(
+                QStringLiteral("saved-media playback asked its unavailable provider for more than the item's state "
+                               "(total=%1, eventReconnect=%2, progress=%3, preferences=%4): %5")
+                    .arg(offlineRequests)
+                    .arg(fixture.offlineSocketRequests)
+                    .arg(fixture.offlineProgressRequests)
+                    .arg(fixture.offlinePreferenceRequests)
+                    .arg(fixture.offlineRequests.join(QStringLiteral("; ")))
+                    .toStdString());
+        }
+        // From here on the play is over, and Spool may try to tell the server.
         journey.command({ "stop" });
         journey.await(
             [&] { return !journey.state()["playback"].toObject()["active"].toBool(); }, "player did not stop");
@@ -3311,18 +3327,6 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
             "saved-media playback renegotiated against the unavailable provider");
         require(fixture.mediaRequests == remoteRequests,
             "saved-media playback unexpectedly fetched the unavailable server");
-        const int offlineRequests = fixture.authenticatedRequests - authenticatedBeforeOffline;
-        if (offlineRequests != 0) {
-            throw std::runtime_error(
-                QStringLiteral("saved-media playback contacted an unavailable authenticated provider endpoint "
-                               "(total=%1, eventReconnect=%2, progress=%3, preferences=%4): %5")
-                    .arg(offlineRequests)
-                    .arg(fixture.offlineSocketRequests)
-                    .arg(fixture.offlineProgressRequests)
-                    .arg(fixture.offlinePreferenceRequests)
-                    .arg(fixture.offlineRequests.join(QStringLiteral("; ")))
-                    .toStdString());
-        }
         movieOfflinePassed = true;
 
         fixture.setNewRequestsAvailable(true);
@@ -3706,10 +3710,17 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.openPlaybackSettings();
         journey.expect({ "playerSleepDetail", {}, "remaining", {}, true }, true);
         journey.activate(byLabel("Sleep timer", "playerOptionMenu"), true);
-        journey.activate(byLabel("After current item", "playerOptionMenu"), true);
+        journey.activate(byLabel("Add 15 minutes", "playerOptionMenu"), true);
+        journey.openPlaybackSettings();
+        journey.activate(byLabel("Sleep timer", "playerOptionMenu"), true);
+        journey.activate(byLabel("Turn off", "playerOptionMenu"), true);
+        journey.openPlaybackSettings();
+        journey.expect(byObject("playerSleepDetail", "Off"), true);
+        journey.activate(byLabel("Sleep timer", "playerOptionMenu"), true);
+        journey.activate(byLabel("End of this item", "playerOptionMenu"), true);
         journey.openPlaybackSettings();
         journey.expect(byObject("playerRepeatDetail", "Current item"), true);
-        journey.expect(byObject("playerSleepDetail", "After current item"), true);
+        journey.expect(byObject("playerSleepDetail", "End of this item"), true);
         journey.command({ "key", "back" });
         journey.command({ "seek", "88" });
         journey.await([&] { return journey.state()["playback"].toObject()["position"].toDouble() > 87.5; },
@@ -3739,6 +3750,17 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         } while (stoppedWindow.elapsed() < 1500);
         require(fixture.playedItems.contains("journey-episode"),
             "completed episode never persisted its watched state to the real provider");
+        // A film that moved less than two seconds since counts as where it was.
+        if (fixture.savedPositions.size() != 1
+            || std::abs(double(fixture.savedPositions.front()) / 10'000'000 - stoppedPosition) > 2) {
+            throw std::runtime_error(
+                QStringLiteral("the server that is back was not told once where the saved movie stopped "
+                               "(times=%1, last_ticks=%2, stopped=%3)")
+                    .arg(fixture.savedPositions.size())
+                    .arg(fixture.savedPositions.value(fixture.savedPositions.size() - 1, -1))
+                    .arg(stoppedPosition)
+                    .toStdString());
+        }
         require(fixture.unexpected.isEmpty(), "fixture observed unexpected or unauthorized production traffic");
         // Emby pairs a socket with its session only by api_key; one without it
         // would open and never carry an event.

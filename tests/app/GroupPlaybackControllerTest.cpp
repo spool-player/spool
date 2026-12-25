@@ -84,6 +84,12 @@ struct GroupPlaybackControllerTestAccess {
         player.m_fileLoaded = false;
         emit player.playbackStateChanged();
     }
+    // The group's film has not been found yet. Lookups go out one by one, so
+    // the server can have none open while the last is still to come.
+    static bool lookingUp(const GroupPlaybackController& group)
+    {
+        return group.m_queueLoading;
+    }
     // Whatever waits for its time is due now.
     static bool hurry(GroupPlaybackController& group)
     {
@@ -246,7 +252,7 @@ export function createSource(configuration, host) {
         plays(args) { playing = args.entry; return {}; },
         begin() { actions.length = 0; mistaken = ''; return {}; },
         serverKnows() { return {ignored: server.ignored, entry: server.entry, ready: server.ready,
-            mistaken: mistaken, held: heldSends.length, lookups: pending.length}; },
+            mistaken: mistaken, held: heldSends.length}; },
         refuse(args) { refusing = args.value; return {}; },
         clock() { return {received: 0, sent: 0}; },
         stats() { return {actions: actions, pending: pending.length, completed: completed}; },
@@ -1127,7 +1133,6 @@ void serverKnowsHowThingsStand()
         QCoro::waitFor(f.hub->call(f.account, QLatin1String(method), args));
     };
     const auto plays = [&](const QString& entry) { call("plays", { { QStringLiteral("entry"), entry } }); };
-    const auto lookups = [&] { return f.server().value(QStringLiteral("lookups")).toInt(); };
     qint64 at = 10'000;
     bool stopped = false;
     bool opened = false;
@@ -1179,7 +1184,7 @@ void serverKnowsHowThingsStand()
                 start("SetCurrentItem");
                 break;
             case 2:
-                if (f.player->sessionActive() && !starting && lookups() == 0)
+                if (f.player->sessionActive() && !starting && !Access::lookingUp(*f.group))
                     end(true);
                 start("NextItem");
                 break;
@@ -1218,7 +1223,7 @@ void serverKnowsHowThingsStand()
         }
         call("reach", { { QStringLiteral("trouble"), 0 } });
         call("findItems");
-        waitUntil([&] { return lookups() == 0; }, "the lookups end");
+        waitUntil([&] { return !Access::lookingUp(*f.group); }, "the lookups end");
         waitUntil(
             [&] {
                 // The answers under way arrive before this one.

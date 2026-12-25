@@ -653,6 +653,10 @@ void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, c
         // lagging server. The product owns progress/watched reconciliation.
         json(QJsonObject {});
     } else if (method == "POST"
+        && path == (emby() ? "/Users/" + userId + "/Items/" : QStringLiteral("/UserItems/")) + movieId + "/UserData") {
+        savedPositions.append(QJsonDocument::fromJson(body).object()["PlaybackPositionTicks"].toInteger(-1));
+        json(QJsonObject {});
+    } else if (method == "POST"
         && (path == "/Sessions/Playing" || path == "/Sessions/Playing/Progress"
             || path == "/Sessions/Playing/Stopped")) {
         auto report = QJsonDocument::fromJson(body).object();

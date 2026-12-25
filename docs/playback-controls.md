@@ -41,17 +41,16 @@ Selections stay on this device and are cleared when you remove the account.
 ## Sleep timer
 
 Open **Playback settings → Sleep timer** during local audio or video playback.
-Choose **After current item** or **15, 30, 45, 60, 90, or 120 minutes**. Choose
-**Off** to cancel. The playback settings row shows the remaining duration.
+Choose **End of this item**, **15, 30, 45, 60 or 90 minutes**, or **2, 3 or 4 hours**.
+Reopen the timer to see the time left, **Add 15 minutes** or **Turn off**.
 
 - A duration counts elapsed time from when it is selected. Pausing, buffering,
   changing items, and restarting a stream for quality or codec changes do not
-  restart the countdown. Selecting another duration starts a new countdown.
-- After current item stops once when that item completes, before repeat or
+  restart the countdown. Each extension adds 15 minutes to the deadline.
+- End of this item stops once when that item completes, before repeat or
   automatic queue/episode advance. Quality and codec restarts of the same item
   keep it armed. Starting a different item cancels it.
-- Only one request can be active. Selecting after-current replaces a duration,
-  and selecting a duration replaces after-current.
+  This option has no countdown, so you can only turn it off.
 - Stopping playback explicitly clears the request, including stop actions from
   the player overlay, a remote controller, or platform media controls. A stop
   also invalidates pending item, album, episode, and stream negotiations, so

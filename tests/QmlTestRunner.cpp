@@ -400,8 +400,9 @@ public slots:
             providers->insert("hasAccounts", false);
             engine->rootContext()->setContextProperty("Providers", providers);
         }
-        if (m_accessibility) {
+        if (m_accessibility)
             engine->rootContext()->setContextProperty("accessibilityProbe", m_accessibility.get());
+        if (m_accessibility || qEnvironmentVariableIsSet("SPOOL_PROVIDER_FORMS_TEST")) {
             auto *providers = QQmlPropertyMap::create(engine);
             providers->insert(QStringLiteral("modules"), QVariantList {});
             engine->rootContext()->setContextProperty("Providers", providers);

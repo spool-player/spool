@@ -7,6 +7,7 @@
 #include "TestWait.h"
 #include "app/AccountCleanup.h"
 #include "app/DownloadManager.h"
+#include "app/PlayOutbox.h"
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
 #include "cache/DatabaseManager.h"
@@ -391,6 +392,9 @@ void removalClearsStores(const QString& directory)
     database.saveSetting(QString(ProviderAccountsKey),
         QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { row } } }).toJson()));
     ProviderRegistry registry(&database);
+    SourceHub hub(&registry);
+    LocalProvider siblingSource("second", { directory }, nullptr, {}, localStateDirectory(directory, "second"));
+    hub.addSource(&siblingSource);
     const auto library = SourceHub::scoped(account, "library");
     const auto view = libraryViewSettingsKey(account, library);
     const auto legacy = u"browse/libraryViews/v1/legacy"_s;
@@ -449,14 +453,15 @@ void sharedServerRemovals(const QString& directory)
     ProviderRegistry registry(&database);
     QCoro::waitFor(registry.restore());
     QList<bool> shared;
-    QObject::connect(&registry, &ProviderRegistry::accountOriginsRemoved, [&](const auto& removed, const auto& kept) {
+    QObject::connect(&registry, &ProviderRegistry::accountOriginsRemoving, [&](const auto& removed, const auto& kept) {
         require(removed.contains(server), "the removed server is identified");
         shared.append(kept.contains(server));
     });
     registry.removeAccount(account);
     registry.removeAccount(second);
-    SpoolTests::waitUntil([&] { return shared.size() == 2; }, "both account lists committed");
-    require(shared == QList<bool> { true, false }, "only the second committed removal can forget the shared server");
+    SpoolTests::waitUntil(
+        [&] { return shared.size() == 2 && registry.keptAccountIds().isEmpty(); }, "both account lists committed");
+    require(shared == QList<bool> { true, false }, "only the second removal can forget the shared server");
 }
 
 // A source that is missing for one start must not cost its accounts.
@@ -578,15 +583,315 @@ void alter(const QString& path, const QString& sql)
     QSqlDatabase::removeDatabase(u"alter"_s);
 }
 
-void addNativeSource(ProviderRegistry& registry, const QString& directory)
+void addNativeSource(ProviderRegistry& registry, const QString& directory, const QStringList& origins = {})
 {
     ProviderManifest manifest;
     manifest.id = u"fixture.native"_s;
     manifest.name = u"Example"_s;
     manifest.version = u"1.0.0"_s;
+    manifest.origins = origins;
     registry.addNativeModule(manifest, [directory](const QString& source, const QVariantMap&, QObject *parent) {
         return new LocalProvider(source, { directory }, parent);
     });
+}
+
+struct Window {
+    ProviderRegistry registry;
+    SourceHub hub { &registry };
+    LibraryListModel libraries;
+    TlsTrustController trust;
+    ArtworkService artwork;
+    PlayOutbox outbox;
+
+    Window(DatabaseManager& database, const QString& directory)
+        : registry(&database)
+        , artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust)
+        , outbox(&database, &hub, nullptr)
+    {
+        outbox.setHeld(true);
+        addNativeSource(registry, directory);
+        connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+        QCoro::waitFor(registry.restore());
+    }
+
+    QString addFolder(const QString& name)
+    {
+        const auto id = registry.finishSetup({},
+            { { "module", "fixture.native" }, { "account", name }, { "label", name },
+                { "configuration", QVariantMap {} } });
+        SpoolTests::waitUntil([&] { return registry.accountSaved(id); }, "the folder is saved");
+        return id;
+    }
+};
+
+void queuePlay(PlayOutbox& outbox, const QString& id)
+{
+    PastPlay play;
+    play.itemId = SourceHub::scoped(id, "film");
+    play.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
+    play.played = true;
+    outbox.add(play);
+}
+
+enum class OlderList { Removal, Save, Recovery };
+
+void newerViewerSurvives(const QString& directory, OlderList scenario)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    const auto path = QDir(directory).filePath("cache.sqlite");
+    const auto state = QDir(directory).filePath("state.sqlite");
+    QString old;
+    {
+        DatabaseManager database;
+        require(database.initialize(path), "the original database opens");
+        Window initial(database, directory);
+        old = initial.addFolder("first");
+        queuePlay(initial.outbox, old);
+    }
+    if (scenario == OlderList::Recovery)
+        require(QFile::copy(state, state + ".corrupt-20261220T000000000Z"), "a readable older copy exists");
+
+    QSettings settings;
+    const auto oldLibrary = SourceHub::scoped(old, "library");
+    settings.setValue("home/hiddenLibraries", QStringList { oldLibrary });
+    QString library, view, progress;
+    {
+        DatabaseManager database;
+        require(database.initialize(path), "the shared database opens");
+        Window first(database, directory);
+        Window second(database, directory);
+        const auto added = second.addFolder("second");
+        library = SourceHub::scoped(added, "library");
+        view = libraryViewSettingsKey(added, library);
+        progress = localStateDirectory(directory, added);
+        settings.setValue("home/hiddenLibraries", QStringList { oldLibrary, library });
+        settings.setValue(view, "saved");
+        settings.setValue("home/libraryOrder", QStringList { library });
+        require(QDir().mkpath(progress), "the newer viewer has progress");
+        database.saveSeriesTrackPreference(
+            { added, "series" }, TrackKind::Audio, SeriesTrackPreference { "lang:en", 1, false });
+        queuePlay(second.outbox, added);
+        const auto saved = [&](const QString& key) { return QCoro::waitFor(database.loadSettingAsync(key)); };
+        require(saved(PlayOutboxKey).contains(added), "a play is waiting for the new viewer");
+        if (scenario != OlderList::Recovery) {
+            if (scenario == OlderList::Removal) {
+                first.registry.removeAccount(old);
+                SpoolTests::waitUntil([&] { return !first.registry.accountSaved(old); }, "another account was removed");
+            } else {
+                first.registry.setAccountEnabled(old, false);
+            }
+            require(!saved(QString(ProviderAccountsKey)).contains(added), "the older window saved its own list");
+            Window third(database, directory);
+            second.registry.setAccountEnabled(added, false);
+            require(saved(QString(ProviderAccountsKey)).contains(added), "the second window saves its viewer again");
+            require(QCoro::waitFor(database.loadSeriesTrackPreferences({ added, "series" })).audio.has_value(),
+                "an older list cannot erase another window's series choices");
+            require(saved(PlayOutboxKey).contains(added), "an older window cannot overwrite a newer waiting play");
+        }
+    }
+    if (scenario == OlderList::Recovery) {
+        write(state, "not a database");
+        DatabaseManager database;
+        require(database.initialize(path), "a damaged database can be recovered");
+        Window recovered(database, directory);
+        require(recovered.registry.keptAccountIds() == QSet<QString> { old }, "only the older viewer was recovered");
+    }
+    require(settings.contains(view) && settings.value("home/libraryOrder").toStringList().contains(library)
+            && settings.value("home/hiddenLibraries").toStringList().contains(library) && QDir(progress).exists(),
+        "an older list cannot retire the newer viewer's views, library slots or progress");
+}
+
+void viewerReturns(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath("cache.sqlite")), "database opens");
+    const QString key(ProviderAccountsKey);
+    QString id, original;
+    {
+        Window first(database, directory);
+        id = first.addFolder("first");
+        original = QCoro::waitFor(database.loadSettingAsync(key));
+        first.registry.removeAccount(id);
+    }
+    const auto removed = QCoro::waitFor(database.loadSettingAsync(key));
+    require(original.contains(id) && !removed.contains(id), "the removal committed just before quitting");
+    const auto progress = localStateDirectory(directory, id);
+    require(QDir().mkpath(progress), "a returning viewer has progress");
+    database.saveSeriesTrackPreference(
+        { id, "series" }, TrackKind::Audio, SeriesTrackPreference { "lang:en", 1, false });
+    for (const auto& list : { original, removed }) {
+        database.saveSetting(key, list);
+        Window start(database, directory);
+        require(QDir(progress).exists() && QCoro::waitFor(database.loadSeriesTrackPreferences({ id, "series" })).audio,
+            "the restored viewer cancels the pending cleanup, even across a later stale save");
+    }
+}
+
+void certificateRemoval(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath("cache.sqlite")), "account state opens");
+    const QUrl server("https://removed.invalid"), shared("https://shared.invalid"), other("https://repository.invalid");
+    const QUrl backup("https://earlier.invalid"), edge("https://cdn.example-media.net");
+    const auto peer = u"89abcdef-0000-4000-8000-000000000002"_s;
+    const auto earlier = u"bbbbabcd-0000-4000-8000-000000000004"_s;
+    const auto row = [](const QString& id, const QJsonArray& origins) {
+        return QJsonObject { { "id", id }, { "module", "fixture.absent" }, { "origins", origins } };
+    };
+    const QUrl apex("https://example-media.org");
+    auto removed = row(
+        account, { server.toString(), shared.toString(), backup.toString(), edge.toString(), apex.toString() + "/*" });
+    removed.insert("key", "viewer");
+    auto oldSignIn = removed;
+    oldSignIn.insert("id", "ccccabcd-0000-4000-8000-000000000005");
+    const QJsonArray rows { removed, row(peer, { shared.toString(), "https://example-media.net/*" }) };
+    database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", rows } }).toJson()));
+    database.saveSetting(QString(ProviderAccountsKey) + "/invalid/copy",
+        QString::fromUtf8(QJsonDocument(QJsonArray { row(earlier, { backup.toString() }), oldSignIn }).toJson()));
+    const QSslCertificate cert(read(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem")));
+    for (const auto& origin : { server, shared, backup, other, edge, apex })
+        TlsTrustController().rememberCertificate(origin, cert);
+    for (int start = 0; start < 2; ++start) {
+        ProviderRegistry registry(&database);
+        SourceHub hub(&registry);
+        LibraryListModel libraries;
+        TlsTrustController trust;
+        ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+        connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+        QCoro::waitFor(registry.restore());
+        require(trust.isTrusted(other, cert), "two starts leave an exception with no account alone");
+        require(trust.isTrusted(edge, cert), "another viewer's domain grant covers the shared host");
+        require(registry.accountSaved(account) && trust.isTrusted(shared, cert) && trust.isTrusted(backup, cert),
+            "another viewer and one in a damaged copy keep their shared certificates");
+        if (start == 0) {
+            // Stop the save at the boundary and quit without delivering its result.
+            QObject::connect(&trust, &TlsTrustController::rememberedCertificatesChanged, [&] {
+                alter(QDir(directory).filePath("state.sqlite"),
+                    u"CREATE TRIGGER refuse BEFORE UPDATE ON kv WHEN old.key = 'providers/accounts/2' "
+                    "BEGIN SELECT RAISE(ABORT, 'refuse removal'); END"_s);
+            });
+            registry.removeAccount(account);
+            require(!trust.isTrusted(server, cert) && trust.isTrusted(other, cert),
+                "only the unused certificate goes before the account list is saved");
+        } else {
+            require(!trust.isTrusted(apex, cert), "a domain grant forgets its own server");
+            require(
+                !trust.isTrusted(server, cert), "quitting before the save leaves the account without its exception");
+        }
+    }
+}
+
+void quitDuringRemoval(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath("cache.sqlite")), "account state opens");
+    const auto off = u"89abcdef-0000-4000-8000-000000000002"_s;
+    const auto downloads = u"spool-downloads"_s;
+    const QUrl removed("https://removed.invalid"), kept("https://kept.invalid"), shared("https://shared.invalid");
+    const auto row = [&](const QString& id, const QUrl& origin) {
+        return QJsonObject { { "id", id }, { "module", "fixture.native" }, { "enabled", false },
+            { "origins", QJsonArray { origin.toString(), shared.toString() } } };
+    };
+    const auto waiting = u"aaaaabcd-0000-4000-8000-000000000003"_s;
+    const auto backup = u"bbbbabcd-0000-4000-8000-000000000004"_s;
+    const QUrl unloadedOrigin("https://waiting.invalid"), backupOrigin("https://backup.invalid");
+    const QUrl declared("https://declared.invalid");
+    auto unloaded = row(waiting, unloadedOrigin);
+    unloaded.insert("module", "fixture.absent");
+    const QJsonArray rows { row(account, removed), row(off, kept), unloaded };
+    database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", rows } }).toJson()));
+    const QSslCertificate cert(read(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem")));
+    QSettings settings;
+    const auto view = [](const QString& id) { return libraryViewSettingsKey(id, SourceHub::scoped(id, "library")); };
+    {
+        ProviderRegistry registry(&database);
+        addNativeSource(registry, directory);
+        SourceHub hub(&registry);
+        PlayOutbox outbox(&database, &hub, nullptr);
+        outbox.setHeld(true);
+        LibraryListModel libraries;
+        TlsTrustController trust;
+        ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+        connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+        QCoro::waitFor(registry.restore());
+        for (const auto& origin : { removed, kept, shared, unloadedOrigin, backupOrigin, declared })
+            trust.rememberCertificate(origin, cert);
+        for (const auto& id : { account, off, downloads }) {
+            database.saveSeriesTrackPreference(
+                { id, "series" }, TrackKind::Audio, SeriesTrackPreference { "lang:en", 1, false });
+            settings.setValue(view(id), "saved");
+            require(QDir().mkpath(localStateDirectory(directory, id)), "local progress exists");
+        }
+        queuePlay(outbox, account);
+        registry.removeAccount(account);
+        queuePlay(outbox, off); // a late save still includes the play of the removed viewer
+        // Quit before the event loop delivers the result of the removal.
+    }
+    const auto traces = [&](const QString& id) {
+        return QList<bool> { QCoro::waitFor(database.loadSeriesTrackPreferences({ id, "series" })).audio.has_value(),
+            settings.contains(view(id)), QDir(localStateDirectory(directory, id)).exists() };
+    };
+    const auto plays = [&] { return QCoro::waitFor(database.loadSettingAsync(PlayOutboxKey)); };
+    require(plays().contains(account) && plays().contains(off), "the late outbox save reached disk");
+    require(!traces(account).contains(false), "the removal did not get its cleanup turn");
+    database.saveSetting(QString(ProviderAccountsKey) + "/invalid/copy",
+        QString::fromUtf8(QJsonDocument(QJsonArray { row(backup, backupOrigin) }).toJson()));
+    database.flush();
+    const auto state = QDir(directory).filePath("state.sqlite");
+    const auto media = QDir(directory).filePath("local-state/media");
+    require(QDir().mkpath(media), "a folder that is not account state exists");
+    write(QDir(media).filePath("film.mp4"), "media");
+#ifdef Q_OS_UNIX
+    const auto link = localStateDirectory(directory, "link");
+    require(QFile::link(media, link), "a link to media looks like a progress folder");
+#endif
+    for (const bool readable : { false, true }) {
+        if (!readable)
+            alter(state, u"ALTER TABLE kv RENAME TO kv_away"_s);
+        ProviderRegistry registry(&database);
+        addNativeSource(registry, directory, { declared.toString() });
+        SourceHub hub(&registry);
+        PlayOutbox outbox(&database, &hub, nullptr);
+        outbox.setHeld(true);
+        LocalProvider offline(downloads, {}, nullptr, {}, QDir(directory).filePath("offline-state"));
+        hub.addSource(&offline);
+        QSet<QString> owners;
+        QObject::connect(&hub, &SourceHub::homeOwnersChanged, [&](const auto& ids) { owners = ids; });
+        LibraryListModel libraries;
+        TlsTrustController trust;
+        ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+        connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+        QCoro::waitFor(registry.restore());
+        require(read(QDir(media).filePath("film.mp4")) == "media", "cleanup leaves media files alone");
+#ifdef Q_OS_UNIX
+        require(QFileInfo(link).isSymLink(), "cleanup skips links in local state");
+#endif
+        require(!trust.isTrusted(removed, cert), "the certificate was forgotten before the removal committed");
+        if (!readable)
+            require(registry.accountListUnreadable() && owners.isEmpty() && !traces(account).contains(false),
+                "an unreadable list cannot prove that any viewer is gone");
+        require(!traces(off).contains(false) && trust.isTrusted(kept, cert) && trust.isTrusted(shared, cert),
+            "a switched-off viewer keeps their settings, progress and both certificates");
+        require(!traces(downloads).contains(false), "Downloads owns its data before restoration finishes");
+        require(trust.isTrusted(unloadedOrigin, cert) && trust.isTrusted(backupOrigin, cert),
+            "a missing provider and a viewer in a saved copy keep their certificates");
+        require(trust.isTrusted(declared, cert), "the switched-off viewer also keeps their provider's declared origin");
+        if (!readable) {
+            alter(state, u"ALTER TABLE kv_away RENAME TO kv"_s);
+            continue;
+        }
+        require(owners == QSet<QString> { off, downloads, waiting, backup } && !registry.accountList().empty()
+                && !registry.accountList().front().enabled,
+            "the saved removal left one switched-off viewer");
+        require(!plays().contains(account) && plays().contains(off), "only the removed viewer's play goes");
+        require(!traces(account).contains(true),
+            "the next readable start clears the removed viewer's tracks, views and local state");
+    }
 }
 
 // Storage that cannot be opened looks like a device without accounts. The
@@ -797,10 +1102,12 @@ void sharedScopeRemovals(const QString& directory)
     DatabaseManager database;
     require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "shared scope database opens");
     const QString key(ProviderAccountsKey);
+    auto retiring = row(live, u"fixture.native"_s);
+    const QUrl server("https://waiting-copy.invalid");
+    retiring.insert("origins", QJsonArray { server.toString() });
     require(database
-                .commitSetting(key,
-                    list({ row(live, u"fixture.native"_s), row(waiting, u"fixture.absent"_s),
-                        row(account, u"fixture.absent"_s) }))
+                .commitSetting(
+                    key, list({ retiring, row(waiting, u"fixture.absent"_s), row(account, u"fixture.absent"_s) }))
                 .result(),
         "accounts are saved");
     require(database.commitSetting(key + u"/invalid/copy"_s, list({ row(backedUp, u"fixture.other"_s) })).result(),
@@ -851,7 +1158,10 @@ void sharedScopeRemovals(const QString& directory)
         && settings.value("home/hiddenLibraries").toStringList() == QStringList { library }
         && settings.value("home/libraryOrder").toStringList() == QStringList { library };
     };
+    const QSslCertificate cert(read(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem")));
+    trust.rememberCertificate(server, cert);
     remove(live);
+    require(!trust.isTrusted(server, cert), "the commit can read the copy and forget the unused exception");
     require(kept() && homes() == QStringList { waiting, backedUp },
         "a waiting viewer with the same scope keeps their library choices and Home");
     remove(waiting);
@@ -951,6 +1261,9 @@ SPOOL_TEST_MAIN("state-files")
     QCoreApplication::setApplicationName("StateFiles");
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root.path());
+    newerViewerSurvives(directory("other-removed"), OlderList::Removal);
+    newerViewerSurvives(directory("other-saved"), OlderList::Save);
+    newerViewerSurvives(directory("recovered"), OlderList::Recovery);
     historyRules(directory(u"history"_s));
     databaseSample(directory(u"database"_s));
     missingSource(directory(u"missing-source"_s));
@@ -964,6 +1277,9 @@ SPOOL_TEST_MAIN("state-files")
     damagedAccountList(directory(u"damaged-shared-scope"_s), u"4567cdef-0000-4000-8000-000000000003"_s);
     sharedScopeRemovals(directory(u"shared-scope"_s));
     unreadableDatabase(directory(u"unreadable-database"_s));
+    certificateRemoval(directory(u"certificate-removal"_s));
+    quitDuringRemoval(directory(u"quit-during-removal"_s));
+    viewerReturns(directory("returned"));
 
     DatabaseManager database;
     require(database.initialize(QDir(directory(u"empty"_s)).filePath(u"cache.sqlite"_s)), "empty database opens");

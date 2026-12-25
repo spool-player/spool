@@ -57,7 +57,7 @@ FocusScope {
         pinSubmitted(value)
     }
     function activate() {
-        const item = Window.activeFocusItem
+        const item = InputKeys.focusedChild(root)
         if (item && typeof item.activate === "function")
             item.activate()
         else if (item && typeof item.clicked === "function")
@@ -207,10 +207,12 @@ FocusScope {
             ActionButton {
                 id: retry
                 visible: root.retryVisible
-                readonly property bool ready: Platform.isTV && visible && enabled && !!root.code
+                readonly property bool ready: visible && enabled && !!root.code
                 onReadyChanged: if (ready) {
                                     Qt.callLater(() => {
-                                        if (ready && !back.activeFocus)
+                                        const current = root.Window.activeFocusItem
+                                        if (ready && !back.activeFocus && (Platform.isTV || current === root || current
+                                                                           === root.parent))
                                             InputKeys.focus(retry)
                                     })
                                 }

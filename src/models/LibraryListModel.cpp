@@ -129,11 +129,13 @@ bool LibraryListModel::moveLibrary(int from, int to)
 void LibraryListModel::forgetLibraries(const std::function<bool(const QString&)>& owned)
 {
     QSettings settings;
-    auto order = settings.value(QLatin1String(libraryOrderKey)).toStringList();
-    if (order.removeIf(owned))
-        settings.setValue(QLatin1String(libraryOrderKey), order);
+    // Another window can have added libraries since this model loaded.
+    for (const auto key : { libraryOrderKey, hiddenLibrariesKey }) {
+        auto ids = settings.value(QLatin1String(key)).toStringList();
+        if (ids.removeIf(owned))
+            settings.setValue(QLatin1String(key), ids);
+    }
     if (m_hiddenIds.removeIf(owned)) {
-        settings.setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
         emit hiddenLibraryIdsChanged();
         emit hiddenLibrariesChanged();
     }

@@ -230,7 +230,8 @@ export function createSource(configuration, sourceHost) {
         setMedia(args) {
             media = args.url;
             playable = args.items;
-            playable.forEach(id => items[id].type = 'Audio');
+            if (args.music)
+                playable.forEach(id => items[id].type = 'Audio');
             return {};
         },
         resolve(args) {
@@ -238,7 +239,7 @@ export function createSource(configuration, sourceHost) {
             advances.push(args.itemId + (args.autoAdvance ? ' advance' : ''));
             resolved.push(args.itemId + '@' + String(args.positionTicks));
             if (media && playable.includes(args.itemId))
-                return {url: media, playMethod: 'DirectPlay'};
+                return {url: media, playMethod: 'DirectPlay', streams: [{index: 0, type: 'Audio'}]};
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
             return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
@@ -403,9 +404,9 @@ export function createSource(configuration, sourceHost) {
         return !app->property("playProblem").toMap().isEmpty();
     }
 
-    void setMedia(const QString& url, const QStringList& items = { QStringLiteral("m1") })
+    void setMedia(const QString& url, const QStringList& items = { QStringLiteral("m1") }, bool music = true)
     {
-        QCoro::waitFor(hub->call(account, "setMedia", { { "url", url }, { "items", items } }));
+        QCoro::waitFor(hub->call(account, "setMedia", { { "url", url }, { "items", items }, { "music", music } }));
     }
 
     QString enableAudio()
@@ -2437,6 +2438,57 @@ void lifecycle(QGuiApplication& application)
         "application exit stops playback and drains the held stop");
 }
 
+void sleepTimerDeadlines()
+{
+    PlaybackStopPolicy timer;
+    require(timer.setDuration(240, 1000) && !timer.setDuration(241, 1000), "the longest preset is four hours");
+    require(timer.extend(2250) && timer.remainingSeconds(2250) == 15299, "add fifteen minutes to the running timer");
+    require(!timer.takeExpired(15300999) && !timer.extend(15301000) && timer.takeExpired(15301000),
+        "extension keeps the original fractional second and cannot revive an expired timer");
+    require(!timer.extend(0) && timer.setAfterCurrent("item") && !timer.extend(0) && timer.takeCompleted("item"),
+        "only elapsed-time timers can be extended");
+}
+
+void episodeDelays()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(),
+        { QStringLiteral("m0"), QStringLiteral("m1"), QStringLiteral("m2"), QStringLiteral("m3") }, false);
+    auto items = f.movies(4);
+    for (int i = 0; i < 3; ++i) {
+        items[i].itemType = "Episode";
+        items[i].seriesId = f.scoped(i < 2 ? "series" : "another");
+    }
+    f.app->playQueue()->playNow(items, 0);
+    const auto start = [&](int index) {
+        f.app->playQueueItem(index);
+        waitUntil([&] { return f.player->fileLoaded() && f.player->playbackItemId() == items[index].id; },
+            "the next file loads");
+    };
+    start(0);
+    f.player->setFileAudioDelayMs(125);
+    f.player->setSubtitleDelayMs(-350);
+    start(1);
+    require(f.player->fileAudioDelayMs() == 125 && f.player->subtitleDelayMs() == -350,
+        "both delays follow episodes of one series");
+    f.app->stopPlayback();
+    start(0);
+    require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "stopping ends the session");
+    f.player->setFileAudioDelayMs(90);
+    f.player->setSubtitleDelayMs(-220);
+    f.player->seek(59.5);
+    waitUntil([&] { return f.player->fileLoaded() && f.player->playbackItemId() == items[1].id; },
+        "the first episode ends and the second starts");
+    require(f.player->fileAudioDelayMs() == 90 && f.player->subtitleDelayMs() == -220,
+        "automatic advance keeps both delays after the previous player closes");
+    start(2);
+    require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "another series starts in sync");
+    f.player->setFileAudioDelayMs(-50);
+    f.player->setSubtitleDelayMs(100);
+    start(3);
+    require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "a film starts in sync");
+}
+
 void failedQualityChangeKeepsPlaying()
 {
     Fixture f;
@@ -2618,6 +2670,8 @@ SPOOL_TEST_MAIN("app-controller")
         db = {};
         QSqlDatabase::removeDatabase("startup-read");
     }
+    sleepTimerDeadlines();
+    episodeDelays();
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();

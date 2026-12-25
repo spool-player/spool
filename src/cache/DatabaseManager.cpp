@@ -10,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QMutex>
@@ -74,6 +75,7 @@ namespace {
         return QJsonDocument::fromJson(accountsJson.toUtf8()).object().value(QStringLiteral("accounts")).toArray();
     }
 
+    const QString RemovedPrefix = QStringLiteral("providers/removed/1/");
     const QString BackupPattern = QString(ProviderAccountsKey) + QStringLiteral("/invalid/*");
 
     // A truncated list can still name viewers. Only the IDs protect sync
@@ -110,6 +112,15 @@ namespace {
             rows.append(row);
         }
         return rows;
+    }
+
+    void collectBackupOrigins(BackupAccountOrigins& accounts, const QJsonObject& row)
+    {
+        auto& viewer = accounts[row.value(QStringLiteral("id")).toString()];
+        viewer.identities.insert(
+            { row.value(QStringLiteral("module")).toString(), row.value(QStringLiteral("key")).toString() });
+        for (const auto& origin : row.value(QStringLiteral("origins")).toArray())
+            viewer.origins.append(QUrl(origin.toString()));
     }
 
     bool holdsAccounts(const QString& accountsJson)
@@ -260,18 +271,22 @@ public:
         return result;
     }
 
-    std::optional<QSet<QString>> backedUpAccountIds()
+    std::optional<AccountRemoval> pendingRemovals()
     {
         QSqlQuery query(m_database);
-        query.prepare(QStringLiteral("SELECT value FROM kv WHERE key GLOB ?"));
+        query.prepare(QStringLiteral("SELECT key, value FROM kv WHERE key GLOB ? OR key GLOB ?"));
         query.addBindValue(BackupPattern);
+        query.addBindValue(RemovedPrefix + QLatin1Char('*'));
         if (!query.exec())
             return std::nullopt;
-        QSet<QString> result;
+        AccountRemoval result;
         while (query.next()) {
-            auto fields = BackupId.globalMatch(query.value(0).toString());
-            while (fields.hasNext())
-                result.insert(fields.next().captured(1));
+            const auto key = query.value(0).toString();
+            if (key.startsWith(RemovedPrefix))
+                result.ids.append(key.mid(RemovedPrefix.size()));
+            else
+                for (const auto& row : backupRows(query.value(1).toString()))
+                    collectBackupOrigins(result.backedUp, row.toObject());
         }
         if (query.lastError().isValid())
             return std::nullopt;
@@ -349,17 +364,26 @@ public:
         }
     }
 
-    void clearSeriesTrackPreferences(const QString& accountId)
+    void finishAccountRemoval(const QString& id, bool removed)
     {
         if (!m_unsavedReason.isEmpty())
             return;
         QSqlQuery query(m_database);
-        query.prepare(QStringLiteral("DELETE FROM series_track_preferences WHERE account_id = ?"));
-        query.addBindValue(accountId);
-        if (!query.exec()) {
-            qWarning() << "database: could not clear series track preferences" << query.lastError().text();
-            stopSavingAfter(query.lastError());
+        if (removed) {
+            // A final outbox save may have followed the removal transaction.
+            auto plays = QJsonDocument::fromJson(value(PlayOutboxKey).toString().toUtf8()).object();
+            if (!plays.take(id).isUndefined()
+                && !setValue(PlayOutboxKey, QString::fromUtf8(QJsonDocument(plays).toJson(QJsonDocument::Compact))))
+                return;
+            query.prepare(QStringLiteral("DELETE FROM series_track_preferences WHERE account_id = ?"));
+            query.addBindValue(id);
+            if (!query.exec())
+                return stopSavingAfter(query.lastError());
         }
+        query.prepare(QStringLiteral("DELETE FROM kv WHERE key = ?"));
+        query.addBindValue(RemovedPrefix + id);
+        if (!query.exec())
+            stopSavingAfter(query.lastError());
     }
 
 signals:
@@ -509,7 +533,7 @@ private:
                     if (removal.ids.contains(id))
                         continue;
                     kept.append(row);
-                    removal.backedUp.insert(id);
+                    collectBackupOrigins(removal.backedUp, row.toObject());
                 }
                 values.insert(it.key(),
                     QString::fromUtf8(QJsonDocument(QJsonObject { { QStringLiteral("accounts"), kept } })
@@ -530,6 +554,8 @@ private:
         }
         query.prepare(QStringLiteral("DELETE FROM kv WHERE key = ?"));
         for (const auto& id : removal.ids) {
+            // One marker per ID so another window cannot overwrite a pending removal.
+            values.insert(RemovedPrefix + id, QStringLiteral("1"));
             query.bindValue(0, QStringLiteral("settingsSync/state/") + id);
             if (!query.exec())
                 return query.lastError();
@@ -1436,12 +1462,12 @@ QCoro::Task<QVariantMap> DatabaseManager::loadValuesAsync(QStringList keys)
     co_return co_await workerTask(worker, [worker, keys]() { return worker ? worker->values(keys) : QVariantMap(); });
 }
 
-QCoro::Task<std::optional<QSet<QString>>> DatabaseManager::backedUpAccountIds()
+QCoro::Task<std::optional<AccountRemoval>> DatabaseManager::pendingRemovals()
 {
     if (!co_await awaitInitialization())
         co_return std::nullopt;
     auto *worker = m_worker;
-    co_return co_await workerTask(worker, [worker] { return worker->backedUpAccountIds(); });
+    co_return co_await workerTask(worker, [worker] { return worker->pendingRemovals(); });
 }
 
 QCoro::Task<StartupState> DatabaseManager::loadStartupStateAsync(QStringList keys)
@@ -1532,11 +1558,10 @@ void DatabaseManager::saveSeriesTrackPreference(
         [this, scope, kind, preference] { m_worker->setSeriesTrackPreference(scope, kind, preference); });
 }
 
-void DatabaseManager::clearSeriesTrackPreferences(const QString& accountId)
+void DatabaseManager::finishAccountRemoval(const QString& id, bool removed)
 {
-    if (!m_worker || accountId.isEmpty())
-        return;
-    invokeOnWorkerAsync([this, accountId] { m_worker->clearSeriesTrackPreferences(accountId); });
+    if (m_worker)
+        invokeOnWorkerAsync([this, id, removed] { m_worker->finishAccountRemoval(id, removed); });
 }
 
 QCoro::Task<int> DatabaseManager::schemaVersionAsync()

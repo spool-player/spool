@@ -28,6 +28,7 @@ enum class SettingPlatform {
     All,
     Desktop,
     WebOS,
+    ColourKeys,
     Android,
     MacOS,
     Apple,
@@ -183,6 +184,7 @@ struct SettingSpec {
     SettingSpec expert() const;
     SettingSpec onDesktop() const;
     SettingSpec onWebOS() const;
+    SettingSpec withColourKeys() const;
     SettingSpec onAndroid() const;
     SettingSpec onMacOS() const;
     SettingSpec onApple() const;
