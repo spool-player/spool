@@ -164,6 +164,8 @@ TestCase {
         property int secondarySubtitleIndex: 0
         function releaseMpvKeys() {
         }
+        function setSubtitleBottomClearance() {
+        }
         function setPictureMode(mode) {
             pictureMode = mode
         }

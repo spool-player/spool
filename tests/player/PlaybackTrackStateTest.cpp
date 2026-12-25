@@ -129,12 +129,18 @@ SPOOL_TEST_MAIN("playback-track-state")
     ParsedPlaybackTracks tracks;
     tracks.subtitleLabels = { QStringLiteral("Off"), QStringLiteral("English"), QStringLiteral("French") };
     tracks.subtitleIds = { -1, 3, 4 };
+    tracks.subtitleBitmap = { false, true, false };
     tracks.selectedSubtitleIndex = 1;
     tracks.audioLabels = { QStringLiteral("Stereo"), QStringLiteral("Commentary") };
     tracks.audioIds = { 1, 2 };
     tracks.selectedAudioIndex = 0;
     state.applyParsedTracks(tracks);
 
+    require(state.selectedSubtitleIsBitmap(), "selected PGS track reports bitmap");
+    state.applySubtitleSelection(2);
+    require(!state.selectedSubtitleIsBitmap(), "switching to a text track clears bitmap flag");
+    state.applySubtitleSelection(1);
+    require(state.selectedSubtitleIsBitmap(), "switching back to bitmap track restores flag");
     require(state.subtitlesEnabled(), "selected subtitle track should enable subtitles");
     require(state.toggleSubtitleTarget() == 0, "toggle should turn subtitles off");
     require(state.cycleSubtitleTarget() == 2, "cycle should advance subtitle index");

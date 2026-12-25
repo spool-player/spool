@@ -61,6 +61,7 @@ void PlaybackTrackState::resetForPlayback(
     m_subtitlePreferences = { SeriesTrackPreference {} };
     m_subtitleTracks = { QStringLiteral("Off") };
     m_subtitleIds = { -1 };
+    m_subtitleBitmap = { false };
     m_markedSubtitles.clear();
     m_selectedSubtitleIndex = 0;
     m_secondarySubtitleIndex = 0;
@@ -177,6 +178,7 @@ void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
 {
     m_subtitleTracks = tracks.subtitleLabels;
     m_subtitleIds = tracks.subtitleIds;
+    m_subtitleBitmap = tracks.subtitleBitmap;
     m_markedSubtitles = tracks.markedSubtitles;
     m_subtitlePreferences = tracks.subtitlePreferences;
     m_selectedSubtitleIndex = tracks.selectedSubtitleIndex;

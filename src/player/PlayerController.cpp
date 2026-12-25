@@ -3056,6 +3056,7 @@ bool PlayerController::applyTrackSelection(TrackKind kind, int index, bool overr
             if (overrideSubtitleDefaults || m_tracks.isForcedSubtitle(index))
                 mpvCommand({ "no-osd", "set", "sub-forced-events-only", "no" });
         }
+        updateSubtitleViewport();
     }
     return true;
 }
@@ -3076,6 +3077,7 @@ void PlayerController::applyParsedTracks(const ParsedPlaybackTracks& tracks)
     m_tracks.applyParsedTracks(tracks);
     if (selectedSubtitleIndex() == 0 && secondarySubtitleIndex() > 0)
         selectSecondarySubtitle(0);
+    updateSubtitleViewport();
 }
 
 void PlayerController::restoreInitialTrackSelection()
@@ -3791,9 +3793,11 @@ void PlayerController::previewSubtitlePreferences(const SubtitlePreferences& pre
 
 SubtitleViewport PlayerController::subtitleViewport() const
 {
+    // Image subtitles keep their resting position even while controls are up.
+    const int clearance = m_tracks.selectedSubtitleIsBitmap() ? 0 : m_subtitleBottomClearance;
     if (!m_window)
-        return { 0, 0, m_subtitleBottomClearance };
-    return { m_window->width(), m_window->height(), m_subtitleBottomClearance };
+        return { 0, 0, clearance };
+    return { m_window->width(), m_window->height(), clearance };
 }
 
 void PlayerController::setSubtitleBottomClearance(int clearancePx)

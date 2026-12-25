@@ -123,6 +123,15 @@ namespace {
         return codec.toUpper();
     }
 
+    bool isBitmapSubtitleCodec(QString codec)
+    {
+        codec = codec.trimmed().toLower();
+        return codec.contains(QLatin1String("pgs")) || codec.contains(QLatin1String("hdmv"))
+            || codec.contains(QLatin1String("dvd")) || codec.contains(QLatin1String("vobsub"))
+            || codec.contains(QLatin1String("dvb")) || codec == QLatin1String("xsub")
+            || codec == QLatin1String("arib_caption");
+    }
+
     QString cleanTrackTitle(QString title)
     {
         title = title.trimmed();
@@ -186,7 +195,8 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
         } else if (type == QStringLiteral("sub")) {
             const QString language = prettyLanguage(nodeString(mapValue(track, "lang")));
             const QString title = cleanTrackTitle(nodeString(mapValue(track, "title")));
-            const QString codec = prettySubtitleCodec(nodeString(mapValue(track, "codec")));
+            const QString rawCodec = nodeString(mapValue(track, "codec"));
+            const QString codec = prettySubtitleCodec(rawCodec);
             QString label = language.isEmpty() ? QStringLiteral("Subtitle %1").arg(id) : language;
             if (!title.isEmpty() && title.compare(language, Qt::CaseInsensitive) != 0)
                 label += QStringLiteral(" (%1)").arg(title);
@@ -199,6 +209,7 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
 
             result.subtitleLabels.push_back(label);
             result.subtitleIds.push_back(id);
+            result.subtitleBitmap.push_back(isBitmapSubtitleCodec(rawCodec));
             appendTrackPreference(result.subtitlePreferences, track, nodeFlag(mapValue(track, "forced")));
             if (!nodeFlag(mapValue(track, "external"))) {
                 if (nodeFlag(mapValue(track, "default")))

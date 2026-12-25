@@ -243,7 +243,7 @@ FocusScope {
                                                                                      ? SafeArea.margins.bottom : 0)) : 0
     onSubtitleBottomClearanceChanged: syncSubtitleClearance()
     function syncSubtitleClearance() {
-        if (player && typeof player.setSubtitleBottomClearance === "function")
+        if (player)
             player.setSubtitleBottomClearance(subtitleBottomClearance)
     }
     readonly property var barUtilityActions: utilityActions.filter(action => overflowUtilityActions.indexOf(action) < 0)

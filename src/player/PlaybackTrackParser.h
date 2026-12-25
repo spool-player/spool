@@ -13,6 +13,7 @@ namespace Spool {
 struct ParsedPlaybackTracks {
     QStringList subtitleLabels { QStringLiteral("Off") };
     QList<int> subtitleIds { -1 };
+    QList<bool> subtitleBitmap { false };
     QList<SeriesTrackPreference> subtitlePreferences { SeriesTrackPreference {} };
     // Marked inside the film: tracks to show by default, then forced ones.
     QList<int> markedSubtitles;

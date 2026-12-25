@@ -44,6 +44,10 @@ public:
     {
         return m_subtitlePreferences.value(index).forced;
     }
+    bool selectedSubtitleIsBitmap() const
+    {
+        return m_subtitleBitmap.value(m_selectedSubtitleIndex, false);
+    }
     std::optional<SeriesTrackPreference> explicitTrackPreference(TrackKind kind, int index);
     // The playing tracks by language rather than index, to carry them to
     // another copy of the same title.
@@ -76,6 +80,7 @@ private:
     QList<SeriesTrackPreference> m_subtitlePreferences { SeriesTrackPreference {} };
     QStringList m_subtitleTracks { QStringLiteral("Off") };
     QList<int> m_subtitleIds { -1 };
+    QList<bool> m_subtitleBitmap { false };
     QList<int> m_markedSubtitles;
     int m_selectedSubtitleIndex = 0;
     int m_secondarySubtitleIndex = 0;
