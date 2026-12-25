@@ -1697,4 +1697,44 @@ TestCase {
         waitForRendering(overlay)
         compare(player.subtitleBottomClearance, 0, "hiding controls restores resting subtitle position")
     }
+
+    function test_restingPointerDoesNotHighlightControlsWhilePanelIsOpen() {
+        const previousPointer = Metrics.pointerActive
+        Metrics.pointerActive = true
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase, {
+                                                      width: 850,
+                                                      height: 760
+                                                  })
+            verify(overlay)
+            overlay.controlsVisible = true
+            overlay.focusZone = "actions"
+            overlay.actionIndex = overlay.barActions.indexOf("queue")
+            waitForRendering(overlay)
+
+            const bar = Utils.find(overlay, it => it.objectName === "playerTransportBar")
+            const fsBtn = bar.actionTarget("fullscreen")
+            const backBtn = Utils.find(overlay, it => it.objectName === "playerBackButton")
+            verify(fsBtn && backBtn)
+
+            mouseMove(fsBtn, fsBtn.width / 2, fsBtn.height / 2)
+            waitForRendering(overlay)
+            compare(fsBtn.emphasized, true, "pointer over transport button highlights it while no panel is open")
+
+            overlay.queuePanelVisible = true
+            waitForRendering(overlay)
+            compare(fsBtn.emphasized, false, "resting pointer must not highlight transport button while panel is open")
+            compare(fsBtn.border.width, 0)
+
+            mouseMove(backBtn, backBtn.width / 2, backBtn.height / 2)
+            waitForRendering(overlay)
+            compare(backBtn.highlighted, false, "resting pointer must not highlight back button while panel is open")
+
+            overlay.queuePanelVisible = false
+            waitForRendering(overlay)
+            compare(backBtn.highlighted, true, "closing panel restores pointer highlight")
+        } finally {
+            Metrics.pointerActive = previousPointer
+        }
+    }
 }
