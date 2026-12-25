@@ -66,16 +66,8 @@ public:
     {
         return isSparse() ? m_rows[static_cast<size_t>(slot)] : slot;
     }
-    void setContainerId(const QString& containerId)
-    {
-        m_containerId = containerId;
-    }
     void applyUserState(const QString& itemId, const UserState& state) override;
     void visitItems(const ItemVisitor& visit) const override;
-    QString parentContainerId() const override
-    {
-        return m_containerId;
-    }
     bool removeUnresumable();
 
 signals:
@@ -89,7 +81,6 @@ private:
     // Sparse mode only: the row of each m_movies entry, ascending.
     std::vector<int> m_rows;
     int m_sparseCount = -1;
-    QString m_containerId;
 };
 
 } // namespace Spool

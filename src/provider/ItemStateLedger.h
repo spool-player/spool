@@ -32,12 +32,6 @@ public:
 
     virtual void applyUserState(const QString& itemId, const UserState& state) = 0;
     virtual void visitItems(const ItemVisitor& visit) const = 0;
-    // Non-empty when this follower holds the children of a container whose ID
-    // is not carried on the children themselves (e.g. a BoxSet).
-    virtual QString parentContainerId() const
-    {
-        return {};
-    }
 
     // Its owner fetches this list again when anything may have changed, so
     // that only a change to a named item is asked for on its behalf.
@@ -113,8 +107,8 @@ public:
     std::vector<MovieItem> joinEpisodes(std::vector<MovieItem> items, const ItemStateRead *read = nullptr) const;
     // Watched to the end by the same account, and not begun again since.
     bool finished(const MovieItem& item, const ItemStateRead *read = nullptr) const;
-    // Loaded container IDs (series, season, collection) that hold `itemId`.
-    QStringList parentContainers(const QString& itemId) const;
+    // Loaded season/series IDs that hold `itemId` (and `itemId` itself if `includeSelf` and it is a container).
+    QStringList parentContainers(const QString& itemId, bool includeSelf = false) const;
     // The items something is kept for.
     QStringList keptItems() const;
     // What to ask sources about once the `named` items have changed, and those

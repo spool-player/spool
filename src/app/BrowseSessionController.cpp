@@ -870,7 +870,6 @@ bool BrowseSessionController::enterItem(const MovieItem& item)
     }
     clearBrowseIdentity();
     m_descriptor = std::move(descriptor);
-    m_items.setContainerId(m_descriptor.kind == BrowseKind::BoxSet ? m_descriptor.id : QString());
     m_viewKind = std::move(viewKind);
     m_title = item.title;
     m_query.clear();
@@ -1037,7 +1036,6 @@ void BrowseSessionController::clearBrowseIdentity()
     m_seriesId.clear();
     m_seasonId.clear();
     m_descriptor = {};
-    m_items.setContainerId({});
 }
 
 } // namespace Spool

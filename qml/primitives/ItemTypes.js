@@ -58,19 +58,16 @@ function supportsWatchedState(type) {
     return WATCHABLE_TYPES.indexOf(String(type || "")) >= 0
 }
 
-function isContainer(type) {
-    return CONTAINER_TYPES.indexOf(String(type || "")) >= 0
-}
-
 function unplayedCount(item) {
-    if (!item || item.tunable || !isContainer(item.itemType) || item.unplayedCount === undefined
-            || item.unplayedCount === null)
+    if (!item || item.tunable || CONTAINER_TYPES.indexOf(String(item.itemType || "")) < 0
+            || item.unplayedCount === undefined || item.unplayedCount === null)
         return -1
     const count = Number(item.unplayedCount)
     return Number.isFinite(count) && count >= 0 ? Math.floor(count) : -1
 }
 
-function unplayedLabel(count) {
+function unplayedLabel(item) {
+    const count = unplayedCount(item)
     return count > 99 ? "99+" : count > 0 ? String(count) : ""
 }
 
@@ -109,12 +106,6 @@ function progress(item) {
 function isWatched(item) {
     if (!item || item.tunable || !supportsWatchedState(item.itemType))
         return false
-    if (isContainer(item.itemType)) {
-        if (Number(item.recursiveItemCount || 0) <= 0)
-            return false
-        const unplayed = unplayedCount(item)
-        if (unplayed >= 0)
-            return unplayed === 0
-    }
-    return Boolean(item.played)
+    const unplayed = unplayedCount(item)
+    return unplayed >= 0 ? unplayed === 0 : Boolean(item.played)
 }

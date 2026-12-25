@@ -1467,6 +1467,23 @@ SPOOL_TEST_MAIN("content-model-controller")
         // After settle, UserItemStateController reads the loaded parent series from the source.
         waitUntil([&] { return latestShows->get(0).unplayedCount == 3; },
             "post-settle source read replaces the local estimate with the server's count", 4000);
+
+        // Marking a whole 3-season 40-episode series unwatched leaves count unknown locally,
+        // then post-settle refresh brings the server's 40 episodes.
+        serverShow.recursiveItemCount = 3;
+        serverShow.unplayedCount = 40;
+        serverShow.played = false;
+        catalog.current.insert(show.id, serverShow);
+        state.setPlayed(show.id, true);
+        waitUntil([&] { return !state.writesPending(); }, "series watched write accepted");
+        require(latestShows->get(0).played && latestShows->get(0).unplayedCount == 0,
+            "marking series watched sets count to 0");
+        state.setPlayed(show.id, false);
+        waitUntil([&] { return !state.writesPending(); }, "series unwatched write accepted");
+        require(!latestShows->get(0).played && latestShows->get(0).unplayedCount == -1,
+            "marking a 3-season series unwatched leaves count unknown until the server answers");
+        waitUntil([&] { return latestShows->get(0).unplayedCount == 40; },
+            "post-settle source read delivers the server's 40-episode count", 4000);
     }
 
     return EXIT_SUCCESS;

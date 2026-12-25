@@ -498,8 +498,8 @@ QCoro::Task<bool> UserItemStateController::readItems(QStringList itemIds)
     for (const MovieItem& item : items) {
         UserState& state = states[item.id];
         state.favorite = item.favorite;
-        if (item.unplayedCount >= 0 || item.itemType == QStringLiteral("Series")
-            || item.itemType == QStringLiteral("Season") || item.itemType == QStringLiteral("BoxSet"))
+        if (item.unplayedCount >= 0 || item.itemType == u"Series" || item.itemType == u"Season"
+            || item.itemType == u"BoxSet")
             state.unplayedCount = item.unplayedCount;
     }
     for (const MovieItem& file : collapseMultiEpisodeItems(std::move(items))) {
@@ -640,9 +640,10 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     else {
         QStringList settleIds { itemId };
         if (!error && write.kind == WriteKind::Played) {
-            for (const QString& parentId : m_ledger->parentContainers(itemId)) {
-                m_waitingChanges.insert(parentId);
-                settleIds.append(parentId);
+            for (const QString& id : m_ledger->parentContainers(itemId, !write.value)) {
+                m_waitingChanges.insert(id);
+                if (id != itemId)
+                    settleIds.append(id);
             }
         }
         settle(settleIds);

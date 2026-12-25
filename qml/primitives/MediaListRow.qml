@@ -43,8 +43,7 @@ Item {
     readonly property real artWidth: square ? artHeight : poster ? Math.round(artHeight / 1.5) : Math.round(artHeight
                                                                                                             * 16 / 9)
     readonly property real effectiveProgress: progress >= 0 ? Math.min(1, progress) : ItemTypes.progress(item)
-    readonly property int unplayedCount: ItemTypes.unplayedCount(item)
-    readonly property string unplayedLabel: effectiveProgress <= 0 ? ItemTypes.unplayedLabel(unplayedCount) : ""
+    readonly property string unplayedLabel: effectiveProgress <= 0 ? ItemTypes.unplayedLabel(item) : ""
 
     signal activated
     signal actionTriggered(string action)
@@ -76,17 +75,18 @@ Item {
             const series = value("seriesName")
             return [series, code].filter(part => part.length > 0).join(" · ")
         }
+        const unplayed = ItemTypes.unplayedCount(item)
+        if (unplayed > 0)
+            return unplayed + " left"
         const year = Number(item && item.year ? item.year : 0)
         const yearText = year > 0 ? String(year) : ""
-        const count = Number(item && item.recursiveItemCount ? item.recursiveItemCount : 0)
-        if (ItemTypes.isContainer(type)) {
-            if (unplayedCount > 0)
-                return count > 0 && unplayedCount <= count ? (unplayedCount + " of " + count + " left") : (
-                                                                 unplayedCount + " left")
-            if (type === "Season")
-                return count > 0 ? (count === 1 ? "1 episode" : count + " episodes") : yearText
-            if (type === "Series")
-                return count > 0 ? (count === 1 ? "1 item" : count + " items") : yearText
+        if (type === "Season") {
+            const count = Number(item && item.recursiveItemCount ? item.recursiveItemCount : 0)
+            return count > 0 ? (count === 1 ? "1 episode" : count + " episodes") : yearText
+        }
+        if (type === "Series") {
+            const count = Number(item && item.recursiveItemCount ? item.recursiveItemCount : 0)
+            return count > 0 ? (count === 1 ? "1 item" : count + " items") : yearText
         }
         return yearText
     }
@@ -213,7 +213,7 @@ Item {
 
         MaterialIcon {
             objectName: "mediaRowStateMark"
-            visible: row.effectiveProgress <= 0 && row.unplayedLabel.length === 0 && ItemTypes.isWatched(row.item)
+            visible: row.effectiveProgress <= 0 && ItemTypes.isWatched(row.item)
             Layout.alignment: Qt.AlignVCenter
             name: "check"
             iconSize: Metrics.iconSizePx

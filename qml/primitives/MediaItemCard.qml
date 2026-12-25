@@ -39,11 +39,10 @@ Item {
     readonly property real effectiveProgress: !showWatchState ? 0 : progress >= 0 ? Math.min(1, progress) :
                                                                                     ItemTypes.progress(item)
     // The bar says it while something is under way; the count or tick says the rest.
-    readonly property string unplayedLabel: showWatchState && effectiveProgress <= 0 ? ItemTypes.unplayedLabel(
-                                                                                           ItemTypes.unplayedCount(
-                                                                                               item)) : ""
-    readonly property bool watchedMarkShown: showWatchState && effectiveProgress <= 0 && unplayedLabel.length === 0
-                                             && ItemTypes.isWatched(item)
+    readonly property string unplayedLabel: showWatchState && effectiveProgress <= 0 ? ItemTypes.unplayedLabel(item) :
+                                                                                       ""
+
+    readonly property bool watchedMarkShown: showWatchState && effectiveProgress <= 0 && ItemTypes.isWatched(item)
     readonly property bool artworkReady: art.artworkReady
     readonly property real focusOutlineHeight: Math.min(height - Metrics.scaled(6), (metadataLabel.visible
                                                                                      ? metadataLabel.y
@@ -154,30 +153,22 @@ Item {
         anchors.margins: Metrics.scaled(8)
         overlay: true
         visible: root.watchedMarkShown || root.unplayedLabel.length > 0
-        height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight, stateCount.implicitHeight) + Metrics.scaled(10)
-        width: root.unplayedLabel.length > 0 ? Math.max(height, Math.ceil(stateCount.implicitWidth) + Metrics.scaled(
+        height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
+        width: root.unplayedLabel.length > 0 ? Math.max(height, Math.ceil(stateMark.implicitWidth) + Metrics.scaled(
                                                             14)) : height
 
-        MaterialIcon {
+        // One text item for tick and count keeps card delegate cost unchanged.
+        AppText {
             id: stateMark
             objectName: "mediaCardStateLabel"
             anchors.centerIn: parent
-            visible: root.watchedMarkShown
-            name: "check"
-            iconSize: sourceBadge.iconSize
-            iconColor: Theme.textPrimary
-        }
-
-        AppText {
-            id: stateCount
-            objectName: "mediaCardStateCount"
-            anchors.centerIn: parent
-            visible: root.unplayedLabel.length > 0
-            text: root.unplayedLabel
-            color: Theme.textPrimary
-            font.pixelSize: Metrics.metaSizePx
-            font.weight: Font.DemiBold
-            maximumLineCount: 1
+            text: root.unplayedLabel.length > 0 ? root.unplayedLabel : "check"
+            renderType: root.unplayedLabel.length > 0 ? Theme.normalTextRenderType : Text.QtRendering
+            font.family: root.unplayedLabel.length > 0 ? Typography.sans : Typography.material
+            font.pixelSize: Math.max(1, root.unplayedLabel.length > 0 ? Metrics.metaSizePx : sourceBadge.iconSize)
+            font.weight: root.unplayedLabel.length > 0 ? Font.DemiBold : Font.Normal
+            font.hintingPreference: root.unplayedLabel.length > 0 ? Typography.sansHinting : Font.PreferNoHinting
+            font.preferTypoLineMetrics: root.unplayedLabel.length > 0
         }
     }
 
