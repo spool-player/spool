@@ -3706,10 +3706,17 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.openPlaybackSettings();
         journey.expect({ "playerSleepDetail", {}, "remaining", {}, true }, true);
         journey.activate(byLabel("Sleep timer", "playerOptionMenu"), true);
-        journey.activate(byLabel("After current item", "playerOptionMenu"), true);
+        journey.activate(byLabel("Add 15 minutes", "playerOptionMenu"), true);
+        journey.openPlaybackSettings();
+        journey.activate(byLabel("Sleep timer", "playerOptionMenu"), true);
+        journey.activate(byLabel("Turn off", "playerOptionMenu"), true);
+        journey.openPlaybackSettings();
+        journey.expect(byObject("playerSleepDetail", "Off"), true);
+        journey.activate(byLabel("Sleep timer", "playerOptionMenu"), true);
+        journey.activate(byLabel("End of this item", "playerOptionMenu"), true);
         journey.openPlaybackSettings();
         journey.expect(byObject("playerRepeatDetail", "Current item"), true);
-        journey.expect(byObject("playerSleepDetail", "After current item"), true);
+        journey.expect(byObject("playerSleepDetail", "End of this item"), true);
         journey.command({ "key", "back" });
         journey.command({ "seek", "88" });
         journey.await([&] { return journey.state()["playback"].toObject()["position"].toDouble() > 87.5; },

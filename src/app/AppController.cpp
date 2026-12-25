@@ -1499,6 +1499,12 @@ void AppController::setSleepTimerMinutes(int minutes)
     emit sleepTimerChanged();
 }
 
+void AppController::extendSleepTimer()
+{
+    if (m_playbackStopPolicy.extend(m_sleepTimerClock.elapsed()))
+        emit sleepTimerChanged();
+}
+
 void AppController::stopAfterCurrentItem()
 {
     if (inGroup() || !m_player->sessionActive()

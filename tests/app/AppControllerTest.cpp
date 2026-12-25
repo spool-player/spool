@@ -2169,6 +2169,17 @@ void lifecycle(QGuiApplication& application)
         "application exit stops playback and drains the held stop");
 }
 
+void sleepTimerDeadlines()
+{
+    PlaybackStopPolicy timer;
+    require(timer.setDuration(240, 1000) && !timer.setDuration(241, 1000), "the longest preset is four hours");
+    require(timer.extend(2250) && timer.remainingSeconds(2250) == 15299, "add fifteen minutes to the running timer");
+    require(!timer.takeExpired(15300999) && !timer.extend(15301000) && timer.takeExpired(15301000),
+        "extension keeps the original fractional second and cannot revive an expired timer");
+    require(!timer.extend(0) && timer.setAfterCurrent("item") && !timer.extend(0) && timer.takeCompleted("item"),
+        "only elapsed-time timers can be extended");
+}
+
 void episodeDelays()
 {
     Fixture f;
@@ -2389,6 +2400,7 @@ SPOOL_TEST_MAIN("app-controller")
         db = {};
         QSqlDatabase::removeDatabase("startup-read");
     }
+    sleepTimerDeadlines();
     episodeDelays();
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();

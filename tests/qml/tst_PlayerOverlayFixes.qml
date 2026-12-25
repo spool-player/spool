@@ -50,7 +50,13 @@ TestCase {
         property var bufferingPrompt: ({})
         property real upNextRemainingSeconds: 0
         property string sleepTimerMode: "off"
-        property int sleepTimerMinutes: 0
+        function setSleepTimerMinutes(minutes) {
+            sleepTimerMode = minutes < 0 ? "afterCurrent" : minutes > 0 ? "timed" : "off"
+            sleepTimerRemainingSeconds = Math.max(0, minutes * 60)
+        }
+        function extendSleepTimer() {
+            sleepTimerRemainingSeconds += 900
+        }
         property int sleepTimerRemainingSeconds: 0
         function streamingQualityOptions() {
             return []
@@ -435,6 +441,7 @@ TestCase {
         testCase.width = 1440
         testCase.height = 900
 
+        app.setSleepTimerMinutes(0)
         app.playingItemId = "mov-01"
         app.playbackTransition = false
         app.playbackRetrying = false
@@ -1300,6 +1307,32 @@ TestCase {
         verify(!overlay.debugOptions.some(o => o.action === "shuffle"), "group session hides Shuffle")
     }
 
+    function test_sleepChoicesAndRunningTimer() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.openMenu("sleep")
+        compare(overlay.menuOptions.map(o => o.label), ["15 minutes", "30 minutes", "45 minutes", "60 minutes",
+                                                        "90 minutes", "2 hours", "3 hours", "4 hours",
+                                                        "End of this item"])
+        overlay.activateMenuItem(7)
+        compare(app.sleepTimerRemainingSeconds, 14400)
+        app.sleepTimerRemainingSeconds -= 12
+        overlay.openMenu("sleep")
+        compare(overlay.menuOptions.map(o => o.label), ["Add 15 minutes", "Turn off"])
+        compare(overlay.menuDetail(0), "3:59:48 remaining")
+        overlay.activateMenuItem(0)
+        compare(app.sleepTimerRemainingSeconds, 15288)
+        overlay.openMenu("sleep")
+        overlay.activateMenuItem(1)
+        compare(app.sleepTimerMode, "off")
+        overlay.openMenu("sleep")
+        overlay.activateMenuItem(8)
+        compare(app.sleepTimerMode, "afterCurrent")
+        overlay.openMenu("sleep")
+        compare(overlay.menuOptions.map(o => o.label), ["Turn off"])
+        overlay.activateMenuItem(0)
+        compare(app.sleepTimerMode, "off")
+    }
+
     function test_colourKeys() {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         const trigger = (key, setting, action) => {
@@ -1579,6 +1612,7 @@ TestCase {
             return
         const previousTv = Platform.isTV
         const previousTouch = Platform.touchscreen
+        const previousDesktop = Platform.hasDesktopPointer
         const previousZoom = ThemeModule.Metrics.zoomPercent
         const previousW = testCase.width
         const previousH = testCase.height
@@ -1586,6 +1620,7 @@ TestCase {
         function capture(name, w, h, zoom, isTv, isTouch, setupFn) {
             Platform.isTV = isTv
             Platform.touchscreen = isTouch
+            Platform.hasDesktopPointer = !isTv && !isTouch
             ThemeModule.Metrics.viewportWidth = w
             ThemeModule.Metrics.viewportHeight = h
             ThemeModule.Metrics.zoomPercent = zoom
@@ -1631,6 +1666,14 @@ TestCase {
                 playQueue.shuffled = true
                 ov.openMenu("debug")
             })
+
+            for (const tv of [false, true]) {
+                const name = tv ? "sleep-tv-1920x1080" : "sleep-phone-412x915"
+                capture(name, tv ? 1920 : 412, tv ? 1080 : 915, 100, tv, !tv, ov => ov.openMenu("sleep"))
+                app.setSleepTimerMinutes(240)
+                capture(name + "-running", tv ? 1920 : 412, tv ? 1080 : 915, 100, tv, !tv, ov => ov.openMenu("sleep"))
+                app.setSleepTimerMinutes(0)
+            }
 
             // Item 4: Live TV Guide button in transport bar
             capture("live-guide-412x915", 412, 915, 100, false, true, function (ov) {
@@ -1701,6 +1744,7 @@ TestCase {
         } finally {
             Platform.isTV = previousTv
             Platform.touchscreen = previousTouch
+            Platform.hasDesktopPointer = previousDesktop
             ThemeModule.Metrics.zoomPercent = previousZoom
             ThemeModule.Metrics.viewportWidth = previousW
             ThemeModule.Metrics.viewportHeight = previousH
