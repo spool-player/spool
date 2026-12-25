@@ -361,6 +361,48 @@ TestCase {
 
     // The next item covers the screen while it loads, so Back is about that
     // one, and not about the page nobody sees.
+    QtObject {
+        id: playbackPicker
+        readonly property string moduleId: ""
+        readonly property string component: ""
+        signal finished(var result, bool cancelled)
+        function close() {
+            finished({}, true)
+        }
+    }
+
+    function test_cancellingTheSourcesQuestionCallsOffPlay() {
+        const shell = openShell(false)
+        App.playbackStarting = true
+        App.busy = true
+        shell.providerOverlay = playbackPicker
+        tryVerify(() => shell.activeTarget?.context === playbackPicker)
+        keyClick(Qt.Key_Back)
+        tryCompare(shell, "providerOverlay", null)
+        compare(App.playbackStarting, false)
+        compare(App.busy, false)
+    }
+
+    function test_cancelAStart() {
+        const shell = openShell(true)
+        const page = shell.activeTarget
+        App.playbackStarting = true
+        App.busy = true
+        const panel = findChild(shell, "shellBusyOverlay")
+        tryVerify(() => panel.item)
+        const cancel = findChild(panel.item, "cancelPlaybackStart")
+        verify(cancel && cancel.visible && cancel.height >= 48)
+        mouseClick(cancel)
+        tryCompare(App, "busy", false)
+        compare(shell.activeTarget, page)
+        App.playbackStarting = true
+        App.busy = true
+        tryVerify(() => panel.item)
+        keyClick(Qt.Key_Back)
+        compare(App.playbackStarting, false)
+        compare(shell.activeTarget, page)
+    }
+
     function test_backWhileTheNextItemLoads_data() {
         return [
                     {
