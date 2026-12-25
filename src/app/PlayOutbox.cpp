@@ -8,7 +8,6 @@
 
 #include <QCoroFuture>
 #include <QDateTime>
-#include <QDeadlineTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -26,8 +25,16 @@ namespace {
     constexpr qint64 kKeptMs = qint64(30) * 24 * 60 * 60 * 1000;
     // The start of 2026. A clock that says less was never set.
     constexpr qint64 kEarliestMs = 1'767'225'600'000;
-    // Nothing says when a server that failed is well again.
     constexpr int kRetryMs = 15 * 60 * 1000;
+    constexpr int kRetryAfterFailureMs = 10'000;
+
+    bool offline(const std::exception& error)
+    {
+        using Family = UserErrorFormatter::Family;
+        const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
+        return family == Family::Timeout || family == Family::Unreachable
+            || QByteArrayView(error.what()).startsWith("http_5");
+    }
 
     // How far a source's position may lag behind the last one it was told.
     constexpr qint64 kLateTicks = 90 * qint64(10'000'000);
@@ -56,15 +63,13 @@ PlayOutbox::PlayOutbox(
     m_retry.start(kRetryMs);
     connect(&m_retry, &QTimer::timeout, this, &PlayOutbox::send);
     connect(sources, &SourceHub::sourceAvailable, this, &PlayOutbox::send);
-    connect(sources, &SourceHub::catalogueRead, this, [this, next = QDeadlineTimer()](const QString& account) mutable {
-        if (!m_held && next.hasExpired() && std::ranges::find(m_entries, account, &Entry::account) != m_entries.end()) {
-            next.setRemainingTime(60'000, Qt::PreciseTimer);
-            if (!m_sending)
-                send();
-        }
+    connect(sources, &SourceHub::catalogueRead, this, [this](const QString& account) {
+        if (!m_sending && std::ranges::find(m_entries, account, &Entry::account) != m_entries.end())
+            send();
     });
     // Its plays went with the account, and are not told any more.
     connect(sources, &SourceHub::accountRemoved, this, [this](const QString& id) {
+        m_retryAfter.remove(id);
         std::erase_if(m_entries, [&](const Entry& entry) { return entry.account == id; });
     });
     if (m_database) {
@@ -280,7 +285,7 @@ QCoro::Task<void> PlayOutbox::sendAll()
     for (const auto& [account, play, reportId] : entries) {
         const Provider *source = m_sources->source(account);
         if (!source || !source->ready() || !m_sources->accountEnabled(account) || m_sources->signInExpired(account)
-            || away.contains(account))
+            || away.contains(account) || m_retryAfter.value(account) > m_now())
             continue;
         const bool dated = source->capabilities().testFlag(Provider::PastPlays);
         try {
@@ -292,8 +297,11 @@ QCoro::Task<void> PlayOutbox::sendAll()
         } catch (const std::exception& error) {
             if (!guard)
                 co_return;
-            if (dated)
+            if (dated || offline(error)) {
+                m_retryAfter.insert(account, m_now() + kRetryAfterFailureMs);
+                away.insert(account);
                 continue;
+            }
             const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
             if (!UserErrorFormatter::mayPass(family))
                 settle(play);
@@ -345,7 +353,9 @@ QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vecto
         QVariantMap reply;
         try {
             reply = co_await m_sources->call(account, QStringLiteral("pastPlays"), args);
-        } catch (const std::exception&) {
+        } catch (const std::exception& error) {
+            if (offline(error))
+                throw;
             continue; // Keep this batch. The next may still succeed.
         }
         const auto results = reply.value(QStringLiteral("results")).toList();
@@ -357,7 +367,7 @@ QCoro::Task<void> PlayOutbox::tellDated(const QString& account, const std::vecto
                 co_return;
             const auto answer = results.value(index++).toString();
             if (answer == QLatin1String("later"))
-                continue;
+                m_retryAfter.insert(account, m_now() + kRetryAfterFailureMs);
             if (answer == QLatin1String("rejected"))
                 qWarning() << "play outbox: dropped a past play rejected by the source";
             else if (answer != QLatin1String("applied") && answer != QLatin1String("superseded"))

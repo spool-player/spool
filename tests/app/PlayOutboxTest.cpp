@@ -30,6 +30,19 @@
 
 using namespace Spool;
 
+namespace Spool {
+struct PlayOutboxTestAccess {
+    static void clock(PlayOutbox& box, qint64& ms)
+    {
+        box.m_now = [&ms] { return ms; };
+    }
+    static bool sending(const PlayOutbox& box)
+    {
+        return box.m_sending;
+    }
+};
+}
+
 namespace {
 using SpoolTests::require;
 using SpoolTests::waitUntil;
@@ -60,6 +73,7 @@ public:
     QTcpServer listener;
     QMap<QString, Item> items;
     std::function<QJsonArray(const QJsonArray&)> pastPlays;
+    QString batchError;
     QStringList writes; // "played:m1", "position:m1", "stop:m1"
     bool away = false;
     qint64 clockMs = 0; // ahead of this device
@@ -104,7 +118,8 @@ private:
             act(what + ':' + id);
         if (what == "pastPlays") {
             const auto plays = QJsonDocument::fromJson(id.toUtf8()).array();
-            body = QJsonDocument(QJsonObject { { "results", pastPlays(plays) } }).toJson(QJsonDocument::Compact);
+            body = QJsonDocument(QJsonObject { { "results", pastPlays(plays) }, { "error", batchError } })
+                       .toJson(QJsonDocument::Compact);
         } else if (what == "item") {
             const Item item = items.value(id);
             QJsonObject row { { "id", id }, { "title", "Film " + id }, { "type", "Movie" },
@@ -193,7 +208,9 @@ export function createSource(config) {
 )JS";
         if (server.pastPlays)
             package.files["logic/provider.mjs"].replace("describe()",
-                "pastPlays(args, host) { return ask(host, 'pastPlays', {id: JSON.stringify(args.plays)}); }, "
+                "pastPlays(args, host) { return ask(host, 'pastPlays', {id: JSON.stringify(args.plays)}).then(reply => "
+                "{"
+                "if (reply.error) throw new Error(reply.error); return {results: reply.results}; }); }, "
                 "describe()");
         const QString installs = directory.filePath("providers");
         require(ProviderPackage::install(package, installs).has_value(), "the provider installs");
@@ -235,10 +252,10 @@ export function createSource(config) {
         hub->removeSource("spool-downloads");
     }
 
-    QString signIn(const Server& server)
+    QString signIn(const Server& server, const QString& name = "a")
     {
         return registry->finishSetup({},
-            { { "module", "fixture.outbox" }, { "account", "a" }, { "group", "a" }, { "label", "a" },
+            { { "module", "fixture.outbox" }, { "account", name }, { "group", name }, { "label", name },
                 { "configuration", QVariantMap { { "origin", server.origin() } } } });
     }
 
@@ -562,6 +579,72 @@ void batchRetry(bool throws)
     require(sizes == QList<qsizetype> { 50, 10 }, "each batch was offered once");
 }
 
+void silentAccount()
+{
+    QTemporaryDir directory;
+    Server server;
+    int timeouts = 0;
+    server.pastPlays = [&](const QJsonArray& plays) {
+        if (plays.first().toObject()["itemId"] == "other") {
+            server.batchError.clear();
+            return QJsonArray { "applied" };
+        }
+        ++timeouts;
+        server.batchError = "operation_timeout";
+        return QJsonArray {};
+    };
+    Run run(directory, server);
+    const QString second = run.signIn(server, "b");
+    run.registry->useAccount(second);
+    waitUntil([&] { return run.hub->source(second) && run.hub->accountEnabled(second); }, "both accounts start");
+    const auto start = now() - kMinuteMs;
+    for (int i = 0; i < 200; ++i)
+        run.outbox().add(run.at(QString::number(i), 30, start + i));
+    run.outbox().add({ SourceHub::scoped(second, "other"), now(), 30 * kSecond, 60 * kSecond });
+    run.outbox().send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "both accounts have had their turn");
+    require(timeouts == 1 && run.waiting().size() == 200 && !run.waiting().contains("other"),
+        "the other account's play goes after one timeout, even with 200 plays ahead");
+}
+
+void serverRetry(bool recovers)
+{
+    QTemporaryDir directory;
+    Server server;
+    qint64 ms = 0;
+    QList<qint64> calls;
+    server.pastPlays = [&](const QJsonArray&) {
+        calls.append(ms);
+        return QJsonArray { "applied" };
+    };
+    // A local catalogue can answer even when no request reaches the server.
+    server.batchError = recovers ? "timeout" : "http_503";
+    Run run(directory, server);
+    PlayOutboxTestAccess::clock(run.outbox(), ms);
+    const auto start = now() - kMinuteMs;
+    for (int i = 0; i < (recovers ? 1 : 300); ++i)
+        run.outbox().add(run.at(QString::number(i), 30, start + i));
+    const auto read = [&] {
+        QCoro::waitFor(run.hub->call(run.account, "libraries"));
+        QCoreApplication::processEvents();
+        waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "the library read and send finish");
+    };
+    read();
+    require(!calls.empty(), "the initial read tries the waiting plays");
+    if (recovers) {
+        server.batchError.clear();
+        for (ms = 5000; ms <= 15000 && !run.waiting().isEmpty(); ms += 5000)
+            read();
+        require(run.waiting().isEmpty() && calls.size() == 2 && calls.last() >= 10000 && calls.last() <= 15000,
+            "after five seconds offline the play goes within fifteen seconds");
+    } else {
+        for (ms = 2000; ms <= 20000; ms += 2000)
+            read();
+        require(calls.size() >= 2 && calls.size() <= 3 && calls[1] >= 10000 && run.waiting().size() == 300,
+            "ten reads in twenty seconds cannot keep retrying 300 plays against a 503");
+    }
+}
+
 void catalogueRetry(bool recovering)
 {
     QTemporaryDir directory;
@@ -588,7 +671,7 @@ void catalogueRetry(bool recovering)
     require(SpoolTests::waitForEvent([&] { return calls == 1; }, 3000), "a library read starts a send for its account");
     waitUntil([&] { return !run.hub->inFlightRequests(); }, "the first send finishes");
     QCoro::waitFor(run.hub->call(run.account, "libraries"));
-    require(!SpoolTests::waitForEvent([&] { return calls > 1; }, 250), "more reads within a minute do not retry");
+    require(!SpoolTests::waitForEvent([&] { return calls > 1; }, 250), "another read does not retry immediately");
 }
 
 void sharedPlay()
@@ -688,13 +771,16 @@ void errorKinds()
 {
     QTemporaryDir directory;
     Server server;
+    qint64 ms = 0;
     Run run(directory, server);
+    PlayOutboxTestAccess::clock(run.outbox(), ms);
     for (const int status : { 403, 404, 410 }) {
         server.refuses = { { "item", status } };
         run.outbox().add(run.at("gone", 30, now() - kMinuteMs));
         run.backUntil([&] { return run.waiting().isEmpty(); }, "a refusal for good ends it");
     }
     for (const int status : { 500, 503, 429 }) {
+        ms += kMinuteMs;
         server.refuses = { { "position", status } };
         const auto before = server.writes.size();
         run.outbox().add(run.at("m1", 30, now() - kMinuteMs));
@@ -703,6 +789,7 @@ void errorKinds()
         require(run.waiting() == QStringList { "m1" }, "what may pass is kept");
     }
     server.refuses = {};
+    ms += kMinuteMs;
     run.backUntil([&] { return run.waiting().isEmpty(); }, "and is told later");
     require(server.items["m1"].position == 30 * kSecond && !run.errorToasts, "without a notice in between");
 }
@@ -1102,6 +1189,9 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    silentAccount();
+    serverRetry(false);
+    serverRetry(true);
     cannotCreateLock();
     batchRetry(false);
     batchRetry(true);

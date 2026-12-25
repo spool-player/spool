@@ -4,6 +4,7 @@
 
 #include <QCoroTask>
 
+#include <QDeadlineTimer>
 #include <QFuture>
 #include <QHash>
 #include <QObject>
@@ -11,6 +12,7 @@
 #include <QTimer>
 #include <QVariantMap>
 
+#include <functional>
 #include <vector>
 
 namespace Spool {
@@ -47,6 +49,7 @@ signals:
     void settled(const QString& itemId, quint64 reportId);
 
 private:
+    friend struct PlayOutboxTestAccess;
     struct Entry {
         QString account;
         PastPlay play;
@@ -78,6 +81,8 @@ private:
     std::vector<Entry> m_saved;
     QFuture<bool> m_lastSave;
     QTimer m_retry;
+    std::function<qint64()> m_now = [] { return QDeadlineTimer::current().deadline(); };
+    QHash<QString, qint64> m_retryAfter;
     bool m_sending = false;
     bool m_sendAgain = false;
     bool m_held = false;
