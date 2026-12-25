@@ -89,7 +89,7 @@ public:
     QCoro::Task<QString> loadSettingAsync(QString key, QString defaultValue = {});
     // Every key asked for, null when never saved; empty when the read failed.
     QCoro::Task<QVariantMap> loadValuesAsync(QStringList keys);
-    QCoro::Task<std::optional<BackupAccountOrigins>> backedUpAccountOrigins();
+    QCoro::Task<std::optional<AccountRemoval>> pendingRemovals();
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);
     // Serialize a read-modify-write with the other saves. The transform runs on the database thread.
@@ -106,7 +106,7 @@ public:
     QCoro::Task<SeriesTrackPreferences> loadSeriesTrackPreferences(SeriesTrackScope scope);
     void saveSeriesTrackPreference(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
-    void retainSeriesTrackPreferences(const QSet<QString>& owners);
+    void finishAccountRemoval(const QString& id, bool removed);
 
     QCoro::Task<int> schemaVersionAsync();
 

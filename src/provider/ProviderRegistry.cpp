@@ -725,9 +725,12 @@ QStringList ProviderRegistry::moduleIds() const
     return m_modules.keys();
 }
 
-void ProviderRegistry::retainSeriesTrackPreferences(const QSet<QString>& owners)
+void ProviderRegistry::finishRemoval(const QString& id)
 {
-    m_database->retainSeriesTrackPreferences(owners);
+    const bool removed = !keepSyncState(id);
+    if (removed)
+        emit accountRemoved(id);
+    m_database->finishAccountRemoval(id, removed);
 }
 
 QSet<QString> ProviderRegistry::keptAccountIds() const
@@ -948,11 +951,11 @@ QCoro::Task<void> ProviderRegistry::restore()
         m_invalidAccountList = copied;
         root = {};
     }
-    const auto backups = co_await m_database->backedUpAccountOrigins();
+    const auto pending = co_await m_database->pendingRemovals();
     if (!guard)
         co_return;
-    m_backupsReadable = backups.has_value();
-    m_backupAccounts = backups.value_or(BackupAccountOrigins());
+    m_backupsReadable = pending.has_value();
+    m_backupAccounts = pending ? pending->backedUp : BackupAccountOrigins();
     if (accountListUnreadable())
         reportProblem(keptAccountsNotice());
     m_accountListSaved = root.value(QStringLiteral("accounts")).isArray();
@@ -1034,6 +1037,9 @@ QCoro::Task<void> ProviderRegistry::restore()
     // Accounts first: the shell picks its first route when restored changes,
     // from bindings on the account list.
     emit accountsChanged();
+    if (pending && retainedAccountsKnown())
+        for (const auto& id : pending->ids)
+            finishRemoval(id);
     emit restoredChanged();
     QHash<QString, QStringList> modules;
     for (const ProviderAccount& account : m_accounts) {
@@ -1655,13 +1661,9 @@ void ProviderRegistry::forgetRemovedOrigins(const AccountRemoval& removal, const
     QList<QUrl> removedOrigins;
     QList<QUrl> keptOrigins;
     const auto collect = [&](const ProviderAccount& entry) {
-        if (removal.ids.contains(entry.id)) {
-            removedOrigins.append(entry.origins);
-            return;
-        }
-        keptOrigins.append(entry.origins);
+        (removal.ids.contains(entry.id) ? removedOrigins : keptOrigins).append(entry.origins);
         // Setup omits servers already declared by the provider.
-        if (const auto *owner = module(entry.module))
+        if (const auto *owner = module(entry.module); owner && live.contains(entry.id))
             for (const auto& origin : owner->manifest.origins)
                 if (origin != QLatin1String("*"))
                     keptOrigins.append(QUrl(origin));
@@ -1678,9 +1680,8 @@ void ProviderRegistry::forgetRemovedOrigins(const AccountRemoval& removal, const
         (gone ? removedOrigins : keptOrigins).append(it->origins);
     }
     removedOrigins.removeIf([&](const auto& url) {
-        return !grantedDomain(url).isEmpty() || std::ranges::any_of(keptOrigins, [&](const auto& other) {
-            return domainCovers(grantedDomain(other), url);
-        });
+        return std::ranges::any_of(
+            keptOrigins, [&](const auto& other) { return domainCovers(grantedDomain(other), url); });
     });
     if (!removedOrigins.isEmpty())
         emit accountOriginsRemoving(removedOrigins, keptOrigins);
@@ -3497,6 +3498,8 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
             m_savedAccountIds.remove(id);
         // The removal read every damaged copy, even if this launch could not.
         m_backupAccounts = removal->backedUp;
+        if (!m_backupsReadable)
+            forgetRemovedOrigins(*removal, m_savedAccountIds);
         m_backupsReadable = true;
         m_accountListSaved = true;
         m_invalidAccountList = false;
@@ -3505,7 +3508,7 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         // local progress and library choices go too.
         for (const auto& id : removal->ids) {
             forgetAccount(id, signOut);
-            emit accountRemoved(id);
+            finishRemoval(id);
         }
         if (keptAccountIds().isEmpty())
             emit lastAccountRemoved();

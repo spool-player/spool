@@ -350,6 +350,7 @@ public:
 signals:
     void startupSourcesReady();
     void accountChanged(const Spool::AccountTransition& change);
+    void accountRemoved(const QString& accountId);
     void sourceAvailable(const QString& accountId);
     void sourceStopped(const QString& accountId);
     void browseSourcesChanged();

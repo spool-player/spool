@@ -179,7 +179,6 @@ public:
     {
         return m_accountListSaved && !accountListUnreadable() && m_backupsReadable;
     }
-    void retainSeriesTrackPreferences(const QSet<QString>& owners);
     // Says that saved accounts wait for their source; empty when none do.
     QString keptAccountsNotice() const;
     QVariantList waitingAccounts() const;
@@ -372,6 +371,7 @@ private:
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
     QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
+    void finishRemoval(const QString& id);
     void forgetRemovedOrigins(const AccountRemoval& removal, const QSet<QString>& live);
     void forgetAccount(const QString& accountId, bool signOut);
     // Adds the account a sign-in ended with, as `newId` unless it is already here.
