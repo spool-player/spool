@@ -466,6 +466,115 @@ TestCase {
         }
     }
 
+    // Hidden, and takes the focus back whenever it loses it.
+    Component {
+        id: insistentComponent
+        FocusScope {
+            property int taken: 0
+            visible: false
+            onActiveFocusChanged: if (activeFocus) {
+                                      ++taken
+                                  } else {
+                                      Qt.callLater(forceActiveFocus)
+                                  }
+        }
+    }
+    function focusItem() {
+        return testCase.Window.window.activeFocusItem
+    }
+    function inShell(item) {
+        for (let up = item; up; up = up.parent) {
+            if (up === shellLoader.item)
+                return true
+        }
+        return false
+    }
+
+    // Whatever took the focus out of the shell, the next key counts again.
+    function test_focusAboveTheShellComesBack_data() {
+        return [
+                    {
+                        tag: "keys in use",
+                        keyboard: true
+                    },
+                    {
+                        tag: "touch in use",
+                        keyboard: false
+                    }
+                ]
+    }
+    function test_focusAboveTheShellComesBack(data) {
+        const shell = openShell(false)
+        shell.pushRoute("settings")
+        tryVerify(() => shell.activePage && shell.activePage.activeFocus)
+        Metrics.keyboardFocusActive = data.keyboard
+        // What a closing popup does when it has nothing to return to.
+        shellLoader.focus = false
+        verify(!inShell(focusItem()))
+        tryCompare(shell, "activeFocus", true)
+        keyClick(Qt.Key_Back)
+        compare(Router.route, "home")
+        shellLoader.focus = Qt.binding(() => shellLoader.active)
+    }
+
+    // A menu gives the focus back to where it came from, also when another
+    // page has taken over by then.
+    function test_focusLeavesAHiddenPage() {
+        const shell = openShell(false)
+        const stack = findChild(shell, "shellRouteStack")
+        const home = shell.activePage
+        shell.pushRoute("settings")
+        tryVerify(() => shell.activePage !== home && shell.activePage.activeFocus)
+        verify(!home.visible)
+        home.forceActiveFocus()
+        verify(!shell.activePage.activeFocus)
+        tryVerify(() => shell.activePage.activeFocus && focusItem().visible)
+        verify(stack.activeFocus)
+    }
+
+    function test_aHiddenItemThatInsistsKeepsNoKeyFromTheShell() {
+        const shell = openShell(false)
+        shell.pushRoute("settings")
+        tryVerify(() => shell.activePage && shell.activePage.activeFocus)
+        const insistent = createTemporaryObject(insistentComponent, shell)
+        insistent.forceActiveFocus()
+        wait(100)
+        verify(insistent.taken <= 3, "taken " + insistent.taken + " times")
+        keyClick(Qt.Key_Back)
+        compare(Router.route, "home")
+        insistent.destroy()
+    }
+
+    // Accounts begins without a history when nobody is watching any more.
+    function test_backLeavesAPageWithoutHistory() {
+        const shell = openShell(false)
+        Router.reset("settings")
+        tryVerify(() => shell.activePage && shell.activePage.activeFocus)
+        compare(Router.canPop, false)
+        keyClick(Qt.Key_Back)
+        compare(Router.route, "home")
+    }
+
+    // Qt's own dialog, which is all there is without a desktop portal.
+    function test_theFileDialogGivesTheKeyboardBack() {
+        if (Qt.platform.os !== "linux")
+            skip("Others open the system's dialog")
+        const shell = openShell(false)
+        Spool.Platform.isTV = false
+        Spool.Platform.hasDesktopPointer = true
+        shell.pushRoute("settings")
+        tryVerify(() => shell.fileDropDialog && shell.activePage && shell.activePage.activeFocus)
+        for (const key of [Qt.Key_Escape, Qt.Key_Back, Qt.Key_Escape]) {
+            keyClick(Qt.Key_O, Qt.ControlModifier)
+            tryVerify(() => focusItem() && !inShell(focusItem()), 5000, "the dialog has the keys")
+            keyClick(key)
+            tryCompare(shell, "activeFocus", true)
+            compare(Router.route, "settings", "that Back was the dialog's")
+        }
+        keyClick(Qt.Key_Escape)
+        compare(Router.route, "home", "and this one is the page's")
+    }
+
     // Folded into More on a narrow screen, Open is a row of a menu, and an
     // open menu is one of the things that keep files away.
     function test_openInTheMoreMenu() {

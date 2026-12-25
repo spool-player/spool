@@ -1150,13 +1150,13 @@ FocusScope {
         }
     }
 
-    FileDialog {
+    DesktopFileDialog {
         id: importFileDialog
         title: qsTr("Import audio filter")
         nameFilters: [qsTr("Audio filter files (*.spoolfilter *.json)")]
         onAccepted: root.showPreview(root.settingsController.previewAudioFilterFile(selectedFile))
     }
-    FileDialog {
+    DesktopFileDialog {
         id: exportFileDialog
         title: qsTr("Export audio filter")
         fileMode: FileDialog.SaveFile

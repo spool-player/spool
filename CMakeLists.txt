@@ -739,6 +739,7 @@ qt_add_qml_module(spool
         qml/pages/PlayerBrowsePanel.qml
         qml/pages/SettingsSyncPage.qml
         qml/pages/AudioFiltersPage.qml
+        qml/pages/DesktopFileDialog.qml
         qml/pages/PlayerAudioSyncPanel.qml
         qml/pages/PlayerMusicStage.qml
         qml/pages/PlayerOverlayChrome.qml

@@ -311,6 +311,10 @@ KeyRouter {
         return root.back(asked === routeStack)
     }
     globalHandler: function (key, phase, repeat, modifiers) {
+        if (phase === "press" && !repeat) {
+            hiddenFocusMoved = false
+            restoreInputFocus()
+        }
         return root.globalShortcut(key, phase, repeat, modifiers)
     }
     readonly property var player: Player
@@ -400,18 +404,48 @@ KeyRouter {
         }
     }
 
+    // Keys arrive here only from an item inside the shell. A closed dialog can
+    // leave the focus above it, and a menu can hand it back to a page that has
+    // since left the screen.
+    function inputFocusLost() {
+        const item = root.Window.window ? root.Window.window.activeFocusItem : null
+        if (!item || !item.visible)
+            return true
+        for (let above = root.parent; above; above = above.parent) {
+            if (above === item)
+                return true
+        }
+        return false
+    }
+
+    property bool hiddenFocusMoved: false
+
     // Coming back from the background can leave the scene with nothing
-    // focused: the window is handed the remote's keys again, but the key
-    // router they are meant for no longer has active focus, so every press
-    // goes nowhere until something else happens to take it. Put focus back
-    // where the shell already says input belongs.
+    // focused as well: the window has the remote's keys again, but no item
+    // takes them. Put focus back where the shell already says input belongs.
     function restoreInputFocus() {
         const window = root.Window.window
-        if (textInputActive || (window && window.activeFocusItem))
+        if (!window || !inputFocusLost())
             return
+        // Without the window's own focus nobody has any. An on-screen keyboard
+        // may only be borrowing it, and a file dialog keeps its place.
+        if (!window.activeFocusItem && (Qt.inputMethod.visible || !root.parent.focus))
+            return
+        // Something hidden still passes its keys on to the shell. Once per key
+        // is enough there, should it insist on having the focus.
+        if (activeFocus) {
+            if (hiddenFocusMoved)
+                return
+            hiddenFocusMoved = true
+        }
         // activeTarget is already the shell's answer to where input belongs,
         // dialog or player or page, so it is the right thing to hand back to.
-        InputKeys.focus(activeTarget || navigationTarget)
+        // The stack itself may still remember the page it showed before.
+        const target = activeTarget || navigationTarget
+        InputKeys.focus(target === routeStack && routeStack.activeItem || target)
+        // Whatever that came to, Back and the shortcuts need only the shell.
+        if (!activeFocus)
+            root.forceActiveFocus()
     }
 
     Connections {
@@ -420,8 +454,7 @@ KeyRouter {
             root.refreshKeyboardAvoidance()
             // Deferred, because a page being swapped out drops focus for the
             // rest of the turn before whatever replaces it takes focus back.
-            // restoreInputFocus stands down if that happened.
-            if (!root.Window.window.activeFocusItem)
+            if (root.inputFocusLost())
                 Qt.callLater(root.restoreInputFocus)
         }
     }
@@ -1287,7 +1320,8 @@ KeyRouter {
         const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)
         if (phase === "press") {
             const handled = pressGlobalShortcut(action, key, modifiers)
-            if (handled && action !== Shortcuts.ContextMenu)
+            // What the key opened may have the keyboard now, and its release.
+            if (handled && action !== Shortcuts.ContextMenu && activeFocus)
                 pressedShortcutKeys[key] = true
             return handled
         }

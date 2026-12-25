@@ -365,6 +365,33 @@ TestCase {
         compare(backCalls, 1)
     }
 
+    // A dialog in this window got the press and closed on it.
+    function test_theReleaseOfADialogsBackIsNotOurs() {
+        routeResult = false
+        keyRouter.forceActiveFocus()
+        textRow.forceActiveFocus()
+        compare(keyRouter.activeFocus, false)
+        keyPress(Qt.Key_Escape)
+        keyRouter.forceActiveFocus()
+        keyRelease(Qt.Key_Escape)
+        compare(backCalls, 0)
+        keyClick(Qt.Key_Escape)
+        compare(backCalls, 1, "the next one is")
+    }
+
+    // OK opened a dialog, which had the release: the next OK is a new one.
+    function test_acceptThatOpensADialogDoesNotSwallowTheNextOne() {
+        typeAheadResult = false
+        keyRouter.forceActiveFocus()
+        keyPress(Qt.Key_Return)
+        compare(activateCalls, 1)
+        textRow.forceActiveFocus()
+        keyRelease(Qt.Key_Return)
+        keyRouter.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        compare(activateCalls, 2)
+    }
+
     function test_backspaceNavigatesOnWebOSWithTextInput() {
         keyRouter.textInputActive = true
         keyRouter.backspaceNavigatesInTextInput = true

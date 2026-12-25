@@ -33,6 +33,8 @@ FocusScope {
     property bool pressActivated: false
     // null means no press was seen, so a release-only remote can still go Back.
     property var backClaimed: null
+    property bool focusLent: false
+    property bool foreignBackRelease: false
     // Backspace keeps the meaning of its press: closing a menu with it can
     // re-enable the playback shortcut before the release arrives.
     property var backspaceBack: null
@@ -109,13 +111,20 @@ FocusScope {
         pressedDirectionKey = 0
     }
     // A window that loses focus never sends the release for whatever was down
-    // when it went away.
-    onActiveFocusChanged: if (!activeFocus) {
-                              flushHeldRelease()
-                              stopSustaining()
-                              pressedDirectionKey = 0
-                              shortcutsHelpKey = 0
-                          }
+    // when it went away. A dialog in this window gets it instead, and the
+    // Back that closes the dialog is released here.
+    onActiveFocusChanged: {
+        if (activeFocus) {
+            foreignBackRelease = focusLent
+            return
+        }
+        focusLent = Boolean(Window.activeFocusItem)
+        flushHeldRelease()
+        stopSustaining()
+        clearAccept()
+        pressedDirectionKey = 0
+        shortcutsHelpKey = 0
+    }
     Connections {
         target: router.Window.window
         function onActiveChanged() {
@@ -392,6 +401,10 @@ FocusScope {
             backClaimed = null
             return claimed
         }
+        if (phase === "release" && foreignBackRelease) {
+            foreignBackRelease = false
+            return true
+        }
         const target = inputTarget
         let asked = null
         let claimed = Boolean(backFirst && backFirst(target)) || router.deliver(target, Qt.Key_Back, phase, repeat)
@@ -495,6 +508,7 @@ FocusScope {
             }
             return dispatchNormalized(event, key, phase, repeat)
         }
+        foreignBackRelease = false
         // A handset's Back is a gesture, not a keyboard being picked up.
         if (!(Metrics.coarsePointer && key === Qt.Key_Back))
             Metrics.keyboardFocusActive = true
