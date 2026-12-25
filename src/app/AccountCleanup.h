@@ -32,9 +32,7 @@ inline void connectAccountCleanup(ProviderRegistry& providers, LibraryListModel&
     QObject::connect(&providers, &ProviderRegistry::accountRemoved, &libraries,
         [&providers, &libraries, dataRoot](const QString& id) {
             QSettings().remove(libraryViewSettingsGroup(id));
-            // Order and hidden entries name only the start of the ID. While
-            // another viewer shares it, an entry may belong to either, so it
-            // goes with the last of them.
+            // Order and hidden slots go with the last viewer sharing their prefix.
             const auto retained = providers.retainedAccountIds();
             libraries.forgetLibraries([&](const QString& library) {
                 return SourceHub::belongsTo(library, id) && std::ranges::none_of(retained, [&](const auto& other) {

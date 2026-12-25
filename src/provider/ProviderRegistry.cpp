@@ -1658,8 +1658,7 @@ void ProviderRegistry::restartModule(const QString& moduleId, bool retryInterrup
 
 void ProviderRegistry::forgetRemovedOrigins(const AccountRemoval& removal, const QSet<QString>& live)
 {
-    QList<QUrl> removedOrigins;
-    QList<QUrl> keptOrigins;
+    QList<QUrl> removedOrigins, keptOrigins;
     const auto collect = [&](const ProviderAccount& entry) {
         (removal.ids.contains(entry.id) ? removedOrigins : keptOrigins).append(entry.origins);
         // Setup omits servers already declared by the provider.
@@ -1672,12 +1671,11 @@ void ProviderRegistry::forgetRemovedOrigins(const AccountRemoval& removal, const
         collect(entry);
     for (const auto& row : m_unloadedAccounts)
         collect(fromJson(row));
-    // retireAccounts also drops earlier sign-ins of this viewer, and
-    // all damaged copies when the last account goes.
-    for (auto it = m_backupAccounts.cbegin(); it != m_backupAccounts.cend(); ++it) {
-        const bool gone = live.isEmpty() || removal.ids.contains(it.key())
-            || (!live.contains(it.key()) && it->identities.intersects(removal.identities));
-        (gone ? removedOrigins : keptOrigins).append(it->origins);
+    // Match retireAccounts for earlier sign-ins and the last removal.
+    for (const auto& [id, copy] : std::as_const(m_backupAccounts).asKeyValueRange()) {
+        const bool gone = live.isEmpty() || removal.ids.contains(id)
+            || (!live.contains(id) && copy.identities.intersects(removal.identities));
+        (gone ? removedOrigins : keptOrigins).append(copy.origins);
     }
     removedOrigins.removeIf([&](const auto& url) {
         return std::ranges::any_of(
@@ -3491,11 +3489,8 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
     if (!guard)
         co_return false;
     if (committed) {
-        // Publish the durable list and retire its identities in one turn.
-        // Observers of accountSaved() must never see a half-applied removal.
-        m_savedAccountIds = kept;
-        for (const auto& id : removal->ids)
-            m_savedAccountIds.remove(id);
+        // Publish the whole committed list before notifying observers.
+        m_savedAccountIds = kept - m_removingAccounts;
         // The removal read every damaged copy, even if this launch could not.
         m_backupAccounts = removal->backedUp;
         if (!m_backupsReadable)
@@ -3503,9 +3498,7 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         m_backupsReadable = true;
         m_accountListSaved = true;
         m_invalidAccountList = false;
-        // The commit also retired viewers that only damaged copies named. They
-        // are no accounts, so no transition tells of them, but their Home,
-        // local progress and library choices go too.
+        // Include earlier sign-ins named only in damaged copies.
         for (const auto& id : removal->ids) {
             forgetAccount(id, signOut);
             finishRemoval(id);
@@ -3515,8 +3508,7 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
     } else {
         reportProblem(tr("The account could not be removed. Try again."));
     }
-    for (const auto& id : ids)
-        m_removingAccounts.remove(id);
+    m_removingAccounts.clear();
     m_removalSave = {};
     emit accountsChanged();
     if (!committed) {

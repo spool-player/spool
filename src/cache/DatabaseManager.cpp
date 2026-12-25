@@ -377,10 +377,8 @@ public:
                 return;
             query.prepare(QStringLiteral("DELETE FROM series_track_preferences WHERE account_id = ?"));
             query.addBindValue(id);
-            if (!query.exec()) {
-                stopSavingAfter(query.lastError());
-                return;
-            }
+            if (!query.exec())
+                return stopSavingAfter(query.lastError());
         }
         query.prepare(QStringLiteral("DELETE FROM kv WHERE key = ?"));
         query.addBindValue(RemovedPrefix + id);
