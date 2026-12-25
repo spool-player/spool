@@ -27,10 +27,23 @@ TestCase {
         }
     }
     QtObject {
+        id: appFixture
+        property var openedSearch: null
+        function openSearchKind(query, kind, title) {
+            openedSearch = {
+                "query": query,
+                "kind": kind,
+                "title": title
+            }
+        }
+    }
+    QtObject {
         id: shellFixture
         property string route: ""
-        function pushRoute(value) {
+        property var routeArgs: null
+        function pushRoute(value, args) {
             route = value
+            routeArgs = args || null
         }
         signal navFocused
         function focusNavBar() {
@@ -63,8 +76,12 @@ TestCase {
 
     function initTestCase() {
         SurfaceFixture.install("Sources", sources)
+        SurfaceFixture.install("App", appFixture)
     }
     function init() {
+        appFixture.openedSearch = null
+        shellFixture.route = ""
+        shellFixture.routeArgs = null
         ThemeModule.Metrics.keyboardFocusActive = true
         ThemeModule.Theme.reducedMotion = true
         ThemeModule.Theme.textEntryFollowsFocus = true
@@ -242,18 +259,79 @@ TestCase {
         tryVerify(() => Utils.text(page, "Some films, series or people from Study may be missing.") !== null)
     }
 
+    function test_seeAllNavigation_data() {
+        return [
+                    {
+                        tag: "keyboard",
+                        entersField: true
+                    },
+                    {
+                        tag: "remote",
+                        entersField: false
+                    }
+                ]
+    }
+    function test_seeAllNavigation(data) {
+        ThemeModule.Theme.textEntryFollowsFocus = data.entersField
+        SurfaceFixture.useSearchHub("seeAll")
+        Search.search("Pilot")
+        tryVerify(() => !Search.busy && Search.movieResults.count === 3 && Search.episodeResults.count === 80)
+        verify(Utils.text(page, "Some episodes from Study may be missing."))
+        verify(!Utils.text(page, "Some films, series or people from Study may be missing."))
+        if (!data.entersField)
+            field.focusRow()
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        tryVerify(() => page.results && page.results.activeFocus)
+        // First row is Movies (3 items, no See all card).
+        const moviesRow = page.results.currentRow()
+        verify(moviesRow && !moviesRow.hasTrailingAction)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        tryVerify(() => page.results.currentRow() && page.results.currentRow().title === "Episodes")
+        const episodesRow = page.results.currentRow()
+        verify(episodesRow.hasTrailingAction)
+        verify(episodesRow.positionIndexAtStart(78))
+        tryVerify(() => episodesRow.selectionVisiblyUsable(page.results))
+        verify(page.routeKey(Qt.Key_Right, "press", false))
+        compare(episodesRow.currentIndex, 79)
+        verify(!episodesRow.trailingFocused)
+        verify(page.routeKey(Qt.Key_Right, "press", false))
+        compare(episodesRow.currentIndex, 80)
+        verify(episodesRow.trailingFocused)
+        tryVerify(() => episodesRow.currentCard() && episodesRow.currentCard().objectName === "mediaRowSeeAllCard")
+        // Left returns from "See all" back to the final episode card.
+        verify(page.routeKey(Qt.Key_Left, "press", false))
+        compare(episodesRow.currentIndex, 79)
+        verify(!episodesRow.trailingFocused)
+        verify(page.routeKey(Qt.Key_Right, "press", false))
+        verify(episodesRow.trailingFocused)
+        page.activate()
+        verify(appFixture.openedSearch !== null)
+        compare(appFixture.openedSearch.query, "Pilot")
+        compare(appFixture.openedSearch.kind, "episodes")
+        compare(shellFixture.route, "libraryGrid")
+        compare(shellFixture.routeArgs.returnRoute, "search")
+    }
+
     function test_pictures() {
         if (!testScreenshotDirectory)
             return
-        for (const size of [Screenshots.sizes[0], Screenshots.sizes[2]]) {
+        for (const size of [Screenshots.sizes[0], Screenshots.sizes[1], Screenshots.sizes[2]]) {
             Screenshots.applySize(ThemeModule.Metrics, size, testCase)
             page.width = size.width
             page.height = size.height
-            for (const state of ["broken", "partial", "limit"]) {
+            for (const state of ["broken", "partial", "limit", "seeAll"]) {
                 SurfaceFixture.useSearchHub(state)
-                Search.search(state === "limit" ? "Pilot" : "Film")
+                Search.search(state === "limit" || state === "seeAll" ? "Pilot" : "Film")
                 tryVerify(() => !Search.busy)
-                wait(100)
+                if (state === "seeAll") {
+                    tryVerify(() => page.results && Search.episodeResults.count === 80)
+                    page.results.focusPreferred("episodes")
+                    tryVerify(() => page.results.currentRow() && page.results.currentRow().title === "Episodes")
+                    const row = page.results.currentRow()
+                    row.currentIndex = 80
+                    row.syncViewCurrentIndex()
+                }
+                wait(120)
                 Screenshots.save(testCase, page, state + "-" + size.name)
             }
         }

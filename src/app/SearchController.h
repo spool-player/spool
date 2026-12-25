@@ -152,7 +152,7 @@ private:
     void start(bool retry);
     void clearStatus();
     void clearResults();
-    void setResults(std::vector<MovieItem> items);
+    void setResults(std::vector<MovieItem> items, bool moreOther = false, bool moreEpisodes = false);
     SearchSource *m_api = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     MovieGridModel m_movieResults;

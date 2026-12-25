@@ -292,6 +292,7 @@ public:
     Q_INVOKABLE QVariantMap browsePlace() const;
     Q_INVOKABLE bool returnToBrowse(const QVariantMap& place);
     Q_INVOKABLE void openNamedCollection(const QString& kind, const QString& name, const QString& collectionType = {});
+    Q_INVOKABLE void openSearchKind(const QString& query, const QString& kind, const QString& title = {});
     Q_INVOKABLE void onMemoryPressure(const QString& level);
     Q_INVOKABLE void clearError();
     QString startupError() const

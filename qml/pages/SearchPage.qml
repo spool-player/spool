@@ -32,6 +32,19 @@ FocusScope {
                                                } : null
     }
 
+    function seeAllAction(kind, title) {
+        if (!Search.clipped.includes(kind))
+            return null
+        return function () {
+            preferredKind = kind
+            App.openSearchKind(Search.query, kind, qsTr("%1 · %2").arg(title).arg(Search.query))
+            if (shell)
+                shell.pushRoute("libraryGrid", {
+                                    "returnRoute": "search"
+                                })
+        }
+    }
+
     function openAccounts() {
         if (Metrics.keyboardFocusActive)
             field.focusRow()
@@ -439,6 +452,7 @@ FocusScope {
                     {
                         "key": "movies",
                         "headerBadge": root.rowBadge("movies", Search.movieResults),
+                        "trailingAction": root.seeAllAction("movies", qsTr("Movies")),
                         "title": qsTr("Movies"),
                         "model": Search.movieResults,
                         "cardBadge": root.sourceBadge
@@ -446,6 +460,7 @@ FocusScope {
                     {
                         "key": "series",
                         "headerBadge": root.rowBadge("series", Search.seriesResults),
+                        "trailingAction": root.seeAllAction("series", qsTr("Series")),
                         "title": qsTr("Series"),
                         "model": Search.seriesResults,
                         "cardBadge": root.sourceBadge
@@ -453,6 +468,7 @@ FocusScope {
                     {
                         "key": "episodes",
                         "headerBadge": root.rowBadge("episodes", Search.episodeResults),
+                        "trailingAction": root.seeAllAction("episodes", qsTr("Episodes")),
                         "title": qsTr("Episodes"),
                         "model": Search.episodeResults,
                         "useSeriesPoster": true,
@@ -462,6 +478,7 @@ FocusScope {
                     {
                         "key": "people",
                         "headerBadge": root.rowBadge("people", Search.peopleResults),
+                        "trailingAction": root.seeAllAction("people", qsTr("People")),
                         "title": qsTr("People"),
                         "model": Search.peopleResults,
                         "cardBadge": root.sourceBadge
@@ -469,6 +486,7 @@ FocusScope {
                     {
                         "key": "music",
                         "headerBadge": root.rowBadge("music", Search.musicResults),
+                        "trailingAction": root.seeAllAction("music", qsTr("Music")),
                         "title": qsTr("Music"),
                         "model": Search.musicResults,
                         "cardBadge": root.sourceBadge
@@ -476,6 +494,7 @@ FocusScope {
                     {
                         "key": "other",
                         "headerBadge": root.rowBadge("other", Search.otherResults),
+                        "trailingAction": root.seeAllAction("other", qsTr("More")),
                         "title": qsTr("More"),
                         "model": Search.otherResults,
                         "cardBadge": root.sourceBadge

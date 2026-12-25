@@ -116,7 +116,10 @@ public:
     QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) override;
 
     QCoro::Task<std::vector<MovieItem>> searchItems(QString searchTerm, int limit = 80) override;
-    QCoro::Task<std::vector<MovieItem>> searchItemsInScope(QString searchTerm, int limit, QString scope) override;
+    QCoro::Task<std::vector<MovieItem>> searchItemsInScope(
+        QString searchTerm, int limit, QString scope, QStringList includeItemTypes = {}) override;
+    QCoro::Task<PagedMovieItems> searchPage(QString searchTerm, int limit, std::optional<QString> cursor,
+        QStringList includeItemTypes, QString scope) override;
     QCoro::Task<std::vector<MovieItem>> fetchSearchSuggestions(int limit = 20) override;
 
     QCoro::Task<void> setItemFavorite(QString itemId, bool favorite) override;

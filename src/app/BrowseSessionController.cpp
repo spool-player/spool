@@ -896,6 +896,18 @@ void BrowseSessionController::enterNamedCollection(
     emit changed();
 }
 
+void BrowseSessionController::enterSearch(const QString& query, const QString& kind, const QString& title)
+{
+    clearBrowseIdentity();
+    m_descriptor = BrowseDescriptor::search(query, kind, title);
+    m_libraryCollectionType = kind;
+    m_viewKind = QStringLiteral("search");
+    m_title = title.isEmpty() ? query : title;
+    m_query.clear();
+    m_filterOptions.clear();
+    emit changed();
+}
+
 void BrowseSessionController::setSort(const QString& sortBy, const QString& sortOrder)
 {
     QVariantMap next = m_query;

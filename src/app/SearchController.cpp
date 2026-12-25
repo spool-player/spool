@@ -110,17 +110,22 @@ void SearchController::start(bool retry)
         if (!guard || !m_searchGeneration.isCurrent(generation))
             return;
         *answered = results.answered;
-        QStringList limited;
-        for (const auto& account : std::as_const(results.atLimit)) {
-            const auto name = m_api->searchSourceName(account);
-            if (!name.isEmpty())
-                limited.append(name);
-        }
-        limited.sort();
-        m_limitNotice = results.atLimit.isEmpty() ? QString()
-            : limited.isEmpty()                   ? QStringLiteral("Some films, series or people may be missing.")
-                                : QStringLiteral("Some films, series or people from %1 may be missing.")
-                                      .arg(limited.join(QStringLiteral(", ")));
+        QStringList notices;
+        auto addNotice = [&](const QSet<QString>& accounts, const QString& what) {
+            if (accounts.isEmpty())
+                return;
+            QStringList names;
+            for (const auto& account : accounts)
+                if (const auto name = m_api->searchSourceName(account); !name.isEmpty())
+                    names.append(name);
+            names.sort();
+            notices.append(names.isEmpty()
+                    ? QStringLiteral("Some %1 may be missing.").arg(what)
+                    : QStringLiteral("Some %1 from %2 may be missing.").arg(what, names.join(QStringLiteral(", "))));
+        };
+        addNotice(results.atLimit, QStringLiteral("films, series or people"));
+        addNotice(results.episodesAtLimit, QStringLiteral("episodes"));
+        m_limitNotice = notices.join(QLatin1Char(' '));
         QStringList missing;
         QStringList expired;
         for (const auto& account : std::as_const(results.unanswered)) {
@@ -142,7 +147,7 @@ void SearchController::start(bool retry)
         m_needsSignIn = !expired.isEmpty();
         m_needsAccounts = m_needsSignIn || !results.stopped.isEmpty();
         m_canRetry = !(results.unanswered - results.signIn - results.stopped).isEmpty();
-        setResults(std::move(results.value));
+        setResults(std::move(results.value), !results.atLimit.isEmpty(), !results.episodesAtLimit.isEmpty());
         emit resultsChanged();
     };
     Async::runLatest(
@@ -256,43 +261,46 @@ void SearchController::clearResults()
     m_otherResults.clear();
 }
 
-void SearchController::setResults(std::vector<MovieItem> items)
+void SearchController::setResults(std::vector<MovieItem> items, bool moreOther, bool moreEpisodes)
 {
-    std::vector<MovieItem> movies, series, episodes, people, music, other;
+    struct Bucket {
+        QLatin1StringView kind;
+        MovieGridModel *model;
+        std::vector<MovieItem> rows;
+    };
+    Bucket buckets[] = {
+        { QLatin1StringView("movies"), &m_movieResults, {} },
+        { QLatin1StringView("series"), &m_seriesResults, {} },
+        { QLatin1StringView("episodes"), &m_episodeResults, {} },
+        { QLatin1StringView("people"), &m_peopleResults, {} },
+        { QLatin1StringView("music"), &m_musicResults, {} },
+        { QLatin1StringView("other"), &m_otherResults, {} },
+    };
     m_clipped.clear();
-    auto append = [this](auto& row, const QString& kind, MovieItem& item) {
-        if (row.size() < kRowLimit)
-            row.push_back(std::move(item));
-        else if (!m_clipped.contains(kind))
+    auto mark = [this](const QString& kind) {
+        if (!m_clipped.contains(kind))
             m_clipped.append(kind);
     };
     for (MovieItem& item : items) {
-        const auto& type = item.itemType;
-        if (type == QStringLiteral("Movie"))
-            append(movies, QStringLiteral("movies"), item);
-        else if (type == QStringLiteral("Series"))
-            append(series, QStringLiteral("series"), item);
-        else if (type == QStringLiteral("Episode"))
-            append(episodes, QStringLiteral("episodes"), item);
-        else if (type == QStringLiteral("Person"))
-            append(people, QStringLiteral("people"), item);
-        else if (type == QStringLiteral("Audio") || type == QStringLiteral("MusicAlbum")
-            || type == QStringLiteral("MusicArtist") || type == QStringLiteral("MusicVideo"))
-            append(music, QStringLiteral("music"), item);
-        else
-            append(other, QStringLiteral("other"), item);
+        const QString kind = searchKindOf(item.itemType);
+        for (Bucket& b : buckets) {
+            if (kind == b.kind) {
+                if (b.rows.size() < kRowLimit)
+                    b.rows.push_back(std::move(item));
+                else
+                    mark(kind);
+                break;
+            }
+        }
     }
-    auto publish = [this](MovieGridModel& model, auto& row) {
-        if (m_prefetch && !row.empty())
-            m_prefetch->prefetchPosters(row);
-        model.setMovies(std::move(row));
-    };
-    publish(m_movieResults, movies);
-    publish(m_seriesResults, series);
-    publish(m_episodeResults, episodes);
-    publish(m_peopleResults, people);
-    publish(m_musicResults, music);
-    publish(m_otherResults, other);
+    for (Bucket& b : buckets) {
+        if ((moreOther && b.rows.size() >= kRowLimit)
+            || (moreEpisodes && b.kind == QLatin1StringView("episodes") && !b.rows.empty()))
+            mark(QString(b.kind));
+        if (m_prefetch && !b.rows.empty())
+            m_prefetch->prefetchPosters(b.rows);
+        b.model->setMovies(std::move(b.rows));
+    }
 }
 
 bool SearchController::authenticated() const

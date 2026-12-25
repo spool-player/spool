@@ -133,7 +133,7 @@ FocusScope {
                                              + String(Browse.containerId || "") + "|" + String(Browse.title || "")
     // Fixed descriptor-backed pages reuse this grid but have no library
     // switcher, sort, or filter controls.
-    readonly property bool isFixedBrowseView: ["genre", "studio", "playlist", "boxset", "folder", "artist"].indexOf(
+    readonly property bool isFixedBrowseView: ["genre", "studio", "playlist", "boxset", "folder", "artist", "search"].indexOf(
         Browse.viewKind) >= 0
     onIsFixedBrowseViewChanged: if (isFixedBrowseView)
                                     closeMenus()
@@ -1790,7 +1790,7 @@ FocusScope {
                                                                               ""
                         shell: root.shell
                         kind: root.squareArtwork ? "square" : "poster"
-                        preferEpisodeTitle: false
+                        preferEpisodeTitle: Browse.viewKind === "search"
                         useSeriesPoster: true
                         focused: Metrics.keyboardFocusActive && root.navigationFocusVisible && grid.activeFocus &&
                                  !root.barActive && gridDelegate.GridView.isCurrentItem

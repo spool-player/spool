@@ -168,6 +168,8 @@ namespace {
             return QStringLiteral("boxset");
         case BrowseKind::ArtistAlbums:
             return QStringLiteral("artistAlbums");
+        case BrowseKind::Search:
+            return QStringLiteral("search");
         case BrowseKind::None:
             break;
         }
@@ -321,6 +323,16 @@ BrowseDescriptor BrowseDescriptor::artistAlbums(QString artistId, QString artist
     return descriptor;
 }
 
+BrowseDescriptor BrowseDescriptor::search(QString query, QString kind, QString title)
+{
+    BrowseDescriptor descriptor;
+    descriptor.kind = BrowseKind::Search;
+    descriptor.id = query;
+    descriptor.collectionType = kind;
+    descriptor.name = title;
+    return descriptor;
+}
+
 bool BrowseDescriptor::isValid() const
 {
     switch (kind) {
@@ -337,6 +349,8 @@ bool BrowseDescriptor::isValid() const
     case BrowseKind::BoxSet:
     case BrowseKind::ArtistAlbums:
         return !id.isEmpty();
+    case BrowseKind::Search:
+        return !id.trimmed().isEmpty() && !collectionType.isEmpty();
     case BrowseKind::None:
         break;
     }
@@ -359,7 +373,7 @@ QString BrowseDescriptor::cacheKey(const QVariantMap& query) const
         key += QStringLiteral("/season/%1").arg(seasonId);
     if (id.isEmpty() && !name.isEmpty())
         key += QStringLiteral("/%1").arg(name);
-    if (kind == BrowseKind::Library && !collectionType.isEmpty())
+    if ((kind == BrowseKind::Library || kind == BrowseKind::Search) && !collectionType.isEmpty())
         key += QStringLiteral("/%1").arg(collectionType);
 
     const QString signature = querySignature(query);

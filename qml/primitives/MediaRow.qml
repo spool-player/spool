@@ -41,6 +41,9 @@ FocusScope {
     property string headerActionText: ""
     property string headerActionIcon: "visibility"
     readonly property bool hasHeaderAction: typeof headerAction === "function"
+    property var trailingAction: null
+    property string trailingActionText: qsTr("See all")
+    readonly property bool hasTrailingAction: typeof trailingAction === "function"
     // Extra entries for each card's item menu: [{ icon, label, run }].
     property var itemContextActions: null
     property var contextMenu: null
@@ -59,6 +62,8 @@ FocusScope {
     readonly property bool delegatesPresented: presentation.delegatesReady
 
     readonly property int count: modelCount()
+    readonly property int maxIndex: count > 0 ? count - 1 + (hasTrailingAction ? 1 : 0) : -1
+    readonly property bool trailingFocused: hasTrailingAction && count > 0 && currentIndex === count
     readonly property bool rowVisible: enabledRow && (count > 0 || reserveWhenEmpty)
     readonly property bool posterCard: cardKind === "poster" || cardKind === "person"
     readonly property bool squareCard: cardKind === "square"
@@ -132,7 +137,7 @@ FocusScope {
     }
     onCountChanged: {
         if (!publishingMove) {
-            currentIndex = count > 0 ? Math.max(0, Math.min(currentIndex, count - 1)) : -1
+            currentIndex = count > 0 ? Math.max(0, Math.min(currentIndex, maxIndex)) : -1
             if (moveMode || dragActive)
                 finishMove()
         }
@@ -141,6 +146,10 @@ FocusScope {
         Qt.callLater(syncViewCurrentIndex)
         if (!publishingMove)
             Qt.callLater(resetPresentation)
+    }
+    onHasTrailingActionChanged: {
+        currentIndex = count > 0 ? Math.max(0, Math.min(currentIndex, maxIndex)) : -1
+        Qt.callLater(syncViewCurrentIndex)
     }
     onCurrentIndexChanged: syncViewCurrentIndex()
     onReorderEnabledChanged: if (!reorderEnabled && (moveMode || dragActive))
@@ -152,9 +161,17 @@ FocusScope {
     // the next property change. One-way imperative sync, re-asserted at every
     // interaction point, keeps the highlight truthful.
     function syncViewCurrentIndex() {
+        if (trailingFocused) {
+            if (listView.currentIndex !== count - 1)
+                listView.currentIndex = count - 1
+            listView.positionViewAtEnd()
+            return
+        }
         const target = count > 0 ? Math.max(0, Math.min(currentIndex, count - 1)) : -1
         if (listView.currentIndex !== target)
             listView.currentIndex = target
+        else if (target >= 0)
+            listView.positionViewAtIndex(target, ListView.Contain)
     }
 
     Connections {
@@ -170,7 +187,7 @@ FocusScope {
             listView.model = root.model
             if (!root.publishingMove) {
                 root.finishMove()
-                root.currentIndex = root.count > 0 ? Math.max(0, Math.min(root.currentIndex, root.count - 1)) : -1
+                root.currentIndex = root.count > 0 ? Math.max(0, Math.min(root.currentIndex, root.maxIndex)) : -1
             }
             Qt.callLater(root.syncViewCurrentIndex)
         }
@@ -190,7 +207,7 @@ FocusScope {
                 InputKeys.focus(headerButton)
             return hasHeaderAction
         }
-        currentIndex = Math.max(0, Math.min(currentIndex, count - 1))
+        currentIndex = Math.max(0, Math.min(currentIndex, maxIndex))
         syncViewCurrentIndex()
         InputKeys.focus(listView)
         return true
@@ -207,6 +224,11 @@ FocusScope {
         for (let index = 0; index < carouselButtons.children.length; ++index)
             if (carouselButtons.children[index].activeFocus)
                 return true
+        if (trailingFocused && listView.footerItem && outerViewport) {
+            const pos = listView.footerItem.mapToItem(outerViewport, 0, 0)
+            return pos.y + listView.footerItem.height > 0 && pos.y < outerViewport.height && pos.x
+                    + listView.footerItem.width > 0 && pos.x < outerViewport.width
+        }
         return InputKeys.selectionVisiblyUsable(listView, outerViewport)
     }
 
@@ -228,13 +250,13 @@ FocusScope {
     }
 
     function currentCard() {
-        return listView.currentItem
+        return trailingFocused ? listView.footerItem : listView.currentItem
     }
 
     function moveBy(delta) {
         if (count <= 0)
             return false
-        currentIndex = Math.max(0, Math.min(count - 1, currentIndex + delta))
+        currentIndex = Math.max(0, Math.min(maxIndex, currentIndex + delta))
         // Covers the clamped no-op case too (already at an edge): the view
         // may still be showing a stale highlight that needs re-asserting.
         syncViewCurrentIndex()
@@ -277,6 +299,11 @@ FocusScope {
         }
         if (moveMode) {
             finishMove()
+            return
+        }
+        if (hasTrailingAction && index === count) {
+            currentIndex = index
+            trailingAction()
             return
         }
         if (index < 0 || index >= count)
@@ -499,7 +526,8 @@ FocusScope {
             fallbackTint: libraryCard ? Theme.libraryTint(role("name")) : "transparent"
             useSeriesPoster: root.useSeriesPoster
             preferEpisodeTitle: root.preferEpisodeTitle
-            focused: root.keyboardFocusActive && root.focusVisible && card.index === listView.currentIndex
+            focused: root.keyboardFocusActive && root.focusVisible && !root.trailingFocused && card.index
+                     === listView.currentIndex
             pressed: cardTap.showPressed && cardTap.pressedIndex === card.index
             moving: (root.moveMode && card.index === root.currentIndex) || (root.dragActive && card.index
                                                                             === root.dragTargetIndex)
@@ -569,7 +597,7 @@ FocusScope {
             iconName: "chevron_right"
             chromeless: true
             accessibleName: "Scroll " + root.title + " right"
-            enabled: root.currentIndex < root.count - 1
+            enabled: root.currentIndex < root.maxIndex
             opacity: enabled ? 1 : 0.35
             onClicked: root.pageBy(1)
         }
@@ -673,6 +701,7 @@ FocusScope {
         reuseItems: true
         // Assigned by bindModel(), never bound: see boundModelKind.
         delegate: cardDelegate
+        footer: root.hasTrailingAction && root.count > 0 ? trailingCardComponent : null
 
         // Removing cards must not leave the row a stale pending card.
         PendingRowGuard {}
@@ -685,6 +714,7 @@ FocusScope {
         highlightResizeDuration: Theme.reducedMotion ? 0 : 75
         highlight: Item {
             z: 2
+            visible: !root.trailingFocused
             Rectangle {
                 anchors.top: parent.top
                 anchors.left: parent.left
@@ -730,13 +760,22 @@ FocusScope {
 
                 // A live row can be refreshed while a finger rests on it. The
                 // gesture belongs to the card that was pressed, not its slot.
+                function hitIndex(x, y) {
+                    const idx = listView.indexAt(x, y)
+                    if (idx >= 0 || !root.hasTrailingAction || !listView.footerItem)
+                        return idx
+                    const fx = listView.footerItem.x + root.cardGap
+                    return x >= fx && x <= fx + root.cardWidth ? root.count : -1
+                }
                 function identityAt(index) {
+                    if (index === root.count && root.hasTrailingAction)
+                        return "__trailing__"
                     const card = index >= 0 ? listView.itemAtIndex(index) : null
                     const item = card && card.cardItem
                     return item ? String(item.id || item.libraryId || item.name || "") : ""
                 }
                 function stillPressedCard() {
-                    return pressedIndex >= 0 && pressedIndex < root.count && identityAt(pressedIndex)
+                    return pressedIndex >= 0 && pressedIndex <= root.maxIndex && identityAt(pressedIndex)
                             === pressedIdentity
 
                 }
@@ -745,8 +784,8 @@ FocusScope {
                     if (pressed) {
                         held = false
                         pressedWhileMoving = listView.moving
-                        pressedIndex = listView.indexAt(point.position.x + listView.contentX, point.position.y
-                                                        + listView.contentY)
+                        pressedIndex = hitIndex(point.position.x + listView.contentX, point.position.y
+                                                + listView.contentY)
                         pressedIdentity = identityAt(pressedIndex)
                     } else if (held && root.shell) {
                         root.shell.finishItemMenuOpeningGesture()
@@ -872,6 +911,59 @@ FocusScope {
                 preferEpisodeTitle: root.preferEpisodeTitle
                 moving: true
                 opacity: 0.9
+            }
+        }
+    }
+
+    Component {
+        id: trailingCardComponent
+
+        Item {
+            id: trailingSlot
+            objectName: "mediaRowSeeAllCard"
+            width: root.cardWidth + root.cardGap
+            height: listView.height
+            readonly property bool cardFocused: root.keyboardFocusActive && root.focusVisible && listView.activeFocus
+                                                && root.trailingFocused
+            readonly property bool cardPressed: cardTap.showPressed && cardTap.pressedIndex === root.count
+            readonly property real focusOutlineHeight: cardBox.height
+            Accessible.role: Accessible.Button
+            Accessible.name: root.trailingActionText + (root.title ? " " + root.title : "")
+            Accessible.onPressAction: if (root.hasTrailingAction)
+                                          root.trailingAction()
+
+            Rectangle {
+                id: cardBox
+                x: root.cardGap
+                width: root.cardWidth
+                height: Math.round(root.cardWidth * root.cardAspect)
+                radius: Theme.radiusMedium
+                color: trailingSlot.cardFocused ? Theme.focusedFill : Theme.bgRaised
+                border.width: trailingSlot.cardFocused ? Theme.focusBorderWidth : 1
+                border.color: trailingSlot.cardFocused ? Theme.accent : Theme.border
+                opacity: trailingSlot.cardPressed && Metrics.coarsePointer ? 0.65 : 1
+                scale: trailingSlot.cardPressed && Metrics.coarsePointer ? 0.97 : 1
+
+                Column {
+                    anchors.centerIn: parent
+                    width: parent.width - Metrics.scaled(16)
+                    spacing: Metrics.scaled(8)
+                    MaterialIcon {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        name: "arrow_forward"
+                        iconSize: Metrics.scaled(32)
+                        iconColor: trailingSlot.cardFocused ? Theme.accent : Theme.textPrimary
+                    }
+                    AppText {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        text: root.trailingActionText
+                        font.pixelSize: Metrics.bodySizePx
+                        font.weight: Font.DemiBold
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                }
             }
         }
     }

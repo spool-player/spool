@@ -2832,7 +2832,8 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
     }
     // Keep the warm cache in sync with what the user just saw so the next
     // open of this library can skip the refresh while the data is fresh.
-    if (!append && page.startIndex == 0 && m_prefetch && m_libraryQueryPlan.localFilters.isEmpty())
+    if (!append && page.startIndex == 0 && m_prefetch && m_libraryQueryPlan.localFilters.isEmpty()
+        && m_browse->descriptor().kind != BrowseKind::Search)
         m_prefetch->storePage(cacheKey, page);
 }
 
@@ -2943,6 +2944,10 @@ bool AppController::returnToBrowse(const QVariantMap& place)
         openNamedCollection(kind, name, collectionType);
         return true;
     }
+    if (kind == QStringLiteral("search")) {
+        openSearchKind(id, collectionType, name);
+        return true;
+    }
     static const QHash<QString, QString> containers { { QStringLiteral("playlist"), QStringLiteral("Playlist") },
         { QStringLiteral("boxset"), QStringLiteral("BoxSet") }, { QStringLiteral("folder"), QStringLiteral("Folder") },
         { QStringLiteral("artist"), QStringLiteral("MusicArtist") } };
@@ -2963,6 +2968,15 @@ void AppController::openNamedCollection(const QString& kind, const QString& valu
         return;
     m_browse->enterNamedCollection(kind, name, collectionType);
     beginBrowse();
+}
+
+void AppController::openSearchKind(const QString& query, const QString& kind, const QString& title)
+{
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty() || kind.isEmpty())
+        return;
+    m_browse->enterSearch(trimmed, kind, title);
+    beginBrowse(BrowseLoad::Reset);
 }
 
 QString AppController::connectionSpeedDescription() const

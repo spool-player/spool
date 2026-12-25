@@ -383,7 +383,8 @@ SPOOL_TEST_MAIN("local-provider")
     QObject::connect(&provider, &Provider::contentChanged, &app, [&scanned] { scanned = true; });
     require(provider.id() == QStringLiteral("local-account"), "the provider is named after its account");
     require(provider.ready(), "a folder needs no sign-in");
-    require(provider.capabilities() == (Provider::Search | Provider::UserItemState | Provider::PlaybackReporting),
+    require(provider.capabilities()
+            == (Provider::Search | Provider::SearchItemTypes | Provider::UserItemState | Provider::PlaybackReporting),
         "a folder searches, remembers state and reports progress");
     require(
         provider.catalog() && provider.playback() && provider.artwork() && provider.search() && provider.itemState(),
@@ -470,6 +471,15 @@ SPOOL_TEST_MAIN("local-provider")
     SearchSource *search = provider.search();
     const auto hits = QCoro::waitFor(search->searchItems(QStringLiteral("H264")));
     require(hits.size() == 1 && hits.front().title == QStringLiteral("remux-h264"), "search matches titles, any case");
+    require(QCoro::waitFor(search->searchItemsInScope(QStringLiteral("H264"), 10, {}, { QStringLiteral("Episode") }))
+                .empty(),
+        "local search honours includeItemTypes");
+    const auto firstPage = QCoro::waitFor(search->searchPage(QString(), 2, std::nullopt, {}, {}));
+    require(firstPage.items.size() == 2 && !firstPage.exhausted && firstPage.nextCursor.has_value(),
+        "local searchPage paginates with a cursor");
+    const auto nextPage = QCoro::waitFor(search->searchPage(QString(), 2, firstPage.nextCursor, {}, {}));
+    require(!nextPage.items.empty() && nextPage.items.front().id != firstPage.items.front().id,
+        "local searchPage resumes from the returned cursor");
     require(QCoro::waitFor(search->searchItems(QStringLiteral("zzz"))).empty(), "search misses cleanly");
     require(QCoro::waitFor(search->fetchSearchSuggestions(3)).size() == 3, "suggestions honour the limit");
 

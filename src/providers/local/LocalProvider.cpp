@@ -304,7 +304,7 @@ QString LocalProvider::displayName() const
 
 Provider::Capabilities LocalProvider::capabilities() const
 {
-    return Capabilities(Search | UserItemState | PlaybackReporting);
+    return Capabilities(Search | SearchItemTypes | UserItemState | PlaybackReporting);
 }
 
 PlaybackSource *LocalProvider::playback()
@@ -943,15 +943,37 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList i
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItems(QString searchTerm, int limit)
 {
+    return searchItemsInScope(std::move(searchTerm), limit, {});
+}
+
+QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItemsInScope(
+    QString searchTerm, int limit, QString, QStringList includeItemTypes)
+{
+    auto page = co_await searchPage(
+        std::move(searchTerm), limit > 0 ? limit : 10000, std::nullopt, std::move(includeItemTypes), {});
+    co_return std::move(page.items);
+}
+
+QCoro::Task<PagedMovieItems> LocalProvider::searchPage(
+    QString searchTerm, int limit, std::optional<QString> cursor, QStringList includeItemTypes, QString)
+{
     const QString term = searchTerm.trimmed();
-    std::vector<MovieItem> matches;
+    const int offset = cursor ? std::max(0, cursor->toInt()) : 0;
+    const int pageLimit = limit > 0 ? limit : 80;
+    std::vector<MovieItem> matched;
     for (const Record& entry : m_records) {
-        if (limit > 0 && static_cast<int>(matches.size()) >= limit)
-            break;
+        if (!includeItemTypes.isEmpty() && !includeItemTypes.contains(entry.item.itemType))
+            continue;
         if (term.isEmpty() || entry.item.title.contains(term, Qt::CaseInsensitive))
-            matches.push_back(entry.item);
+            matched.push_back(entry.item);
     }
-    co_return matches;
+    const int total = static_cast<int>(matched.size());
+    const int begin = std::min(offset, total);
+    const int end = std::min(begin + pageLimit, total);
+    std::vector<MovieItem> slice(matched.begin() + begin, matched.begin() + end);
+    const bool exhausted = end >= total;
+    co_return PagedMovieItems { std::move(slice), total, begin, pageLimit,
+        exhausted ? std::nullopt : std::optional(QString::number(end)), exhausted };
 }
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchSearchSuggestions(int limit)

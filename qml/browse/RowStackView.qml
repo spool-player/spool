@@ -451,6 +451,8 @@ FocusScope {
                 headerAction: section.headerAction || null
                 headerActionText: String(section.headerActionText || "")
                 headerActionIcon: String(section.headerActionIcon || "visibility")
+                trailingAction: section.trailingAction || null
+                trailingActionText: String(section.trailingActionText || qsTr("See all"))
                 itemContextActions: section.itemContextActions || null
                 onCountChanged: Qt.callLater(root.repair)
                 onHasHeaderActionChanged: Qt.callLater(root.repair)

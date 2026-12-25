@@ -412,7 +412,10 @@ private:
     std::vector<RankedSource> rankChoices(const QStringList& ids) const;
     QVariantList choiceRows(const QStringList& ids) const;
     QCoro::Task<void> runSearch(std::shared_ptr<SearchRun> run, QString searchTerm);
-    QCoro::Task<void> searchOne(std::shared_ptr<SearchRun> run, size_t index, QString searchTerm);
+    QCoro::Task<void> searchOne(std::shared_ptr<SearchRun> run, size_t index, size_t bucket, QString searchTerm,
+        QStringList includeItemTypes, bool split);
+    QCoro::Task<PagedMovieItems> fetchSearchBrowsePage(
+        BrowseDescriptor descriptor, int startIndex, int limit, std::optional<QString> cursor, QString scope);
     Provider *owner(const QString& scopedId) const;
     QVariantList baselineItemActions(const QString& itemId, const QString& itemType) const;
     QCoro::Task<QVariantList> fetchItemActions(

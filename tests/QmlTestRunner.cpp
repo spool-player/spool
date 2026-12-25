@@ -303,6 +303,9 @@ public:
             m_picture->add("Jo", "Living Room", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
         if (state == "limit" || state == "clipped")
             m_picture->add("Alex", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
+        if (state == "seeAll")
+            m_picture->add("Alex", "Study",
+                { { "searchItems", SpoolTests::SearchFixture::crowded() }, { "searchItemTypes", true } });
         install("Search", &m_picture->search);
     }
     Q_INVOKABLE void resetSearch()
