@@ -571,6 +571,18 @@ TestCase {
             tryCompare(shell, "activeFocus", true)
             compare(Router.route, "settings", "that Back was the dialog's")
         }
+        // A held OK would go on to open the first file there.
+        findChild(shell, "shellNavigationBar").openFilesRequested()
+        tryCompare(shell, "activeTarget", findChild(shell, "openChoice").parent.parent)
+        tryVerify(() => focusItem().activatesOnRelease !== undefined)
+        keyPress(Qt.Key_Return)
+        wait(50)
+        verify(inShell(focusItem()), "nothing opens before the key is up")
+        keyRelease(Qt.Key_Return)
+        tryVerify(() => !inShell(focusItem()))
+        keyClick(Qt.Key_Escape)
+        tryCompare(shell, "activeFocus", true)
+        InputKeys.focus(shell.activePage)
         keyClick(Qt.Key_Escape)
         compare(Router.route, "home", "and this one is the page's")
     }
