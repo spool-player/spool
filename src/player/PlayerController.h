@@ -294,6 +294,12 @@ public:
     void setMediaSegments(const QString& itemId, const std::vector<MediaSegment>& segments);
     void setAutoSkipSegments(bool intro, bool credits);
     void setGroupPlaybackActive(bool active);
+    // Whether a pause is the group's, which waits for its members and goes on
+    // by itself.
+    void setGroupHold(std::function<bool()> held)
+    {
+        m_groupHold = std::move(held);
+    }
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE bool forwardMpvKey(int key, int modifiers, const QString& text, bool pressed, bool repeat);
     Q_INVOKABLE void releaseMpvKeys();
@@ -786,6 +792,7 @@ private:
     QSslCertificate m_sessionTrustCertificate;
     bool m_networkQueryPending = false;
     double m_networkBufferSeconds = 0;
+    double m_demuxedUntilSeconds = 0;
     qint64 m_transportEpoch = 0; // curl-transport-control playback epoch, per load
     struct PendingTransportLoad {
         quint64 coreGeneration;
@@ -977,6 +984,7 @@ private:
     std::optional<MediaSegmentTracker::Action> m_segmentPrompt;
     std::optional<double> m_segmentSeekFrom;
     bool m_groupPlaybackActive = false;
+    std::function<bool()> m_groupHold;
 };
 
 } // namespace Spool

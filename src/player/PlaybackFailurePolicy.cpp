@@ -14,29 +14,23 @@ namespace {
     constexpr qint64 kStallTimeoutMs = 60'000;
     constexpr qint64 kMaxTickGapMs = 5'000;
     constexpr double kPositionAdvanceSeconds = 0.05;
-    constexpr double kCacheGrowthSeconds = 1.0;
 } // namespace
 
-bool PlaybackFailurePolicy::StreamStall::update(
-    qint64 nowMs, bool active, bool waiting, double positionSeconds, double cacheSeconds)
+bool PlaybackFailurePolicy::StreamStall::update(qint64 nowMs, bool waiting, double positionSeconds, double reached)
 {
-    if (!active || !waiting) {
+    if (!waiting) {
         m_sinceMs = -1;
         return false;
     }
-    const double pos = std::isfinite(positionSeconds) && positionSeconds > 0.0 ? positionSeconds : 0.0;
-    const double end = pos + (std::isfinite(cacheSeconds) && cacheSeconds > 0.0 ? cacheSeconds : 0.0);
-    if (m_sinceMs < 0 || nowMs < m_lastTickMs || nowMs - m_lastTickMs > kMaxTickGapMs
-        || std::abs(pos - m_anchorPosition) >= kPositionAdvanceSeconds) {
-        m_sinceMs = m_lastTickMs = nowMs;
-        m_anchorPosition = pos;
-        m_furthestEnd = end;
-        return false;
-    }
+    // Data short of the position belongs to a seek back, and may still end
+    // before what had been read ahead of it.
+    const bool arrived = reached > m_reached || (reached < positionSeconds && reached != m_reached);
+    const bool asleep = nowMs < m_lastTickMs || nowMs - m_lastTickMs > kMaxTickGapMs;
     m_lastTickMs = nowMs;
-    if (end >= m_furthestEnd + kCacheGrowthSeconds) {
-        m_furthestEnd = end;
+    if (m_sinceMs < 0 || asleep || arrived || std::abs(positionSeconds - m_position) >= kPositionAdvanceSeconds) {
         m_sinceMs = nowMs;
+        m_position = positionSeconds;
+        m_reached = reached;
         return false;
     }
     return nowMs - m_sinceMs >= kStallTimeoutMs;

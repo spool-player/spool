@@ -190,6 +190,16 @@ struct PlayerControllerTestAccess {
         player.checkBrokenStream();
     }
 
+    static double demuxedUntil(PlayerController& player)
+    {
+        return player.m_demuxedUntilSeconds;
+    }
+
+    static bool watchesTheNetwork(PlayerController& player)
+    {
+        return player.m_networkTimer.isActive();
+    }
+
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runSavedLevels(NativeAppWindow& window);
@@ -1594,7 +1604,8 @@ struct FaultyOrigin {
             return;
         if (mode == Mode::KeepBreaking || (mode == Mode::BreakOnce && breaks == 0)) {
             ++breaks;
-            const qint64 chunk = qMin<qint64>(512, end - first);
+            // Too little for a packet: it answers each time, and nothing new comes of it.
+            const qint64 chunk = qMin<qint64>(1, end - first);
             if (chunk > 0)
                 socket->write(body.mid(first, chunk));
             if (mode == Mode::KeepBreaking) {
@@ -2058,6 +2069,167 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
         require(failedMessage == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage) && !player.sessionActive(),
             "cache-pause=no standstill still ends with a word at 60 s");
         player.teardownMpv();
+    }
+}
+
+// Spool gives up on silence, not on slowness: an index that takes minutes to
+// come in and an exact seek far from its keyframe go on for as long as data
+// arrives, and end 60 s after the last of it.
+void arrivingDataKeepsAStartAndASeekAlive(const QString& directory, NativeAppWindow& window)
+{
+    constexpr qint64 second = 8000 * 2 * 6;
+    const QString wavPath = QUrl(audioSession(directory, QStringLiteral("alive-base"), 40, 6).url).toLocalFile();
+    QTemporaryDir farKeyframes;
+    require(farKeyframes.isValid(), "far keyframe config dir");
+    QFile conf(farKeyframes.filePath(QStringLiteral("mpv.conf")));
+    // Every exact seek decodes its way through the 20 s before the target.
+    require(conf.open(QIODevice::WriteOnly) && conf.write("ao=null\nhr-seek-demuxer-offset=20\n") > 0,
+        "write far keyframe config");
+    conf.close();
+    struct Watched {
+        PlayerController player;
+        qint64 clockMs = 10'000;
+        QString failed;
+        Watched(NativeAppWindow& window, const QString& config)
+            : player(&window, nullptr, nullptr, {})
+        {
+            player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, config });
+            PlayerControllerTestAccess::setStallClock(player, [this] { return clockMs; });
+            QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
+                [this](
+                    const QString&, qint64, const QString& message, bool, std::optional<bool>) { failed = message; });
+        }
+        void pass(int seconds)
+        {
+            for (int s = 0; s < seconds && player.sessionActive(); ++s) {
+                clockMs += 1000;
+                PlayerControllerTestAccess::tickBrokenStream(player);
+            }
+        }
+        bool goesOn() const
+        {
+            return failed.isEmpty() && player.sessionActive();
+        }
+        bool gaveUp() const
+        {
+            return failed == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage) && !player.sessionActive();
+        }
+    };
+    const auto session = [&](FaultyOrigin& origin, const QString& id) {
+        PlaybackSession session = audioSession(directory, id, 40, 6);
+        session.itemId = id;
+        session.url = QStringLiteral("http://127.0.0.1:%1/film.wav").arg(origin.server.serverPort());
+        session.runtimeTicks = 400'000'000;
+        session.sourceBitrate = second * 8;
+        return session;
+    };
+
+    const auto demuxedUntil = PlayerControllerTestAccess::demuxedUntil;
+
+    // Before the file is open. FFmpeg says nothing about what it receives there,
+    // and ends a silent start itself.
+    for (const bool optimized : { true, false }) {
+        FaultyOrigin origin(wavPath);
+        Watched w(window, directory);
+        w.player.setThreadedStreaming(optimized);
+        w.player.play(session(origin, QStringLiteral("slow-index-%1").arg(optimized)));
+        waitUntil([&] { return !origin.replies.isEmpty(); }, "the start of the film is asked for");
+        for (int step = 1; step <= 12; ++step) {
+            origin.send(step * 40);
+            if (optimized)
+                waitUntil(
+                    [&] {
+                        PlayerControllerTestAccess::pollNetwork(w.player);
+                        return w.player.networkMetrics().value(QStringLiteral("ordered-available-bytes")).toLongLong()
+                            >= step * 40;
+                    },
+                    "a little more of the index arrives");
+            w.pass(10);
+            require(w.goesOn(), "a start goes on while its index still comes in");
+        }
+        require(!w.player.fileLoaded(), "two minutes on, the film is still opening");
+        w.pass(49);
+        require(w.goesOn(), "59 s of silence are no end");
+        w.pass(2);
+        require(optimized ? w.gaveUp() : w.goesOn(), "a start ends 60 s after the last data seen");
+        w.player.stop();
+        w.player.teardownMpv();
+    }
+
+    // An exact seek: the decoder takes every packet as it comes, so nothing
+    // gathers in the cache and the position stays until the target is reached.
+    for (const bool optimized : { true, false }) {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        Watched w(window, farKeyframes.path());
+        w.player.setThreadedStreaming(optimized);
+        w.player.play(session(origin, QStringLiteral("far-seek-%1").arg(optimized)));
+        waitUntil([&] { return w.player.positionSeconds() > 0.4; }, "the film plays before the seek");
+        w.player.seek(35);
+        for (int step = 1; step <= 12; ++step) {
+            const double before = demuxedUntil(w.player);
+            origin.send((15 + step) * second);
+            waitUntil(
+                [&] {
+                    const double end = demuxedUntil(w.player);
+                    return end > 14 && end > before;
+                },
+                "the stretch before the target comes in");
+            w.pass(10);
+            require(w.goesOn(), "an exact seek goes on while its data comes in");
+        }
+        require(w.player.seeking(), "two minutes on, the seek is still on its way");
+        w.pass(49);
+        require(w.goesOn(), "59 s of silence do not end a seek");
+        w.pass(2);
+        require(w.gaveUp(), "a seek ends 60 s after the last data");
+        w.player.teardownMpv();
+    }
+
+    // Seeking back leaves the old, later end of the cache behind.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        Watched w(window, farKeyframes.path());
+        PlaybackSession late = session(origin, QStringLiteral("back-seek"));
+        late.startTimeTicks = 390'000'000;
+        origin.send(origin.body.size());
+        w.player.play(late);
+        waitUntil([&] { return w.player.positionSeconds() > 39.1; }, "the end of the film plays");
+        origin.available = 0;
+        w.player.seek(30);
+        // Short of what is still cached from the start at 39 s.
+        for (int step = 1; step <= 8; ++step) {
+            const double before = demuxedUntil(w.player);
+            origin.send((10 + step) * second);
+            w.pass(1);
+            waitUntil(
+                [&] {
+                    const double end = demuxedUntil(w.player);
+                    return end > 9 && end < 30 && (before > 30 || end > before);
+                },
+                "the stretch before the earlier target comes in");
+            w.pass(9);
+            require(w.goesOn(), "a seek back goes on while its data comes in");
+        }
+        w.player.stop();
+        w.player.teardownMpv();
+    }
+
+    // Performance logging has no say in whether the stream is watched.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(origin.body.size());
+        Watched w(window, directory);
+        w.player.setThreadedStreaming(false);
+        w.player.setLogStreamingPerformance(true);
+        w.player.play(session(origin, QStringLiteral("logging-off")));
+        waitUntil([&] { return w.player.positionSeconds() > 0.2; }, "the logged film plays");
+        w.player.setLogStreamingPerformance(false);
+        require(PlayerControllerTestAccess::watchesTheNetwork(w.player),
+            "switching the log off mid-film leaves the check for a dead stream on");
+        w.player.stop();
+        w.player.teardownMpv();
     }
 }
 
@@ -4468,6 +4640,7 @@ SPOOL_TEST_MAIN("player-controller")
     localPlaylistLifecycle(directory.path(), window);
     runningOutOfDataStopsPlayback(directory.path(), window);
     brokenStreamsEndWithAWordAndSlowOnesGoOn(directory.path(), window);
+    arrivingDataKeepsAStartAndASeekAlive(directory.path(), window);
     nextEntryForgetsStalls(directory.path(), window);
     unseenEndIsNotAFinishedFilm(directory.path(), window);
     playedEndsAreFinished(directory.path(), window);

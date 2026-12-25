@@ -1337,6 +1337,7 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
     mpv_observe_property(handle, 0, "video-target-params/transfer", MPV_FORMAT_STRING);
     mpv_observe_property(handle, 0, "hwdec-current", MPV_FORMAT_STRING);
     mpv_observe_property(handle, 0, "demuxer-cache-duration", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(handle, 0, "demuxer-cache-time", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "video-bitrate", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "audio-bitrate", MPV_FORMAT_DOUBLE);
     // current-ao is observed once, above: refreshAudioFilterOutputs logs it.
@@ -2112,7 +2113,7 @@ void PlayerController::playSession(
     m_streamingPerformanceSampler.reset();
     m_previousCurlCpuSeconds = -1;
     m_previousCurlWallSeconds = -1;
-    m_networkBufferSeconds = 0;
+    m_networkBufferSeconds = m_demuxedUntilSeconds = 0;
     m_networkVideoBitrate = 0;
     m_networkAudioBitrate = 0;
     m_networkOrigin = localFiles.isEmpty() && m_api ? m_api->mediaOrigin() : QUrl();
@@ -2329,7 +2330,7 @@ void PlayerController::completePlaySessionLoad(
         const char *start[] = { "playlist-play-index", "0", nullptr };
         if (mpv_command(handle, start) < 0)
             failLoad(QStringLiteral("mpv could not start the local playlist."));
-        else if (isHttpUrl(session.url))
+        else
             m_networkTimer.start();
         return;
     }
@@ -2341,8 +2342,7 @@ void PlayerController::completePlaySessionLoad(
             loadFileOptions += ',';
         loadFileOptions += m_levelling.options();
     }
-    if (m_sessionThreadedStreaming || m_logStreamingPerformance || isHttpUrl(session.url))
-        m_networkTimer.start();
+    m_networkTimer.start();
     QByteArrayList loadCommand { QByteArrayLiteral("loadfile"), urlBytes, QByteArrayLiteral("replace"),
         QByteArrayLiteral("-1") };
     if (!loadFileOptions.isEmpty())
@@ -4169,10 +4169,6 @@ void PlayerController::setLogStreamingPerformance(bool enabled)
     m_streamingPerformanceMetrics.clear();
     m_previousCurlCpuSeconds = -1;
     m_previousCurlWallSeconds = -1;
-    if (m_sessionActive && enabled)
-        m_networkTimer.start();
-    else if (!m_sessionThreadedStreaming)
-        m_networkTimer.stop();
 }
 
 void PlayerController::setMpvConfigPolicy(const MpvConfigPolicy& policy)
@@ -4212,16 +4208,25 @@ void PlayerController::checkBrokenStream()
 {
     if (!m_sessionActive)
         return;
-    const bool active = !m_session.live && isHttpUrl(m_session.url) && !m_paused
-        && !(mpvPauseRequestPending() && m_pauseCommandTarget) && !m_scrubbing
+    const bool paused = m_paused || (mpvPauseRequestPending() && m_pauseCommandTarget);
+    // What the group calls not ready, and holds everybody for.
+    const bool holdsTheGroup = (!m_fileLoaded || m_buffering || m_seeking) && m_groupHold && m_groupHold();
+    const bool waiting = paused
+        ? holdsTheGroup
+        : !m_fileLoaded || !m_seekDispatchReady || m_buffering || m_seeking || m_networkBufferSeconds < 1.0;
+    // Until the file is open there is no demuxer to ask, only the bytes our
+    // transport puts in order. FFmpeg, which opens the file without it, tells
+    // nothing, and gives up on a silent server by itself.
+    const bool told = m_fileLoaded || m_networkMetrics.value(QStringLiteral("active-streams")).toInt() > 0;
+    const double reached = m_fileLoaded ? m_demuxedUntilSeconds
+                                        : m_networkMetrics.value(QStringLiteral("ordered-available-bytes")).toDouble();
+    const bool watched = !m_session.live && isHttpUrl(m_session.url) && !m_scrubbing && told
         && QGuiApplication::applicationState() > Qt::ApplicationHidden;
-    const bool waiting
-        = !m_fileLoaded || !m_seekDispatchReady || m_buffering || m_seeking || m_networkBufferSeconds < 1.0;
-    if (!m_streamStall.update(m_stallClock ? m_stallClock() : QDeadlineTimer::current().deadline(), active, waiting,
-            m_positionTracker.confirmedPosition(), m_networkBufferSeconds))
+    if (!m_streamStall.update(m_stallClock ? m_stallClock() : QDeadlineTimer::current().deadline(), watched && waiting,
+            m_positionTracker.confirmedPosition(), reached))
         return;
     qWarning() << "player: stream stopped coming through pos=" << m_positionTracker.confirmedPosition()
-               << "cache=" << m_networkBufferSeconds;
+               << "fileLoaded=" << m_fileLoaded << "reached=" << reached;
     failLoad(QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage));
 }
 
@@ -4647,6 +4652,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             m_mpvLifecycle.completeFileLoad();
             qInfo() << "player: file loaded";
             m_fileLoaded = true;
+            m_streamStall.reset();
             // Its sound may stall before the restart that asks otherwise.
             if (m_picture == Picture::Retried)
                 checkPicture();
@@ -5036,19 +5042,21 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             });
             break;
         }
-        if ((strcmp(property->name, "demuxer-cache-duration") == 0 || strcmp(property->name, "video-bitrate") == 0
-                || strcmp(property->name, "audio-bitrate") == 0)
+        if ((strcmp(property->name, "demuxer-cache-duration") == 0 || strcmp(property->name, "demuxer-cache-time") == 0
+                || strcmp(property->name, "video-bitrate") == 0 || strcmp(property->name, "audio-bitrate") == 0)
             && property->format == MPV_FORMAT_DOUBLE) {
             const double value = *static_cast<double *>(property->data);
             const QByteArray name(property->name);
             postMpvEvent(generation, [this, name, value] {
                 if (!std::isfinite(value) || value < 0)
                     return;
-                if (name == "demuxer-cache-duration")
+                if (name == "demuxer-cache-time")
+                    m_demuxedUntilSeconds = value;
+                else if (name == "demuxer-cache-duration")
                     m_networkBufferSeconds = value;
                 else if (name == "video-bitrate")
                     m_networkVideoBitrate = value;
-                else
+                else if (name == "audio-bitrate")
                     m_networkAudioBitrate = value;
             });
             break;

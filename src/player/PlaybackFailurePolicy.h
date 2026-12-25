@@ -10,16 +10,18 @@ public:
     enum class FileEnd { Stopped, Failed, Completed, Interrupted };
     static constexpr const char *kBrokenStreamMessage = "The stream stopped coming through.";
 
+    // A minute in which nothing new came in while playback waited for it.
     struct StreamStall {
         void reset()
         {
             m_sinceMs = -1;
         }
-        bool update(qint64 nowMs, bool active, bool waiting, double positionSeconds, double cacheSeconds);
+        // `reached`: how far the data goes, whatever that is counted in.
+        bool update(qint64 nowMs, bool waiting, double positionSeconds, double reached);
 
     private:
         qint64 m_sinceMs = -1, m_lastTickMs = -1;
-        double m_anchorPosition = 0.0, m_furthestEnd = 0.0;
+        double m_position = 0.0, m_reached = 0.0;
     };
 
     // mpv reports a clean end of file whenever the demuxer runs out of data,
