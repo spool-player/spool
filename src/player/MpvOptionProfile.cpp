@@ -930,7 +930,9 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferenc
         { "sub-font-size", scaled(SubtitleTextStyle::fontSize) },
         { "sub-scale-by-window", "yes" },
         { "sub-scale-with-window", "yes" },
-        { "sub-ass-scale-with-window", mpvBool(!compactViewport) },
+        // mpv sizes styled ASS by the window or by the picture, nothing between.
+        // Near 16:9 the window is the closer of the two.
+        { "sub-ass-scale-with-window", mpvBool(viewportScale >= 0.8) },
         { "sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) },
         { "sub-gauss", "0.0" },
         { "sub-sdf-softness", bitmapSoftness },

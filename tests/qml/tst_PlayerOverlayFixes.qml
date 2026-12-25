@@ -2422,6 +2422,18 @@ TestCase {
         overlay.controlsVisible = false
         waitForRendering(overlay)
         compare(player.subtitleBottomClearance, 0, "hiding controls restores resting subtitle position")
+
+        overlay.controlsVisible = true
+        verify(player.subtitleBottomClearance > 150)
+        overlay.visible = false
+        compare(player.subtitleBottomClearance, 0, "leaving the player takes the lift along")
+        overlay.visible = true
+        verify(player.subtitleBottomClearance > 150, "the next film starts with its controls up")
+        const wasTv = Platform.isTV
+        Platform.isTV = true
+        const onTv = player.subtitleBottomClearance
+        Platform.isTV = wasTv
+        compare(onTv, 0, "a television leaves its subtitles where they are")
     }
 
     function test_restingPointerDoesNotHighlightControlsWhilePanelIsOpen() {

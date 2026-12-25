@@ -1821,6 +1821,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     const bool embeddedVideoOutput = needsVideoSurface && embeddedVideo;
     const bool embeddedChanged = std::exchange(m_embeddedVideoOutput, embeddedVideoOutput) != embeddedVideoOutput;
     m_activeUserMpvConfig = userConfig;
+    m_appliedSubtitleViewport = adopted ? adopted->subtitleViewport : SubtitleViewport {};
     m_appliedRequestHeaders.clear();
     const quint64 generation = ++m_mpvEventGeneration;
     if (!m_mpvLifecycle.adopt(
@@ -2231,11 +2232,11 @@ void PlayerController::completePlaySessionLoad(
             && adopted->toneMappingVisualization == m_toneMappingVisualizationEnabled.load()
             && adopted->audioDelayMs == effectiveAudioDelayMs() && adopted->subtitleDelayMs == m_subtitleDelayMs.load()
             && qFuzzyCompare(adopted->playbackSpeed + 1.0, effectivePlaybackSpeed() + 1.0)
-            && adopted->subtitlePreferences == m_subtitlePreferences && adopted->subtitleViewport == subtitleViewport()
+            && adopted->subtitlePreferences == m_subtitlePreferences
             && adopted->subtitlesEnabled == m_tracks.subtitlesEnabled() && adopted->hdrPlayback == m_hdrPlayback;
         if (!runtimeMatches && !applyMpvRuntimeOptions(MpvOptionApplyMode::Runtime, handle))
             return failLoad(QStringLiteral("libmpv rejected the playback settings."));
-        m_appliedSubtitleViewport = subtitleViewport();
+        updateSubtitleViewport();
     }
 
     if (pictureModeAvailable() && m_pictureMode != QLatin1String("fit"))
@@ -3969,11 +3970,11 @@ void PlayerController::previewSubtitlePreferences(const SubtitlePreferences& pre
 
 SubtitleViewport PlayerController::subtitleViewport() const
 {
-    // Image subtitles keep their resting position even while controls are up.
-    const int clearance = m_imageSubtitle ? 0 : m_subtitleBottomClearance;
-    if (!m_window)
-        return { 0, 0, clearance };
-    return { m_window->width(), m_window->height(), clearance };
+    // A personal mpv.conf keeps its own size and place.
+    if (!m_window || usesUserMpvConfig())
+        return {};
+    // Image subtitles stay where the film has them, also behind the controls.
+    return { m_window->width(), m_window->height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance };
 }
 
 void PlayerController::setSubtitleBottomClearance(int clearancePx)

@@ -937,7 +937,8 @@ SPOOL_TEST_MAIN("mpv-option-profile")
                 (QByteArray("sub-scale must stay untouched for PGS on ") + c.name).constData());
             require(valueFor(opts, "sub-scale-by-window") == "yes" && valueFor(opts, "sub-scale-with-window") == "yes",
                 (QByteArray("window scaling flags stay consistent on ") + c.name).constData());
-            require(valueFor(opts, "sub-ass-scale-with-window") == (c.compact ? "no" : "yes"),
+            // mpv offers styled ASS only the window's height or the picture's.
+            require(valueFor(opts, "sub-ass-scale-with-window") == (scale < 0.8 ? "no" : "yes"),
                 (QByteArray("ASS window scaling flag mismatch on ") + c.name).constData());
             if (!c.compact)
                 require(scale == 1.0 && valueFor(opts, "sub-font-size") == "55",
