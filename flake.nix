@@ -667,6 +667,8 @@
         export QT_PLUGIN_PATH="${pkgs.lib.makeSearchPath pkgs.spoolQt6.qtbase.qtPluginPrefix (nativeQtPackages pkgs)}"
         export QML_IMPORT_PATH="${pkgs.lib.makeSearchPath pkgs.spoolQt6.qtbase.qtQmlPrefix (nativeQtPackages pkgs)}"
         export QML2_IMPORT_PATH="$QML_IMPORT_PATH"
+        # Nixpkgs Qt also consults this after the test launcher unsets QML_IMPORT_PATH.
+        export NIXPKGS_QT6_QML_IMPORT_PATH="$QML_IMPORT_PATH"
         export SPOOL_QT_CMAKE_DIR="${pkgs.spoolQt6.qtbase}/lib/cmake/Qt6"
         native_qt_cmake_path="${pkgs.spoolQt6.qtbase}:${pkgs.spoolQt6.qtdeclarative}:${pkgs.spoolQt6.qtsvg}:${pkgs.spoolQt6.qttools}:${pkgs.spoolQt6.qtwebsockets}:${pkgs.spoolQt6.qtshadertools}"
         export CMAKE_PREFIX_PATH="$native_qt_cmake_path''${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
