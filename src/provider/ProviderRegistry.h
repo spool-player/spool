@@ -316,6 +316,7 @@ signals:
     void capabilitiesChanged(const QString& accountId);
     void networkConsentChanged();
     void sourceStarted(Spool::Provider *provider);
+    void catalogueRead(const QString& accountId);
     void sourceStopped(const QString& accountId);
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
     void activationConfigurationChanged(const QString& accountId);
@@ -356,6 +357,7 @@ private:
         QVariantMap setupConfiguration;
         bool enableOnCommit = false;
         QVariantMap declaredCapabilities;
+        bool pastPlays = false;
         QVariantMap capabilities;
         QHash<QString, quint64> capabilityRevisions;
         QHash<quint64, CapabilityCall> capabilityCalls;

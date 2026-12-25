@@ -870,4 +870,39 @@ TestCase {
             wait(0)
         }
     }
+
+    function test_openPhoneShowsTwoColumnsOfChannels() {
+        const size = {
+            width: 850,
+            height: 760,
+            touch: false
+        }
+        openGuide(size)
+        const list = findChild(page, "liveTvChannelList")
+        page.tab = "channels"
+        const second = () => list.itemAtIndex(1)
+        tryVerify(() => second() && second().x === 0 && second().y > 0, 5000, "a desktop keeps one column")
+        size.touch = true
+        Screens.applySize(ThemeModule.Metrics, size)
+        tryVerify(() => second() && second().x > page.width / 3 && second().y === list.itemAtIndex(0).y)
+        const edge = second().mapToItem(page, second().width, 0).x
+        verify(Math.abs(edge - (page.width - ThemeModule.Metrics.pageMarginPx)) <= 2,
+               "the right column ends with the page")
+
+        ThemeModule.Metrics.keyboardFocusActive = true
+        page.focusEntry()
+        compare(list.currentIndex, 0)
+        press(Qt.Key_Right)
+        press(Qt.Key_Right)
+        compare(list.currentIndex, 1, "Right stays in its row")
+        press(Qt.Key_Down)
+        compare(list.currentIndex, 3)
+        press(Qt.Key_Left)
+        press(Qt.Key_Left)
+        compare(list.currentIndex, 2, "Left stays in its row")
+        press(Qt.Key_Right)
+        press(Qt.Key_Up)
+        press(Qt.Key_Up)
+        verify(findChild(page, "liveTvChannelsTab").activeFocus)
+    }
 }

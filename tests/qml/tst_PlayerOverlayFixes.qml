@@ -6,6 +6,7 @@ import "../../qml/shell" as Shell
 import "../../qml/theme" as ThemeModule
 import "qrc:/qt/qml/Spool/qml/theme" as PlayerTheme
 import "SurfaceTestUtils.js" as Utils
+import "ScreenshotUtils.js" as Screens
 
 TestCase {
     id: testCase
@@ -716,8 +717,9 @@ TestCase {
         const list = Utils.find(overlay, it => it.objectName === "chapterList")
         tryVerify(() => list.activeFocus)
         list.currentIndex = 2
+        capabilities.streamQuality = true
         overlay.openMenu("debug")
-        overlay.openMenu("quality")
+        chooseSetting(overlay, "quality")
         overlay.closeMenu()
         tryVerify(() => list.activeFocus)
         compare(list.currentIndex, 2)
@@ -1841,6 +1843,8 @@ TestCase {
             const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
             tryVerify(() => menu.itemAtIndex(3) !== null)
             waitForRendering(menu)
+            // On its way up, Go is still below the edge.
+            tryCompare(findChild(overlay, "playerOptionMenu"), "sheetOffset", 0)
             const go = menu.itemAtIndex(3)
             verify(go.y + go.height <= menu.contentY + menu.height + 1, "Go fits without scrolling")
             const plus = findChild(menu.itemAtIndex(1), "menuRowStepperIncrease")
@@ -2474,5 +2478,274 @@ TestCase {
         } finally {
             Metrics.pointerActive = previousPointer
         }
+    }
+
+    function test_backLeavesOneMenuLevel_data() {
+        return [
+                    {
+                        tag: "sleep timer"
+                    },
+                    {
+                        tag: "quality, opened over Chapters"
+                    }
+                ]
+    }
+
+    function test_backLeavesOneMenuLevel(data) {
+        const action = data.tag === "sleep timer" ? "sleep" : "quality"
+        capabilities.streamQuality = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        if (action === "quality")
+            overlay.openChaptersPanel()
+        overlay.openMenu("debug")
+        const row = overlay.debugOptions.findIndex(o => o.action === action)
+        verify(row >= 0)
+        overlay.activateMenuItem(row)
+        compare(overlay.menuKind, action)
+        overlay.back()
+        compare(overlay.menuKind, "debug")
+        tryCompare(Utils.list(findChild(overlay, "playerOptionMenu")), "currentIndex", row)
+        overlay.back()
+        compare(overlay.menuKind, "")
+        compare(overlay.chaptersPanelVisible, action === "quality")
+    }
+
+    QtObject {
+        id: noProviders
+        property var accounts: []
+    }
+
+    function chooseSetting(overlay, action) {
+        const row = overlay.debugOptions.findIndex(option => option.action === action)
+        verify(row >= 0, action)
+        overlay.activateMenuItem(row)
+        compare(overlay.menuKind, action)
+    }
+
+    function test_backForgetsAMenuThatWasLeft() {
+        capabilities.groupPlayback = true
+        SurfaceFixture.install("Providers", noProviders)
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.openMenu("debug")
+        chooseSetting(overlay, "sleep")
+        overlay.activateMenuItem(1)
+        compare(overlay.menuKind, "")
+        overlay.openSyncPlayMenu()
+        verify(overlay.isMenuOpen())
+        overlay.back()
+        compare(overlay.menuKind, "", "Watch together was not opened from the settings")
+        verify(!overlay.isMenuOpen())
+    }
+
+    function test_backFindsTheRowAfterAFold() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.openMenu("debug")
+        const rows = overlay.debugOptions.length
+        chooseSetting(overlay, "repeat")
+        testCase.width = 330
+        tryVerify(() => overlay.debugOptions.length > rows)
+        overlay.back()
+        const list = Utils.list(findChild(overlay, "playerOptionMenu"))
+        tryVerify(() => overlay.debugOptions[list.currentIndex]?.action === "repeat")
+    }
+
+    function test_backKeepsTheChosenChapter() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.openChaptersPanel(2)
+        const list = findChild(overlay, "chapterList")
+        tryCompare(list, "currentIndex", 2)
+        overlay.openMenu("debug")
+        chooseSetting(overlay, "sleep")
+        overlay.back()
+        overlay.back()
+        verify(overlay.chaptersPanelVisible)
+        tryCompare(list, "currentIndex", 2)
+    }
+
+    // Both theme singletons: this file's own and the one behind the player.
+    function onTouchScreen(width, height, check) {
+        const previousTouch = Platform.touchscreen
+        const themes = [ThemeModule.Metrics, PlayerTheme.Metrics]
+        const before = themes.map(metrics => ({
+            width: metrics.viewportWidth,
+            height: metrics.viewportHeight,
+            touch: false
+        }))
+        try {
+            Platform.touchscreen = true
+            testCase.width = width
+            testCase.height = height
+            for (const metrics of themes)
+                Screens.applySize(metrics, {
+                                      width: width,
+                                      height: height,
+                                      touch: true
+                                  })
+            check(themes)
+        } finally {
+            Platform.touchscreen = previousTouch
+            themes.forEach((metrics, index) => Screens.applySize(metrics, before[index]))
+        }
+    }
+
+    Component {
+        id: insetOverlayComponent
+        Pages.PlayerOverlayPage {
+            width: testCase.width
+            height: testCase.height
+            SafeArea.additionalMargins.right: 60
+        }
+    }
+
+    // A camera beside the picture took its room twice from the controls.
+    function test_controlsReachThePanelBesideACamera() {
+        onTouchScreen(1000, 760, () => {
+            const overlay = createTemporaryObject(insetOverlayComponent, testCase)
+            const hud = findChild(overlay, "playerHud")
+            for (const panel of [["queuePanelSurface", () => overlay.openQueuePanel()], ["playerOptionMenu", ()
+                                                                                         => overlay.openMenu(
+                                                                                                "debug")]]) {
+                panel[1]()
+                const surface = Utils.find(overlay, it => it.objectName === panel[0] && it.visible)
+                tryVerify(() => {
+                    const gap = rectIn(surface, overlay).x - rectIn(hud, overlay).right
+                    return gap >= 0 && gap <= overlay.dp(20) + 2
+                }, 5000, panel[0])
+            }
+        })
+    }
+
+    function test_settingsFitWhereItIsTight_data() {
+        return [
+                    {
+                        tag: "phone on its side",
+                        width: 915,
+                        height: 412
+                    },
+                    {
+                        tag: "unfolded, upright",
+                        width: 760,
+                        height: 850
+                    }
+                ]
+    }
+
+    function test_settingsFitWhereItIsTight(data) {
+        onTouchScreen(data.width, data.height, () => {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            overlay.openMenu("debug")
+            const menu = findChild(overlay, "playerOptionMenu")
+            const list = Utils.list(menu)
+            const whole = row => {
+                const item = list.itemAtIndex(row)
+                return item && item.y - list.originY + item.height <= list.height + 1
+            }
+            tryVerify(() => whole(5), 5000, "six rows")
+            for (let row = 0; row < 6; ++row) {
+                const item = list.itemAtIndex(row)
+                verify(!item.stepperStacked, item.label)
+                verify(item.height >= 48)
+            }
+            const close = Utils.find(menu, it => it.objectName === "panelCloseButton" && it.visible)
+            verify(close && close.width >= 48 && close.height >= 48)
+            mouseClick(close)
+            compare(overlay.menuKind, "")
+        })
+    }
+
+    function test_sheetsLeaveThePictureUntilPulledUp() {
+        onTouchScreen(412, 915, () => {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            overlay.openChaptersPanel()
+            const chapters = findChild(overlay, "chaptersPanelSurface")
+            const list = findChild(overlay, "chapterList")
+            tryVerify(() => chapters.pulled === 0 && list.height > 0 && list.height >= list.contentHeight - 1)
+            verify(chapters.height < testCase.height * 0.5, "three chapters")
+            compare(Math.round(rectIn(chapters, overlay).bottom), testCase.height)
+
+            const many = []
+            for (let i = 0; i < 30; ++i)
+                many.push({
+                              "title": "Chapter " + i,
+                              "start": i
+                          })
+            player.chapters = many
+            tryVerify(() => Math.abs(chapters.height - testCase.height * 0.6) < 2)
+            const top = rectIn(chapters, overlay).y
+            mouseDrag(overlay, 200, top + 12, 0, -160, Qt.LeftButton, Qt.NoModifier, 20)
+            tryVerify(() => Math.abs(chapters.height - testCase.height * 0.85) < 2, 5000, "pulled up")
+            compare(Math.round(rectIn(chapters, overlay).bottom), testCase.height)
+
+            overlay.openMenu("debug")
+            const menu = findChild(overlay, "playerOptionMenu")
+            tryVerify(() => menu.sheetOffset === 0 && Math.abs(menu.height - testCase.height * 0.6) < 2)
+            const touch = touchEvent(overlay)
+            const y = menu.mapToItem(overlay, 0, 0).y + 12
+            touch.press(0, overlay, 200, y).commit()
+            for (let step = 1; step <= 8; ++step) {
+                wait(16)
+                touch.move(0, overlay, 200, y - step * 20).commit()
+            }
+            touch.release(0, overlay, 200, y - 160).commit()
+            tryVerify(() => Math.abs(menu.height - testCase.height * 0.85) < 2, 5000, "pulled up")
+            compare(overlay.menuKind, "debug")
+        })
+    }
+
+    function test_panelsBelongToTheEdgeUnderAFinger_data() {
+        return [
+                    {
+                        tag: "unfolded",
+                        width: 850,
+                        height: 760,
+                        sheet: false
+                    },
+                    {
+                        tag: "phone on its side",
+                        width: 915,
+                        height: 412,
+                        sheet: false
+                    },
+                    {
+                        tag: "phone",
+                        width: 412,
+                        height: 915,
+                        sheet: true
+                    }
+                ]
+    }
+
+    function test_panelsBelongToTheEdgeUnderAFinger(data) {
+        onTouchScreen(data.width, data.height, themes => {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            for (const panel of [["queuePanelSurface", () => overlay.openQueuePanel()], ["chaptersPanelSurface", ()
+                                                                                         => overlay.openChaptersPanel()],
+                                 ["playerOptionMenu", () => overlay.openMenu("debug")]]) {
+                panel[1]()
+                const surface = Utils.find(overlay, it => it.objectName === panel[0] && it.visible)
+                verify(surface, panel[0])
+                tryVerify(() => {
+                    const area = rectIn(surface, overlay)
+                    return Math.round(area.x + area.width) === data.width && Math.round(area.y + area.height)
+                            === data.height && (data.sheet ? Math.round(area.x) === 0 && area.y > 0 : Math.round(
+                                                                 area.y) === 0 && area.x > data.width / 2)
+                }, 5000, panel[0])
+            }
+            overlay.back()
+            compare(overlay.menuKind, "")
+            verify(overlay.chaptersPanelVisible, "the menu came from Chapters")
+            overlay.back()
+            let gear = null
+            tryVerify(() => {
+                gear = Utils.find(overlay, it => it.objectName === "playerSettingsButton" && it.visible)
+                return gear !== null
+            })
+            overlay.focusZone = "actions"
+            overlay.actionIndex = gear.globalIndex
+            verify(overlay.controlsVisible && !gear.emphasized, "no ring after a tap")
+            for (const metrics of themes)
+                metrics.keyboardFocusActive = true
+            verify(gear.emphasized)
+        })
     }
 }

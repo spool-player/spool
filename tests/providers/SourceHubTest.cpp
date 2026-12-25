@@ -239,8 +239,10 @@ SPOOL_TEST_MAIN("source-hub")
 #endif
     const QVariantMap friendlyOrigin = hub.originOf(hub.scoped(remote, QStringLiteral("lib")));
     require(friendlyOrigin.value(QStringLiteral("serverName")).toString() == QStringLiteral("Family Media")
-            && friendlyOrigin.value(QStringLiteral("address")).toString() == QStringLiteral("family.example:8096"),
-        "descriptive server names survive while addresses omit private URL paths");
+            && friendlyOrigin.value(QStringLiteral("address")).toString() == QStringLiteral("family.example:8096")
+            && !friendlyOrigin.value(QStringLiteral("duplicateServer")).toBool(),
+        "descriptive server names survive while addresses omit private URL paths and unique servers are not "
+        "duplicates");
 
     const auto latest = QCoro::waitFor(hub.fetchLatestItems({}, 6));
     require(latest.size() == 6, "a merged row honours its limit");
@@ -695,8 +697,10 @@ SPOOL_TEST_MAIN("source-hub")
             rightVariants, { { QStringLiteral("fallback-copy"), 1500 } });
         for (const QString& account : { first, second }) {
             const QVariantMap origin = identityHub.originOf(identityHub.scoped(account, QStringLiteral("lib")));
-            require(origin.value(QStringLiteral("serverName")).toString() == QStringLiteral("media.example:32400"),
-                "machine IDs and generic names display the usable host and port, never username or secrets");
+            require(origin.value(QStringLiteral("serverName")).toString() == QStringLiteral("media.example:32400")
+                    && origin.value(QStringLiteral("duplicateServer")).toBool()
+                    && !origin.value(QStringLiteral("userName")).toString().isEmpty(),
+                "machine IDs and generic names display the usable host and port, and duplicate servers flag userName");
             const QString named = identityHub.sourceNameOf(identityHub.scoped(account, QStringLiteral("lib")));
             require(!named.isEmpty() && !named.contains(QStringLiteral("media")) && !named.contains(QLatin1Char(':')),
                 "why something can't play names the provider instead, never an address");

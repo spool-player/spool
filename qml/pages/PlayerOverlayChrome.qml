@@ -247,6 +247,7 @@ Item {
         id: backButton
         objectName: "playerBackButton"
         readonly property bool focused: root.overlay.isControlsActive() && root.overlay.focusZone === "back"
+                                        && Metrics.keyboardFocusActive
         readonly property bool highlighted: focused || (!root.overlay.modalOpen && backHover.hovered
                                                         && Metrics.pointerActive)
         anchors.left: parent.left
@@ -440,12 +441,16 @@ Item {
                                                                     baseSideMargin
         readonly property bool sidePanelOpen: Boolean(root.overlay.sidePanelVisible || root.overlay.queuePanelVisible
                                                       || root.overlay.browsePanelVisible
-                                                      || root.overlay.chaptersPanelVisible)
+                                                      || root.overlay.chaptersPanelVisible || (menuDialog.visible
+                                                                                               && menuDialog.docked))
         readonly property real sidePanelSpace: {
             if (!sidePanelOpen)
                 return 0
+            // Both reach the edge of the screen, past the inset this layer ends at.
+            if (menuDialog.visible)
+                return menuPanel.width - root.anchors.rightMargin
             if (Number(root.overlay.sidePanelOccupiedWidth) > 0)
-                return Number(root.overlay.sidePanelOccupiedWidth)
+                return Number(root.overlay.sidePanelOccupiedWidth) - root.anchors.rightMargin
             return root.overlay.queuePanelVisible || root.overlay.browsePanelVisible ? Number(
                                                                                            root.overlay.queuePanelWidth
                                                                                            || 0) + Metrics.pageMarginPx
@@ -648,10 +653,13 @@ Item {
         z: 50
 
         readonly property bool dropdown: root.overlay.desktopControlsAvailable
+        // Under a finger it stands where the queue does: at the right edge, or
+        // as a sheet on a phone held upright.
+        readonly property bool docked: root.overlay.touchscreenControls && !Metrics.sheetMenus
 
         Rectangle {
             anchors.fill: parent
-            color: menuDialog.dropdown ? "transparent" : Theme.overlayScrim
+            color: menuDialog.dropdown || root.overlay.touchscreenControls ? "transparent" : Theme.overlayScrim
             MouseArea {
                 anchors.fill: parent
                 onClicked: root.overlay.closeMenu()
@@ -745,18 +753,35 @@ Item {
             return Math.min(Metrics.scaled(440), widest)
         }
 
-        Surface {
+        PopupMenuPanel {
             id: menuPanel
             objectName: "playerOptionMenu"
             readonly property int automationRepeatFocusIndex: root.overlay.menuKind === "repeat"
                                                               ? menuList.currentIndex : -1
-            width: Math.min(parent.width - root.dp(32), menuDialog.dropdown ? menuDialog.dropdownDesiredWidth : root.dp(
-                                                                                  660))
-            height: Math.min(menuDialog.dropdown ? menuDialog.dropdownMaxHeight : (parent.height - root.dp(64)),
-                             menuBody.implicitHeight + menuBody.anchors.margins * 2)
+            readonly property real dockedWidth: root.overlay.queuePanelWidth + root.dp(28) + root.anchors.rightMargin
+            open: root.overlay.menuKind.length > 0
+            openHeight: menuBody.implicitHeight + menuBody.anchors.margins * 2
+            // Outside this layer the menu would miss its conversion for HDR.
+            host: root.overlay
+            scroller: menuList
+            sheetShare: 0.6
+            onSheetDismissed: root.overlay.closeMenu()
+            width: menuDialog.docked ? dockedWidth : Math.min(parent.width - root.dp(32), menuDialog.dropdown
+                                                              ? menuDialog.dropdownDesiredWidth : root.dp(660))
+            height: menuDialog.docked ? parent.height + root.anchors.topMargin + root.anchors.bottomMargin : Math.min(
+                                            menuDialog.dropdown ? menuDialog.dropdownMaxHeight : (parent.height
+                                                                                                  - root.dp(64)),
+                                            openHeight)
+            topLeftRadius: menuDialog.docked ? 0 : radius
+            topRightRadius: topLeftRadius
+            bottomLeftRadius: topLeftRadius
+            bottomRightRadius: topLeftRadius
+            border.width: menuDialog.docked ? 0 : 1
             // Centre on the button that opened it rather than hanging off the
             // screen edge, clamped so the panel stays inside a narrow window.
             x: {
+                if (menuDialog.docked)
+                    return parent.width + root.anchors.rightMargin - width
                 if (!menuDialog.dropdown)
                     return (parent.width - width) / 2
                 const button = menuDialog.anchorButton
@@ -766,32 +791,30 @@ Item {
                 return Math.max(root.dp(16), Math.min(centred, parent.width - width - root.dp(16)))
             }
             y: {
-                if (root.overlay.touchscreenControls && Qt.inputMethod.visible)
-                    return 0
+                if (menuDialog.docked)
+                    return -root.anchors.topMargin
                 if (!menuDialog.dropdown)
                     return (parent.height - height) / 2
                 return Math.max(menuDialog.dropdownInset, menuDialog.dropdownBottom - height)
             }
-            elevated: true
-            clip: true
             baseColor: menuDialog.dropdown ? Theme.bgRaised : Theme.bgPanel
-
-            PopupShield {}
 
             ColumnLayout {
                 id: menuBody
                 anchors.fill: parent
-                anchors.margins: menuDialog.dropdown ? root.dp(hud.tightDropdown ? 4 : 10) : root.dp(20)
+                anchors.margins: menuDialog.dropdown ? root.dp(hud.tightDropdown ? 4 : 10) : root.dp(
+                                                           root.overlay.touchscreenControls ? 14 : 20)
+                anchors.topMargin: anchors.margins + (menuDialog.docked ? root.anchors.topMargin : 0)
+                anchors.rightMargin: anchors.margins + (menuDialog.docked ? root.anchors.rightMargin : 0)
+                anchors.bottomMargin: anchors.margins + (menuDialog.docked ? root.anchors.bottomMargin : 0)
                 spacing: menuDialog.dropdown ? root.dp(6) : root.dp(12)
 
-                AppText {
+                PanelHeader {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: visible ? implicitHeight : 0
                     visible: !menuDialog.dropdown
-                    text: root.overlay.menuTitle()
-                    color: Theme.textPrimary
-                    font.pixelSize: Metrics.titleSizePx
-                    font.weight: Font.DemiBold
+                    title: root.overlay.menuTitle()
+                    closeVisible: root.overlay.touchscreenControls
+                    onClosed: root.overlay.closeMenu()
                 }
 
                 AppText {
@@ -808,13 +831,15 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.minimumHeight: 0
-                    Layout.preferredHeight: visible ? Math.min(contentHeight, root.dp(420)) : 0
+                    Layout.preferredHeight: visible ? root.overlay.touchscreenControls ? contentHeight : Math.min(
+                                                                                             contentHeight, root.dp(
+                                                                                                 420)) : 0
                     visible: count > 0
                     model: root.overlay.menuOptions
                     // The list is a focus scope. Focus the row itself to leave its number editor.
                     onCurrentItemChanged: if (root.overlay.menuKind === "goTo")
                                               currentItem?.forceActiveFocus()
-                    onDismissed: root.overlay.closeMenu()
+                    onDismissed: root.overlay.leaveMenu()
                     onAccepted: index => root.overlay.activateMenuItem(index)
 
                     ListScrollBar {
@@ -849,7 +874,8 @@ Item {
                         required property int index
                         required property var modelData
                         readonly property string rowDebugAction: root.overlay.debugAction(index)
-                        width: Math.max(0, menuList.width - (menuScrollBar.visible ? menuScrollBar.width : 0))
+                        width: Math.max(0, menuList.width - (menuScrollBar.visible && !menuScrollBar.touch
+                                                             ? menuScrollBar.width : 0))
                         label: root.overlay.menuLabel(modelData)
                         detail: {
                             const full = root.overlay.menuDetail(index)
@@ -867,7 +893,9 @@ Item {
                         minimumRowHeight: {
                             if (!root.overlay.touchscreenControls)
                                 return Metrics.touchTargetPx
-                            const target = Math.max(48, Metrics.touchTargetPx)
+                            // A phone on its side has room for few rows as it is.
+                            const target = menuDialog.docked && root.overlay.height < 480 ? 48 : Math.max(48,
+                                                                                                          Metrics.touchTargetPx)
                             // Account for MenuRow's vertical pill insets.
                             return stepperVisible ? Math.max(target, root.dp(48)) + Metrics.scaled(8) : target
                         }

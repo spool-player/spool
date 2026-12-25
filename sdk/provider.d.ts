@@ -610,9 +610,10 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     progress?: Operation<{ itemId: string; positionTicks: string }, {}>;
     /** Capability `userState`. Plays the server did not see: oldest first, at most 50. Give one result per
      *  play, in order. 'superseded': the server holds something newer for the item, which must stay.
-     *  'rejected': it will never take this one. Throw when it may work later. After a throw or a lost answer
-     *  the same plays come again: one with an `itemId` and `deviceAt` you have recorded must not count twice. */
-    pastPlays?: Operation<{ plays: PastPlay[] }, { results: ('applied' | 'superseded' | 'rejected')[] }>;
+     *  'rejected': it will never take this one. 'later': try this play again. The other results still count.
+     *  If you throw or time out, Spool keeps this batch and offers the next one. Even after a lost answer,
+     *  a play whose `itemId` and `deviceAt` you have recorded must not count twice. */
+    pastPlays?: Operation<{ plays: PastPlay[] }, { results: ('applied' | 'superseded' | 'rejected' | 'later')[] }>;
 
     /** Manifest `actions` are run here; `pick` shows the picker, then runs again with its result merged in. */
     runItemAction?: Operation<{ action: string; itemId: string; itemType: string; [choice: string]: Value },

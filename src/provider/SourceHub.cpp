@@ -573,6 +573,8 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         }
     });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
+    // Let a library read which also restores the account announce sourceAvailable first.
+    connect(registry, &ProviderRegistry::catalogueRead, this, &SourceHub::catalogueRead, Qt::QueuedConnection);
     // Checked at every start too, for a removal that could not finish.
     const auto updateHomeOwners = [this] {
         if (!m_registry->retainedAccountsKnown())
@@ -941,20 +943,38 @@ QVariantMap SourceHub::originOf(const QString& scopedId) const
     const QString accountId = accountOf(scopedId);
     if (accountId.isEmpty())
         return {};
-    for (const QVariant& value : m_registry->accounts()) {
+    const QVariantList accounts = m_registry->accounts();
+    QVariantMap match;
+    QString matchServer;
+    for (const QVariant& value : accounts) {
         const QVariantMap account = value.toMap();
         if (account.value(QStringLiteral("id")).toString() != accountId)
             continue;
-        const QString provider = account.value(QStringLiteral("providerName")).toString();
-        const QString detail = account.value(QStringLiteral("detail")).toString();
-        const QString address = account.value(QStringLiteral("address")).toString();
-        return { { QStringLiteral("providerName"), provider },
-            { QStringLiteral("iconUrl"), account.value(QStringLiteral("iconUrl")) },
-            { QStringLiteral("serverName"), sourceDisplayName(detail, address, provider) },
-            { QStringLiteral("address"), address },
-            { QStringLiteral("userName"), account.value(QStringLiteral("label")) } };
+        match = account;
+        matchServer = sourceDisplayName(account.value(QStringLiteral("detail")).toString(),
+            account.value(QStringLiteral("address")).toString(),
+            account.value(QStringLiteral("providerName")).toString());
+        break;
     }
-    return {};
+    if (match.isEmpty())
+        return {};
+    int sameServer = 0;
+    for (const QVariant& value : accounts) {
+        const QVariantMap account = value.toMap();
+        if (!account.value(QStringLiteral("enabled")).toBool() || account.value(QStringLiteral("locked")).toBool())
+            continue;
+        const QString name = sourceDisplayName(account.value(QStringLiteral("detail")).toString(),
+            account.value(QStringLiteral("address")).toString(),
+            account.value(QStringLiteral("providerName")).toString());
+        if (name == matchServer)
+            ++sameServer;
+    }
+    return { { QStringLiteral("providerName"), match.value(QStringLiteral("providerName")).toString() },
+        { QStringLiteral("iconUrl"), match.value(QStringLiteral("iconUrl")) },
+        { QStringLiteral("serverName"), matchServer },
+        { QStringLiteral("address"), match.value(QStringLiteral("address")).toString() },
+        { QStringLiteral("userName"), match.value(QStringLiteral("label")) },
+        { QStringLiteral("duplicateServer"), sameServer > 1 } };
 }
 
 bool SourceHub::multipleSources() const
