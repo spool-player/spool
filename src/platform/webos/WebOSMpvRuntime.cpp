@@ -51,8 +51,8 @@ extern "C" {
     X(mpv_free)                                                                                                        \
     X(mpv_free_node_contents)                                                                                          \
     X(mpv_command)                                                                                                     \
+    X(mpv_wait_async_requests)                                                                                         \
     X(mpv_command_async)                                                                                               \
-    X(mpv_command_ret)                                                                                                 \
     X(mpv_command_string)                                                                                              \
     X(mpv_error_string)                                                                                                \
     X(mpv_get_audio_decode_cpu_time_ns)                                                                                \
@@ -460,11 +460,10 @@ int mpv_command(mpv_handle *ctx, const char **args)
     return g_api.mpv_command(ctx, args);
 }
 
-int mpv_command_ret(mpv_handle *ctx, const char **args, mpv_node *result)
+void mpv_wait_async_requests(mpv_handle *ctx)
 {
-    if (!Spool::WebOSMpvRuntime::ensureLoaded())
-        return MPV_ERROR_GENERIC;
-    return g_api.mpv_command_ret(ctx, args, result);
+    if (Spool::WebOSMpvRuntime::ensureLoaded())
+        g_api.mpv_wait_async_requests(ctx);
 }
 
 int mpv_command_async(mpv_handle *ctx, uint64_t reply_userdata, const char **args)
