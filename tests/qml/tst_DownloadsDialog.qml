@@ -465,6 +465,11 @@ TestCase {
         const panel = findChild(dialog, "overlayDialogPanel")
         compare(panel.width, phone.width)
         verify(panel.height > phone.height * 0.95, "the list has the screen's height, got " + panel.height)
+        const summary = findChild(dialog, "downloadsSummary")
+        Metrics.baselinePx = 400
+        compare(summary.font.pixelSize, Metrics.metaSizePx + Metrics.scaled(1), "as the second line of a row")
+        verify(summary.font.pixelSize < Metrics.bodySizePx + Metrics.scaled(2), "smaller than a title")
+        Metrics.baselinePx = 640
         const shown = Array.from(findChild(dialog, "downloadsFooter").children).filter(button => button.visible)
         compare(shown.map(button => button.text), ["Cancel all"], "the bottom is for the whole list")
         findChild(dialog, "closeDownloadsSheet").clicked()
@@ -527,9 +532,17 @@ TestCase {
         rowMenu(dialog).chosen("now")
         compare(downloads.calls, ["cancel:a", "downloadNow:b"])
 
+        wait(0)
         findChild(list.itemAtIndex(2), "downloadRowMenuButton").clicked()
         tryVerify(() => rowMenu(dialog))
         compare(labels(), ["Play offline", "Delete downloaded file"])
+        const offered = index => {
+            const list = findChild(rowMenu(dialog), "downloadActions")
+            return list ? list.itemAtIndex(index) : null
+        }
+        tryVerify(() => offered(1))
+        verify(!offered(0).destructive)
+        verify(offered(1).destructive, "set apart, as Delete from server is")
         dialog.back()
         verify(!rowMenu(dialog), "Back puts the menu away first")
         compare(downloads.calls.length, 2)

@@ -60,6 +60,7 @@ PopupMenuPanel {
             width: list.width
             label: modelData.label
             iconName: modelData.icon
+            destructive: modelData.name === "delete"
             highlighted: ListView.isCurrentItem && list.activeFocus
             onActivated: root.chosen(modelData.name)
         }
