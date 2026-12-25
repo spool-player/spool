@@ -2929,6 +2929,15 @@ QString PlayerController::playbackMethod() const
 {
     if (!m_session.converted())
         return tr("Playing directly");
+    if (const auto explanation = conversionExplanation(); !explanation.isEmpty())
+        return explanation;
+    if (m_session.playMethod == QLatin1String("DirectStream"))
+        return tr("Repackaged");
+    return m_session.playMethod == QLatin1String("Transcode") ? tr("Converted") : QString {};
+}
+
+QString PlayerController::conversionExplanation() const
+{
     const bool remux = m_session.playMethod == QLatin1String("DirectStream");
     if (!remux && m_session.playMethod != QLatin1String("Transcode"))
         return {};
@@ -2970,7 +2979,7 @@ QString PlayerController::playbackMethod() const
         return {};
     }();
     if (reason.isEmpty())
-        return remux ? tr("Repackaged") : tr("Converted");
+        return {};
     return (remux ? tr("Repackaged: %1") : tr("Converted: %1")).arg(reason);
 }
 

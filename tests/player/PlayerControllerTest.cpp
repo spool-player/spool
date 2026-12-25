@@ -2764,13 +2764,15 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     waitUntil([&] { return player.fileLoaded(); }, "the silent options fixture loads");
     require(!player.pictureModeAvailable() && player.playbackMethod() == QStringLiteral("Playing directly"),
         "direct audio has no picture controls");
+    require(player.conversionExplanation().isEmpty(), "direct play adds nothing beside the quality");
     player.m_session.playMethod = QStringLiteral("DirectStream");
     require(player.playbackMethod() == QStringLiteral("Repackaged"), "direct stream label");
     player.m_session.conversionReasons = { "container" };
     require(player.playbackMethod() == "Repackaged: unsupported file type", "remux explains the file type");
     player.m_session.playMethod = QStringLiteral("Transcode");
     player.m_session.conversionReasons.clear();
-    require(player.playbackMethod() == "Converted", "transcode without a known reason");
+    require(player.playbackMethod() == "Converted" && player.conversionExplanation().isEmpty(),
+        "transcode without a known reason");
     player.m_session.conversionReasons = { "other", "audioCodec", "resolution" };
     require(player.playbackMethod() == "Converted: can't play this audio", "show the first specific reason");
     MediaStreamInfo dts;
@@ -2778,7 +2780,9 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     dts.codec = "dts";
     dts.index = 1;
     player.m_session.mediaStreams = { dts };
-    require(player.playbackMethod() == "Converted: can't play DTS audio", "one known audio format");
+    require(player.playbackMethod() == "Converted: can't play DTS audio"
+            && player.conversionExplanation() == player.playbackMethod(),
+        "the same audio explanation appears beside the quality");
     MediaStreamInfo aac = dts;
     aac.index = 2;
     aac.codec = "aac";

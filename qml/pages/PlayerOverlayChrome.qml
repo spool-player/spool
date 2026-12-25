@@ -711,7 +711,7 @@ Item {
             id: dropdownDetailFont
             font.family: Typography.sans
             font.hintingPreference: Typography.sansHinting
-            font.pixelSize: Metrics.metaSizePx + 1
+            font.pixelSize: Metrics.metaSizePx + (menuDialog.dropdown ? 1 : Metrics.scaled(1))
             font.weight: Font.Normal
         }
 
@@ -850,7 +850,14 @@ Item {
                         readonly property string rowDebugAction: root.overlay.debugAction(index)
                         width: Math.max(0, menuList.width - (menuScrollBar.visible ? menuScrollBar.width : 0))
                         label: root.overlay.menuLabel(modelData)
-                        detail: root.overlay.menuDetail(index)
+                        detail: {
+                            const full = root.overlay.menuDetail(index)
+                            // Measure only after the menu has sized itself for the full label.
+                            if (rowDebugAction === "quality" && root.overlay.player.conversionExplanation
+                                    && dropdownDetailFont.advanceWidth(full) > width - Metrics.scaled(20))
+                                return root.overlay.player.conversionExplanation
+                            return full
+                        }
                         detailObjectName: rowDebugAction === "repeat" ? "playerRepeatDetail" : rowDebugAction
                                                                         === "shuffle" ? "playerShuffleDetail" :
                                                                                         rowDebugAction === "sleep"
