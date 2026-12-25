@@ -425,7 +425,6 @@ public slots:
 
     void applicationAvailable()
     {
-        qApp->installEventFilter(this);
         if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
             QCoreApplication::setOrganizationName(QStringLiteral("Spool Tests"));
             qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
@@ -441,6 +440,7 @@ public slots:
             QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
             m_accessibility = std::make_unique<QmlAccessibilityProbe>();
         }
+        qApp->installEventFilter(this);
         const QDir fonts(SpoolTests::fixturePath("qml/fonts"));
         for (const auto& file : fonts.entryList({ "*.ttf", "*.otf" }, QDir::Files))
             if (QFontDatabase::addApplicationFont(fonts.filePath(file)) < 0)
