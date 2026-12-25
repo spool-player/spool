@@ -17,6 +17,7 @@
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 #ifdef Q_OS_MACOS
 #include "platform/PlatformStartup.h"
@@ -24,6 +25,10 @@
 #include <QOpenGLContext>
 
 #import <AppKit/AppKit.h>
+#endif
+
+#ifdef SPOOL_TEST_WAYLAND
+#include <wayland-client-core.h>
 #endif
 
 namespace {
@@ -253,17 +258,73 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
     require(waitUntil([&] { return player.paused(); }), "pause is acknowledged");
     transitions("paused");
 
-    // Older asynchronous echoes must not reverse the latest native request.
-    const bool original = window.fullScreen();
-    for (int index = 0; index < 10; ++index) {
-        window.toggleFullScreen();
-        window.toggleFullScreen();
-    }
-#ifdef Q_OS_MACOS
-    nativeReceipt.log("rapid-requested", original);
+    // Waits until the window system has answered every request made so far,
+    // however busy the machine is, then lets the answers take effect.
+    const auto settle = [&](int milliseconds) {
+#ifdef SPOOL_TEST_WAYLAND
+        if (const auto *wayland = app.nativeInterface<QNativeInterface::QWaylandApplication>()) {
+            // Weston answers a fullscreen request just after the batch that
+            // held it, so the second reply comes behind every such answer.
+            for (int index = 0; index < 2; ++index)
+                require(wl_display_roundtrip(wayland->display()) >= 0, "the compositor answers");
+        }
 #endif
-    processFor(500);
-    require(window.fullScreen() == original, "rapid native requests preserve their final fullscreen state");
+        processFor(milliseconds);
+    };
+
+    // Older asynchronous echoes must not reverse the latest native request.
+#ifdef SPOOL_TEST_WAYLAND
+    // Also not when they are only seen long after it, from either state.
+    const std::vector<int> delays { 0, 400, 400 };
+#else
+    const std::vector<int> delays { 0 };
+#endif
+    const bool original = window.fullScreen();
+    for (const int lateBy : delays) {
+        const bool before = window.fullScreen();
+        for (int index = 0; index < 10; ++index) {
+            window.toggleFullScreen();
+            window.toggleFullScreen();
+        }
+#ifdef Q_OS_MACOS
+        nativeReceipt.log("rapid-requested", before);
+#endif
+        QThread::msleep(lateBy);
+        settle(500);
+        require(window.fullScreen() == before, "rapid native requests preserve their final fullscreen state");
+        if (lateBy) {
+            // One press from here, so that the other direction has its turn.
+            window.toggleFullScreen();
+            settle(500);
+            require(window.fullScreen() != before, "a single press after rapid ones changes the fullscreen state");
+        }
+    }
+    require(window.fullScreen() == original, "each press counted once");
+#ifdef SPOOL_TEST_WAYLAND
+    // The window shows the answer to the first of two presses while the one to
+    // the second is still open. A press then is the third one all the same.
+    int answersBetween = 0;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        const auto *wayland = app.nativeInterface<QNativeInterface::QWaylandApplication>();
+        if (!wayland)
+            break;
+        const bool before = window.fullScreen();
+        window.toggleFullScreen();
+        wl_display_flush(wayland->display());
+        QThread::msleep(50);
+        window.toggleFullScreen();
+        QThread::msleep(350);
+        const auto shown = [&] { return window.visibility() == QWindow::FullScreen; };
+        const bool between = waitUntil([&] { return shown() != before; }, 50);
+        answersBetween += between;
+        const bool followsPress = window.fullScreen() == before;
+        window.toggleFullScreen();
+        settle(200);
+        require(shown() != before && window.fullScreen() == shown(), "three presses end in the other fullscreen state");
+        require(followsPress, "Escape and mpv start from the last press while its answer is open");
+    }
+    std::fprintf(stderr, "fullscreen: presses between two answers=%d\n", answersBetween);
+#endif
     const auto press = [&](int key) {
         require(player.forwardMpvKey(key, Qt::NoModifier, {}, true, false), "custom mpv key press is dispatched");
         require(player.forwardMpvKey(key, Qt::NoModifier, {}, false, false), "custom mpv key release is dispatched");
@@ -273,14 +334,14 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
 #endif
     press(Qt::Key_F9);
     require(waitUntil([&] { return window.fullScreen(); }), "custom mpv binding enters native fullscreen");
-    processFor(100);
+    settle(100);
     require(window.fullScreen(), "fullscreen echo does not reverse a custom mpv binding");
 #ifdef Q_OS_MACOS
     nativeReceipt.log("binding-request", 0);
 #endif
     press(Qt::Key_F10);
     require(waitUntil([&] { return !window.fullScreen(); }), "custom mpv binding leaves native fullscreen");
-    processFor(100);
+    settle(100);
     require(!window.fullScreen(), "windowed echo does not reverse a custom mpv binding");
 
     player.stop();
