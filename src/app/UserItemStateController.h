@@ -5,8 +5,10 @@
 #include "../provider/ItemStateLedger.h"
 #include "../provider/UserItemStateSink.h"
 
+#include <QFuture>
 #include <QHash>
 #include <QObject>
+#include <QPromise>
 #include <QQueue>
 #include <QSet>
 #include <QString>
@@ -16,6 +18,7 @@
 
 #include <exception>
 #include <functional>
+#include <memory>
 
 namespace Spool {
 
@@ -84,6 +87,13 @@ public:
     // weakest thing known of the item: any newer word drops it, and the next
     // source is told only if it still holds what was `known`.
     void playbackStopLost(const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended);
+    // The source now has a play it missed.
+    void playDelivered(const QString& itemId, quint64 reportId);
+    // No play or edit of this item is still on its way from here.
+    bool mayWritePlay(const QString& itemId) const;
+    // Sends a play its source missed. Edits made meanwhile follow it. Canceled
+    // when the write is dropped.
+    QFuture<void> writePlay(const PastPlay& play);
     bool writesPending() const;
     MovieItem menuItem() const
     {
@@ -107,6 +117,10 @@ signals:
     // anything here holds.
     void itemsRead(const QStringList& itemIds);
     void errorOccurred(const QString& message);
+    // Watched to the end here, which its source has yet to take.
+    void playUnsent(const Spool::PastPlay& play, quint64 reportId);
+    // The source has a later word from here on this item.
+    void playSuperseded(const QString& itemId);
 
 private:
     enum class WriteKind { Favorite, Played, Position };
@@ -117,6 +131,10 @@ private:
         // Left by a lost stop.
         bool rescued;
         RequestGeneration::Token playbackRevision;
+        // The stop of the play this mark comes from.
+        quint64 reportId = 0;
+        // For a play its source missed.
+        std::shared_ptr<QPromise<void>> told {};
     };
     struct ItemWrites {
         QString account;
@@ -129,11 +147,15 @@ private:
     // False when the source has none of them.
     QCoro::Task<bool> readItems(QStringList itemIds);
     void rescueStop(const QString& itemId);
-    void enqueueWrite(const QString& itemId, WriteKind kind, qint64 value, bool publish = true, bool rescued = false);
+    void enqueueWrite(const QString& itemId, WriteKind kind, qint64 value, bool publish = true, bool rescued = false,
+        quint64 reportId = 0, std::shared_ptr<QPromise<void>> told = {});
     void startNextWrite(const QString& itemId);
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
         const std::exception_ptr& error = {});
     void resolveCoveredIds(const MovieItem& item, quint64 reportId);
+    void releaseStop(quint64 reportId);
+    bool writing(const QString& itemId) const;
+    void cancelPlaybackWatched(const QString& itemId);
     bool unsaved(const QString& itemId, quint64 acceptedStop = 0) const;
     void startAccountRefresh();
     void scheduleRefresh();

@@ -560,6 +560,7 @@ struct PlaybackSession {
     bool autoAdvance = false;
     // Its item's mark when this play was asked for.
     bool played = false;
+    QString datePlayed;
     PlaybackReportDetails report;
 };
 
@@ -575,6 +576,11 @@ QString sanitizedDiagnosticUrl(QString url, qsizetype maxLength = -1);
 // Provider diagnostics pass false: URL disclosure never applies to provider text.
 QString sanitizedLogMessage(QString message, bool allowDiagnosticUrls = true);
 QUrl serverUrlWithPath(const QString& serverUrl, const QStringList& segments);
+// Sources round the positions they keep, some to whole seconds.
+constexpr bool isSamePosition(qint64 a, qint64 b)
+{
+    return qAbs(a - b) <= 20'000'000;
+}
 bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 playbackPositionTicks(double seconds);

@@ -466,8 +466,9 @@ private:
 
         QSqlQuery query(m_database);
         query.prepare(QStringLiteral("SELECT key, value FROM kv WHERE key GLOB ? "
-                                     "OR key IN ('settingsSync/overrides', 'settingsSync/audioFilterRecovery')"));
+                                     "OR key IN ('settingsSync/overrides', 'settingsSync/audioFilterRecovery', ?)"));
         query.addBindValue(BackupPattern);
+        query.addBindValue(QString(PlayOutboxKey));
         if (!query.exec())
             return query.lastError();
         // A sign-in after damage gets a fresh local ID. Find all old IDs

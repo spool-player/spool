@@ -1132,6 +1132,9 @@ export function createSource(config, sourceHost) {
                 "second episode sharing mediaFileId deduplicates onto the existing download job");
             require(downloads.statusFor(multiEp2).value("state").toString() == "complete",
                 "shared multi-episode file is never downloaded twice");
+            require(downloads.originItemIds(downloads.offlineItemId(multiJobId)) == QStringList { multiEp1, multiEp2 }
+                    && downloads.originItemIds(multiEp1).isEmpty() && downloads.originItemIds({}).isEmpty(),
+                "a download knows the items it holds, the one chosen first");
             LocalProvider multiOffline(
                 "spool-downloads", {}, nullptr, downloads.libraryFiles(), root.filePath("offline-state-multi"));
             multiOffline.scan();
