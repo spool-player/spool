@@ -171,6 +171,12 @@ TestCase {
         const suggestions = findItem(page, item => item.title === "Suggestions")
         verify(suggestions)
         tryVerify(() => suggestions.height > 0)
+        const field = findItem(page, item => item.clearable === true)
+        verify(field)
+        tryVerify(() => {
+            const gap = suggestions.mapToItem(page, 0, 0).y - field.mapToItem(page, 0, field.height).y
+            return gap >= 0 && gap <= Metrics.sectionGapPx
+        }, 5000, "the suggestions follow the field")
         verify(page.routeKey(Qt.Key_Down, "press", false))
         compare(page.currentMediaItem().movieId, "suggestion")
         verify(page.back())

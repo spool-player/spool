@@ -212,6 +212,8 @@ bool settingAcceptsValue(const SettingSpec& spec, const QVariant& value);
 // Cross-device writes additionally require persisted, syncable platform settings.
 bool settingAcceptsRemoteValue(const SettingSpec& spec, const QVariant& value);
 QString serializedSettingValue(const SettingSpec& spec, const QVariant& value);
+// A title, description or choice label as this build spells it.
+[[nodiscard]] QString settingText(const char *source);
 QVariantList settingSchemaModel();
 QVariantMap subtitleAppearancePresetValues(const QString& preset);
 QString subtitleAppearancePreset(const QVariantMap& values);

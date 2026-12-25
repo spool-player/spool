@@ -21,6 +21,7 @@
 #include <QSemaphore>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTranslator>
 #include <QUuid>
 #include <algorithm>
 #include <cstdlib>
@@ -573,6 +574,20 @@ void reselectWhilePausing()
     require(preserved, "a fresh choice while excluded still counts when it matches the last acknowledged value");
 }
 
+// Stands in for a catalogue that spells one choice another way.
+class ChoiceTranslator final : public QTranslator {
+public:
+    bool isEmpty() const override
+    {
+        return false;
+    }
+    QString translate(const char *context, const char *source, const char *, int) const override
+    {
+        return qstrcmp(context, "SettingsSchema") == 0 && qstrcmp(source, "Never") == 0 ? QStringLiteral("Not ever")
+                                                                                        : QString();
+    }
+};
+
 void conflictsAfterSyncPause()
 {
     Server server;
@@ -607,6 +622,11 @@ void conflictsAfterSyncPause()
                 && conflicts.value(language).toMap().value("device") == "French"
                 && conflicts.value(language).toMap().value("account") == "German",
             "sync resumption asks about both native and document edits after a restart");
+        ChoiceTranslator translator;
+        QCoreApplication::installTranslator(&translator);
+        require(resumed.sync->settingConflicts().value(details).toMap().value("device") == "Not ever",
+            "the question names the choices as the settings page does");
+        QCoreApplication::removeTranslator(&translator);
         require(resumed.settings->value("theme/reducedMotion").toBool() && resumed.settings->value(details) == "Hidden"
                 && resumed.settings->value(language) == french
                 && remoteValue(server.stats(account), details) == "On details only"

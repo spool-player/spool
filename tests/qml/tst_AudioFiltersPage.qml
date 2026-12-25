@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../qml/pages" as Pages
+import "../../qml/theme" as ThemeModule
 
 TestCase {
     id: testCase
@@ -137,6 +138,14 @@ TestCase {
         syncController: sync
     }
 
+    Component {
+        id: pageComponent
+        Pages.AudioFiltersPage {
+            settingsController: stored
+            syncController: sync
+        }
+    }
+
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Return) {
             page.activate()
@@ -146,6 +155,31 @@ TestCase {
         } else {
             event.accepted = page.routeKey(event.key, "press", event.isAutoRepeat)
         }
+    }
+
+    function test_wideFormColumn() {
+        const metrics = ThemeModule.Metrics
+        const before = [metrics.viewportWidth, metrics.viewportHeight, stored.audioFilters]
+        metrics.viewportWidth = 1440
+        metrics.viewportHeight = 900
+        stored.audioFilters = [Object.assign({}, before[2][0], {
+                                                 description: "Separate bass and treble compression. ".repeat(12)
+                                             })]
+        const page = createTemporaryObject(pageComponent, testCase, {
+                                               width: 1440,
+                                               height: 900
+                                           })
+        const menu = findChild(page, "audioFilterMenu")
+        tryVerify(() => menu.itemAtIndex(1) !== null)
+        compare(menu.width, metrics.formColumnWidth(1440))
+        verify(menu.width < 1440 - metrics.pageMarginPx * 2)
+        fuzzyCompare(menu.mapToItem(page, menu.width / 2, 0).x, 720, 1)
+        const description = findChild(menu.itemAtIndex(1), "settingDescription")
+        verify(description.lineCount > 1)
+        verify(!description.truncated)
+        metrics.viewportWidth = before[0]
+        metrics.viewportHeight = before[1]
+        stored.audioFilters = before[2]
     }
 
     function test_remoteReorderAndValidation() {
@@ -168,6 +202,19 @@ TestCase {
         page.activateRow(page.rows.findIndex(row => row.action === "add"))
         verify(sync.editing)
         const field = findChild(page, "audioFilterField_chain")
+        // The buttons share a line: across with Left and Right, off it with Up.
+        const buttons = page.formButtons
+        page.formControls()[page.fields.length - 1].forceActiveFocus()
+        page.moveForm(1)
+        verify(buttons[0].activeFocus)
+        keyClick(Qt.Key_Right)
+        verify(buttons[1].activeFocus)
+        keyClick(Qt.Key_Left)
+        keyClick(Qt.Key_Left)
+        verify(buttons[0].activeFocus)
+        keyClick(Qt.Key_Right)
+        keyClick(Qt.Key_Up)
+        verify(!buttons.some(button => button.activeFocus))
         field.text = "amovie=forbidden"
         page.save()
         compare(page.issue, "Unsupported audio filter")

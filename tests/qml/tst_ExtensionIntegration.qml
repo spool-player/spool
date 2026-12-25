@@ -528,6 +528,32 @@ TestCase {
         }
     }
 
+    // Search is no form whose text would be lost: typing there leaves Open on,
+    // while a drop still waits.
+    function test_openWhileTypingInSearch() {
+        const shell = openShell(true)
+        const bar = findChild(shell, "shellNavigationBar")
+        shell.pushRoute("search")
+        tryCompare(shell, "chromeRoute", "search")
+        const stack = findChild(shell, "shellRouteStack")
+        tryVerify(() => findChild(stack, "fieldTrailingButton") !== null)
+        const field = findChild(stack, "fieldTrailingButton").parent
+        field.focusField()
+        tryCompare(shell, "textInputActive", true)
+        compare(shell.fileInputBlocked, true)
+        compare(bar.openFilesEnabled, true)
+        const button = findChild(shell, "shellOpenFiles")
+        if (button.visible)
+            mouseClick(button)
+        else
+            bar.activateMoreEntry(bar.moreEntries.findIndex(entry => entry.id === "openFiles"))
+        const choice = findChild(shell, "openChoice")
+        verify(choice)
+        choice.dismissed()
+        // The focus is on the bar now, so what the viewer picked gets through.
+        tryCompare(shell, "fileInputBlocked", false)
+    }
+
     // Hidden, and takes the focus back whenever it loses it.
     Component {
         id: insistentComponent
@@ -788,6 +814,23 @@ TestCase {
         bar.activateMoreEntry(index)
         compare(bar.moreMenuOpen, false)
         verify(findChild(shell, "openChoice"), "the Open menu takes its place")
+
+        // With keys: leaving Open goes back to More, not to the bar's first button.
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !findChild(shell, "openChoice"))
+        Metrics.keyboardFocusActive = true
+        const more = findChild(bar, "navMoreButton")
+        more.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        tryCompare(bar, "moreMenuOpen", true)
+        tryVerify(() => !more.activeFocus)
+        bar.activateMoreEntry(index)
+        tryVerify(() => findChild(shell, "openChoice") !== null)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !findChild(shell, "openChoice"))
+        tryCompare(more, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+        tryCompare(bar, "moreMenuOpen", true)
     }
 
     function test_conflictsTogether() {

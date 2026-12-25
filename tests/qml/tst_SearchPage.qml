@@ -98,7 +98,43 @@ TestCase {
         compare(requestSpy.count, 0)
         verify(!Search.busy)
         compare(Search.resultCount, 0)
-        verify(Utils.text(page, "Type a title or a name. One character needs Search on the keyboard."))
+        verify(Utils.text(page, "Type at least 2 characters, or press Enter"))
+        keyClick("b")
+        verify(!Utils.text(page, "Type at least 2 characters, or press Enter"))
+    }
+
+    function test_clearButton_data() {
+        return [
+                    {
+                        tag: "keyboard",
+                        entersField: true
+                    },
+                    {
+                        tag: "remote",
+                        entersField: false
+                    }
+                ]
+    }
+    function test_clearButton(data) {
+        const button = findChild(field, "fieldTrailingButton")
+        verify(!button.visible)
+        typeQuery("ab")
+        verify(button.visible)
+        ThemeModule.Theme.textEntryFollowsFocus = data.entersField
+        if (!data.entersField)
+            field.focusRow()
+        keyClick(Qt.Key_Right)
+        tryCompare(button, "activeFocus", true)
+        keyClick(Qt.Key_Left)
+        tryVerify(() => data.entersField ? field.editing : field.activeFocus)
+        keyClick(Qt.Key_Right)
+        tryCompare(button, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+        compare(field.text, "")
+        compare(Search.query, "")
+        verify(!button.visible)
+        compare(field.editing, data.entersField)
+        verify(field.activeFocus || field.editing)
     }
 
     function test_oneCharacterEnter() {
