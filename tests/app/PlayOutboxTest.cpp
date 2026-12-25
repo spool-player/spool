@@ -1012,6 +1012,23 @@ void editsMeanwhile()
     waitUntil([&] { return server.writes.contains("position:m3"); }, "the next round starts");
     SpoolTests::waitForEvent([] { return false; }, 100);
     require(run.waiting().contains("m3"), "a write that was dropped keeps its play");
+
+    // Another device plays on before the source is back.
+    const auto comesBack = [&](const QString& item) {
+        server.items[item] = { 45 * kSecond, false, now() + 5000 };
+        server.writes.clear();
+        emit run.hub->sourceAvailable(run.account);
+        waitUntil([&] { return run.waiting().isEmpty() && !run.app->itemState()->writesPending(); },
+            "what waits is looked at at once, not only with the timer");
+        require(!server.writes.contains("position:" + item), "and the other device's position stays");
+    };
+    comesBack("m3");
+    once("item:m5", [&] { run.app->itemState()->holdAccount(run.account); });
+    run.outbox().add(run.at("m5", 30, now()));
+    run.outbox().send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "the answer comes while it is away");
+    require(run.waiting() == QStringList { "m5" }, "and is too old to act on");
+    comesBack("m5");
 }
 
 // The mark of a film that ended is refused, and so is the edit made meanwhile.
