@@ -604,6 +604,7 @@ struct Connection {
     explicit Connection(const QString& directory)
     {
         require(database.initialize(QDir(directory).filePath("cache.sqlite")), "the shared database opens");
+        database.flush(); // Nobody else opens it while it is being created.
     }
 };
 
@@ -849,6 +850,7 @@ void cleanupIsRepeated(const QString& directory)
         window.settings.setServerValue(httpVersion, "http1", id);
         window.database.saveSeriesTrackPreference(
             { id, "series" }, TrackKind::Audio, SeriesTrackPreference { "lang:en", 1, false });
+        window.database.saveSetting("settingsSync/state/" + id, "ledger");
         queuePlay(window.outbox, id);
         QSettings().setValue(libraryViewSettingsKey(id, "library"), "saved");
         require(QDir().mkpath(progress(id)), "local progress exists");
@@ -859,7 +861,8 @@ void cleanupIsRepeated(const QString& directory)
         history.setAccounts({ id }, { id });
         return QList<bool> { history.rowCount() > 0, window.saved(QString(ServerOverridesKey)).contains(id),
             QCoro::waitFor(window.database.loadSeriesTrackPreferences({ id, "series" })).audio.has_value(),
-            window.saved(PlayOutboxKey).contains(id), QSettings().contains(libraryViewSettingsKey(id, "library")) };
+            window.saved(PlayOutboxKey).contains(id), !window.saved("settingsSync/state/" + id).isEmpty(),
+            QSettings().contains(libraryViewSettingsKey(id, "library")) };
     };
     {
         Window first(directory);
@@ -891,8 +894,8 @@ void cleanupIsRepeated(const QString& directory)
 void viewerReturns(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
-    DatabaseManager database;
-    require(database.initialize(QDir(directory).filePath("cache.sqlite")), "database opens");
+    Connection connection(directory);
+    DatabaseManager& database = connection.database;
     const QString key(ProviderAccountsKey);
     QString id, original;
     {

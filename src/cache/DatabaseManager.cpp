@@ -389,11 +389,12 @@ public:
             if (!query.exec())
                 return stopSavingAfter(query.lastError());
         }
-        if (!done)
-            return;
         query.prepare(QStringLiteral("DELETE FROM kv WHERE key = ?"));
-        query.addBindValue(RemovedPrefix + id);
-        if (!query.exec())
+        query.bindValue(0, QStringLiteral("settingsSync/state/") + id);
+        if (removed && !query.exec())
+            return stopSavingAfter(query.lastError());
+        query.bindValue(0, RemovedPrefix + id);
+        if (done && !query.exec())
             stopSavingAfter(query.lastError());
     }
 
