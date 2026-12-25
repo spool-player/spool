@@ -292,7 +292,10 @@ mode = os.environ.get("SPOOL_TEST_SSH_MODE", "")
 if mode == "silent":
     with open(os.environ["SPOOL_TEST_SSH_PID"], "w") as file:
         file.write(str(os.getpid()))
-    # Wait for peer EOF, not a guessed duration; the CLI owns cancellation.
+    # The CLI owns cancellation and must have hung up by the time this answers.
+    request = json.loads(sys.stdin.buffer.readline())
+    if not select.select([sys.stdin.buffer], [], [], 1.5)[0]:
+        print(json.dumps(dict(id=request["id"], ok=True, result={})), flush=True)
     sys.stdin.buffer.read()
 elif mode == "failure":
     sys.stderr.write(token)
@@ -346,10 +349,7 @@ else:
     const QString pidFile = temporary.filePath(QStringLiteral("ssh.pid"));
     qputenv("SPOOL_TEST_SSH_PID", pidFile.toUtf8());
     qputenv("SPOOL_TEST_SSH_MODE", "silent");
-    QElapsedTimer sshDeadline;
-    sshDeadline.start();
-    require(code(remote(1000)) == QStringLiteral("ssh_failed") && sshDeadline.elapsed() < 2500,
-        "silent SSH transport has a bounded deadline");
+    require(code(remote(1000)) == QStringLiteral("ssh_failed"), "silent SSH transport has a bounded deadline");
     QFile pidInput(pidFile);
     require(pidInput.open(QIODevice::ReadOnly), "timed-out SSH peer started");
     const int childPid = pidInput.readAll().trimmed().toInt();
