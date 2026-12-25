@@ -31,10 +31,15 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlPropertyMap>
+#include <QQuickView>
 #include <QSettings>
 #include <QStyleHints>
 #include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
 #include <QUrl>
+#include <QtQuickTest/private/quicktest_p.h>
+#include <QtQuickTest/private/quicktestresult_p.h>
 #include <QtQuickTest/quicktest.h>
 #include <map>
 #include <stdexcept>
@@ -379,12 +384,25 @@ private:
     Spool::PlayQueueController m_queue { nullptr };
 };
 
+// Qt prints this when one QML timer stops while another starts at the wrong
+// moment in the same turn; both still work. It must not fail the tests that
+// refuse every warning.
+QtMessageHandler s_testLog = nullptr;
+void logExceptQtTimerNoise(QtMsgType type, const QMessageLogContext& context, const QString& message)
+{
+    if (message != QLatin1String("QUnifiedTimer::stopAnimationDriver: driver is not running"))
+        s_testLog(type, context, message);
+}
+
 class QmlTestSetup final : public QObject {
     Q_OBJECT
 
 public slots:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
+        // Ahead of the test log's own handler, so once that is in place.
+        QuickTestResult().startLogging();
+        s_testLog = qInstallMessageHandler(&logExceptQtTimerNoise);
         // tests/qml/ScreenshotUtils.js saves pictures here when it is set.
         engine->rootContext()->setContextProperty(
             "testScreenshotDirectory", qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
@@ -437,6 +455,7 @@ public slots:
             QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
             m_accessibility = std::make_unique<QmlAccessibilityProbe>();
         }
+        qApp->installEventFilter(this);
         const QDir fonts(SpoolTests::fixturePath("qml/fonts"));
         for (const auto& file : fonts.entryList({ "*.ttf", "*.otf" }, QDir::Files))
             if (QFontDatabase::addApplicationFont(fonts.filePath(file)) < 0)
@@ -488,6 +507,21 @@ public slots:
             m_componentArtwork = std::make_unique<Spool::ArtworkService>(m_settings.path(), 0, 1024 * 1024, 1, nullptr);
             qmlRegisterSingletonInstance("Spool", 1, 0, "Art", m_componentArtwork.get());
         }
+    }
+
+protected:
+    // Qt starts a selector only if its window is exposed at one moment, and
+    // Wayland withdraws that whenever a frame goes unanswered for 100 ms. Start
+    // it when the window is back; no event loop runs before that moment.
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        const auto *view = event->type() == QEvent::Expose ? qobject_cast<QQuickView *>(watched) : nullptr;
+        if (view && view->isExposed() && QThread::currentThread()->loopLevel() > 0)
+            QTimer::singleShot(0, [] {
+                if (auto *root = QTestRootObject::instance(); !root->windowShown())
+                    root->setWindowShown(true);
+            });
+        return QObject::eventFilter(watched, event);
     }
 
 private:
