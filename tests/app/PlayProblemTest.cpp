@@ -130,6 +130,10 @@ export function createSource(configuration, host) {
         season: 1, episode: number, mediaFileId: 'double', runtimeTicks: '1000000000'});
     return {
         episodes() {
+            if (holding) {
+                holding = false;
+                return new Promise(resolve => { release = resolve; }).then(() => { throw new Error(mode); });
+            }
             if (!listing) throw new Error(mode);
             return {items: configuration.languages ? [pilot()] : [episode(1), episode(2)], exhausted: true};
         },
@@ -174,7 +178,7 @@ export function createSource(configuration, host) {
             return answer();
         },
         report() { return {}; },
-        stats() { return {log: log, remoteCommands: remoteCommands, published: published}; }
+        stats() { return {held: release !== null, log: log, remoteCommands: remoteCommands, published: published}; }
     };
     function answer() {
         if (mode === 'unavailable')
@@ -1059,6 +1063,20 @@ void aCalledOffPlaySaysNothing()
         f.configure(f.den, "release", {});
         turn(200);
         require(f.problem().isEmpty() && f.toasts.isEmpty(), "its first refusal is not shown on the next page");
+    }
+    // A show or a season left before its episodes came.
+    for (const char *season : { "", "season" }) {
+        Fixture f;
+        f.mode(f.den, "http_401");
+        f.configure(f.den, "holdNext", {});
+        const QString seasonId = *season ? f.hub->scoped(f.den, QLatin1String(season)) : QString();
+        f.app->playEpisodicContainer(f.hub->scoped(f.den, QStringLiteral("show")), seasonId);
+        waitUntil([&] { return QCoro::waitFor(f.hub->call(f.den, QStringLiteral("stats"))).value("held").toBool(); },
+            "the server is asked for the episodes");
+        leavePage(*f.app);
+        f.configure(f.den, "release", {});
+        turn(200);
+        require(f.problem().isEmpty() && f.toasts.isEmpty(), "their refusal is not shown on the next page");
     }
 }
 

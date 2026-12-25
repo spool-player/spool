@@ -194,6 +194,9 @@ public:
     // Calls off what is still on its way to playing, up to its first picture.
     // False when nothing is, or when it is only the current stream changing.
     Q_INVOKABLE bool cancelPendingPlayback();
+    // Back, before it moves a page: takes back what the viewer pressed here
+    // while it is still on its way. False when there is nothing like that.
+    Q_INVOKABLE bool callOffPlay();
     bool playbackStarting() const
     {
         return m_attempt && m_attempt->starting();
@@ -425,7 +428,7 @@ private:
         std::optional<qint64> positionTicks = std::nullopt);
     // Retires everything on its way to the player, the start (PlayAttempt)
     // that owns it included, before another takes its place or on a Stop.
-    RequestGeneration::Token cancelPendingPlaybackRequests(bool cancelGroup = false);
+    RequestGeneration::Token cancelPendingPlaybackRequests(bool cancelGroup = false, bool pressed = true);
 
     // One start, in the steps below. Each reads what was asked from m_attempt,
     // and an answer for a step or a start that is over is dropped.
@@ -604,6 +607,9 @@ private:
     // may play until that one does, but has nothing to say if it cannot.
     bool m_openingReplaced = false;
     std::function<void()> m_waitingRemotePlay; // for a device still busy
+    // The last press that began or ended a play. The next item starting by
+    // itself is none, and does not outdo a Play on its way to another device.
+    RequestGeneration m_press;
     void sendWaitingRemotePlay();
     // The tracks each title last played with, for its other copies.
     QHash<QString, SeriesTrackPreferences> m_playedTracks;

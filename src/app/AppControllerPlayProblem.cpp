@@ -222,7 +222,7 @@ bool AppController::beginAttempt(PlayAttempt attempt)
     const QPointer<AppController> guard(this);
     if (m_player->sessionActive() && !m_player->playbackStarted())
         m_openingReplaced = true;
-    const auto generation = cancelPendingPlaybackRequests();
+    const auto generation = cancelPendingPlaybackRequests(false, !attempt.afterEnd);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return false;
     m_liveTv->dropPending();
@@ -321,9 +321,14 @@ void AppController::leavePage()
 {
     dismissPlayProblem();
     m_liveTv->dropPending();
-    m_waitingRemotePlay = {};
-    if (!startingPlayItemId().isEmpty())
-        cancelPendingPlayback();
+    callOffPlay();
+}
+
+bool AppController::callOffPlay()
+{
+    if (std::exchange(m_waitingRemotePlay, {}))
+        return true;
+    return !startingPlayItemId().isEmpty() && cancelPendingPlayback();
 }
 
 std::optional<PlayAttempt::Position> AppController::knownPosition(MovieItem item) const

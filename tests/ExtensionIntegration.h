@@ -49,6 +49,13 @@ public:
         dismissPlayProblem();
         insert(QStringLiteral("pagesLeft"), value(QStringLiteral("pagesLeft")).toInt() + 1);
     }
+    // One Play on its way, as the test says.
+    Q_INVOKABLE bool callOffPlay()
+    {
+        const bool starting = !value(QStringLiteral("startingPlayItemId")).toString().isEmpty();
+        insert(QStringLiteral("startingPlayItemId"), QString());
+        return starting;
+    }
     // Every sign-in the shell reported, as "account" or "account failed".
     Q_INVOKABLE void playAfterSignIn(const QString& accountId, bool signedIn)
     {
@@ -200,6 +207,7 @@ public:
         placeholders->insert("playbackTransition", false);
         placeholders->insert("playProblem", QVariantMap {});
         placeholders->insert("pagesLeft", 0);
+        placeholders->insert("startingPlayItemId", QString());
         placeholders->insert("signIns", QStringList {});
         placeholders->insert("visible", false);
         placeholders->insert("busy", false);

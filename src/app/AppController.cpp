@@ -518,15 +518,17 @@ AppController::AppController(
 
     connect(m_player, &PlayerController::stopRequested, this, [this](const QString& reason) {
         m_upNextPolicy = {};
-        m_liveTv->cancelPending();
+        // A channel that would not open closes the one before it; its own
+        // start is what says so, unless the viewer has stepped on already.
+        const bool channelFailed = reason == QStringLiteral("live channel failed");
+        if (!channelFailed || !m_liveTv->stepping())
+            m_liveTv->cancelPending();
         // The group-switch callback already retired the old App request and
         // owns the new handoff. Other Stops must retire every pending lookup.
         if (reason == QStringLiteral("syncplay-group-switch"))
             return;
         cancelSleepTimer();
-        // A channel that would not open closes the one before it; its own
-        // start is what says so.
-        if (reason != QStringLiteral("live channel failed"))
+        if (!channelFailed)
             cancelPendingPlaybackRequests(true);
     });
     connect(&m_watchHistory, &WatchHistoryModel::saveFailed, this,
@@ -1154,9 +1156,13 @@ void AppController::playAlbumFrom(const MovieItem& track)
         "album playback");
 }
 
-RequestGeneration::Token AppController::cancelPendingPlaybackRequests(bool cancelGroup)
+RequestGeneration::Token AppController::cancelPendingPlaybackRequests(bool cancelGroup, bool pressed)
 {
     const QPointer<AppController> guard(this);
+    if (pressed) {
+        m_press.next();
+        m_waitingRemotePlay = {};
+    }
     const auto generation = m_playbackLoadGeneration.next();
     m_qualityFallbackBitrate = -1;
     m_playQueue->cancelEpisodeSuccessors();
@@ -1386,6 +1392,7 @@ void AppController::playQueueStep(bool fromStart, bool autoAdvance, bool transit
         .fromStart = fromStart,
         .local = true,
         .autoAdvance = autoAdvance,
+        .afterEnd = transition,
         .run = [this, transition] {
             // Hold the surface across the gap while the item is negotiated
             // and decoded.
@@ -1858,7 +1865,7 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
                                              : QStringLiteral("Finding the next episode in this season…"));
              Async::runLatest(
                  this, m_catalog->fetchEpisodes(seriesId, seasonId), m_playbackLoadGeneration, generation,
-                 [this](std::vector<MovieItem> episodes) {
+                 [this, quiet = asking(m_provider->accountOf(seriesId))](std::vector<MovieItem> episodes) {
                      if (!attemptGoesOn())
                          return;
                      const int startIndex = episodicPlaybackStartIndex(episodes);
@@ -2901,8 +2908,11 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
     const bool continueQueue = m_playQueue->advanceAfterCompletion();
     if (continueQueue) {
         playQueueStep(repeatCurrent, !repeatCurrent, true);
-    } else if (beginAttempt(
-                   { .asker = PlayAttempt::Asker::Queue, .itemId = itemId, .local = true, .autoAdvance = true })) {
+    } else if (beginAttempt({ .asker = PlayAttempt::Asker::Queue,
+                   .itemId = itemId,
+                   .local = true,
+                   .autoAdvance = true,
+                   .afterEnd = true })) {
         setPlaybackTransition(true);
         m_playQueue->enqueueEpisodeSuccessors(m_activePlaybackItem, asking(m_provider->accountOf(itemId)));
     }

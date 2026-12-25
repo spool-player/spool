@@ -1043,6 +1043,9 @@ KeyRouter {
             }
             return true
         }
+        // A Play still on its way would start over whatever Back went to.
+        if (App.callOffPlay())
+            return true
         if (routeStack.back())
             return true
         if (route === "itemDetails") {

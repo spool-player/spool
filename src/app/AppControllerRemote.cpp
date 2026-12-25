@@ -69,16 +69,14 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
     }
     const auto selection = *target;
     // What starts here meanwhile is newer than this.
-    const auto generation = m_playbackLoadGeneration.current();
-    auto send = [this, selection, ids, index, ticks, mode, startsPlayback, generation] {
-        if (startsPlayback && !m_playbackLoadGeneration.isCurrent(generation))
-            return;
+    const auto press = m_press.current();
+    auto send = [this, selection, ids, index, ticks, mode, startsPlayback, press] {
         Async::runScoped(
             this, m_remoteTargets->play(selection, ids, index, QString::number(ticks), mode),
-            [this, selection, startsPlayback, generation, quiet = asking(selection.accountId)](bool accepted) {
+            [this, selection, startsPlayback, press, quiet = asking(selection.accountId)](bool accepted) {
                 if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
                     return;
-                if (accepted && startsPlayback && m_playbackLoadGeneration.isCurrent(generation))
+                if (accepted && startsPlayback && m_press.isCurrent(press))
                     stopPlayback();
             },
             [this, selection](const std::exception_ptr& error) {

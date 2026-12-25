@@ -55,6 +55,7 @@ struct PlayAttempt {
     bool local = false; // never sent to a selected device
     bool muted = false;
     bool autoAdvance = false; // nobody opened this item; the queue went on to it
+    bool afterEnd = false; // and by itself, as the one before it was over
     std::optional<Position> position = {}; // where it resumes, once known
     bool positionAsked = false; // there, whatever place the copy has of its own
     std::optional<SeriesTrackPreferences> tracks = {}; // picked on another copy

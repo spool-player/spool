@@ -227,6 +227,22 @@ TestCase {
         }
         compare(Array.from(App.signIns), ["den failed", "den"])
         Router.reset(start)
+        // Back takes back a Play on its way before it moves any page, the
+        // home screen included, which has nowhere to go back to.
+        for (const page of ["home", "settings"]) {
+            Router.reset("home")
+            if (page !== "home")
+                Router.push(page)
+            tryCompare(shell, "otherOverlayInputOwned", false)
+            InputKeys.focus(stack)
+            App.startingPlayItemId = "den:film"
+            keyClick(Qt.Key_Back)
+            compare(App.startingPlayItemId, "", "Back calls the start off from " + page)
+            compare(Router.route, page, "and stays there")
+            keyClick(Qt.Key_Back)
+            compare(Router.route, "home", "the next Back is an ordinary one")
+        }
+        Router.reset(start)
         shellLoader.active = false
         Spool.Platform.isTV = wasTV
     }

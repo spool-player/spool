@@ -154,7 +154,7 @@ export function createSource(configuration, host) {
     }
     const of = letter => Object.values(items).filter(item => item.id[0] === letter);
     let rules = {}, held = [], failures = 0, at = 1000, entries = 0, sessions = 0;
-    let queue = [], index = -1;
+    let queue = [], index = -1, television = [], resolved = [];
     function gated(operation, reply) {
         const rule = String(rules[operation] || 'ok');
         const code = {401: 'http_401', 403: 'http_403', 500: 'http_500', none: 'operation_timeout'}[
@@ -186,6 +186,7 @@ export function createSource(configuration, host) {
         episodes() { return gated('episodes', () => ({items: of('e'), exhausted: true})); },
         browse() { return gated('browse', () => ({items: of('t'), total: 4, exhausted: true})); },
         resolve(args) {
+            resolved.push(args.itemId);
             return gated('resolve', () => ({
                 url: rules.file === 'gone' ? 'gone.wav' : rules.file === 'slow' ? 'slow.wav' : 'media.wav',
                 playMethod: 'DirectPlay', live: args.itemId[0] === 'c', playSessionId: 'session' + (++sessions),
@@ -219,14 +220,20 @@ export function createSource(configuration, host) {
         },
         remoteConnect() { return remoteState; },
         remoteState() { return remoteState; },
-        remoteCommand() { return gated('remote', () => ({})); },
+        remoteCommand(args) {
+            if (args.command.action === 'play') television.push(args.command.itemIds[args.command.index]);
+            return gated('remote', () => ({}));
+        },
         setRules(args) { rules = args.rules; return {}; },
         release(args) {
             const from = args.last ? held.length - 1 : 0;
             held.splice(from, 1).forEach(resume => resume());
             return {held: held.length};
         },
-        stats() { return {held: held.length, failures: failures, current: index < 0 ? '' : queue[index].itemId}; }
+        stats() {
+            return {held: held.length, failures: failures, current: index < 0 ? '' : queue[index].itemId,
+                television: television, resolved: resolved};
+        }
     };
 }
 )JS");
@@ -413,6 +420,10 @@ public:
         f.call("setRules", { { QStringLiteral("rules"), rules } });
         // Asked before anything is noted: the answer lets other events in.
         failed = failures();
+        // One already on its way still arrives.
+        do
+            givenNow = television();
+        while (f.remote->commandBusy() && television() != givenNow);
         AppController& app = *f.app;
         PlayQueueController& queue = *app.playQueue();
         const bool toTv = !f.remote->selectedTargetId().isEmpty();
@@ -502,15 +513,21 @@ public:
                 && ending.elapsed() < 1000)
                 turn(5);
         } else if (verb == QLatin1String("back")) {
-            // As the shell: a start on its way first, then the page.
-            calledOff();
-            if (!app.cancelPendingPlayback())
+            // As the shell: the viewer's own start first, then the page.
+            const bool viewers = !app.startingPlayItemId().isEmpty();
+            if (viewers)
+                calledOff();
+            if (!app.callOffPlay())
                 app.leavePage();
+            takeBack();
+            if (!viewers && last.kind == Kind::Press)
+                last.dismissed = true;
         } else if (verb == QLatin1String("leave")) {
             const bool viewers = !app.startingPlayItemId().isEmpty();
             if (viewers)
                 calledOff();
             app.leavePage();
+            takeBack();
             if (!viewers && last.kind == Kind::Press)
                 last.dismissed = true;
         } else if (verb == QLatin1String("stop")) {
@@ -554,6 +571,11 @@ public:
             // What the player already has from the group goes on playing.
             if (grouped && f.player->sessionActive())
                 last.before = SourceHub::rawId(f.player->playbackItemId());
+            if (grouped) {
+                // What was said until now answered the press.
+                last.messages = int(f.messages.size());
+                last.handed = handed();
+            }
             app.group()->leaveGroup();
             if (grouped)
                 last.kind = Kind::Left;
@@ -594,6 +616,10 @@ private:
     bool zapped = false; // a channel was stepped to in this round; it tunes once the presses stop
     QStringList earlier; // what was pressed just before that or a channel step
     QStringList others; // what somebody else gave the group in this round
+    QString wantedThere; // the last press that is to reach the television
+    int saidBefore = 0; // when it was pressed
+    QStringList givenNow; // what the television had been given before this step
+    QStringList givenBefore; // and before that press
     int sent = 0; // to another device in this round, each of which still answers for itself
 
     QString handed() const
@@ -607,8 +633,16 @@ private:
         return f.call("stats").value(QStringLiteral("failures")).toInt();
     }
 
+    QStringList television()
+    {
+        return f.call("stats").value(QStringLiteral("television")).toStringList();
+    }
+
     void press(const QStringList& items, bool toTv = false)
     {
+        wantedThere = toTv ? items.value(0) : QString();
+        saidBefore = int(f.messages.size());
+        givenBefore = givenNow;
         last
             = { items, handed(), f.playing(), int(f.messages.size()), int(f.starts.size()), failed, Kind::Press, toTv };
         quality = false;
@@ -616,8 +650,16 @@ private:
         asked = items;
     }
 
+    // What the television has been given it keeps; nothing more goes there.
+    void takeBack()
+    {
+        wantedThere.clear();
+        givenBefore = givenNow;
+    }
+
     void calledOff()
     {
+        takeBack();
         // Back does not call off the group's next item, only presses.
         const bool ending = f.app->group()->enabled() && last.kind == Kind::Ended;
         last = { {}, handed(), f.playing(), int(f.messages.size()), int(f.starts.size()), failed, Kind::CalledOff };
@@ -662,6 +704,11 @@ private:
         last = {};
         quality = zapped = false;
         sent = 0;
+        // One already on its way still arrives.
+        do
+            givenNow = television();
+        while (f.remote->commandBusy() && television() != givenNow);
+        takeBack();
         others.clear();
         earlier.clear();
         f.app->dismissPlayProblem();
@@ -695,6 +742,17 @@ private:
             fail(QStringLiteral("rule 4: a start stays open"));
         if (app.property("busy").toBool() || app.property("playbackTransition").toBool() || app.playbackRetrying())
             fail(QStringLiteral("rule 4: something still looks busy (%1)").arg(app.property("busyText").toString()));
+        const auto given = television().mid(givenBefore.size());
+        if (wantedThere.isEmpty() && !given.isEmpty())
+            fail(QStringLiteral("rule 2: the television was given \"%1\" after all").arg(given.join(u',')));
+        if (!wantedThere.isEmpty()) {
+            // A refusal by the television is about what it was given; what it
+            // never got needs an answer of its own.
+            const auto lookups = f.messages.mid(saidBefore).filter(QRegularExpression(QStringLiteral("^(?!remote: )")));
+            if (given.isEmpty() ? lookups.isEmpty() : given.constLast() != wantedThere)
+                fail(QStringLiteral("rule 1: the television was given \"%1\", not %2")
+                        .arg(given.join(u','), wantedThere));
+        }
         if (last.kind == Kind::None)
             return;
         // The group's title may start after a Play of ours that failed.
@@ -709,9 +767,15 @@ private:
                 fail(QStringLiteral("rule 2: something started after Back or Stop"));
             if (!playing.isEmpty() && playing != last.before)
                 fail(QStringLiteral("rule 2: something else plays after Back or Stop"));
-            // A quality asked for since answers for itself.
-            const int allowed = (last.kind == Kind::Left || last.next || !others.isEmpty() ? 1 : 0) + quality;
-            if (said.size() > allowed)
+            // Theirs may fail, and so may the group's next title.
+            const int theirs = last.next || !others.isEmpty() ? 1 : 0;
+            // So may a stream the player keeps: what the group had handed over
+            // already, or what plays on while its other quality is refused.
+            // That failure is about the title it holds, and offers a retry.
+            const bool kept = last.kind == Kind::Left ? !last.handed.isEmpty() : quality;
+            const auto own = said.filter(QRegularExpression(QStringLiteral("^(retry|dialog): ")));
+            const bool aboutKept = SourceHub::rawId(app.playingItemId()) == last.handed;
+            if (said.size() > theirs && !(kept && aboutKept && said.size() == theirs + 1 && !own.isEmpty()))
                 fail(QStringLiteral("rule 3: a Play that was called off still speaks"));
             return;
         }
@@ -748,6 +812,11 @@ private:
         if (!last.items.contains(QStringLiteral("file"))
             && !said.filter(QRegularExpression(QStringLiteral("^retry: (This isn't|Spool couldn't read)"))).isEmpty())
             fail(QStringLiteral("rule 3: the answer is about something else"));
+        // A channel stepped to is asked for once the presses stop, and only
+        // then can anything be said about it.
+        if (zapped && !shown && !last.dismissed && last.items.value(0).startsWith(u'c')
+            && !f.call("stats").value(QStringLiteral("resolved")).toStringList().contains(last.items.value(0)))
+            fail(QStringLiteral("rule 1: the last channel was never asked for"));
         if (!shown && said.isEmpty() && !last.dismissed)
             fail(QStringLiteral("rule 3: neither a picture nor a message"));
         if (!picture && !playing.isEmpty())
@@ -793,6 +862,13 @@ constexpr const char *kKnown[] {
     "join;film 1;settle;channel 3;someone f1 items=late401;wait 5;settle last",
     "join;channel 4;settle;film 4 resolve=latenone group=late;zap items=401 resolve=late403;settle first",
     "join;film 1;settle;finish send=500;settle;channel 3;someone f1 items=late401;settle last",
+    // The viewer's Play for the television waits for the one before it, and
+    // what plays here goes on to its next track meanwhile.
+    "track 1;settle;tv;film 2 remote=late;wait 30;film 3 remote=late;wait 40;finish;wait 80;settle",
+    "track 1;settle;tv;film 2 remote=late;wait 30;film 3 remote=late;wait 40;finish;wait 80;stop;settle",
+    // The next channel is pressed while the one before it is refused.
+    "channel 1;settle;zap resolve=late500;wait 560;zap;wait 20;release;settle",
+    "channel 1;settle;zap resolve=late500;wait 560;zap resolve=late500;wait 20;release;settle",
     // An episode that ends while another row is current.
     "here;file slow;wait 25;episode 3;settle last;release last;wait 15;row 3 episodes=late resolve=late401;wait 20;"
     "release last;wait 20;film 4 details=late403 episodes=403;wait 5;settle first;finish resolve=late403;wait 15;"
