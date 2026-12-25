@@ -458,10 +458,10 @@ FocusScope {
                 "label": minutes < 120 ? qsTr("%1 minutes").arg(minutes) : qsTr("%1 hours").arg(minutes / 60),
                 "minutes": minutes
             }))
-            choices.push({
-                             "label": qsTr("End of this item"),
-                             "minutes": -1
-                         })
+            choices.unshift({
+                                "label": qsTr("End of this item"),
+                                "minutes": -1
+                            })
             return choices
         }
         return []

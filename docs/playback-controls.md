@@ -41,7 +41,7 @@ Selections stay on this device and are cleared when you remove the account.
 ## Sleep timer
 
 Open **Playback settings → Sleep timer** during local audio or video playback.
-Choose **15, 30, 45, 60 or 90 minutes**, **2, 3 or 4 hours**, or **End of this item**.
+Choose **End of this item**, **15, 30, 45, 60 or 90 minutes**, or **2, 3 or 4 hours**.
 Reopen the timer to see the time left, **Add 15 minutes** or **Turn off**.
 
 - A duration counts elapsed time from when it is selected. Pausing, buffering,

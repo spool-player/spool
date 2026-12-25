@@ -1310,10 +1310,9 @@ TestCase {
     function test_sleepChoicesAndRunningTimer() {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         overlay.openMenu("sleep")
-        compare(overlay.menuOptions.map(o => o.label), ["15 minutes", "30 minutes", "45 minutes", "60 minutes",
-                                                        "90 minutes", "2 hours", "3 hours", "4 hours",
-                                                        "End of this item"])
-        overlay.activateMenuItem(7)
+        compare(overlay.menuOptions.map(o => o.label), ["End of this item", "15 minutes", "30 minutes", "45 minutes",
+                                                        "60 minutes", "90 minutes", "2 hours", "3 hours", "4 hours"])
+        overlay.activateMenuItem(8)
         compare(app.sleepTimerRemainingSeconds, 14400)
         app.sleepTimerRemainingSeconds -= 12
         overlay.openMenu("sleep")
@@ -1332,7 +1331,7 @@ TestCase {
         overlay.activate()
         compare(app.sleepTimerMode, "off")
         overlay.openMenu("sleep")
-        overlay.activateMenuItem(8)
+        overlay.activateMenuItem(0)
         compare(app.sleepTimerMode, "afterCurrent")
         overlay.openMenu("sleep")
         compare(overlay.menuOptions.map(o => o.label), ["Turn off"])
