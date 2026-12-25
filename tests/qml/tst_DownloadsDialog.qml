@@ -501,6 +501,7 @@ TestCase {
         mouseClick(list.itemAtIndex(0))
         tryVerify(() => rowMenu(dialog), 1000, "a tap has nothing better to do for a running download")
         compare(labels(), ["Pause", "Cancel download"])
+        verify(rowMenu(dialog).sheetShown, "in the sheet every menu on a phone is")
         const menuList = findChild(rowMenu(dialog), "downloadActions")
         tryVerify(() => menuList.itemAtIndex(0))
         const first = menuList.itemAtIndex(0)
@@ -516,6 +517,8 @@ TestCase {
         compare(question().message, "20 B downloaded so far will be discarded.")
         question().accepted()
         compare(downloads.calls, ["cancel:a"])
+        // The sheet that is gone takes its dimmed background along one turn later.
+        wait(0)
 
         mouseClick(findChild(list.itemAtIndex(1), "downloadRowMenuButton"))
         tryVerify(() => rowMenu(dialog))

@@ -13,7 +13,7 @@ OverlayDialog {
     preferredWidth: 680
     minimumHeight: 220
     padding: 20
-    sheet: Metrics.mobileLayout && Metrics.lane(Metrics.viewportWidth) === "compact"
+    sheet: Metrics.sheetMenus
     sheetFills: rowMenus && list.visible
 
     property var downloads: Downloads
@@ -602,11 +602,10 @@ OverlayDialog {
             iconName: root.folderBrowsing ? "folder" : job ? DownloadStatus.icon(modelData) : "download"
             // A finger leaves no focus behind, and the buttons below act on
             // this row.
-            highlighted: list.currentIndex === index && (root.rowMenus ? list.activeFocus && Metrics.keyboardFocusActive :
-                                                                         list.activeFocus || (job &&
-                                                                                              !Metrics.keyboardFocusActive))
+            highlighted: list.currentIndex === index && list.activeFocus
+            selectionShown: Metrics.keyboardFocusActive ? highlighted : list.currentIndex === index && job &&
+                                                          !root.rowMenus
             Accessible.name: section ? modelData.spoken : label
-            Accessible.description: detail
             // Crossing the list to reach a button must not change which title
             // the button is for.
             onHovered: if (!job)
@@ -805,8 +804,7 @@ OverlayDialog {
                 root.menuJobId = ""
                 root.act(action, job)
             }
-            onDismissed: root.back()
-            Component.onCompleted: InputKeys.focus(this)
+            onSheetDismissed: root.back()
         }
     }
 

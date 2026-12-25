@@ -402,10 +402,11 @@ TestCase {
         ThemeModule.Metrics.coarsePointer = true
         capabilities.groupPlayback = true
         remote.available = true
+        bar.downloadsAvailable = true
         bar.edge = "left"
         bar.width = 68
         bar.height = 700
-        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together"]
+        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together", "Downloads"]
         tryVerify(() => button("Watch together").mapToItem(bar, 0, 0).y > button("Settings").mapToItem(bar, 0, 0).y)
         let previousBottom = 0
         for (const name of names) {
@@ -426,7 +427,14 @@ TestCase {
         compare(bar.focusedIndex(), 0)
         verify(bar.routeKey(Qt.Key_Right, "press", false))
         compare(contentSpy.count, 1)
+        let downloads = 0
+        bar.downloadsRequested.connect(() => {
+            ++downloads
+        })
         bar.focusIndex(bar.lastIndex())
+        bar.activate()
+        compare(downloads, 1)
+        verify(bar.routeKey(Qt.Key_Up, "press", false))
         bar.activate()
         tryVerify(() => bar.groupMenuOpen)
         const loader = findChild(bar, "groupMenuLoader")
@@ -498,18 +506,20 @@ TestCase {
         waitForRendering(item, 50)
     }
 
-    function test_sevenCellsNoOverlapAt412Scale150() {
+    function test_eightCellsNoOverlapAt412Scale150() {
         Audit.applyViewport(ThemeModule.Metrics, 412, 915, 150, false)
         bar.width = 412
         bar.height = ThemeModule.Metrics.topBarHeightPx
         bar.edge = "bottom"
         capabilities.groupPlayback = true
         remote.available = true
+        bar.downloadsAvailable = true
         bar.openFilesAvailable = true
         const openFilesBtn = findChild(bar, "shellOpenFiles")
         verify(openFilesBtn, "Open should be laid out inside TopBar")
         tryVerify(() => openFilesBtn.visible && openFilesBtn.width > 0)
-        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together", "Open…"]
+        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together", "Downloads",
+                       "Open…"]
         const controls = names.map(name => button(name))
         for (let i = 0; i < controls.length; ++i) {
             verify(controls[i], "missing control " + names[i])
@@ -520,11 +530,11 @@ TestCase {
                                         }) === "", 5000, Audit.auditTree(bar, bar, {
                                                                              interactiveItems: controls
                                                                          }))
-        // Remote/keyboard navigation walks through all 7 cells including Open files.
+        // Remote/keyboard navigation walks through all 8 cells including Open files.
         bar.focusIndex(0)
-        for (let step = 0; step < 6; ++step)
+        for (let step = 0; step < 7; ++step)
             verify(bar.routeKey(Qt.Key_Right, "press", false))
-        compare(bar.focusedIndex(), 6)
+        compare(bar.focusedIndex(), 7)
         verify(openFilesBtn.activeFocus)
         let opened = 0
         bar.openFilesRequested.connect(() => {
@@ -620,9 +630,10 @@ TestCase {
         compare(bar.moreMenuOpen, false)
     }
 
-    function test_sevenCellsMatrixAudit() {
+    function test_eightCellsMatrixAudit() {
         capabilities.groupPlayback = true
         remote.available = true
+        bar.downloadsAvailable = true
         bar.openFilesAvailable = true
         for (const entry of Audit.MATRIX) {
             Audit.applyViewport(ThemeModule.Metrics, entry.w, entry.h, entry.s, false)

@@ -23,7 +23,7 @@ Item {
     property bool highlighted: false
     // The remote's and the mouse's selection. A finger points at nothing
     // between touches, so it is shown its press instead.
-    readonly property bool selectionShown: highlighted && Metrics.keyboardFocusActive
+    property bool selectionShown: highlighted && Metrics.keyboardFocusActive
     property bool actionable: true
     property bool pointerActivationEnabled: true
     property int labelElide: Text.ElideRight
@@ -31,8 +31,9 @@ Item {
     // a dropdown beside its button, where that scale reads as oversized and
     // costs the width the labels need.
     property bool compact: false
-    property int rowHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(detail.length > 0 ? (compact ? 44 : 54) : (compact
-                                                                                                                      ? 36 : 46)))
+    // How high the row is drawn. It grows for a finger and for wrapped text,
+    // whoever asks for how much.
+    property int rowHeight: Metrics.scaled(compact ? (detail.length > 0 ? 44 : 36) : detail.length > 0 ? 54 : 46)
     property int minimumRowHeight: Metrics.touchTargetPx
     property string checkIconName: "done"
     property bool stepperVisible: false
@@ -59,10 +60,9 @@ Item {
     signal increaseRequested
     signal stepperAccepted(string text)
 
+    readonly property real textHeight: detailLines > 1 ? textColumn.implicitHeight + Metrics.scaled(20) : 0
     readonly property real baseRowHeight: section ? Metrics.scaled(34) : Math.max(minimumRowHeight, rowHeight,
-                                                                                  detailLines > 1
-                                                                                  ? textColumn.implicitHeight
-                                                                                    + Metrics.scaled(20) : 0)
+                                                                                  textHeight)
     readonly property real stepperButtonWidth: Math.max(minimumRowHeight, Metrics.scaled(root.compact ? 34 : 44))
     readonly property real stepperControlHeight: stepperButtonWidth
     readonly property real stepperPillHeight: Math.max(minimumRowHeight - Metrics.scaled(8), Metrics.scaled(compact ? 26 :
