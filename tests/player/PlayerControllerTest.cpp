@@ -3594,6 +3594,31 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    {
+        PlayerController music(&window, nullptr, nullptr, {});
+        music.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
+        music.setAudioPassthrough(QStringLiteral("all"));
+        const auto option = [&](const char *name) { return PlayerControllerTestAccess::mpvProperty(music, name); };
+        PlaybackSession track;
+        track.itemId = QStringLiteral("levelled-flac");
+        track.itemType = QStringLiteral("Audio");
+        track.url = QUrl::fromLocalFile(SpoolTests::fixturePath("tests/media/fixtures/audio.flac")).toString();
+        track.loudness.trackGainDb = -9;
+        music.play(track, true);
+        waitUntil([&] { return music.fileLoaded() && music.paused(); }, "paused FLAC opens");
+        require(option("audio-spdif").contains("ac3") && option("audio-codec-name") == "flac",
+            "receiver passthrough is enabled while playing FLAC");
+        require(option("volume-gain").toDouble() == -9 && option("replaygain") == "no",
+            "passthrough for surround codecs leaves FLAC levelling enabled");
+        music.stop();
+        music.playLocalFiles({ QUrl(audioSession(directory.path(), QStringLiteral("levelled-local"), 10).url) });
+        waitUntil([&] { return music.fileLoaded(); }, "loose music file opens");
+        require(option("audio-spdif").contains("ac3") && option("replaygain") == "track",
+            "loose audio still reads ReplayGain tags with passthrough configured");
+        music.stop();
+    }
+#endif
     PlayerControllerTestAccess::runAudioDeviceContract(window);
     PlayerControllerTestAccess::runAudioFilterTrialContract(window);
     const auto surround = audioSession(directory.path(), QStringLiteral("audio-layout"), 3, 6);

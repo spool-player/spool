@@ -397,9 +397,11 @@ QByteArray MpvOptionProfile::Levelling::options() const
 }
 
 MpvOptionProfile::Levelling MpvOptionProfile::levelling(
-    bool enabled, bool audio, bool passthrough, bool albumInOrder, const Loudness& levels)
+    bool enabled, bool audio, bool albumInOrder, const Loudness& levels)
 {
-    if (!enabled || !audio || passthrough)
+    // mpv applies gain to PCM only. A configured receiver can still play
+    // ordinary music as PCM alongside its passthrough codecs.
+    if (!enabled || !audio)
         return {};
     const bool album = albumInOrder && levels.albumGainDb.has_value();
     const auto gain = album ? levels.albumGainDb : levels.trackGainDb;

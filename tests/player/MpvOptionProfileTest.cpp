@@ -151,7 +151,7 @@ void queuedToneLevels(bool enabled)
         file.close();
         Loudness levels;
         levels.trackGainDb = track ? 0 : -12;
-        const auto options = MpvOptionProfile::levelling(enabled, true, false, false, levels).options();
+        const auto options = MpvOptionProfile::levelling(enabled, true, false, levels).options();
         const char *load[]
             = { "loadfile", path.constData(), "append", enabled ? "-1" : nullptr, options.constData(), nullptr };
         require(mpv_command(handle, load) >= 0, "append with entry-local gain");
@@ -196,23 +196,22 @@ SPOOL_TEST_MAIN("mpv-option-profile")
         Loudness levels;
         levels.trackGainDb = 12;
         levels.albumGainDb = -4;
-        const auto options = [&](bool enabled, bool audio, bool passthrough, bool album) {
-            return Profile::levelling(enabled, audio, passthrough, album, levels).options();
+        const auto options = [&](bool enabled, bool audio, bool album) {
+            return Profile::levelling(enabled, audio, album, levels).options();
         };
-        require(options(false, true, false, false).isEmpty() && options(true, false, false, false).isEmpty()
-                && options(true, true, true, false).isEmpty(),
-            "off, video and passthrough leave audio alone");
-        require(options(true, true, false, false) == "replaygain=no,volume-gain=6", "limit a boost without peak");
-        require(options(true, true, false, true) == "replaygain=no,volume-gain=-4", "prefer album gain in order");
+        require(options(false, true, false).isEmpty() && options(true, false, false).isEmpty(),
+            "off and video leave audio alone");
+        require(options(true, true, false) == "replaygain=no,volume-gain=6", "limit a boost without peak");
+        require(options(true, true, true) == "replaygain=no,volume-gain=-4", "prefer album gain in order");
         levels.trackPeak = 0.5;
-        require(options(true, true, false, false).startsWith("replaygain=no,volume-gain=6.020"),
-            "a linear peak limits the gain");
+        require(
+            options(true, true, false).startsWith("replaygain=no,volume-gain=6.020"), "a linear peak limits the gain");
         levels.albumGainDb.reset();
         levels.trackGainDb = 0;
-        require(options(true, true, false, true) == "replaygain=no,volume-gain=0", "zero server gain overrides tags");
+        require(options(true, true, true) == "replaygain=no,volume-gain=0", "zero server gain overrides tags");
         levels.trackGainDb.reset();
-        require(options(true, true, false, false) == "replaygain=track,volume-gain=0"
-                && options(true, true, false, true) == "replaygain=album,volume-gain=0",
+        require(options(true, true, false) == "replaygain=track,volume-gain=0"
+                && options(true, true, true) == "replaygain=album,volume-gain=0",
             "read tags only without server gain");
     }
     {

@@ -2306,8 +2306,8 @@ void PlayerController::completePlaySessionLoad(
         return;
     }
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
-    m_levelling = MpvOptionProfile::levelling(m_volumeLevelling, m_mediaKind == QLatin1String("audio"),
-        !m_audioSpdifCodecs.isEmpty(), session.albumInOrder, session.loudness);
+    m_levelling = MpvOptionProfile::levelling(
+        m_volumeLevelling, m_mediaKind == QLatin1String("audio"), session.albumInOrder, session.loudness);
     if (!m_levelling.replaygain.isEmpty()) {
         if (!loadFileOptions.isEmpty())
             loadFileOptions += ',';
@@ -2415,8 +2415,7 @@ bool PlayerController::loadLocalFiles(const QList<LocalFile>& files, double star
             options.append("start=" + QByteArray::number(startSeconds, 'f', 3));
         startSeconds = 0;
         const bool audio = namesAudio(entry.lent ? entry.lent.name : looseTitle(url));
-        const auto level
-            = MpvOptionProfile::levelling(m_volumeLevelling, audio, !m_audioSpdifCodecs.isEmpty(), false, {});
+        const auto level = MpvOptionProfile::levelling(m_volumeLevelling, audio, false, {});
         if (!level.replaygain.isEmpty())
             options.append(level.options());
         const QByteArray option = options.join(',');
@@ -3621,7 +3620,7 @@ QString PlayerController::levellingInfo() const
         return (album ? tr("%1 dB (album, server)") : tr("%1 dB (track, server)")).arg(m_levelling.gainDb, 0, 'f', 1);
     if (!m_replayGain.trackGainDb)
         return {};
-    const auto tags = MpvOptionProfile::levelling(true, true, false, album, m_replayGain);
+    const auto tags = MpvOptionProfile::levelling(true, true, album, m_replayGain);
     return (album ? tr("%1 dB (album, file tags)") : tr("%1 dB (track, file tags)")).arg(tags.gainDb, 0, 'f', 1);
 }
 
