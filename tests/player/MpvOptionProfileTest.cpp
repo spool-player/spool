@@ -1005,7 +1005,7 @@ SPOOL_TEST_MAIN("mpv-option-profile")
         require(bottom > 80 + 2 * 60 * 55.0 / 720 && bottom < 80 + 3 * 60 * 55.0 / 720,
             "they stand close under the picture, not at the end of the bar");
         const double top = valueFor(tall, "secondary-sub-pos").toDouble();
-        require(top > 18 && top <= 20, "and the second ones close above it");
+        require(top > 20 - 60 * 55.0 / 720 / 2 && top < 20, "and the second ones less than half a line above it");
         require(valueFor(fitted(1500, 0, false, 200), "sub-use-margins") == "no", "larger ones need a higher bar");
         SubtitlePreferences never = base;
         never.allowSubtitlesInBlackBars = false;
