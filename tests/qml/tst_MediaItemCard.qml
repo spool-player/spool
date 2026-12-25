@@ -751,13 +751,13 @@ TestCase {
                         tag: "both marks",
                         zoom: 100,
                         item: film,
-                        text: "download_done check"
+                        text: "download_donecheck"
                     },
                     {
                         tag: "both marks, large text",
                         zoom: 150,
                         item: film,
-                        text: "download_done check"
+                        text: "download_donecheck"
                     },
                     {
                         tag: "a count stands alone",
@@ -783,6 +783,7 @@ TestCase {
             const source = findByObjectName(card, "mediaCardSourceBadge")
             const badge = findByObjectName(card, "mediaCardStateBadge")
             const label = findByObjectName(card, "mediaCardStateLabel")
+            const height = badge.height
             compare(label.text, data.text)
             compare(label.color, data.text === "99+" ? Theme.textPrimary : Theme.accent)
             verify(label.implicitWidth < badge.width && label.implicitHeight < badge.height,
@@ -790,6 +791,8 @@ TestCase {
 
             verify(badge.x >= 0, "the pill stays on the card")
             verify(!source.visible || source.x + source.width < badge.x, "the source keeps clear of the marks")
+            card.downloadMark = ""
+            compare(badge.height, height, "as tall with one mark as with two")
         } finally {
             Metrics.zoomPercent = savedZoom
         }
@@ -859,7 +862,7 @@ TestCase {
                         tag: "and watched",
                         mark: "done",
                         played: true,
-                        glyphs: "download_done check",
+                        glyphs: "download_donecheck",
                         spoken: "Downloaded, Watched"
                     }
                 ]

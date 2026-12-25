@@ -156,9 +156,10 @@ Item {
         visible: stateMark.text.length > 0
         height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
         // One icon sits in a circle; a count, or two icons, stretch it.
-        width: stateMark.counts || stateMark.text.indexOf(" ") > 0 ? Math.max(height, Math.ceil(
-                                                                                  stateMark.implicitWidth)
-                                                                              + Metrics.scaled(14)) : height
+        width: stateMark.counts || root.watchedMarkShown && root.downloadMark.length > 0 ? Math.max(height, Math.ceil(
+                                                                                                        stateMark.implicitWidth)
+                                                                                                    + Metrics.scaled(
+                                                                                                        14)) : height
 
         // One text item for marks and count keeps card delegate cost unchanged.
         AppText {
@@ -168,8 +169,9 @@ Item {
             // Only titles with a file of their own are downloaded, and only titles that hold others have a count.
             readonly property bool counts: root.unplayedLabel.length > 0
             readonly property bool downloaded: root.downloadMark === "done"
+            // No space between two icons: it would come from another font and stretch the pill.
             text: counts ? root.unplayedLabel : [downloaded ? "download_done" : root.downloadMark ? "downloading" : "",
-                                                 root.watchedMarkShown ? "check" : ""].filter(Boolean).join(" ")
+                                                 root.watchedMarkShown ? "check" : ""].join("")
             // Waiting and paused ones are on their way too.
             Accessible.name: counts ? qsTr("%1 left").arg(text) : [downloaded ? qsTr("Downloaded") : root.downloadMark
                                                                                 ? qsTr("Not downloaded yet") : "",
