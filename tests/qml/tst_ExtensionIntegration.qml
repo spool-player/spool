@@ -423,6 +423,7 @@ TestCase {
         mini.localMinimized = Boolean(data.minimized)
         App.playbackStarting = true
         App.busy = true
+        compare(findChild(shell, "shellBusyOverlay").active, !data.minimized, "the mini player says it itself")
         keyClick(Qt.Key_Back)
         compare(App.playbackStarting, Boolean(data.playsOn), "only music goes on")
         compare(Router.route, data.route)

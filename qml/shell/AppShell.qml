@@ -1684,12 +1684,14 @@ KeyRouter {
 
         Loader {
             id: busyOverlayLoader
+            objectName: "shellBusyOverlay"
             anchors.fill: parent
             z: 40
             // Stepping to the next item is the one case where the busy state should
             // show over the player: the surface is being held deliberately and
             // would otherwise be a frozen last frame with no sign of progress.
-            active: App.playbackTransition || (root.busyValue && !root.playerHoldsScreen)
+            // The mini player has its own word for it and leaves the page alone.
+            active: App.playbackTransition ? root.playerHoldsScreen : root.busyValue && !root.playerHoldsScreen
             asynchronous: true
             source: active ? "BusyOverlay.qml" : ""
 
