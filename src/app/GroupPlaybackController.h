@@ -15,6 +15,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace Spool {
 
@@ -237,21 +238,18 @@ public:
     {
         return m_queueEntryIds.contains(entryId);
     }
-    // Something else is asked for: what was sent before and what the group has
-    // just moved to are not to start any more. What plays goes on with it.
-    void withdrawSentPlays();
+    // Something is asked for here. Until the group's queue names it, or
+    // nothing comes of it, no queue opens or stops anything.
+    void press();
+    // Nothing came of it, and the viewer knows: on with what the group plays.
+    // Unless it is `asked` already: then it has that to say.
+    void endPress(bool asked = true);
     // Held while an account is asked about something to play, which gives its
     // own answer; also once the group is left.
     using Asking = std::function<std::shared_ptr<void>(const QString& accountId)>;
     void setAsking(Asking asking)
     {
         m_asking = std::move(asking);
-    }
-    // False while something newer is on its way here: the group is not asked
-    // for the next item at the end of this one.
-    void setStepsAtEnd(std::function<bool()> steps)
-    {
-        m_stepsAtEnd = std::move(steps);
     }
     void stopFollowing() override;
     QCoro::Task<void> publishQueue(QStringList itemIds, int playingIndex, qint64 startPositionTicks) override;
@@ -269,10 +267,8 @@ signals:
     // The item the group moved to cannot be fetched or queued here, or the
     // group would not move; without an item nobody here pressed for it.
     void queueItemFailed(const QString& itemId, const std::exception_ptr& error);
-    // The group never started the last play sent to it.
-    void playUnanswered();
-    // What the last play sent waits for does not come: someone moved the group
-    // on before it could start, or the group refused it in words of its own.
+    // What was pressed does not come: someone moved the group on before it
+    // could start, or the group refused it in words of its own.
     void queueLoadOvertaken();
 
 private:
@@ -302,7 +298,7 @@ private:
     void tellAgainIn(int ms);
     // The group's film cannot be had here.
     void dropOut(const QString& itemId, const std::exception_ptr& error);
-    void requestStep(const QString& action);
+    void requestEntry(const QString& action, const QString& entryId);
     void forgetPlayback();
     void applyState(const QVariantMap& event);
     void handleCommand(const QVariantMap& event);
@@ -314,7 +310,6 @@ private:
     void finishSpeedCorrection();
     void handlePlayerStateChanged();
     void handlePlaybackStopped(const QString& itemId, bool reachedEnd, bool autoAdvanceAllowed);
-    std::function<bool()> m_stepsAtEnd;
     bool heldForAnotherMember() const;
     // The group plays, or will as soon as nobody is waited for any more.
     bool goesOnByItself() const;
@@ -366,28 +361,27 @@ private:
     qint64 m_suppressSeekBufferingUntilMs = 0;
     qint64 m_joinedAtServerMs = 0;
     qint64 m_lastQueueUpdateMs = 0;
-    // Every play sent to the group, until its answer comes or the group is
-    // left. The answer is the group's own queue, like anybody's, and does not
-    // say whose it is: it goes to a play that asked for the same, first to one
-    // still wanted. Only then does it start or change anything here.
-    struct SentRecord {
-        QString playingItemId;
-        QStringList itemIds; // sorted: a shuffled group answers in its order
-        // Follows AppController's attempt: false once called off or given up.
-        bool wanted = true;
-        bool givenUp = false; // no answer in time, and the viewer was told
-        qint64 repliedAtServerMs = 0; // when the request itself came back
-    };
-    using SentPlay = std::shared_ptr<SentRecord>;
-    SentPlay addSentPlay(QStringList itemIds, const QString& playingItemId);
-    SentPlay findSentPlay(QStringList itemIds, const QString& playingItemId, qint64 at = 0) const;
-    bool refused(const SentPlay& sent, const std::exception_ptr& error);
-    bool callOffSentPlays();
+    void awaitQueue(const QString& id);
     void unfollow();
-    void waitNoLonger();
-    QList<SentPlay> m_sentPlays;
-    int m_answerWaitMs = 15000;
-    QStringList m_queueItemIds; // as the group last sent them
+    // The film on screen is not the group's.
+    bool playsAlone() const
+    {
+        return m_stopped && !m_entryOnScreen;
+    }
+    bool declined() const
+    {
+        return m_declined.contains(m_entryId) || m_declined.contains(m_entryItemId);
+    }
+    // The newest press here, the only one that counts: the row or the item the
+    // group's queue has to name; empty until the group is asked.
+    std::optional<QString> m_awaited;
+    quint64 m_press = 0; // a reply to any but this one says nothing
+    int m_answerWaitMs = 15'000;
+    // Called off by Back, Stop or a newer press: the group may play them, but
+    // they open nothing here until something else is chosen.
+    QSet<QString> m_declined;
+    QVariantMap m_lastQueue;
+    bool m_passedOver = false; // it came during a press, and is not followed yet
     QStringList m_queueEntryIds;
     double m_playbackDiffMs = 0.0;
     quint64 m_queueGeneration = 0;

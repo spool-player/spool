@@ -41,7 +41,6 @@ namespace {
     constexpr int kTellAgainMs = 2'000;
     constexpr int kTellAgainMaxMs = 30'000;
     constexpr int kNextItemMs = 2'000;
-    constexpr int kClockErrorMs = 1'000;
     constexpr qint64 kTicksPerSecond = 10'000'000;
     constexpr qint64 kTicksPerMillisecond = 10'000;
 
@@ -422,34 +421,50 @@ void GroupPlaybackController::cancelPendingPlayback()
         emit syncStatusChanged();
 }
 
-void GroupPlaybackController::withdrawSentPlays()
+void GroupPlaybackController::press()
 {
-    const bool wanted = callOffSentPlays();
-    // What the player has been given already opens and may play on.
-    const bool given = m_player->sessionActive() && m_player->playbackItemId() == m_entryItemId;
-    const bool starting = m_queueLoading || (m_waitingForPlaybackStart && !given);
-    if (!starting && !wanted)
+    if (!enabled())
         return;
-    if (starting) {
+    if (m_awaited)
+        m_declined.insert(*m_awaited);
+    else
+        m_declined.clear();
+    awaitQueue({});
+    // What the player has been given already opens and may play on.
+    if (m_queueLoading
+        || (m_waitingForPlaybackStart && !(m_player->sessionActive() && m_player->playbackItemId() == m_entryItemId))) {
         ++m_queueGeneration;
         m_queueLoading = m_waitingForPlaybackStart = false;
+        m_passedOver = true;
         unfollow();
     }
-    waitNoLonger();
-}
-
-void GroupPlaybackController::waitNoLonger()
-{
     m_queueHandoff.cancel();
     setWaitingForGroupPlayback(heldForAnotherMember());
 }
 
-bool GroupPlaybackController::callOffSentPlays()
+void GroupPlaybackController::awaitQueue(const QString& id)
 {
-    bool wanted = false;
-    for (const auto& sent : std::as_const(m_sentPlays))
-        wanted = std::exchange(sent->wanted, false) || wanted;
-    return wanted;
+    m_awaited = id;
+    QTimer::singleShot(m_answerWaitMs, this, [this, press = ++m_press] {
+        if (press != m_press)
+            return;
+        if (!m_awaited->isEmpty())
+            emit queueItemFailed({}, std::make_exception_ptr(std::runtime_error("operation_timeout")));
+        endPress();
+    });
+}
+
+void GroupPlaybackController::endPress(bool asked)
+{
+    if (!m_awaited || (!asked && !m_awaited->isEmpty()))
+        return;
+    m_awaited.reset();
+    ++m_press;
+    m_declined.clear();
+    m_queueHandoff.cancel();
+    setWaitingForGroupPlayback(heldForAnotherMember());
+    if (m_passedOver)
+        applyQueue(m_lastQueue);
 }
 
 // The group plays something that does not play here, though another film may.
@@ -457,14 +472,22 @@ void GroupPlaybackController::unfollow()
 {
     m_entryOnScreen = false;
     m_stopped = true;
+    m_unpauseRequestPending = false;
     synchronize();
 }
 
 void GroupPlaybackController::forgetPlayback()
 {
+    if (m_awaited)
+        m_declined.insert(*m_awaited);
+    // A group that stops calls nothing off for this member.
+    if ((m_queueLoading || m_waitingForPlaybackStart) && !m_groupStopping)
+        m_declined.insert(m_entryItemId);
+    m_awaited.reset();
+    ++m_press;
+    m_passedOver = false;
     ++m_queueGeneration;
     ++m_playbackCancellationGeneration;
-    callOffSentPlays();
     m_queueLoading = m_waitingForPlaybackStart = false;
     m_queueHandoff.cancel();
     m_seekResume.cancel();
@@ -491,14 +514,17 @@ void GroupPlaybackController::requestTogglePause()
 
 bool GroupPlaybackController::goesOnByItself() const
 {
-    return m_unpauseRequestPending || (m_groupState == QStringLiteral("Waiting") && m_resumesAfterWait)
-        || (m_scheduledCommand == QStringLiteral("unpause") && (m_commandTimer.isActive() || m_commandDue));
+    return !playsAlone()
+        && (m_unpauseRequestPending || (m_groupState == QStringLiteral("Waiting") && m_resumesAfterWait)
+            || (m_scheduledCommand == QStringLiteral("unpause") && (m_commandTimer.isActive() || m_commandDue)));
 }
 
 void GroupPlaybackController::requestPause(bool paused)
 {
     if (!enabled() || !m_player->sessionActive())
         return;
+    if (playsAlone())
+        return m_player->setPaused(paused);
     // A film the group holds stands still, but goes on by itself: that is not
     // the pause somebody asks for.
     const bool held = m_player->paused() && goesOnByItself();
@@ -527,6 +553,8 @@ void GroupPlaybackController::requestSeek(double positionSeconds)
 {
     if (!enabled() || !std::isfinite(positionSeconds))
         return;
+    if (playsAlone())
+        return m_player->seek(positionSeconds);
     m_seekResume.arm(!m_player->paused());
     // Ask for a place this member can stand at itself.
     const qint64 ticks = playbackPositionTicks(m_player->reachablePosition(positionSeconds));
@@ -544,28 +572,28 @@ void GroupPlaybackController::requestRelativeSeek(double deltaSeconds)
     requestSeek(m_player->positionSeconds() + deltaSeconds);
 }
 
+// Goes to a row, or on from one. The group's queue is the answer.
+void GroupPlaybackController::requestEntry(const QString& action, const QString& entryId)
+{
+    send(action, { { QStringLiteral("entryId"), entryId } },
+        [this, press = m_press, quiet = m_asking(m_account)](const std::exception_ptr& error) {
+            if (!error || press != m_press)
+                return;
+            emit queueItemFailed({}, error);
+            endPress();
+        });
+}
+
 void GroupPlaybackController::requestNextItem()
 {
-    requestStep(QStringLiteral("next"));
+    if (enabled() && !m_entryId.isEmpty())
+        requestEntry(QStringLiteral("next"), m_entryId);
 }
 
 void GroupPlaybackController::requestPreviousItem()
 {
-    requestStep(QStringLiteral("previous"));
-}
-
-void GroupPlaybackController::requestStep(const QString& action)
-{
-    if (!enabled() || m_entryId.isEmpty())
-        return;
-    // Its reply is all the answer there is: the queue may be about any item.
-    const auto sent = addSentPlay({}, {});
-    send(action, { { QStringLiteral("entryId"), m_entryId } },
-        [this, sent, quiet = m_asking(m_account)](const std::exception_ptr& error) {
-            m_sentPlays.removeOne(sent);
-            if (sent->wanted && error)
-                emit queueItemFailed({}, error);
-        });
+    if (enabled() && !m_entryId.isEmpty())
+        requestEntry(QStringLiteral("previous"), m_entryId);
 }
 
 void GroupPlaybackController::requestMoveItem(const QString& entryId, int newIndex)
@@ -625,8 +653,7 @@ void GroupPlaybackController::handlePlaybackStopped(const QString& itemId, bool 
     // gone on to its second copy just before the first one ended here.
     if (reachedEnd && autoAdvanceAllowed && !m_entryOnScreen)
         return;
-    if (reachedEnd && autoAdvanceAllowed && !itemId.isEmpty() && itemId == m_entryItemId
-        && (!m_stepsAtEnd || m_stepsAtEnd()))
+    if (reachedEnd && autoAdvanceAllowed && !itemId.isEmpty() && itemId == m_entryItemId && !m_awaited)
         requestNextItem();
     // A session being replaced is still active here, and a switch to the
     // group's next item stops one the group has already left.
@@ -647,18 +674,8 @@ void GroupPlaybackController::requestPlayItem(const QString& entryId)
 {
     if (!enabled() || entryId.isEmpty())
         return;
-    const QString itemId = m_queueItemIds.value(m_queueEntryIds.indexOf(entryId));
-    // The group answers a second press of the same row no second time.
-    if (const auto pressed = findSentPlay(m_queueItemIds, itemId); pressed && !pressed->givenUp) {
-        pressed->wanted = true;
-        return;
-    }
-    const auto sent = addSentPlay(m_queueItemIds, itemId);
-    send(QStringLiteral("play"), { { QStringLiteral("entryId"), entryId } },
-        [this, sent, quiet = m_asking(m_account)](const std::exception_ptr& error) {
-            if (refused(sent, error))
-                emit queueItemFailed(sent->playingItemId, error);
-        });
+    awaitQueue(entryId);
+    requestEntry(QStringLiteral("play"), entryId);
 }
 
 QCoro::Task<void> GroupPlaybackController::publishQueue(
@@ -666,75 +683,18 @@ QCoro::Task<void> GroupPlaybackController::publishQueue(
 {
     const QPointer<GroupPlaybackController> self(this);
     const auto quiet = m_asking(m_account);
-    const auto sent = addSentPlay(itemIds, itemIds.value(playingIndex));
     const QVariantMap arguments { { QStringLiteral("action"), QStringLiteral("setQueue") },
         { QStringLiteral("itemIds"), itemIds }, { QStringLiteral("index"), playingIndex },
         { QStringLiteral("positionTicks"), QString::number(startPositionTicks) } };
+    awaitQueue(itemIds.value(playingIndex));
+    const quint64 press = m_press;
     try {
         co_await m_hub->call(m_account, QStringLiteral("groupSend"), arguments);
     } catch (...) {
-        if (self)
-            refused(sent, std::current_exception());
-        throw;
+        // The queue may be here although its reply was lost.
+        if (!self || press == m_press)
+            throw;
     }
-    if (self)
-        refused(sent, {});
-}
-
-GroupPlaybackController::SentPlay GroupPlaybackController::addSentPlay(
-    QStringList itemIds, const QString& playingItemId)
-{
-    itemIds.sort();
-    const auto sent = std::make_shared<SentRecord>(SentRecord { playingItemId, std::move(itemIds) });
-    m_sentPlays.append(sent);
-    QTimer::singleShot(m_answerWaitMs, this, [this, late = std::weak_ptr(sent)] {
-        const auto unanswered = late.lock();
-        if (!unanswered || !m_sentPlays.contains(unanswered))
-            return;
-        unanswered->givenUp = true;
-        if (!std::exchange(unanswered->wanted, false))
-            return;
-        waitNoLonger();
-        emit playUnanswered();
-    });
-    return sent;
-}
-
-GroupPlaybackController::SentPlay GroupPlaybackController::findSentPlay(
-    QStringList itemIds, const QString& playingItemId, qint64 at) const
-{
-    // A step is answered by its reply alone.
-    if (playingItemId.isEmpty())
-        return {};
-    itemIds.sort();
-    SentPlay found;
-    for (const auto& sent : m_sentPlays) {
-        if (sent->playingItemId != playingItemId || sent->itemIds != itemIds)
-            continue;
-        if (sent->wanted)
-            return sent;
-        // The server had done this one before it replied. What it says it did
-        // later is somebody else's choice.
-        const bool later = at > 0 && sent->repliedAtServerMs > 0 && at > sent->repliedAtServerMs + kClockErrorMs;
-        if (!found && !later)
-            found = sent;
-    }
-    return found;
-}
-
-// The request itself came back; whether that ends a play still wanted.
-bool GroupPlaybackController::refused(const SentPlay& sent, const std::exception_ptr& error)
-{
-    if (m_clock.ready())
-        sent->repliedAtServerMs = serverNowMs();
-    // The server may have taken it and only its reply was lost. Without a
-    // clock that answer cannot be told from somebody else's choice.
-    else if (error)
-        m_sentPlays.removeOne(sent);
-    if (!error)
-        return false;
-    sent->givenUp = true;
-    return std::exchange(sent->wanted, false);
 }
 
 void GroupPlaybackController::handleEvent(const QString& accountId, const QVariantMap& event)
@@ -756,6 +716,7 @@ void GroupPlaybackController::handleEvent(const QString& accountId, const QVaria
         if (type == QStringLiteral("joined")) {
             if (event.value(QStringLiteral("groupId")).toString() != m_groupId)
                 ++m_membership;
+            m_lastQueueUpdateMs = 0;
             m_ignoreWait = m_stopped = false;
             m_toldIgnoreWait.set(false, true);
         }
@@ -797,9 +758,11 @@ void GroupPlaybackController::handleEvent(const QString& accountId, const QVaria
     } else if (type == QStringLiteral("left")) {
         clearGroup();
     } else if (type == QStringLiteral("error")) {
-        // It does not say to what; a play that waits for its answer has it.
-        emit queueLoadOvertaken();
-        withdrawSentPlays();
+        // It does not say to what; a press that waits for its answer has it.
+        if (m_awaited) {
+            emit queueLoadOvertaken();
+            endPress();
+        }
         emit errorText(errorMessage(event.value(QStringLiteral("code")).toString()));
     }
 }
@@ -838,8 +801,7 @@ void GroupPlaybackController::handleCommand(const QVariantMap& event)
     const QString entryId = event.value(QStringLiteral("entryId")).toString();
     if (!entryId.isEmpty() && !m_entryId.isEmpty() && entryId != m_entryId)
         return;
-    // Nor is one for a film that was called off meant for the one still on.
-    if (m_stopped && !m_entryOnScreen)
+    if (playsAlone())
         return;
     m_scheduledEntryId = entryId;
     const QString key = QStringLiteral("%1|%2|%3|%4").arg(command).arg(serverTimeMs).arg(positionTicks).arg(m_entryId);
@@ -865,41 +827,10 @@ void GroupPlaybackController::handleCommand(const QVariantMap& event)
 
 void GroupPlaybackController::applyQueue(const QVariantMap& event)
 {
-    const QVariantList entries = event.value(QStringLiteral("items")).toList();
-    const int playingIndex = event.value(QStringLiteral("index"), -1).toInt();
-    QStringList itemIds;
-    QStringList entryIds;
-    for (const QVariant& value : entries) {
-        const QVariantMap entry = value.toMap();
-        itemIds.append(m_hub->scoped(m_account, entry.value(QStringLiteral("itemId")).toString()));
-        entryIds.append(entry.value(QStringLiteral("entryId")).toString());
-    }
     const qint64 updatedAt = ms(event, "at");
-    const bool old = updatedAt > 0 && updatedAt < m_lastQueueUpdateMs;
+    if (updatedAt > 0 && updatedAt < m_lastQueueUpdateMs)
+        return;
     m_lastQueueUpdateMs = std::max(m_lastQueueUpdateMs, updatedAt);
-    // An answer that was overtaken is still the answer, and nobody waits for
-    // it any more. One to a play that is not wanted changes nothing here,
-    // unless that film plays here by now, for the play after it.
-    const QString playingItemId = itemIds.value(playingIndex);
-    const auto answered = findSentPlay(itemIds, playingItemId, updatedAt);
-    m_sentPlays.removeOne(answered);
-    const bool playsHere = playingItemId == m_entryItemId && !m_stopped
-        && (m_queueLoading || m_waitingForPlaybackStart || (m_player->sessionActive() && m_entryOnScreen));
-    if (answered && !answered->wanted && !playsHere) {
-        if (!old) {
-            m_entryId = entryIds.at(playingIndex);
-            m_entryItemId = playingItemId;
-            m_queueItemIds = itemIds;
-            m_queueEntryIds = entryIds;
-            unfollow();
-        }
-        return;
-    }
-    if (old) {
-        if (answered)
-            emit queueLoadOvertaken();
-        return;
-    }
     // Every queue update carries the group's policy, even an empty queue.
     const QString repeatMode = event.value(QStringLiteral("repeatMode")).toString();
     const bool shuffled = event.value(QStringLiteral("shuffled"), m_shuffled).toBool();
@@ -909,17 +840,38 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
         m_shuffled = shuffled;
         emit groupChanged();
     }
-    if (entries.isEmpty() || playingIndex < 0 || playingIndex >= entries.size() || itemIds.contains(QString()))
+    const QVariantList entries = event.value(QStringLiteral("items")).toList();
+    const int playingIndex = event.value(QStringLiteral("index"), -1).toInt();
+    if (entries.isEmpty() || playingIndex < 0 || playingIndex >= entries.size())
+        return;
+    QStringList itemIds;
+    QStringList entryIds;
+    for (const QVariant& value : entries) {
+        const QVariantMap entry = value.toMap();
+        itemIds.append(m_hub->scoped(m_account, entry.value(QStringLiteral("itemId")).toString()));
+        entryIds.append(entry.value(QStringLiteral("entryId")).toString());
+    }
+    if (itemIds.contains(QString()))
         return;
 
-    const quint64 generation = ++m_queueGeneration;
-    m_queueHandoff.observeQueueUpdate();
-    m_queueItemIds = itemIds;
-    m_queueEntryIds = entryIds;
     const bool sameEntry = m_entryId == entryIds.at(playingIndex);
     m_entryId = entryIds.at(playingIndex);
     const QString selectedItemId = itemIds.at(playingIndex);
     m_entryItemId = selectedItemId;
+    m_queueEntryIds = entryIds;
+    m_lastQueue = event;
+    if (m_awaited ? *m_awaited != m_entryId && *m_awaited != m_entryItemId : declined()) {
+        m_passedOver = m_awaited && (m_passedOver || !sameEntry);
+        if (!sameEntry)
+            unfollow();
+        return;
+    }
+    m_awaited.reset();
+    ++m_press;
+    m_passedOver = false;
+    m_declined.clear();
+    const quint64 generation = ++m_queueGeneration;
+    m_queueHandoff.observeQueueUpdate();
     const qint64 requestedTicks = event.value(QStringLiteral("positionTicks")).toLongLong();
     m_startTicks = std::max<qint64>(0, requestedTicks);
     // Whoever changes the queue is waited for again, and has to say anew
@@ -971,11 +923,10 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
     // NextItem, PreviousItem and SetCurrentItem start the selected entry from
     // the beginning even when it is the item playing here (repeat one).
     const QString reason = event.value(QStringLiteral("reason")).toString();
-    const bool wasLoading = std::exchange(m_queueLoading, false);
-    if (wasLoading && !answered && !sameEntry)
+    const bool restart = m_queueLoading || reason == QStringLiteral("NextItem")
+        || reason == QStringLiteral("PreviousItem") || reason == QStringLiteral("SetCurrentItem");
+    if (m_queueLoading && !sameEntry)
         emit queueLoadOvertaken();
-    const bool restart = wasLoading || reason == QStringLiteral("NextItem") || reason == QStringLiteral("PreviousItem")
-        || reason == QStringLiteral("SetCurrentItem");
     // The queue may name it long before it plays: a Play from here has set it.
     if (!restart && m_player->sessionActive() && m_player->playbackItemId() == selectedItemId) {
         m_queueLoading = false;
@@ -1046,9 +997,9 @@ void GroupPlaybackController::clearGroup()
     m_participants.clear();
     m_entryId.clear();
     m_entryItemId.clear();
-    m_queueItemIds.clear();
     m_queueEntryIds.clear();
-    m_sentPlays.clear();
+    m_declined.clear();
+    m_lastQueueUpdateMs = 0;
     m_repeatMode = QStringLiteral("RepeatNone");
     m_shuffled = false;
     m_ignoreWait = m_stopped = m_toldStalled = false;
@@ -1202,9 +1153,10 @@ void GroupPlaybackController::handlePlayerStateChanged()
         if (m_commandDue)
             executeScheduledCommand();
     }
-    if (m_stopped && m_player->sessionActive() && (m_entryOnScreen || m_player->playbackItemId() == m_entryItemId)) {
+    if (m_player->sessionActive()
+        && (m_entryOnScreen || (m_player->playbackItemId() == m_entryItemId && !declined()))) {
+        m_entryOnScreen = m_entryOnScreen || m_stopped;
         m_stopped = false;
-        m_entryOnScreen = true;
     }
     synchronize();
     sendPendingUnpause();
@@ -1249,6 +1201,7 @@ void GroupPlaybackController::requestGroupUnpause()
 
 void GroupPlaybackController::setWaitingForGroupPlayback(bool waiting)
 {
+    waiting = waiting && (m_awaited || !playsAlone());
     if (m_waitingForGroupPlayback != waiting) {
         m_waitingForGroupPlayback = waiting;
         emit syncStatusChanged();

@@ -50,7 +50,6 @@ void AppController::connectPlayProblems()
             Qt::QueuedConnection);
     });
     m_group->setAsking([this](const QString& accountId) { return asking(accountId); });
-    m_group->setStepsAtEnd([guard = QPointer(this)] { return guard && !guard->beforeOpening(); });
     // What the group cannot fetch or queue will not start here.
     connect(m_group, &GroupPlaybackController::queueItemFailed, this,
         [this](const QString& itemId, const std::exception_ptr& error) {
@@ -67,16 +66,18 @@ void AppController::connectPlayProblems()
             }
         });
     connect(m_group, &GroupPlaybackController::errorText, this, &AppController::showErrorToast);
+    // A press that ended before the group was asked. The next one may have
+    // ended it, and is there by the time this runs.
+    connect(
+        this, &AppController::playbackStartingChanged, this,
+        [this] {
+            if (!playbackStarting() && !m_liveTv->stepping())
+                m_group->endPress(false);
+        },
+        Qt::QueuedConnection);
     connect(m_group, &GroupPlaybackController::queueLoadOvertaken, this, [this] {
         if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping)
             endAttempt();
-    });
-    connect(m_group, &GroupPlaybackController::playUnanswered, this, [this] {
-        if (!m_attempt || m_attempt->stage != PlayAttempt::Stage::Grouping)
-            return;
-        // The request itself may still be out, and would answer once more.
-        m_playbackLoadGeneration.next();
-        startFailed(std::make_exception_ptr(std::runtime_error("operation_timeout")));
     });
     connect(m_group, &GroupPlaybackController::groupChanged, this, [this] {
         // What the group was to start does not start without it.
@@ -221,7 +222,7 @@ bool AppController::beginAttempt(PlayAttempt attempt)
         return false;
     m_liveTv->dropPending();
     if (attempt.asker != PlayAttempt::Asker::Group)
-        m_group->withdrawSentPlays();
+        m_group->press();
     // The dialog is about one attempt; whatever plays next takes it away.
     dismissPlayProblem();
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))

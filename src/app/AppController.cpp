@@ -219,7 +219,7 @@ AppController::AppController(
                 if (!playbackStarting() || m_attempt->itemId == from)
                     return;
                 cancelPendingPlaybackRequests();
-                m_group->withdrawSentPlays();
+                m_group->press();
             } },
         m_catalog, this);
     connect(m_liveTv, &LiveTvController::loadErrorToast, this, &AppController::showPageErrorToast);
@@ -1441,9 +1441,8 @@ void AppController::playQueueItem(int index)
     // restart the same track from the top, which is never what the click meant.
     // The selected row may still be one on its way.
     if (index == m_playQueue->currentIndex() && m_player->sessionActive()
-        && m_player->playbackItemId() == m_playQueue->itemAt(index).id) {
+        && m_player->playbackItemId() == m_playQueue->itemAt(index).id && !(inGroup() && beforeOpening())) {
         cancelPendingPlaybackRequests();
-        m_group->withdrawSentPlays();
         m_liveTv->dropPending();
         return;
     }
@@ -2009,7 +2008,7 @@ void AppController::startQueuedPlayback()
         this, m_group->publishQueue(itemIds, m_playQueue->currentIndex(), item.resumeTicks),
         [this, generation, itemId = item.id] {
             // The group answers with the item to start, unless it plays here.
-            if (!m_playbackLoadGeneration.isCurrent(generation) || !m_player->sessionActive()
+            if (!m_playbackLoadGeneration.isCurrent(generation) || !playbackStarting() || !m_player->sessionActive()
                 || m_player->playbackItemId() != itemId)
                 return;
             if (m_player->playbackStarted()) {
@@ -2022,8 +2021,8 @@ void AppController::startQueuedPlayback()
         [this, generation](const std::exception_ptr& error) {
             if (!m_playbackLoadGeneration.isCurrent(generation))
                 return;
-            m_group->cancelPendingUnpause();
             startFailed(error);
+            m_group->endPress();
         },
         "syncplay queue update");
 }
