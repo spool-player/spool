@@ -218,6 +218,14 @@ models, while row insertions and moves update the view in place and preserve the
 focused card's viewport position. Existing library-grid rows and artwork remain
 visible during background refreshes.
 
+For music, `Resolved.loudness` can supply `trackGainDb` and `albumGainDb`
+(gains from −60 to +60 dB), linear `trackPeak` and `albumPeak` (1.0 is full
+scale) and `referenceLufs` (default −18). Omit unknown fields. Spool adjusts
+gains to −18 LUFS and limits boosts to 6 dB without a peak. With volume
+levelling on, an ordered, unshuffled album uses album gain when available.
+Otherwise Spool uses track gain. A missing server gain lets the file's
+ReplayGain tags take over. Older hosts ignore the optional object.
+
 Provider result objects omit properties whose JavaScript value is `undefined`,
 including unknown optional playback facts such as source size or runtime. This
 does not coerce explicit `null` into a valid media fact, change array entries, or

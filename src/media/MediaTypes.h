@@ -503,7 +503,17 @@ struct PlaybackReportDetails {
     QString transition;
 };
 
+struct Loudness {
+    // Gains relative to -18 LUFS. Peaks are linear, 1.0 is full scale.
+    std::optional<double> trackGainDb;
+    std::optional<double> albumGainDb;
+    std::optional<double> trackPeak;
+    std::optional<double> albumPeak;
+};
+
 struct PlaybackSession {
+    Loudness loudness;
+    bool albumInOrder = false;
     SeriesTrackScope seriesTrackScope;
     SeriesTrackPreferences seriesTrackPreferences;
     QString itemId;

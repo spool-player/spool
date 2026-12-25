@@ -27,6 +27,27 @@ namespace {
     // keeps asking cannot hold the viewer in pickers forever.
     constexpr int maxPickRounds = 4;
 
+    Loudness resolvedLoudness(const QVariantMap& values)
+    {
+        const auto number = [&](const char *key, double low, double high) -> std::optional<double> {
+            const auto value = values.value(QString::fromLatin1(key));
+            const double n = value.toDouble();
+            if (value.typeId() != QMetaType::Double || !std::isfinite(n) || n < low || n > high)
+                return {};
+            return n;
+        };
+        const auto reference = number("referenceLufs", -60, 0);
+        if (!reference && values.contains(QStringLiteral("referenceLufs")))
+            return {};
+        const auto gain = [&](const char *key) -> std::optional<double> {
+            if (auto db = number(key, -60, 60))
+                return *db - 18 - reference.value_or(-18);
+            return {};
+        };
+        return { gain("trackGainDb"), gain("albumGainDb"), number("trackPeak", 0.000001, 1000),
+            number("albumPeak", 0.000001, 1000) };
+    }
+
     QString moduleOf(const ProviderRegistry *registry, const QString& accountId)
     {
         for (const auto& account : registry->accountList())
@@ -261,6 +282,7 @@ public:
         session.mediaSourceId = result.value(QStringLiteral("variantId")).toString();
         session.playSessionId = result.value(QStringLiteral("playSessionId")).toString();
         session.playMethod = result.value(QStringLiteral("playMethod"), QStringLiteral("DirectPlay")).toString();
+        session.loudness = resolvedLoudness(result.value(QStringLiteral("loudness")).toMap());
         session.container = result.value(QStringLiteral("container")).toString();
         session.startTimeTicks = item.resumeTicks;
         bool validOrigin = false;
