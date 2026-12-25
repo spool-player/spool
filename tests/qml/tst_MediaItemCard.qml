@@ -994,7 +994,8 @@ TestCase {
                               }
                           })
         compare(list.itemAtIndex(0), delegate)
-        compare(findByObjectName(delegate, "mediaCardStateBadge"), null, "tick disappears when marked unplayed")
+        compare(isShown(findByObjectName(delegate, "mediaCardStateBadge")), false,
+                "tick disappears when marked unplayed")
     }
 
     function test_mediaListRowWatchedMarkAndProgress() {
@@ -1359,10 +1360,10 @@ TestCase {
         compare(plainCard.height, 330)
         compare(plainCard.artHeight, expectedArtHeight)
         compare(plainCard.focusOutlineHeight, expectedFocusHeight)
-        compare(findByObjectName(plainCard, "mediaCardSourceBadge"), null)
-        compare(findByObjectName(plainCard, "mediaCardStateBadge"), null)
-        compare(findByObjectName(plainCard, "mediaCardProgressBar"), null)
-        compare(textItem(plainCard, "↔ Move"), null)
+        compare(isShown(findByObjectName(plainCard, "mediaCardSourceBadge")), false)
+        compare(isShown(findByObjectName(plainCard, "mediaCardStateBadge")), false)
+        compare(isShown(findByObjectName(plainCard, "mediaCardProgressBar")), false)
+        compare(isShown(findByObjectName(plainCard, "mediaCardMoveOverlay")), false)
 
         // Scroll further onto count+badged series cards.
         grid.contentY = 9 * grid.cellHeight
@@ -1376,8 +1377,60 @@ TestCase {
         compare(countSource.text, "Attic")
         verify(isShown(countState))
         compare(countLabel.text, "7")
-        compare(findByObjectName(countCard, "mediaCardProgressBar"), null)
-        compare(textItem(countCard, "↔ Move"), null)
+        compare(isShown(findByObjectName(countCard, "mediaCardProgressBar")), false)
+        compare(isShown(findByObjectName(countCard, "mediaCardMoveOverlay")), false)
+    }
+
+    function test_disabledOrPooledCardCreatesNoFallback() {
+        const artUrl = "qrc:/qt/qml/Spool/app/icons/png/spool/64.png"
+        const card = createTemporaryObject(cardComponent, testCase, {
+                                               "imageOverride": artUrl,
+                                               "artworkEnabled": true,
+                                               "item": {
+                                                   "itemType": "Movie",
+                                                   "title": "Viewport Film",
+                                                   "year": 2024,
+                                                   "played": false
+                                               }
+                                           })
+        verify(card !== null)
+        tryCompare(card, "artworkReady", true)
+        const art = findByObjectName(card, "mediaCardArtwork")
+        verify(art !== null)
+        compare(art.showingFallback, false)
+        compare(countItems(card), 6)
+
+        // Leaving the viewport or entering GridView's pool disables artwork;
+        // must not create a fallback icon/text item for a card nobody sees.
+        card.artworkEnabled = false
+        compare(art.showingFallback, false)
+        compare(countItems(card), 6)
+
+        // Returning to the viewport re-enables artwork without fallback churn.
+        card.artworkEnabled = true
+        tryCompare(card, "artworkReady", true)
+        compare(art.showingFallback, false)
+        compare(countItems(card), 6)
+
+        // Even a card with genuinely missing artwork skips the fallback while
+        // offscreen/pooled and only creates it once enabled in view.
+        const missing = createTemporaryObject(cardComponent, testCase, {
+                                                  "imageOverride": "",
+                                                  "artworkEnabled": false,
+                                                  "item": {
+                                                      "itemType": "Movie",
+                                                      "title": "No Poster",
+                                                      "year": 2024,
+                                                      "played": false
+                                                  }
+                                              })
+        verify(missing !== null)
+        const missingArt = findByObjectName(missing, "mediaCardArtwork")
+        compare(missingArt.showingFallback, false)
+        compare(countItems(missing), 6)
+        missing.artworkEnabled = true
+        compare(missingArt.showingFallback, true)
+        compare(countItems(missing), 7)
     }
 
     function test_captureVisualReviewScreenshots() {

@@ -65,16 +65,11 @@ Item {
     property Item sourceBadgeItem: null
     property Item movingOverlayItem: null
 
+    // Create rare overlays lazily on first use, then keep them alive and
+    // declaratively hidden when a recycled card no longer needs them so fast
+    // scrolling never churns allocations or destroys items mid-scroll.
     function syncOverlay(current, needed, component, parentItem) {
-        if (!needed) {
-            if (current) {
-                current.visible = false
-                current.parent = null
-                current.destroy()
-            }
-            return null
-        }
-        return current || (parentItem ? component.createObject(parentItem) : null)
+        return current || (needed && parentItem ? component.createObject(parentItem) : null)
     }
 
     onShowsProgressBarChanged: progressBarItem = syncOverlay(progressBarItem, showsProgressBar, progressBarComponent,
@@ -178,10 +173,11 @@ Item {
 
         Rectangle {
             objectName: "mediaCardProgressBar"
-            anchors.left: parent ? parent.left : undefined
-            anchors.bottom: parent ? parent.bottom : undefined
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
             width: art.width * root.effectiveProgress
             height: Metrics.scaled(4)
+            visible: root.showsProgressBar
             color: Theme.accent
         }
     }
@@ -191,8 +187,8 @@ Item {
 
         SourceBadge {
             objectName: "mediaCardSourceBadge"
-            anchors.left: parent ? parent.left : undefined
-            anchors.top: parent ? parent.top : undefined
+            anchors.left: parent.left
+            anchors.top: parent.top
             anchors.margins: Metrics.scaled(8)
             overlay: true
             iconSize: root.badgeIconSize
@@ -210,10 +206,11 @@ Item {
 
         OverlayPill {
             objectName: "mediaCardStateBadge"
-            anchors.right: parent ? parent.right : undefined
-            anchors.top: parent ? parent.top : undefined
+            anchors.right: parent.right
+            anchors.top: parent.top
             anchors.margins: Metrics.scaled(8)
             overlay: true
+            visible: root.showsStateBadge
             height: Math.max(root.badgeIconSize, stateMark.implicitHeight) + Metrics.scaled(10)
             // One icon sits in a circle; a count, or two icons, stretch it.
             width: stateMark.counts || root.watchedMarkShown && root.downloadMark.length > 0 ? Math.max(height, Math.ceil(
@@ -254,7 +251,9 @@ Item {
         id: movingComponent
 
         Item {
-            anchors.fill: parent ? parent : undefined
+            objectName: "mediaCardMoveOverlay"
+            anchors.fill: parent
+            visible: root.moving
 
             Rectangle {
                 anchors.fill: parent

@@ -32,18 +32,19 @@ Item {
     onArtworkDeferredChanged: syncSource()
     readonly property bool artworkReady: !artworkEnabled || imageUrl.length === 0 || artwork.status === Image.Ready || artwork.status
                                          === Image.Error
-    readonly property bool showingFallback: !artworkEnabled || imageUrl.length === 0 || artwork.status === Image.Error
+    // Offscreen, buffered and pooled cards disable artwork; never create a
+    // placeholder for a card nobody sees.
+    readonly property bool showingFallback: artworkEnabled && (imageUrl.length === 0 || artwork.status === Image.Error)
     readonly property int fallbackKind: !showingFallback ? 0 : fallbackIcon.length > 0 ? 1 : 2
     property Item fallbackItem: null
 
     function syncFallback() {
-        if (!frame)
+        if (!frame || fallbackKind === 0)
             return
         if (fallbackItem && fallbackItem.fallbackKind === fallbackKind)
             return
         if (fallbackItem) {
             fallbackItem.visible = false
-            fallbackItem.parent = null
             fallbackItem.destroy()
             fallbackItem = null
         }
@@ -63,7 +64,8 @@ Item {
 
         MaterialIcon {
             readonly property int fallbackKind: 1
-            anchors.centerIn: parent ? parent : undefined
+            anchors.centerIn: parent
+            visible: root.fallbackKind === 1
             name: root.fallbackIcon
             iconColor: Qt.rgba(1, 1, 1, 0.82)
             iconSize: Math.round(Math.min(frame.width, frame.height) * 0.42)
@@ -75,8 +77,9 @@ Item {
 
         SecondaryText {
             readonly property int fallbackKind: 2
-            anchors.fill: parent ? parent : undefined
+            anchors.fill: parent
             anchors.margins: Metrics.scaled(10)
+            visible: root.fallbackKind === 2
             text: root.fallbackText.length > 0 ? root.fallbackText : "..."
             color: Theme.textMuted
             horizontalAlignment: Text.AlignHCenter
