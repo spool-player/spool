@@ -1147,6 +1147,9 @@ SPOOL_TEST_MAIN("playback-source-switch")
     choicesWhileSomethingFails(f);
     markedSubtitles(f);
     remoteChoiceBeforeLoading(f);
+    Access::remote(*f.app, f.first, { { "command", "volume" }, { "value", 42 } });
+    waitUntil([&] { return QCoro::waitFor(f.database.loadSettingAsync(QStringLiteral("playback/volume"))) == "42"; },
+        "a remote volume choice is saved locally");
 
     std::cout << "playback-source-switch: offer, dismissal and a switch at the same position passed\n";
     return 0;

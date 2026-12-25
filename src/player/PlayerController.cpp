@@ -3732,11 +3732,22 @@ void PlayerController::setAudioPassthrough(const QString& mode)
     discardPreparedMpvForOptionChange("audio passthrough change");
 }
 
+void PlayerController::loadLevels(std::optional<int> volume, std::optional<bool> muted)
+{
+    // Leave an unchosen level to mpv.conf. Preparation and adoption already
+    // reconcile both values with the core.
+    if (volume)
+        applyVolume(*volume);
+    if (muted)
+        applyMuted(*muted);
+}
+
 void PlayerController::setVolume(int volume)
 {
     m_volumeBefore.reset();
     emit volumeRequested();
     applyVolume(volume);
+    emit volumeChosen(m_volume.load());
 }
 
 void PlayerController::setLevelsForNow(int volume, bool muted)
@@ -3793,8 +3804,10 @@ void PlayerController::adjustVolume(int delta)
 void PlayerController::setMuted(bool muted)
 {
     m_muteBefore.reset();
+    m_restoreMute.reset();
     emit volumeRequested();
     applyMuted(muted);
+    emit muteChosen(muted);
 }
 
 void PlayerController::applyMuted(bool muted)

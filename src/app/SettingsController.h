@@ -10,6 +10,7 @@
 #include <QObject>
 #include <QSet>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -144,6 +145,7 @@ public:
     QCoro::Task<void> applyDeferredTrackDefaults();
     void cancelRemoteApplications(const QString& key = {}, bool discardSyncLedger = true);
     QCoro::Task<void> loadLocalAsync();
+    void flushLevels();
     Q_INVOKABLE void setValue(const QString& key, const QVariant& value);
     Q_INVOKABLE void previewValue(const QString& key, const QVariant& value);
     Q_INVOKABLE void clearSubtitlePreview();
@@ -276,6 +278,8 @@ private:
     void applySubtitlePreferencesToPlayer();
     void applyMpvConfigPolicy();
 
+    QTimer m_saveLevels;
+    QVariantMap m_pendingLevels;
     DatabaseManager *m_database = nullptr;
     PlayerController *m_player = nullptr;
     ArtworkService *m_artwork = nullptr;

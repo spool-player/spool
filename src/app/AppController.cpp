@@ -2528,6 +2528,7 @@ void AppController::shutdown()
     if (m_shuttingDown)
         return;
     m_shuttingDown = true;
+    m_settings->flushLevels();
     qInfo() << "app: shutdown requested";
     m_playQueue->flushPersistence();
     m_playQueue->setPersistenceEnabled(false);

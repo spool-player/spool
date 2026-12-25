@@ -113,6 +113,18 @@ SettingsController::SettingsController(
 {
     connect(this, &SettingsController::audioFiltersChanged, this, &SettingsController::audioFilterCatalogChanged);
     if (m_player) {
+        m_saveLevels.setSingleShot(true);
+        connect(&m_saveLevels, &QTimer::timeout, this, &SettingsController::flushLevels);
+        // Record only explicit choices. A temporary level or a late mpv
+        // observation can already have replaced either by the time we write.
+        connect(m_player, &PlayerController::volumeChosen, this, [this](int value) {
+            m_pendingLevels.insert(QStringLiteral("playback/volume"), value);
+            m_saveLevels.start(400);
+        });
+        connect(m_player, &PlayerController::muteChosen, this, [this](bool value) {
+            m_pendingLevels.insert(QStringLiteral("playback/muted"), value);
+            m_saveLevels.start(400);
+        });
         connect(m_player, &PlayerController::audioFilterOutputChanged, this, [this] {
             refreshAudioFilterChain();
             emit audioFiltersChanged();
@@ -143,6 +155,18 @@ SettingsController::SettingsController(
                     "apply deferred track defaults");
         });
     }
+}
+
+void SettingsController::flushLevels()
+{
+    m_saveLevels.stop();
+    if (m_database && !m_localReadFailed) {
+        for (auto it = m_pendingLevels.cbegin(); it != m_pendingLevels.cend(); ++it) {
+            m_values.insert(it.key(), it.value());
+            m_database->saveSetting(it.key(), it.value().toString());
+        }
+    }
+    m_pendingLevels.clear();
 }
 
 QStringList SettingsController::subtitleLanguageOptions() const
@@ -287,8 +311,14 @@ QVariantList SettingsController::settingsSchema() const
 {
     // Cached for the same reason as the fonts above, and because the row set
     // is fixed once the provider is chosen.
-    if (m_schema.isEmpty())
+    if (m_schema.isEmpty()) {
         m_schema = settingSchemaModel();
+        // The player itself is the editor for these two settings.
+        m_schema.removeIf([](const QVariant& row) {
+            const auto key = row.toMap().value(QStringLiteral("key"));
+            return key == QLatin1String("playback/volume") || key == QLatin1String("playback/muted");
+        });
+    }
     return m_schema;
 }
 
@@ -576,6 +606,15 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
         }
         m_values.insert(key, normalized);
         applySchemaValue(spec, normalized, false);
+    }
+    if (m_player && !m_localSettingsLoaded) {
+        const auto saved = [&](const QString& key) {
+            return !storedValues.value(key).toString().isEmpty() && !m_unreadableSettings.contains(key);
+        };
+        const auto volume = QStringLiteral("playback/volume");
+        const auto muted = QStringLiteral("playback/muted");
+        m_player->loadLevels(saved(volume) ? std::optional(value(volume).toInt()) : std::nullopt,
+            saved(muted) ? std::optional(value(muted).toBool()) : std::nullopt);
     }
     if (!alreadyReported && !m_unreadableSettings.isEmpty())
         emit errorOccurred(m_unreadableSettings.contains(QLatin1String(AudioFilters::ProfileKey))
