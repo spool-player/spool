@@ -803,7 +803,7 @@ void DownloadManager::startQueued()
                     if (!guard || job->stopped || job->generation != generation)
                         return;
                     const QString detail = QString::fromUtf8(error.what());
-                    const auto category = UserErrorFormatter::category(detail);
+                    const auto family = UserErrorFormatter::classify(detail);
                     if (detail == QStringLiteral("download_cancelled")) {
                         guard->cancel(job->id);
                     } else if (guard->accountFor(*job) == Account::Starting) {
@@ -811,8 +811,8 @@ void DownloadManager::startQueued()
                         guard->requeue(job);
                         if (guard)
                             guard->notifyChanged();
-                    } else if (category == UserErrorFormatter::Category::Unreachable
-                        || category == UserErrorFormatter::Category::Timeout) {
+                    } else if (family == UserErrorFormatter::Family::Unreachable
+                        || family == UserErrorFormatter::Family::Timeout) {
                         guard->waitForConnection(job);
                     } else {
                         guard->finish(

@@ -73,6 +73,7 @@ TestCase {
                                   })
         property string upNextEpisodeCode: ""
         property real upNextProgress: 0
+        property bool upNextHasCredits: false
         property string playingItemId: "den:film"
         property var bufferingPrompt: ({})
         property real upNextRemainingSeconds: 0
@@ -199,8 +200,6 @@ TestCase {
 
     QtObject {
         id: itemState
-        signal favoriteChanged(string itemId, bool favorite)
-        signal playedChanged(string itemId, bool played)
         function setFavorite() {
         }
         function setPlayed() {

@@ -191,7 +191,11 @@ export interface Item {
     sortName?: string; overview?: string; year?: number;
     /** 100 ns ticks; send as a decimal string when beyond 2^53. */
     runtimeTicks?: number | string; resumeTicks?: number | string;
-    favorite?: boolean; played?: boolean; playCount?: number; childCount?: number; virtual?: boolean;
+    favorite?: boolean; played?: boolean; playCount?: number; childCount?: number;
+    /** For a series, season or collection: how many of its playable descendants this user has not finished.
+     *  Omit when unknown or when the container has no playable descendants, because 0 shows a watched tick. */
+    unplayedCount?: number;
+    virtual?: boolean;
     datePlayed?: string; dateCreated?: string; dateUpdated?: string; premiereDate?: string; endDate?: string; status?: string;
     seriesId?: string; seriesName?: string; seasonId?: string; season?: number; episode?: number;
     /** Inclusive ending episode number when one file spans multiple episodes (e.g. episode 1, episodeEnd 2 for E1–E2). */
@@ -257,12 +261,13 @@ export interface Stream {
 }
 
 /** What a server holds for one item, when an answer or an event says so. Each field means what the
- *  `Item` field of that name means; an absent one says nothing. Spool shows `played`, `resumeTicks`
- *  and `favorite` at once and reads the other two from listings. */
+ *  `Item` field of that name means; an absent one says nothing. Spool shows `played`, `resumeTicks`,
+ *  `favorite` and `unplayedCount` at once and reads the other two from listings. */
 export interface UserState {
     played?: boolean; playCount?: number;
     resumeTicks?: number | string;
     favorite?: boolean;
+    unplayedCount?: number;
     datePlayed?: string;
 }
 
@@ -329,6 +334,9 @@ export interface Resolved {
 }
 /** Answer resolve with this to show the provider's `picker` screen first; Spool calls resolve again with what it completes with merged in. */
 export interface PickRequest { pick: Record<string, Value> }
+/** Answer resolve with this when there is nothing to play and you can say why. Spool checks it as it checks
+ *  `status` issues and shows it where Play was pressed; an invalid issue reads as the code nothing_to_play. */
+export interface Unavailable { unavailable: AccountIssue }
 
 /** Finite complete media file, original or encoded by the provider's server.
  * HLS/DASH manifests and live streams are not download endpoints.
@@ -532,7 +540,7 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
         { genres?: string[]; years?: number[]; officialRatings?: string[]; tags?: string[]; supported?: string[] }>;
 
     /** itemType is the item's own type, such as TvChannel. */
-    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean }, Resolved | PickRequest>;
+    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean }, Resolved | PickRequest | Unavailable>;
     /** Capability downloads; downloadTranscode additionally allows mode=transcoded.
      * Negotiate only; native code streams the finite file without buffering it.
      * A PickRequest repeats this call with picker answers merged into the arguments.

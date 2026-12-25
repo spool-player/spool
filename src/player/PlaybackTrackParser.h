@@ -14,6 +14,8 @@ struct ParsedPlaybackTracks {
     QStringList subtitleLabels { QStringLiteral("Off") };
     QList<int> subtitleIds { -1 };
     QList<SeriesTrackPreference> subtitlePreferences { SeriesTrackPreference {} };
+    // Marked inside the film: tracks to show by default, then forced ones.
+    QList<int> markedSubtitles;
     int selectedSubtitleIndex = 0;
     int secondarySubtitleIndex = 0;
     QStringList audioLabels;
@@ -28,6 +30,8 @@ class PlaybackTrackParser final {
 public:
     static ParsedPlaybackTracks parseTracks(const mpv_node *node);
     static QVariantList parseChapters(const mpv_node *node);
+    // One key for every spelling of a language, empty without one.
+    static QString languageKey(QString language);
 };
 
 } // namespace Spool

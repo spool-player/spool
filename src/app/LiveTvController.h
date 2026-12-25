@@ -30,7 +30,6 @@ class LiveTvController final : public QObject {
     Q_PROPERTY(bool loadFailed READ loadFailed NOTIFY loadErrorChanged)
     Q_PROPERTY(QString loadError READ loadError NOTIFY loadErrorChanged)
     Q_PROPERTY(bool favoritesOnly READ favoritesOnly WRITE setFavoritesOnly NOTIFY queryChanged)
-    Q_PROPERTY(Spool::MovieItem currentChannel READ currentChannel NOTIFY currentChannelChanged)
     // The channel last asked for: the one being tuned, else the playing one.
     Q_PROPERTY(Spool::MovieItem targetChannel READ targetChannel NOTIFY targetChannelChanged)
     Q_PROPERTY(QString pendingNumber READ pendingNumber NOTIFY pendingNumberChanged)
@@ -50,11 +49,15 @@ public:
         std::function<QVariantList()> accounts;
         // The account a scoped item ID belongs to.
         std::function<QString(const QString&)> accountOf;
-        // Tunes a channel item.
-        std::function<void(const MovieItem&)> play;
+        // Tunes a channel item: one the viewer pressed, or a step from the
+        // channel before it.
+        std::function<void(const MovieItem&, bool pressed)> play;
+        // A step away from this channel, which tunes a moment later.
+        std::function<void(const QString& from)> stepped = {};
     };
 
-    LiveTvController(LiveTvSource *source, Hooks hooks, Catalog *catalog = nullptr, QObject *parent = nullptr);
+    LiveTvController(LiveTvSource *source, ItemStateLedger *ledger, Hooks hooks, Catalog *catalog = nullptr,
+        QObject *parent = nullptr);
 
     QVariantList accounts() const
     {
@@ -94,10 +97,6 @@ public:
         return m_favoritesOnly;
     }
     void setFavoritesOnly(bool favoritesOnly);
-    MovieItem currentChannel() const
-    {
-        return m_current;
-    }
     MovieItem targetChannel() const
     {
         return m_target.id.isEmpty() ? m_current : m_target;
@@ -111,6 +110,10 @@ public:
         return m_guideEndMs;
     }
 
+    // The account is gone, or someone else may be watching. Nothing of its
+    // channels stays; what another account has on is left alone.
+    void dropAccount(const QString& accountId);
+    void dropOnNow(const QString& accountId);
     // Accounts and the lineup again, as after Live TV comes and goes.
     Q_INVOKABLE void refresh();
     // Whether the account a scoped ID belongs to offers Live TV now.
@@ -137,6 +140,13 @@ public:
     // Stop or Back: presses and digits still gathering tune nothing once the
     // viewer has left.
     void cancelPending();
+    // The same once something else is on its way: that came after the presses.
+    void dropPending();
+    // Another channel is about to open for the presses so far.
+    bool stepping() const
+    {
+        return m_zapTimer.isActive();
+    }
 
 signals:
     void accountsChanged();
@@ -145,26 +155,26 @@ signals:
     void loadErrorChanged();
     void loadErrorToast(const QString& message);
     void queryChanged();
-    void currentChannelChanged();
     void targetChannelChanged();
     void pendingNumberChanged();
-    void lineupLoaded();
-    void programmeDetailsReady(const Spool::MovieItem& item, bool failed);
-    void channelSelected(int row);
     void numberNotFound(const QString& number);
     void guideRangeChanged();
+    void programmeDetailsReady(const Spool::MovieItem& item, bool failed);
+    void channelSelected(int row);
 
 private:
+    void loadAccount(const QString& accountId);
     void loadLineup();
     void loadGuideRange();
     bool zap(int step);
-    void tune(const MovieItem& channel);
+    void tune(const MovieItem& channel, bool pressed = false);
     void setTarget(const MovieItem& channel);
     void setLoading(bool loading);
     void setLoadError(const QString& message);
     void clearLoadError();
 
     LiveTvSource *m_source;
+    ItemStateLedger *m_ledger;
     Hooks m_hooks;
     Catalog *m_catalog;
     RequestGeneration m_programmeGeneration;

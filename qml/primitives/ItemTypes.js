@@ -25,7 +25,19 @@ const TYPE_LABELS = {
     "Person": "Person"
 }
 
+// What stands in for missing artwork; any other type is a film.
+const TYPE_ICONS = {
+    "Audio": "music_note",
+    "MusicAlbum": "music_note",
+    "MusicArtist": "person",
+    "Person": "person",
+    "Episode": "tv",
+    "Season": "tv",
+    "Series": "tv"
+}
+
 const WATCHABLE_TYPES = ["Movie", "Episode", "Video", "MusicVideo", "Series", "Season", "BoxSet"]
+const CONTAINER_TYPES = ["Series", "Season", "BoxSet"]
 
 // What the play queue takes: the same list as isPlayableItem in
 // src/media/MediaTypes.cpp. Live TV also needs its account to offer tuning.
@@ -38,14 +50,32 @@ function label(type) {
     return Object.prototype.hasOwnProperty.call(TYPE_LABELS, raw) ? TYPE_LABELS[raw] : raw
 }
 
+function icon(type) {
+    return TYPE_ICONS[String(type || "")] || "movie"
+}
+
 function supportsWatchedState(type) {
     return WATCHABLE_TYPES.indexOf(String(type || "")) >= 0
 }
 
+function unplayedCount(item) {
+    if (!item || item.tunable || CONTAINER_TYPES.indexOf(String(item.itemType || "")) < 0
+            || item.unplayedCount === undefined || item.unplayedCount === null)
+        return -1
+    const count = Number(item.unplayedCount)
+    return Number.isFinite(count) && count >= 0 ? Math.floor(count) : -1
+}
+
+function unplayedLabel(item) {
+    const count = unplayedCount(item)
+    return count > 99 ? "99+" : count > 0 ? String(count) : ""
+}
+
 // Whether the play queue takes this item. One from a model says so itself;
-// a stand-in for an item still loading is judged by its type.
+// a stand-in for an item still loading is judged by its type. A title its
+// source only lists has nothing to play.
 function isPlayable(item) {
-    if (!item)
+    if (!item || item.lookupOnly)
         return false
     if (item.playable !== undefined)
         return Boolean(item.playable)
@@ -75,5 +105,8 @@ function progress(item) {
 }
 
 function isWatched(item) {
-    return Boolean(item) && !item.tunable && supportsWatchedState(item.itemType) && Boolean(item.played)
+    if (!item || item.tunable || !supportsWatchedState(item.itemType))
+        return false
+    const unplayed = unplayedCount(item)
+    return unplayed >= 0 ? unplayed === 0 : Boolean(item.played)
 }

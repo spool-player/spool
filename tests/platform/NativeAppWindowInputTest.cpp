@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QMouseEvent>
+#include <QQuickItem>
 
 #include <cstdlib>
 #include <iostream>
@@ -53,6 +54,38 @@ SPOOL_TEST_MAIN("native-window-input")
     require(sendMouseButton(window, QEvent::MouseButtonRelease, Qt::BackButton, Qt::MouseEventSynthesizedByQt),
         "synthesized Back release is consumed");
     require(backRequests == 1, "synthesized touch Back does not navigate");
+
+    // After a new display size on Android, the interface still has the old size and no resize event comes.
+    window.resize(320, 180);
+    window.contentItem()->setSize(QSizeF(640, 360));
+    QEvent ratio(QEvent::DevicePixelRatioChange);
+    QCoreApplication::sendEvent(&window, &ratio);
+    require(window.contentItem()->size() == QSizeF(320, 180), "the interface follows a new pixel ratio");
+
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_DARWIN)
+    window.showNormal();
+    window.toggleFullScreen();
+    window.toggleFullScreen();
+    // Simulate the compositor acknowledging the first press after the second.
+    window.showFullScreen();
+    QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+    require(!window.fullScreen(), "a late fullscreen reply cannot undo a rapid exit");
+
+    int changes = 0;
+    QObject::connect(&window, &Spool::NativeAppWindow::fullScreenChanged, [&] { ++changes; });
+    window.showFullScreen();
+    QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+    require(window.fullScreen() && changes == 1, "a repeated window manager action wins and notifies the player");
+    window.showNormal();
+    require(!window.fullScreen() && changes == 2, "window manager exit notifies the player");
+
+    window.toggleFullScreen();
+    window.toggleFullScreen();
+    window.showFullScreen();
+    window.toggleFullScreen();
+    QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+    require(window.fullScreen(), "a press during a late reply toggles the requested state");
+#endif
 
     return 0;
 }

@@ -40,8 +40,6 @@ public:
         QSet<QString> stopped;
     };
     using SearchUpdate = std::function<void(Results)>;
-    // Keep user edits in the source rows that a progressive update or retry will merge again.
-    virtual void editSearchItems(const std::function<void(MovieItem&)>&) { }
     virtual QString searchSourceName(const QString&) const
     {
         return {};

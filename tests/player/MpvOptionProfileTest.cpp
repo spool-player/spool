@@ -318,10 +318,31 @@ SPOOL_TEST_MAIN("mpv-option-profile")
             QByteArrayLiteral("/tmp/mpv.log"), QByteArrayLiteral("64M"), QByteArrayLiteral("32M"), 1, false);
     require(valueFor(androidDirect, "vo") == "mediacodec_embed",
         "Android direct output should present through MediaCodec's own surface");
-    require(valueFor(androidDirect, "hwdec") == "mediacodec",
-        "Android direct output should decode straight into that surface rather than copying back");
+    require(valueFor(androidDirect, "hwdec") == "mediacodec,mediacodec-copy",
+        "Android direct output should decode straight into that surface, and copy back only without one");
     require(valueFor(androidDirect, "scale").isEmpty(),
         "direct output does not reach libplacebo, so a render quality profile would be meaningless");
+
+    // Without this the picture freezes with no signal and the sound runs ahead.
+    require(valueFor(desktop, "cache-pause") == "yes" && valueFor(android, "cache-pause") == "yes"
+            && valueFor(androidDirect, "cache-pause") == "yes",
+        "a film that runs out of data stops, picture and sound together");
+    require(valueFor(profileOptions(MpvConfigPolicy {}, MpvOptionProfile::Platform::WebOS, QStringLiteral("auto"),
+                         QByteArrayLiteral("/tmp/mpv.log")),
+                "cache-pause")
+            == "no",
+        "webOS keeps playing: its sound clock runs on through such a pause");
+    {
+        PlaybackSession download;
+        for (const char *url :
+            { "file:///films/film.mkv", "content://com.android.externalstorage/film", "/films/a.mkv" }) {
+            download.url = QString::fromLatin1(url);
+            require(MpvOptionProfile::loadFileOptions(download) == "cache-pause=no",
+                "a downloaded file never waits for data");
+        }
+        download.url = QStringLiteral("https://media.example/film.mkv");
+        require(MpvOptionProfile::loadFileOptions(download).isEmpty(), "a streamed file does");
+    }
 
     {
         PlaybackSession music;

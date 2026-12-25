@@ -11,6 +11,7 @@ import "../shell/DownloadStatus.js" as DownloadStatus
 import "../shell/ItemActivation.js" as ItemActivation
 import "../shell/RoutePolicy.js" as RoutePolicy
 import "SourceChoices.js" as SourceChoices
+import "PlayProblem.js" as PlayProblem
 
 FocusScope {
     id: root
@@ -23,7 +24,11 @@ FocusScope {
     readonly property var similarRow: detailRowsLoader.item ? detailRowsLoader.item.similarRow : null
     readonly property var seasonPickerList: seasonPickerPanel.menuList
     readonly property var sourcePickerList: sourcePickerPanel.menuList
-    readonly property var routeContext: RoutePolicy.detailsContext(shell ? shell.routeArgs : ({}), Browse)
+    readonly property var routeContext: {
+        void routeItemRevision
+        return RoutePolicy.detailsContext(shell ? shell.routeArgs : ({}), Browse)
+    }
+    property int routeItemRevision: 0
     readonly property var itemModel: routeContext.model
     readonly property int selectedIndex: routeContext.index
     readonly property var routeItem: routeContext.item
@@ -90,6 +95,40 @@ FocusScope {
     readonly property bool showLetterboxdAction: !Platform.isTV && typeText === "Movie" && letterboxdUrl.length > 0
 
     readonly property bool canPlay: Boolean(item && item.playable)
+    // A playable kind of title whose source says it has nothing to play: the
+    // reason takes the place of Play and Restart.
+    readonly property bool lookupOnly: Boolean(item && item.lookupOnly)
+    readonly property string pageItemId: String(item.movieId || "")
+    // The last Play of this title that could not start, while it still holds.
+    readonly property var playProblem: pageItemId.length > 0 ? (App.playProblems || ({}))[pageItemId] || null : null
+    readonly property string pageAccountId: playProblem ? String(playProblem.accountId || "") : lookupOnly ? String(
+                                                                                                                 Sources.accountOf(
+                                                                                                                     pageItemId)
+                                                                                                                 || "") : ""
+    readonly property var playProblemLine: playProblem ? PlayProblem.lineIssue(playProblem) : ({})
+    // A title its source only lists: the source and why, always; then the
+    // account's own warning, when it has one, with its fix.
+    readonly property var lookupLine: lookupOnly ? PlayProblem.lookupLine(Sources.sourceNameOf(pageItemId)) : ({})
+    readonly property var lookupAccountIssue: {
+        if (!lookupOnly)
+            return null
+        const account = (Providers.accounts || []).find(entry => entry.id === pageAccountId)
+        return PlayProblem.lookupAccountIssue(account ? account.issues : [])
+    }
+    // The first other copy ranked playable; ranks change as copies answer.
+    readonly property var otherSource: {
+        root.sourceChoices
+        return lookupOnly && pageItemId.length > 0 ? Sources.otherPlayableSource(pageItemId) || ({}) : ({})
+    }
+    // One press, one attempt: the button pressed spins while its Play starts.
+    property var pressedAction: null
+    readonly property bool playStarting: String(App.startingPlayItemId || "").length > 0 && (App.startingPlayItemId === pageItemId
+                                                                                             || sourceIds.indexOf(
+                                                                                                 App.startingPlayItemId)
+                                                                                             >= 0 || App.startingPlayItemId
+                                                                                             === String(
+                                                                                                 otherSource.itemId
+                                                                                                 || ""))
     readonly property bool albumDetail: typeText === "MusicAlbum"
     readonly property bool canPlayEpisodicContainer: typeText === "Series" ? String(item.movieId || "").length > 0 : typeText === "Season"
                                                                              && seriesIdText.length > 0
@@ -256,8 +295,8 @@ FocusScope {
                                                                                                     || 0) > 0)
     readonly property string currentSeasonId: typeText === "Season" ? String(item.movieId || "") : seasonIdText
 
-    property bool favoriteState: false
-    property bool playedState: false
+    readonly property bool favoriteState: Boolean(item.favorite)
+    readonly property bool playedState: Boolean(item.played)
     property bool overflowOpen: false
     property int providerActionsRequest: -1
     property var providerActions: []
@@ -343,10 +382,23 @@ FocusScope {
     focus: true
 
     component DetailAction: ActionButton {
+        id: detailAction
         property string label: ""
         property bool primary: false
         property bool enabledButton: true
+        property bool starting: false
         signal activated
+
+        BusySpinner {
+            objectName: "detailActionSpinner"
+            visible: detailAction.starting
+            anchors.left: parent.left
+            anchors.leftMargin: Metrics.scaled(14)
+            anchors.verticalCenter: parent.verticalCenter
+            width: Metrics.bodySizePx + 6
+            height: width
+            color: detailAction.foreground
+        }
 
         width: Math.min(actionRow.width, primary ? Math.min(Math.max(implicitWidth, Metrics.scaled(190)), Metrics.scaled(
                                                                 320)) : Math.min(Math.max(implicitWidth, Metrics.scaled(
@@ -677,7 +729,6 @@ FocusScope {
     }
 
     Component.onCompleted: {
-        syncUserState()
         updateDetailCounts()
         rebuildSeasonEntries()
         scheduleActiveRouteRefresh()
@@ -739,10 +790,8 @@ FocusScope {
     }
 
     onFullDetailItemChanged: {
-        if (fullDetailItem.movieId) {
-            syncUserState()
+        if (fullDetailItem.movieId)
             Qt.callLater(root.refreshDetailRows)
-        }
     }
 
     onRouteActiveChanged: {
@@ -752,7 +801,6 @@ FocusScope {
             overflowOpen = false
             returnChip = ""
             Content.cancelDetailRequests()
-            App.cancelEpisodicPlaybackSelection()
         }
     }
 
@@ -812,7 +860,6 @@ FocusScope {
     property string returnChip: ""
 
     function enterRoute(resetFocus) {
-        syncUserState()
         if (resetFocus) {
             const marked = String(shell && shell.routeArgs.rowKey || "")
             if (marked.length > 0) {
@@ -859,14 +906,11 @@ FocusScope {
     }
 
     Connections {
-        target: ItemState
-        function onFavoriteChanged(itemId, favorite) {
-            if ((root.item.movieId || "") === itemId)
-                root.favoriteState = favorite
-        }
-        function onPlayedChanged(itemId, played) {
-            if ((root.item.movieId || "") === itemId)
-                root.playedState = played
+        target: root.itemModel
+        ignoreUnknownSignals: true
+        function onDataChanged(first, last) {
+            if (first.row <= root.selectedIndex && root.selectedIndex <= last.row)
+                root.routeItemRevision += 1
         }
     }
 
@@ -1139,12 +1183,38 @@ FocusScope {
         })
     }
 
+    function runIssueAction(issue, play) {
+        const action = String(issue && issue.action || "")
+        if (action === "retry" && play)
+            App.retryPlay(pageItemId)
+        else if (action === "retry")
+            Providers.retryAccount(pageAccountId)
+        else if (action.length > 0 && shell)
+            shell.runPlayIssue(action, pageAccountId)
+    }
+
+    function playOtherCopy() {
+        const other = String(otherSource.itemId || "")
+        if (App.busy || other.length <= 0)
+            return
+        pressedAction = lookupOtherAction
+        // As in selectSource: the progress the page shows is where the other
+        // copy resumes.
+        if (hasProgress)
+            App.playItemIdFrom(other, Number(item.resumeTicks), Number(item.runtimeTicks))
+        else
+            App.playItemId(other, false)
+    }
+
     function closeSourcePicker() {
         sourcePickerOpen = false
         focusActionIndex(Math.max(0, orderedActions().indexOf(sourcePickerOpener || sourceAction)))
     }
 
     function selectSource(entry) {
+        if (App.busy)
+            return
+        pressedAction = sourcePickerOpener || sourceAction
         sourcePickerOpen = false
         const itemId = String(entry && entry.itemId || "")
         if (itemId.length <= 0)
@@ -1180,12 +1250,6 @@ FocusScope {
         }
         if (shell)
             shell.openDetailsAt(Content.detailSeasonOptions, index, "season-selector", detailsReturnRoute)
-    }
-
-    function syncUserState() {
-        const current = item || ({})
-        favoriteState = Boolean(current.favorite)
-        playedState = Boolean(current.played)
     }
 
     function focusDefaultAction() {
@@ -1300,8 +1364,8 @@ FocusScope {
     }
 
     function orderedActions() {
-        return [primaryAction, restartAction, sourceAction, playedAction, favoriteAction, downloadAction,
-                menuAction].filter(function (action) {
+        return [lookupOtherAction, lookupFixAction, primaryAction, restartAction, sourceAction, playedAction,
+                favoriteAction, downloadAction, menuAction, problemFixAction].filter(function (action) {
                     return action.visible
                 })
     }
@@ -1329,13 +1393,16 @@ FocusScope {
         let next = -1
         let nearestRow = Infinity
         let nearestColumn = Infinity
-        const center = current.x + current.width / 2
+        // Actions sit in more than one row container: compare page positions.
+        const from = current.mapToItem(root, 0, 0)
+        const center = from.x + current.width / 2
         for (let index = 0; index < actions.length; ++index) {
             const candidate = actions[index]
-            const rowDistance = (candidate.y - current.y) * delta
+            const at = candidate.mapToItem(root, 0, 0)
+            const rowDistance = (at.y - from.y) * delta
             if (rowDistance <= 1)
                 continue
-            const columnDistance = Math.abs(candidate.x + candidate.width / 2 - center)
+            const columnDistance = Math.abs(at.x + candidate.width / 2 - center)
             if (rowDistance < nearestRow - 1 || (Math.abs(rowDistance - nearestRow) <= 1 && columnDistance
                                                  < nearestColumn)) {
                 next = index
@@ -1347,8 +1414,9 @@ FocusScope {
     }
 
     function activatePrimary(fromStart) {
-        if (App.busy)
+        if (App.busy || lookupOnly)
             return
+        pressedAction = fromStart ? restartAction : primaryAction
         if (canPlayAlbum) {
             App.playModel(Content.detailSeasons, false)
             return
@@ -1670,6 +1738,12 @@ FocusScope {
                 toggleOverflow()
             else if (action === restartAction)
                 activatePrimary(true)
+            else if (action === lookupFixAction)
+                runIssueAction(lookupAccountIssue, false)
+            else if (action === lookupOtherAction)
+                playOtherCopy()
+            else if (action === problemFixAction)
+                runIssueAction(playProblem && playProblem.issue, true)
             else
                 activatePrimary(false)
         }
@@ -2204,21 +2278,80 @@ FocusScope {
                         }
                     }
 
+                    // A title its source only lists: why there is no Play,
+                    // and what can be done instead.
+                    ColumnLayout {
+                        objectName: "detailLookupReason"
+                        Layout.fillWidth: true
+                        Layout.topMargin: root.compactEpisodicDetail ? 8 : 18
+                        visible: root.lookupOnly
+                        spacing: Metrics.scaled(12)
+
+                        IssueLine {
+                            objectName: "detailLookupIssue"
+                            Layout.fillWidth: true
+                            issue: root.lookupLine
+                            inline: false
+                        }
+
+                        IssueLine {
+                            objectName: "detailLookupAccountIssue"
+                            Layout.fillWidth: true
+                            visible: root.lookupAccountIssue !== null
+                            issue: root.lookupAccountIssue || ({})
+                            inline: false
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: Metrics.scaled(10)
+                            visible: lookupFixAction.visible || lookupOtherAction.visible
+
+                            DetailAction {
+                                id: lookupOtherAction
+                                objectName: "detailLookupOtherSource"
+                                iconName: starting ? "" : "play_arrow"
+                                label: "Play from " + String(root.otherSource.name || "")
+                                primary: true
+                                visible: root.lookupOnly && String(root.otherSource.itemId || "").length > 0
+                                enabledButton: visible && !App.busy
+                                starting: root.playStarting && root.pressedAction === lookupOtherAction
+                                focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
+                                       && Metrics.keyboardFocusActive && visible
+                                onActivated: root.playOtherCopy()
+                            }
+
+                            DetailAction {
+                                id: lookupFixAction
+                                objectName: "detailLookupAction"
+                                label: String(root.lookupAccountIssue && root.lookupAccountIssue.actionLabel || "")
+                                primary: !lookupOtherAction.visible
+                                visible: root.lookupOnly && String(root.lookupAccountIssue
+                                                                   && root.lookupAccountIssue.action || "").length > 0
+                                focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
+                                       && Metrics.keyboardFocusActive && visible && !lookupOtherAction.visible
+                                onActivated: root.runIssueAction(root.lookupAccountIssue, false)
+                            }
+                        }
+                    }
+
                     Flow {
                         id: actionRow
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        Layout.topMargin: root.compactEpisodicDetail ? 8 : 18
+                        Layout.topMargin: root.lookupOnly ? 4 : root.compactEpisodicDetail ? 8 : 18
                         spacing: Metrics.scaled(10)
 
                         DetailAction {
                             id: primaryAction
                             captionObjectName: root.routeActive ? "detailPrimaryCaption" : ""
-                            iconName: "play_arrow"
+                            objectName: "detailPrimaryAction"
+                            iconName: starting ? "" : "play_arrow"
                             label: root.primaryLabel()
                             primary: true
-                            visible: root.showPrimaryAction
-                            enabledButton: root.showPrimaryAction && !App.busy
+                            visible: root.showPrimaryAction && !root.lookupOnly
+                            enabledButton: visible && !App.busy
+                            starting: root.playStarting && root.pressedAction === primaryAction
                             // Cold route activation can select Play before it is
                             // enabled. Keep its local focus aligned with the
                             // action Enter will activate once loading finishes.
@@ -2229,17 +2362,21 @@ FocusScope {
 
                         DetailAction {
                             id: restartAction
-                            iconName: "replay"
+                            objectName: "detailRestartAction"
+                            iconName: starting ? "" : "replay"
                             label: "Start from beginning"
-                            visible: !root.canPlayEpisodicContainer && root.showPrimaryAction && root.hasProgress
+                            visible: !root.canPlayEpisodicContainer && root.showPrimaryAction && root.hasProgress &&
+                                     !root.lookupOnly
                             enabledButton: visible && !App.busy
+                            starting: root.playStarting && root.pressedAction === restartAction
                             onActivated: root.activatePrimary(true)
                         }
 
                         DetailAction {
                             id: sourceAction
                             objectName: "detailSourceAction"
-                            iconName: "dns"
+                            iconName: starting ? "" : "dns"
+                            starting: root.playStarting && root.pressedAction === sourceAction
                             label: root.sourceEntries.length > 0 ? "Play from " + root.sourceEntries[0].label : ""
                             visible: root.chooseSource && root.showPrimaryAction
                             enabledButton: visible && !App.busy
@@ -2289,6 +2426,32 @@ FocusScope {
                             visible: String(root.item.movieId || "").length > 0
                             enabledButton: Boolean(root.item.movieId)
                             onActivated: root.toggleOverflow()
+                        }
+                    }
+
+                    // The last Play of this title that could not start, and
+                    // its fix under it, until it no longer holds.
+                    ColumnLayout {
+                        objectName: "detailPlayProblem"
+                        Layout.fillWidth: true
+                        visible: root.playProblem !== null && !root.lookupOnly
+                        spacing: Metrics.scaled(10)
+
+                        IssueLine {
+                            objectName: "detailPlayProblemIssue"
+                            Layout.fillWidth: true
+                            issue: root.playProblemLine
+                            inline: true
+                        }
+
+                        DetailAction {
+                            id: problemFixAction
+                            objectName: "detailPlayProblemAction"
+                            label: String(root.playProblemLine.actionLabel || "")
+                            visible: root.playProblem !== null && !root.lookupOnly && String(
+                                         root.playProblemLine.action || "").length > 0
+                            enabledButton: visible && !App.busy
+                            onActivated: root.runIssueAction(root.playProblem.issue, true)
                         }
                     }
 

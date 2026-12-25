@@ -318,7 +318,7 @@ void databaseSample(const QString& directory)
     };
     SpoolTests::waitUntil([&] { return origin() == u"url"_s; }, "where a source came from loads");
 
-    PlayQueueController queue;
+    PlayQueueController queue(nullptr);
     queue.setPersistenceDatabase(&database);
     QCoro::waitFor(queue.restorePersistedQueue([](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
         std::vector<MovieItem> items;
@@ -360,8 +360,11 @@ void removeWaitingAccount(const QString& directory, bool uninstall = false)
         const auto rows = registry.waitingAccounts();
         require(rows.size() == 1 && rows.first().toMap().value("label") == "Robin on Media",
             "a waiting account is named without exposing its configuration");
-        QString revoked;
-        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, [&](const auto& id) { revoked = id; });
+        QString forgotten;
+        QObject::connect(&registry, &ProviderRegistry::accountChanged, [&](const AccountTransition& change) {
+            if (change.data == AccountData::Forget)
+                forgotten = change.accountId;
+        });
         bool cleared = false;
         QObject::connect(&registry, &ProviderRegistry::lastAccountRemoved, [&] { cleared = true; });
         if (uninstall)
@@ -369,7 +372,7 @@ void removeWaitingAccount(const QString& directory, bool uninstall = false)
         else
             registry.removeAccount(account);
         SpoolTests::waitUntil([&] { return cleared; }, "the last saved removal clears the shared pictures");
-        require(registry.keptAccountIds().isEmpty() && revoked == account,
+        require(registry.keptAccountIds().isEmpty() && forgotten == account,
             "even a disabled waiting account can be removed");
     }
     require(CredentialStore::load(account).isEmpty(), "the removed waiting account loses its credential");

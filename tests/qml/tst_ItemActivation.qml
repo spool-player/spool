@@ -43,6 +43,29 @@ TestCase {
         compare(decision.returnRoute, "search")
     }
 
+    function test_liveTvLibraryOpensItsAccountsGuide() {
+        const routes = []
+        const shell = {
+            "pushRoute": (route, args) => routes.push([route, args.accountId])
+        }
+        const liveTv = {
+            "offers": id => id.startsWith("aaaaaaaa:")
+        }
+        const sources = {
+            "accountOf": id => id.split(":")[0]
+        }
+        const open = (id, type) => ItemActivation.openLiveTvLibrary({
+                                                                        "libraryId": id,
+                                                                        "collectionType": type
+                                                                    }, liveTv, sources, shell)
+        verify(open("aaaaaaaa:tv", "livetv"))
+        compare(routes, [["liveTv", "aaaaaaaa"]])
+        compare(liveTv.accountId, "aaaaaaaa", "a page that stayed built shows this account")
+        verify(!open("bbbbbbbb:tv", "livetv"), "an account without Live TV keeps an ordinary library")
+        verify(!open("aaaaaaaa:films", "movies"))
+        compare(routes.length, 1)
+    }
+
     // The hub marks a channel or airing programme playable only when its own
     // account offers Live TV. Anything else keeps its details page: a
     // programme later on, or a channel from an account without Live TV.

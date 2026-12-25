@@ -402,6 +402,11 @@ QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
     // range request would open, and hold, a second tuner stream.
     if (session.live)
         options.append(QByteArrayLiteral("curl-parallel-requests=1"));
+    // A downloaded file has nothing to wait for. A one-letter scheme is a
+    // Windows drive.
+    const QUrl url(session.url);
+    if (url.isLocalFile() || url.scheme() == QLatin1String("content") || url.scheme().size() < 2)
+        options.append(QByteArrayLiteral("cache-pause=no"));
     return options.join(',');
 }
 
@@ -511,7 +516,10 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         { "demuxer-lavf-analyzeduration", "1" },
         { "demuxer-lavf-probesize", "1048576" },
         { "cache", "yes" },
-        { "cache-pause", "no" },
+        // A film that runs out of data stops, picture and sound together, until
+        // there is enough to go on. Not on webOS: its sound clock runs on
+        // through such a pause (starfish_split_clock) and playback skips.
+        { "cache-pause", webOS ? "no" : "yes" },
         { "demuxer-max-bytes", demuxerMaxBytes },
         { "demuxer-max-back-bytes", demuxerMaxBackBytes },
         { "curl-enabled", streaming.enabled ? "yes" : "no" },
@@ -608,7 +616,9 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         // No render-quality options here: libplacebo is not in this path, so
         // there is nothing for them to tune.
         options.push_back({ "vo", needsVideoSurface ? "mediacodec_embed" : "null" });
-        options.push_back({ "hwdec", "mediacodec" });
+        // The second while the app is away: without a surface to decode into,
+        // mpv would otherwise decode a 4K film in software.
+        options.push_back({ "hwdec", "mediacodec,mediacodec-copy" });
         options.push_back({ "audio-fallback-to-null", "yes" });
         if (normalizedAudioOutput != QStringLiteral("auto"))
             options.push_back({ "ao", normalizedAudioOutput.toUtf8() });
@@ -812,6 +822,11 @@ std::vector<MpvOption> MpvOptionProfile::pictureOptions(const QString& mode)
         { "video-aspect-override", forced ? mode.toLatin1() : QByteArrayLiteral("no") } };
 }
 
+bool MpvOptionProfile::choosesMarkedSubtitles(const SubtitlePreferences& preferences)
+{
+    return preferences.mode.isEmpty() || preferences.mode == QLatin1String("Default");
+}
+
 std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback, bool dual)
 {
@@ -821,6 +836,7 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const bool onlyForced = subtitleMode == QStringLiteral("OnlyForced");
     const bool alwaysPlay = subtitleMode == QStringLiteral("Always");
     const bool smart = subtitleMode == QStringLiteral("Smart");
+    const bool byMarks = choosesMarkedSubtitles(prefs);
     const QString audioLanguage
         = prefs.audioLanguage.trimmed().isEmpty() ? prefs.language.trimmed() : prefs.audioLanguage.trimmed();
     const bool smartAudio = prefs.audioMode == QStringLiteral("Smart") && !audioLanguage.isEmpty();
@@ -840,13 +856,15 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
 
     std::vector<MpvOption> options {
         { "sid", !subtitlesEnabled || noSubtitles ? QByteArrayLiteral("no") : QByteArrayLiteral("auto") },
-        { "slang", prefs.language.toUtf8() },
+        // mpv would also show an unmarked track in this language. Spool picks among the marked ones itself.
+        { "slang", byMarks ? QByteArray() : prefs.language.toUtf8() },
         { "alang", smartAudio ? audioLanguage.toUtf8() : QByteArray() },
         { "sub-auto", "all" },
         { "sub-visibility", mpvBool(!noSubtitles) },
         { "sub-forced-events-only", mpvBool(onlyForced) },
-        { "subs-with-matching-audio", mpvBool(alwaysPlay) },
-        { "subs-fallback", mpvBool(!noSubtitles && !onlyForced && !smart) },
+        // Who understands the sound still needs its forced track.
+        { "subs-with-matching-audio", smart ? QByteArrayLiteral("forced") : mpvBool(!noSubtitles) },
+        { "subs-fallback", byMarks ? QByteArrayLiteral("default") : mpvBool(alwaysPlay) },
         { "subs-fallback-forced", "yes" },
         { "sub-ass", "yes" },
         // With two languages, authored ASS positioning and image signs can occupy

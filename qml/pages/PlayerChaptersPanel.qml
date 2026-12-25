@@ -127,16 +127,4 @@ FocusScope {
             }
         }
     }
-
-    AppText {
-        objectName: "chaptersEmptyState"
-        anchors.left: list.left
-        anchors.right: list.right
-        anchors.top: list.top
-        visible: list.count === 0
-        text: qsTr("No chapters available")
-        color: Theme.textSecondary
-        font.pixelSize: Metrics.bodySizePx
-        wrapMode: Text.Wrap
-    }
 }

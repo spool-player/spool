@@ -101,6 +101,8 @@ public:
         RenderQuality quality = RenderQuality::Balanced, int alsaBufferMs = 40);
     static std::vector<MpvOption> pictureOptions(const QString& mode);
     static SubtitleTextStyle subtitleTextStyle(const SubtitlePreferences& preferences, bool hdrPlayback = false);
+    // The setting that goes by what the file marks.
+    static bool choosesMarkedSubtitles(const SubtitlePreferences& preferences);
     static std::vector<MpvOption> subtitleOptions(
         const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback = false, bool dual = false);
 };

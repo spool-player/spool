@@ -183,10 +183,64 @@ in plain words; forgotten on that operation's next success, on restart and on
 **Try again**, `retryAccount`). Then the provider's, from its `status` event:
 no capability needed, accepted while the account starts, at most 4 issues with
 a `^[a-z][a-z0-9_]{0,47}$` code, a single-line summary of at most 120
-characters and up to 8 detail lines of at most 80 (text containing `://` is
-dropped), cleared when the account stops. An `info` issue never asks for
+characters and up to 8 detail lines of at most 80 (text that is not plain
+words, numbers, counts such as 2/2, times and versions is dropped, so no
+address, path or token can show; `UserErrorFormatter::plainWords`), cleared when
+the account stops. A valid action outlives a summary that is dropped: Spool puts
+its own sentence there. An `info` issue never asks for
 anything; `error` and `warning` issues with an action become the card's action
 and light the Accounts dot in the nav bar.
+
+A Play the viewer asked for that cannot start becomes one play problem
+(`AppController.playProblem`: `{itemId, accountId, sourceName, issue, retry,
+otherSource}`) instead of a toast. The issue is, first match wins: `resolve`'s
+own `{unavailable: AccountIssue}` answer (decoded like a `status` issue; an
+invalid one is the code `nothing_to_play`), the account's standing issue with
+the thrown code, or Spool's words for the shared codes (`nothing_to_play`,
+`setup_required`, then the families `UserErrorFormatter::classify` recognises
+in any wording: sign-in, permission, refused origin, not found, certificate,
+timeout, unreachable, refused request, unplayable file; else the code itself, or the server's own sentence when
+it is safe to show). `sourceName` is the server's own name, or its provider's
+when that name is generic or has the form of an address. `otherSource` is the
+first other copy `SourceHub` ranks as playable that has not refused in this
+attempt and, in a group, is on the group's account; it follows the servers while
+the dialog is open. When every copy has refused, one issue (`no_copy_plays`)
+names them all, and Try again asks the copy that may answer differently. A
+sign-in that expired stays the action whatever refused after it, with its
+server's name and `accountId`, else a setting to change. The shell's `PlayProblemDialog`
+shows the problem until it is answered, something else plays or the page is
+left; the title page keeps it under Play (`playProblems`) until a Play of the
+title starts, the account's issues change while the dialog is closed, or it
+restarts. The problem
+belongs to the title that was pressed, also when another item plays for it: a
+programme's channel, or the file that holds a double episode. A Play the viewer
+calls off says nothing. A file that resolves but never opens counts as a Play
+that did not start.
+
+Every start is one `PlayAttempt` (`src/app/PlayAttempt.h`), held by
+`AppController` from the press to the first picture, a failure or a cancel: the
+title or list, its position, its audio and subtitle choice, where it plays, who
+asked, and the copies that refused with what was asked of each. Play from, Try
+again and Sign in again start it anew. The next start, Stop, Back
+(`cancelPendingPlayback`) and, for a Play the viewer pressed, leaving the page
+(`leavePage`) end it, and later answers for it are dropped. While it runs
+(`playbackStarting`) a second press of the same Play does nothing and its
+account's own notice stays quiet. A title still opening when the next start
+takes over has nothing to say if it fails. In a group, `GroupPlaybackController`
+keeps one entry (`SentQueue`) for each queue it sent, wanted until the viewer
+asks for something else, so an answer to a stopped play starts nothing; an entry
+without an answer goes after 15 seconds, with one message if it was still
+wanted. `tests/app/PlaySequenceTest.cpp` runs random steps against these rules.
+`AppController::startFailed` holds the one
+rule for who answers a failure: a Play the viewer pressed gets the dialog;
+playback that breaks later, queue steps, channel zapping, remote commands, the
+group and launches from outside get one toast, with Try again when there is an
+item to try.
+A playable kind of item whose source sends `playable: false`
+(`MovieItem.lookupOnly`) shows "{source} lists this title but has nothing to
+play for it." in place of Play and Restart, then the account's first warning or
+error, if any, with its fix; the item menu offers no Play and no queue entries
+for it.
 
 A card's status names one short state (Watching as …, Opening…, PIN needed,
 Can't connect, Sign in needed, Removing…), and so does each person's tile. Activation
@@ -262,6 +316,13 @@ account-scoped series when available. After the played mutation is acknowledged,
 the two rows refresh from the server. Older home/cache requests and eventually
 consistent responses cannot restore the completed episode or erase a newer local
 resume update.
+
+`Item.unplayedCount` (and `UserState.unplayedCount`) is an optional non-negative
+integer for `Series`, `Season` and `BoxSet` giving how many playable descendants
+remain unwatched (`0` shows a watched tick; omit when unknown or when the
+container has no playable descendants). Local episode watched changes update
+loaded parent series and seasons immediately through `ItemStateLedger`, and the
+source's later read replaces the estimate.
 
 Search dedupes same-server item IDs, then dedupes across independent sources using
 database identifiers scoped to the media type. Identifier namespaces are case-insensitive;
@@ -398,7 +459,7 @@ carry ids, versions and codes only, never an address.
 
 
 `Store.inspectFile(fileUrl)` returns a request ID and asynchronously reports
-`fileInspectionFinished(requestId, preview, error)`, also publishing `inspectedPackage`.
+`fileInspectionFinished(requestId, preview, error)`.
 The preview's opaque token binds exact validated contents and the installed-provider revision.
 `installInspected(token)` consumes that approval without rereading the pathname, and reports
 `fileInstallationFinished(token, moduleId, error)`. A changed pathname cannot swap approved bytes.
@@ -431,7 +492,8 @@ while torrent choices require a configured external Stremio-compatible streaming
 server. Spool does not embed a torrent engine. Connection origins are approved
 explicitly, including discovered add-on catalogue redirects, without wildcard
 grants. Stremio offers Original downloads only for finite files, not HLS/DASH
-playlists or server-converted quality options.
+playlists or server-converted quality options. Stremio series leave `played` and
+`unplayedCount` unset and carry no watched mark.
 
 Downloaded code is interpreted JS and QML in the app's process, not a sandbox. No store forbids
 the interpreter itself (Qt runs QML without a JIT on iOS), but store review decides what downloaded

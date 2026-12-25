@@ -390,6 +390,7 @@ TestCase {
         tryVerify(() => page.paneItem && page.paneItem.movieId)
         const poster = findChild(page, "libraryListPreviewPoster")
         verify(poster && poster.imageUrl.length > 0, "List preview must bind selected item's poster URL")
+        compare(poster.fallbackIcon, "movie")
 
         // The tick follows the item while the row stays.
         const listRow = grid.itemAtIndex(0)
@@ -400,6 +401,51 @@ TestCase {
         ArtworkFixture.setSparsePlayed(listRow.item.movieId, false)
         tryVerify(() => !tick.visible)
         compare(grid.itemAtIndex(0), listRow)
+    }
+
+    function test_menusOpenBelowTheToolbar_data() {
+        return [
+                    {
+                        "tag": "100%",
+                        "zoom": 100
+                    },
+                    {
+                        "tag": "150%",
+                        "zoom": 150
+                    }
+                ]
+    }
+
+    function test_menusOpenBelowTheToolbar(data) {
+        failOnWarning(/.*/)
+        ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0).clearFilters()
+        ThemeModule.Metrics.zoomPercent = data.zoom
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        const page = createTemporaryObject(component, testCase, {
+                                               width: 1280,
+                                               height: 800
+                                           })
+        verify(page)
+        page.libraryEntries = [
+                    {
+                        "label": "Films",
+                        "libraryId": "01234567:films",
+                        "index": 0
+                    }
+                ]
+        page.openFilterMenu()
+        page.libraryOpen = true
+        page.sortOpen = true
+        const button = findChild(page, "libraryFilterButton")
+        for (const name of ["libraryPickerMenu", "librarySortMenu", "libraryFilterMenu"]) {
+            const menu = findChild(page, name)
+            tryVerify(() => menu.item && menu.height > 0)
+            tryVerify(() => menu.mapToItem(page, 0, 0).y >= button.mapToItem(page, 0, button.height).y, 5000, name
+            + " covers the toolbar")
+        }
+        page.resetOpenMenus(false)
+        ThemeModule.Metrics.zoomPercent = 100
     }
 
     SignalSpy {

@@ -4,6 +4,7 @@
 #include "app/SearchController.h"
 #include "models/LibraryListModel.h"
 #include "models/MovieGridModel.h"
+#include "provider/ItemStateLedger.h"
 
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -13,11 +14,13 @@
 #include <stdexcept>
 #include <utility>
 
-// Home's Live TV hooks with no account offering Live TV.
+// Home's Live TV hooks. Only libraries whose ID says so belong to an account
+// offering it.
 class HomeLiveTvFixture final : public QObject {
     Q_OBJECT
     Q_PROPERTY(Spool::MovieGridModel *onNow READ onNow CONSTANT)
     Q_PROPERTY(bool liveTv READ liveTv NOTIFY changed)
+    Q_PROPERTY(QString accountId MEMBER m_accountId NOTIFY changed)
 
 public:
     Spool::MovieGridModel *onNow()
@@ -29,16 +32,17 @@ public:
         return false;
     }
     Q_INVOKABLE void refreshOnNow(int = 24) { }
-    Q_INVOKABLE bool offers(const QString&) const
+    Q_INVOKABLE bool offers(const QString& id) const
     {
-        return false;
+        return id.endsWith(QStringLiteral(":live"));
     }
 
 signals:
     void changed();
 
 private:
-    Spool::MovieGridModel m_onNow;
+    Spool::MovieGridModel m_onNow { nullptr };
+    QString m_accountId;
 };
 
 class HomeSearchFixture final : public QObject, public Spool::SearchSource {
@@ -58,6 +62,10 @@ public:
     Q_INVOKABLE QVariantMap originOf(const QString&) const
     {
         return {};
+    }
+    Q_INVOKABLE QString accountOf(const QString& id) const
+    {
+        return id.section(QLatin1Char(':'), 0, 0);
     }
     Q_INVOKABLE QStringList alternatesOf(const QString&) const
     {
@@ -160,7 +168,8 @@ private:
     bool m_hasSuggestions = false;
     bool m_failOnce = true;
     Spool::LibraryListModel m_libraries;
-    Spool::HomeModelController m_home { nullptr, nullptr, nullptr, m_libraries };
-    Spool::SearchController m_search { this, nullptr };
+    Spool::ItemStateLedger m_itemStates;
+    Spool::HomeModelController m_home { nullptr, nullptr, &m_itemStates, nullptr, m_libraries };
+    Spool::SearchController m_search { this, &m_itemStates, nullptr };
     HomeLiveTvFixture m_liveTv;
 };

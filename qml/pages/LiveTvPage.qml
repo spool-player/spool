@@ -197,6 +197,16 @@ FocusScope {
     }
 
     Connections {
+        target: LiveTv
+        // The programme on show and the focused row were the last account's.
+        function onAccountIdChanged() {
+            sheet.visible = false
+            if (root.activeFocus && root.headerIndex() < 0)
+                root.focusEntry()
+        }
+    }
+
+    Connections {
         target: ProviderCapabilities
         function onChanged() {
             LiveTv.refresh()

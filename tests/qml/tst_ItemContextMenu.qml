@@ -98,8 +98,11 @@ TestCase {
     }
     QtObject {
         id: state
-        signal favoriteChanged(string changedItemId, bool favorite)
-        signal playedChanged(string changedItemId, bool played)
+        // Kept current by the app for as long as the menu holds it.
+        property var menuItem: ({})
+        function setMenuItem(item) {
+            menuItem = item
+        }
         signal favoriteSet(string item, bool value)
         signal playedSet(string item, bool value)
         function setFavorite(item, value) {
@@ -234,6 +237,49 @@ TestCase {
                   }))
         choose("playFromStart")
         compare(calls[1], ["playItemId", "fixture-film", true])
+    }
+
+    function test_optionsFollowTheItem() {
+        const highlighted = list => menu.menuOptions[list.currentIndex].action
+        let rows = open(film())
+        settle()
+        tryVerify(() => rows.itemAtIndex(1))
+        const row = rows.itemAtIndex(1)
+        rows.currentIndex = menu.menuOptions.indexOf(option("favorite"))
+        state.menuItem = film({
+                                  played: true
+                              })
+        tryVerify(() => option("played").label === "Mark unwatched")
+        compare(rows.itemAtIndex(1), row, "a new row under a resting pointer would take the highlight")
+        compare(highlighted(rows), "favorite")
+        menu.closeMenu()
+
+        // Watched and made a favourite on another device meanwhile.
+        rows = open(film({
+                             resumeTicks: 36000000000
+                         }))
+        settle()
+        rows.currentIndex = menu.menuOptions.indexOf(option("favorite"))
+        state.menuItem = film({
+                                  played: true,
+                                  favorite: true
+                              })
+        tryVerify(() => !option("playFromStart"), 5000, "there is no position left to start over from")
+        compare(option("played").label, "Mark unwatched")
+        compare(option("favorite").label, "Remove favourite")
+        compare(highlighted(rows), "favorite", "the highlight stays on its action")
+        rows.activate()
+        compare(favoriteSpy.signalArguments[0][1], false, "which does what it says")
+        open(film({
+                      played: true
+                  }))
+        choose("played")
+        compare(playedSpy.signalArguments[0][1], false)
+
+        open(film())
+        state.menuItem = {}
+        verify(!menu.opened, "nothing stays on offer for an account that was put away")
+        compare(closedSpy.count, 4)
     }
 
     function test_playKeepsTheListItWasOpenedFrom() {
@@ -552,6 +598,30 @@ TestCase {
         verify(!option("addQueue"))
         verify(option("favorite"))
         verify(option("played"))
+    }
+
+    function test_aTitleItsSourceOnlyListsOffersNothingToQueue() {
+        // A playable kind whose source has nothing to play: no queue or
+        // download entries, while opening it and marking it still work.
+        downloads.supported = true
+        downloads.enabled = true
+        sources.canDownload = true
+        open({
+                 movieId: "fixture-lookup",
+                 title: "Listed only",
+                 itemType: "Movie",
+                 playable: true,
+                 lookupOnly: true
+             }, {
+                 source: "resumeItems"
+             })
+        settle()
+        verify(!option("play"))
+        verify(!option("playNext"))
+        verify(!option("addQueue"))
+        verify(!option("download"))
+        verify(option("details"))
+        verify(option("favorite"))
     }
 
     function test_rowActionsAreOfferedAndRun() {

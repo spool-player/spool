@@ -34,7 +34,8 @@ void endWithoutCredits()
     expectHidden(policy, playback, "ordinary episodes wait until the last ten seconds");
     playback.positionSeconds = 110;
     const auto start = policy.update(playback);
-    require(start.remainingSeconds == 10 && start.progress == 0 && !start.advance, "countdown starts at ten");
+    require(start.remainingSeconds == 10 && start.progress == 0 && !start.hasCredits && !start.advance,
+        "countdown starts at ten");
     playback.positionSeconds = 115;
     const auto halfway = policy.update(playback);
     require(halfway.remainingSeconds == 5 && halfway.progress == 0.5, "countdown follows playback position");
@@ -55,7 +56,8 @@ void creditsAndSpeed()
     playback.positionSeconds = 89;
     expectHidden(policy, playback, "credits do not trigger before their marker");
     playback.positionSeconds = 90;
-    require(policy.update(playback).remainingSeconds == 10, "credits start a ten-second countdown at double speed");
+    const auto start = policy.update(playback);
+    require(start.remainingSeconds == 10 && start.hasCredits, "credits start a ten-second countdown at double speed");
     playback.positionSeconds = 100;
     require(policy.update(playback).remainingSeconds == 5, "countdown accounts for playback speed");
     playback.positionSeconds = 110;

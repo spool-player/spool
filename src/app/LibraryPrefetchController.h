@@ -3,6 +3,7 @@
 #include "../common/RequestGeneration.h"
 #include "../media/MediaTypes.h"
 #include "../provider/Catalog.h"
+#include "../provider/ItemStateLedger.h"
 
 #include <QHash>
 #include <QObject>
@@ -17,13 +18,14 @@ namespace Spool {
 
 class ArtworkPrefetcher;
 
-class LibraryPrefetchController final : public QObject {
+class LibraryPrefetchController final : public QObject, public ItemStateFollower {
     Q_OBJECT
 
 public:
     enum class ImageKind { Poster, Landscape };
 
-    LibraryPrefetchController(Catalog *catalog, ArtworkPrefetcher *artwork = nullptr, QObject *parent = nullptr);
+    LibraryPrefetchController(
+        Catalog *catalog, ItemStateLedger *ledger, ArtworkPrefetcher *artwork = nullptr, QObject *parent = nullptr);
 
     void stop();
     void reset();
@@ -37,10 +39,14 @@ public:
     qint64 pageAgeMs(const QString& cacheKey) const;
     // Keeps the page to show at once but no longer counts it as fresh.
     void expirePage(const QString& cacheKey);
+    void expirePages();
     // `retarget`: these are around where the view now is, in place of any
     // still waiting for where it was.
     void prefetchPosters(const std::vector<MovieItem>& items, int firstIndex = 0, int visibleCount = 12,
         ImageKind imageKind = ImageKind::Poster, bool retarget = false);
+
+    void applyUserState(const QString& itemId, const UserState& state) override;
+    void visitItems(const ItemVisitor& visit) const override;
 
 private:
     struct PrefetchRequest {
