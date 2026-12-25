@@ -480,7 +480,7 @@ FocusScope {
                         anchors.rightMargin: Metrics.scaled(7)
                         anchors.topMargin: Metrics.scaled(7)
                         color: Theme.pending
-                        border.width: Theme.focusBorderWidth
+                        border.width: Metrics.scaled(2)
                         border.color: Theme.bgRaised
                     }
                 }
@@ -535,7 +535,7 @@ FocusScope {
                     anchors.rightMargin: Metrics.scaled(7)
                     anchors.topMargin: Metrics.scaled(7)
                     color: Theme.accent
-                    border.width: Theme.focusBorderWidth
+                    border.width: Metrics.scaled(2)
                     border.color: Theme.bgRaised
                 }
             }
@@ -599,7 +599,7 @@ FocusScope {
                     anchors.rightMargin: Metrics.scaled(7)
                     anchors.topMargin: Metrics.scaled(7)
                     color: Theme.accent
-                    border.width: Theme.focusBorderWidth
+                    border.width: Metrics.scaled(2)
                     border.color: Theme.bgRaised
                 }
             }
