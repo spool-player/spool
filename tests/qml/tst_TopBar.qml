@@ -68,6 +68,12 @@ TestCase {
             onContentRequested: contentFocus.forceActiveFocus()
         }
     }
+    Component {
+        id: spyComponent
+        SignalSpy {
+            signalName: "downloadsRequested"
+        }
+    }
     SignalSpy {
         id: navSpy
         signalName: "navigate"
@@ -542,6 +548,50 @@ TestCase {
         })
         bar.activate()
         compare(opened, 1)
+    }
+
+    // The list of what is on its way here is not a level down as long as one
+    // more button fits beside More.
+    function test_downloadsStayInTheBarOfAPhone_data() {
+        return [
+                    {
+                        tag: "room for one",
+                        width: 384,
+                        inBar: true
+                    },
+                    {
+                        tag: "no room",
+                        width: 330,
+                        inBar: false
+                    }
+                ]
+    }
+    function test_downloadsStayInTheBarOfAPhone(data) {
+        Audit.applyViewport(ThemeModule.Metrics, data.width, 900, 100, true)
+        ThemeModule.Metrics.coarsePointer = true
+        ThemeModule.Metrics.pixelsPerMm = 6.3
+        bar.width = data.width
+        bar.height = ThemeModule.Metrics.touchTargetPx + 10
+        bar.edge = "bottom"
+        capabilities.groupPlayback = true
+        remote.available = true
+        bar.openFilesAvailable = true
+        bar.downloadsAvailable = true
+        const downloads = findChild(bar, "shellDownloads")
+        const more = findChild(bar, "navMoreButton")
+        tryVerify(() => more.visible)
+        compare(downloads.visible, data.inBar)
+        compare(bar.moreEntries.some(entry => entry.id === "downloads"), !data.inBar, "it is in one place")
+        settle(bar)
+        compare(Audit.auditTree(bar, bar), "")
+        const asked = createTemporaryObject(spyComponent, testCase, {
+                                                "target": bar
+                                            })
+        bar.focusIndex(bar.lastIndex() - (data.inBar ? 1 : 0))
+        bar.activate()
+        if (!data.inBar)
+            bar.activateMoreEntry(bar.moreEntries.findIndex(entry => entry.id === "downloads"))
+        compare(asked.count, 1)
     }
 
     function test_moreCellAt320Scale150OpensAllThreeActions() {

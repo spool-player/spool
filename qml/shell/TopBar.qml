@@ -65,7 +65,11 @@ FocusScope {
     readonly property int minCellWidth: Math.max(44, Metrics.touchTargetPx)
     readonly property bool overflowToMore: secondaryCount > 1 && availableBarWidth > 0 && availableBarWidth
                                            < allCellCount * minCellWidth
-    readonly property int visibleCellCount: railRepeater.count + (overflowToMore ? 1 : secondaryCount)
+    // Downloads keep a button of their own beside More while one more fits.
+    readonly property bool downloadsInBar: downloadsAvailable && (!overflowToMore || availableBarWidth >= (
+                                                                      railRepeater.count + 2) * minCellWidth)
+    readonly property int visibleCellCount: railRepeater.count + (!overflowToMore ? secondaryCount : downloadsInBar ? 2 :
+                                                                                                                      1)
     readonly property int cellWidth: visibleCellCount > 0 && availableBarWidth > 0 ? Math.max(1, Math.min(railCellWidth,
                                                                                                           Math.floor(
                                                                                                               availableBarWidth
@@ -102,7 +106,7 @@ FocusScope {
                           "detail": Group.enabled ? qsTr("Active") : "",
                           "enabled": true
                       })
-        if (downloadsAvailable)
+        if (downloadsAvailable && !downloadsInBar)
             list.push({
                           "id": "downloads",
                           "label": qsTr("Downloads"),
@@ -124,7 +128,7 @@ FocusScope {
 
     function trailingControls() {
         if (overflowToMore)
-            return [moreButton]
+            return downloadsInBar ? [downloadsButton, moreButton] : [moreButton]
         const controls = []
         if (remoteVisible)
             controls.push(remoteButton)
@@ -538,7 +542,7 @@ FocusScope {
         }
 
         Cell {
-            shown: !root.overflowToMore && root.downloadsAvailable
+            shown: root.downloadsInBar
 
             IconButton {
                 id: downloadsButton
