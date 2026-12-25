@@ -125,6 +125,48 @@ void testTrackBoundaries()
         "reset drops obsolete IDs and permits automatic selection on the next file");
 }
 
+// mpv answers a choice after it has made it. Until then its lists may be older
+// than the choice, and may have rows the player did not know when it was made.
+void testListsOlderThanAChoice()
+{
+    PlaybackTrackState state;
+    ParsedPlaybackTracks tracks;
+    tracks.subtitleLabels = { QStringLiteral("Off"), QStringLiteral("English"), QStringLiteral("French") };
+    tracks.subtitleIds = { -1, 3, 4 };
+    tracks.selectedSubtitleIndex = 1;
+    tracks.audioLabels = { QStringLiteral("Stereo"), QStringLiteral("Commentary") };
+    tracks.audioIds = { 1, 2 };
+    tracks.selectedAudioIndex = 0;
+    state.applyParsedTracks(tracks);
+
+    state.applyAudioSelection(1, 1);
+    state.applySubtitleSelection(0, 2);
+    state.applySubtitleSelection(2, 3);
+    state.applySecondarySubtitleSelection(1, 4);
+    ParsedPlaybackTracks older = tracks;
+    older.subtitleLabels.insert(1, QStringLiteral("A file"));
+    older.subtitleIds.insert(1, 9);
+    older.selectedSubtitleIndex = 2;
+    state.applyParsedTracks(older);
+    require(
+        state.selectedAudioIndex() == 1 && state.selectedSubtitleIndex() == 3 && state.secondarySubtitleIndex() == 2,
+        "an older list moves the chosen rows and does not undo the choice");
+    state.selectionAnswered(2);
+    state.applyParsedTracks(tracks);
+    require(state.selectedSubtitleIndex() == 2, "the answer to a choice before the last one says nothing about it");
+    for (const quint64 request : { 1, 3, 4 })
+        state.selectionAnswered(request);
+    state.applyParsedTracks(tracks);
+    require(
+        state.selectedAudioIndex() == 0 && state.selectedSubtitleIndex() == 1 && state.secondarySubtitleIndex() == 0,
+        "after the answers mpv is believed again");
+
+    state.applySubtitleSelection(2, 5);
+    state.resetForPlayback();
+    state.applyParsedTracks(tracks);
+    require(state.selectedSubtitleIndex() == 1, "a choice in one film says nothing about the next");
+}
+
 MediaStreamInfo stream(int index, const char *type, const char *language, bool external = false)
 {
     MediaStreamInfo info;
@@ -283,6 +325,7 @@ void testConvertedStream()
 SPOOL_TEST_MAIN("playback-track-state")
 {
     testConvertedStream();
+    testListsOlderThanAChoice();
     PlaybackTrackState state;
 
     ParsedPlaybackTracks tracks;
