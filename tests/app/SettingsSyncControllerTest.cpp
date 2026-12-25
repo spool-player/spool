@@ -485,6 +485,94 @@ void ownUploadBeforePause()
         "the last upload from this device is not a competing edit after a pause and restart");
 }
 
+void reselectWhilePausing()
+{
+    // A viewer picks 1, restores 0, then excludes accent and explicitly picks
+    // 1 again. The account changes to 2. Interrupt the restore at each boundary.
+    bool preserved = true;
+    for (const QString scenario : { "together", "alone", "native" }) {
+        const bool native = scenario == "native";
+        const QString key = native ? "subtitles/mode" : "theme/accent";
+        const QString read = native ? "preferencesRead" : "dataRead";
+        const QString write = native ? "preferencesWrite" : "dataWrite";
+        QVariantMap here { { key, native ? "Smart" : "1" } };
+        QVariantMap there { { key, native ? "Always" : "2" } };
+        if (scenario == "together") {
+            here.insert("subtitles/textColor", "#ffff00");
+            here.insert("theme/technicalMetadata", "Hidden");
+            there.insert("subtitles/textColor", "#00ffff");
+            there.insert("theme/technicalMetadata", "On details only");
+        }
+        for (const QString stage : { "saving", "reading", "writing", "readback", "settled" }) {
+            Server server;
+            const auto account = server.add("reselect");
+            Replica replica(server, "device");
+            replica.start();
+            const auto original = replica.settings->value(key);
+            replica.edit(key, here.value(key));
+            replica.cycle();
+            require(replica.state(key).value("status") == "synced", "the earlier choice was acknowledged");
+
+            const auto hold = [&](const QString& operation) {
+                const QVariantList blocked = operation.isEmpty() ? QVariantList {} : QVariantList { operation };
+                server.configure(account, { { "options", QVariantMap { { "blockedOperations", blocked } } } });
+            };
+            const auto awaitReply = [&](const QString& operation) {
+                waitUntil([&] { return server.stats(account).value("blockedResponses").toMap().contains(operation); },
+                    "the restore reaches its selected sync boundary");
+            };
+            if (stage == "saving") {
+                replica.settings->setValue(key, original);
+            } else if (stage == "settled") {
+                replica.edit(key, original);
+                replica.cycle();
+            } else {
+                const auto operation = stage == "reading" ? read : write;
+                hold(operation);
+                replica.edit(key, original);
+                replica.sync->retry();
+                awaitReply(operation);
+                if (stage == "readback") {
+                    hold(read);
+                    awaitReply(read);
+                }
+            }
+
+            replica.sync->setSettingsEnabled(here.keys(), false);
+            for (auto it = here.cbegin(); it != here.cend(); ++it)
+                replica.settings->setValue(it.key(), it.value());
+            hold({});
+            auto stats = server.stats(account);
+            if (native) {
+                auto values = stats.value("native").toMap();
+                values.insert("subtitleMode", there.value(key));
+                server.configure(account, { { "native", values } });
+            } else {
+                auto entries = records(stats);
+                for (auto it = there.cbegin(); it != there.cend(); ++it)
+                    entries.insert(it.key(), entry(it.value(), "1000000"));
+                server.configure(account, { { "document", document(entries) } });
+            }
+            replica.sync->resetSettingOverrides();
+            replica.cycle();
+            replica.cycle(); // An unanswered conflict must survive another read.
+            stats = server.stats(account);
+            const auto conflicts = replica.sync->settingConflicts();
+            std::cerr << scenario.toStdString() << "/" << stage.toStdString();
+            for (auto it = here.cbegin(); it != here.cend(); ++it) {
+                const auto device = replica.settings->value(it.key());
+                const auto remote
+                    = native ? stats.value("native").toMap().value("subtitleMode") : remoteValue(stats, it.key());
+                std::cerr << " " << it.key().toStdString() << "=" << device.toString().toStdString() << "/"
+                          << remote.toString().toStdString() << (conflicts.contains(it.key()) ? " asked" : " silent");
+                preserved &= conflicts.contains(it.key()) && device == it.value() && remote == there.value(it.key());
+            }
+            std::cerr << '\n';
+        }
+    }
+    require(preserved, "a fresh choice while excluded still counts when it matches the last acknowledged value");
+}
+
 void conflictsAfterSyncPause()
 {
     Server server;
@@ -1639,6 +1727,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     editBeforeOptInIsAnswered();
     newerAccountChoiceDuringPause();
     ownUploadBeforePause();
+    reselectWhilePausing();
     conflictsAfterSyncPause();
     optOutSourceAndRestart();
     invalidLocalState();
