@@ -33,18 +33,15 @@ namespace {
     }
 }
 
-StateFile StateFile::open(const QString& path, int newestVersion, int unversioned)
+StateFile StateFile::open(const QString& path, int newestVersion, int unversioned, int waitMs)
 {
     QDir().mkpath(QFileInfo(path).absolutePath());
-    const auto lock = std::make_shared<QLockFile>(path + QStringLiteral(".lock"));
-    // Only a lock whose window is gone is stale, however long one has stood still.
-    lock->setStaleLockTime(0);
-    const bool held = lock->tryLock(2000);
+    const auto lock = std::make_shared<FileLock>(path + QStringLiteral(".lock"));
+    const bool busy = lock->take(waitMs) == FileLock::State::Busy;
     StateFile file = read(path, newestVersion, unversioned);
-    if (!held) {
-        qWarning() << "state: in use by another window:" << QFileInfo(path).fileName();
+    file.busy = busy;
+    if (busy)
         return file;
-    }
     if (file.m_damaged) {
         const bool moved = setAside(path);
         qWarning() << "state: unreadable," << (moved ? "set aside:" : "left unchanged:") << QFileInfo(path).fileName();

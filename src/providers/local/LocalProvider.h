@@ -130,8 +130,8 @@ private:
 #endif
     };
     static ScanResult scanFolders(const QStringList& folders, const QVariantList& downloads, const QString& stateRoot);
-    // Returns what was not saved.
-    static QJsonObject saveStates(const QString& stateRoot, const QJsonObject& states);
+    // Returns what was not saved. Waits so long for another window.
+    static QJsonObject saveStates(const QString& stateRoot, const QJsonObject& states, int waitMs);
     static void restoreState(MovieItem& item, const QJsonObject& state);
     // Watch and poll scans announce only real changes; explicit rescans always do.
     void startScan(bool announce);

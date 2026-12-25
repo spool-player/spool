@@ -26,8 +26,18 @@ WatchHistoryModel::WatchHistoryModel(QString filePath, QObject *parent)
     , m_filePath(std::move(filePath))
 {
     const StateFile file = StateFile::open(m_filePath, historyVersion);
-    m_fileStatus = file.status;
     m_entries = entriesOf(file.root);
+    m_retry.setSingleShot(true);
+    connect(&m_retry, &QTimer::timeout, this, [this] { saveEdits(); });
+    if (file.status == StateFile::Status::Unavailable)
+        m_retry.start(file.busy ? 200 : 30000);
+}
+
+WatchHistoryModel::~WatchHistoryModel()
+{
+    const QSignalBlocker blocker(this);
+    if (!m_unsaved.empty())
+        saveEdits(200);
 }
 
 int WatchHistoryModel::rowCount(const QModelIndex& parent) const
@@ -152,18 +162,19 @@ void WatchHistoryModel::record(const QString& accountId, const MovieItem& item, 
     entry.completed = completed;
     entry.watchedAt = watchedAt.toUTC();
 
-    edit([&](std::vector<Entry>& entries) {
-        const auto previous
-            = std::ranges::find_if(entries, [&](const Entry& old) { return old.matches(accountId, item.id); });
+    edit([entry](std::vector<Entry>& entries) {
+        Entry added = entry;
+        const auto previous = std::ranges::find_if(
+            entries, [&](const Entry& old) { return old.matches(entry.accountId, entry.itemId); });
         if (previous != entries.end()) {
             if (previous->watchedAt > entry.watchedAt)
                 return false;
             // A short replay does not revoke completion. That's an explicit edit.
-            entry.completed |= previous->completed;
+            added.completed |= previous->completed;
             entries.erase(previous);
         }
         const auto insertion = std::ranges::lower_bound(entries, entry.watchedAt, std::greater {}, &Entry::watchedAt);
-        entries.insert(insertion, std::move(entry));
+        entries.insert(insertion, std::move(added));
         if (entries.size() > MaxEntries)
             entries.resize(MaxEntries);
         return true;
@@ -183,16 +194,16 @@ std::optional<qint64> WatchHistoryModel::resumePosition(const QString& accountId
 void WatchHistoryModel::remove(const QString& accountId, const QString& itemId)
 {
     if (accountVisible(accountId))
-        edit([&](std::vector<Entry>& entries) {
+        edit([=](std::vector<Entry>& entries) {
             return std::erase_if(entries, [&](const Entry& entry) { return entry.matches(accountId, itemId); }) > 0;
         });
 }
 
 bool WatchHistoryModel::clearAccount(const QString& accountId)
 {
-    return edit([&](std::vector<Entry>& entries) {
+    return edit([=](std::vector<Entry>& entries) {
         return std::erase_if(entries, [&](const Entry& entry) { return entry.accountId == accountId; }) > 0;
-    }) && !locked();
+    });
 }
 
 void WatchHistoryModel::clearAll()
@@ -204,7 +215,7 @@ void WatchHistoryModel::setCompleted(const QString& accountId, const QString& it
 {
     if (!accountVisible(accountId))
         return;
-    edit([&](std::vector<Entry>& entries) {
+    edit([=](std::vector<Entry>& entries) {
         const auto entry
             = std::ranges::find_if(entries, [&](const Entry& held) { return held.matches(accountId, itemId); });
         if (entry == entries.end() || (entry->completed == completed && (completed || entry->positionTicks == 0)))
@@ -228,31 +239,51 @@ void WatchHistoryModel::rebuildRows()
     }
 }
 
-bool WatchHistoryModel::edit(const std::function<bool(std::vector<Entry>&)>& change)
+bool WatchHistoryModel::edit(const Edit& change)
 {
-    const StateFile file = StateFile::open(m_filePath, historyVersion);
-    auto entries = locked() || file.status != StateFile::Status::Ready ? m_entries : entriesOf(file.root);
-    if (!change(entries))
+    m_unsaved.push_back(change);
+    if (saveEdits())
         return true;
-    // Unreadable for a moment is not locked: the next save tries again.
-    if (!locked() && file.status != StateFile::Status::Unavailable)
-        m_fileStatus = file.status;
-    // Locked, it is kept in memory only.
-    if (!locked() && (file.status == StateFile::Status::Unavailable || !file.save(documentOf(entries)))) {
-        emit saveFailed();
+    if (auto entries = m_entries; change(entries))
+        show(std::move(entries));
+    return false;
+}
+
+bool WatchHistoryModel::saveEdits(int waitMs)
+{
+    using Status = StateFile::Status;
+    const StateFile file = m_newer ? StateFile(Status::Newer) : StateFile::open(m_filePath, historyVersion, 0, waitMs);
+    if (file.status == Status::Newer) {
+        m_unsaved.clear();
+        if (!std::exchange(m_newer, true))
+            emit savedHistoryLocked(tr("Watch history is from a newer version of Spool. It was left unchanged: this "
+                                       "version cannot add to it or clear it."));
         return false;
     }
-    if (locked() && !std::exchange(m_lockAnnounced, true))
-        emit savedHistoryLocked(m_fileStatus == StateFile::Status::Newer
-                ? tr("Watch history is from a newer version of Spool. It was left unchanged: this version cannot add "
-                     "to it or clear it.")
-                : tr("Watch history could not be read. It was left unchanged."));
+    const bool readable = !file.busy && file.status != Status::Unavailable;
+    auto entries = file.status == Status::Ready ? entriesOf(file.root) : m_entries;
+    bool changed = false;
+    for (const Edit& change : m_unsaved)
+        changed |= readable && change(entries);
+    if (readable && (!changed || file.save(documentOf(entries)))) {
+        m_unsaved.clear();
+        m_saveFailed = false;
+        show(std::move(entries));
+        return true;
+    }
+    m_retry.start(file.busy ? 200 : 30000);
+    if (!file.busy && !m_unsaved.empty() && !std::exchange(m_saveFailed, true))
+        emit saveFailed();
+    return false;
+}
+
+void WatchHistoryModel::show(std::vector<Entry> entries)
+{
     beginResetModel();
     m_entries = std::move(entries);
     rebuildRows();
     endResetModel();
     emit countChanged();
-    return true;
 }
 
 std::vector<WatchHistoryModel::Entry> WatchHistoryModel::entriesOf(const QJsonObject& root)
@@ -291,11 +322,6 @@ std::vector<WatchHistoryModel::Entry> WatchHistoryModel::entriesOf(const QJsonOb
         return false;
     });
     return entries;
-}
-
-bool WatchHistoryModel::locked() const
-{
-    return m_fileStatus == StateFile::Status::Newer || m_fileStatus == StateFile::Status::Unavailable;
 }
 
 QJsonObject WatchHistoryModel::documentOf(const std::vector<Entry>& entries)

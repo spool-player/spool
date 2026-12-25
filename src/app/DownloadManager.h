@@ -200,13 +200,15 @@ private:
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     QJsonObject list() const;
     // Saves what this window changed since it last read or saved the list.
-    bool persist();
-    StateFile openList();
+    // False when it failed. A busy list is saved shortly after.
+    bool persist(int waitMs = 0);
+    StateFile openList(int waitMs = 0);
     // Empty unless the saved list is locked.
     QString lockedNotice() const;
     // The one window with the transfers lock goes on with unfinished downloads.
     // The others leave those alone, and one takes over when it is gone.
     bool ownsTransfers();
+    void stopAll();
     // Only that window may change this download.
     bool elsewhere(const Job& job) const;
     void restore();
@@ -217,7 +219,7 @@ private:
     static QString defaultDestination();
     QPointer<SourceHub> m_sources;
     QString m_dataRoot;
-    QLockFile m_transfers;
+    FileLock m_transfers;
     bool m_owner = false;
     // Runs until this window owns the transfers and its last change is saved.
     QTimer *m_tryAgain;

@@ -1,6 +1,7 @@
 #include "ProviderRegistry.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/FileLock.h"
 #include "../common/SavedChanges.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/CredentialStore.h"
@@ -24,7 +25,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLockFile>
 #include <QMetaObject>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -449,12 +449,13 @@ namespace {
         return QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Compact));
     }
 
-    // `now` with what another window renewed in `saved` since this one held `before`.
+    // `now` with what another window renewed in `saved` since this one held
+    // `before`. Empty when `saved` could not be read: `now` may be the older one.
     QString changedSecret(const QString& saved, const QString& before, const QString& now)
     {
         const auto body = [](const QString& text) { return QJsonDocument::fromJson(text.toUtf8()).object(); };
         const auto held = body(saved);
-        return held.isEmpty() ? now : secretOf(SavedChanges::apply(held, body(before), body(now)).toVariantMap());
+        return held.isEmpty() ? QString() : secretOf(SavedChanges::apply(held, body(before), body(now)).toVariantMap());
     }
 
     // Makes in the saved list what changed here between `before`, as this
@@ -542,16 +543,20 @@ ProviderRegistry::ProviderRegistry(DatabaseManager *database, QObject *parent)
     m_networkSaveTimer.setSingleShot(true);
     m_networkSaveTimer.setInterval(30000);
     connect(&m_networkSaveTimer, &QTimer::timeout, this, [this] { persist(false); });
+    m_credentialRetry.setSingleShot(true);
+    m_credentialRetry.setInterval(30000);
+    connect(&m_credentialRetry, &QTimer::timeout, this, [this] { persist(true); });
 }
 
 ProviderRegistry::~ProviderRegistry()
 {
-    if (m_database && (m_saveAgain || m_networkSaveTimer.isActive())) {
+    const bool unsaved = m_saveAgain || m_credentialRetry.isActive();
+    if (m_database && (unsaved || m_networkSaveTimer.isActive())) {
         // A pending removal can outlive the event loop. Its database future
         // completes on the worker, so a final edit still follows its result.
         const auto saving = std::exchange(m_removalSave, {});
         const bool removed = saving && saving->result();
-        persist(m_saveAgain, removed ? std::make_shared<AccountRemoval>(m_removingAccounts.values()) : nullptr);
+        persist(unsaved, removed ? std::make_shared<AccountRemoval>(m_removingAccounts.values()) : nullptr);
     }
     for (const QString& id : m_running.keys())
         stop(id);
@@ -808,7 +813,7 @@ void ProviderRegistry::finishRemoval(const QString& id, bool starting)
     Async::background(
         [this, id, done] {
             withCredentials([&](const auto& listed) {
-                if (!(listed && listed->contains(id)) && CredentialStore::remove(id) && done)
+                if (!listed.contains(id) && CredentialStore::remove(id) && done)
                     QMetaObject::invokeMethod(
                         this, [this, id] { m_database->finishAccountRemoval(id, false, true); }, Qt::QueuedConnection);
             });
@@ -816,18 +821,17 @@ void ProviderRegistry::finishRemoval(const QString& id, bool starting)
         &m_credentialPool);
 }
 
-bool ProviderRegistry::withCredentials(const std::function<void(const std::optional<QSet<QString>>& listed)>& work)
+bool ProviderRegistry::withCredentials(const std::function<void(const QSet<QString>& listed)>& work)
 {
-    QLockFile lock(m_database->stateDirectory() + QStringLiteral("/credentials.lock"));
-    lock.setStaleLockTime(0);
-    // A keyring can take seconds. A full disk or a folder that cannot be written
-    // keeps every window from a lock, and must not cost a renewed sign-in.
-    if (!lock.tryLock(30000) && lock.error() == QLockFile::LockFailedError)
+    FileLock lock(m_database->stateDirectory() + QStringLiteral("/credentials.lock"));
+    // A keyring can take seconds.
+    if (lock.take(30000) == FileLock::State::Busy)
         return false;
-    const auto list = m_database->savedNow(kAccountsKey);
-    work(list ? std::optional(rowIds(QJsonDocument::fromJson(list->toUtf8())[QStringLiteral("accounts")].toArray()))
-              : std::nullopt);
-    return true;
+    const auto saved = m_database->savedNow(kAccountsKey).value_or(QString());
+    const auto list = QJsonDocument::fromJson(saved.toUtf8())[QStringLiteral("accounts")];
+    if (list.isArray())
+        work(rowIds(list.toArray()));
+    return list.isArray();
 }
 
 QSet<QString> ProviderRegistry::keptAccountIds() const
@@ -1893,21 +1897,24 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
             // One thread, so saves land in the order they were made.
             Async::background(
                 [this, guard, saving = secrets, removing, signedIn, known = m_storedSecrets]() mutable {
+                    // Only a sign-in replaces all that is stored, also when it
+                    // takes more than one try.
+                    known->removeIf([&](const auto& entry) { return signedIn.contains(entry.key()); });
                     saving.removeIf([&](QHash<QString, QString>::iterator entry) {
-                        return known->value(entry.key()) == entry.value() && !signedIn.contains(entry.key());
+                        return known->value(entry.key()) == entry.value();
                     });
                     if (saving.isEmpty() && removing.isEmpty())
                         return;
                     QStringList succeeded;
                     QStringList failed;
-                    const bool locked = withCredentials([&](const auto& listed) {
+                    const bool reached = withCredentials([&](const auto& listed) {
                         for (auto it = saving.cbegin(); it != saving.cend(); ++it) {
-                            if (listed ? !listed->contains(it.key()) : !known->contains(it.key()))
+                            if (!listed.contains(it.key()))
                                 continue;
-                            const auto stored
-                                = signedIn.contains(it.key()) ? QString() : CredentialStore::load(it.key());
-                            const auto secret = changedSecret(stored, known->value(it.key()), it.value());
-                            if (CredentialStore::save(it.key(), secret)) {
+                            const auto secret = known->contains(it.key())
+                                ? changedSecret(CredentialStore::load(it.key()), known->value(it.key()), it.value())
+                                : it.value();
+                            if (!secret.isEmpty() && CredentialStore::save(it.key(), secret)) {
                                 known->insert(it.key(), it.value());
                                 succeeded.append(it.key());
                             } else {
@@ -1916,11 +1923,11 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
                         }
                         for (const QString& id : removing) {
                             known->remove(id);
-                            if (!listed || !listed->contains(id))
+                            if (!listed.contains(id))
                                 CredentialStore::remove(id);
                         }
                     });
-                    if (!locked)
+                    if (!reached)
                         failed = saving.keys();
                     if (succeeded.isEmpty() && failed.isEmpty())
                         return;
@@ -1939,6 +1946,10 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
 
 void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed)
 {
+    if (failed.isEmpty())
+        m_credentialRetry.stop();
+    else
+        m_credentialRetry.start();
     bool changed = false;
     for (const QString& id : succeeded) {
         if (m_accountErrors.value(id) == kCredentialSaveError) {

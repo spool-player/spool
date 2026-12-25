@@ -278,7 +278,7 @@ void LocalProvider::shutdown()
     m_saveInFlight = false;
     if (m_stateDirty) {
         m_stateDirty = false;
-        saved(saveStates(m_stateRoot, std::exchange(m_pendingStates, {})));
+        saved(saveStates(m_stateRoot, std::exchange(m_pendingStates, {}), 200));
     }
 }
 
@@ -540,15 +540,15 @@ void LocalProvider::savePendingStates()
     m_stateDirty = false;
     m_saveInFlight = true;
     m_saveWatcher.setFuture(Async::background(
-        [root = m_stateRoot, states = std::exchange(m_pendingStates, {})] { return saveStates(root, states); }));
+        [root = m_stateRoot, states = std::exchange(m_pendingStates, {})] { return saveStates(root, states, 2000); }));
 }
 
-QJsonObject LocalProvider::saveStates(const QString& stateRoot, const QJsonObject& states)
+QJsonObject LocalProvider::saveStates(const QString& stateRoot, const QJsonObject& states, int waitMs)
 {
     QJsonObject failed;
     for (auto it = states.constBegin(); it != states.constEnd(); ++it) {
         StateFile saved
-            = StateFile::open(QDir(stateRoot).filePath(it.key() + QStringLiteral(".json")), stateVersion, 1);
+            = StateFile::open(QDir(stateRoot).filePath(it.key() + QStringLiteral(".json")), stateVersion, 1, waitMs);
         if (saved.status == StateFile::Status::Newer)
             continue; // Left for the Spool that wrote it.
         // What this build does not know stays in the file.

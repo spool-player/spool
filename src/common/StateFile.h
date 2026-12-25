@@ -1,7 +1,8 @@
 #pragma once
 
+#include "FileLock.h"
+
 #include <QJsonObject>
-#include <QLockFile>
 #include <QString>
 
 #include <memory>
@@ -22,6 +23,8 @@ struct StateFile {
 
     Status status = Status::Missing;
     QJsonObject root;
+    // Another window holds the file: this is only to read, try again shortly.
+    bool busy = false;
 
     StateFile(Status found = Status::Missing, QJsonObject saved = {})
         : status(found)
@@ -41,16 +44,15 @@ struct StateFile {
     // The same to change it: as long as this object lives, no other window can.
     // A file that is not such a document is renamed "<name>.unreadable-<UTC
     // time>". Open it again for each save: another Spool may have saved since.
-    static StateFile open(const QString& path, int newestVersion, int unversioned = 0);
+    static StateFile open(const QString& path, int newestVersion, int unversioned = 0, int waitMs = 0);
 
-    // Fails also while another window holds the file: keep the change then, and
-    // try again.
+    // Fails also when busy. Keep the change then, and try again.
     bool save(const QJsonObject& changed) const;
 
 private:
     bool m_damaged = false;
     QString m_path;
-    std::shared_ptr<QLockFile> m_lock;
+    std::shared_ptr<FileLock> m_lock;
 };
 
 } // namespace Spool

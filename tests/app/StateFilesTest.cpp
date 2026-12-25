@@ -11,6 +11,7 @@
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
 #include "cache/DatabaseManager.h"
+#include "common/FileLock.h"
 #include "common/StateFile.h"
 #include "media/MediaTypes.h"
 #include "models/WatchHistoryModel.h"
@@ -25,12 +26,13 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLockFile>
 #include <QNetworkAccessManager>
+#include <QProcess>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -41,6 +43,12 @@
 #include <algorithm>
 #include <optional>
 #include <qcoro/qcorotask.h>
+
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 using namespace Qt::StringLiterals;
 using namespace Spool;
@@ -130,6 +138,19 @@ void historyRules(const QString& directory)
     require(read(path) == newer, "what a newer Spool saves while this one runs is left untouched");
 
     // A folder in its place stands for a file that cannot be read for a moment.
+    QFile::remove(path);
+    require(QDir().mkpath(path), "block the watch history");
+    {
+        WatchHistoryModel history(path);
+        play(history);
+        require(QDir().rmdir(path) && !QFile::exists(path), "the way is free");
+        auto another = film();
+        another.id = u"0123abcd:another"_s;
+        history.record(account, another, 100, 200, false);
+        WatchHistoryModel reread(path);
+        reread.setAccounts({ account }, { account });
+        require(reread.rowCount() == 2, "a history that could not be read at the start is saved later");
+    }
     QFile::remove(path);
     {
         WatchHistoryModel history(path);
@@ -1037,6 +1058,28 @@ void windowsTakeTurns(const QString& directory)
         SpoolTests::waitUntil([&] { return CredentialStore::load(viewer).contains("option"); }, "an option is saved");
         expect(CredentialStore::load(viewer).contains("newer"), "2: a sign-in renewed before an option changed");
 
+        // The store holds the newer sign-in, but this window cannot read it.
+        const auto credential = QDir(directory).filePath(
+            "credentials/" + QCryptographicHash::hash(viewer.toUtf8(), QCryptographicHash::Sha256).toHex());
+        const auto stored = read(credential);
+        write(credential, "?");
+        second.registry.restartAccount(viewer, { { "option", false } });
+        settled();
+        expect(read(credential) == "?", "2: an unreadable sign-in is not replaced by an old one");
+        write(credential, stored);
+
+        // Nor can it read who is on the list.
+        const auto database = QDir(directory).filePath("state.sqlite");
+        alter(database, u"ALTER TABLE kv RENAME TO away"_s);
+        second.registry.restartAccount(viewer, { { "option", "unlisted" } });
+        settled();
+        expect(!read(credential).contains("unlisted"), "1: without the list of accounts no sign-in is saved");
+        alter(database, u"ALTER TABLE away RENAME TO kv"_s);
+        second.registry.restartAccount(viewer, { { "option", "listed" } });
+        SpoolTests::waitForEvent([&] { return read(credential).contains("listed"); }, 3000);
+        expect(read(credential).contains("listed") && read(credential).contains("newer"),
+            "1: it is saved once the list can be read, with the newer sign-in");
+
         first.settings.resetServerValue(bitrate, viewer);
         first.database.flush();
         second.settings.setServerValue(remux, true, viewer);
@@ -1088,13 +1131,27 @@ void windowsTakeTurns(const QString& directory)
         history.setAccounts({ account }, { account });
         history.record(account, film(), 100, 200, false);
         const auto before = read(path);
-        QLockFile other(path + ".lock");
-        require(other.tryLock(), "another window is about to save the history");
-        history.clearAll();
-        expect(read(path) == before, "5: a history is not cleared under another window's save");
-        other.unlock();
-        history.clearAll();
-        expect(!read(path).contains("Example Film"), "5: and is cleared after it");
+        auto another = film();
+        another.id = "0123abcd:another";
+        another.title = "Another Film";
+        {
+            FileLock other(path + ".lock");
+            require(other.take() == FileLock::State::Mine, "another window is about to save the history");
+            QElapsedTimer waited;
+            waited.start();
+            history.clearAll();
+            history.record(account, another, 100, 200, false);
+            history.setCompleted(account, another.id, true);
+            expect(waited.elapsed() < 1000, "7: the interface does not wait for another window");
+            expect(read(path) == before, "5: a history is not cleared under another window's save");
+            expect(history.rowCount() == 1, "5: but here it shows at once");
+        }
+        SpoolTests::waitForEvent([&] { return !read(path).contains("Example Film"); }, 3000);
+        WatchHistoryModel reread(path);
+        reread.setAccounts({ account }, { account });
+        expect(reread.rowCount() == 1 && field(reread, 0, WatchHistoryModel::TitleRole) == "Another Film"
+                && field(reread, 0, WatchHistoryModel::CompletedRole).toBool(),
+            "5: what waited is saved by itself, in order");
     }
     const auto list = QDir(directory).filePath("downloads.json");
     DatabaseManager database;
@@ -1102,8 +1159,8 @@ void windowsTakeTurns(const QString& directory)
     SourceHub hub(&registry);
     {
         write(list, "{\"version\":2,");
-        QLockFile other(list + ".lock");
-        require(other.tryLock(), "another window repairs a damaged list");
+        FileLock other(list + ".lock");
+        require(other.take() == FileLock::State::Mine, "another window repairs a damaged list");
         DownloadManager downloads(&hub, directory);
         expect(setAside(directory, "downloads.json").isEmpty(), "7: only the window with the lock sets a list aside");
     }
@@ -1133,8 +1190,8 @@ void windowsTakeTurns(const QString& directory)
         const auto row
             = [](const DownloadManager& downloads, const QString& item) { return downloads.statusFor(item); };
         {
-            QLockFile other(list + ".lock");
-            require(other.tryLock(), "another window saves the list");
+            FileLock other(list + ".lock");
+            require(other.take() == FileLock::State::Mine, "another window saves the list");
             second.remove(row(second, "watched").value("id").toString());
             expect(rows().size() == 3, "6: no save without the lock");
         }
@@ -1158,6 +1215,104 @@ void windowsTakeTurns(const QString& directory)
             "12: the window that is left takes over");
     }
     require(lost.isEmpty(), qPrintable(u"windows undo each other: "_s + lost.join(u"; "_s)));
+}
+
+// The system drops a lock with its process, and a file left behind means nothing.
+void lockRules(const QString& directory)
+{
+    using State = FileLock::State;
+    const auto path = QDir(directory).filePath("some.lock");
+    write(path, "4711\nspool\nanother-host\n\n\n");
+    {
+        std::optional<FileLock> first(path);
+        require(first->take() == State::Mine && first->take() == State::Mine, "an old file is no lock");
+        require(FileLock(path).take(50) == State::Busy, "a lock is held once");
+#ifdef Q_OS_UNIX
+        QProcess helper;
+        helper.start("sleep", { "60" });
+        require(helper.waitForStarted(), "a helper program starts");
+        first.reset();
+        FileLock second(path);
+        require(second.take() == State::Mine, "a program that Spool started does not keep it");
+        helper.kill();
+        helper.waitForFinished();
+#endif
+    }
+#ifdef Q_OS_UNIX
+    int ready[2];
+    require(pipe(ready) == 0, "a pipe");
+    const pid_t child = fork();
+    if (child == 0) {
+        FileLock held(path);
+        const char mine = held.take() == State::Mine ? 'y' : 'n';
+        [[maybe_unused]] const auto told = ::write(ready[1], &mine, 1);
+        for (;;)
+            pause();
+    }
+    char mine = 0;
+    require(child > 0 && ::read(ready[0], &mine, 1) == 1 && mine == 'y', "another process takes the lock");
+    require(FileLock(path).take() == State::Busy, "and holds it");
+    require(kill(child, SIGKILL) == 0 && waitpid(child, nullptr, 0) == child, "it is killed");
+    close(ready[0]);
+    close(ready[1]);
+#endif
+    require(FileLock(path).take() == State::Mine, "the lock is free again");
+}
+
+// One window among lock files that an earlier Spool left on a computer of
+// another name, or empty, or in a folder that cannot lock at all.
+void aloneWithLocks(const QString& directory, bool impossible)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    const QDir data(directory);
+    const QStringList names { "watch-history.json.lock", "downloads.json.lock", "transfers.lock", "credentials.lock" };
+    for (const auto& name : names)
+        if (impossible)
+            require(data.mkdir(name), "nothing can be locked");
+        else
+            write(data.filePath(name), name.startsWith('t') ? "" : "4711\nspool\nanother-host\n\n\n");
+    const auto list = data.filePath("downloads.json"), part = data.filePath("film.mkv.part");
+    write(part, "part");
+    // The other one was renamed, and Spool ended before it could say so.
+    write(data.filePath("done.mkv"), "whole");
+    const auto job = [&](const QString& name, const QString& state) {
+        return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", name },
+            { "path", data.filePath(name + ".mkv") }, { "temporary", data.filePath(name + ".mkv.part") },
+            { "state", state } };
+    };
+    write(list,
+        QJsonDocument(QJsonObject { { "version", 2 },
+                          { "jobs", QJsonArray { job("film", "paused"), job("done", "downloading") } } })
+            .toJson());
+    Window window(directory);
+    const auto viewer = window.addFolder("viewer");
+    SpoolTests::waitForEvent([&] { return !CredentialStore::load(viewer).isEmpty(); }, 3000);
+    require(!CredentialStore::load(viewer).isEmpty(), "the only window saves a sign-in");
+    window.history.setAccounts({ account }, { account });
+    window.history.record(account, film(), 100, 200, false);
+    require(read(data.filePath("watch-history.json")).contains("Example Film"), "and what was watched");
+
+    SourceHub hub(&window.registry);
+    DownloadManager downloads(&hub, directory);
+    const auto done = downloads.statusFor("done");
+    require(done.value("state") == "complete" && done.value("received").toLongLong() == 5
+            && !read(list).contains("downloading"),
+        "a film that was finished before the list was saved is there");
+    const auto mine = [&] { return !downloads.statusFor("film").value("elsewhere").toBool(); };
+    require(mine(), "and it goes on with its downloads");
+    if (impossible) {
+        for (const auto& name : names)
+            require(data.rmdir(name), "locking works again");
+        FileLock other(data.filePath("transfers.lock"));
+        require(other.take() == FileLock::State::Mine, "another window comes first");
+        SpoolTests::waitUntil([&] { return !mine(); }, "then the downloads are left to that one");
+    }
+    SpoolTests::waitUntil(
+        [&] {
+            downloads.cancel(downloads.statusFor("film").value("id").toString());
+            return !QFile::exists(part);
+        },
+        "it can cancel its download");
 }
 
 void oneWindowDownloads(const QString& directory)
@@ -1946,6 +2101,9 @@ SPOOL_TEST_MAIN("state-files")
     createdTogether(directory("created-together"));
     twoWindows(directory("two-windows"));
     windowsShareLists(directory("shared-lists"));
+    lockRules(directory("locks"));
+    aloneWithLocks(directory("old-locks"), false);
+    aloneWithLocks(directory("no-locks"), true);
     oneWindowDownloads(directory("one-window-downloads"));
     windowsTakeTurns(directory("take-turns"));
     waitsForAnotherProcess(directory("another-process"));

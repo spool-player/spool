@@ -402,6 +402,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/RequestGeneration.h
     src/common/SavedChanges.cpp
     src/common/SavedChanges.h
+    src/common/FileLock.cpp
+    src/common/FileLock.h
     src/common/StateFile.cpp
     src/common/StateFile.h
     src/common/StorageSpace.cpp
