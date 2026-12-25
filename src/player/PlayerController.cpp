@@ -4759,7 +4759,12 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         }
         if ((event->reply_userdata & kMpvReplyKindMask) == kTrackSetReply) {
             const quint64 request = event->reply_userdata & kMpvReplySerialMask;
-            postMpvEvent(generation, [this, request] { m_tracks.selectionAnswered(request); });
+            postMpvEvent(generation, [this, request, refused = event->error < 0] {
+                m_tracks.selectionAnswered(request);
+                // A list held back before this is not sent again. One still awaited comes anyway.
+                if (refused && !m_initialTrackSelectionPending)
+                    requestInitialTrackList();
+            });
             break;
         }
         if ((event->reply_userdata & kMpvReplyKindMask) == kSeekReply) {
