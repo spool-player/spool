@@ -29,6 +29,7 @@ extern "C" {
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QMetaObject>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
@@ -2938,11 +2939,53 @@ void PlayerController::cycleAudio()
 
 QString PlayerController::playbackMethod() const
 {
-    if (m_session.playMethod == QLatin1String("DirectStream"))
-        return tr("Remux");
-    if (m_session.playMethod == QLatin1String("Transcode"))
-        return m_session.codecFallback ? tr("Transcode (codec fallback)") : tr("Transcode");
-    return m_session.playMethod == QLatin1String("DirectPlay") ? tr("Direct play") : QString {};
+    return m_session.converted() ? conversionExplanation() : tr("Playing directly");
+}
+
+QString PlayerController::conversionExplanation() const
+{
+    const bool remux = m_session.playMethod == QLatin1String("DirectStream");
+    if (!remux && m_session.playMethod != QLatin1String("Transcode"))
+        return {};
+
+    QString label = remux ? tr("Repackaged: %1") : tr("Converted: %1");
+    if (m_session.codecFallback)
+        return label.arg(tr("original didn't play"));
+    for (const auto& name : m_session.conversionReasons) {
+        if (remux && (name == "audioCodec" || name == "audioChannels"))
+            label = tr("Audio converted: %1");
+        if (name == "videoCodec")
+            return label.arg(tr("can't play this video"));
+        if (name == "audioCodec") {
+            const auto sent = m_session.deliveredStreams.audio;
+            const MediaStreamInfo *audio = nullptr;
+            for (const auto& stream : m_session.mediaStreams) {
+                if (stream.type != "Audio" || (sent && stream.index != *sent))
+                    continue;
+                if (audio)
+                    return label.arg(tr("can't play this audio"));
+                audio = &stream;
+            }
+            static const QHash<QString, QString> formats { { "AAC", "AAC" }, { "AC3", "Dolby Digital" },
+                { "EAC3", "Dolby Digital Plus" }, { "DTS", "DTS" }, { "FLAC", "FLAC" }, { "MP3", "MP3" },
+                { "OPUS", "Opus" }, { "TRUEHD", "Dolby TrueHD" } };
+            const auto format = audio ? formats.value(audio->codec.toUpper()) : QString {};
+            return label.arg(format.isEmpty() ? tr("can't play this audio") : tr("can't play %1 audio").arg(format));
+        }
+        if (name == "container")
+            return label.arg(tr("unsupported file type"));
+        if (name == "bitrateLimit")
+            return label.arg(tr("quality limit"));
+        if (name == "resolution")
+            return label.arg(tr("picture size limit"));
+        if (name == "subtitlesBurnedIn")
+            return label.arg(tr("subtitles added to video"));
+        if (name == "audioChannels")
+            return label.arg(tr("too many audio channels"));
+        if (name == "hdrFormat")
+            return label.arg(tr("can't play this HDR"));
+    }
+    return remux ? tr("Repackaged") : tr("Converted");
 }
 
 bool PlayerController::pictureModeAvailable() const
@@ -4758,7 +4801,12 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         }
         if ((event->reply_userdata & kMpvReplyKindMask) == kTrackSetReply) {
             const quint64 request = event->reply_userdata & kMpvReplySerialMask;
-            postMpvEvent(generation, [this, request] { m_tracks.selectionAnswered(request); });
+            postMpvEvent(generation, [this, request, refused = event->error < 0] {
+                m_tracks.selectionAnswered(request);
+                // A list held back before this is not sent again. One still awaited comes anyway.
+                if (refused && !m_initialTrackSelectionPending)
+                    requestInitialTrackList();
+            });
             break;
         }
         if ((event->reply_userdata & kMpvReplyKindMask) == kSeekReply) {
