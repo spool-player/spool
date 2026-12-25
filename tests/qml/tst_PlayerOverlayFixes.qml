@@ -4,6 +4,7 @@ import Spool
 import "../../qml/pages" as Pages
 import "../../qml/shell" as Shell
 import "../../qml/theme" as ThemeModule
+import "qrc:/qt/qml/Spool/qml/theme" as PlayerTheme
 import "SurfaceTestUtils.js" as Utils
 
 TestCase {
@@ -885,8 +886,7 @@ TestCase {
         verify(backBtn.visible && banner.visible)
         verify(!rectsIntersect(rectIn(backBtn, overlay), rectIn(banner, overlay)),
                "Live banner must not intersect Back button")
-        verify(durationLabel.text.indexOf("Ends at") < 0, "Live bar must not show Ends at: " + durationLabel.text)
-        verify(durationLabel.text.indexOf("0:06") < 0, "Live bar must not show stream duration: " + durationLabel.text)
+        compare(durationLabel.text, overlay.liveUntil, "only the programme end belongs on a live bar")
         verify(durationLabel.text.indexOf("until") >= 0, "Live bar with programme times shows until: "
                + durationLabel.text)
         compare(overlay.overlayTitle, "Global Evening Briefing", "Live title line shows programme title")
@@ -1607,38 +1607,115 @@ TestCase {
         compare(player.positionSeconds, 3750)
         openTime()
         overlay.routeKey(Qt.Key_Right, "press", false)
+        overlay.routeKey(Qt.Key_Right, "press", true)
+        compare(overlay.jumpTime[0], 3, "a held arrow keeps stepping")
         for (let i = 0; i < 3; ++i)
             overlay.routeKey(Qt.Key_Down, "press", false)
         overlay.activate()
         compare(player.positionSeconds, 4000)
         overlay.openMenu("debug")
+        player.paused = true
         overlay.activateMenuItem(overlay.menuOptions.findIndex(o => o.action === "beginning"))
+        verify(!player.paused)
         compare(player.positionSeconds, 0)
         player.live = true
+        verify(overlay.canSeek)
+        verify(!overlay.debugOptions.some(o => ["goTo", "beginning"].includes(o.action)))
         player.seekable = false
         verify(!overlay.debugOptions.some(o => ["goTo", "beginning"].includes(o.action)))
     }
 
-    function test_goToByTouch() {
+    function test_goToShortTitle() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.openMenu("goTo")
+        compare(overlay.menuOptions.length, 3)
+        const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
+        tryVerify(() => menu.itemAtIndex(2) !== null)
+        compare(menu.itemAtIndex(0).label, "Minutes")
+        for (const digit of "0245")
+            overlay.routeKey(Qt.Key_0 + Number(digit), "press", false)
+        compare(menu.currentIndex, 2)
+        compare(menu.itemAtIndex(2).text, "Go to 1:30")
+        compare(menu.itemAtIndex(2).kind, "primary")
+        overlay.activate()
+        compare(player.positionSeconds, 90)
+    }
+
+    function timeProfile(w, h, zoom) {
+        // The test page is on disk, the chrome comes from Spool's QML resources.
+        for (const metrics of [ThemeModule.Metrics, PlayerTheme.Metrics]) {
+            metrics.viewportWidth = testCase.width = w
+            metrics.viewportHeight = testCase.height = h
+            metrics.baselinePx = Platform.touchscreen ? 720 : 1440
+            metrics.zoomPercent = zoom
+            metrics.coarsePointer = metrics.mobileLayout = Boolean(Platform.touchscreen)
+            metrics.keyboardFocusActive = Platform.isTV
+        }
+    }
+
+    function tapNumber(field) {
+        const touch = touchEvent(field)
+        touch.press(0, field).commit()
+        wait(30)
+        touch.release(0, field).commit()
+    }
+
+    function test_goToByTouch_data() {
+        return [
+                    {
+                        tag: "phone",
+                        touch: true
+                    },
+                    {
+                        tag: "desktop",
+                        touch: false
+                    }
+                ]
+    }
+
+    function test_goToByTouch(data) {
         const previous = Platform.touchscreen
         try {
-            Platform.touchscreen = true
-            ThemeModule.Metrics.coarsePointer = true
-            ThemeModule.Metrics.viewportWidth = testCase.width = 412
-            ThemeModule.Metrics.viewportHeight = testCase.height = 915
-            ThemeModule.Metrics.zoomPercent = 150
+            Platform.touchscreen = data.touch
+            timeProfile(data.touch ? 412 : 1280, data.touch ? 915 : 800, data.touch ? 150 : 100)
             const overlay = createTemporaryObject(overlayComponent, testCase)
+            player.durationSeconds = 7200
             overlay.openMenu("goTo")
             const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
             tryVerify(() => menu.itemAtIndex(3) !== null)
+            waitForRendering(menu)
+            const go = menu.itemAtIndex(3)
+            verify(go.y + go.height <= menu.contentY + menu.height + 1, "Go fits without scrolling")
             const plus = findChild(menu.itemAtIndex(1), "menuRowStepperIncrease")
-            verify(plus.width >= 48 && plus.height >= 48)
+            if (data.touch)
+                verify(plus.width >= 48 && plus.height >= 48)
             mouseClick(plus)
             compare(overlay.jumpTime[1], 1)
+            menu.currentIndex = 0
+            const minutes = menu.itemAtIndex(1)
+            mouseClick(minutes, 24, minutes.height / 3)
+            compare(menu.currentIndex, 1)
+            const field = findChild(minutes, "menuRowStepperInput")
+            verify(field && field.visible)
+            if (data.touch)
+                verify(field.width >= 48 && field.height >= 48)
+            verify(field.inputMethodHints & Qt.ImhDigitsOnly)
+            menu.currentIndex = 0
+            if (data.touch)
+                tapNumber(field)
+            else
+                mouseClick(field)
+            tryCompare(menu, "currentIndex", 1)
+            tryVerify(() => field.activeFocus && field.selectedText === "01")
+            keyClick(Qt.Key_3)
+            keyClick(Qt.Key_0)
+            compare(overlay.jumpTime[1], 30)
             mouseClick(menu.itemAtIndex(3))
-            tryCompare(player, "positionSeconds", 60)
+            tryCompare(player, "positionSeconds", 1815)
         } finally {
             Platform.touchscreen = previous
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
         }
     }
 
@@ -1650,6 +1727,12 @@ TestCase {
         player.bufferedEnd = 45
         tryVerify(() => range.visible, 2000)
         fuzzyCompare(range.x + range.width, range.parent.width / 2, 1)
+        overlay.dragSeekTo(-12)
+        verify(!range.visible)
+        wait(1100)
+        verify(!range.visible)
+        overlay.cancelSeekPreview()
+        verify(range.visible)
         player.bufferedEnd = 0
         tryVerify(() => !range.visible, 2000)
     }
@@ -1960,6 +2043,44 @@ TestCase {
         verify(durationLabel.text.indexOf("×") < 0, "returning to 1x removes speed indicator from seek label")
     }
 
+    function test_captureGoTo() {
+        if (!TestScreenshots.directory)
+            return
+        const before = [Platform.isTV, Platform.touchscreen, Platform.hasDesktopPointer]
+        try {
+            for (const [w, h, zoom] of [[412, 915, 100], [412, 915, 150], [1280, 800, 100], [1920, 1080, 100]]) {
+                Platform.isTV = w === 1920
+                Platform.touchscreen = w === 412
+                Platform.hasDesktopPointer = w === 1280
+                timeProfile(w, h, zoom)
+                player.durationSeconds = 7200
+                player.positionSeconds = 3750
+                const frame = createTemporaryObject(framedOverlayComponent, testCase, {
+                                                        width: w,
+                                                        height: h
+                                                    })
+                frame.overlay.openMenu("goTo")
+                const menu = Utils.list(findChild(frame, "playerOptionMenu"))
+                tryVerify(() => menu.itemAtIndex(3) !== null)
+                waitForRendering(frame)
+                if (Platform.touchscreen && zoom === 100) {
+                    const field = findChild(menu.itemAtIndex(1), "menuRowStepperInput")
+                    tapNumber(field)
+                    tryVerify(() => field.activeFocus)
+                    compare(menu.currentIndex, 1)
+                }
+                screenshot.save(testCase, frame, "r2-go-to-" + w + "-" + zoom)
+                frame.destroy()
+            }
+        } finally {
+            Platform.isTV = before[0]
+            Platform.touchscreen = before[1]
+            Platform.hasDesktopPointer = before[2]
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
+    }
+
     function test_captureTouchRemoteScreenshots() {
         if (!TestScreenshots.directory)
             return
@@ -1990,20 +2111,6 @@ TestCase {
         }
 
         try {
-            for (const [w, h, tv, touch] of [[412, 915, false, true], [1920, 1080, true, false]]) {
-                for (const zoom of [100, 150]) {
-                    capture("go-to-" + w + "-" + zoom, w, h, zoom, tv, touch, function (ov) {
-                        player.durationSeconds = 7200
-                        player.bufferedEnd = 4050
-                        player.positionSeconds = 2210
-                        ov.openMenu("goTo")
-                        ov.jumpTime = [1, 2, 30]
-                    })
-                }
-            }
-            player.durationSeconds = 90
-            player.positionSeconds = 15
-            player.bufferedEnd = 0
             // Item 2 & 3: Touch & TV settings menus with Volume, Mute, Shuffle
             capture("menu-touch-412x915", 412, 915, 100, false, true, function (ov) {
                 player.volume = 80

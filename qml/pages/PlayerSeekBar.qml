@@ -175,11 +175,12 @@ Item {
         Rectangle {
             id: buffered
             objectName: "bufferedRange"
+            property double fromPosition: 0
             property double until: 0
             x: track.width * root.ratio
             width: root.duration > 0 ? Math.max(0, track.width * Math.min(1, until / root.duration) - x) : 0
             height: parent.height
-            visible: width > 0 && sample.running
+            visible: width > 0 && sample.running && Math.abs(root.position - fromPosition) <= 5
             color: Theme.textSecondary
             opacity: 0.62
 
@@ -189,7 +190,10 @@ Item {
                 interval: 1000
                 triggeredOnStart: true
                 repeat: true
-                onTriggered: buffered.until = root.overlay.player.bufferedUntil?.() || 0
+                onTriggered: {
+                    buffered.fromPosition = root.overlay.player.positionSeconds
+                    buffered.until = root.overlay.player.bufferedUntil?.() || 0
+                }
             }
         }
 

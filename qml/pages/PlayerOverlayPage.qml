@@ -19,9 +19,9 @@ FocusScope {
     readonly property bool canSeek: !liveStream || player.seekable
     readonly property bool chaptersAvailable: hasPlayer && canSeek && player.hasChapters
     readonly property string defaultZone: canSeek ? "timeline" : "actions"
+    onLiveStreamChanged: if (liveStream && menuKind === "goTo")
+                             closeMenu()
     onCanSeekChanged: {
-        if (!canSeek && menuKind === "goTo")
-            closeMenu()
         if (!canSeek && focusZone === "timeline") {
             input.reset()
             remoteScrubbing = false
@@ -65,12 +65,18 @@ FocusScope {
     property string menuKind: ""
     property var jumpTime: [0, 0, 0]
     property int firstDigit: -1
-    readonly property int jumpSeconds: jumpTime[0] * 3600 + jumpTime[1] * 60 + jumpTime[2]
+    readonly property int timeRows: jumpTime.length
+    readonly property var timeAction: ({
+                                           action: "seekTime"
+                                       })
+    readonly property string jumpLabel: qsTr("Go to %1").arg(formatClock(clampSeconds(jumpSeconds)))
+    readonly property int jumpSeconds: jumpTime.reduce((sum, part) => 60 * sum + part, 0)
 
-    function editTime(index, step, digit = -1) {
+    function editTime(index, value, digit = -1) {
         const next = jumpTime.slice()
-        const limit = index === 0 ? 99 : 59
-        const value = digit < 0 ? next[index] + step : Math.max(0, firstDigit) * 10 + digit
+        const limit = index === 0 && timeRows === 3 ? 99 : 59
+        if (digit >= 0)
+            value = Math.max(0, firstDigit) * 10 + digit
         next[index] = Math.max(0, Math.min(limit, value))
         jumpTime = next
         const advance = digit >= 0 && (firstDigit >= 0 || digit * 10 > limit)
@@ -344,7 +350,7 @@ FocusScope {
                         "action": "speed",
                         "label": "Playback speed"
                     })
-        if (canSeek)
+        if (canSeek && !liveStream)
             values.push({
                             "action": "goTo",
                             "label": qsTr("Go to…")
@@ -443,7 +449,7 @@ FocusScope {
     property int sourceOptionsRequest: 0
     readonly property var menuOptions: {
         if (menuKind === "goTo")
-            return [qsTr("Hours"), qsTr("Minutes"), qsTr("Seconds"), qsTr("Go")]
+            return [qsTr("Hours"), qsTr("Minutes"), qsTr("Seconds"), timeAction].slice(3 - timeRows)
         if (menuKind === "picture")
             return pictureOptions
         if (menuKind === "secondary")
@@ -805,6 +811,8 @@ FocusScope {
     }
 
     function menuLabel(item) {
+        if (menuKind === "goTo" && item.action === "seekTime")
+            return jumpLabel
         if (menuKind === "picture" || menuKind === "secondary")
             return item.label
         if (menuKind === "source")
@@ -819,8 +827,6 @@ FocusScope {
     }
 
     function menuDetail(index) {
-        if (menuKind === "goTo" && index === 3)
-            return formatClock(clampSeconds(jumpSeconds))
         if (menuKind === "quality")
             return String(qualityOptions[index] && qualityOptions[index].detail || "")
         if (menuKind === "source") {
@@ -901,6 +907,12 @@ FocusScope {
             chapterMenuRow = chaptersPanel.currentRow
         else if (kind !== "quality")
             chapterMenuRow = -1
+        if (kind === "goTo") {
+            const at = Math.floor(positionSeconds())
+            jumpTime = [Math.floor(at / 3600), Math.floor(at / 60) % 60, at % 60].slice(player.durationSeconds >= 3600
+                                                                                        ? 0 : 1)
+            firstDigit = -1
+        }
         menuKind = kind
         queuePanel.cancelReorder(true)
         queuePanelVisible = false
@@ -960,7 +972,7 @@ FocusScope {
     function activateMenuItem(index) {
         const kind = menuKind
         if (kind === "goTo") {
-            if (index < 3) {
+            if (index < timeRows) {
                 firstDigit = -1
                 chrome.selectTimeRow(index + 1)
                 return
@@ -1014,15 +1026,14 @@ FocusScope {
                 return
             }
             menuKind = ""
-            if (action === "goTo" && canSeek) {
-                const at = Math.floor(positionSeconds())
-                jumpTime = [Math.floor(at / 3600), Math.floor(at / 60) % 60, at % 60]
-                firstDigit = -1
+            if (action === "goTo" && canSeek && !liveStream) {
                 openMenu(action)
                 return
             }
-            if (action === "beginning" && canSeek) {
+            if (action === "beginning" && canSeek && !liveStream) {
                 seekTo(0)
+                if (player.paused)
+                    togglePlayback()
                 showControls("timeline")
                 return
             }
@@ -1593,7 +1604,7 @@ FocusScope {
             return phase === "press" ? chrome.routeSyncPlayMenuKey(key, repeat) : true
         if (menuKind === "goTo" && key >= Qt.Key_0 && key <= Qt.Key_9) {
             const row = chrome.menuCurrentIndex()
-            if (!repeat && phase === "press" && row >= 0 && row < 3)
+            if (!repeat && phase === "press" && row >= 0 && row < timeRows)
                 editTime(row, 0, key - Qt.Key_0)
             return true
         }
