@@ -31,6 +31,8 @@ Item {
     // Where the item comes from, shown over its artwork when set.
     property url badgeIcon
     property string badgeText: ""
+    // "done" when the title is on this device, "busy" while it is on its way.
+    property string downloadMark: ""
 
     readonly property bool posterKind: kind === "poster"
     readonly property bool squareKind: kind === "square"
@@ -160,23 +162,39 @@ Item {
             anchors.top: parent.top
             anchors.margins: Metrics.scaled(8)
             overlay: true
-            visible: root.watchedMarkShown || root.unplayedLabel.length > 0
+            visible: stateMark.text.length > 0
             height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
-            width: root.unplayedLabel.length > 0 ? Math.max(height, Math.ceil(stateMark.implicitWidth) + Metrics.scaled(
-                                                                14)) : height
+            // One icon sits in a circle; a count, or two icons, stretch it.
+            width: stateMark.counts || root.watchedMarkShown && root.downloadMark.length > 0 ? Math.max(height, Math.ceil(
+                                                                                                            stateMark.implicitWidth)
+                                                                                                        + Metrics.scaled(
+                                                                                                            14)) : height
 
-            // One text item for tick and count keeps card delegate cost unchanged.
+            // One text item for marks and count keeps card delegate cost unchanged.
             AppText {
                 id: stateMark
                 objectName: "mediaCardStateLabel"
                 anchors.centerIn: parent
-                text: root.unplayedLabel.length > 0 ? root.unplayedLabel : "check"
-                renderType: root.unplayedLabel.length > 0 ? Theme.normalTextRenderType : Text.QtRendering
-                font.family: root.unplayedLabel.length > 0 ? Typography.sans : Typography.material
-                font.pixelSize: Math.max(1, root.unplayedLabel.length > 0 ? Metrics.metaSizePx : sourceBadge.iconSize)
-                font.weight: root.unplayedLabel.length > 0 ? Font.DemiBold : Font.Normal
-                font.hintingPreference: root.unplayedLabel.length > 0 ? Typography.sansHinting : Font.PreferNoHinting
-                font.preferTypoLineMetrics: root.unplayedLabel.length > 0
+                // Only titles with a file of their own are downloaded, and only titles that hold others have a count.
+                readonly property bool counts: root.unplayedLabel.length > 0
+                readonly property bool downloaded: root.downloadMark === "done"
+                // No space between two icons: it would come from another font and stretch the pill.
+                text: counts ? root.unplayedLabel : [downloaded ? "download_done" : root.downloadMark ? "downloading" : "",
+                                                     root.watchedMarkShown ? "check" : ""].join("")
+                // Waiting and paused ones are on their way too.
+                Accessible.name: counts ? qsTr("%1 left").arg(text) : [downloaded ? qsTr("Downloaded") :
+                                                                                    root.downloadMark ? qsTr(
+                                                                                                            "Not downloaded yet") :
+                                                                                                        "", root.watchedMarkShown
+                                                                       ? qsTr("Watched") : ""].filter(Boolean).join(
+                                              ", ")
+                color: downloaded && !counts ? Theme.accent : Theme.textPrimary
+                renderType: counts ? Theme.normalTextRenderType : Text.QtRendering
+                font.family: counts ? Typography.sans : Typography.material
+                font.pixelSize: Math.max(1, counts ? Metrics.metaSizePx : sourceBadge.iconSize)
+                font.weight: counts ? Font.DemiBold : Font.Normal
+                font.hintingPreference: counts ? Typography.sansHinting : Font.PreferNoHinting
+                font.preferTypoLineMetrics: counts
             }
         }
     }

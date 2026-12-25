@@ -269,14 +269,16 @@ FocusScope {
                              checked: favoriteState
                          })
             const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
-            if (Downloads.supported && queueable && (Downloads.statusFor(itemId, fileItems).id || (Downloads.enabled
-                                                                                                   && Sources.downloadOptions(
-                                                                                                       itemId).length
-                                                                                                   > 0)))
+            const severalEpisodes = itemType === "Season" || itemType === "Series"
+            if (Downloads.supported && (queueable || severalEpisodes) && (Downloads.statusFor(itemId, fileItems).id || (
+                                                                              Downloads.enabled
+                                                                              && Sources.downloadOptions(itemId).length
+                                                                              > 0)))
                 options.push({
                                  action: "download",
                                  icon: "download",
-                                 label: "Download…",
+                                 label: itemType === "Season" ? "Download season…" : itemType === "Series"
+                                                                ? "Download all episodes…" : "Download…",
                                  checked: false
                              })
             if (editorContainerId && Sources.collectionEditingAvailable(editorContainerId))

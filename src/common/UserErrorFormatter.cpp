@@ -105,6 +105,46 @@ bool UserErrorFormatter::readable(const QString& text)
     return !opaque.match(text).hasMatch();
 }
 
+namespace {
+    // What a provider answers when it will not hand over a file, and what a
+    // viewer can do about the rest. Empty leaves the general sentence.
+    QString downloadSentence(const QString& text, UserErrorFormatter::Family family)
+    {
+        static const QHash<QString, QString> refusals {
+            { QStringLiteral("download_forbidden"), QStringLiteral("This server does not let this account download.") },
+            { QStringLiteral("download_not_permitted"),
+                QStringLiteral("This server does not let this account download.") },
+            // Also what a server reached only through a relay answers.
+            { QStringLiteral("download_unavailable"),
+                QStringLiteral("The server offers no download for this right now. A connection through a relay cannot "
+                               "download.") },
+            { QStringLiteral("download_transcode_forbidden"),
+                QStringLiteral(
+                    "This server does not let this account convert videos. Download the original instead.") },
+            { QStringLiteral("download_transcode_unavailable"),
+                QStringLiteral("The server could not convert this. Download the original instead.") },
+            { QStringLiteral("download_requires_single_file"),
+                QStringLiteral("The server does not have this as one file, so it cannot be saved.") },
+            { QStringLiteral("download_finite_file_unavailable"),
+                QStringLiteral("The server does not have this as one file, so it cannot be saved.") },
+        };
+        if (const auto refusal = refusals.constFind(text); refusal != refusals.cend())
+            return *refusal;
+        using Family = UserErrorFormatter::Family;
+        switch (family) {
+        case Family::Permission:
+            return QStringLiteral("This server does not let this account download.");
+        case Family::SignIn:
+            return QStringLiteral("Sign in again to download this.");
+        case Family::Timeout:
+        case Family::Unreachable:
+            return QStringLiteral("Connection lost. Retry to carry on.");
+        default:
+            return {};
+        }
+    }
+} // namespace
+
 UserErrorFormatter::Family UserErrorFormatter::classify(const QString& detail, Context context)
 {
     // Bound classification work as well as display length.
@@ -118,6 +158,7 @@ UserErrorFormatter::Family UserErrorFormatter::classify(const QString& detail, C
         return Family::Media;
     case Context::Update:
         return Family::Update;
+    case Context::Download:
     case Context::General:
         break;
     }
@@ -129,7 +170,12 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
     const QString text = detail.trimmed();
     if (text.isEmpty())
         return {};
-    switch (classify(text)) {
+    const Family family = classify(text);
+    if (context == Context::Download) {
+        if (const QString sentence = downloadSentence(text, family); !sentence.isEmpty())
+            return sentence;
+    }
+    switch (family) {
     case Family::Permission:
         // Signing in again cannot grant access, and the registry keeps such
         // accounts signed in.
@@ -166,6 +212,8 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
         return QStringLiteral("Spool could not start playback. Try opening this item again.");
     case Context::Update:
         return QStringLiteral("Spool could not complete the update. Try again later.");
+    case Context::Download:
+        return QStringLiteral("Could not prepare this download. Check the account and server, then retry.");
     case Context::General:
         return QStringLiteral("Spool could not complete this action. Try again.");
     }

@@ -7,6 +7,7 @@ import "../primitives"
 import "../primitives/Artwork.js" as Artwork
 import "../primitives/ItemTypes.js" as ItemTypes
 import "../primitives/ModelAccess.js" as ModelAccess
+import "../shell/DownloadStatus.js" as DownloadStatus
 import "../shell/ItemActivation.js" as ItemActivation
 import "../shell/RoutePolicy.js" as RoutePolicy
 import "SourceChoices.js" as SourceChoices
@@ -148,6 +149,23 @@ FocusScope {
         }
     })
 
+    // The title's file on this device, or on its way here.
+    readonly property var downloadJob: {
+        void Downloads.jobs
+        return Downloads.supported && item.movieId ? Downloads.statusFor(String(item.movieId), item.coveredItemIds
+                                                                         || []) : ({})
+    }
+    property int downloadSupportRevision: 0
+    readonly property bool downloadsEpisodes: item.itemType === "Season" || item.itemType === "Series"
+    readonly property var downloadOptions: {
+        void downloadSupportRevision
+        return Downloads.supported && Downloads.enabled && item.movieId && (ItemTypes.isPlayable(item)
+                                                                            || downloadsEpisodes)
+                ? Sources.downloadOptions(String(item.movieId)) : []
+    }
+    readonly property bool showDownload: item.itemType !== "Series" && (DownloadStatus.phase(downloadJob) !== ""
+                                                                        || downloadOptions.length > 0)
+
     readonly property bool hasProgress: Number(item.resumeTicks || 0) > 0 && Number(item.runtimeTicks || 0) > 0
     readonly property string lane: Metrics.lane(width)
     readonly property bool compactLane: lane === "compact"
@@ -275,6 +293,8 @@ FocusScope {
                                                                                                 > 0 || Number(
                                                                                                     item.seasonNumber
                                                                                                     || 0) > 0)
+    readonly property bool showSeasonHeadingLink: typeText === "Season" && showSeasonLink && seasonEntries.length > 1
+    readonly property var seasonLink: typeText === "Season" ? seasonHeadingLink : episodeSeasonLink
     readonly property string currentSeasonId: typeText === "Season" ? String(item.movieId || "") : seasonIdText
 
     readonly property bool favoriteState: Boolean(item.favorite)
@@ -328,6 +348,7 @@ FocusScope {
             })
         }
         function onCapabilitySupportChanged(accountId) {
+            root.downloadSupportRevision += 1
             if (root.overflowOpen)
                 root.loadProviderActions()
         }
@@ -438,12 +459,14 @@ FocusScope {
         readonly property bool focusRingVisible: link.activeFocus && Metrics.keyboardFocusActive
         readonly property int padX: headingStyle ? Metrics.scaled(6) : Metrics.scaled(8)
         readonly property int padY: headingStyle ? Metrics.scaled(2) : Metrics.scaled(4)
+        readonly property real maxTextWidth: Math.max(0, root.copyWidth - linkIcon.implicitWidth - linkRow.spacing - (headingStyle
+                                                                                                                      ? 0 : padX
+                                                                                                                        * 2))
         signal activated
 
         visible: label.length > 0
-        implicitWidth: Math.min(root.copyWidth, linkText.implicitWidth + linkIcon.implicitWidth + linkRow.spacing
-                                + padX * 2)
-        implicitHeight: linkRow.implicitHeight + padY * 2
+        implicitWidth: Math.ceil(linkText.width) + linkIcon.implicitWidth + linkRow.spacing + padX * 2
+        implicitHeight: Math.ceil(linkRow.implicitHeight) + padY * 2
         width: implicitWidth
         height: implicitHeight
         focus: true
@@ -460,22 +483,22 @@ FocusScope {
         Row {
             id: linkRow
             anchors.left: parent.left
-            anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             anchors.leftMargin: link.padX
-            anchors.rightMargin: link.padX
             spacing: link.headingStyle ? 8 : Metrics.scaled(4)
 
             AppText {
                 id: linkText
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(implicitWidth, Math.max(0, linkRow.width - linkIcon.width - linkRow.spacing))
+                width: Math.min(Math.ceil(implicitWidth), link.maxTextWidth)
                 text: link.label
                 color: link.focusRingVisible || hover.hovered ? Theme.textPrimary : link.headingStyle ? Theme.textPrimary :
                                                                                                         Theme.textSecondary
                 font.pixelSize: link.headingStyle ? root.detailTitlePx : Metrics.bodySizePx
                 font.weight: link.headingStyle ? Font.DemiBold : Font.Medium
-                maximumLineCount: 1
+                wrapMode: link.headingStyle ? Text.Wrap : Text.NoWrap
+                maximumLineCount: link.headingStyle ? 2 : 1
+                lineHeight: link.headingStyle ? 0.96 : 1
                 elide: Text.ElideRight
             }
 
@@ -1262,7 +1285,7 @@ FocusScope {
         } else {
             if (showSeriesLink)
                 zones.push("series")
-            if (showSeasonLink)
+            if (typeText === "Season" ? showSeasonHeadingLink : showSeasonLink)
                 zones.push("season")
         }
         zones.push("actions")
@@ -1360,7 +1383,7 @@ FocusScope {
 
     function orderedActions() {
         return [lookupOtherAction, lookupFixAction, primaryAction, restartAction, sourceAction, playedAction,
-                favoriteAction, menuAction, problemFixAction].filter(function (action) {
+                favoriteAction, downloadAction, menuAction, problemFixAction].filter(function (action) {
                     return action.visible
                 })
     }
@@ -1450,6 +1473,15 @@ FocusScope {
         ItemState.setFavorite(item.movieId, !favoriteState)
     }
 
+    // One version of one title needs no question; anything already under way opens where it
+    // can be paused, played or deleted.
+    function activateDownload() {
+        if (DownloadStatus.phase(downloadJob) === "" && downloadOptions.length === 1 && !downloadsEpisodes)
+            Downloads.start(String(item.movieId), downloadOptions[0], DownloadStatus.about(item))
+        else if (shell)
+            shell.openDownloads(String(item.movieId), downloadAction, false, item)
+    }
+
     function togglePlayed() {
         if (!item.movieId)
             return
@@ -1466,6 +1498,8 @@ FocusScope {
             options.push(playAllOption, shuffleOption)
         if (canEditCollection)
             options.push(collectionEditorOption)
+        if (downloadAllOption.visible)
+            options.push(downloadAllOption)
         for (let index = 0; index < providerActionOptions.count; ++index) {
             const option = providerActionOptions.itemAt(index)
             if (option)
@@ -1720,6 +1754,8 @@ FocusScope {
                 playDetailContext(true)
             else if (option === collectionEditorOption)
                 openCollectionEditor()
+            else if (option === downloadAllOption)
+                downloadAllOption.activated()
             else if (option === mediaInfoOption)
                 openMediaInfo()
             else if (option === letterboxdOption)
@@ -1734,6 +1770,8 @@ FocusScope {
                 togglePlayed()
             else if (action === favoriteAction)
                 toggleFavorite()
+            else if (action === downloadAction)
+                activateDownload()
             else if (action === menuAction)
                 toggleOverflow()
             else if (action === restartAction)
@@ -2168,7 +2206,7 @@ FocusScope {
                         id: breadcrumbFlow
                         Layout.fillWidth: true
                         Layout.leftMargin: -seriesLink.padX
-                        visible: root.showSeriesLink || root.showSeasonLink
+                        visible: root.showSeriesLink || (root.typeText === "Episode" && root.showSeasonLink)
                         spacing: Metrics.scaled(4)
 
                         DetailLink {
@@ -2180,28 +2218,38 @@ FocusScope {
                         }
 
                         DetailLink {
-                            id: seasonLink
-                            objectName: "detailSeasonLink"
-                            label: root.showSeasonLink ? root.seasonTitleText : ""
+                            id: episodeSeasonLink
+                            objectName: root.typeText === "Episode" ? "detailSeasonLink" : ""
+                            label: root.typeText === "Episode" && root.showSeasonLink ? root.seasonTitleText : ""
                             dropdown: root.seasonEntries.length > 1
-                            headingStyle: root.typeText === "Season"
-                            width: headingStyle ? breadcrumbFlow.width : Math.min(implicitWidth, breadcrumbFlow.width)
+                            headingStyle: false
                             onActivated: root.openSeasonLink()
                         }
+                    }
+
+                    DetailLink {
+                        id: seasonHeadingLink
+                        objectName: root.typeText === "Season" ? "detailSeasonLink" : ""
+                        Layout.leftMargin: -padX
+                        visible: root.showSeasonHeadingLink
+                        label: visible ? root.seasonTitleText : ""
+                        dropdown: true
+                        headingStyle: true
+                        onActivated: root.openSeasonLink()
                     }
 
                     AppText {
                         id: detailTitle
                         objectName: "detailTitle"
                         Layout.fillWidth: true
-                        visible: root.typeText !== "Season"
-                        text: root.typeText === "Episode" && root.episodeRangeLabel().length > 0 ? root.episodeRangeLabel(
-                                                                                                       ) + " " + root.titleText :
-                                                                                                   root.titleText
+                        visible: root.typeText !== "Season" || !seasonHeadingLink.visible
+                        text: root.typeText === "Season" ? root.seasonTitleText : root.typeText === "Episode" && root.episodeRangeLabel(
+                                                               ).length > 0 ? root.episodeRangeLabel() + " "
+                                                                              + root.titleText : root.titleText
                         font.pixelSize: root.detailTitlePx
                         font.weight: Font.DemiBold
                         wrapMode: Text.Wrap
-                        maximumLineCount: root.wideLane ? 4 : 3
+                        maximumLineCount: root.typeText === "Season" ? 2 : root.wideLane ? 4 : 3
                         elide: Text.ElideRight
                         lineHeight: 0.96
                     }
@@ -2401,6 +2449,21 @@ FocusScope {
                             checked: root.favoriteState
                             enabledButton: Boolean(root.item.movieId)
                             onActivated: root.toggleFavorite()
+                        }
+
+                        IconAction {
+                            id: downloadAction
+                            objectName: "detailDownloadAction"
+                            iconName: DownloadStatus.icon(root.downloadJob)
+                            label: root.item.itemType === "Season" ? "Download season" : DownloadStatus.label(
+                                                                         root.downloadJob)
+                            checked: DownloadStatus.phase(root.downloadJob) === "done"
+                            Binding on iconColor {
+                                when: DownloadStatus.phase(root.downloadJob) === "failed"
+                                value: Theme.errorText
+                            }
+                            visible: root.showDownload
+                            onActivated: root.activateDownload()
                         }
 
                         IconAction {
@@ -2864,6 +2927,10 @@ FocusScope {
                                         width: trackListArea.width
                                         height: albumTracksItem.rowHeight
                                         item: trackItem
+                                        downloadMark: root.shell && root.shell.downloadMark ? root.shell.downloadMark(
+                                                                                                  trackItem
+                                                                                                  && trackItem.movieId) :
+                                                                                              ""
                                         kind: "square"
                                         leadingText: inWindow ? root.trackNumberText(trackItem, trackIndex) : ""
                                         leadingWidth: root.albumHasMultipleDiscs ? Metrics.scaled(40) : Metrics.scaled(
@@ -3068,6 +3135,18 @@ FocusScope {
                     iconName: "edit"
                     label: "Manage entries"
                     onActivated: root.openCollectionEditor()
+                }
+                MenuOption {
+                    id: downloadAllOption
+                    objectName: "detailDownloadAllAction"
+                    enabled: visible
+                    visible: root.item.itemType === "Series" && root.downloadOptions.length > 0
+                    iconName: "download"
+                    label: "Download all episodes…"
+                    onActivated: {
+                        root.closeOverflow()
+                        root.activateDownload()
+                    }
                 }
                 AppText {
                     width: parent.width

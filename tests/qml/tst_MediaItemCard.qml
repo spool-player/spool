@@ -202,6 +202,22 @@ TestCase {
                                })
                     }
 
+                    // The same with a downloaded and watched film
+                    Primitives.MediaItemCard {
+                        width: 120
+                        height: Math.round(width * 1.5) + Metrics.scaled(46)
+                        kind: "poster"
+                        badgeText: "Living Room Server"
+                        downloadMark: "done"
+                        fallbackTint: "#F5F2EB"
+                        item: ({
+                                   "itemType": "Movie",
+                                   "title": "Kept Poster",
+                                   "year": 2025,
+                                   "played": true
+                               })
+                    }
+
                     // Unplayed poster (clean)
                     Primitives.MediaItemCard {
                         width: stage.posterW
@@ -749,6 +765,69 @@ TestCase {
         }
     }
 
+    function test_downloadMarkOnNarrowPoster_data() {
+        const film = {
+            "itemType": "Movie",
+            "title": "Narrow Film",
+            "played": true
+        }
+        const show = {
+            "itemType": "Series",
+            "title": "Narrow Show",
+            "unplayedCount": 120
+        }
+        return [
+                    {
+                        tag: "both marks",
+                        zoom: 100,
+                        item: film,
+                        text: "download_donecheck"
+                    },
+                    {
+                        tag: "both marks, large text",
+                        zoom: 150,
+                        item: film,
+                        text: "download_donecheck"
+                    },
+                    {
+                        tag: "a count stands alone",
+                        zoom: 150,
+                        item: show,
+                        text: "99+"
+                    }
+                ]
+    }
+    function test_downloadMarkOnNarrowPoster(data) {
+        const savedZoom = Metrics.zoomPercent
+        try {
+            Metrics.zoomPercent = data.zoom
+            const card = createTemporaryObject(cardComponent, testCase, {
+                                                   "width": 120,
+                                                   "height": 240,
+                                                   "focused": true,
+                                                   "badgeText": "Home Media Server With A Very Long Name",
+                                                   "downloadMark": "done",
+                                                   "item": data.item
+                                               })
+            waitForRendering(card)
+            const source = findByObjectName(card, "mediaCardSourceBadge")
+            const badge = findByObjectName(card, "mediaCardStateBadge")
+            const label = findByObjectName(card, "mediaCardStateLabel")
+            const height = badge.height
+            compare(label.text, data.text)
+            compare(label.color, data.text === "99+" ? Theme.textPrimary : Theme.accent)
+            verify(label.implicitWidth < badge.width && label.implicitHeight < badge.height,
+                   "the marks fit in the pill")
+
+            verify(badge.x >= 0, "the pill stays on the card")
+            verify(!source.visible || source.x + source.width < badge.x, "the source keeps clear of the marks")
+            card.downloadMark = ""
+            compare(badge.height, height, "as tall with one mark as with two")
+        } finally {
+            Metrics.zoomPercent = savedZoom
+        }
+    }
+
     function test_watchedWithUnknownLengthStillShowsTick() {
         const item = {
             "itemType": "Movie",
@@ -784,6 +863,67 @@ TestCase {
             const badge = findByObjectName(card, "mediaCardSourceBadge")
             compare(badge.visible, badge.labelFits, "no icon here, so a pill without a name is empty at " + width)
         }
+    }
+
+    function test_downloadMark_data() {
+        return [
+                    {
+                        tag: "none",
+                        mark: "",
+                        played: false,
+                        glyphs: "",
+                        spoken: ""
+                    },
+                    {
+                        tag: "on its way",
+                        mark: "busy",
+                        played: false,
+                        glyphs: "downloading",
+                        spoken: "Not downloaded yet"
+                    },
+                    {
+                        tag: "on this device",
+                        mark: "done",
+                        played: false,
+                        glyphs: "download_done",
+                        spoken: "Downloaded"
+                    },
+                    {
+                        tag: "and watched",
+                        mark: "done",
+                        played: true,
+                        glyphs: "download_donecheck",
+                        spoken: "Downloaded, Watched"
+                    }
+                ]
+    }
+    function test_downloadMark(data) {
+        const item = {
+            "itemType": "Movie",
+            "title": "Harbor Lights",
+            "played": data.played
+        }
+        const card = createTemporaryObject(cardComponent, testCase, {
+                                               "item": item,
+                                               "downloadMark": data.mark
+                                           })
+        const badge = findByObjectName(card, "mediaCardStateBadge")
+        const label = findByObjectName(card, "mediaCardStateLabel")
+        compare(badge.visible, data.glyphs !== "")
+        compare(label.text, data.glyphs)
+        compare(label.Accessible.name, data.spoken)
+        compare(label.color, data.mark === "done" ? Theme.accent : Theme.textPrimary,
+                "colour tells downloaded from watched")
+        verify(label.implicitWidth <= badge.width, "both marks fit in the pill")
+
+        const row = createTemporaryObject(rowComponent, testCase, {
+                                              "item": item,
+                                              "downloadMark": data.mark
+                                          })
+        const mark = findByObjectName(row, "mediaRowDownloadMark")
+        compare(mark.visible, data.mark !== "")
+        if (data.mark)
+            compare(mark.Accessible.name, data.mark === "done" ? "Downloaded" : "Not downloaded yet")
     }
 
     function test_livePlayedUpdateWithoutRecreatingDelegate() {
