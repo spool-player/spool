@@ -419,7 +419,9 @@ bool UserItemStateController::writing(const QString& itemId) const
 
 bool UserItemStateController::mayWritePlay(const QString& itemId) const
 {
-    return !writing(itemId) && !(m_reporter && m_reporter->holdsStop(itemId));
+    // What its source holds now can change before it is back.
+    return !m_awayAccounts.contains(m_ledger->ownerOf(itemId)) && !writing(itemId)
+        && !(m_reporter && m_reporter->holdsStop(itemId));
 }
 
 void UserItemStateController::scheduleRefresh()
