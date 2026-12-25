@@ -268,12 +268,13 @@ void TlsTrustController::cancel()
     resolveCurrent(false, false);
 }
 
-void TlsTrustController::forgetUnusedOrigins(
-    const QList<QUrl>& removed, const QList<QUrl>& kept, const QString& bundleDirectory)
+void TlsTrustController::retainOrigins(const QList<QUrl>& kept, const QString& bundleDirectory)
 {
     QSet<QString> unused;
-    for (const auto& origin : removed)
-        unused.insert(endpointKey(origin));
+    {
+        QMutexLocker locker(&m_mutex);
+        unused = QSet<QString>(m_fingerprints.keyBegin(), m_fingerprints.keyEnd());
+    }
     for (const auto& origin : kept)
         unused.remove(endpointKey(origin));
     QSettings settings;

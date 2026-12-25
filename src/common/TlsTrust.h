@@ -79,7 +79,7 @@ public:
     Q_INVOKABLE void remember();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void removeRemembered(const QString& key);
-    void forgetUnusedOrigins(const QList<QUrl>& removed, const QList<QUrl>& kept, const QString& bundleDirectory);
+    void retainOrigins(const QList<QUrl>& kept, const QString& bundleDirectory);
     QList<QByteArray> rememberedCertificatePems() const;
 
 signals:

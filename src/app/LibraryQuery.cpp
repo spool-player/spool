@@ -119,11 +119,16 @@ QStringList libraryQueryStringList(const QVariantMap& query, const QString& key)
     return stringListFromVariantMap(query, key);
 }
 
+QString accountStateDigest(const QString& accountId)
+{
+    return keyDigest(accountId.toUtf8());
+}
+
 QString libraryViewSettingsGroup(const QString& accountId)
 {
     // Hash each opaque ID separately. The whole account can be forgotten
     // even if some of its libraries have been offline for months.
-    return QStringLiteral("browse/libraryViews/v2/") + keyDigest(accountId.toUtf8());
+    return QString(LibraryViewsGroup) + QLatin1Char('/') + accountStateDigest(accountId);
 }
 
 QString libraryViewSettingsKey(const QString& accountId, const QString& libraryId)

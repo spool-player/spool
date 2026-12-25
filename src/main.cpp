@@ -1329,7 +1329,7 @@ int main(int argc, char **argv)
             }
             history->setAccounts(retained, visible, providers.accountListSaved());
         });
-    Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
+    Spool::connectAccountCleanup(providers, hub, *controller->libraries(), tlsTrust, *artworkService,
         Spool::persistentDataRoot(), QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());

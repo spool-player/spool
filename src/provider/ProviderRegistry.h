@@ -180,6 +180,8 @@ public:
     {
         return m_accountListSaved && !accountListUnreadable() && m_backupsReadable;
     }
+    QList<QUrl> retainedOrigins() const;
+    void retainSeriesTrackPreferences(const QSet<QString>& owners);
     // Says that saved accounts wait for their source; empty when none do.
     QString keptAccountsNotice() const;
     QVariantList waitingAccounts() const;
@@ -365,7 +367,8 @@ private:
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
     QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
-    void forgetAccount(const QString& accountId, bool signOut);
+    QList<QUrl> forgetAccount(const QString& accountId, bool signOut);
+    void setBackupAccounts(const QJsonArray& rows);
     // Adds the account a sign-in ended with, as `newId` unless it is already here.
     QString admit(const Running& draft, const QVariantMap& result, const QString& newId);
     void retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
@@ -502,6 +505,7 @@ private:
     bool m_invalidAccountList = false;
     bool m_backupsReadable = false;
     QSet<QString> m_backupAccounts;
+    QList<QUrl> m_backupOrigins;
     bool m_accountListSaved = false;
     QFuture<void> m_removalTail;
     std::optional<QFuture<bool>> m_removalSave;

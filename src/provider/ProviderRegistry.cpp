@@ -726,6 +726,39 @@ QStringList ProviderRegistry::moduleIds() const
     return m_modules.keys();
 }
 
+void ProviderRegistry::setBackupAccounts(const QJsonArray& rows)
+{
+    m_backupAccounts.clear();
+    m_backupOrigins.clear();
+    for (const auto& row : rows) {
+        const auto entry = fromJson(row.toObject());
+        m_backupAccounts.insert(entry.id);
+        m_backupOrigins.append(entry.origins);
+    }
+}
+
+QList<QUrl> ProviderRegistry::retainedOrigins() const
+{
+    auto origins = m_backupOrigins;
+    for (const auto& entry : m_accounts) {
+        origins.append(entry.origins);
+        // Setup omits servers already declared by the provider.
+        if (const auto *owner = module(entry.module)) {
+            for (const auto& origin : owner->manifest.origins)
+                if (origin != QLatin1String("*"))
+                    origins.append(QUrl(origin));
+        }
+    }
+    for (const auto& row : m_unloadedAccounts)
+        origins.append(fromJson(row).origins);
+    return origins;
+}
+
+void ProviderRegistry::retainSeriesTrackPreferences(const QSet<QString>& owners)
+{
+    m_database->retainSeriesTrackPreferences(owners);
+}
+
 QSet<QString> ProviderRegistry::keptAccountIds() const
 {
     QSet<QString> ids;
@@ -944,11 +977,11 @@ QCoro::Task<void> ProviderRegistry::restore()
         m_invalidAccountList = copied;
         root = {};
     }
-    const auto backups = co_await m_database->backedUpAccountIds();
+    const auto backups = co_await m_database->backedUpAccounts();
     if (!guard)
         co_return;
     m_backupsReadable = backups.has_value();
-    m_backupAccounts = backups.value_or(QSet<QString>());
+    setBackupAccounts(backups.value_or(QJsonArray()));
     if (accountListUnreadable())
         reportProblem(keptAccountsNotice());
     m_accountListSaved = root.value(QStringLiteral("accounts")).isArray();
@@ -3332,7 +3365,7 @@ void ProviderRegistry::setAccountEnabled(const QString& accountId, bool enabled)
     }
 }
 
-void ProviderRegistry::forgetAccount(const QString& accountId, bool signOut)
+QList<QUrl> ProviderRegistry::forgetAccount(const QString& accountId, bool signOut)
 {
     ProviderAccount gone;
     if (const auto *entry = account(accountId)) {
@@ -3341,7 +3374,7 @@ void ProviderRegistry::forgetAccount(const QString& accountId, bool signOut)
         const auto waiting = std::ranges::find_if(m_unloadedAccounts,
             [&](const auto& row) { return row.value(QStringLiteral("id")).toString() == accountId; });
         if (waiting == m_unloadedAccounts.end())
-            return;
+            return {};
         gone = fromJson(*waiting);
     }
     clearGrants(gone.module, gone.activationFamily);
@@ -3362,6 +3395,7 @@ void ProviderRegistry::forgetAccount(const QString& accountId, bool signOut)
     // Even a stopped or waiting account can own saved queue entries.
     transition(accountId, AccountData::Forget);
     stopPublished(accountId, signOut);
+    return gone.origins;
 }
 
 void ProviderRegistry::retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
@@ -3442,33 +3476,23 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         // Publish the durable list and retire its identities in one turn.
         // Observers of accountSaved() must never see a half-applied removal.
         m_savedAccountIds = kept;
-        for (const auto& id : removal->ids) {
+        for (const auto& id : removal->ids)
             m_savedAccountIds.remove(id);
-            m_database->clearSeriesTrackPreferences(id);
-        }
         // The removal read every damaged copy, even if this launch could not.
-        m_backupAccounts = removal->backedUp;
+        setBackupAccounts(removal->backedUp);
         m_backupsReadable = true;
         m_accountListSaved = true;
         m_invalidAccountList = false;
         QList<QUrl> removedOrigins;
-        QList<QUrl> keptOrigins;
-        const auto collect = [&](const ProviderAccount& entry) {
-            (ids.contains(entry.id) ? removedOrigins : keptOrigins).append(entry.origins);
-        };
-        for (const auto& entry : m_accounts)
-            collect(entry);
-        for (const auto& row : m_unloadedAccounts)
-            collect(fromJson(row));
         // The commit also retired viewers that only damaged copies named. They
         // are no accounts, so no transition tells of them, but their Home,
         // local progress and library choices go too.
         for (const auto& id : removal->ids) {
-            forgetAccount(id, signOut);
+            removedOrigins.append(forgetAccount(id, signOut));
             emit accountRemoved(id);
         }
         if (!removedOrigins.isEmpty())
-            emit accountOriginsRemoved(removedOrigins, keptOrigins);
+            emit accountOriginsRemoved(removedOrigins, retainedOrigins());
         if (keptAccountIds().isEmpty())
             emit lastAccountRemoved();
     } else {

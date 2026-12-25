@@ -36,7 +36,7 @@ struct AccountRemoval {
     QStringList ids;
     QSet<std::pair<QString, QString>> identities;
     // Viewers still named in a damaged copy once the removal commits.
-    QSet<QString> backedUp;
+    QJsonArray backedUp;
 };
 
 struct StartupState {
@@ -79,7 +79,7 @@ public:
     QCoro::Task<QString> loadSettingAsync(QString key, QString defaultValue = {});
     // Every key asked for, null when never saved; empty when the read failed.
     QCoro::Task<QVariantMap> loadValuesAsync(QStringList keys);
-    QCoro::Task<std::optional<QSet<QString>>> backedUpAccountIds();
+    QCoro::Task<std::optional<QJsonArray>> backedUpAccounts();
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);
     // Serialize a read-modify-write with the other saves. The transform runs on the database thread.
@@ -96,7 +96,7 @@ public:
     QCoro::Task<SeriesTrackPreferences> loadSeriesTrackPreferences(SeriesTrackScope scope);
     void saveSeriesTrackPreference(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
-    void clearSeriesTrackPreferences(const QString& accountId);
+    void retainSeriesTrackPreferences(const QSet<QString>& owners);
 
     QCoro::Task<int> schemaVersionAsync();
 

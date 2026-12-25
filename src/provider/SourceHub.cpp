@@ -582,6 +582,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
             owners.insert(entry.accountId);
         emit homeOwnersChanged(owners);
     };
+    connect(this, &SourceHub::homeOwnersChanged, registry, &ProviderRegistry::retainSeriesTrackPreferences);
     connect(registry, &ProviderRegistry::accountRemoved, this, updateHomeOwners);
     connect(registry, &ProviderRegistry::restoredChanged, this, updateHomeOwners);
     connect(registry, &ProviderRegistry::startupSourcesReady, this, &SourceHub::startupSourcesReady);

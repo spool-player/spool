@@ -210,12 +210,12 @@ SPOOL_TEST_MAIN("tls-trust")
         QUrl shared = url;
         shared.setScheme("wss");
         shared.setPath("/socket");
-        restored.forgetUnusedOrigins({ url }, { shared }, directory.path());
+        restored.retainOrigins({ shared }, directory.path());
         require(restored.isTrusted(url, certificate), "a kept account still needs this server's certificate");
 #if defined(Q_OS_LINUX) && !defined(SPOOL_ANDROID) && !defined(SPOOL_WEBOS)
         require(leaf.exists(), "a shared server keeps the playback leaf");
 #endif
-        restored.forgetUnusedOrigins({ shared }, {}, directory.path());
+        restored.retainOrigins({}, directory.path());
 #if defined(Q_OS_LINUX) && !defined(SPOOL_ANDROID) && !defined(SPOOL_WEBOS)
         require(!leaf.exists(), "forgetting the last endpoint erases the cached leaf");
 #endif
@@ -233,7 +233,7 @@ SPOOL_TEST_MAIN("tls-trust")
         const auto path = Spool::writeTrustBundle(directory.path(), restored.rememberedCertificatePems());
         if (!QSslConfiguration::defaultConfiguration().caCertificates().isEmpty()) {
             require(QFile::setPermissions(path, QFileDevice::ReadOwner), "make the bundle read only");
-            restored.forgetUnusedOrigins({ url }, {}, directory.path());
+            restored.retainOrigins({}, directory.path());
             require(QFile::exists(path), "a failed bundle rewrite does not delete the existing bundle");
         }
     }

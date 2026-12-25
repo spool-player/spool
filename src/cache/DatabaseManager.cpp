@@ -260,19 +260,17 @@ public:
         return result;
     }
 
-    std::optional<QSet<QString>> backedUpAccountIds()
+    std::optional<QJsonArray> backedUpAccounts()
     {
         QSqlQuery query(m_database);
         query.prepare(QStringLiteral("SELECT value FROM kv WHERE key GLOB ?"));
         query.addBindValue(BackupPattern);
         if (!query.exec())
             return std::nullopt;
-        QSet<QString> result;
-        while (query.next()) {
-            auto fields = BackupId.globalMatch(query.value(0).toString());
-            while (fields.hasNext())
-                result.insert(fields.next().captured(1));
-        }
+        QJsonArray result;
+        while (query.next())
+            for (const auto& row : backupRows(query.value(0).toString()))
+                result.append(row);
         if (query.lastError().isValid())
             return std::nullopt;
         return result;
@@ -349,13 +347,16 @@ public:
         }
     }
 
-    void clearSeriesTrackPreferences(const QString& accountId)
+    void retainSeriesTrackPreferences(const QSet<QString>& owners)
     {
         if (!m_unsavedReason.isEmpty())
             return;
         QSqlQuery query(m_database);
-        query.prepare(QStringLiteral("DELETE FROM series_track_preferences WHERE account_id = ?"));
-        query.addBindValue(accountId);
+        const QStringList placeholders(owners.size(), QStringLiteral("?"));
+        query.prepare(QStringLiteral("DELETE FROM series_track_preferences WHERE account_id NOT IN (%1)")
+                .arg(placeholders.join(QLatin1Char(','))));
+        for (const auto& id : owners)
+            query.addBindValue(id);
         if (!query.exec()) {
             qWarning() << "database: could not clear series track preferences" << query.lastError().text();
             stopSavingAfter(query.lastError());
@@ -508,7 +509,7 @@ private:
                     if (removal.ids.contains(id))
                         continue;
                     kept.append(row);
-                    removal.backedUp.insert(id);
+                    removal.backedUp.append(row);
                 }
                 values.insert(it.key(),
                     QString::fromUtf8(QJsonDocument(QJsonObject { { QStringLiteral("accounts"), kept } })
@@ -1435,12 +1436,12 @@ QCoro::Task<QVariantMap> DatabaseManager::loadValuesAsync(QStringList keys)
     co_return co_await workerTask(worker, [worker, keys]() { return worker ? worker->values(keys) : QVariantMap(); });
 }
 
-QCoro::Task<std::optional<QSet<QString>>> DatabaseManager::backedUpAccountIds()
+QCoro::Task<std::optional<QJsonArray>> DatabaseManager::backedUpAccounts()
 {
     if (!co_await awaitInitialization())
         co_return std::nullopt;
     auto *worker = m_worker;
-    co_return co_await workerTask(worker, [worker] { return worker->backedUpAccountIds(); });
+    co_return co_await workerTask(worker, [worker] { return worker->backedUpAccounts(); });
 }
 
 QCoro::Task<StartupState> DatabaseManager::loadStartupStateAsync(QStringList keys)
@@ -1531,11 +1532,10 @@ void DatabaseManager::saveSeriesTrackPreference(
         [this, scope, kind, preference] { m_worker->setSeriesTrackPreference(scope, kind, preference); });
 }
 
-void DatabaseManager::clearSeriesTrackPreferences(const QString& accountId)
+void DatabaseManager::retainSeriesTrackPreferences(const QSet<QString>& owners)
 {
-    if (!m_worker || accountId.isEmpty())
-        return;
-    invokeOnWorkerAsync([this, accountId] { m_worker->clearSeriesTrackPreferences(accountId); });
+    if (m_worker)
+        invokeOnWorkerAsync([this, owners] { m_worker->retainSeriesTrackPreferences(owners); });
 }
 
 QCoro::Task<int> DatabaseManager::schemaVersionAsync()
