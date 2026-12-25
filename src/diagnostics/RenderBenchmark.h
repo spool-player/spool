@@ -9,6 +9,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <atomic>
 #include <functional>
 
 class QQuickWindow;
@@ -35,6 +36,8 @@ struct RenderBenchmarkHooks {
     // Requests application memory-pressure eviction. This does not flush Qt's
     // disk/AOT caches, the OS page cache, or necessarily every resident page.
     std::function<void()> forceColdCaches;
+    std::function<void(const QString& query)> setSearchQuery;
+    std::function<bool()> cardsDataReady;
 };
 
 // Walks the app through a scripted set of route switches and writes down what
@@ -83,6 +86,10 @@ private:
     void finishScrollStep();
     void beginIdleProbe();
     void finishIdleProbe();
+    void finalizeRouteSample();
+    void beginRowWalk();
+    void rowWalkStep();
+    void finishRowWalkStep(qint64 syncBeginNs, qint64 syncEndNs, qint64 renderEndNs, qint64 swappedNs);
     void finish();
 
     RenderBenchmarkHooks m_hooks;
@@ -108,6 +115,7 @@ private:
     QVariantList m_idleGaps;
 
     // Library walk state.
+    bool m_cardsMode = false;
     QString m_libraryName;
     bool m_listMode = false;
     bool m_viewModeApplied = false;
@@ -120,6 +128,22 @@ private:
     QChronoTimer *m_scrollGapTimer = nullptr;
     QTimer *m_scrollPoll = nullptr;
     QVariantList m_scrollSamples;
+
+    // Populated-cards full-draw and 30-row focus walk state.
+    std::atomic_bool m_waitingArtwork { false };
+    bool m_artworkCleared = false;
+    QVariantMap m_pendingSample;
+    quint64 m_stepDelegatesBefore = 0;
+    bool m_enteringRowWalk = false;
+    bool m_rowWalkActive = false;
+    int m_rowWalkPosition = 0;
+    quint64 m_rowWalkDelegatesBefore = 0;
+    std::atomic<qint64> m_rowStepStartNs { 0 };
+    std::atomic_bool m_rowStepAwaitingSwap { false };
+    std::atomic<qint64> m_frameSyncBeginNs { -1 };
+    std::atomic<qint64> m_frameSyncEndNs { -1 };
+    std::atomic<qint64> m_frameRenderEndNs { -1 };
+    QVariantList m_rowFrames;
 
     QStringList m_script;
     QString m_outputPath;

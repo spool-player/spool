@@ -826,6 +826,8 @@ void InputLatencyMonitor::mark(quint64 token, const QString& stage)
 
 void InputLatencyMonitor::noteDelegate(const QString& kind, int delta)
 {
+    if (delta > 0 && m_timeline.enabled())
+        m_totalDelegatesCreated += static_cast<quint64>(delta);
     if (!m_uiTransitionActive.load(std::memory_order_acquire) || delta == 0)
         return;
     m_uiTransition.delegateCounts[kind] += delta;
@@ -1002,6 +1004,11 @@ QString InputLatencyMonitor::lastRouteSample() const
 QVariantMap InputLatencyMonitor::lastRouteMetrics() const
 {
     return m_lastRouteMetrics;
+}
+
+quint64 InputLatencyMonitor::totalDelegatesCreated() const
+{
+    return m_totalDelegatesCreated;
 }
 
 void InputLatencyMonitor::handleUiGapTimer()
