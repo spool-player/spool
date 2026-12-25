@@ -3,6 +3,7 @@ import QtQuick.Window
 import QtTest
 import Spool as Spool
 import "../../qml/pages" as Pages
+import "../../qml/primitives" as Primitives
 import "../../qml/shell" as Shell
 import "../../qml/theme"
 
@@ -74,6 +75,13 @@ TestCase {
         target: Metrics
         property: "zoomPercent"
         value: Settings.uiScalePercent
+    }
+    Component {
+        id: textFieldComponent
+        Primitives.TextFieldRow {
+            width: 400
+            height: 60
+        }
     }
     SignalSpy {
         id: announcements
@@ -160,6 +168,50 @@ TestCase {
         // The upload above may still have been waiting for its readback.
         tryVerify(() => record("first", key) === before && state(key).status === "synced", 5000,
         "The next test needs the original accent on both sides")
+    }
+
+    function test_backLeavesSearch_data() {
+        return [
+                    {
+                        tag: "field takes the focus",
+                        follows: true
+                    },
+                    {
+                        tag: "row is a stop of its own",
+                        follows: false
+                    }
+                ]
+    }
+    function test_backLeavesSearch(data) {
+        // Exercise the shell without loading the desktop file picker.
+        const wasTV = Spool.Platform.isTV
+        const followed = Theme.textEntryFollowsFocus
+        Spool.Platform.isTV = true
+        shellLoader.active = true
+        try {
+            const shell = shellLoader.item
+            Theme.textEntryFollowsFocus = data.follows
+            const stack = findChild(shell, "shellRouteStack")
+            stack.startupSettled = true
+            tryCompare(shell, "otherOverlayInputOwned", false)
+            const before = shell.route
+            shell.pushRoute("search")
+            tryCompare(shell, "route", "search")
+            const field = createTemporaryObject(textFieldComponent, shell)
+            field.focusField()
+            tryCompare(shell, "textInputActive", true)
+            verify(shell.back())
+            if (!data.follows) {
+                compare(shell.route, "search", "the first Back only leaves the field")
+                compare(shell.textInputActive, false)
+                verify(shell.back())
+            }
+            tryCompare(shell, "route", before)
+        } finally {
+            shellLoader.active = false
+            Theme.textEntryFollowsFocus = followed
+            Spool.Platform.isTV = wasTV
+        }
     }
 
     function test_conflictsTogether() {
