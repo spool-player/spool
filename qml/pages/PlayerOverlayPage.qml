@@ -146,13 +146,37 @@ FocusScope {
                                                                                             chaptersPanelVisible
                                                                                             ? chaptersPanel.occupiedWidth :
                                                                                               0
-    // What an open panel takes from the right and from the bottom, for the
-    // picture to keep clear of. A panel as wide as the window leaves it nothing.
-    readonly property size coveredSize: {
+    // Whether the picture makes room for a panel, rather than lying under it.
+    readonly property bool fitsVideo: !smartTvPlatform && !audioOnly && hasPlayer && player.embeddedVideoOutput
+    // Where the picture belongs, in shares of this page, and whether nothing of
+    // the controls lies on it there.
+    readonly property var videoPlace: {
         const panel = browsePanelVisible ? browsePanel : queuePanelVisible ? queuePanel : chaptersPanelVisible
                                                                              ? chaptersPanel : null
-        const covered = panel ? panel.surface.covered : chrome.menuCovered
-        return smartTvPlatform || audioOnly || covered.width > width * 0.6 ? Qt.size(0, 0) : covered
+        const room = panel ? panel.room : chrome.menuRoom
+        // A panel as wide as the window leaves nothing worth moving to.
+        if (!fitsVideo || room.width < width * 0.4)
+            return {
+                area: Qt.rect(0, 0, 1, 1),
+                clear: false
+            }
+        const aspect = player.videoAspect
+        const shown = place => aspect > 0 ? Math.min(place.height, place.width / aspect) : place.height
+        const sheet = room.width === width
+        const under = chrome.y + chrome.backButtonBottom + dp(8)
+        const left = (room.width - shown(room) * aspect) / 2
+        const meetsButton = room.y + (room.height - shown(room)) / 2 < under && (aspect <= 0 || left < chrome.x
+                                                                                 + chrome.backButtonRight)
+        const top = sheet && meetsButton ? under : room.y
+        const bottom = sheet ? room.y + room.height : Math.min(room.y + room.height, height - subtitleBottomClearance)
+        // Clear of the controls, unless that would make it much smaller.
+        const inner = Qt.rect(room.x, top, room.width, bottom - top)
+        const clear = shown(inner) >= shown(room) * 2 / 3
+        const area = clear ? inner : room
+        return {
+            area: Qt.rect(area.x / width, area.y / height, area.width / width, area.height / height),
+            clear: clear || sheet
+        }
     }
     readonly property bool modalOpen: isMenuOpen() || audioSyncVisible || subtitleSettingsVisible || queuePanelVisible
                                       || browsePanelVisible || chaptersPanelVisible

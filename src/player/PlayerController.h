@@ -737,6 +737,7 @@ private:
     // changes, so neither is acted on until the pair is complete.
     int m_videoWidth = 0;
     int m_videoHeight = 0;
+    int m_videoRotation = 0;
     QMargins m_videoInsets;
     NativeAppWindow *m_window = nullptr;
     PlaybackSource *m_api = nullptr;

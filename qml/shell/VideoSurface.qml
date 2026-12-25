@@ -124,39 +124,28 @@ FocusScope {
     }
 
     // Beside an open panel or above a sheet, video and subtitles have what is
-    // left. Kept as shares, so a window that changes size takes them along.
-    // A picture on a plane of its own is not placed here.
-    readonly property bool fitsVideo: overlay !== null && Player.embeddedVideoOutput && width > 0 && height > 0
-    property real shareRight: fitsVideo ? overlay.coveredSize.width / width : 0
-    property real shareBottom: fitsVideo ? overlay.coveredSize.height / height : 0
-    component Glide: Behavior {
+    // left. In shares, so a window that changes size takes them along.
+    property rect videoShare: overlay ? overlay.videoPlace.area : Qt.rect(0, 0, 1, 1)
+    readonly property rect videoArea: {
+        const x = Math.round(width * videoShare.x)
+        const y = Math.round(height * videoShare.y)
+        return Qt.rect(x, y, Math.round(width * videoShare.right) - x, Math.round(height * videoShare.bottom) - y)
+    }
+    onVideoAreaChanged: Player.setVideoInsets(videoArea.y, width - videoArea.width, height - videoArea.bottom)
+    Behavior on videoShare {
         enabled: root.active && !Theme.reducedMotion
-        NumberAnimation {
+        PropertyAnimation {
             duration: 200
             easing.type: Easing.OutCubic
         }
     }
-    Glide on shareRight {}
-    Glide on shareBottom {}
 
     // Registered dynamically by main.cpp, so no static .qmltypes entry exists.
     MpvVideoItem {
-        readonly property real freeWidth: Math.round(root.width * (1 - root.shareRight))
-        readonly property real freeHeight: Math.round(root.height * (1 - root.shareBottom))
-        // Where bars leave room, the far side comes in as well: the picture
-        // stays where it was for as long as the panel does not reach it.
-        readonly property real aspect: Player.videoAspect
-        readonly property real neededWidth: aspect > 0 ? freeHeight * Math.max(aspect, 16 / 9) : freeWidth
-        readonly property real neededHeight: aspect > 0 ? freeWidth / Math.min(aspect, 16 / 9) : freeHeight
-        x: Math.round(Math.max(0, Math.min(root.width - freeWidth, freeWidth - neededWidth)))
-        y: Math.round(Math.max(0, Math.min(root.height - freeHeight, freeHeight - neededHeight)))
-        width: freeWidth - x
-        height: freeHeight - y
-        onHeightChanged: tellInsets()
-        onFreeWidthChanged: tellInsets()
-        function tellInsets() {
-            Player.setVideoInsets(y, root.width - freeWidth, root.height - freeHeight)
-        }
+        x: root.videoArea.x
+        y: root.videoArea.y
+        width: root.videoArea.width
+        height: root.videoArea.height
         hdrOutput: NativeWindow.hdrOutput
         visible: root.active && Player.embeddedVideoOutput
         opacity: 1.0

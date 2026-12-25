@@ -1755,16 +1755,23 @@ TestCase {
             const surface = findChild(overlay, data.surface)
             verify(surface.visible)
             verify(rectIn(video, page).height > page.height / 2, "it moves, and does not jump")
-            tryVerify(() => surface.sheet ? rectIn(surface, page).y === video.y + video.height : rectIn(surface,
-                                                                                                        page).x
-                                            === video.x + video.width, 2000, "the picture ends where the panel begins")
-            verify(video.width > page.width / 2 && video.height * 16 / 9 >= video.width - 1)
-            compare(player.videoInsets, [video.y, page.width - video.x - video.width, page.height - video.y
-                                         - video.height])
+            const settled = () => {
+                const panel = rectIn(surface, page)
+                const back = rectIn(findChild(overlay, "playerBackButton"), page)
+                const gap = surface.sheet ? 0 : page.width - panel.x - panel.width
+                if (surface.sheet)
+                    return video.width === page.width && video.y + video.height === panel.y && (video.y === 0
+                                                                                                || video.y >= back.y
+                                                                                                + back.height)
+                return video.x === gap && video.x + video.width === panel.x - gap && video.y + video.height / 2 <= page.height
+                        / 2
+            }
+            tryVerify(settled, 2000, "the picture stands in the middle of what is free")
+            compare(player.videoInsets, [video.y, page.width - video.width, page.height - video.y - video.height])
             if (surface.sheet) {
                 // From a phone held upright to one on its side.
                 timeProfile(data.screen.h, data.screen.w, 100)
-                tryVerify(() => video.height === page.height && rectIn(surface, page).x === video.x + video.width)
+                tryVerify(settled)
             }
             overlay.back()
             tryVerify(() => rectIn(video, page) === Qt.rect(0, 0, page.width, page.height))
@@ -1777,7 +1784,7 @@ TestCase {
         }
     }
 
-    function test_pictureStaysWhereNothingCoversIt() {
+    function test_pictureShapesAboveSheet() {
         const touch = Platform.touchscreen
         try {
             Platform.touchscreen = true
@@ -1787,22 +1794,91 @@ TestCase {
             const page = createTemporaryObject(routedPlayer, testCase).activeTarget
             const overlay = page.requireOverlay()
             const video = videoOf(page)
-            overlay.openChaptersPanel()
-            const sheet = findChild(overlay, "chaptersPanelSurface")
-            const top = rectIn(sheet, page).y
-            compare(video.y + video.height, top, "with reduced motion, at once")
-            verify(top > page.height * 0.65, "a sheet of three chapters is low")
-            compare(video.y + video.height / 2, page.height / 2, "the picture stays in the middle")
-            // An upright film reaches under the sheet and needs all there is.
+            overlay.openMenu("debug")
+            const sheet = findChild(overlay, "playerOptionMenu")
+            const back = findChild(overlay, "playerBackButton")
+            const reaches = under => {
+                const top = under ? video.y - rectIn(back, page).y - back.height : video.y
+                return top >= 0 && top < 20 && video.y + video.height === rectIn(sheet, page).y
+            }
+            // One that would reach under the button begins below it.
+            player.videoAspect = 4 / 3
+            tryVerify(() => sheet.height > page.height / 2 && reaches(true))
+            // Lower ones and upright ones do not meet it: the middle of all of it.
+            player.videoAspect = 2.4
+            verify(video.y === 0 && reaches(false))
             player.videoAspect = 9 / 16
-            compare(video.y, 0)
-            // So does one that fills the screen.
-            player.videoAspect = 0
-            compare(video.y, 0)
+            verify(video.y === 0 && reaches(false))
         } finally {
             player.videoAspect = 16 / 9
             player.embeddedVideoOutput = false
             ThemeModule.Theme.reducedMotion = PlayerTheme.Theme.reducedMotion = false
+            Platform.touchscreen = touch
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
+    }
+
+    // Only a picture that makes room is there to be watched.
+    function test_sheetDimsWhatStaysUnderIt_data() {
+        return [
+                    {
+                        tag: "picture",
+                        embedded: true,
+                        kind: "video"
+                    },
+                    {
+                        tag: "drawn by the system",
+                        embedded: false,
+                        kind: "video"
+                    },
+                    {
+                        tag: "music",
+                        embedded: false,
+                        kind: "audio"
+                    }
+                ]
+    }
+
+    function test_sheetDimsWhatStaysUnderIt(data) {
+        const touch = Platform.touchscreen
+        try {
+            Platform.touchscreen = true
+            player.embeddedVideoOutput = data.embedded
+            player.mediaKind = data.kind
+            timeProfile(412, 900, 100)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            overlay.openChaptersPanel()
+            compare(findChild(overlay, "panelScrim").color.a > 0, !data.embedded)
+            overlay.openMenu("debug")
+            compare(findChild(overlay, "menuSheetScrim").color.a > 0, !data.embedded)
+        } finally {
+            player.embeddedVideoOutput = false
+            player.mediaKind = "video"
+            Platform.touchscreen = touch
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
+    }
+
+    function test_shadowLeavesPictureAlone() {
+        const touch = Platform.touchscreen
+        try {
+            Platform.touchscreen = true
+            player.embeddedVideoOutput = true
+            timeProfile(1280, 800, 100)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            const shadow = findChild(overlay, "playerHudShadow")
+            overlay.showControls("timeline")
+            verify(shadow.visible)
+            overlay.openMenu("debug")
+            verify(overlay.controlsVisible && !shadow.visible, "the controls stand below the picture")
+            // A phone on its side has no room for both.
+            timeProfile(900, 412, 100)
+            verify(shadow.visible)
+        } finally {
+            player.videoAspect = 16 / 9
+            player.embeddedVideoOutput = false
             Platform.touchscreen = touch
             timeProfile(1440, 900, 100)
             PlayerTheme.Metrics.keyboardFocusActive = true

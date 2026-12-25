@@ -796,6 +796,7 @@ void PlayerController::teardownMpv()
         emit audioPassthroughEnabledChanged();
     m_videoWidth = 0;
     m_videoHeight = 0;
+    m_videoRotation = 0;
     releasePlatformMpvSurface(std::exchange(m_embeddedVideoOutput, false));
 }
 
@@ -1348,6 +1349,7 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
     // Display size rather than storage size: it is already through the
     // aspect-ratio correction, which is what a video plane has to match.
     mpv_observe_property(handle, 0, "dwidth", MPV_FORMAT_INT64);
+    mpv_observe_property(handle, 0, "video-out-params/rotate", MPV_FORMAT_INT64);
     mpv_observe_property(handle, 0, "dheight", MPV_FORMAT_INT64);
 }
 
@@ -2998,7 +3000,11 @@ bool PlayerController::pictureModeAvailable() const
 double PlayerController::videoAspect() const
 {
     const bool fills = m_pictureMode == QLatin1String("fill") || m_pictureMode == QLatin1String("stretch");
-    return fills || m_videoWidth <= 0 || m_videoHeight <= 0 ? 0 : double(m_videoWidth) / m_videoHeight;
+    if (fills || m_videoWidth <= 0 || m_videoHeight <= 0)
+        return 0;
+    // mpv reports the size as it is stored, before a quarter turn.
+    const double stored = double(m_videoWidth) / m_videoHeight;
+    return m_videoRotation % 180 == 90 ? 1 / stored : stored;
 }
 
 void PlayerController::setPictureMode(const QString& mode)
@@ -4023,9 +4029,11 @@ SubtitleViewport PlayerController::subtitleViewport() const
     // A personal mpv.conf keeps its own size and place.
     if (!m_window || usesUserMpvConfig())
         return {};
-    const QSize size = m_window->size().shrunkBy(m_videoInsets);
+    // They belong to the video item, and a direct output does not know them.
+    const QMargins insets = m_embeddedVideoOutput ? m_videoInsets : QMargins();
+    const QSize size = m_window->size().shrunkBy(insets);
     // Image subtitles stay where the film has them, also behind the controls.
-    return { size.width(), size.height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance - m_videoInsets.bottom() };
+    return { size.width(), size.height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance - insets.bottom() };
 }
 
 void PlayerController::setVideoInsets(int top, int right, int bottom)
@@ -5195,6 +5203,12 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     platformVideoSizeChanged(m_videoWidth, m_videoHeight);
                     emit playbackStateChanged();
                 }
+            });
+        } else if (strcmp(property->name, "video-out-params/rotate") == 0 && property->format == MPV_FORMAT_INT64) {
+            const auto rotation = static_cast<int>(*static_cast<int64_t *>(property->data));
+            postMpvEvent(generation, [this, rotation]() {
+                if (std::exchange(m_videoRotation, rotation) != rotation)
+                    emit playbackStateChanged();
             });
         } else if (strcmp(property->name, "video-params/transfer") == 0 && property->format == MPV_FORMAT_STRING) {
             const auto *transferValue = static_cast<char **>(property->data);

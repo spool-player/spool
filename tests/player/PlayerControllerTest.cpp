@@ -2815,6 +2815,9 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     player.m_videoWidth = 1920;
     player.m_videoHeight = 800;
     require(player.videoAspect() == 2.4, "the picture has the film's shape");
+    player.m_videoRotation = 90;
+    require(qAbs(player.videoAspect() - 1 / 2.4) < 1e-9, "a clip filmed upright stands upright");
+    player.m_videoRotation = 0;
     player.setPictureMode(QStringLiteral("fill"));
     require(player.videoAspect() == 0, "a picture that fills has the shape of its place");
     waitUntil([&] { return mpvProperty(player, "panscan").toDouble() == 1; }, "fill crops in mpv");
@@ -3011,6 +3014,7 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     play(QStringLiteral("lift-second"));
     standsAt(50, "the next film starts under the same controls");
     // A sheet a quarter of the window high leaves that much less to clear.
+    player.m_embeddedVideoOutput = true;
     player.setVideoInsets(0, 0, window.height() / 4);
     require(player.m_appliedSubtitleViewport
             == SubtitleViewport(
@@ -3020,6 +3024,9 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     require(
         player.m_appliedSubtitleViewport == SubtitleViewport(window.width() / 2, window.height(), window.height() / 2),
         "and sized for what a panel leaves");
+    player.m_embeddedVideoOutput = false;
+    require(player.subtitleViewport() == SubtitleViewport(window.width(), window.height(), window.height() / 2),
+        "a direct output that takes over with a panel open has the whole window");
     player.setVideoInsets(0, 0, 0);
     standsAt(50, "and stand as before when it closes");
     player.setSubtitleBottomClearance(0);

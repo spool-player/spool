@@ -19,7 +19,7 @@ FocusScope {
             return available
         return Math.min(Math.round(available * 0.52), Metrics.scaled(560))
     }
-    readonly property alias surface: panelSurface
+    readonly property alias room: panelSurface.room
     readonly property real occupiedWidth: visible ? Math.min(width, Math.max(0, width - panelSurface.x)) : 0
 
     signal dismissed
@@ -98,6 +98,7 @@ FocusScope {
         id: panelSurface
         objectName: "browsePanelSurface"
         panel: root
+        dimmed: !root.overlay.fitsVideo
         content: surface
         padding: root.overlay.dp(14)
         onDismissed: root.dismissed()
