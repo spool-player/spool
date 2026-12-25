@@ -510,6 +510,83 @@ TestCase {
         compare(message.text, "Something else", "other messages stay")
     }
 
+    function test_cancelAllDisappearsWithOneDownloadLeft() {
+        const shell = openShell(false)
+        shell.openDownloads("")
+        tryCompare(shell.activeTarget, "objectName", "downloadsDialog")
+        const dialog = shell.activeTarget
+        const job = id => ({
+            id,
+            itemId: id,
+            title: id,
+            state: "queued",
+            received: 0,
+            total: 0
+        })
+        dialog.downloads = {
+            jobs: [job("one"), job("two")],
+            selectionItemId: "",
+            selectionEpisodes: {},
+            selectionAbout: {},
+            enabled: true,
+            mobile: false,
+            destination: "",
+            canChooseFolder: false,
+            close: () => Downloads.close(),
+            problem: ""
+        }
+        const cancelAll = findChild(dialog, "cancelAllDownloadsButton")
+        const list = findChild(dialog, "downloadsList")
+        tryCompare(list, "count", 2)
+        tryCompare(dialog, "activeFocus", true)
+        cancelAll.forceActiveFocus()
+        verify(cancelAll.activeFocus)
+        dialog.downloads = Object.assign({}, dialog.downloads, {
+                                             jobs: [job("one")]
+                                         })
+        tryCompare(cancelAll, "visible", false)
+        tryCompare(list, "count", 1)
+        tryCompare(list, "activeFocus", true)
+        keyClick(Qt.Key_Down)
+        verify(dialog.activeFocus && focusItem().visible)
+        keyClick(Qt.Key_Back)
+        compare(Downloads.opened, false)
+    }
+
+    function test_playProblemKeepsTheKeysWhenRetryGoesAway_data() {
+        return [
+                    {
+                        tag: "hidden",
+                        hidden: true
+                    },
+                    {
+                        tag: "disabled",
+                        hidden: false
+                    }
+                ]
+    }
+    function test_playProblemKeepsTheKeysWhenRetryGoesAway(data) {
+        const shell = openShell(false)
+        App.playProblem = {
+            itemId: "den:film",
+            retry: true
+        }
+        tryCompare(shell.activeTarget, "objectName", "playProblemDialog")
+        const dialog = shell.activeTarget
+        const retry = findChild(dialog, "playProblemRetry")
+        tryCompare(retry, "activeFocus", true)
+        if (data.hidden)
+            App.playProblem = {
+                itemId: "den:film",
+                retry: false
+            }
+        else
+            retry.enabled = false
+        tryCompare(findChild(dialog, "playProblemClose"), "activeFocus", true)
+        keyClick(Qt.Key_Back)
+        verify(!shell.playProblemPending)
+    }
+
     // One key, typed in the search say, is not a keyboard picked up for good,
     // also where the thing under the finger takes the touch for itself.
     function test_aFingerEndsKeyboardMode() {
@@ -620,6 +697,65 @@ TestCase {
         verify(stack.activeFocus)
     }
 
+    // Turning off the last source leaves Home remembering an empty, hidden list.
+    Component {
+        id: rememberedItem
+        Item {
+            width: 40
+            height: 40
+        }
+    }
+    function test_emptyHomeReturnsToTheBar_data() {
+        return [
+                    {
+                        tag: "hidden",
+                        visible: false
+                    },
+                    {
+                        tag: "disabled",
+                        visible: true
+                    }
+                ]
+    }
+    function test_emptyHomeReturnsToTheBar(data) {
+        const shell = openShell(false)
+        const bar = findChild(shell, "shellNavigationBar")
+        const home = shell.activePage
+        const item = createTemporaryObject(rememberedItem, home)
+        item.forceActiveFocus()
+        shell.pushRoute("settings")
+        tryCompare(shell, "chromeRoute", "settings")
+        item.visible = data.visible
+        item.enabled = !data.visible
+        keyClick(Qt.Key_Back)
+        tryCompare(shell, "chromeRoute", "home")
+        tryCompare(bar, "activeFocus", true)
+        verify(focusItem().visible && focusItem().enabled)
+        keyClick(Qt.Key_Right)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => shell.chromeRoute !== "home")
+    }
+
+    function test_emptyHomeFromTheStart() {
+        const shell = openShell(false)
+        const bar = findChild(shell, "shellNavigationBar")
+        tryCompare(bar, "activeFocus", true)
+        keyClick(Qt.Key_Down)
+        tryCompare(bar, "activeFocus", true)
+        verify(focusItem().width > 0 && focusItem().height > 0)
+    }
+
+    function test_focusLeavesAPageUnderneath() {
+        const shell = openShell(false)
+        const home = shell.activePage
+        shell.pushRoute("settings")
+        tryCompare(shell, "chromeRoute", "settings")
+        home.parent.visible = true
+        home.forceActiveFocus()
+        verify(home.visible && home.activeFocus)
+        tryVerify(() => shell.activePage.activeFocus)
+    }
+
     function test_aHiddenItemThatInsistsKeepsNoKeyFromTheShell() {
         const shell = openShell(false)
         shell.pushRoute("settings")
@@ -652,6 +788,17 @@ TestCase {
         shell.pushRoute("settings")
         tryVerify(() => shell.fileDropDialog && shell.activePage && shell.activePage.activeFocus)
         return shell
+    }
+    function test_upFromSettingsSearch() {
+        testCase.width = 280
+        const shell = openDesktopSettings()
+        const bar = findChild(shell, "shellNavigationBar")
+        verify(shell.activePage.openSearch())
+        tryCompare(shell, "textInputActive", true)
+        failOnWarning(/Binding loop.*textInputActive/)
+        keyClick(Qt.Key_Up)
+        tryCompare(bar, "activeFocus", true)
+        compare(shell.textInputActive, false)
     }
     function openFileDialog(shell) {
         keyClick(Qt.Key_O, Qt.ControlModifier)
@@ -889,8 +1036,9 @@ TestCase {
                 return top >= 0 && top + button.height <= scene.height
             })
             keyClick(Qt.Key_Select)
-            tryVerify(() => !conflictPrompt.active && Settings.values[keys[1]] === there[1] && Settings.values[keys[2]]
-                            === there[2] && record("first", keys[0]) === here[0])
+            tryCompare(conflictPrompt, "active", false)
+            tryVerify(() => record("first", keys[0]) === here[0])
+            tryVerify(() => Settings.values[keys[1]] === there[1] && Settings.values[keys[2]] === there[2])
             Settings.setValue("appearance/uiScalePercent", zoom)
             tryCompare(Metrics, "zoomPercent", zoom)
             restore()

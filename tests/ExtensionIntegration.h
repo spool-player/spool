@@ -40,6 +40,7 @@ public:
     Q_INVOKABLE void setImmersive(bool) { }
     Q_INVOKABLE void setScreenBrightness(qreal) { }
     Q_INVOKABLE void goHome() { }
+    Q_INVOKABLE void refresh(bool) { }
     Q_INVOKABLE void setMenuItem(const QVariant&) { }
     // Closing the dialog, as AppController does; the test opens it.
     Q_INVOKABLE void dismissPlayProblem()
@@ -83,6 +84,9 @@ signals:
     void remoteMessageRequested(QString);
     void remoteContentRequested(QString, QString, QString);
     void updated(QString, QString, QString, bool);
+    void installed(QString);
+    void setupReady(QString);
+    void problem(QString);
     void reviewRequested(QString);
     void updateWaiting(QString, QString);
     void filesClassified(QString, QStringList, QStringList, QString);
@@ -203,6 +207,11 @@ public:
         context->setContextProperty("Home", home.get());
         context->setContextProperty("Libraries", &libraries);
         auto *placeholders = new ShellServices(this);
+        placeholders->insert("watchHistory", QVariant::fromValue<QObject *>(nullptr));
+        placeholders->insert("official", registry->modules());
+        placeholders->insert("storeAvailable", false);
+        placeholders->insert("loading", false);
+        placeholders->insert("error", QString());
         placeholders->insert("enabled", false);
         placeholders->insert("hdrPlayback", false);
         placeholders->insert("sessionActive", false);
@@ -239,6 +248,21 @@ public:
         for (const auto *name :
             { "Player", "Store", "App", "Group", "NativeWindow", "PlayQueue", "Browse", "TlsTrust", "ItemState" })
             context->setContextProperty(name, placeholders);
+    }
+    Q_INVOKABLE void beginLibraries()
+    {
+        libraries.clear();
+        home->setLibrariesLoading(true);
+    }
+    Q_INVOKABLE void finishLibraries(bool populated)
+    {
+        if (populated) {
+            Spool::LibraryItem library;
+            library.id = Spool::SourceHub::scoped(first, QStringLiteral("movies"));
+            library.name = QStringLiteral("Movies");
+            libraries.setLibraries({ library });
+        }
+        home->setLibrariesLoading(false);
     }
     Q_INVOKABLE QVariantMap stats(QString identity) const
     {
