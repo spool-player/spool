@@ -33,6 +33,10 @@ UserItemStateController::UserItemStateController(
 void UserItemStateController::keep(const QString& itemId, const UserState& state)
 {
     askAgain(itemId);
+    if (state.played) {
+        for (const QString& parentId : m_ledger->parentContainers(itemId))
+            askAgain(parentId);
+    }
     m_ledger->publish(itemId, state, true);
 }
 
@@ -237,6 +241,8 @@ void UserItemStateController::noteSourceChange(const QString& itemId)
         return;
     m_lostStops.remove(itemId);
     m_waitingChanges.insert(itemId);
+    for (const QString& parentId : m_ledger->parentContainers(itemId))
+        m_waitingChanges.insert(parentId);
     scheduleRefresh();
 }
 
@@ -279,10 +285,14 @@ bool UserItemStateController::applySourceState(const QString& itemId, const User
     if (itemId.isEmpty() || unsaved(itemId, acceptedStop))
         return false;
     askAgain(itemId);
+    const QStringList parents = state.played ? m_ledger->parentContainers(itemId) : QStringList {};
     const QPointer<UserItemStateController> guard(this);
     m_ledger->publish(itemId, state, false);
-    if (guard)
+    if (guard) {
+        for (const QString& parentId : parents)
+            m_waitingChanges.insert(parentId);
         scheduleRefresh();
+    }
     return guard;
 }
 
@@ -485,8 +495,13 @@ QCoro::Task<bool> UserItemStateController::readItems(QStringList itemIds)
     }
     // An item the source no longer has says nothing, but ends what was kept.
     QHash<QString, UserState> states;
-    for (const MovieItem& item : items)
-        states[item.id].favorite = item.favorite;
+    for (const MovieItem& item : items) {
+        UserState& state = states[item.id];
+        state.favorite = item.favorite;
+        if (item.unplayedCount >= 0 || item.itemType == u"Series" || item.itemType == u"Season"
+            || item.itemType == u"BoxSet")
+            state.unplayedCount = item.unplayedCount;
+    }
     for (const MovieItem& file : collapseMultiEpisodeItems(std::move(items))) {
         for (const QString& id : itemCoveredIds(file)) {
             UserState& state = states[id];
@@ -622,8 +637,17 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
         return;
     if (more)
         startNextWrite(itemId);
-    else
-        settle({ itemId });
+    else {
+        QStringList settleIds { itemId };
+        if (!error && write.kind == WriteKind::Played) {
+            for (const QString& id : m_ledger->parentContainers(itemId, !write.value)) {
+                m_waitingChanges.insert(id);
+                if (id != itemId)
+                    settleIds.append(id);
+            }
+        }
+        settle(settleIds);
+    }
 }
 
 } // namespace Spool

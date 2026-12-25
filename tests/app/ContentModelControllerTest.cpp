@@ -483,11 +483,11 @@ bool waitForSearch(SearchController& search, int timeoutMs)
     return !search.busy() && search.resultCount() == 4;
 }
 
-void waitUntil(const std::function<bool()>& condition, const char *message)
+void waitUntil(const std::function<bool()>& condition, const char *message, int timeoutMs = 2000)
 {
     QElapsedTimer timeout;
     timeout.start();
-    while (!condition() && timeout.elapsed() < 2000) {
+    while (!condition() && timeout.elapsed() < timeoutMs) {
         QCoreApplication::processEvents();
         QThread::msleep(1);
     }
@@ -1388,6 +1388,103 @@ SPOOL_TEST_MAIN("content-model-controller")
     changesDuringDetailLoad();
     splitRefresh(true);
     splitRefresh(false);
+
+    {
+        // Unwatching an episode updates a loaded Home series card at once, and a
+        // later source read replaces the local estimate with the server's count.
+        struct SimpleStateSink final : Spool::UserItemStateSink {
+            bool signedIn() const override
+            {
+                return true;
+            }
+            QCoro::Task<void> setItemFavorite(QString, bool) override
+            {
+                co_return;
+            }
+            QCoro::Task<void> setItemPlayed(QString, bool) override
+            {
+                co_return;
+            }
+            QCoro::Task<void> setItemPlaybackPosition(QString, qint64) override
+            {
+                co_return;
+            }
+        };
+        TestCatalog catalog;
+        ItemStateLedger ledger;
+        LibraryPrefetchController prefetch(&catalog, &ledger);
+        Spool::LibraryListModel libraries;
+        HomeModelController home(nullptr, &catalog, &ledger, &prefetch, libraries);
+        ContentModelController content(&catalog, &ledger, &prefetch);
+        SimpleStateSink sink;
+        Spool::UserItemStateController state(&sink, &ledger, &catalog);
+        follow(state, home, content);
+
+        MovieItem show;
+        show.id = QStringLiteral("acct:series-1");
+        show.title = QStringLiteral("Northern Line");
+        show.itemType = QStringLiteral("Series");
+        show.recursiveItemCount = 12;
+        show.unplayedCount = 0;
+        show.played = true;
+
+        MovieItem ep;
+        ep.id = QStringLiteral("acct:ep-1");
+        ep.title = QStringLiteral("Pilot");
+        ep.itemType = QStringLiteral("Episode");
+        ep.seriesId = show.id;
+        ep.seasonId = QStringLiteral("acct:season-1");
+        ep.played = true;
+
+        const LibraryItem tvLib
+            = makeLibrary(QStringLiteral("acct:tv"), QStringLiteral("TV Shows"), QStringLiteral("tvshows"));
+        catalog.latestRows.insert(tvLib.id, { show });
+        catalog.current.insert(ep.id, ep);
+        home.refresh({ tvLib });
+        waitUntil([&] { return !home.loading(); }, "Home TV row loaded");
+        content.loadItemDetail(ep.id);
+        waitUntil([&] { return !content.detailItemBusy(); }, "episode details loaded");
+
+        auto *latestShows = qobject_cast<MovieGridModel *>(
+            home.latestLibraryRows().front().toMap().value(QStringLiteral("model")).value<QObject *>());
+        require(latestShows && latestShows->rowCount() == 1 && latestShows->get(0).played
+                && latestShows->get(0).unplayedCount == 0,
+            "Home latest row starts with a watched series");
+
+        MovieItem serverShow = show;
+        serverShow.played = false;
+        serverShow.unplayedCount = 3;
+        MovieItem serverEp = ep;
+        serverEp.played = false;
+        catalog.current.insert(show.id, serverShow);
+        catalog.current.insert(ep.id, serverEp);
+
+        state.setPlayed(ep.id, false);
+        waitUntil([&] { return !state.writesPending(); }, "episode unwatch write accepted");
+        require(!latestShows->get(0).played && latestShows->get(0).unplayedCount == 1,
+            "unwatching an episode immediately clears the Home series tick and increments its count");
+
+        // After settle, UserItemStateController reads the loaded parent series from the source.
+        waitUntil([&] { return latestShows->get(0).unplayedCount == 3; },
+            "post-settle source read replaces the local estimate with the server's count", 4000);
+
+        // Marking a whole 3-season 40-episode series unwatched leaves count unknown locally,
+        // then post-settle refresh brings the server's 40 episodes.
+        serverShow.recursiveItemCount = 3;
+        serverShow.unplayedCount = 40;
+        serverShow.played = false;
+        catalog.current.insert(show.id, serverShow);
+        state.setPlayed(show.id, true);
+        waitUntil([&] { return !state.writesPending(); }, "series watched write accepted");
+        require(latestShows->get(0).played && latestShows->get(0).unplayedCount == 0,
+            "marking series watched sets count to 0");
+        state.setPlayed(show.id, false);
+        waitUntil([&] { return !state.writesPending(); }, "series unwatched write accepted");
+        require(!latestShows->get(0).played && latestShows->get(0).unplayedCount == -1,
+            "marking a 3-season series unwatched leaves count unknown until the server answers");
+        waitUntil([&] { return latestShows->get(0).unplayedCount == 40; },
+            "post-settle source read delivers the server's 40-episode count", 4000);
+    }
 
     return EXIT_SUCCESS;
 }

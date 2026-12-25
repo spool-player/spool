@@ -38,8 +38,10 @@ Item {
     readonly property real titleAvailableHeight: Math.max(0, height - art.height - Metrics.scaled(10) - metadataHeight)
     readonly property real effectiveProgress: !showWatchState ? 0 : progress >= 0 ? Math.min(1, progress) :
                                                                                     ItemTypes.progress(item)
-    // The bar says it while something is under way; the tick says it after.
-    readonly property bool watchedMarkShown: showWatchState && effectiveProgress <= 0 && ItemTypes.isWatched(item)
+    // The bar says it while something is under way; the count or tick says the rest.
+    readonly property bool showsState: showWatchState && effectiveProgress <= 0
+    readonly property string unplayedLabel: showsState ? ItemTypes.unplayedLabel(item) : ""
+    readonly property bool watchedMarkShown: showsState && ItemTypes.isWatched(item)
     readonly property bool artworkReady: art.artworkReady
     readonly property real focusOutlineHeight: Math.min(height - Metrics.scaled(6), (metadataLabel.visible
                                                                                      ? metadataLabel.y
@@ -149,17 +151,23 @@ Item {
         anchors.top: art.top
         anchors.margins: Metrics.scaled(8)
         overlay: true
-        visible: root.watchedMarkShown
+        visible: root.watchedMarkShown || root.unplayedLabel.length > 0
         height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
-        width: height
+        width: root.unplayedLabel.length > 0 ? Math.max(height, Math.ceil(stateMark.implicitWidth) + Metrics.scaled(
+                                                            14)) : height
 
-        MaterialIcon {
+        // One text item for tick and count keeps card delegate cost unchanged.
+        AppText {
             id: stateMark
             objectName: "mediaCardStateLabel"
             anchors.centerIn: parent
-            name: "check"
-            iconSize: sourceBadge.iconSize
-            iconColor: Theme.textPrimary
+            text: root.unplayedLabel.length > 0 ? root.unplayedLabel : "check"
+            renderType: root.unplayedLabel.length > 0 ? Theme.normalTextRenderType : Text.QtRendering
+            font.family: root.unplayedLabel.length > 0 ? Typography.sans : Typography.material
+            font.pixelSize: Math.max(1, root.unplayedLabel.length > 0 ? Metrics.metaSizePx : sourceBadge.iconSize)
+            font.weight: root.unplayedLabel.length > 0 ? Font.DemiBold : Font.Normal
+            font.hintingPreference: root.unplayedLabel.length > 0 ? Typography.sansHinting : Font.PreferNoHinting
+            font.preferTypoLineMetrics: root.unplayedLabel.length > 0
         }
     }
 

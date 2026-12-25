@@ -74,6 +74,9 @@ Item {
             const series = value("seriesName")
             return [series, code].filter(part => part.length > 0).join(" · ")
         }
+        const unplayed = ItemTypes.unplayedCount(item)
+        if (unplayed > 0)
+            return unplayed + " left"
         const year = Number(item && item.year ? item.year : 0)
         const yearText = year > 0 ? String(year) : ""
         if (type === "Season") {
