@@ -517,6 +517,80 @@ void datedPlays()
         "only the unanswered play is retried, with exactly the same identity");
 }
 
+void cannotCreateLock()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    // No file can be created here, even when the test runs as root.
+    require(QDir(directory.path()).mkdir("play-outbox.lock"), "the lock path is unavailable");
+    run.outbox().add(run.at("film", 30, now()));
+    run.outbox().send();
+    require(SpoolTests::waitForEvent([&] { return !server.writes.empty(); }, 3000),
+        "a lock file that cannot be made does not stop delivery");
+    waitUntil([&] { return run.waiting().isEmpty(); }, "the play was settled");
+}
+
+void batchRetry(bool throws)
+{
+    QTemporaryDir directory;
+    Server server;
+    QList<qsizetype> sizes;
+    if (throws)
+        server.refuses["pastPlays"] = 403;
+    server.pastPlays = [&](const QJsonArray& plays) {
+        sizes.append(plays.size());
+        server.refuses.clear();
+        QJsonArray results;
+        for (const auto& play : plays)
+            results.append(play.toObject()["itemId"] == "7" ? "later" : "applied");
+        return results;
+    };
+    Run run(directory, server);
+    const auto start = now() - kMinuteMs;
+    QStringList first;
+    for (int i = 0; i < 60; ++i) {
+        run.outbox().add(run.at(QString::number(i), 30, start + i));
+        if (i < 50)
+            first.append(QString::number(i));
+    }
+    run.outbox().send();
+    require(SpoolTests::waitForEvent([&] { return sizes.size() >= 2; }, 5000),
+        "a failed batch does not prevent offering the next one");
+    const QStringList expected = throws ? first : QStringList { "7" };
+    waitUntil([&] { return run.waiting() == expected; }, "only the batch that threw or the one later play waits");
+    require(sizes == QList<qsizetype> { 50, 10 }, "each batch was offered once");
+}
+
+void catalogueRetry(bool recovering)
+{
+    QTemporaryDir directory;
+    Server server;
+    int calls = 0;
+    server.pastPlays = [&](const QJsonArray&) {
+        ++calls;
+        return QJsonArray { "later" };
+    };
+    Run run(directory, server);
+    if (recovering) {
+        // A successful library read also announces that a failed account is available again.
+        server.refuses["libraries"] = 500;
+        try {
+            QCoro::waitFor(run.hub->call(run.account, "libraries"));
+            require(false, "the first library request should fail");
+        } catch (const std::exception& error) {
+            require(QByteArray(error.what()) == "http_500", "the account went away");
+        }
+        server.refuses.clear();
+    }
+    run.outbox().add(run.at("film", 30, now()));
+    QCoro::waitFor(run.hub->call(run.account, "libraries"));
+    require(SpoolTests::waitForEvent([&] { return calls == 1; }, 3000), "a library read starts a send for its account");
+    waitUntil([&] { return !run.hub->inFlightRequests(); }, "the first send finishes");
+    QCoro::waitFor(run.hub->call(run.account, "libraries"));
+    require(!SpoolTests::waitForEvent([&] { return calls > 1; }, 250), "more reads within a minute do not retry");
+}
+
 void sharedPlay()
 {
     QTemporaryDir directory;
@@ -538,13 +612,15 @@ void sharedPlay()
     server.onRequest = [&](const QString& what) {
         if (what.startsWith("pastPlays:")) {
             server.onRequest = {};
+            first.outbox().add(first.at("next", 40, now()));
             first.outbox().send();
         }
     };
     Run second(directory, server);
-    waitUntil([&] { return second.waiting().isEmpty(); }, "the second window settles the play");
-    first.outbox().add(first.at("next", 40, now()));
-    first.backUntil([&] { return first.waiting().isEmpty(); }, "the first window can still send a new play");
+    waitUntil([&] { return !second.waiting().contains("shared"); }, "the second window settles the play");
+    require(SpoolTests::waitForEvent([&] { return sent.contains("next"); }, 7000),
+        "the first window retries its own play within seconds without another trigger");
+    waitUntil([&] { return first.waiting().isEmpty(); }, "the first window can still send a new play");
     require(sent == QStringList { "shared", "next" } && server.writes.empty(),
         "the other window sends it neither during the call nor afterwards");
     require(settled == QStringList { first.id("shared"), first.id("next") },
@@ -1026,6 +1102,11 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    cannotCreateLock();
+    batchRetry(false);
+    batchRetry(true);
+    catalogueRetry(false);
+    catalogueRetry(true);
     datedPlays();
     sharedPlay();
     newerStays();

@@ -2908,6 +2908,8 @@ void ProviderRegistry::recordOperation(const QString& sourceId, quint64 generati
     const auto running = m_running.constFind(sourceId);
     if (running == m_running.cend() || !running->provider || running->generation != generation)
         return;
+    if (!error)
+        emit catalogueRead(sourceId);
     // Sign-in and connection failures have issues of their own.
     if (error
         && (requiresSignIn(*error) || connectionFailure(*error) || healthNeutral(std::string_view(error->what()))))

@@ -316,6 +316,7 @@ signals:
     void capabilitiesChanged(const QString& accountId);
     void networkConsentChanged();
     void sourceStarted(Spool::Provider *provider);
+    void catalogueRead(const QString& accountId);
     void sourceStopped(const QString& accountId);
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
     void activationConfigurationChanged(const QString& accountId);
