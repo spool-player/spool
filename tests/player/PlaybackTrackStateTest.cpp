@@ -162,6 +162,15 @@ void testListsOlderThanAChoice()
         "after the answers mpv is believed again");
 
     state.applySubtitleSelection(2, 5);
+    ParsedPlaybackTracks without = tracks;
+    without.subtitleLabels.removeLast();
+    without.subtitleIds.removeLast();
+    without.selectedSubtitleIndex = 0;
+    state.applyParsedTracks(without);
+    state.applyParsedTracks(tracks);
+    require(state.selectedSubtitleIndex() == 1, "a choice ends with its track, and Off was not chosen");
+
+    state.applySubtitleSelection(2, 6);
     state.resetForPlayback();
     state.applyParsedTracks(tracks);
     require(state.selectedSubtitleIndex() == 1, "a choice in one film says nothing about the next");
