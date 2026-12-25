@@ -982,7 +982,7 @@ TestCase {
                 verify(qr && qr.visible)
                 tryCompare(qr, "status", Image.Ready)
                 compare(String(qr.source), SignIn.qrCode(view.linkUrl))
-                verify(qr.width >= 300 && fullyVisible(qr, view))
+                tryVerify(() => qr.width >= 300 && fullyVisible(qr, view))
             } else {
                 verify(!qr)
             }

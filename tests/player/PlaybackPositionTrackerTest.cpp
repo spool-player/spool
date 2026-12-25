@@ -19,6 +19,14 @@ bool near(double actual, double expected)
     return std::abs(actual - expected) < 0.01;
 }
 
+// mpv takes every seek asked for so far, moves once and says it has landed.
+void land(PlaybackPositionTracker& tracker)
+{
+    tracker.seekQueued(tracker.issuedSeeks());
+    tracker.seekStarted();
+    tracker.settleSeek();
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("playback-position-tracker")
@@ -43,9 +51,27 @@ SPOOL_TEST_MAIN("playback-position-tracker")
     require(near(tracker.position(), 80.0), "a sample from before the seek was taken");
     require(near(tracker.estimatedPosition(1.0, true), 80.0), "the seek target was extrapolated past");
 
+    // Reporting the target is not playing it: a seek whose data never comes
+    // does that too.
+    PlaybackPositionTracker ended;
+    ended.reset();
+    ended.setDuration(100.0);
+    require(ended.played(), "a file played from its beginning needs no more proof");
+    ended.beginSeek(99.0);
+    land(ended);
+    require(!ended.played(), "a seek alone was taken for playback");
+    ended.update(99.0);
+    require(!ended.played(), "a report of the seek's own target was taken for playback");
+    ended.update(99.04);
+    require(ended.played(), "a clock that moved on after a seek was not taken for playback");
+    ended.reset(99.0);
+    require(!ended.played(), "a start near the end was taken for playback");
+    ended.update(99.0);
+    require(ended.played(), "a file that starts where it was asked to did not count as playing");
+
     // The restart is what says the seek landed; from there mpv is the
     // position again, keyframe rounding and all.
-    tracker.settleSeek();
+    land(tracker);
     require(!tracker.seekInFlight(), "a settled seek stayed in flight");
     tracker.update(78.5);
     require(near(tracker.position(), 78.5), "mpv's own position after a seek was not taken");
@@ -62,13 +88,20 @@ SPOOL_TEST_MAIN("playback-position-tracker")
     require(near(tracker.position(), 520.0), "a chained seek did not compound on the one in flight");
     tracker.beginSeek(tracker.position() + 10.0);
     require(near(tracker.position(), 530.0), "a third seek fell back to an older seek's position");
+    // mpv had begun the first when it took the second, and has not heard of
+    // the third.
+    tracker.seekQueued(tracker.issuedSeeks() - 2);
+    tracker.seekStarted();
+    tracker.seekQueued(tracker.issuedSeeks() - 1);
     tracker.settleSeek();
     require(tracker.seekInFlight(), "one restart settled every seek in flight");
     tracker.update(505.0);
     require(near(tracker.position(), 530.0), "a sample belonging to an earlier seek was taken");
+    // It carries out only the last of those it takes before it moves again.
+    tracker.seekQueued(tracker.issuedSeeks());
+    tracker.seekStarted();
     tracker.settleSeek();
-    tracker.settleSeek();
-    require(!tracker.seekInFlight(), "seeks did not settle one restart at a time");
+    require(!tracker.seekInFlight(), "one restart did not settle all the seeks before it");
     tracker.update(528.0);
     require(near(tracker.position(), 528.0), "the position did not return to mpv once the seeks settled");
 
@@ -88,7 +121,7 @@ SPOOL_TEST_MAIN("playback-position-tracker")
     tracker.beginSeek(100.0);
     tracker.replaceSeek(200.0);
     require(near(tracker.position(), 200.0), "re-aiming a queued seek did not move the position");
-    tracker.settleSeek();
+    land(tracker);
     require(!tracker.seekInFlight(), "a re-aimed seek was counted twice");
 
     // A chapter step lands wherever mpv decides, so the position stands until
@@ -100,7 +133,7 @@ SPOOL_TEST_MAIN("playback-position-tracker")
     require(near(tracker.position(), 300.0), "a blind seek invented a position");
     tracker.update(301.0);
     require(near(tracker.position(), 300.0), "a sample from before a blind seek was taken");
-    tracker.settleSeek();
+    land(tracker);
     tracker.update(120.0);
     require(near(tracker.position(), 120.0), "a chapter step backwards was rejected");
 

@@ -36,6 +36,7 @@
 #include "media/MediaTypes.h"
 #include "platform/CoreDumps.h"
 #include "platform/NativeAppWindow.h"
+#include "platform/NetworkInUse.h"
 #include "platform/PlatformApplicationServices.h"
 #include "platform/PlatformCapabilities.h"
 #include "platform/PlatformPaths.h"
@@ -1302,6 +1303,7 @@ int main(int argc, char **argv)
     appController = controller.get();
     if (!databaseInitError.isEmpty())
         controller->setStartupError(databaseInitError);
+    controller->setDownloadOrigins([&downloads](const QString& id) { return downloads.originItemIds(id); });
     // The support report's provider sections, read when the viewer opens the
     // export; cleared before the registry, store and settings go away.
     Spool::Diagnostics::Report::setSection(QStringLiteral("providers"), [&providers, &store] {
@@ -1335,8 +1337,6 @@ int main(int argc, char **argv)
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
     controller->attachRemoteTargets(&remoteTargets);
-    QObject::connect(&providers, &Spool::ProviderRegistry::accountIdentityRevoked, controller.get(),
-        &Spool::AppController::revokeAccountIdentity);
     controller->attachSettingsSync(&settingsSync);
     controller->settings()->attachSync(&settingsSync);
 #if defined(SPOOL_WEBOS)
@@ -1347,6 +1347,24 @@ int main(int argc, char **argv)
         controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateDownloadsEnabled);
     updateDownloadsEnabled();
 #endif
+    // A phone in a pocket sleeps through its retries.
+    QObject::connect(
+        &app, &QGuiApplication::applicationStateChanged, &downloads, [&downloads](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive)
+                downloads.retryWaiting();
+        });
+    if (Spool::DownloadManager::mobile()) {
+        const auto updateMobileData = [&downloads, settings = controller->settings()] {
+            downloads.setAllowMobileData(settings->value(QStringLiteral("downloads/onMobileData")).toBool());
+        };
+        QObject::connect(
+            controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateMobileData);
+        updateMobileData();
+        Spool::watchNetworkInUse(&downloads, [&downloads](bool metered) {
+            downloads.setMetered(metered);
+            downloads.retryWaiting();
+        });
+    }
     const auto updateTrickplayDecoding = [&hub, &trickplay, &remoteTrickplay, settings = controller->settings()] {
         const bool accurate = settings->value(QStringLiteral("playback/accurateTrickplay")).toBool();
         const bool enabled = settings->value(QStringLiteral("playback/seekPreviews")).toBool();
@@ -1383,7 +1401,7 @@ int main(int argc, char **argv)
                 settings->retainServerOverrides(providers.keptAccountIds().values());
         });
     QObject::connect(
-        &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);
+        &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showAccountProblem);
     player->setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
     QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::showProblem);
     // The update schedule hears the preference, the foreground and playback.
@@ -1437,7 +1455,9 @@ int main(int argc, char **argv)
     // Shutdown sequence (runs while the event loop and scene graph are still
     // alive, before any of the unique_ptrs below get destructed):
     //   1. Tear mpv down — stops audio/decode threads and frees the render
-    //      context. mpv_terminate_destroy joins everything synchronously.
+    //      context. In a window that shows nothing, the renderer keeps the
+    //      unloaded core until the scene graph goes with `window`. `app` waits
+    //      for the end of every core before it goes.
     //   2. Clear the QQuickView's source so QML items unbind from the
     //      `appController` / `nativeWindow` context properties before those
     //      objects are destroyed. Otherwise the bindings keep evaluating
@@ -1549,30 +1569,7 @@ int main(int argc, char **argv)
         });
     controller->initialize();
     auto router = std::make_unique<Spool::RouterController>(QStringLiteral("home"));
-    QTimer identityRouteReset;
-    identityRouteReset.setSingleShot(true);
-    bool identityRoutePending = false;
-    QObject::connect(&providers, &Spool::ProviderRegistry::accountIdentityRevoked, &identityRouteReset,
-        [&identityRouteReset, &identityRoutePending](const QString&) {
-            identityRoutePending = true;
-            identityRouteReset.start(0);
-        });
-    QObject::connect(&providers, &Spool::ProviderRegistry::sourceStarted, &identityRouteReset,
-        [&identityRouteReset, &identityRoutePending](Spool::Provider *) {
-            if (identityRoutePending)
-                identityRouteReset.start(0);
-        });
-    QObject::connect(&identityRouteReset, &QTimer::timeout, router.get(),
-        [&providers, &identityRoutePending, router = router.get()] {
-            bool active = false;
-            for (const QVariant& value : providers.accounts()) {
-                const QVariantMap account = value.toMap();
-                active |= account.value(QStringLiteral("enabled")).toBool()
-                    && account.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active");
-            }
-            router->resetForViewerChange(active);
-            identityRoutePending = !active;
-        });
+    router->followAccounts(&providers);
     Spool::ApplicationHooks applicationHooks;
     applicationHooks.player = player.get();
     applicationHooks.settings = controller->settings();
@@ -1659,12 +1656,12 @@ int main(int argc, char **argv)
     qmlRegisterSingletonInstance("Spool", 1, 0, "SystemPerformance", &systemPerformanceMonitor);
     qmlRegisterSingletonInstance("Spool", 1, 0, "I18n", localization.get());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Platform", platformInfo);
-    qmlRegisterSingletonType<Spool::SignIn>(
-        "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
     qmlRegisterSingletonType<Spool::DisplayFormat>(
         "Spool", 1, 0, "Format", [](QQmlEngine *, QJSEngine *) { return new Spool::DisplayFormat; });
     qmlRegisterSingletonType<Spool::ShortcutRegistry>(
         "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
+    qmlRegisterSingletonType<Spool::SignIn>(
+        "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
     qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
     qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
     qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");

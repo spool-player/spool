@@ -252,6 +252,28 @@ SPOOL_TEST_MAIN("portable-provider")
         "partial resolve defaults safely, filters injected headers and excludes cross-origin credential-bearing "
         "subtitles");
 
+    require(
+        !session.loudness.trackGainDb && !session.loudness.albumGainDb, "absent loudness leaves file tags available");
+    const auto resolveGain = [&](const QVariantMap& fields) {
+        configure("resolve",
+            { { "result",
+                QVariantMap { { "url", "https://fixture.invalid/file" }, { "loudness", fields },
+                    { "unknownFutureField", 42 } } } });
+        return QCoro::waitFor(provider->playback()->resolvePlayback(film, false)).loudness;
+    };
+    const auto measured = resolveGain({ { "trackGainDb", -9.5 }, { "trackPeak", 0.5 }, { "albumGainDb", -3 },
+        { "albumPeak", 1.2 }, { "referenceLufs", -23 } });
+    require(measured.trackGainDb == -4.5 && measured.albumGainDb == 2 && measured.trackPeak == 0.5
+            && measured.albumPeak == 1.2,
+        "normalize both gains to -18 LUFS and preserve linear peaks");
+    configure("resolve", { { "nonFiniteGain", true } });
+    rejects(provider->playback()->resolvePlayback(film, false), "invalid_result");
+    const auto invalid
+        = resolveGain({ { "trackGainDb", 61 }, { "albumGainDb", -61 }, { "trackPeak", -1 }, { "albumPeak", 0 } });
+    require(!invalid.trackGainDb && !invalid.albumGainDb && !invalid.trackPeak && !invalid.albumPeak,
+        "ignore invalid loudness without rejecting playback");
+    require(!resolveGain({ { "trackGainDb", "3" }, { "albumGainDb", true } }).trackGainDb, "gains must be numbers");
+
     // The arguments the source was last given, as it saw them.
     const auto lastArgs = [&] {
         return QCoro::waitFor(provider->call("state")).value("calls").toList().last().toMap().value("args").toMap();
@@ -316,26 +338,6 @@ SPOOL_TEST_MAIN("portable-provider")
              QVariantMap { { "resumeTicks", -1 } }, QVariantMap { { "favorite", true }, { "resumeTicks", 1.5 } },
              QVariantMap { { "datePlayed", "2026-01-01T00:00:00Z" } } })
         require(!answer({ { "userState", bad } }).userState, "a malformed or empty state is dropped whole");
-
-    const std::vector<PastPlay> plays { { "film", 1'700'000'000'000, 42, 600, true },
-        { "episode", 1'700'000'100'000, 7, 0, std::nullopt } };
-    configure("pastPlays", { { "result", QVariantMap { { "results", QVariantList { "applied", "superseded" } } } } });
-    require(QCoro::waitFor(provider->recordPastPlays(plays))
-            == std::vector { PastPlayResult::Applied, PastPlayResult::Superseded },
-        "each past play gets its own result");
-    require(lastArgs().value("plays").toList()
-            == QVariantList { QVariantMap { { "itemId", "film" }, { "deviceAt", 1'700'000'000'000.0 },
-                                  { "positionTicks", "42" }, { "runtimeTicks", "600" }, { "played", true } },
-                QVariantMap {
-                    { "itemId", "episode" }, { "deviceAt", 1'700'000'100'000.0 }, { "positionTicks", "7" } } },
-        "past plays keep their order and leave out what is unknown");
-    for (const QVariantList& bad : { QVariantList { "applied" }, QVariantList { "applied", "maybe" } }) {
-        configure("pastPlays", { { "result", QVariantMap { { "results", bad } } } });
-        rejects(provider->recordPastPlays(plays), "provider_error");
-    }
-    QCoro::waitFor(provider->call("remove", { { "operations", QVariantList { "pastPlays" } } }));
-    rejects(provider->recordPastPlays(plays), "unsupported_operation");
-    rejects(disabled->recordPastPlays(plays), "unsupported_capability");
 
     // Pickers chain: a stream, then consent for the origin it redirects to.
     QStringList shown;

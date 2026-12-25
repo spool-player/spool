@@ -14,7 +14,7 @@ namespace {
 } // namespace
 
 PlaybackFailurePolicy::FileEnd PlaybackFailurePolicy::classifyFileEnd(
-    bool failed, int mpvReason, double positionSeconds, double durationSeconds)
+    bool failed, int mpvReason, double positionSeconds, double durationSeconds, bool played)
 {
     if (failed)
         return FileEnd::Failed;
@@ -22,7 +22,7 @@ PlaybackFailurePolicy::FileEnd PlaybackFailurePolicy::classifyFileEnd(
         return FileEnd::Stopped;
     // Without a duration there is nothing to measure against, as for a live
     // stream, so its end is taken at its word.
-    if (durationSeconds <= 0.0 || positionSeconds >= durationSeconds - kEndToleranceSeconds)
+    if (durationSeconds <= 0.0 || (played && positionSeconds >= durationSeconds - kEndToleranceSeconds))
         return FileEnd::Completed;
     return FileEnd::Interrupted;
 }

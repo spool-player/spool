@@ -1,0 +1,589 @@
+// One start of playback (PlayAttempt), and why a Play the viewer asked for
+// could not start: a dialog that names the source, the reason and the fix, and
+// the same sentence kept for the title's page afterwards, instead of a toast
+// that is gone in two seconds.
+#include "AppController.h"
+
+#include "../diagnostics/Diagnostics.h"
+#include "../player/PlayerController.h"
+#include "../provider/ItemStateLedger.h"
+#include "../provider/ProviderIssue.h"
+#include "../provider/SourceHub.h"
+#include "ContentModelController.h"
+#include "GroupPlaybackController.h"
+#include "PlayProblem.h"
+
+#include <algorithm>
+
+namespace Spool {
+
+void AppController::connectPlayProblems()
+{
+    // A changed note or a restart may be the very fix the problem asked for.
+    // Not a note that changes while the dialog is up: nothing can have been
+    // fixed behind it, and a provider often reports the cause just as the
+    // failed Play returns.
+    connect(m_provider, &SourceHub::homeProvidersChanged, this, [this] {
+        if (const auto shown = m_playProblems.find(m_playProblemItem); shown != m_playProblems.end())
+            shown->accountIssues
+                = m_provider->accountHealth(shown->problem.value(QStringLiteral("accountId")).toString())
+                      .value(QStringLiteral("issues"))
+                      .toList();
+        forgetPlayProblems([this](const QString& accountId, const QVariantList& issues) {
+            return m_provider->accountHealth(accountId).value(QStringLiteral("issues")).toList() != issues;
+        });
+        offerOtherSource();
+    });
+    connect(m_provider, &SourceHub::sourceRanksChanged, this, &AppController::offerOtherSource);
+    connect(m_player, &PlayerController::playbackStateChanged, this, &AppController::noteFirstPicture);
+    // A session that ended before its first picture has its own answer on the
+    // way, or none; either way it is no longer starting.
+    connect(m_player, &PlayerController::sessionActiveChanged, this, [this] {
+        if (m_player->sessionActive() || !m_attempt || m_attempt->stage != PlayAttempt::Stage::Opening)
+            return;
+        QMetaObject::invokeMethod(
+            this,
+            [this] {
+                if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Opening && !m_player->sessionActive())
+                    endAttempt();
+            },
+            Qt::QueuedConnection);
+    });
+    m_group->setAsking([this](const QString& accountId) { return asking(accountId); });
+    // What the group cannot fetch or queue will not start here.
+    connect(m_group, &GroupPlaybackController::queueItemFailed, this,
+        [this](const QString& itemId, const std::exception_ptr& error) {
+            // A step or a row the group has moved past comes back without one.
+            if (playbackStarting()
+                && (m_attempt->playedId == itemId
+                    || (itemId.isEmpty() && m_attempt->stage == PlayAttempt::Stage::Grouping))) {
+                m_group->cancelPendingUnpause();
+                startFailed(error);
+            } else if (exceptionMessage(error) == QLatin1String("item_not_found")) {
+                showErrorToast(QStringLiteral("The group's current item isn't available here."));
+            } else {
+                showFailure(exceptionMessage(error));
+            }
+        });
+    connect(m_group, &GroupPlaybackController::errorText, this, &AppController::showErrorToast);
+    // A press that ended before the group was asked. The next one may have
+    // ended it, and is there by the time this runs.
+    connect(
+        this, &AppController::playbackStartingChanged, this,
+        [this] {
+            if (!playbackStarting() && !m_liveTv->stepping())
+                m_group->endPress(false);
+        },
+        Qt::QueuedConnection);
+    connect(m_group, &GroupPlaybackController::queueLoadOvertaken, this, [this] {
+        if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping)
+            endAttempt();
+    });
+    // One that is still opening is a Play's own, which goes on with its reply.
+    connect(m_group, &GroupPlaybackController::queuePlaysHere, this, [this] {
+        if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping && m_player->playbackStarted())
+            endAttempt();
+    });
+    connect(m_group, &GroupPlaybackController::groupChanged, this, [this] {
+        // What the group was to start does not start without it.
+        if (playbackStarting() && m_attempt->grouped && m_attempt->stage != PlayAttempt::Stage::Opening && !inGroup())
+            cancelPendingPlaybackRequests();
+        offerOtherSource();
+    });
+    connect(m_player, &PlayerController::tracksChanged, this, [this] {
+        if (m_player->sessionActive() && m_player->fileLoaded() && !m_player->playbackItemId().isEmpty())
+            m_playedTracks.insert(m_player->playbackItemId(), m_player->selectedTrackPreferences());
+    });
+}
+
+QVariantMap AppController::playProblem() const
+{
+    const RememberedProblem shown = m_playProblems.value(m_playProblemItem);
+    const std::vector<PlayAttempt::Refusal>& refusals = shown.attempt.refusals;
+    QVariantMap problem = shown.problem;
+    if (refusals.size() < 2)
+        return problem;
+    QVariantMap issue = problem.value(QStringLiteral("issue")).toMap();
+    const bool everyCopy = problem.value(QStringLiteral("otherSource")).toMap().isEmpty();
+    if (everyCopy) {
+        // One answer for all of them, and no way back to a copy that has
+        // already refused.
+        QStringList names;
+        QStringList reasons;
+        for (const PlayAttempt::Refusal& refusal : refusals) {
+            if (!names.contains(refusal.sourceName))
+                names.append(refusal.sourceName);
+            const QString summary = refusal.issue.value(QStringLiteral("summary")).toString();
+            reasons.append(summary.contains(refusal.sourceName) ? summary : refusal.sourceName + u": " + summary);
+        }
+        const QString last = names.takeLast();
+        const QString everyone = names.isEmpty() ? last : tr("%1 and %2").arg(names.join(QStringLiteral(", ")), last);
+        issue = ProviderIssue::make(QStringLiteral("no_copy_plays"), QStringLiteral("error"),
+            tr("%1 couldn't play this title.").arg(everyone), reasons);
+        problem.insert(QStringLiteral("sourceName"), QString());
+    }
+    // Something the viewer can do outlives the refusals after it: an expired
+    // sign-in before a setting.
+    if (issue.value(QStringLiteral("action")).toString().isEmpty()) {
+        for (const QLatin1String action : { QLatin1String("signIn"), QLatin1String("settings") }) {
+            const auto fix = std::find_if(refusals.begin(), refusals.end(), [&](const PlayAttempt::Refusal& refusal) {
+                return refusal.issue.value(QStringLiteral("action")).toString() == action;
+            });
+            if (fix == refusals.end())
+                continue;
+            issue.insert(QStringLiteral("action"), action);
+            issue.insert(QStringLiteral("actionLabel"),
+                action == QLatin1String("signIn") ? tr("Sign in to %1 again").arg(fix->sourceName)
+                                                  : fix->issue.value(QStringLiteral("actionLabel")).toString());
+            problem.insert(QStringLiteral("accountId"), m_provider->accountOf(fix->itemId));
+            break;
+        }
+    }
+    if (everyCopy)
+        problem.insert(QStringLiteral("retry"),
+            issue.value(QStringLiteral("action")).toString().isEmpty()
+                || std::any_of(refusals.begin(), refusals.end(),
+                    [](const PlayAttempt::Refusal& refusal) { return refusal.retry; }));
+    problem.insert(QStringLiteral("issue"), issue);
+    return problem;
+}
+
+// Which copy the open dialog offers. It stays the one the button names while
+// that copy can still play; a copy that refused in this attempt never returns.
+void AppController::offerOtherSource()
+{
+    const auto shown = m_playProblems.find(m_playProblemItem);
+    if (m_playProblemItem.isEmpty() || shown == m_playProblems.end())
+        return;
+    QStringList refused;
+    for (const PlayAttempt::Refusal& refusal : shown->attempt.refusals)
+        refused.append(refusal.itemId);
+    const QString copy = shown->attempt.container ? shown->attempt.playedId : shown->attempt.itemId;
+    const QString key = QStringLiteral("otherSource");
+    const QVariantMap before = shown->problem.value(key).toMap();
+    // A group plays from one account, so no other copy is a way out of it.
+    const QVariantMap other = m_provider->otherPlayableSource(
+        copy, refused, before.value(QStringLiteral("itemId")).toString(), inGroup() ? m_group->accountId() : QString());
+    if (shown->problem.contains(key) && other == before)
+        return;
+    shown->problem.insert(key, other);
+    emit playProblemChanged();
+}
+
+QVariantMap AppController::playProblems() const
+{
+    QVariantMap problems;
+    for (auto it = m_playProblems.cbegin(); it != m_playProblems.cend(); ++it)
+        problems.insert(it.key(), it->problem);
+    return problems;
+}
+
+QString AppController::startingPlayItemId() const
+{
+    // The player shows its own progress once it has the stream.
+    return playbackStarting() && m_attempt->asker == PlayAttempt::Asker::Viewer
+            && m_attempt->stage != PlayAttempt::Stage::Opening
+        ? m_attempt->itemId
+        : QString();
+}
+
+void AppController::setAttempt(std::optional<PlayAttempt> attempt)
+{
+    const bool starting = playbackStarting();
+    const QString item = startingPlayItemId();
+    m_attempt = std::move(attempt);
+    if (playbackStarting() != starting || startingPlayItemId() != item)
+        emit playbackStartingChanged();
+}
+
+void AppController::setStage(PlayAttempt::Stage stage)
+{
+    const QString item = startingPlayItemId();
+    m_attempt->stage = stage;
+    if (stage == PlayAttempt::Stage::Opening)
+        m_openingReplaced = false;
+    if (startingPlayItemId() != item)
+        emit playbackStartingChanged();
+}
+
+std::optional<PlayAttempt> AppController::takeAttempt()
+{
+    std::optional<PlayAttempt> attempt;
+    if (playbackStarting()) {
+        attempt = std::move(m_attempt);
+        m_attempt.reset();
+        emit playbackStartingChanged();
+    }
+    return attempt;
+}
+
+bool AppController::beginAttempt(PlayAttempt attempt)
+{
+    const QPointer<AppController> guard(this);
+    if (m_player->sessionActive() && !m_player->playbackStarted())
+        m_openingReplaced = true;
+    // From the dialog the same start goes on, with what was chosen for it.
+    const StreamChoice chosen = attempt.itemId == m_playProblemItem ? m_player->awaitedTracks() : StreamChoice {};
+    const auto generation = cancelPendingPlaybackRequests(false, !attempt.afterEnd);
+    if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+        return false;
+    m_player->awaitTracks(chosen);
+    m_liveTv->dropPending();
+    if (attempt.asker != PlayAttempt::Asker::Group)
+        m_group->press();
+    // The dialog is about one attempt; whatever plays next takes it away.
+    dismissPlayProblem();
+    if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+        return false;
+    attempt.stage = PlayAttempt::Stage::LookingUp;
+    attempt.grouped = false;
+    attempt.destination = attempt.local ? std::nullopt : userPlayDestination();
+    attempt.playedId = attempt.itemId;
+    attempt.startTicks.reset();
+    setAttempt(std::move(attempt));
+    return guard && m_playbackLoadGeneration.isCurrent(generation);
+}
+
+void AppController::startAttempt(PlayAttempt attempt)
+{
+    if (m_shuttingDown || attempt.itemId.isEmpty())
+        return;
+    // Once the file is open it may have run dry before its first picture, and
+    // a press asks for it anew.
+    const bool opened = m_attempt && m_attempt->stage == PlayAttempt::Stage::Opening && m_player->fileLoaded();
+    if (m_attempt && !opened && m_attempt->isRepeatedBy(attempt)) {
+        // Still newer than a channel change in between.
+        m_liveTv->dropPending();
+        return;
+    }
+    const auto run = attempt.run;
+    if (beginAttempt(std::move(attempt)))
+        run();
+}
+
+void AppController::continueAttempt(const QString& busyText)
+{
+    if (!attemptPlays(m_activePlaybackItem.id))
+        setAttempt(PlayAttempt { .asker = PlayAttempt::Asker::Queue,
+            .itemId = m_activePlaybackItem.id,
+            .local = true,
+            .playedId = m_activePlaybackItem.id });
+    setStage(PlayAttempt::Stage::Starting);
+    setBusy(true, busyText);
+}
+
+RequestGeneration::Token AppController::lookUp(const QString& busyText)
+{
+    setStage(PlayAttempt::Stage::LookingUp);
+    const auto generation = m_playbackLoadGeneration.next();
+    setBusy(true, busyText);
+    return generation;
+}
+
+void AppController::waitForGroup(const QString& busyText)
+{
+    lookUp(busyText);
+    setStage(PlayAttempt::Stage::Grouping);
+    m_attempt->grouped = true;
+}
+
+bool AppController::attemptGoesOn()
+{
+    if (!playbackStarting())
+        return false;
+    if (destinationIsCurrent(m_attempt->destination))
+        return true;
+    endAttempt();
+    return false;
+}
+
+bool AppController::attemptPlays(const QString& itemId) const
+{
+    return playbackStarting() && !m_attempt->lookingUp() && m_attempt->playedId == itemId;
+}
+
+void AppController::endAttempt()
+{
+    if (!playbackStarting())
+        return;
+    setAttempt({});
+    setBusy(false);
+}
+
+bool AppController::cancelPendingPlayback()
+{
+    if (!playbackStarting())
+        return false;
+    // A lookup has not touched what plays behind it. Once it has replaced the
+    // queue there is nothing to go back to, and the whole request stops.
+    if (m_attempt->lookingUp() && m_player->sessionActive())
+        cancelPendingPlaybackRequests(true);
+    else
+        m_player->stopWithReason(QStringLiteral("pending-playback-cancelled"), true);
+    return true;
+}
+
+void AppController::leavePage()
+{
+    dismissPlayProblem();
+    m_liveTv->dropPending();
+    callOffPlay();
+}
+
+bool AppController::callOffPlay()
+{
+    if (std::exchange(m_waitingRemotePlay, {}))
+        return true;
+    return !startingPlayItemId().isEmpty() && cancelPendingPlayback();
+}
+
+std::optional<PlayAttempt::Position> AppController::knownPosition(MovieItem item) const
+{
+    m_ledger->overlay(item);
+    return isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks)
+        ? std::optional(PlayAttempt::Position { item.resumeTicks, item.runtimeTicks })
+        : std::nullopt;
+}
+
+void AppController::noteAttemptItem(const MovieItem& item)
+{
+    m_attempt->playedId = item.id;
+    // Without progress of its own a title resumes nowhere, and another copy
+    // may still know where the viewer was.
+    m_attempt->position = !m_attempt->fromStart && item.resumeTicks > 0
+        ? std::optional(PlayAttempt::Position { item.resumeTicks, item.runtimeTicks })
+        : std::nullopt;
+    if (!m_attempt->series.isValid() && item.itemType == QStringLiteral("Episode"))
+        m_attempt->series = { m_provider->accountOf(item.id), item.seriesId };
+}
+
+// Who answers a start that failed follows from who asked, here and nowhere
+// else, one answer each:
+// - A Play the viewer pressed, whatever step of it failed: the dialog
+//   (explain), which keeps what they asked for.
+// - Anything else, such as the next in the queue, another device's command, a
+//   launch or a stream that would not reconnect: one toast, with Try again
+//   once there is an item to try.
+// While it runs, the account's own notice stays quiet (showAccountProblem).
+void AppController::startFailed(const std::exception_ptr& error)
+{
+    const auto attempt = takeAttempt();
+    if (m_liveTv->stepping())
+        return clearPlaybackWait();
+    const bool lookingUp = attempt && attempt->lookingUp();
+    const QString message = Diagnostics::userError(exceptionMessage(error),
+        lookingUp ? UserErrorFormatter::Context::General : UserErrorFormatter::Context::Playback);
+    if (attempt && explain(*attempt, error)) {
+        clearPlaybackWait();
+        if (!lookingUp)
+            m_player->reportStartFailure(message);
+    } else if (lookingUp) {
+        clearPlaybackWait();
+        showErrorToast(message);
+    } else {
+        showPlaybackFailure(message);
+    }
+}
+
+// A stream the player could not open, or could not keep open.
+void AppController::streamFailed(const QString& detail)
+{
+    constexpr auto context = UserErrorFormatter::Context::Playback;
+    // The viewer has moved on to the next channel.
+    if (m_liveTv->stepping()) {
+        endAttempt();
+        return clearPlaybackWait();
+    }
+    if (attemptPlays(m_activePlaybackItem.id)) {
+        const auto attempt = takeAttempt();
+        const bool unplayable = UserErrorFormatter::classify(detail, context) == UserErrorFormatter::Family::Media;
+        if (explain(*attempt,
+                std::make_exception_ptr(
+                    std::runtime_error(unplayable ? std::string("media_failed") : detail.toStdString())))) {
+            clearPlaybackWait();
+            return;
+        }
+    }
+    offerPlaybackRetry(Diagnostics::userError(detail, context));
+}
+
+bool AppController::explain(const PlayAttempt& failed, const std::exception_ptr& error)
+{
+    if (failed.asker != PlayAttempt::Asker::Viewer)
+        return false;
+    const QString code = exceptionMessage(error);
+    // A Play the viewer called off, such as by closing the source's own picker,
+    // needs no words. One whose account changed under it still toasts.
+    if (PlayProblem::cancelled(code))
+        return code != QLatin1String("source_changed");
+    std::optional<QVariantMap> answer;
+    try {
+        std::rethrow_exception(error);
+    } catch (const ProviderIssue::PlaybackUnavailable& unavailable) {
+        answer = unavailable.issue();
+    } catch (...) {
+    }
+    PlayAttempt attempt = failed;
+    const QString accountId = m_provider->accountOf(attempt.itemId);
+    const QVariantMap health = m_provider->accountHealth(accountId);
+    PlayProblem::Account account { m_provider->sourceNameOf(attempt.itemId),
+        health.value(QStringLiteral("issues")).toList(), health.value(QStringLiteral("hasSettings")).toBool() };
+    const PlayProblem::Reason reason = PlayProblem::reasonFor(code, answer, account);
+    if (!attempt.tracks) {
+        if (const auto tracks = m_playedTracks.constFind(attempt.playedId); tracks != m_playedTracks.cend())
+            attempt.tracks = *tracks;
+    }
+    std::vector<PlayAttempt::Refusal> refusals = std::exchange(attempt.refusals, {});
+    // What the page knows the copy by: the list that was pressed, or the title.
+    const PlayAttempt::Refusal refusal { attempt.container ? attempt.playedId : attempt.itemId, account.sourceName,
+        reason.issue, reason.retry || reason.issue.value(QStringLiteral("action")).toString() == QLatin1String("retry"),
+        std::make_shared<const PlayAttempt>(attempt) };
+    const auto earlier = std::find_if(refusals.begin(), refusals.end(),
+        [&refusal](const PlayAttempt::Refusal& candidate) { return candidate.itemId == refusal.itemId; });
+    if (earlier == refusals.end())
+        refusals.push_back(refusal);
+    else
+        *earlier = refusal;
+    attempt.refusals = std::move(refusals);
+    const QVariantMap problem { { QStringLiteral("itemId"), attempt.itemId },
+        { QStringLiteral("accountId"), accountId }, { QStringLiteral("sourceName"), account.sourceName },
+        { QStringLiteral("issue"), reason.issue }, { QStringLiteral("retry"), reason.retry } };
+    m_playProblemItem = attempt.itemId;
+    m_playProblems.insert(m_playProblemItem, { problem, account.issues, std::move(attempt) });
+    offerOtherSource();
+    return true;
+}
+
+std::shared_ptr<void> AppController::asking(const QString& accountId)
+{
+    m_askedAccounts.append(accountId);
+    return { this, [guard = QPointer(this), accountId](void *) {
+                if (guard)
+                    guard->m_askedAccounts.removeOne(accountId);
+            } };
+}
+
+void AppController::showAccountProblem(const QString& message, bool background, const QString& accountId)
+{
+    // Whatever is asking this account for a stream or a queue gives its own
+    // answer about it, or was called off and needs none.
+    if (background && !accountId.isEmpty()
+        && (m_askedAccounts.contains(accountId)
+            || (playbackStarting() && m_provider->accountOf(m_attempt->itemId) == accountId)))
+        return;
+    showProblem(message, background);
+}
+
+void AppController::noteFirstPicture()
+{
+    if (m_player->playbackStarted())
+        m_openingReplaced = false;
+    if (!m_attempt || m_attempt->stage != PlayAttempt::Stage::Opening || !m_player->playbackStarted()
+        || (!m_attempt->playedId.isEmpty() && m_player->playbackItemId() != m_attempt->playedId))
+        return;
+    const QString itemId = m_attempt->itemId;
+    endAttempt();
+    if (!m_playProblems.remove(itemId))
+        return;
+    if (m_playProblemItem == itemId)
+        m_playProblemItem.clear();
+    emit playProblemChanged();
+}
+
+void AppController::forgetPlayProblems(
+    const std::function<bool(const QString& accountId, const QVariantList& issues)>& stale)
+{
+    bool changed = false;
+    for (auto it = m_playProblems.begin(); it != m_playProblems.end();) {
+        const bool gone = stale(it->problem.value(QStringLiteral("accountId")).toString(), it->accountIssues);
+        // Never from under a finger on OK: an open dialog closes first.
+        if (gone && m_playProblemItem != it.key()) {
+            it = m_playProblems.erase(it);
+            changed = true;
+        } else {
+            it->outdated |= gone;
+            ++it;
+        }
+    }
+    if (changed)
+        emit playProblemChanged();
+}
+
+void AppController::dismissPlayProblem()
+{
+    if (m_playProblemItem.isEmpty())
+        return;
+    const auto shown = m_playProblems.constFind(std::exchange(m_playProblemItem, {}));
+    if (shown != m_playProblems.cend() && shown->outdated)
+        m_playProblems.erase(shown);
+    emit playProblemChanged();
+}
+
+void AppController::retryPlay(const QString& requested)
+{
+    PlayAttempt again = m_playProblems.value(requested.isEmpty() ? m_playProblemItem : requested).attempt;
+    if (!requested.isEmpty()) {
+        // From the dialog it goes on with the same copies; from the page anew.
+        again.refusals.clear();
+    } else if (again.refusals.size() > 1 && playProblem().value(QStringLiteral("otherSource")).toMap().isEmpty()) {
+        // With every copy asked, the one that may answer differently now.
+        const auto refusals = again.refusals;
+        const auto refusal = std::find_if(refusals.crbegin(), refusals.crend(),
+            [](const PlayAttempt::Refusal& candidate) { return candidate.retry; });
+        if (refusal != refusals.crend()) {
+            again = *refusal->asked;
+            again.refusals = refusals;
+        }
+    }
+    startAttempt(std::move(again));
+}
+
+void AppController::playOtherSource()
+{
+    const RememberedProblem shown = m_playProblems.value(m_playProblemItem);
+    // The copy the button names, whatever ranking says by now.
+    const QString other
+        = shown.problem.value(QStringLiteral("otherSource")).toMap().value(QStringLiteral("itemId")).toString();
+    if (!other.isEmpty())
+        playCopy(other, shown.attempt);
+}
+
+void AppController::playCopy(const QString& itemId, PlayAttempt asked)
+{
+    asked.itemId = itemId;
+    asked.container = false;
+    asked.positionAsked = true;
+    asked.run = [this] { fetchPlayItem(); };
+    startAttempt(std::move(asked));
+}
+
+void AppController::keepPlayForSignIn()
+{
+    const QString accountId = playProblem().value(QStringLiteral("accountId")).toString();
+    auto refusals = m_playProblems.value(m_playProblemItem).attempt.refusals;
+    const auto expired = std::find_if(refusals.begin(), refusals.end(), [&](const PlayAttempt::Refusal& refusal) {
+        return m_provider->accountOf(refusal.itemId) == accountId
+            && refusal.issue.value(QStringLiteral("action")).toString() == QLatin1String("signIn");
+    });
+    if (expired == refusals.end())
+        return;
+    PlayAttempt waiting = *expired->asked;
+    // This copy will have a new answer to give.
+    refusals.erase(expired);
+    waiting.refusals = std::move(refusals);
+    waiting.stage = PlayAttempt::Stage::SigningIn;
+    setAttempt(std::move(waiting));
+}
+
+void AppController::playAfterSignIn(const QString& accountId, bool signedIn)
+{
+    if (!m_attempt || m_attempt->stage != PlayAttempt::Stage::SigningIn)
+        return;
+    // The first sign-in to end decides, whichever it was.
+    PlayAttempt waiting = *m_attempt;
+    setAttempt({});
+    if (signedIn && m_provider->accountOf(waiting.itemId) == accountId)
+        startAttempt(std::move(waiting));
+}
+
+} // namespace Spool

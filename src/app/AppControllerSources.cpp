@@ -72,14 +72,14 @@ void AppController::observeBuffering()
 void AppController::offerBetterSource(const QString& itemId)
 {
     const QStringList alternates = playbackAlternates();
-    if (alternates.size() < 2 || m_dismissedSourcePrompts.contains(alternates.constFirst()))
+    if (alternates.size() < 2 || m_offeredSourcePrompts.contains(alternates.constFirst()))
         return;
     qInfo() << "app: heavy buffering; looking for a better source";
     m_provider->noteHeavyBuffering(itemId);
-    Async::runScoped(
-        this, m_provider->sourceChoices(itemId),
-        [this, itemId](const std::vector<RankedSource>& ranked) {
-            if (m_activePlaybackItem.id != itemId || !m_player->sessionActive())
+    Async::runLatest(
+        this, m_provider->sourceChoices(itemId), m_playbackLoadGeneration, m_playbackLoadGeneration.current(),
+        [this, itemId, alternates](const std::vector<RankedSource>& ranked) {
+            if (m_activePlaybackItem.id != itemId || playbackAlternates() != alternates)
                 return;
             // The copy that stalled now ranks below every copy that should play.
             const auto index = SourceRanking::betterCopy(ranked, itemId);
@@ -91,6 +91,8 @@ void AppController::offerBetterSource(const QString& itemId)
             prompt.insert(QStringLiteral("message"),
                 better->quality.isEmpty() ? tr("Buffering a lot. Switch to %1?").arg(name)
                                           : tr("Buffering a lot. Switch to %1 (%2)?").arg(name, better->quality));
+            // Once for this title, whichever copy plays next.
+            m_offeredSourcePrompts.insert(alternates.constFirst());
             setBufferingPrompt(prompt);
         },
         [](const std::exception_ptr&) {}, "buffering source offer");
@@ -106,11 +108,6 @@ void AppController::acceptBufferingPrompt()
 
 void AppController::dismissBufferingPrompt()
 {
-    if (m_bufferingPrompt.isEmpty())
-        return;
-    // Not again for this title, whichever copy plays next.
-    const QStringList alternates = m_provider->alternatesOf(m_activePlaybackItem.id);
-    m_dismissedSourcePrompts.insert(alternates.value(0, m_activePlaybackItem.id));
     setBufferingPrompt({});
 }
 
@@ -130,15 +127,17 @@ void AppController::switchPlaybackSource(const QString& itemId)
     const SeriesTrackPreferences tracks = m_player->selectedTrackPreferences();
     const bool paused = m_player->paused();
     setBufferingPrompt({});
-    const auto generation = cancelPendingPlaybackRequests();
-    if (!m_playbackLoadGeneration.isCurrent(generation))
+    if (!beginAttempt({ .asker = PlayAttempt::Asker::Queue, .itemId = itemId, .local = true }))
         return;
-    setBusy(true, tr("Switching source…"));
+    // The copy that plays now is not let go before the other one is known.
+    m_attempt->playedId = current;
+    const auto generation = lookUp(tr("Switching source…"));
+    setStage(PlayAttempt::Stage::Starting);
     Async::runLatest(
         this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
         [this, current, positionTicks, runtimeTicks, tracks, paused](const MovieItem& details) {
-            if (m_activePlaybackItem.id != current || !m_player->sessionActive()) {
-                setBusy(false);
+            if (!playbackStarting() || m_activePlaybackItem.id != current || !m_player->sessionActive()) {
+                endAttempt();
                 return;
             }
             // Another cut of the film: the same moment, not the same second,
@@ -150,6 +149,7 @@ void AppController::switchPlaybackSource(const QString& itemId)
             if (queued)
                 m_playQueue->replaceCurrent(next);
             m_activePlaybackItem = next;
+            m_attempt->playedId = next.id;
             m_upNextPolicy = {};
             Async::runScoped(
                 this, startPlayback(next, paused, false, PlayStart::Fresh, {}, tracks), []() {},
@@ -162,15 +162,11 @@ void AppController::switchPlaybackSource(const QString& itemId)
                         m_provider->returnPlaybackTo(previous.id);
                         emit playbackSourcesChanged();
                     }
-                    playbackStartFailed(error);
+                    startFailed(error);
                 },
                 "playback source switch");
         },
-        [this](const std::exception_ptr& error) {
-            setBusy(false);
-            showFailure(exceptionMessage(error));
-        },
-        "playback source details");
+        [this](const std::exception_ptr& error) { startFailed(error); }, "playback source details");
 }
 
 } // namespace Spool

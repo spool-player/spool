@@ -415,7 +415,7 @@ void UpdateController::verifyPackage(quint64 verification, const QByteArray& dig
     if (digest != m_release.packageSha256) {
         QFile::remove(packagePath());
         fail(digest.isEmpty() ? QStringLiteral("The downloaded update could not be read back.")
-                              : QStringLiteral("The downloaded package failed its SHA-256 check and was discarded."));
+                              : QStringLiteral("The downloaded package did not match its checksum and was discarded."));
         return;
     }
 #if defined(SPOOL_WEBOS)

@@ -23,6 +23,7 @@ public:
     virtual bool enabled() const = 0;
 
     virtual void requestTogglePause() = 0;
+    virtual void requestPause(bool paused) = 0;
     virtual void requestSeek(double positionSeconds) = 0;
     virtual void requestRelativeSeek(double deltaSeconds) = 0;
     virtual void requestNextItem() = 0;
@@ -43,6 +44,9 @@ public:
     // An explicit Stop retires work already accepted for this playback, while
     // keeping group membership available for a later group play request.
     virtual void cancelPendingPlayback() = 0;
+    // Nothing plays here any more, for whatever reason: the group must neither
+    // go on waiting for this member nor wait for it again until it plays.
+    virtual void stopFollowing() = 0;
     virtual void joinGroup(const QString& groupId) = 0;
     virtual void leaveGroup() = 0;
 

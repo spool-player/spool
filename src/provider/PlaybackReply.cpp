@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace Spool {
 namespace {
@@ -68,7 +69,15 @@ std::optional<UserState> decodeUserState(const QVariant& value)
         if (!state.resumeTicks)
             return std::nullopt;
     }
-    if (!state.played && !state.favorite && !state.resumeTicks)
+    if (const QVariant count = map.value(QStringLiteral("unplayedCount")); count.isValid() && !count.isNull()) {
+        if (count.metaType().id() == QMetaType::QString)
+            return std::nullopt;
+        const auto parsed = ticks(count);
+        if (!parsed || *parsed > std::numeric_limits<int>::max())
+            return std::nullopt;
+        state.unplayedCount = static_cast<int>(*parsed);
+    }
+    if (!state.played && !state.favorite && !state.resumeTicks && !state.unplayedCount)
         return std::nullopt;
     return state;
 }

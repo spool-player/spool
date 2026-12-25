@@ -8,7 +8,9 @@
 #include "media/MediaTypes.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDeadlineTimer>
+#include <QHttpHeaders>
 #include <QJSValueIterator>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -640,6 +642,10 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
                 m_networkCause = nullptr;
             return rejectWith(engine, call->reject, "network_error");
         }
+        // A cache on the way repeats the date of an older answer.
+        const auto date = reply->headers().dateTimeValue("date");
+        if (date && m_access->serverClock && !reply->hasRawHeader("age"))
+            *m_access->serverClock = date->toMSecsSinceEpoch() - QDateTime::currentMSecsSinceEpoch();
         QJSValue response = engine->newObject();
         response.setProperty(QStringLiteral("status"), status);
         response.setProperty(QStringLiteral("body"), QString::fromUtf8(*buffer));

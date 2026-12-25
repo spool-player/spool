@@ -33,12 +33,12 @@ QString platformPlaybackBackendName(bool)
 #endif
 }
 
-bool configurePlatformMpvSurface(mpv_handle *, NativeAppWindow&, bool, bool, QString&)
+bool configurePlatformMpvSurface(MpvCore&, NativeAppWindow&, bool, bool, QString&)
 {
     return true;
 }
 
-bool attachPlatformMpvSurface(mpv_handle *handle, bool needsVideoSurface, bool, QObject& context,
+bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVideoSurface, bool, QObject& context,
     std::function<void(const QString&)> errorHandler, QString& errorMessage)
 {
     if (!needsVideoSurface)
@@ -52,7 +52,7 @@ bool attachPlatformMpvSurface(mpv_handle *handle, bool needsVideoSurface, bool, 
     QObject::disconnect(g_renderErrorConnection);
     g_renderErrorConnection = QObject::connect(videoItem, &MpvVideoItem::renderError, &context,
         [errorHandler = std::move(errorHandler)](const QString& message) { errorHandler(message); });
-    videoItem->setMpvHandle(handle);
+    videoItem->setMpvHandle(core);
     return true;
 }
 
@@ -77,17 +77,15 @@ void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool, QObject *context,
     });
 }
 
-bool releasePlatformMpvSurface(bool)
+void releasePlatformMpvSurface(bool)
 {
-    auto *videoItem = MpvVideoItem::instance();
-    if (!videoItem)
-        return true;
-    return videoItem->releaseMpvHandle();
+    if (auto *videoItem = MpvVideoItem::instance())
+        videoItem->releaseMpvHandle();
 }
 
-QString platformPreparingStatus(bool needsVideoSurface, bool)
+bool platformVideoSurfaceThere()
 {
-    return needsVideoSurface ? QStringLiteral("Preparing libmpv...") : QStringLiteral("Preparing audio...");
+    return true;
 }
 
 bool applyPlatformSubtitlePreload(mpv_handle *, const PlaybackSession&, const QString&, QString&)

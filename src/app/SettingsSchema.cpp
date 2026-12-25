@@ -354,10 +354,11 @@ namespace {
         static const QStringList keys { QStringLiteral("i18n/locale"), QStringLiteral("theme/accent"),
             QStringLiteral("theme/reducedMotion"), QStringLiteral("theme/technicalMetadata"),
             QStringLiteral("audio/language"), QStringLiteral("audio/trackMode"),
-            QStringLiteral("playback/rememberSeriesAudioTrack"), QString::fromLatin1(kAutoAdvanceEpisodesKey),
-            QString::fromLatin1(AudioFilters::ProfileKey), QStringLiteral("playback/autoSkipIntro"),
-            QStringLiteral("playback/autoSkipCredits"), QStringLiteral("playback/preferRemux"),
-            QStringLiteral("subtitles/language"), QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
+            QStringLiteral("playback/volumeLevelling"), QStringLiteral("playback/rememberSeriesAudioTrack"),
+            QString::fromLatin1(kAutoAdvanceEpisodesKey), QString::fromLatin1(AudioFilters::ProfileKey),
+            QStringLiteral("playback/autoSkipIntro"), QStringLiteral("playback/autoSkipCredits"),
+            QStringLiteral("playback/preferRemux"), QStringLiteral("subtitles/language"),
+            QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
             QStringLiteral("subtitles/scalePercent"), QStringLiteral("subtitles/verticalPositionPercent"),
             QStringLiteral("subtitles/alwaysOverridePositionAndSize"), QStringLiteral("subtitles/allowInBlackBars"),
             QStringLiteral("subtitles/overrideTextColor"), QStringLiteral("subtitles/textColor"),
@@ -406,7 +407,8 @@ namespace {
             QStringLiteral("playback/streamingReceiveWindowMode"),
             QStringLiteral("playback/maxExtraStreamingMemoryMiB"),
             // Tied to this device's receiver and storage, but kept with it in sync.
-            QStringLiteral("playback/audioPassthrough"), QStringLiteral("downloads/enabled") };
+            QStringLiteral("playback/audioPassthrough"), QStringLiteral("downloads/enabled"),
+            QStringLiteral("downloads/onMobileData") };
         return keys;
     }
 
@@ -578,6 +580,9 @@ const QVector<SettingSpec>& settingSpecs()
                 .onWebOS()
                 .advanced()
                 .whenSetTo("settings/audioOutputMode", "alsa"),
+            toggleSpec("playback/volumeLevelling", "Playback", "Volume levelling",
+                "Plays music at an even volume using loudness data from the server or the file.", true,
+                SettingTarget::VolumeLevelling),
             selectSpec("playback/audioPassthrough", "Playback", "Audio passthrough",
                 "Sends surround soundtracks to an AV receiver or soundbar undecoded. Leave off unless one is "
                 "connected over HDMI or optical",
@@ -832,6 +837,9 @@ const QVector<SettingSpec>& settingSpecs()
                 "For a USB drive plugged into this TV. Off by default because the TV's own storage is small", false,
                 SettingTarget::External)
                 .onWebOS(),
+            toggleSpec("downloads/onMobileData", "Downloads", "Download on mobile data",
+                "Also on a hotspot or other Wi-Fi with a data limit. When off, downloads wait", false,
+                SettingTarget::External),
             pageSpec("action/downloads", "Downloads", "Downloads", "Manage downloads and play saved files offline",
                 SettingType::Action),
             pageSpec("action/downloadDestination", "Downloads", "Download folder", "Applies only to new downloads",

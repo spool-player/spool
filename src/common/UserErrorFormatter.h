@@ -8,29 +8,40 @@ namespace Spool {
 // Pure boundary policy: no network, QObject, clock, or logging side effects.
 class UserErrorFormatter final {
 public:
-    enum class Context { General, Playback, Update };
-    // The class of a problem, as diagnostics count it. Names are stable report values.
-    enum class Category {
+    enum class Context { General, Playback, Update, Download };
+    // What kind of failure a code or message describes, whatever words the
+    // server or provider used for it.
+    enum class Family {
+        Permission,
+        SignIn,
+        OriginDenied,
+        Certificate,
         Timeout,
         Unreachable,
-        Tls,
-        SignInExpired,
-        Permission,
-        OriginDenied,
         BadRequest,
-        MediaUnavailable,
-        Playback,
+        NotFound,
+        Track,
+        Media,
         UpdateCheck,
-        UpdateInstall,
+        Update,
         Other,
     };
-    static constexpr int CategoryCount = int(Category::Other) + 1;
+    static constexpr int FamilyCount = int(Family::Other) + 1;
     static constexpr qsizetype MaximumLength = 180;
     static QString format(const QString& detail, Context context = Context::General);
-    // The class format() chose its sentence by; text it does not recognise
-    // falls back on the context: playback, update_install or other.
-    static Category category(const QString& detail, Context context = Context::General);
-    static QString categoryName(Category category);
+    // The family format() chose its sentence by; words it does not recognise
+    // fall back on the context: Media, Update or Other.
+    static Family classify(const QString& detail, Context context = Context::General);
+    // Whether the same request may still succeed later: the server was away, busy
+    // or asks for a new sign-in, rather than lacking the item or refusing it.
+    static bool mayPass(const QString& detail);
+    // Stable names, as diagnostics count the families in a report.
+    static QString familyName(Family family);
+    // A short sentence a person can read as it stands, safe to show.
+    static bool readable(const QString& text);
+    // Nothing but words, short numbers, times and versions: no host, address,
+    // path or token has that form.
+    static bool plainWords(const QString& text);
 };
 
 // Apply only to background problems. Explicit user actions can retry immediately.

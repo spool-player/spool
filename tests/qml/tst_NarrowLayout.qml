@@ -33,7 +33,7 @@ TestCase {
         property bool seekable: false
         property bool paused: false
         property bool seeking: false
-        property bool buffering: false
+        property bool bufferingShown: false
         property bool fileLoaded: true
         property bool backAllowed: true
         property bool muted: false
@@ -175,6 +175,7 @@ TestCase {
                                   })
         property string upNextEpisodeCode: ""
         property real upNextProgress: 0
+        property bool upNextHasCredits: false
         property real upNextRemainingSeconds: 0
         property string playingItemId: "acct:item-1"
         property var bufferingPrompt: ({})

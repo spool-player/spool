@@ -77,7 +77,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
     // A queue filled by starting the middle of a season, which is the case
     // the whole outline exists for.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         PlayQueueOutlineModel *outline = queue.outline();
         require(outline != nullptr, "the queue should own an outline");
 
@@ -93,11 +93,19 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
         require(kindAt(*outline, 3) == QStringLiteral("group"), "the tail should fold");
         require(countAt(*outline, 3) == 19, "the tail group should stand for 19 episodes");
         require(labelAt(*outline, 3) == QStringLiteral("19 more episodes"), "tail label should count forward");
+
+        // Watching along marks and moves rows all the time.
+        int rebuilt = 0;
+        int updated = 0;
+        QObject::connect(outline, &PlayQueueOutlineModel::outlineChanged, [&] { ++rebuilt; });
+        QObject::connect(outline, &QAbstractItemModel::dataChanged, [&] { ++updated; });
+        queue.applyUserState(QStringLiteral("sev-s3e1"), { .played = true, .favorite = true });
+        require(updated == 1 && rebuilt == 0, "what the viewer does with a row updates it and folds nothing anew");
     }
 
     // Multi-episode items inside a folded group span to the last item's ending episode number.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         PlayQueueOutlineModel *outline = queue.outline();
         std::vector<MovieItem> items;
         MovieItem first = episode(QStringLiteral("sev"), 1, 1);
@@ -118,7 +126,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
 
     // Playing further in gives a group on each side.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         PlayQueueOutlineModel *outline = queue.outline();
         require(queue.playNow(season(QStringLiteral("sev"), 3, 22), 10), "queue should accept a season");
 
@@ -136,7 +144,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
     // A short run is not worth folding: the group row would replace about as
     // many rows as it hides.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         require(queue.playNow(season(QStringLiteral("sev"), 1, 3), 0), "queue should accept a short season");
         require(queue.outline()->count() == 3, "a run under the minimum should stay open");
     }
@@ -144,7 +152,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
     // Opening a group shows its members without losing the band that opened
     // it, and closing it puts them back.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         PlayQueueOutlineModel *outline = queue.outline();
         require(queue.playNow(season(QStringLiteral("sev"), 3, 22), 1), "queue should accept a season");
         require(outline->isGroup(3), "row 3 should draw a group");
@@ -162,7 +170,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
     // An opened group stays open as the cursor advances, even though the
     // split that produced it has moved along by one.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         PlayQueueOutlineModel *outline = queue.outline();
         require(queue.playNow(season(QStringLiteral("sev"), 3, 22), 1), "queue should accept a season");
         require(outline->toggleGroup(3), "the tail group should open");
@@ -174,7 +182,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
 
     // Rows the user queued are never folded, even mid-run of the same series.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         PlayQueueOutlineModel *outline = queue.outline();
         require(queue.playNow(season(QStringLiteral("sev"), 3, 22), 1), "queue should accept a season");
         require(queue.playNext(episode(QStringLiteral("sev"), 3, 99)), "an episode should queue next");
@@ -196,7 +204,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
     // A run the playing row is nowhere near names itself rather than counting
     // from a cursor that is not in it.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         PlayQueueOutlineModel *outline = queue.outline();
         require(queue.playNow(season(QStringLiteral("sev"), 3, 6), 1), "queue should accept a season");
         require(queue.addToQueue(season(QStringLiteral("other"), 2, 8), false), "a second series should queue");
@@ -214,7 +222,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
     // Two automatically filled series in a row fold separately, and the one
     // without the cursor describes itself by name.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         PlayQueueOutlineModel *outline = queue.outline();
         std::vector<MovieItem> mixed = season(QStringLiteral("sev"), 3, 6);
         const std::vector<MovieItem> second = season(QStringLiteral("other"), 2, 8);
@@ -232,7 +240,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
 
     // Movies and other one-off rows are never part of a run.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         PlayQueueOutlineModel *outline = queue.outline();
         std::vector<MovieItem> mixed = season(QStringLiteral("sev"), 3, 6);
         mixed.insert(mixed.begin() + 3, movie(QStringLiteral("blade-runner")));
@@ -246,7 +254,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
 
     // Mapping both ways, including for a row that is folded out of sight.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         PlayQueueOutlineModel *outline = queue.outline();
         require(queue.playNow(season(QStringLiteral("sev"), 3, 22), 1), "queue should accept a season");
 
@@ -265,7 +273,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
     // Reordering through the outline moves the underlying rows and the
     // outline follows, rather than going stale.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         PlayQueueOutlineModel *outline = queue.outline();
         std::vector<MovieItem> mixed = season(QStringLiteral("sev"), 3, 6);
         mixed.push_back(movie(QStringLiteral("arrival")));
@@ -279,7 +287,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
 
     // A whole folded block moves as one.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         std::vector<MovieItem> mixed = season(QStringLiteral("sev"), 3, 6);
         mixed.push_back(movie(QStringLiteral("arrival")));
         require(queue.playNow(mixed, 0), "queue should accept the mixture");
@@ -296,7 +304,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
 
     // Provenance survives the edits that shuffle rows around.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         require(queue.playNow(season(QStringLiteral("sev"), 3, 6), 0), "queue should accept a season");
         require(!queue.isUserQueued(0), "an automatically filled row is not user queued");
         require(queue.playNext(movie(QStringLiteral("arrival"))), "a film should queue next");
@@ -312,7 +320,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
 
     // Queueing a season next keeps its order rather than reversing it.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         require(queue.playNow(season(QStringLiteral("sev"), 3, 4), 0), "queue should accept a season");
         require(queue.addToQueue(season(QStringLiteral("other"), 1, 3), true), "a season should queue next");
         require(queue.get(1).value(QStringLiteral("movieId")).toString() == QStringLiteral("other-s1e1"),
@@ -324,7 +332,7 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
 
     // An empty queue accepts a bulk add by starting playback on it.
     {
-        PlayQueueController queue;
+        PlayQueueController queue(nullptr);
         require(queue.addToQueue(season(QStringLiteral("sev"), 1, 3), false), "a bulk add should start an empty queue");
         require(queue.count() == 3, "every episode should arrive");
         require(queue.currentIndex() == 0, "and the first should be current");

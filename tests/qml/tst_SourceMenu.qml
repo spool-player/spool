@@ -57,6 +57,13 @@ TestCase {
     }
 
     QtObject {
+        id: downloads
+        property bool supported: false
+        property bool enabled: false
+        property var jobs: []
+    }
+
+    QtObject {
         id: app
         property bool busy: false
         property string busyText: ""
@@ -66,6 +73,7 @@ TestCase {
                                   })
         property string upNextEpisodeCode: ""
         property real upNextProgress: 0
+        property bool upNextHasCredits: false
         property string playingItemId: "den:film"
         property var bufferingPrompt: ({})
         property real upNextRemainingSeconds: 0
@@ -196,8 +204,6 @@ TestCase {
 
     QtObject {
         id: itemState
-        signal favoriteChanged(string itemId, bool favorite)
-        signal playedChanged(string itemId, bool played)
         function setFavorite() {
         }
         function setPlayed() {
@@ -237,6 +243,7 @@ TestCase {
 
     function initTestCase() {
         SurfaceFixture.install("Sources", sources)
+        SurfaceFixture.install("Downloads", downloads)
         SurfaceFixture.install("App", app)
         SurfaceFixture.install("Content", content)
         SurfaceFixture.install("Browse", browse)

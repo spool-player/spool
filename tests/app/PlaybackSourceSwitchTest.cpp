@@ -36,6 +36,10 @@ struct PlaybackSourceSwitchTestAccess {
     {
         app.handleRemoteCommand(account, command);
     }
+    static void forgetOffers(AppController& app)
+    {
+        app.m_offeredSourcePrompts.clear();
+    }
 };
 } // namespace Spool
 
@@ -104,6 +108,8 @@ export function createSource(configuration, host) {
     const log = [];
     let runtime = '1000000000';
     let failing = false;
+    let detailsWait = false;
+    const waitingDetails = [];
     let headers = {};
     // How this server answers a play, when a test sets it: the method, whether
     // a title (`bare`) or the episode list (`unlisted`) leaves its streams out,
@@ -112,16 +118,18 @@ export function createSource(configuration, host) {
     // whether a subtitle file comes with it (`text`), the quality it refuses
     // (`badQuality`) or sends a broken stream for (`brokenQuality`), whether it
     // draws a subtitle unasked or `always` (`draws`), whether its answer leaves
-    // the streams out (`unnamed`), and whether the original with every track
-    // inside can be played (`original`).
+    // the streams out (`unnamed`), whether the original with every track inside
+    // can be played (`original`), and how the film marks its picture subtitle
+    // (`marks`: default or forced).
     let mode = {};
     let holding = false;
     let held = [];
     const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
         runtimeTicks: runtime,
         variants: [{id: 'file', streams: [{index: 0, type: 'Video', codec: configuration.codec, height: 1080}]}]});
-    const listedStreams = () => mode.text
-        ? sourceStreams.concat(Object.assign({url: configuration.text}, textFile)) : sourceStreams;
+    const listedStreams = () => sourceStreams
+        .map(stream => stream.index === 3 && mode.marks ? Object.assign({[mode.marks]: true}, stream) : stream)
+        .concat(mode.text ? [Object.assign({url: configuration.text}, textFile)] : []);
     const episode = (id, listed) => ({id: id, title: id, type: 'Episode', seriesId: 'series', season: 1,
         episode: id === 'episode' ? 1 : 2, runtimeTicks: runtime,
         variants: listed ? [{id: 'file', streams: listedStreams()}] : []});
@@ -140,7 +148,16 @@ export function createSource(configuration, host) {
         describe() { return {capabilities: {search: true, reporting: true}}; },
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
         search() { return {items: [film()], exhausted: true}; },
-        details(args) { return {item: args.itemId.startsWith('episode') ? episode(args.itemId, !mode.bare) : film()}; },
+        details(args) {
+            const item = args.itemId.startsWith('episode') ? episode(args.itemId, !mode.bare) : film();
+            return detailsWait ? new Promise(done => waitingDetails.push(() => done({item: item}))) : {item: item};
+        },
+        items(args) { return {items: args.ids.map(id => episode(id, true)), exhausted: true}; },
+        holdDetails(args) {
+            detailsWait = Boolean(args.holding);
+            if (!detailsWait) waitingDetails.splice(0).forEach(done => done());
+            return {held: waitingDetails.length};
+        },
         episodes() { return {items: ['episode', 'episode2'].map(id => episode(id, !mode.unlisted)), exhausted: true}; },
         setAnswer(args) { mode = args; return {}; },
         hold(args) { holding = args.holding; if (!holding) held.splice(0).forEach(done => done()); return {}; },
@@ -206,8 +223,15 @@ export function createSource(configuration, host) {
         require(config.open(QIODevice::WriteOnly) && config.write("ao=null\nloop-file=inf\n") > 0,
             "silent mpv config writes");
         config.close();
-        player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
+        useOwnMpvConfig(true);
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+    }
+
+    // With one, Spool leaves it to mpv which subtitle comes on by itself.
+    void useOwnMpvConfig(bool own)
+    {
+        player->setMpvConfigPolicy(own ? MpvConfigPolicy { MpvConfigPolicy::Mode::Custom, directory.path() }
+                                       : MpvConfigPolicy { MpvConfigPolicy::Mode::Disabled, {} });
     }
 
     void configure(const QString& account, const char *method, const QVariantMap& arguments)
@@ -420,7 +444,7 @@ void rememberedTracks(Fixture& f)
 // A track the server refuses is not remembered, and never stops an episode.
 void refusedTracks(Fixture& f)
 {
-    const QString sorry = QStringLiteral("Japanese audio is not available here");
+    const QString sorry = QStringLiteral("The server could not send that audio or subtitle track.");
     Converted c(f);
     c.play(c.episode);
     c.resolvedWith(c.none, c.none, "the first episode plays");
@@ -428,6 +452,7 @@ void refusedTracks(Fixture& f)
     f.player->selectAudio(kJapanese);
     c.resolvedWith(4, -1, "Japanese is asked for");
     require(f.player->selectedAudioIndex() == kEnglish, "and refused: English plays on");
+    require(c.said == QStringList { sorry }, "and the viewer is told");
     c.said.clear();
     f.player->selectAudio(kJapanese);
     c.resolvedWith(4, -1, "a refused track can be tried again");
@@ -583,7 +608,7 @@ void subtitlesAfterOneInThePicture(Fixture& f)
         require(f.player->selectedSubtitleIndex() == (silent ? -1 : kPicture), "it is ticked once it is confirmed");
         f.player->selectSubtitle(kText);
         c.resolvedWith(silent ? c.none : QVariant(1), 5, "a text subtitle first needs a stream without the drawn one");
-        require(f.player->selectedSubtitleIndex() == kText && f.player->subtitlesEnabled(), "and then shows");
+        require(f.player->selectedSubtitleIndex() == kText, "and then shows");
         f.player->selectSubtitle(0);
         c.nothingResolves("Off hides a subtitle file at once");
         require(f.player->selectedSubtitleIndex() == 0, "and is ticked");
@@ -678,7 +703,7 @@ void fallbackAfterARefusal(Fixture& f)
             c.answer({ { QStringLiteral("text"), true }, { QStringLiteral("draws"), true },
                 { QStringLiteral("refuse"), textRefused ? QVariantList { 2, 5 } : QVariantList { 2 } } });
             if (reconnect) {
-                emit f.player->playbackInterrupted(c.episode, 20'000'000, true, std::nullopt);
+                emit f.player->playbackInterrupted(c.episode, 20'000'000, true, std::nullopt, false);
             } else {
                 c.stop();
                 c.play(c.next);
@@ -686,8 +711,7 @@ void fallbackAfterARefusal(Fixture& f)
             c.resolvedWith(
                 1, 5, "after the refusal and a stream without a choice, the text asks for one of its own", 3);
             require(f.player->selectedAudioIndex() == kEnglish
-                    && f.player->selectedSubtitleIndex() == (textRefused ? kPicture : kText)
-                    && f.player->subtitlesEnabled() != textRefused,
+                    && f.player->selectedSubtitleIndex() == (textRefused ? kPicture : kText),
                 "one subtitle shows: the text, or the drawn one when the text is refused too");
             c.nothingResolves("and that was the last request");
         }
@@ -706,7 +730,7 @@ void discoveryEnds(Fixture& f)
     c.play(c.episode);
     c.asked(2, "Off is asked for once more");
     // Without streams it passes for a video, which this test cannot show.
-    waitUntil([&] { return !f.app->playbackRetryMessage().isEmpty(); }, "and then the answer goes to the player");
+    waitUntil([&] { return !f.app->playProblem().isEmpty(); }, "and then the answer goes to the player");
     c.nothingResolves("without a third request");
 }
 
@@ -757,36 +781,116 @@ void choicesWhileSomethingFails(Fixture& f)
             "and the chosen audio plays");
     }
 
-    // Try again repeats what was asked for, a choice from another device included.
-    Converted c(f);
-    c.hold(true);
-    f.app->playItemIdFrom(c.episode, 200'000'000, 0);
-    c.asked(1, "a film is asked for");
-    Access::remote(*f.app, f.first,
-        { { QStringLiteral("command"), QStringLiteral("audioTrack") }, { QStringLiteral("index"), 4 } });
-    f.configure(f.first, "failResolves", { { QStringLiteral("failing"), true } });
-    c.hold(false);
-    c.asked(1, "and again with the audio chosen meanwhile");
-    waitUntil([&] { return !f.app->playbackRetryMessage().isEmpty(); }, "a film that does not start offers Try again");
-    f.configure(f.first, "failResolves", { { QStringLiteral("failing"), false } });
-    c.catchUp();
-    f.app->retryPlayback();
-    const QVariantMap again = c.resolvedWith(4, c.none, "Try again asks for the chosen audio");
-    require(again.value(QStringLiteral("positionTicks")).toString() == QStringLiteral("200000000")
-            && f.player->selectedAudioIndex() == kJapanese,
-        "at the position it was to start from");
-    c.stop();
+    // Try again repeats what was asked for, a choice from another device
+    // included: in the dialog of a press, and in the player after any other start.
+    for (const bool pressed : { true, false }) {
+        Converted c(f);
+        const auto failed
+            = [&] { return pressed ? !f.app->playProblem().isEmpty() : !f.app->playbackRetryMessage().isEmpty(); };
+        const auto tryAgain = [&] { pressed ? f.app->retryPlay() : f.app->retryPlayback(); };
+        const auto start = [&](qint64 position) {
+            if (pressed)
+                return f.app->playItemIdFrom(c.episode, position, 0);
+            Access::remote(*f.app, f.first,
+                { { QStringLiteral("command"), QStringLiteral("play") },
+                    { QStringLiteral("itemIds"), QStringList { QStringLiteral("episode") } },
+                    { QStringLiteral("positionTicks"), position } });
+        };
+        c.hold(true);
+        start(200'000'000);
+        c.asked(1, "a film is asked for");
+        Access::remote(*f.app, f.first,
+            { { QStringLiteral("command"), QStringLiteral("audioTrack") }, { QStringLiteral("index"), 4 } });
+        f.configure(f.first, "failResolves", { { QStringLiteral("failing"), true } });
+        c.hold(false);
+        c.asked(1, "and again with the audio chosen meanwhile");
+        waitUntil(failed, "a film that does not start offers Try again");
+        f.configure(f.first, "failResolves", { { QStringLiteral("failing"), false } });
+        c.catchUp();
+        tryAgain();
+        // The dialog also carries the tracks this film last played with.
+        const QVariantMap again
+            = c.resolvedWith(4, pressed ? QVariant(-1) : c.none, "Try again asks for the chosen audio");
+        require(again.value(QStringLiteral("positionTicks")).toString() == QStringLiteral("200000000")
+                && f.player->selectedAudioIndex() == kJapanese,
+            "at the position it was to start from");
+        c.stop();
+        if (pressed)
+            continue;
 
-    // The same film again: what it played last time is not this start's.
-    f.database.saveSeriesTrackPreference(
-        { f.first, f.hub->scoped(f.first, QStringLiteral("series")) }, TrackKind::Audio, {});
-    f.configure(f.first, "failResolves", { { QStringLiteral("failing"), true } });
-    c.play(c.episode);
-    waitUntil([&] { return !f.app->playbackRetryMessage().isEmpty(); }, "a second play fails to start");
-    f.configure(f.first, "failResolves", { { QStringLiteral("failing"), false } });
-    c.catchUp();
-    f.app->retryPlayback();
-    c.resolvedWith(c.none, c.none, "Try again starts it as a first play would");
+        // The same film again: what it played last time is not this start's.
+        f.database.saveSeriesTrackPreference(
+            { f.first, f.hub->scoped(f.first, QStringLiteral("series")) }, TrackKind::Audio, {});
+        f.configure(f.first, "failResolves", { { QStringLiteral("failing"), true } });
+        start(0);
+        waitUntil(failed, "a second play fails to start");
+        f.configure(f.first, "failResolves", { { QStringLiteral("failing"), false } });
+        c.catchUp();
+        tryAgain();
+        c.resolvedWith(c.none, c.none, "Try again starts it as a first play would");
+    }
+}
+
+// The film marks a subtitle to come on by itself. In a converted stream only
+// the server can show it: it is asked, but nobody chose anything to remember.
+void markedSubtitles(Fixture& f)
+{
+    f.useOwnMpvConfig(false);
+    const auto marks
+        = [](const char *mark) { return QVariantMap { { QStringLiteral("marks"), QLatin1String(mark) } }; };
+    {
+        Converted c(f);
+        c.play(c.next);
+        c.resolvedWith(c.none, c.none, "without a mark no subtitle is asked for");
+        c.stop();
+        c.answer(marks("default"));
+        c.play(c.episode);
+        c.resolvedWith(c.none, 3, "a subtitle marked default comes with the first request");
+        require(f.player->selectedSubtitleIndex() == kPicture, "and is ticked");
+        f.app->selectStreamingQuality(2'500'000, 720);
+        c.resolvedWith(1, 3, "another quality keeps it");
+        c.stop();
+        c.answer();
+        c.play(c.next);
+        c.resolvedWith(c.none, c.none, "an episode without a mark is not asked for one: nothing was remembered");
+        require(f.player->selectedSubtitleIndex() == 0, "and shows none");
+        c.stop();
+
+        c.answer(marks("default"));
+        c.play(c.episode);
+        c.resolvedWith(c.none, 3, "the mark counts again");
+        f.player->selectSubtitle(0);
+        c.resolvedWith(1, -1, "Off is a choice");
+        c.stop();
+        c.play(c.next);
+        c.resolvedWith(c.none, -1, "which is remembered and wins over the mark");
+    }
+    // Which forced subtitle helps depends on the sound, which the answer names.
+    SubtitlePreferences forced;
+    forced.mode = QStringLiteral("OnlyForced");
+    f.player->setSubtitlePreferences(forced);
+    {
+        Converted c(f);
+        c.answer(marks("forced"));
+        c.play(c.episode);
+        c.resolvedWith(c.none, 3, "a forced subtitle in the language of the sound is asked for", 2);
+        require(f.player->selectedSubtitleIndex() == kPicture, "and is ticked");
+        c.stop();
+        f.player->setSubtitlePreferences({});
+        c.answer();
+        c.play(c.next);
+        c.resolvedWith(c.none, c.none, "and not remembered");
+        c.stop();
+
+        // A server that refuses it is asked once, and says so once.
+        c.said.clear();
+        c.answer({ { QStringLiteral("marks"), QStringLiteral("default") },
+            { QStringLiteral("refuse"), QVariantList { 3 } } });
+        c.play(c.episode);
+        c.resolvedWith(c.none, c.none, "without the subtitle the film still plays", 2);
+        require(c.said.size() == 1, "and the viewer is told once");
+    }
+    f.useOwnMpvConfig(true);
 }
 
 // Another device may choose before the film has loaded.
@@ -842,14 +946,47 @@ SPOOL_TEST_MAIN("playback-source-switch")
     // Resuming from another copy's progress starts this copy at the same
     // point of its own length: 4 s into a 50 s cut is 8 s into this 100 s one.
     constexpr qint64 second = 10'000'000;
+    // The old file stays loaded until the new one has an answer.
+    bool closed = false;
+    QObject::connect(f.player.get(), &PlayerController::playbackStateChanged, f.app.get(),
+        [&] { closed = closed || !f.player->fileLoaded(); });
+    bool again = false;
+    const auto pressing = QObject::connect(f.player.get(), &PlayerController::playbackStateChanged, f.app.get(), [&] {
+        if (again || !f.player->fileLoaded())
+            return;
+        again = true;
+        closed = false;
+        require(!f.player->playbackStarted() && f.app->playbackStarting(), "the file is open and shows nothing yet");
+        f.app->playItemIdFrom(a, 4 * second, 50 * second);
+        require(f.app->startingPlayItemId() == a, "Play on a title that ran dry before its first picture starts it");
+        f.app->playItemIdFrom(a, 4 * second, 50 * second);
+    });
     f.app->playItemIdFrom(a, 4 * second, 50 * second);
-    waitUntil([&] { return f.player->fileLoaded() || !f.player->errorText().isEmpty(); }, "the first copy loads");
+    waitUntil([&] { return again && closed && (f.player->fileLoaded() || !f.player->errorText().isEmpty()); },
+        "the first copy loads, from a new stream");
+    QObject::disconnect(pressing);
+    require(f.resolves(f.first).size() == 2, "and one alone, however often it is pressed");
     require(f.player->fileLoaded() && f.app->playingItemId() == a, qPrintable(f.player->errorText()));
     require(f.resolves(f.first).constLast().toMap().value(QStringLiteral("positionTicks")).toString().toLongLong()
             == 8 * second,
         "a copy chosen on details resumes from the progress the page showed, scaled to its length");
     require(f.app->playbackAlternates() == f.hub->alternatesOf(a), "the player offers both copies");
 
+    // A lookup started for an earlier playback has nothing to say about this one.
+    int offers = 0;
+    const auto counting
+        = QObject::connect(f.app.get(), &AppController::bufferingPromptChanged, f.app.get(), [&] { ++offers; });
+    f.configure(f.second, "holdDetails", { { QStringLiteral("holding"), true } });
+    Access::heavyBuffering(*f.app);
+    const qsizetype plays = f.resolves(f.first).size();
+    closed = false;
+    f.app->playItemIdFrom(a, 4 * second, 50 * second);
+    waitUntil([&] { return closed && f.player->fileLoaded(); }, "the film starts again");
+    require(f.resolves(f.first).size() == plays + 1, "with one new stream");
+    f.configure(f.second, "holdDetails", { { QStringLiteral("holding"), false } });
+    turn(200);
+    require(offers == 0, "no offer from before the restart");
+    QObject::disconnect(counting);
     // The offer needs a copy that should play better than the one buffering.
     // Each copy's details are fetched first, so each offer is decided at once.
     QCoro::waitFor(f.hub->sourceChoices(a));
@@ -873,9 +1010,15 @@ SPOOL_TEST_MAIN("playback-source-switch")
 
     // A switch that fails to start leaves everything on the copy still playing.
     f.configure(f.second, "failResolves", { { QStringLiteral("failing"), true } });
-    f.app->switchPlaybackSource(b);
+    Access::forgetOffers(*f.app);
+    Access::heavyBuffering(*f.app);
+    waitUntil([&] { return !f.app->bufferingPrompt().isEmpty(); }, "another film gets its own offer");
+    f.app->acceptBufferingPrompt();
     waitUntil([&] { return !f.resolves(f.second).isEmpty() && !f.app->property("busy").toBool(); },
         "the failed switch finishes");
+    Access::heavyBuffering(*f.app);
+    turn(50);
+    require(f.app->bufferingPrompt().isEmpty(), "an accepted offer is not made again for the same film either");
     require(f.player->sessionActive() && f.app->playbackRetryMessage().isEmpty(),
         "a failed source switch cannot offer to restart the original copy");
     // Quality settings are read for the account playback requests go to.
@@ -995,6 +1138,7 @@ SPOOL_TEST_MAIN("playback-source-switch")
     discoveryEnds(f);
     positionAtTheHandover(f);
     choicesWhileSomethingFails(f);
+    markedSubtitles(f);
     remoteChoiceBeforeLoading(f);
 
     std::cout << "playback-source-switch: offer, dismissal and a switch at the same position passed\n";

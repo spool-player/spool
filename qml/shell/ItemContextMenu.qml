@@ -11,14 +11,16 @@ FocusScope {
     id: root
     objectName: libraryContext ? "libraryContextMenu" : "itemContextMenu"
 
-    property var item: ({})
+    // The opened item as it is now, or what the caller had where that is no item yet.
+    readonly property var item: ItemState.menuItem.movieId ? ItemState.menuItem : openedItem
+    property var openedItem: ({})
     property var anchorItem: null
     property var context: ({})
     property var shell
-    property int menuIndex: 0
+    property alias menuIndex: menuList.currentIndex
     property var menuOptions: []
-    property bool favoriteState: Boolean(item && item.favorite)
-    property bool playedState: Boolean(item && item.played)
+    readonly property bool favoriteState: Boolean(item.favorite)
+    readonly property bool playedState: Boolean(item.played)
     property bool opened: false
     property bool backdropDismissArmed: false
     property int actionsRequest: -1
@@ -60,16 +62,15 @@ FocusScope {
     visible: opened
     focus: opened
 
+    // Later in the turn, once everything that is worked out from the item is.
+    onItemChanged: Qt.callLater(refreshMenu)
+
     Connections {
         target: ItemState
-        enabled: root.opened
-        function onFavoriteChanged(changedItemId, favorite) {
-            if (root.itemId === changedItemId)
-                root.favoriteState = favorite
-        }
-        function onPlayedChanged(changedItemId, played) {
-            if (root.itemId === changedItemId)
-                root.playedState = played
+        enabled: root.opened && !root.libraryContext
+        function onMenuItemChanged() {
+            if (!ItemState.menuItem.movieId)
+                root.closeMenu()
         }
     }
 
@@ -78,14 +79,10 @@ FocusScope {
         function onItemActionsReady(requestId, actions, problem) {
             if (!root.opened || requestId !== root.actionsRequest)
                 return
-            const selected = root.menuOptions[root.menuIndex]
             root.providerActions = actions
             root.actionsLoading = false
             root.actionsProblem = problem
-            root.rebuildMenu()
-            const index = selected ? root.menuOptions.findIndex(option => option.action === selected.action) : -1
-            root.menuIndex = Math.max(0, index)
-            Qt.callLater(root.positionMenu)
+            root.refreshMenu()
         }
         function onCapabilitySupportChanged(accountId) {
             if (root.opened && !root.libraryContext)
@@ -112,16 +109,23 @@ FocusScope {
         actionsProblem = ""
         actionsLoading = true
         actionsRequest = Sources.requestItemActions(itemId, itemType, containerId, entryId)
+        refreshMenu()
+    }
+
+    // The highlight stays on its action, wherever that is now.
+    function refreshMenu() {
+        if (!opened)
+            return
+        const row = menuIndex
+        const action = menuOptions[row] ? menuOptions[row].action : ""
         rebuildMenu()
+        const index = menuOptions.findIndex(option => option.action === action)
+        menuIndex = index >= 0 ? index : clamp(row, 0, menuOptions.length - 1)
+        Qt.callLater(positionMenu)
     }
 
     function clamp(value, minimum, maximum) {
         return Math.max(minimum, Math.min(maximum, value))
-    }
-
-    function syncItemState() {
-        favoriteState = Boolean(item && item.favorite)
-        playedState = Boolean(item && item.played)
     }
 
     function seasonTitle() {
@@ -261,14 +265,16 @@ FocusScope {
                              checked: favoriteState
                          })
             const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
-            if (Downloads.supported && queueable && (Downloads.statusFor(itemId, fileItems).id || (Downloads.enabled
-                                                                                                   && Sources.downloadOptions(
-                                                                                                       itemId).length
-                                                                                                   > 0)))
+            const severalEpisodes = itemType === "Season" || itemType === "Series"
+            if (Downloads.supported && (queueable || severalEpisodes) && (Downloads.statusFor(itemId, fileItems).id || (
+                                                                              Downloads.enabled
+                                                                              && Sources.downloadOptions(itemId).length
+                                                                              > 0)))
                 options.push({
                                  action: "download",
                                  icon: "download",
-                                 label: "Download…",
+                                 label: itemType === "Season" ? "Download season…" : itemType === "Series"
+                                                                ? "Download all episodes…" : "Download…",
                                  checked: false
                              })
             if (editorContainerId && Sources.collectionEditingAvailable(editorContainerId))
@@ -340,14 +346,14 @@ FocusScope {
     }
 
     function openForItem(nextItem, anchor, nextContext) {
-        item = nextItem || ({})
+        openedItem = nextItem || ({})
+        ItemState.setMenuItem(openedItem)
         anchorItem = anchor || null
         context = nextContext || ({})
         showingHiddenLibraries = Boolean(context.showHidden)
         providerActions = []
         actionsProblem = ""
         actionsLoading = true
-        syncItemState()
         if (!rebuildMenu())
             return false
         menuIndex = 0
@@ -382,7 +388,8 @@ FocusScope {
             Sources.cancelItemActions()
         actionsRequest = -1
         providerActions = []
-        item = ({})
+        openedItem = ({})
+        ItemState.setMenuItem(openedItem)
         anchorItem = null
         context = ({})
         menuOptions = []
@@ -537,15 +544,15 @@ FocusScope {
             objectName: "contextMenuList"
             anchors.fill: parent
             anchors.margins: 6
-            model: root.menuOptions
-            currentIndex: root.menuIndex
-            onCurrentIndexChanged: root.menuIndex = currentIndex
+            // A count, not the array: rows then outlive a rebuild, and none is
+            // new under a resting pointer to take the highlight.
+            model: root.menuOptions.length
             onDismissed: root.closeMenu()
             onAccepted: index => root.activateMenuIndex(index)
 
             delegate: MenuRow {
                 required property int index
-                required property var modelData
+                readonly property var modelData: root.menuOptions[index] || ({})
                 width: menuList.width
                 label: modelData.label || ""
                 iconName: modelData.icon || "more_horiz"

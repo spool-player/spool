@@ -234,6 +234,8 @@ set(SPOOL_PLATFORM_SOURCES
 set(SPOOL_PLAYER_SOURCES
     src/player/AndroidZeroCopyPolicy.cpp
     src/player/AndroidZeroCopyPolicy.h
+    src/player/MpvCore.cpp
+    src/player/MpvCore.h
     src/player/MpvLifecycle.cpp
     src/player/MpvLifecycle.h
     src/player/MpvOptionProfile.cpp
@@ -297,6 +299,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/DownloadManager.h
     src/platform/AndroidDownloadStorage.cpp
     src/platform/AndroidDownloadStorage.h
+    src/platform/NetworkInUse.cpp
+    src/platform/NetworkInUse.h
     src/app/RemoteTargetsController.cpp
     src/app/RemoteTargetsController.h
     src/app/HomeModelController.cpp
@@ -364,6 +368,12 @@ set(SPOOL_SHELL_SOURCES
     src/app/AppController.h
     src/app/AppControllerRemote.cpp
     src/app/AppControllerSources.cpp
+    src/app/AppControllerPlayProblem.cpp
+    src/app/PlayAttempt.h
+    src/app/PlayOutbox.cpp
+    src/app/PlayOutbox.h
+    src/app/PlayProblem.cpp
+    src/app/PlayProblem.h
     src/app/RebufferMonitor.cpp
     src/app/RebufferMonitor.h
     src/app/GroupClock.cpp
@@ -375,11 +385,11 @@ set(SPOOL_SHELL_SOURCES
     src/common/AsyncTask.h
     src/common/ByteSize.cpp
     src/common/ByteSize.h
-    src/common/LentFile.cpp
-    src/common/LentFile.h
     src/common/LogRotation.h
     src/common/MetaJson.h
     src/common/HttpRequest.cpp
+    src/common/LentFile.cpp
+    src/common/LentFile.h
     src/common/QrCode.cpp
     src/common/QrCode.h
     src/common/qrcodegen/qrcodegen.cpp
@@ -421,6 +431,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/ItemStateLedger.cpp
+    src/provider/ItemStateLedger.h
     src/provider/PlaybackReply.cpp
     src/provider/PlaybackReply.h
     src/provider/ProviderIssue.cpp
@@ -433,6 +445,7 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderQmlCache.h
     src/provider/MediaDomain.cpp
     src/provider/ProviderRegistry.cpp
+    src/provider/AccountState.h
     src/provider/ProviderRegistry.h
     src/provider/ProviderStore.cpp
     src/provider/ProviderStore.h
@@ -711,6 +724,7 @@ qt_add_qml_module(spool
         qml/pages/LibraryGridPage.qml
         qml/pages/LibraryNavigation.js
         qml/pages/SourceChoices.js
+        qml/pages/PlayProblem.js
         qml/pages/LiveTvGuide.qml
         qml/pages/LiveTvProgrammeSheet.qml
         qml/pages/LiveTvPage.qml
@@ -808,6 +822,8 @@ qt_add_qml_module(spool
         qml/shell/GroupMenu.qml
         qml/shell/InputLatencyWarning.qml
         qml/shell/ItemContextMenu.qml
+        qml/shell/DownloadActionsSheet.qml
+        qml/shell/DownloadStatus.js
         qml/shell/DownloadsDialog.qml
         qml/shell/RememberedCertificatesDialog.qml
         qml/shell/MediaInfoOverlay.qml
@@ -815,6 +831,7 @@ qt_add_qml_module(spool
         qml/shell/OpenLinkDialog.qml
         qml/shell/OpenMenu.qml
         qml/shell/SettingsConflictPrompt.qml
+        qml/shell/PlayProblemDialog.qml
         qml/shell/ShortcutsHelpDialog.qml
         qml/shell/ProviderSurface.qml
         qml/shell/ServerLogin.qml
@@ -1094,10 +1111,14 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         state-files tests/app/StateFilesTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
         home-model-controller tests/app/HomeModelControllerTest.cpp
+        item-state-ledger tests/app/ItemStateLedgerTest.cpp
         live-tv-models tests/app/LiveTvModelsTest.cpp
         live-tv-app tests/app/LiveTvAppTest.cpp
         app-controller tests/app/AppControllerTest.cpp
+        play-outbox tests/app/PlayOutboxTest.cpp
         playback-source-switch tests/app/PlaybackSourceSwitchTest.cpp
+        play-problem tests/app/PlayProblemTest.cpp
+        play-problem-rules tests/app/PlayProblemRulesTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp
@@ -1112,6 +1133,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         artwork-url tests/app/ArtworkUrlTest.cpp
         trickplay tests/app/TrickplayTest.cpp
     )
+    # Uses a FIFO as a file that opens slowly.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND SPOOL_TESTS_app play-sequences tests/app/PlaySequenceTest.cpp)
+    endif()
     set(SPOOL_TESTS_cache
         database-manager tests/cache/DatabaseManagerTest.cpp
     )
@@ -1178,6 +1203,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         provider-issue tests/providers/ProviderIssueTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
+        account-transitions tests/providers/AccountTransitionsTest.cpp
         artwork-authentication tests/providers/ArtworkAuthenticationTest.cpp
         provider-extension-data tests/providers/ProviderExtensionDataTest.cpp
         source-hub tests/providers/SourceHubTest.cpp
@@ -1214,7 +1240,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         playback-position-tracker tests/player/PlaybackPositionTrackerTest.cpp
         audio-route-lookup tests/platform/AudioRouteLookupTest.cpp
         audio-sync-policy tests/player/AudioSyncPolicyTest.cpp
+        android-direct-output tests/player/AndroidDirectOutputTest.cpp
         android-zero-copy-policy tests/player/AndroidZeroCopyPolicyTest.cpp
+        mpv-core tests/player/MpvCoreTest.cpp
         mpv-option-profile tests/player/MpvOptionProfileTest.cpp
         render-target-profile tests/player/RenderTargetProfileTest.cpp
         playback-failure-policy tests/player/PlaybackFailurePolicyTest.cpp
@@ -1548,7 +1576,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_E2E_SOURCES tests/TestRunner.cpp tests/CrashReport.cpp tests/QmlTestRunner.cpp
         tests/ExtensionIntegration.h tests/ArtworkIntegration.h tests/HomeSearchFixture.h
         tests/player/MpvVideoItemTest.cpp tests/player/MpvFullscreenTest.cpp tests/player/PlayerControllerTest.cpp
+        tests/player/PlayerQuitHiddenTest.cpp
         tests/player/PlayerSetupBenchmark.cpp tests/e2e/AppJourneyTest.cpp tests/e2e/AppJourneyEmbyTest.cpp
+        tests/e2e/AppJourneyQuitCrashTest.cpp
         tests/e2e/MediaBrowserFixture.cpp)
     if(APPLE AND NOT SPOOL_APPLE_MOBILE)
         set_source_files_properties(tests/player/MpvFullscreenTest.cpp PROPERTIES LANGUAGE OBJCXX)
@@ -1661,6 +1691,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             provider-details-page tests/qml/tst_ProviderDetailsPage.qml
             source-actions tests/qml/tst_SourceActions.qml
         )
+        # When Play can't start: the dialog, the line under Play and a title
+        # its source only lists, on the real details page.
+        list(APPEND SPOOL_QML_TESTS
+            play-problem-dialog tests/qml/tst_PlayProblemDialog.qml
+        )
 
         # Register component and integration selectors inside the GUI binary.
         list(APPEND SPOOL_QML_TESTS
@@ -1732,6 +1767,12 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 app/icons/png/spool/64.png
         )
 
+        qt_add_resources(spool-e2e-tests "play_problem_qml_tests"
+            PREFIX "/qt/qml/Spool"
+            FILES
+                tests/qml/tst_PlayProblemDialog.qml
+        )
+
         qt_add_resources(spool-e2e-tests "accounts_qml_tests"
             PREFIX "/qt/qml/Spool"
             FILES
@@ -1755,7 +1796,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
             endif()
-            if(qml_test_name MATCHES "^(accounts-page|provider-details-page|source-actions|provider-update-section|provider-update-prompt)$")
+            if(qml_test_name MATCHES "^(accounts-page|provider-details-page|source-actions|play-problem-dialog|provider-update-section|provider-update-prompt)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             endif()
             set(qml_environment "")
@@ -1776,6 +1817,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             elseif(qml_test_name STREQUAL "home-search")
                 set(qml_environment "qputenv(\"SPOOL_HOME_SEARCH_FIXTURE\", \"1\");")
             elseif(qml_test_name MATCHES "^(accounts-page|provider-details-page)$")
+                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
+            elseif(qml_test_name STREQUAL "play-problem-dialog")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             endif()
             file(APPEND "${qml_registry}" "int test${qml_index}(int argc, char **argv) { ${qml_environment} return spoolRunQml(argc, argv, \"${qml_input}\"); }\nconst bool registered${qml_index} = SpoolTests::registerTest(\"${qml_test_name}\", &test${qml_index});\n")
@@ -1802,6 +1845,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         find_package(Threads REQUIRED)
         add_executable(mpv-lifecycle-tests
             tests/player/MpvLifecycleTest.cpp
+            src/player/MpvCore.cpp
             src/player/MpvLifecycle.cpp)
         target_include_directories(mpv-lifecycle-tests PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -1826,7 +1870,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set_target_properties(${test_target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF
                 INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL OFF)
         endforeach()
-        set_tests_properties(provider-sdk-tool local-provider-overrides ffmpeg-capability-generator module-seam toolchain-versions
+        set_tests_properties(provider-sdk-tool local-provider-overrides chain-check-tool ffmpeg-capability-generator module-seam toolchain-versions
             network-shaper streaming-candidates render-benchmark-report altstore-source player-setup-report test-driver-ordering PROPERTIES LABELS traditional)
         # Account for nested CMake/build work (toolchain-versions) and the
         # nested ctest --parallel 2 run inside test-driver-ordering; schedule
@@ -1834,28 +1878,37 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         set_tests_properties(toolchain-versions PROPERTIES PROCESSORS 2 COST 20)
         set_tests_properties(test-driver-ordering PROPERTIES PROCESSORS 2 COST 15)
         if(UNIX)
+            set_tests_properties(build-metadata-tools module-seam-guard release-helpers prereq-cache
+                PROPERTIES LABELS traditional)
             add_test(NAME streaming-dependencies COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/StreamingDependenciesTest.py")
             # Schedule early on macOS (27-46 s) so it does not form a late tail.
             set_tests_properties(streaming-dependencies PROPERTIES LABELS traditional PROCESSORS 2 COST 30 TIMEOUT 120)
         endif()
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            set_tests_properties(package-audit webos-tooling PROPERTIES LABELS traditional)
+            set_tests_properties(package-audit webos-tooling bigalloc-table PROPERTIES LABELS traditional)
             # Exercise the actual curl scheduler/counters, not just its exposed
             # option values. Meson tests are disabled in packaged native builds.
             set(SPOOL_CURL_TEST_MPV "${pkgcfg_lib_MPV_mpv}")
-            add_test(NAME curl-transport
-                COMMAND "${Python3_EXECUTABLE}" "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
-                    --libmpv "${SPOOL_CURL_TEST_MPV}" -v)
-            # The real-HTTP suite runs about 330 s of playback serially with a
-            # local HTTP server thread alongside libmpv's transport threads.
-            set_tests_properties(curl-transport PROPERTIES LABELS traditional PROCESSORS 2 COST 400 TIMEOUT 600)
+            # About 415 s of real playback, dealt out to parts that run side by
+            # side. Each has its own HTTP server thread beside libmpv's threads.
+            foreach(part RANGE 2)
+                add_test(NAME curl-transport-${part}
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/curl_shard.py"
+                        ${part} 3 "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
+                        --libmpv "${SPOOL_CURL_TEST_MPV}" -v)
+                set_tests_properties(curl-transport-${part} PROPERTIES
+                    LABELS traditional PROCESSORS 2 COST 160 TIMEOUT 400)
+            endforeach()
             add_test(NAME transport-protocols COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/protocols.py"
                 --transport-helper "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
                 --libmpv "${SPOOL_CURL_TEST_MPV}")
             # Runs nginx, openssl keygen, network-shaper, and libmpv concurrently.
             set_tests_properties(transport-protocols PROPERTIES LABELS traditional PROCESSORS 2 COST 20 TIMEOUT 300)
+            add_test(NAME transport-simulator COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/test_simulator.py")
+            set_tests_properties(transport-simulator PROPERTIES LABELS traditional)
             add_test(NAME jellyfin-latency-e2e COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/jellyfin_latency_e2e.py"
                 --libmpv "${SPOOL_CURL_TEST_MPV}"
@@ -1868,6 +1921,13 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 --libmpv "${SPOOL_CURL_TEST_MPV}")
             set_tests_properties(transport-packet-performance PROPERTIES LABELS performance
                 RUN_SERIAL TRUE RESOURCE_LOCK transport-network TIMEOUT 2400 SKIP_RETURN_CODE 77)
+            add_test(NAME transport-routed-playback COMMAND bash
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/test-transport-netns.sh"
+                --quick --libmpv "${SPOOL_CURL_TEST_MPV}"
+                --transport-helper "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/transport-routed-playback.json")
+            set_tests_properties(transport-routed-playback PROPERTIES LABELS performance
+                RUN_SERIAL TRUE RESOURCE_LOCK transport-network TIMEOUT 120 SKIP_RETURN_CODE 77)
             add_test(NAME transport-lan-slow-origin COMMAND bash
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/test-transport-netns.sh"
                 --libmpv "${SPOOL_CURL_TEST_MPV}" --lan-slow-origin)
@@ -1880,6 +1940,14 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 RESOURCE_LOCK transport-network TIMEOUT 90 SKIP_RETURN_CODE 77)
         endif()
     endif()
+    # The test driver selects by phase. An unlabelled test silently skips CI.
+    get_property(spool_tests DIRECTORY PROPERTY TESTS)
+    foreach(test_name IN LISTS spool_tests)
+        get_test_property("${test_name}" LABELS test_labels)
+        if(NOT test_labels MATCHES "(^|;)(traditional|e2e|performance)(;|$)")
+            message(FATAL_ERROR "Test '${test_name}' is missing a phase label (traditional, e2e or performance)")
+        endif()
+    endforeach()
     if(SPOOL_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         foreach(test_target IN ITEMS spool-tests spool-e2e-tests)
             target_compile_options(${test_target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)

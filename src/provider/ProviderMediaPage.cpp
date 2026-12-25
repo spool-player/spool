@@ -258,6 +258,8 @@ namespace {
             media.resumeTicks = integer(row.property(QStringLiteral("resumeTicks")));
             media.playCount = smallInteger(row.property(QStringLiteral("playCount")));
             media.recursiveItemCount = smallInteger(row.property(QStringLiteral("childCount")));
+            const QJSValue unplayed = row.property(QStringLiteral("unplayedCount"));
+            media.unplayedCount = absent(unplayed) ? -1 : smallInteger(unplayed);
             media.favorite = boolean(row.property(QStringLiteral("favorite")));
             media.played = boolean(row.property(QStringLiteral("played")));
             media.isVirtualItem = boolean(row.property(QStringLiteral("virtual")));

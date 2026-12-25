@@ -232,6 +232,9 @@ struct MovieItem {
     Q_PROPERTY(QString dateLastContentAdded MEMBER dateLastContentAdded)
     Q_PROPERTY(int playCount MEMBER playCount)
     Q_PROPERTY(bool playable READ isPlayable)
+    // A playable kind of item the source sent with `playable: false`: it only
+    // lists the title.
+    Q_PROPERTY(bool lookupOnly READ isLookupOnly)
     Q_PROPERTY(QString playActionLabel READ playActionLabel)
     Q_PROPERTY(QString subtitle READ subtitle)
     Q_PROPERTY(QString episodeCode READ episodeCode)
@@ -250,6 +253,7 @@ struct MovieItem {
     Q_PROPERTY(double communityRating MEMBER communityRating)
     Q_PROPERTY(double criticRating MEMBER criticRating)
     Q_PROPERTY(int recursiveItemCount MEMBER recursiveItemCount)
+    Q_PROPERTY(int unplayedCount MEMBER unplayedCount)
     Q_PROPERTY(QString premiereDate MEMBER premiereDate)
     Q_PROPERTY(QString endDate MEMBER endDate)
     Q_PROPERTY(QString status MEMBER status)
@@ -321,6 +325,8 @@ public:
     double communityRating = 0.0;
     double criticRating = 0.0;
     int recursiveItemCount = 0;
+    // Playable descendants still unwatched for a container; -1 when unknown.
+    int unplayedCount = -1;
     QString premiereDate;
     QString endDate;
     QString status;
@@ -346,6 +352,7 @@ public:
     bool tunable = false;
 
     bool isPlayable() const;
+    bool isLookupOnly() const;
     QString playActionLabel() const;
     QString subtitle() const;
     QString episodeCode() const;
@@ -521,7 +528,17 @@ struct StreamChoice {
     friend bool operator==(const StreamChoice&, const StreamChoice&) = default;
 };
 
+struct Loudness {
+    // Gains relative to -18 LUFS. Peaks are linear, 1.0 is full scale.
+    std::optional<double> trackGainDb;
+    std::optional<double> albumGainDb;
+    std::optional<double> trackPeak;
+    std::optional<double> albumPeak;
+};
+
 struct PlaybackSession {
+    Loudness loudness;
+    bool albumInOrder = false;
     SeriesTrackScope seriesTrackScope;
     SeriesTrackPreferences seriesTrackPreferences;
     QString itemId;
@@ -566,6 +583,9 @@ struct PlaybackSession {
     bool live = false;
     // Spool moved on to this item by itself or by "next".
     bool autoAdvance = false;
+    // Its item's mark when this play was asked for.
+    bool played = false;
+    QString datePlayed;
     PlaybackReportDetails report;
 
     // A server that converts sends what it was asked for, not the whole file.
@@ -593,6 +613,11 @@ QString sanitizedDiagnosticUrl(QString url, qsizetype maxLength = -1);
 // Provider diagnostics pass false: URL disclosure never applies to provider text.
 QString sanitizedLogMessage(QString message, bool allowDiagnosticUrls = true);
 QUrl serverUrlWithPath(const QString& serverUrl, const QStringList& segments);
+// Sources round the positions they keep, some to whole seconds.
+constexpr bool isSamePosition(qint64 a, qint64 b)
+{
+    return qAbs(a - b) <= 20'000'000;
+}
 bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 playbackPositionTicks(double seconds);

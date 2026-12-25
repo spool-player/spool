@@ -7,6 +7,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <utility>
 
 // SPOOL_MPV_ITEM_RHI comes from a header CMake generates, which knows the
 // platform before any Qt header does -- and so does moc, which would otherwise
@@ -26,13 +27,14 @@
 #define SPOOL_MPV_ITEM_BASE QQuickFramebufferObject
 #endif
 
-struct mpv_handle;
 struct mpv_render_context;
 
 namespace Spool {
 
+class MpvCore;
+
 // The scene-graph item that hosts libmpv's render API. PlayerController hands
-// us an mpv_handle via setMpvHandle(); the render thread then creates an
+// us an mpv core via setMpvHandle(); the render thread then creates an
 // mpv_render_context bound to Qt's graphics device and renders each frame into
 // the item's own target. Used by desktop playback and the webOS software
 // decoder path, where a standalone mpv Wayland window cannot be embedded.
@@ -55,8 +57,9 @@ public:
     }
     void setHdrOutput(bool enabled);
 
-    // Schedule render-context creation on Qt's scene-graph thread.
-    void setMpvHandle(mpv_handle *handle);
+    // Schedule render-context creation on Qt's scene-graph thread. The renderer
+    // holds the core for as long as its render context exists.
+    void setMpvHandle(std::shared_ptr<MpvCore> core);
 
     // GUI-thread selection for the next handle attachment, not a live switch.
     // webOS accepts gpu/gpu-next; empty or auto keeps its gpu default.
@@ -70,7 +73,9 @@ public:
     void whenRenderContextReady(QObject *context, int timeoutMs, std::function<void(bool)> callback);
 
     // Release the render context on Qt's render thread and wait for that short
-    // handoff before PlayerController destroys the underlying mpv core.
+    // handoff. False when it did not happen: the window shows nothing, so it
+    // draws no frame to do it in, or the time ran out. The renderer then holds
+    // on to the core until it next draws or is itself destroyed.
     bool releaseMpvHandle(int timeoutMs = 5000);
 
     static MpvVideoItem *instance();
@@ -84,21 +89,41 @@ public:
     // Renderer-side: atomically read the latest handle update and clear the
     // dirty flag. `dirty` is true only on the first sync after setMpvHandle().
     struct HandleSnapshot {
-        mpv_handle *handle;
+        std::shared_ptr<MpvCore> core;
         bool dirty;
         std::shared_ptr<std::atomic_bool> releaseCompleted;
         std::shared_ptr<std::atomic_bool> attachCompleted;
         QByteArray renderBackend;
+        quint64 serial;
     };
     HandleSnapshot takePendingHandle();
+    // Dropped when it is about an attachment that has been replaced since.
+    void reportRenderError(quint64 serial, const QString& message);
 
     // Coalesce libmpv frame wakeups so slow main-thread software renderers
     // (such as mobile simulators) cannot flood the GUI event queue.
     void scheduleMpvUpdate();
 
-    // Published for lifecycle diagnostics. Creation and destruction happen
-    // exclusively in Renderer::render(), with the original GL context current.
-    std::atomic<mpv_render_context *> m_renderCtxAtomic { nullptr };
+    // How the renderer and mpv's threads reach the item. Qt destroys the
+    // renderer only when the window next synchronizes, after the item is gone,
+    // so both share this and the item takes itself out of it first.
+    struct RenderLink {
+        QMutex mutex;
+        MpvVideoItem *item;
+        // Created and freed by the renderer alone, with its graphics context
+        // current.
+        std::atomic<mpv_render_context *> context { nullptr };
+
+        // Runs `call` with the item on the item's thread, if it still exists.
+        template <typename Call> void post(Call&& call)
+        {
+            QMutexLocker locker(&mutex);
+            if (item)
+                QMetaObject::invokeMethod(
+                    item, [item = item, call = std::forward<Call>(call)] { call(item); }, Qt::QueuedConnection);
+        }
+    };
+    const std::shared_ptr<RenderLink> m_renderLink { new RenderLink { .mutex = {}, .item = this } };
 
 signals:
     void renderError(const QString& message);
@@ -114,7 +139,7 @@ private:
     std::atomic_bool m_updateScheduled { false };
 
     QMutex m_handleMutex;
-    mpv_handle *m_pendingHandle = nullptr;
+    std::shared_ptr<MpvCore> m_pendingCore;
     QByteArray m_renderBackend;
     QByteArray m_pendingRenderBackend;
     bool m_handleDirty = false;

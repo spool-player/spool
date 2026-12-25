@@ -10,8 +10,6 @@ struct mpv_node;
 
 namespace Spool {
 
-// The rows of the audio and subtitle menus. `...Ids` holds each row's mpv
-// track, `...Streams` the number its provider gives the stream, or -1.
 // The subtitle a server drew into the picture of a converted stream.
 struct PictureSubtitle {
     std::optional<int> stream = -1; // -1: none; empty: perhaps one nobody asked for
@@ -27,6 +25,8 @@ struct PictureSubtitle {
     }
 };
 
+// The rows of the audio and subtitle menus. `...Ids` holds each row's mpv
+// track, `...Streams` the number its provider gives the stream, or -1.
 struct ParsedPlaybackTracks {
     // Rows a converted stream has no mpv track for: a subtitle the server
     // draws into the picture, and tracks it left out.
@@ -38,6 +38,8 @@ struct ParsedPlaybackTracks {
     // The address a subtitle file was added by; empty for one in the stream.
     QStringList subtitleFiles { QString() };
     QList<SeriesTrackPreference> subtitlePreferences { SeriesTrackPreference {} };
+    // Marked inside the film: tracks to show by default, then forced ones.
+    QList<int> markedSubtitles;
     int selectedSubtitleIndex = 0;
     int secondarySubtitleIndex = 0;
     QStringList audioLabels;
@@ -46,8 +48,14 @@ struct ParsedPlaybackTracks {
     QList<SeriesTrackPreference> audioPreferences;
     int selectedAudioIndex = -1;
     PictureSubtitle picture;
+    Loudness replayGain;
     // A moving picture: neither a cover nor a still image.
     bool hasVideo = false;
+
+    bool any() const
+    {
+        return hasVideo || !audioIds.isEmpty() || subtitleIds.size() > 1;
+    }
 };
 
 class PlaybackTrackParser final {
@@ -57,11 +65,11 @@ public:
     // Ties each row to its source stream. For a converted stream, also adds
     // the source's tracks the server left out, which it can be asked for.
     static void addSourceStreams(ParsedPlaybackTracks& tracks, const PlaybackSession& session);
-    // "Japanese", or the title of a track without a language; empty for neither.
-    static QString trackName(const MediaStreamInfo& stream);
     // The stream a remembered choice means in these, if it is there.
     static std::optional<int> streamFor(
         const QList<MediaStreamInfo>& streams, TrackKind kind, const SeriesTrackPreference& preference);
+    // One key for every spelling of a language, empty without one.
+    static QString languageKey(QString language);
 };
 
 } // namespace Spool

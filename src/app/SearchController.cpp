@@ -17,10 +17,18 @@ namespace {
     constexpr int kSearchDebounceMs = 260;
 }
 
-SearchController::SearchController(SearchSource *source, LibraryPrefetchController *prefetch, QObject *parent)
+SearchController::SearchController(
+    SearchSource *source, ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent)
     : QObject(parent)
     , m_api(source)
     , m_prefetch(prefetch)
+    , m_movieResults(ledger)
+    , m_seriesResults(ledger)
+    , m_episodeResults(ledger)
+    , m_peopleResults(ledger)
+    , m_musicResults(ledger)
+    , m_otherResults(ledger)
+    , m_suggestions(ledger)
 {
     m_debounceTimer.setSingleShot(true);
     m_debounceTimer.setInterval(kSearchDebounceMs);
@@ -216,51 +224,6 @@ void SearchController::loadSuggestions()
             emit suggestionsChanged();
             qWarning("search: suggestions fetch failed");
         });
-}
-
-void SearchController::updateResumeTicks(const QString& itemId, qint64 positionTicks)
-{
-    if (m_api)
-        m_api->editSearchItems([&](MovieItem& item) {
-            if (itemCoversId(item, itemId))
-                item.resumeTicks = normalizedResumeTicks(positionTicks, item.runtimeTicks);
-        });
-    m_movieResults.updateResumeTicks(itemId, positionTicks);
-    m_seriesResults.updateResumeTicks(itemId, positionTicks);
-    m_episodeResults.updateResumeTicks(itemId, positionTicks);
-    m_peopleResults.updateResumeTicks(itemId, positionTicks);
-    m_musicResults.updateResumeTicks(itemId, positionTicks);
-    m_otherResults.updateResumeTicks(itemId, positionTicks);
-    m_suggestions.updateResumeTicks(itemId, positionTicks);
-}
-
-void SearchController::updateFavorite(const QString& itemId, bool favorite)
-{
-    if (m_api)
-        m_api->editSearchItems([&](MovieItem& item) {
-            if (itemCoversId(item, itemId))
-                item.favorite = favorite;
-        });
-    m_movieResults.updateFavorite(itemId, favorite);
-    m_seriesResults.updateFavorite(itemId, favorite);
-    m_episodeResults.updateFavorite(itemId, favorite);
-    m_peopleResults.updateFavorite(itemId, favorite);
-    m_musicResults.updateFavorite(itemId, favorite);
-    m_otherResults.updateFavorite(itemId, favorite);
-    m_suggestions.updateFavorite(itemId, favorite);
-}
-
-void SearchController::updatePlayed(const QString& itemId, bool played)
-{
-    if (m_api)
-        m_api->editSearchItems([&](MovieItem& item) { setItemPlayedState(item, itemId, played); });
-    m_movieResults.updatePlayed(itemId, played);
-    m_seriesResults.updatePlayed(itemId, played);
-    m_episodeResults.updatePlayed(itemId, played);
-    m_peopleResults.updatePlayed(itemId, played);
-    m_musicResults.updatePlayed(itemId, played);
-    m_otherResults.updatePlayed(itemId, played);
-    m_suggestions.updatePlayed(itemId, played);
 }
 
 void SearchController::reset()

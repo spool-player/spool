@@ -60,10 +60,9 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QString mediaKind READ mediaKind NOTIFY playbackStateChanged)
     Q_PROPERTY(bool paused READ paused NOTIFY playbackStateChanged)
     Q_PROPERTY(QString title READ title NOTIFY playbackStateChanged)
-    Q_PROPERTY(QString statusText READ statusText NOTIFY playbackStateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY playbackStateChanged)
     Q_PROPERTY(bool buffering READ buffering NOTIFY playbackStateChanged)
-    Q_PROPERTY(int bufferingPercent READ bufferingPercent NOTIFY playbackStateChanged)
+    Q_PROPERTY(bool bufferingShown READ bufferingShown NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seeking READ seeking NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seekable READ seekable NOTIFY playbackStateChanged)
     Q_PROPERTY(bool live READ live NOTIFY playbackStateChanged)
@@ -74,7 +73,6 @@ class PlayerController final : public QObject {
     Q_PROPERTY(qint64 delayedFrames READ delayedFrames NOTIFY performanceStatsChanged)
     Q_PROPERTY(double outputFps READ outputFps NOTIFY performanceStatsChanged)
     Q_PROPERTY(double containerFps READ containerFps NOTIFY performanceStatsChanged)
-    Q_PROPERTY(bool subtitlesEnabled READ subtitlesEnabled NOTIFY tracksChanged)
     Q_PROPERTY(QStringList subtitleTracks READ subtitleTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedSubtitleIndex READ selectedSubtitleIndex NOTIFY tracksChanged)
     Q_PROPERTY(int secondarySubtitleIndex READ secondarySubtitleIndex NOTIFY tracksChanged)
@@ -89,6 +87,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
     Q_PROPERTY(bool hasChapters READ hasChapters NOTIFY chaptersChanged)
     Q_PROPERTY(int currentChapter READ currentChapter NOTIFY chaptersChanged)
+    Q_PROPERTY(QString levellingInfo READ levellingInfo NOTIFY tracksChanged)
     Q_PROPERTY(bool audioPassthroughEnabled READ audioPassthroughEnabled NOTIFY audioPassthroughEnabledChanged)
     Q_PROPERTY(bool audioFilterBypassed READ audioFilterBypassed NOTIFY audioFilterBypassedChanged)
     Q_PROPERTY(bool toneMappingVisualizationEnabled READ toneMappingVisualizationEnabled WRITE
@@ -124,9 +123,14 @@ public:
     {
         return m_session.itemId;
     }
-    QString statusText() const;
     QString errorText() const;
     bool buffering() const;
+    // Out of data for long enough that the viewer should be told why nothing
+    // moves. Not while paused, when nothing is meant to.
+    bool bufferingShown() const
+    {
+        return m_fileLoaded && (m_buffering || m_seeking) && !m_paused && !m_bufferingNoticeTimer.isActive();
+    }
     bool playbackReady() const
     {
         return m_seekDispatchReady;
@@ -161,7 +165,6 @@ public:
     {
         return m_pauseRequestClock.isValid() ? m_pauseRequestClock.elapsed() : -1;
     }
-    int bufferingPercent() const;
     bool seeking() const;
     bool seekable() const
     {
@@ -200,13 +203,17 @@ public:
             metrics.insert(it.key(), it.value());
         return metrics;
     }
-    bool subtitlesEnabled() const;
     QStringList subtitleTracks() const;
     int selectedSubtitleIndex() const;
     QStringList audioTracks() const;
     int selectedAudioIndex() const;
     SeriesTrackPreferences selectedTrackPreferences() const;
     bool backAllowed() const;
+    // The file has opened and its first picture or sound is out.
+    bool playbackStarted() const
+    {
+        return m_fileLoaded && m_seekDispatchReady;
+    }
     double positionSeconds() const;
     double estimatedPositionSeconds() const;
     double durationSeconds() const;
@@ -286,6 +293,9 @@ public:
     Q_INVOKABLE void seekBack();
     Q_INVOKABLE void seekForward();
     Q_INVOKABLE void seek(double seconds);
+    // Where seek() goes when asked for this place: the last moment of a film is
+    // left to play.
+    double reachablePosition(double seconds) const;
     Q_INVOKABLE void previewSeekBy(double deltaSeconds);
     // Where a fresh seek gesture should start from: the target of a seek still
     // in flight, so chained gestures compound instead of cancelling out.
@@ -340,10 +350,6 @@ public:
     {
         m_tracks.awaited() = tracks;
     }
-    const QList<MediaStreamInfo>& sourceStreams() const
-    {
-        return m_session.mediaStreams;
-    }
     void forgetAwaitedTracks()
     {
         m_tracks.awaited() = {};
@@ -354,6 +360,9 @@ public:
     {
         return m_tracks.awaited().orElse(m_playingStreams).orElse(m_session.requestedStreams);
     }
+    // The one of these subtitles that comes on by itself, as the film marks it
+    // and, for some settings, as the audio stream beside it needs.
+    std::optional<int> subtitleBySetting(const QList<MediaStreamInfo>& streams, std::optional<int> audio) const;
     Q_INVOKABLE void selectSubtitleStreamIndex(int streamIndex);
     Q_INVOKABLE void cycleAudio();
     Q_INVOKABLE void selectAudio(int index);
@@ -389,6 +398,11 @@ public:
     Q_INVOKABLE void setSubtitleDelayMs(int delayMs);
     Q_INVOKABLE void setAudioOutputMode(const QString& mode);
     void setAlsaBufferMs(int milliseconds);
+    void setVolumeLevelling(bool enabled)
+    {
+        m_volumeLevelling = enabled;
+    }
+    QString levellingInfo() const;
     void setAudioPassthrough(const QString& mode);
     // Applies to the next thing that plays: the render options are set on a
     // fresh mpv core, and every play request builds one.
@@ -469,14 +483,17 @@ signals:
     // The stream ended before the item did. Emitted after playbackStopped,
     // which has already recorded the position as a resume point.
     void playbackInterrupted(
-        const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute);
+        const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute, bool paused);
+    // The film was started anew for its picture and still has none. It has
+    // stopped by now.
+    void pictureFailed(const QString& message);
     void playbackSeekOutsideStream(const QString& itemId, qint64 positionTicks);
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
         bool retryableCodecFailure, std::optional<bool> retryMute);
     // What the viewer waits for changed: see awaitedTracks().
     void awaitedTracksChanged(TrackKind kind);
     // The server was asked for a track and sent another.
-    void trackUnavailable(TrackKind kind, const MediaStreamInfo& stream);
+    void trackUnavailable();
     void seriesTrackPreferenceChanged(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
     void transportCapabilitiesChanged();
@@ -505,7 +522,7 @@ public:
     // stops accepting render jobs. Safe to call repeatedly. Pass async from
     // playback paths: the core is then destroyed on a worker, and the next
     // core's preparation waits for it there rather than on the GUI thread.
-    void teardownMpv(bool async = false);
+    void teardownMpv();
 
 private:
     friend struct GroupPlaybackControllerTestAccess;
@@ -546,7 +563,10 @@ private:
     void restoreInitialTrackSelection();
     void selectStream(TrackKind kind, int streamIndex);
     void settleAwaitedTrack(TrackKind kind);
-    void rememberTrack(TrackKind kind, int index);
+    void noteChosenTrack(TrackKind kind, int index, bool remember);
+    bool choosesSubtitle() const;
+    std::optional<int> subtitleBySetting(const PlaybackTrackState& tracks) const;
+    void chooseSubtitle();
     enum class MpvOptionApplyMode {
         Initial,
         Runtime,
@@ -638,7 +658,6 @@ private:
     bool beginRelativeSeekCommand(double deltaSeconds);
     void stepChapter(int delta);
     void flushPendingSeek();
-    void updatePlaybackStatusText();
     void notifyPlaybackStateChanged();
     void setPositionSeconds(double seconds, bool publishImmediately = false);
     void notifyPositionChanged();
@@ -647,6 +666,7 @@ private:
     void updateUiPositionTimer();
     bool requestMpvPositionRefresh(const char *reason);
     double clampedPosition(double seconds) const;
+    bool playedSinceSeek() const;
     double seekAnchorPosition();
     void resetPlaybackUiState();
     void restoreSessionMute();
@@ -658,6 +678,11 @@ private:
     void discardPreparedMpvForOptionChange(const char *reason);
     void discardPreparedMpvForRuntimeOptionChange(const char *reason);
     void handleVideoRenderError(const QString& message);
+    void checkPicture();
+    void judgePicture(const QByteArray& answer);
+    void losePicture();
+    // Where to take the film up again after a failure.
+    qint64 resumeTicks() const;
     void changePlaybackSpeed(double speed, bool syncOverride, bool clearSyncOverride = false);
     void updateHdrOutput(bool applySubtitleOptions);
     // Ask the window what it is presenting into and tell mpv, once a session
@@ -682,11 +707,9 @@ private:
     PlaybackSession m_session;
     PlaybackReporter m_reporter;
     std::function<LentFile(const QUrl&)> m_takeLentFile;
-    // Files other apps lent to this session, held while its core may read them.
-    // Declared before the lifecycle so its destructor also runs after mpv's.
+    // Files other apps lent to this session. Its core keeps them until it ends.
     std::vector<LentFile> m_lentFiles;
     MpvLifecycle m_mpvLifecycle;
-    quint64 m_mpvTeardownGeneration = 0;
     quint64 m_mpvEventGeneration = 0;
     // Owned by the mpv event thread, from START_FILE through the end hook.
     bool m_filterFailureLogged = false;
@@ -705,7 +728,7 @@ private:
     std::optional<PreparedMpvMetadata> m_idleMpvMetadata;
     std::optional<PreparedMpvMetadata> m_adoptedMpvMetadata;
     std::shared_ptr<MpvPreparation> m_mpvPreparation;
-    // The last core destroyed off the GUI thread; preparation waits for it.
+    // Until the last core has unloaded; preparation waits for it.
     std::shared_future<void> m_retiringMpv;
     std::function<void()> m_mpvPreparationContinuation;
     QTimer m_progressTimer;
@@ -754,6 +777,7 @@ private:
     QTimer m_uiPositionTimer;
     QTimer m_seekWatchdogTimer;
     QTimer m_backgroundTeardownTimer;
+    QTimer m_mpvTeardownTimer;
     bool m_visible = false;
     bool m_sessionActive = false;
     bool m_fileLoaded = false;
@@ -768,8 +792,11 @@ private:
     QElapsedTimer m_mpvEventClock;
     QElapsedTimer m_pauseRequestClock;
     bool m_buffering = false;
-    int m_bufferingPercent = 0;
+    QTimer m_bufferingNoticeTimer;
+    QElapsedTimer m_lastStall;
     bool m_seeking = false;
+    bool m_mpvSeeking = false;
+    bool m_waitingForData = false;
     bool m_scrubbing = false;
     bool m_pendingSeek = false;
     double m_pendingSeekTargetSeconds = 0.0;
@@ -789,6 +816,9 @@ private:
     bool m_directVideoOutput = false;
     bool m_hardwareDecoding = true;
     QByteArray m_softwareRenderer;
+    bool m_volumeLevelling = true;
+    MpvOptionProfile::Levelling m_levelling;
+    Loudness m_replayGain;
     QByteArray m_audioSpdifCodecs;
     QByteArray m_mpvLogLevel;
     std::atomic<int> m_mpvLogLevelRank { 30 };
@@ -828,6 +858,9 @@ private:
     QTimer m_renderStrainTimer;
     bool m_renderStrainReported = false;
     bool m_embeddedVideoOutput = false;
+    // Whether the film has shown its picture, or was started anew to get it back.
+    enum class Picture { None, Shown, Retried };
+    Picture m_picture = Picture::None;
     PlaybackTrackState m_tracks;
     std::vector<MpvOption> m_savedSubtitleLayout;
     QString m_pictureMode = QStringLiteral("fit");
@@ -837,7 +870,6 @@ private:
     int m_initialSubtitleAdds = 0;
     bool m_backAllowed = true;
     QString m_title;
-    QString m_statusText = QStringLiteral("Ready");
     QString m_errorText;
     int m_mpvEndReason = -1;
     int m_mpvEndError = 0;

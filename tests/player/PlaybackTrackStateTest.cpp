@@ -69,11 +69,18 @@ void testTrackBoundaries()
 {
     PlaybackTrackState state;
     state.applyParsedTracks({});
-    require(state.selectedSubtitleIndex() == 0 && !state.subtitlesEnabled() && state.selectedAudioIndex() == -1,
-        "empty parsed tracks mark subtitles off and leave audio unselected");
+    require(state.selectedSubtitleIndex() == 0 && state.subtitlesEnabled() && state.selectedAudioIndex() == -1,
+        "the empty list before a file leaves automatic subtitles on and audio unselected");
     require(state.toggleSubtitleTarget() == 0 && !state.enableSubtitleTarget() && !state.cycleSubtitleTarget()
             && !state.cycleAudioTarget(),
         "empty lists offer no track to enable or cycle to");
+
+    ParsedPlaybackTracks filmWithoutSubtitles;
+    filmWithoutSubtitles.hasVideo = true;
+    state.applyParsedTracks(filmWithoutSubtitles);
+    require(!state.subtitlesEnabled(), "a film without a selected subtitle marks subtitles off");
+    state.applyParsedTracks({});
+    require(!state.subtitlesEnabled(), "an empty list does not turn them on again");
 
     ParsedPlaybackTracks tracks;
     tracks.subtitleLabels.append(QStringLiteral("English (Forced)"));
@@ -219,7 +226,9 @@ void testConvertedStream()
         "the server says nothing is in the picture");
 
     const QList<MediaStreamInfo> listed = std::exchange(session.mediaStreams, {});
-    state = stateFor({ {}, 4 }, ParsedPlaybackTracks {});
+    ParsedPlaybackTracks film;
+    film.hasVideo = true;
+    state = stateFor({ {}, 4 }, film);
     require(state.selectedSubtitleIndex() == -1 && state.needsNewStream(TrackKind::Subtitle, 0),
         "a drawn subtitle nothing lists has no row, and Off is not claimed");
     session.mediaStreams = listed;

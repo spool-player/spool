@@ -38,7 +38,8 @@ class SearchController final : public QObject {
     Q_PROPERTY(bool suggestionsBusy READ suggestionsBusy NOTIFY suggestionsChanged)
 
 public:
-    SearchController(SearchSource *source, LibraryPrefetchController *prefetch, QObject *parent = nullptr);
+    SearchController(
+        SearchSource *source, ItemStateLedger *ledger, LibraryPrefetchController *prefetch, QObject *parent = nullptr);
 
     QString query() const
     {
@@ -125,9 +126,6 @@ public:
     Q_INVOKABLE void clear();
     Q_INVOKABLE void loadSuggestions();
 
-    void updateResumeTicks(const QString& itemId, qint64 positionTicks);
-    void updateFavorite(const QString& itemId, bool favorite);
-    void updatePlayed(const QString& itemId, bool played);
     void reset();
 
 signals:

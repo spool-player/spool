@@ -29,6 +29,8 @@ Item {
     // Where the item comes from, shown over its artwork when set.
     property url badgeIcon
     property string badgeText: ""
+    // "done" when the title is on this device, "busy" while it is on its way.
+    property string downloadMark: ""
 
     readonly property bool posterKind: kind === "poster"
     readonly property bool squareKind: kind === "square"
@@ -38,8 +40,10 @@ Item {
     readonly property real titleAvailableHeight: Math.max(0, height - art.height - Metrics.scaled(10) - metadataHeight)
     readonly property real effectiveProgress: !showWatchState ? 0 : progress >= 0 ? Math.min(1, progress) :
                                                                                     ItemTypes.progress(item)
-    // The bar says it while something is under way; the tick says it after.
-    readonly property bool watchedMarkShown: showWatchState && effectiveProgress <= 0 && ItemTypes.isWatched(item)
+    // The bar says it while something is under way; the count or tick says the rest.
+    readonly property bool showsState: showWatchState && effectiveProgress <= 0
+    readonly property string unplayedLabel: showsState ? ItemTypes.unplayedLabel(item) : ""
+    readonly property bool watchedMarkShown: showsState && ItemTypes.isWatched(item)
     readonly property bool artworkReady: art.artworkReady
     readonly property real focusOutlineHeight: Math.min(height - Metrics.scaled(6), (metadataLabel.visible
                                                                                      ? metadataLabel.y
@@ -103,6 +107,7 @@ Item {
 
     ImageCard {
         id: art
+        objectName: "mediaCardArtwork"
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
@@ -112,7 +117,8 @@ Item {
         artworkEnabled: root.artworkEnabled
         artworkDeferred: root.artworkDeferred
         fallbackText: root.fallbackText()
-        fallbackIcon: root.fallbackIcon.length > 0 ? root.fallbackIcon : root.posterKind ? "movie" : ""
+        fallbackIcon: root.fallbackIcon.length > 0 ? root.fallbackIcon : root.posterKind || root.squareKind
+                                                     ? ItemTypes.icon(root.text("itemType")) : ""
         fallbackTint: root.fallbackTint
         artworkVisible: root.artworkVisible
     }
@@ -147,17 +153,37 @@ Item {
         anchors.top: art.top
         anchors.margins: Metrics.scaled(8)
         overlay: true
-        visible: root.watchedMarkShown
+        visible: stateMark.text.length > 0
         height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
-        width: height
+        // One icon sits in a circle; a count, or two icons, stretch it.
+        width: stateMark.counts || root.watchedMarkShown && root.downloadMark.length > 0 ? Math.max(height, Math.ceil(
+                                                                                                        stateMark.implicitWidth)
+                                                                                                    + Metrics.scaled(
+                                                                                                        14)) : height
 
-        MaterialIcon {
+        // One text item for marks and count keeps card delegate cost unchanged.
+        AppText {
             id: stateMark
             objectName: "mediaCardStateLabel"
             anchors.centerIn: parent
-            name: "check"
-            iconSize: sourceBadge.iconSize
-            iconColor: Theme.textPrimary
+            // Only titles with a file of their own are downloaded, and only titles that hold others have a count.
+            readonly property bool counts: root.unplayedLabel.length > 0
+            readonly property bool downloaded: root.downloadMark === "done"
+            // No space between two icons: it would come from another font and stretch the pill.
+            text: counts ? root.unplayedLabel : [downloaded ? "download_done" : root.downloadMark ? "downloading" : "",
+                                                 root.watchedMarkShown ? "check" : ""].join("")
+            // Waiting and paused ones are on their way too.
+            Accessible.name: counts ? qsTr("%1 left").arg(text) : [downloaded ? qsTr("Downloaded") : root.downloadMark
+                                                                                ? qsTr("Not downloaded yet") : "",
+                                                                   root.watchedMarkShown ? qsTr("Watched") : ""].filter(
+                                          Boolean).join(", ")
+            color: downloaded && !counts ? Theme.accent : Theme.textPrimary
+            renderType: counts ? Theme.normalTextRenderType : Text.QtRendering
+            font.family: counts ? Typography.sans : Typography.material
+            font.pixelSize: Math.max(1, counts ? Metrics.metaSizePx : sourceBadge.iconSize)
+            font.weight: counts ? Font.DemiBold : Font.Normal
+            font.hintingPreference: counts ? Typography.sansHinting : Font.PreferNoHinting
+            font.preferTypoLineMetrics: counts
         }
     }
 

@@ -5,10 +5,13 @@
 #include "TestRequire.h"
 
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QUrl>
+#include <QtEndian>
+#include <cmath>
 
 #include <clocale>
 #include <cstdlib>
@@ -120,11 +123,97 @@ void subtitleTextStyleOptions()
     mpv_terminate_destroy(handle);
 }
 
+void queuedToneLevels(bool enabled)
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "PCM output directory");
+    const auto output = directory.filePath("queue.pcm").toUtf8();
+    auto *handle = mpv_create();
+    require(handle, "create PCM player");
+    for (const auto& option : std::vector<MpvOption> { { "config", "no" }, { "vo", "null" }, { "ao", "pcm" },
+             { "ao-pcm-file", output }, { "ao-pcm-waveheader", "no" }, { "audio-format", "s16" },
+             { "demuxer", "rawaudio" }, { "demuxer-rawaudio-rate", "48000" }, { "gapless-audio", "yes" } })
+        require(mpv_set_option_string(handle, option.name.constData(), option.value.constData()) >= 0,
+            option.name.constData());
+    require(mpv_initialize(handle) >= 0, "initialize PCM player");
+    constexpr int frames = 48000;
+    constexpr int stride = 4;
+    for (int track = 0; track < 2; ++track) {
+        const auto path = directory.filePath(QString::number(track) + ".raw").toUtf8();
+        QFile file(QString::fromUtf8(path));
+        QByteArray samples(frames * stride, Qt::Uninitialized);
+        for (int i = 0; i < frames; ++i) {
+            const auto sample = qint16((track ? 2000 : 7962) * std::sin(2 * 3.141592653589793 * i / 48));
+            for (int channel : { 0, 2 })
+                qToLittleEndian(sample, samples.data() + i * stride + channel);
+        }
+        require(file.open(QIODevice::WriteOnly) && file.write(samples) == samples.size(), "write stereo tone");
+        file.close();
+        Loudness levels;
+        levels.trackGainDb = track ? 0 : -12;
+        const auto options = MpvOptionProfile::levelling(enabled, true, false, levels).options();
+        const char *load[]
+            = { "loadfile", path.constData(), "append", enabled ? "-1" : nullptr, options.constData(), nullptr };
+        require(mpv_command(handle, load) >= 0, "append with entry-local gain");
+    }
+    const char *play[] = { "playlist-play-index", "0", nullptr };
+    require(mpv_command(handle, play) >= 0, "play both tones");
+    QDeadlineTimer limit(5000);
+    int ended = 0;
+    while (!limit.hasExpired() && ended < 2) {
+        auto *event = mpv_wait_event(handle, 0.1);
+        if (event->event_id == MPV_EVENT_END_FILE) {
+            require(static_cast<mpv_event_end_file *>(event->data)->reason == MPV_END_FILE_REASON_EOF, "tone EOF");
+            ++ended;
+        }
+    }
+    mpv_terminate_destroy(handle);
+    QFile capture(QString::fromUtf8(output));
+    require(ended == 2 && capture.open(QIODevice::ReadOnly), "read PCM output");
+    const auto pcm = capture.readAll();
+    require(pcm.size() == 2 * frames * stride, "no dropped or inserted samples");
+    const auto db = [&](int offset) {
+        double sum = 0;
+        for (int i = offset; i < offset + 480; ++i) {
+            const double value = qFromLittleEndian<qint16>(pcm.constData() + i * stride);
+            sum += value * value;
+        }
+        return 10 * std::log10(sum / 480);
+    };
+    const double reference = db(frames + frames / 2);
+    require(std::abs(db(frames / 2) - reference - (enabled ? 0 : 12)) < 0.5, "12 dB apart only with levelling off");
+    require(std::abs(db(frames - 480) - reference - (enabled ? 0 : 12)) < 0.5 && std::abs(db(frames) - reference) < 0.5,
+        "correct gain on both sides of the join");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("mpv-option-profile")
 {
     QCoreApplication app(argc, argv);
+    {
+        using Profile = MpvOptionProfile;
+        Loudness levels;
+        levels.trackGainDb = 12;
+        levels.albumGainDb = -4;
+        const auto options = [&](bool enabled, bool audio, bool album) {
+            return Profile::levelling(enabled, audio, album, levels).options();
+        };
+        require(options(false, true, false).isEmpty() && options(true, false, false).isEmpty(),
+            "off and video leave audio alone");
+        require(options(true, true, false) == "replaygain=no,volume-gain=6", "limit a boost without peak");
+        require(options(true, true, true) == "replaygain=no,volume-gain=-4", "prefer album gain in order");
+        levels.trackPeak = 0.5;
+        require(
+            options(true, true, false).startsWith("replaygain=no,volume-gain=6.020"), "a linear peak limits the gain");
+        levels.albumGainDb.reset();
+        levels.trackGainDb = 0;
+        require(options(true, true, true) == "replaygain=no,volume-gain=0", "zero server gain overrides tags");
+        levels.trackGainDb.reset();
+        require(options(true, true, false) == "replaygain=track,volume-gain=0"
+                && options(true, true, true) == "replaygain=album,volume-gain=0",
+            "read tags only without server gain");
+    }
     {
         PlaybackSession session;
         MediaStreamInfo video;
@@ -156,6 +245,8 @@ SPOOL_TEST_MAIN("mpv-option-profile")
             "missing delivered metadata uses the rendered path");
     }
     setlocale(LC_NUMERIC, "C");
+    queuedToneLevels(false);
+    queuedToneLevels(true);
     {
         mpv_handle *handle = mpv_create();
         require(handle, "HTTP header regression needs a real mpv handle");
@@ -318,10 +409,31 @@ SPOOL_TEST_MAIN("mpv-option-profile")
             QByteArrayLiteral("/tmp/mpv.log"), QByteArrayLiteral("64M"), QByteArrayLiteral("32M"), 1, false);
     require(valueFor(androidDirect, "vo") == "mediacodec_embed",
         "Android direct output should present through MediaCodec's own surface");
-    require(valueFor(androidDirect, "hwdec") == "mediacodec",
-        "Android direct output should decode straight into that surface rather than copying back");
+    require(valueFor(androidDirect, "hwdec") == "mediacodec,mediacodec-copy",
+        "Android direct output should decode straight into that surface, and copy back only without one");
     require(valueFor(androidDirect, "scale").isEmpty(),
         "direct output does not reach libplacebo, so a render quality profile would be meaningless");
+
+    // Without this the picture freezes with no signal and the sound runs ahead.
+    require(valueFor(desktop, "cache-pause") == "yes" && valueFor(android, "cache-pause") == "yes"
+            && valueFor(androidDirect, "cache-pause") == "yes",
+        "a film that runs out of data stops, picture and sound together");
+    require(valueFor(profileOptions(MpvConfigPolicy {}, MpvOptionProfile::Platform::WebOS, QStringLiteral("auto"),
+                         QByteArrayLiteral("/tmp/mpv.log")),
+                "cache-pause")
+            == "no",
+        "webOS keeps playing: its sound clock runs on through such a pause");
+    {
+        PlaybackSession download;
+        for (const char *url :
+            { "file:///films/film.mkv", "content://com.android.externalstorage/film", "/films/a.mkv" }) {
+            download.url = QString::fromLatin1(url);
+            require(MpvOptionProfile::loadFileOptions(download) == "cache-pause=no",
+                "a downloaded file never waits for data");
+        }
+        download.url = QStringLiteral("https://media.example/film.mkv");
+        require(MpvOptionProfile::loadFileOptions(download).isEmpty(), "a streamed file does");
+    }
 
     {
         PlaybackSession music;

@@ -5,12 +5,14 @@
 #include <QString>
 
 #include <functional>
+#include <memory>
 
 class QObject;
 struct mpv_handle;
 
 namespace Spool {
 
+class MpvCore;
 class NativeAppWindow;
 struct PlaybackSession;
 
@@ -22,14 +24,18 @@ MpvOptionProfile::Platform platformMpvOptionProfile();
 bool platformUsesEmbeddedVideo(const PlaybackSession& session, bool directRequested);
 QString platformPlaybackBackendName(bool embeddedVideo);
 
+// Whatever the core draws on that is not its own, it keeps until it is gone.
 bool configurePlatformMpvSurface(
-    mpv_handle *handle, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage);
-bool attachPlatformMpvSurface(mpv_handle *handle, bool needsVideoSurface, bool embeddedVideo, QObject& context,
-    std::function<void(const QString&)> errorHandler, QString& errorMessage);
+    MpvCore& core, NativeAppWindow& window, bool needsVideoSurface, bool embeddedVideo, QString& errorMessage);
+// For direct output, the handler also hears that mpv took a surface that came
+// back while the film played: with an empty message.
+bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVideoSurface, bool embeddedVideo,
+    QObject& context, std::function<void(const QString&)> errorHandler, QString& errorMessage);
 void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QObject *context,
     std::function<void(bool ready, const QString& errorMessage)> callback);
-bool releasePlatformMpvSurface(bool embeddedVideo);
-QString platformPreparingStatus(bool needsVideoSurface, bool embeddedVideo);
+void releasePlatformMpvSurface(bool embeddedVideo);
+// False while the system has taken away what direct output draws on.
+bool platformVideoSurfaceThere();
 bool applyPlatformSubtitlePreload(
     mpv_handle *handle, const PlaybackSession& session, const QString& preferredLanguage, QString& errorMessage);
 

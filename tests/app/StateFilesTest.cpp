@@ -227,14 +227,29 @@ void jsonSamples(SourceHub& hub, const QString& directory)
         DownloadManager downloads(&hub, directory);
         const QVariantMap episode = downloads.statusFor(u"0123abcd:episode-1"_s);
         const QVariantMap gone = downloads.statusFor(u"0123abcd:gone"_s);
-        require(downloads.jobs().size() == 2 && episode.value(u"state"_s) == u"paused"_s
+        require(downloads.jobs().size() == 2 && episode.value(u"state"_s) == u"queued"_s
                 && episode.value(u"total"_s).toLongLong() == 2048,
-            "download list version 2 loads, and an interrupted download is paused");
+            "download list version 2 loads, and an interrupted download goes on by itself");
         require(downloads.statusFor(u"0123abcd:episode-2"_s).value(u"id"_s) == episode.value(u"id"_s),
             "a download still covers every episode in its file");
         require(gone.value(u"state"_s) == u"complete"_s
                 && gone.value(u"error"_s).toString().contains(u"Drive not connected"_s),
             "a missing download stays complete with an availability notice");
+        downloads.setMetered(true);
+        require(downloads.statusFor(u"0123abcd:episode-1"_s).value(u"waiting"_s) == u"wifi"_s,
+            "an interrupted download does not go on over mobile data");
+    }
+
+    write(list, sample("downloads-2-season.json"));
+    {
+        DownloadManager downloads(&hub, directory);
+        downloads.setMetered(true);
+        const QVariantMap asked = downloads.statusFor(u"0123abcd:episode-3"_s);
+        const QVariantMap paused = downloads.statusFor(u"0123abcd:episode-4"_s);
+        require(asked.value(u"title"_s) == u"Example Show \u00B7 S01E03 \u00B7 Harbour"_s
+                && asked.value(u"state"_s) == u"queued"_s && asked.value(u"waiting"_s).toString().isEmpty(),
+            "a season's download goes on, on mobile data if it was asked for there");
+        require(paused.value(u"state"_s) == u"paused"_s, "what the viewer paused stays paused");
     }
 
     const QString path = QDir(directory).filePath(u"watch-history.json"_s);
@@ -303,7 +318,7 @@ void databaseSample(const QString& directory)
     };
     SpoolTests::waitUntil([&] { return origin() == u"url"_s; }, "where a source came from loads");
 
-    PlayQueueController queue;
+    PlayQueueController queue(nullptr);
     queue.setPersistenceDatabase(&database);
     QCoro::waitFor(queue.restorePersistedQueue([](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
         std::vector<MovieItem> items;
@@ -345,8 +360,11 @@ void removeWaitingAccount(const QString& directory, bool uninstall = false)
         const auto rows = registry.waitingAccounts();
         require(rows.size() == 1 && rows.first().toMap().value("label") == "Robin on Media",
             "a waiting account is named without exposing its configuration");
-        QString revoked;
-        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, [&](const auto& id) { revoked = id; });
+        QString forgotten;
+        QObject::connect(&registry, &ProviderRegistry::accountChanged, [&](const AccountTransition& change) {
+            if (change.data == AccountData::Forget)
+                forgotten = change.accountId;
+        });
         bool cleared = false;
         QObject::connect(&registry, &ProviderRegistry::lastAccountRemoved, [&] { cleared = true; });
         if (uninstall)
@@ -354,7 +372,7 @@ void removeWaitingAccount(const QString& directory, bool uninstall = false)
         else
             registry.removeAccount(account);
         SpoolTests::waitUntil([&] { return cleared; }, "the last saved removal clears the shared pictures");
-        require(registry.keptAccountIds().isEmpty() && revoked == account,
+        require(registry.keptAccountIds().isEmpty() && forgotten == account,
             "even a disabled waiting account can be removed");
     }
     require(CredentialStore::load(account).isEmpty(), "the removed waiting account loses its credential");

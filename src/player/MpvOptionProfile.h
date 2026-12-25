@@ -78,6 +78,13 @@ public:
     static bool isHdrTransfer(const QByteArray& transfer);
     static bool isHdrOutput(bool starfishOutput, bool hdrInput, const QByteArray& targetTransfer);
     static QByteArray preloadedSubtitleStreams(const PlaybackSession& session, const QString& preferredLanguage);
+    struct Levelling {
+        QByteArray replaygain;
+        double gainDb = 0;
+        bool album = false;
+        QByteArray options() const;
+    };
+    static Levelling levelling(bool enabled, bool audio, bool albumInOrder, const Loudness& levels);
     static QByteArray loadFileOptions(const PlaybackSession& session);
     static bool needsVideoSurface(const PlaybackSession& session);
     static bool useWebOSSoftwareVideo(const PlaybackSession& session);
@@ -101,6 +108,8 @@ public:
         RenderQuality quality = RenderQuality::Balanced, int alsaBufferMs = 40);
     static std::vector<MpvOption> pictureOptions(const QString& mode);
     static SubtitleTextStyle subtitleTextStyle(const SubtitlePreferences& preferences, bool hdrPlayback = false);
+    // The setting that goes by what the file marks.
+    static bool choosesMarkedSubtitles(const SubtitlePreferences& preferences);
     static std::vector<MpvOption> subtitleOptions(
         const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback = false, bool dual = false);
 };

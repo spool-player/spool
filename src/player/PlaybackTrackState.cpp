@@ -1,5 +1,6 @@
 #include "PlaybackTrackState.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace Spool {
@@ -65,6 +66,7 @@ void PlaybackTrackState::resetForPlayback(
     m_subtitleTracks = { QStringLiteral("Off") };
     m_subtitleIds = { -1 };
     m_subtitleStreams = { -1 };
+    m_markedSubtitles.clear();
     m_picture = {};
     m_shownSubtitle.reset();
     m_secondarySubtitleIndex = 0;
@@ -101,6 +103,47 @@ std::optional<int> PlaybackTrackState::takeRememberedTrackTarget(TrackKind kind)
         return std::nullopt;
     const int index = trackPreferences(kind).indexOf(*preference);
     return index >= 0 ? std::optional<int>(index) : std::nullopt;
+}
+
+std::optional<int> PlaybackTrackState::markedSubtitleTarget(const QString& preferredLanguage) const
+{
+    const int shown = selectedSubtitleIndex();
+    // A subtitle on without a mark is a file beside the film: it stays.
+    if (m_markedSubtitles.isEmpty() || (shown > 0 && !m_markedSubtitles.contains(shown)))
+        return std::nullopt;
+    const QString language = PlaybackTrackParser::languageKey(preferredLanguage);
+    const auto preferred
+        = [&](int index) { return !language.isEmpty() && m_subtitlePreferences.value(index).key == language; };
+    if (shown > 0 && (language.isEmpty() || preferred(shown)))
+        return std::nullopt;
+    const auto match = std::find_if(m_markedSubtitles.cbegin(), m_markedSubtitles.cend(), preferred);
+    if (match != m_markedSubtitles.cend())
+        return *match;
+    // mpv leaves a forced track off when the sound is in another language.
+    return shown > 0 ? std::nullopt : std::optional<int>(m_markedSubtitles.first());
+}
+
+std::optional<int> PlaybackTrackState::forcedSubtitleTarget(const QString& preferredLanguage) const
+{
+    const int shown = selectedSubtitleIndex();
+    // Without a language, a track is known by its title.
+    const auto isLanguage = [](const QString& key) { return key.startsWith(QLatin1String("lang:")); };
+    const auto selected = m_subtitlePreferences.value(shown);
+    const QString sound = m_audioPreferences.value(m_selectedAudioIndex).key;
+    for (const QString& language : { PlaybackTrackParser::languageKey(preferredLanguage), sound }) {
+        const auto fits = [&](const SeriesTrackPreference& track) { return track.forced && track.key == language; };
+        if (!isLanguage(language))
+            continue;
+        if (fits(selected))
+            return shown;
+        const auto match = std::find_if(m_subtitlePreferences.cbegin(), m_subtitlePreferences.cend(), fits);
+        if (match != m_subtitlePreferences.cend())
+            return int(match - m_subtitlePreferences.cbegin());
+    }
+    if (!selected.forced)
+        return std::nullopt;
+    // mpv takes every file beside the film. One in a third language helps nobody.
+    return isLanguage(sound) && isLanguage(selected.key) ? 0 : shown;
 }
 
 std::optional<SeriesTrackPreference> PlaybackTrackState::explicitTrackPreference(TrackKind kind, int index)
@@ -141,9 +184,14 @@ void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
     m_subtitleTracks = tracks.subtitleLabels;
     m_subtitleIds = tracks.subtitleIds;
     m_subtitleStreams = tracks.subtitleStreams;
+    m_markedSubtitles = tracks.markedSubtitles;
     m_picture = tracks.picture;
     m_subtitlePreferences = tracks.subtitlePreferences;
-    m_shownSubtitle = tracks.selectedSubtitleIndex;
+    // Before it opens a file, mpv lists no tracks at all. That does not turn subtitles off for the coming film.
+    if (tracks.any())
+        m_shownSubtitle = tracks.selectedSubtitleIndex;
+    else if (m_shownSubtitle > 0)
+        m_shownSubtitle.reset();
     m_secondarySubtitleIndex = tracks.secondarySubtitleIndex;
     m_audioTracks = tracks.audioLabels;
     m_audioIds = tracks.audioIds;

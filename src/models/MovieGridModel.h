@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../media/MediaTypes.h"
+#include "../provider/ItemStateLedger.h"
 
 #include <QAbstractListModel>
 
@@ -8,7 +9,7 @@
 
 namespace Spool {
 
-class MovieGridModel final : public QAbstractListModel {
+class MovieGridModel final : public QAbstractListModel, public ItemStateFollower {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
@@ -22,7 +23,8 @@ public:
         LoadedRole,
     };
 
-    explicit MovieGridModel(QObject *parent = nullptr);
+    // `ledger` keeps the rows' watch state current; null only where nothing can change it.
+    explicit MovieGridModel(ItemStateLedger *ledger, QObject *parent = nullptr);
 
     int rowCount(const QModelIndex& parent = {}) const override;
     int count() const;
@@ -64,9 +66,8 @@ public:
     {
         return isSparse() ? m_rows[static_cast<size_t>(slot)] : slot;
     }
-    bool updateResumeTicks(const QString& itemId, qint64 resumeTicks);
-    bool updateFavorite(const QString& itemId, bool favorite);
-    bool updatePlayed(const QString& itemId, bool played);
+    void applyUserState(const QString& itemId, const UserState& state) override;
+    void visitItems(const ItemVisitor& visit) const override;
     bool removeUnresumable();
 
 signals:

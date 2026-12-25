@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Spool
 import "../theme"
 import "../primitives"
+import "DownloadStatus.js" as DownloadStatus
 import "RoutePolicy.js" as RoutePolicy
 
 KeyRouter {
@@ -166,6 +167,10 @@ KeyRouter {
     readonly property bool setupRoute: chromeRoute === "addProvider" || chromeRoute === "providerScreen"
     readonly property bool signedIn: Providers.hasAccounts || Downloads.jobs.some(job => job.state === "complete")
     onRouteChanged: root.exitArmedAt = 0
+    // One title's page after another is the same route. A Play still on its
+    // way, or why it failed, belongs to the page it was pressed on.
+    readonly property string pageKey: [route, routeArgs.itemId || "", routeArgs.personId || ""].join(" ")
+    onPageKeyChanged: App.leavePage()
 
     // Back is how an Android app is left, and at the top of the stack there is
     // nowhere further to go. Nothing here ever exited, so the press did
@@ -195,9 +200,10 @@ KeyRouter {
     readonly property bool otherOverlayInputOwned: startupFailurePending || Providers.startupChoicePending
                                                    || startupSplash.visible || updateDialog.open || tlsTrustPending
                                                    || networkConsentPending || remoteGroupConfirmationPending
-                                                   || providerOverlay !== null || Downloads.opened || itemMenuOpen
-                                                   || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
-                                                       videoSurface.active && videoSurface.modalInputActive)
+                                                   || providerOverlay !== null || playProblemPending
+                                                   || Downloads.opened || itemMenuOpen || mediaInfoVisible
+                                                   || navBar.menuOpen || pageInputOwned || (videoSurface.active
+                                                                                            && videoSurface.modalInputActive)
                                                    || openMenu.opened
     // Something opened from another app plays over a form; a drop waits for it.
     readonly property bool unrelatedFileInputOwned: overlayInputOwned || shortcutsHelpOpen || (!(fileDropDialog
@@ -212,6 +218,8 @@ KeyRouter {
     readonly property var networkConsent: Providers.networkConsent || ({})
     readonly property bool networkConsentPending: Boolean(networkConsent.id)
     readonly property bool remoteGroupConfirmationPending: RemoteTargets.groupLeaveConfirmationPending
+    // A Play the viewer asked for could not start.
+    readonly property bool playProblemPending: Boolean(App.playProblem && App.playProblem.itemId)
     shortcutsHelp: shortcutsHelpDialog
     shortcutsHelpAvailable: desktopFilesAvailable && !Platform.isMobile && !overlayInputOwned &&
                             !providerInstallDialog.visible && !(fileDropDialog && fileDropDialog.visible)
@@ -249,20 +257,22 @@ KeyRouter {
                                                                                                 ? fileDropDialog :
                                                                                                   openMenu.opened
                                                                                                   ? openMenu :
-                                                                                                    remoteGroupConfirmationPending
-                                                                                                    ? remoteGroupConfirmationLoader.item :
-                                                                                                      providerOverlay
-                                                                                                      ? providerOverlayLoader.item :
-                                                                                                        Downloads.opened
-                                                                                                        ? downloadsDialogLoader.item :
-                                                                                                          itemMenuOpen
-                                                                                                          ? itemContextMenuLoader.item :
-                                                                                                            mediaInfoVisible
-                                                                                                            ? mediaInfoOverlayLoader.item :
-                                                                                                              playbackTarget
-                                                                                                              || providerReviewLoader.item
-                                                                                                              || conflictPrompt.item
-                                                                                                              || navigationTarget
+                                                                                                    playProblemPending
+                                                                                                    ? playProblemLoader.item :
+                                                                                                      remoteGroupConfirmationPending
+                                                                                                      ? remoteGroupConfirmationLoader.item :
+                                                                                                        providerOverlay
+                                                                                                        ? providerOverlayLoader.item :
+                                                                                                          Downloads.opened
+                                                                                                          ? downloadsDialogLoader.item :
+                                                                                                            itemMenuOpen
+                                                                                                            ? itemContextMenuLoader.item :
+                                                                                                              mediaInfoVisible
+                                                                                                              ? mediaInfoOverlayLoader.item :
+                                                                                                                playbackTarget
+                                                                                                                || providerReviewLoader.item
+                                                                                                                || conflictPrompt.item
+                                                                                                                || navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -270,9 +280,8 @@ KeyRouter {
         return root.globalShortcut(key, phase, repeat, modifiers)
     }
     readonly property var player: Player
-    readonly property bool hasPlayer: true
-    readonly property bool playerSessionActive: hasPlayer && player.sessionActive
-    readonly property bool playerExpanded: hasPlayer && miniPlayer.playerExpanded
+    readonly property bool playerSessionActive: player.sessionActive
+    readonly property bool playerExpanded: miniPlayer.playerExpanded
     // The player owns the screen for a whole queue step, not only while a file
     // is decoding. mpv drops the surface the instant it reports end-of-file and
     // the next item takes most of a second to negotiate, so keying the shell on
@@ -287,7 +296,7 @@ KeyRouter {
     // at the top, the gesture bar at the bottom, a cutout at either side.
     // Read from the shell rather than from the layer it insets, because an
     // item that moves itself by its own safe area never settles.
-    readonly property bool interfaceSharesScreen: !(root.hasPlayer && root.playerHoldsScreen)
+    readonly property bool interfaceSharesScreen: !root.playerHoldsScreen
     readonly property real safeTopPx: interfaceSharesScreen ? root.SafeArea.margins.top : 0
     readonly property real safeBottomPx: interfaceSharesScreen ? root.SafeArea.margins.bottom : 0
     readonly property real safeLeftPx: interfaceSharesScreen ? root.SafeArea.margins.left : 0
@@ -435,13 +444,17 @@ KeyRouter {
             if (accountId !== root.linkingAccountId)
                 return
             root.linkingAccountId = ""
-            if (!selected)
+            if (!selected) {
+                App.playAfterSignIn(accountId, false)
                 return
+            }
             const account = Providers.accounts.find(entry => entry.id === accountId)
             if (!account || String(account.startupMode || "") !== "ask")
                 Providers.setStartupChoice(accountId, "always")
             Providers.finishOnboarding(accountId)
             root.goHome()
+            // A sign-in asked for by a Play that failed goes on with it.
+            App.playAfterSignIn(accountId, true)
             if (account)
                 toast.show("Signed in" + (account.detail ? " to " + account.detail : ""))
         }
@@ -861,6 +874,30 @@ KeyRouter {
         }
     }
 
+    // The fix a play problem offers: the account's settings or its reconnect.
+    function runPlayIssue(action, accountId) {
+        if (action === "settings") {
+            const context = Providers.openSettings(accountId)
+            if (context)
+                openProviderScreen(context)
+            else
+                App.showErrorToast("This account's settings aren't available until it's open.")
+        } else if (action === "signIn") {
+            const account = (Providers.accounts || []).find(entry => entry.id === accountId)
+            const context = account ? Providers.beginSetup(account.moduleId, accountId, "reconnect") : null
+            if (context) {
+                // Leaving the sign-in leaves the Play waiting on it too.
+                context.finished.connect((result, cancelled) => {
+                    if (cancelled)
+                        App.playAfterSignIn(accountId, false)
+                })
+                openProviderScreen(context)
+            } else {
+                App.playAfterSignIn(accountId, false)
+            }
+        }
+    }
+
     function openProviderScreen(context) {
         if (context)
             pushRoute("providerScreen", {
@@ -916,21 +953,25 @@ KeyRouter {
     function openPlaybackSetting(key) {
         if (conflictPrompt.active || textInputActive || updateDialog.open || tlsTrustPending || networkConsentPending
                 || providerInstallDialog.visible || remoteGroupConfirmationPending || providerOverlay
-                || Downloads.opened || itemMenuOpen || mediaInfoVisible || (fileDropDialog && fileDropDialog.opened)
+                || playProblemPending || Downloads.opened || itemMenuOpen || mediaInfoVisible || (fileDropDialog
+                                                                                                  && fileDropDialog.opened)
                 || pageInputOwned)
             return false
         return videoSurface.openPlaybackSetting(key)
     }
 
+    // Whether there was an input to leave. A field that is no focus stop of its
+    // own has nothing to step back to, so Back goes on to the page.
     function releaseTextInput() {
         let item = root.Window.window ? root.Window.window.activeFocusItem : null
-        while (item) {
+        while (item && item !== root) {
             if (item.releaseTextInput && item.releaseTextInput())
-                return
+                return true
             item = item.parent
         }
+        const keyboardOpen = Qt.inputMethod.visible
         Qt.inputMethod.hide()
-        InputKeys.focus(routeStack)
+        return keyboardOpen
     }
 
     function back() {
@@ -952,6 +993,10 @@ KeyRouter {
             return fileDropDialog.back()
         if (openMenu.opened)
             return openMenu.back()
+        if (playProblemPending) {
+            App.dismissPlayProblem()
+            return true
+        }
         if (remoteGroupConfirmationPending) {
             RemoteTargets.confirmLeaveGroup(false)
             return true
@@ -968,10 +1013,8 @@ KeyRouter {
             Downloads.close()
             return true
         }
-        if (textInputActive) {
-            releaseTextInput()
+        if (textInputActive && releaseTextInput())
             return true
-        }
         if (navBar.visible && navBar.menuOpen) {
             navBar.back()
             return true
@@ -1002,6 +1045,9 @@ KeyRouter {
             }
             return true
         }
+        // A Play still on its way would start over whatever Back went to.
+        if (App.callOffPlay())
+            return true
         if (routeStack.back())
             return true
         if (route === "itemDetails") {
@@ -1067,16 +1113,23 @@ KeyRouter {
                                                                                    context || ({})) : false
     }
 
+    // For the cards, which know no service: see MediaItemCard.downloadMark.
+    function downloadMark(itemId) {
+        void Downloads.marksRevision
+        return Downloads.markFor(String(itemId || ""))
+    }
+
     function openDownloads(itemId, returnFocus, destination, item) {
         downloadsReturnFocus = returnFocus || navigationTarget
         downloadsDestinationRequested = Boolean(destination)
-        const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
-        const fileId = item && item.mediaFileId ? String(item.mediaFileId) : ""
-        Downloads.open(itemId || "", fileItems, fileId)
+        Downloads.open(itemId || "", DownloadStatus.about(item))
     }
 
     Connections {
         target: Downloads
+        function onAnnounced(message) {
+            toast.showAction(message, "View", () => root.openDownloads(""), toast.actionDurationMs, true)
+        }
         function onOpenedChanged() {
             if (Downloads.opened) {
                 if (!root.downloadsReturnFocus)
@@ -1194,7 +1247,7 @@ KeyRouter {
                 delete pressedShortcutKeys[key]
             return true
         }
-        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active)
+        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active || playProblemPending)
             return false
         const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)
         if (phase === "press") {
@@ -1302,7 +1355,7 @@ KeyRouter {
         Rectangle {
             anchors.fill: parent
             color: Theme.bg
-            visible: !(root.hasPlayer && root.playerHoldsScreen)
+            visible: !root.playerHoldsScreen
         }
 
         Item {
@@ -1313,12 +1366,14 @@ KeyRouter {
             anchors.bottomMargin: root.keyboardAvoidance + root.safeBottomPx
             anchors.leftMargin: root.safeLeftPx
             anchors.rightMargin: root.safeRightPx
-            visible: App.initialized && !(root.hasPlayer && root.playerHoldsScreen)
+            visible: App.initialized && !root.playerHoldsScreen
             enabled: visible
 
             TopBar {
                 id: navBar
                 openFilesAvailable: openMenu.available && !root.playerHoldsScreen
+                downloadsAvailable: !Downloads.empty
+                onDownloadsRequested: root.openDownloads("", navBar)
                 openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left
@@ -1362,7 +1417,7 @@ KeyRouter {
                 route: root.route
                 shell: root
                 startupReady: App.initialized
-                focus: !(root.hasPlayer && root.playerHoldsScreen)
+                focus: !root.playerHoldsScreen
                 onActiveFocusChanged: if (activeFocus)
                                           root.navigationTarget = routeStack
             }
@@ -1593,7 +1648,7 @@ KeyRouter {
             // Stepping to the next item is the one case where the busy state should
             // show over the player: the surface is being held deliberately and
             // would otherwise be a frozen last frame with no sign of progress.
-            active: App.playbackTransition || (root.busyValue && !(root.hasPlayer && root.playerHoldsScreen))
+            active: App.playbackTransition || (root.busyValue && !root.playerHoldsScreen)
             asynchronous: true
             source: active ? "BusyOverlay.qml" : ""
 
@@ -1620,6 +1675,23 @@ KeyRouter {
                     InputKeys.focus(root.activeTarget)
                 }
             }
+        }
+
+        Loader {
+            id: playProblemLoader
+            anchors.fill: parent
+            z: 61
+            active: root.playProblemPending
+            sourceComponent: PlayProblemDialog {
+                problem: App.playProblem
+                onIssueAction: (action, accountId) => {
+                    if (action === "signIn")
+                        App.keepPlayForSignIn()
+                    root.runPlayIssue(action, accountId)
+                }
+            }
+            onActiveChanged: if (!active && !root.overlayInputOwned)
+                                 Qt.callLater(root.focusContent)
         }
 
         Loader {
@@ -1741,7 +1813,7 @@ KeyRouter {
         Loader {
             anchors.fill: parent
             z: 61
-            active: root.diagnosticsVisible && !(root.hasPlayer && root.playerHoldsScreen)
+            active: root.diagnosticsVisible && !root.playerHoldsScreen
             sourceComponent: DiagnosticsOverlay {
                 route: root.route
                 focusedItemId: RoutePolicy.itemIdFor(root.currentMediaItem())
