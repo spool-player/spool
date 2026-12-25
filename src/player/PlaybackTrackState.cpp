@@ -70,6 +70,7 @@ void PlaybackTrackState::resetForPlayback(
     m_picture = {};
     m_shownSubtitle.reset();
     m_secondarySubtitleIndex = 0;
+    m_audioRequest = m_subtitleRequest = m_secondaryRequest = 0;
     m_audioTracks.clear();
     m_audioIds.clear();
     m_audioStreams.clear();
@@ -181,6 +182,16 @@ bool PlaybackTrackState::clearChapters()
 
 void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
 {
+    const auto selected = [](quint64 request, const QList<int>& ids, int row, const QList<int>& listed, int listedRow) {
+        const qsizetype chosen = request && row >= 0 && row < ids.size() ? listed.indexOf(ids[row]) : -1;
+        return chosen < 0 ? listedRow : int(chosen);
+    };
+    const int shown = selected(m_subtitleRequest, m_subtitleIds, m_shownSubtitle.value_or(-1), tracks.subtitleIds,
+        tracks.selectedSubtitleIndex);
+    m_secondarySubtitleIndex = selected(
+        m_secondaryRequest, m_subtitleIds, m_secondarySubtitleIndex, tracks.subtitleIds, tracks.secondarySubtitleIndex);
+    m_selectedAudioIndex
+        = selected(m_audioRequest, m_audioIds, m_selectedAudioIndex, tracks.audioIds, tracks.selectedAudioIndex);
     m_subtitleTracks = tracks.subtitleLabels;
     m_subtitleIds = tracks.subtitleIds;
     m_subtitleStreams = tracks.subtitleStreams;
@@ -189,15 +200,13 @@ void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
     m_subtitlePreferences = tracks.subtitlePreferences;
     // Before it opens a file, mpv lists no tracks at all. That does not turn subtitles off for the coming film.
     if (tracks.any())
-        m_shownSubtitle = tracks.selectedSubtitleIndex;
+        m_shownSubtitle = shown;
     else if (m_shownSubtitle > 0)
         m_shownSubtitle.reset();
-    m_secondarySubtitleIndex = tracks.secondarySubtitleIndex;
     m_audioTracks = tracks.audioLabels;
     m_audioIds = tracks.audioIds;
     m_audioStreams = tracks.audioStreams;
     m_audioPreferences = tracks.audioPreferences;
-    m_selectedAudioIndex = tracks.selectedAudioIndex;
 }
 
 void PlaybackTrackState::setChapters(const QVariantList& chapters)
@@ -321,20 +330,30 @@ std::optional<QByteArrayList> PlaybackTrackState::audioCommand(int index) const
         trackId < 0 ? QByteArrayLiteral("no") : QByteArray::number(trackId) };
 }
 
-void PlaybackTrackState::applySubtitleSelection(int index)
+void PlaybackTrackState::applySubtitleSelection(int index, quint64 request)
 {
     if (index < 0 || index >= m_subtitleIds.size())
         return;
 
     m_shownSubtitle = m_subtitleIds[index] == ParsedPlaybackTracks::kNotInStream ? 0 : index;
+    m_subtitleRequest = request;
 }
 
-void PlaybackTrackState::applyAudioSelection(int index)
+void PlaybackTrackState::applyAudioSelection(int index, quint64 request)
 {
     if (index < 0 || index >= m_audioIds.size())
         return;
 
     m_selectedAudioIndex = index;
+    m_audioRequest = request;
+}
+
+void PlaybackTrackState::selectionAnswered(quint64 request)
+{
+    for (quint64 *open : { &m_audioRequest, &m_subtitleRequest, &m_secondaryRequest }) {
+        if (*open == request)
+            *open = 0;
+    }
 }
 
 } // namespace Spool
