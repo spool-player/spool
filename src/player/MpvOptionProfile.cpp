@@ -908,6 +908,11 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferenc
     const int lowest = dual ? qMax(31, viewport.lowestPosition) : viewport.lowestPosition;
     double verticalPosition = qMin(chosen, lowest);
     double secondaryPosition = 15;
+    // Two share the room above the controls: three lines of one, two of the other.
+    if (dual)
+        viewport.textScale = qMin(viewport.textScale,
+            qFloor(qMax(
+                40.0, 100 * (lowest - viewport.bar) * 720 / (5.2 * SubtitleTextStyle::fontSize * style.scalePercent))));
     bool useBars = prefs.allowSubtitlesInBlackBars;
     if (viewport.bar > 0) {
         // Two lines stand whole in the bar, right at the picture, or whole on

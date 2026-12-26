@@ -3066,9 +3066,10 @@ void PlayerController::selectSecondarySubtitle(int index)
                     m_savedSubtitleLayout.push_back({ option.name, QByteArray(value) });
                     mpv_free(value);
                 }
-                const bool bars
-                    = !usesUserMpvConfig() && (option.name.endsWith("-margins") || option.name == "sub-margin-x");
-                if (primary || bars || option.name.startsWith("secondary-sub-"))
+                const bool room = !usesUserMpvConfig()
+                    && (option.name.endsWith("-margins") || option.name == "sub-margin-x"
+                        || option.name == "sub-font-size" || option.name == "sub-outline-size");
+                if (primary || room || option.name.startsWith("secondary-sub-"))
                     setAsyncMpvProperty(handle, option.name.constData(), option.value.constData());
             }
         }

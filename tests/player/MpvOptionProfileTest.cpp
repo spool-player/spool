@@ -239,6 +239,8 @@ void subtitlesKeepClearOfEdges()
             = (bars ? 0 : (window.width - width) / 2) + valueFor(options, "sub-margin-x").toDouble() / 960 * width;
         require(top + 1 >= back.height() || left + 1 >= back.width(),
             ("the second subtitle meets Back: " + name).constData());
+        require(bottomOf("secondary-sub-pos", 3) <= bottomOf("sub-pos", 2) - 2 * line + 1,
+            ("the two subtitles meet: " + name).constData());
     };
     for (const Window& window : windows)
         for (const double aspect : { 16.0 / 9, 1.85, 2.0, 2.35, 4.0 / 3, 9.0 / 16 })
