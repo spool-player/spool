@@ -991,7 +991,7 @@ void AppController::followAccount(const AccountTransition& change)
                 owned, [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
     }
     if (leaves) {
-        forgetPlayProblems([&id](const QString& accountId, const QVariantList&) { return accountId == id; });
+        forgetPlayProblems([&id](const QString& accountId, const QVariantList&) { return accountId == id; }, true);
         m_group->forgetAccount(id);
         m_liveTv->dropAccount(id);
     } else {

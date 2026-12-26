@@ -220,11 +220,11 @@ namespace {
         return UserErrorFormatter::classify(QString::fromUtf8(error.what())) == UserErrorFormatter::Family::SignIn;
     }
 
-    bool connectionFailure(const std::exception& error, bool write = false)
+    bool connectionFailure(const std::exception& error, bool read = true)
     {
         const std::string_view code(error.what());
         if (code.starts_with("http_5"))
-            return !write;
+            return read;
         return code == "operation_timeout"
             || UserErrorFormatter::classify(QString::fromUtf8(code)) == UserErrorFormatter::Family::Unreachable;
     }
@@ -2403,7 +2403,12 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
                     reportProblem(QStringLiteral("Sign in to %1 again").arg(entry->label), true, sourceId);
                 emit accountsChanged();
                 transition(sourceId);
-            } else if (connectionFailure(error, kind == CallKind::Write) && !m_failedAccounts.contains(sourceId)) {
+            } else if (connectionFailure(error, kind == CallKind::Read) && !m_failedAccounts.contains(sourceId)) {
+                // One endpoint can be broken. A second 5xx without a good answer
+                // in between also catches a proxy whose upstream is down.
+                if (std::string_view(error.what()).starts_with("http_5")
+                    && !std::exchange(m_running[sourceId].readRefused, true))
+                    throw;
                 m_failedAccounts.insert(sourceId);
                 const QString message = activationError(error);
                 m_accountErrors.insert(sourceId, message);
@@ -2421,6 +2426,8 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
         && (m_running.value(sourceId).capabilityRevisions.value(capability) != revision
             || !sourceHasCapability(sourceId, capability)))
         throw std::runtime_error("unsupported_capability");
+    if (kind != CallKind::Local)
+        m_running[sourceId].readRefused = false;
     if (kind != CallKind::Local && !m_expired.contains(sourceId) && m_failedAccounts.remove(sourceId)) {
         m_accountErrors.remove(sourceId);
         emit accountsChanged();

@@ -356,6 +356,7 @@ private:
         bool draft = false;
         // Being stopped: attached for a last report, but no longer in use.
         bool leaving = false;
+        bool readRefused = false;
         QVariantMap setupConfiguration;
         bool enableOnCommit = false;
         QVariantMap declaredCapabilities;

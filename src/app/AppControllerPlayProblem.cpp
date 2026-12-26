@@ -559,11 +559,19 @@ void AppController::noteFirstPicture()
 }
 
 void AppController::forgetPlayProblems(
-    const std::function<bool(const QString& accountId, const QVariantList& issues)>& stale)
+    const std::function<bool(const QString& accountId, const QVariantList& issues)>& stale, bool leaving)
 {
     bool changed = false;
     for (auto it = m_playProblems.begin(); it != m_playProblems.end();) {
-        const bool gone = stale(it->problem.value(QStringLiteral("accountId")).toString(), it->accountIssues);
+        // Only an account problem can be fixed by recovery. Nothing to play
+        // also borrows its suggested fix from the account's notes.
+        const auto issue = it->problem.value(QStringLiteral("issue")).toMap();
+        const QString code = issue.value(QStringLiteral("code")).toString();
+        const bool accountProblem = code == QLatin1String("unreachable") || code == QLatin1String("timeout")
+            || issue.value(QStringLiteral("action")).toString() == QLatin1String("signIn")
+            || code == QLatin1String("nothing_to_play") || it->accountIssues.contains(issue);
+        const bool gone = (leaving || accountProblem)
+            && stale(it->problem.value(QStringLiteral("accountId")).toString(), it->accountIssues);
         // Never from under a finger on OK: an open dialog closes first.
         if (gone && m_playProblemItem != it.key()) {
             it = m_playProblems.erase(it);

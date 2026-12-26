@@ -570,7 +570,8 @@ private:
     void playCopy(const QString& itemId, PlayAttempt asked);
     void offerOtherSource();
     void connectPlayProblems();
-    void forgetPlayProblems(const std::function<bool(const QString& accountId, const QVariantList& issues)>& stale);
+    void forgetPlayProblems(
+        const std::function<bool(const QString& accountId, const QVariantList& issues)>& stale, bool leaving = false);
 
     DatabaseManager *m_database = nullptr;
     SourceHub *m_provider = nullptr;

@@ -30,6 +30,7 @@
 #include <clocale>
 #include <functional>
 #include <iostream>
+#include <string_view>
 
 // A Play the viewer asked for that cannot start explains itself once, by
 // name, and the reason stays with the title; anything else still toasts.
@@ -134,6 +135,7 @@ public:
         auto manifest = QJsonDocument::fromJson(package.files.value(QStringLiteral("manifest.json"))).object();
         auto capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
         capabilities.append(QStringLiteral("remoteTargets"));
+        capabilities.append(QStringLiteral("liveTv"));
         manifest.insert(QStringLiteral("capabilities"), capabilities);
         if (!origins.isEmpty())
             manifest.insert(QStringLiteral("origins"), QJsonArray::fromStringList(origins));
@@ -176,19 +178,24 @@ export function createSource(configuration, host) {
         },
         resume() { return {items: [episode(2)], exhausted: true}; },
         describe() { return {capabilities: {search: true, reporting: true, remoteTargets: true,
-            groupPlayback: true}}; },
+            groupPlayback: true, liveTv: true}}; },
+        guide() { throw new Error(mode); },
         libraries() {
+            if (mode === "offline") throw new Error("network_error");
             if (!listing) throw new Error('http_500');
             return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]};
         },
         search(args) { return {items: [args.query.includes('pilot') ? pilot() : film()], exhausted: true}; },
         items(args) {
+            if (mode === "offline") throw new Error("network_error");
             if (missing) return {items: [], exhausted: true};
             return {items: args.ids.map(id => id === 'show' ? {id: 'show', title: 'The Show', type: 'Series'}
                 : String(id).startsWith('pilot') ? pilot()
                 : /^e\d$/.test(id) ? episode(Number(id[1])) : film()), exhausted: true};
         },
-        details(args) { return {item: String(args.itemId).startsWith('pilot') ? pilot() : film()}; },
+        details(args) {
+            if (mode === "offline") throw new Error("network_error");
+            return {item: String(args.itemId).startsWith('pilot') ? pilot() : film()}; },
         setListing(args) { listing = Boolean(args.listing); return {}; },
         setResume(args) { resume = args.resume; return {}; },
         holdNext() { holding = true; return {}; },
@@ -387,6 +394,17 @@ export function createSource(configuration, host) {
     void configure(const QString& account, const char *method, const QVariantMap& arguments)
     {
         QCoro::waitFor(hub->call(account, QLatin1String(method), arguments));
+    }
+
+    void refusedGuide(const char *code)
+    {
+        mode(den, code);
+        try {
+            QCoro::waitFor(registry->callSourceGuide(den, {}));
+            require(false, "the guide refuses the read");
+        } catch (const std::exception& error) {
+            require(std::string_view(error.what()) == code, "the guide reports its own failure");
+        }
     }
 
     qsizetype resolves(const QString& account)
@@ -976,6 +994,59 @@ void onePlayAtATime()
     settle("the server answers again");
     require(f.problem().value(QStringLiteral("itemId")).toString() == a && f.toasts.isEmpty(),
         "adding to the queue meanwhile leaves the Play its answer");
+}
+
+void aRefusedFilmKeepsItsExplanation()
+{
+    Fixture f;
+    const QString a = f.hub->scoped(f.den, QStringLiteral("a"));
+    QObject::disconnect(f.hub.get(), &Provider::sessionStarted, f.app.get(), nullptr);
+    const auto details = [&] { QCoro::waitFor(f.registry->callSourceItem(f.den, "details", { { "itemId", "b" } })); };
+    const auto play = [&](const char *code) {
+        f.mode(f.den, code);
+        f.app->playItemId(a);
+        waitUntil([&] { return !f.problem().isEmpty(); }, "the refusal is explained");
+        f.app->dismissPlayProblem();
+        require(!f.remembered(a).isEmpty(), "the title keeps the explanation");
+    };
+    play("http_500");
+    const auto explanation = f.remembered(a);
+    details();
+    require(f.remembered(a) == explanation, "another title loading cannot fix this film");
+    f.refusedGuide("network_error");
+    details();
+    require(f.remembered(a) == explanation, "even an outage ending cannot fix a refused film");
+
+    play("offline");
+    require(f.registry->phase(f.den) == AccountPhase::Failed, "the server is still away");
+    f.mode(f.den, "play");
+    details();
+    require(f.remembered(a).isEmpty(), "recovery clears an explanation about the outage itself");
+}
+
+void oneBrokenReadDoesNotRestartTheAccount()
+{
+    Fixture f;
+    // Only the reads below should run during this sequence.
+    QObject::disconnect(f.hub.get(), &Provider::sessionStarted, f.app.get(), nullptr);
+    int recoveries = 0;
+    QObject::connect(f.hub.get(), &SourceHub::sourceAvailable, f.app.get(), [&](const QString& id) {
+        if (id == f.den)
+            ++recoveries;
+    });
+    const auto details = [&] { QCoro::waitFor(f.registry->callSourceItem(f.den, "details", { { "itemId", "a" } })); };
+    int warnings = 0;
+    for (int minute = 0; minute < 10; ++minute) {
+        f.refusedGuide("http_503");
+        warnings += f.registry->phase(f.den) == AccountPhase::Failed;
+        details();
+    }
+    require(!warnings && !recoveries, "a broken guide never takes the account down and wakes retries");
+    f.refusedGuide("http_503");
+    f.refusedGuide("http_502");
+    require(f.registry->phase(f.den) == AccountPhase::Failed, "consecutive gateway failures mark the account");
+    details();
+    require(f.registry->phase(f.den) == AccountPhase::Running && recoveries == 1, "one recovery wakes retries once");
 }
 
 // A server that answers again is no reason to pull the dialog from under OK.
@@ -1984,7 +2055,8 @@ SPOOL_TEST_MAIN("play-problem")
     std::setlocale(LC_NUMERIC, "C");
     void (*const cases[])() { onePressIsOneAnswer, historyStaysOnThisDevice, theButtonPlaysTheCopyItNames,
         theOtherCopyResumesWhereTheViewerWas, everyCopyRefusesOnce, theDialogGoesWhenSomethingElsePlays,
-        containersExplainThemselves, onePlayAtATime, recoveryWaitsForTheDialog, signingInGoesOnWithThePlay,
+        containersExplainThemselves, onePlayAtATime, aRefusedFilmKeepsItsExplanation,
+        oneBrokenReadDoesNotRestartTheAccount, recoveryWaitsForTheDialog, signingInGoesOnWithThePlay,
         everyFailureHasOneAnswer, leavingThePageCallsThePlayOff, aCalledOffPlaySaysNothing, aPressUntilTheFirstPicture,
         aFailedSignInForgetsThePlay, aGroupPlaysFromItsOwnServer, oneMessageWhoeverAsked, tryAgainRepeatsWhatWasRefused,
         theFixOutlivesLaterRefusals, aStreamThatBreaksShowsTheDialog, theNextItemThatBreaksShowsTheDialog,
