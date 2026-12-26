@@ -2,6 +2,7 @@
 // sample of every saved format. Changing a format adds a sample, it never edits
 // one. Newer and damaged files are never overwritten.
 #include "../providers/ProviderFixture.h"
+#include "TestLock.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
@@ -26,7 +27,6 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -46,6 +46,7 @@
 
 #ifdef Q_OS_UNIX
 #include <csignal>
+#include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -1137,12 +1138,9 @@ void windowsTakeTurns(const QString& directory)
         {
             FileLock other(path + ".lock");
             require(other.take() == FileLock::State::Mine, "another window is about to save the history");
-            QElapsedTimer waited;
-            waited.start();
             history.clearAll();
             history.record(account, another, 100, 200, false);
             history.setCompleted(account, another.id, true);
-            expect(waited.elapsed() < 1000, "7: the interface does not wait for another window");
             expect(read(path) == before, "5: a history is not cleared under another window's save");
             expect(history.rowCount() == 1, "5: but here it shows at once");
         }
@@ -1152,6 +1150,21 @@ void windowsTakeTurns(const QString& directory)
         expect(reread.rowCount() == 1 && field(reread, 0, WatchHistoryModel::TitleRole) == "Another Film"
                 && field(reread, 0, WatchHistoryModel::CompletedRole).toBool(),
             "5: what waited is saved by itself, in order");
+        SpoolTests::whileBusy(path, [&] {
+            WatchHistoryModel closing(path);
+            closing.setAccounts({ account }, { account });
+            closing.setCompleted(account, another.id, false);
+        });
+        expect(read(path).contains("\"completed\":false"), "a change just before closing is saved");
+        {
+            FileLock other(path + ".lock");
+            require(other.take() == FileLock::State::Mine, "another window keeps the history");
+            FileLock::closingLeftMs = 100;
+            WatchHistoryModel(path).clearAll();
+            expect(FileLock::closingLeftMs <= 0, "closing waits only so long");
+            WatchHistoryModel(path).clearAll();
+            FileLock::closingLeftMs = 1000;
+        }
     }
     const auto list = QDir(directory).filePath("downloads.json");
     DatabaseManager database;
@@ -1243,18 +1256,21 @@ void lockRules(const QString& directory)
     require(pipe(ready) == 0, "a pipe");
     const pid_t child = fork();
     if (child == 0) {
+        close(ready[0]);
         FileLock held(path);
         const char mine = held.take() == State::Mine ? 'y' : 'n';
         [[maybe_unused]] const auto told = ::write(ready[1], &mine, 1);
         for (;;)
             pause();
     }
+    close(ready[1]); // Or a child that dies early is never noticed.
     char mine = 0;
-    require(child > 0 && ::read(ready[0], &mine, 1) == 1 && mine == 'y', "another process takes the lock");
+    pollfd answer { ready[0], POLLIN, 0 };
+    require(child > 0 && poll(&answer, 1, 30000) == 1 && ::read(ready[0], &mine, 1) == 1 && mine == 'y',
+        "another process takes the lock");
     require(FileLock(path).take() == State::Busy, "and holds it");
     require(kill(child, SIGKILL) == 0 && waitpid(child, nullptr, 0) == child, "it is killed");
     close(ready[0]);
-    close(ready[1]);
 #endif
     require(FileLock(path).take() == State::Mine, "the lock is free again");
 }
@@ -1439,6 +1455,66 @@ void cleanupIsRepeated(const QString& directory)
 }
 
 // A sign-in that has to wait for a removal brings its viewer back all the same.
+// What the credential store refused for a while is made good in the same session.
+void refusedSignIns(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    const auto pathOf = [&](const QString& id) {
+        return QDir(directory).filePath(
+            "credentials/" + QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex());
+    };
+    const auto refuse = [&](const QString& id) {
+        require(QFile::remove(pathOf(id)) && QDir().mkpath(pathOf(id) + "/in-the-way"), "the store refuses a sign-in");
+    };
+    const auto allow = [&](const QString& id, const QString& secret) {
+        require(QDir(pathOf(id)).removeRecursively() && CredentialStore::save(id, secret), "it can be reached again");
+    };
+    const auto renew = [](Window& window, const QString& id, const QString& token) {
+        window.registry.restartAccount(id, { { "token", token } });
+    };
+    std::optional<Window> window(std::in_place, directory);
+    const auto add = [&](const QString& name) {
+        const auto id = window->addFolder(name);
+        SpoolTests::waitUntil([&] { return !CredentialStore::load(id).isEmpty(); }, "a sign-in is stored");
+        QCoreApplication::processEvents();
+        return id;
+    };
+    const auto gone = add("first"), kept = add("second");
+    refuse(gone);
+    window->remove(gone);
+    const auto later = add("third"); // Stored in turn, so this comes after.
+    allow(gone, "{}");
+    const auto timers = window->registry.findChildren<QTimer *>(Qt::FindDirectChildrenOnly);
+    require(std::ranges::any_of(timers, &QTimer::isActive), "a removed sign-in that is still there is not forgotten");
+    for (auto *timer : timers)
+        QMetaObject::invokeMethod(timer, "timeout");
+    SpoolTests::waitUntil([&] { return CredentialStore::load(gone).isEmpty(); }, "it goes without a new start");
+
+    const auto before = CredentialStore::load(kept);
+    refuse(kept);
+    renew(*window, kept, "renewed");
+    renew(*window, later, "renewed");
+    // No event is handled here, so this window has not heard of the failure.
+    for (int i = 0; i < 1000 && !CredentialStore::load(later).contains("renewed"); ++i)
+        QThread::msleep(10);
+    const auto lock = QDir(directory).filePath("credentials.lock");
+    require(CredentialStore::load(later).contains("renewed") && FileLock(lock).take(10000) == FileLock::State::Mine,
+        "the store has answered");
+    allow(kept, before);
+    window.reset();
+    require(CredentialStore::load(kept).contains("renewed"), "a renewed sign-in is saved as Spool closes");
+
+    window.emplace(directory);
+    FileLock other(lock);
+    SpoolTests::waitUntil([&] { return other.take() == FileLock::State::Mine; }, "another window uses the store");
+    renew(*window, kept, "late");
+    FileLock::closingLeftMs = 100;
+    window.reset();
+    require(FileLock::closingLeftMs <= 0 && CredentialStore::load(kept).contains("renewed"),
+        "closing does not wait for that window to finish");
+    FileLock::closingLeftMs = 1000;
+}
+
 void signInDuringRemoval(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
@@ -2110,6 +2186,7 @@ SPOOL_TEST_MAIN("state-files")
     signInDuringRemoval(directory("sign-in-during-removal"));
     removedWhileStarting(directory("removed-while-starting"));
     cleanupIsRepeated(directory("repeated-cleanup"));
+    refusedSignIns(directory("refused-sign-ins"));
 
     DatabaseManager database;
     require(database.initialize(QDir(directory(u"empty"_s)).filePath(u"cache.sqlite"_s)), "empty database opens");

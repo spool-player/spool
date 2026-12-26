@@ -23,6 +23,7 @@
 #include <QUuid>
 #include <QVariantList>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -560,8 +561,12 @@ private:
     // on the saved account list. False, without it, when another window keeps
     // the lock or the list cannot be read.
     bool withCredentials(const std::function<void(const QSet<QString>& listed)>& work);
-    // Runs while a sign-in is not saved.
-    QTimer m_credentialRetry;
+    void removeSecret(const QString& id, bool last);
+    // Runs while a sign-in is not saved, or one of a removed account not deleted.
+    QTimer m_credentialRetry { this };
+    QHash<QString, bool> m_secretsLeft;
+    std::atomic<bool> m_secretsUnsaved = false;
+    std::atomic<bool> m_closing = false;
     QThreadPool m_credentialPool;
 };
 

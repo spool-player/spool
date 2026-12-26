@@ -1,7 +1,9 @@
 #include "common/FileLock.h"
 
-#include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QThread>
+
+#include <algorithm>
 
 #ifdef Q_OS_WIN
 #include <io.h>
@@ -15,10 +17,17 @@ namespace Spool {
 
 FileLock::State FileLock::take(int waitMs)
 {
-    for (const QDeadlineTimer end(waitMs);; QThread::msleep(20)) {
-        if (const State state = tryNow(); state != State::Busy || end.hasExpired())
-            return state;
+    const int limit = waitMs == Closing ? std::max(0, closingLeftMs.load()) : waitMs;
+    QElapsedTimer waited;
+    waited.start();
+    State state = tryNow();
+    while (state == State::Busy && waited.elapsed() < limit) {
+        QThread::msleep(20);
+        state = tryNow();
     }
+    if (waitMs == Closing)
+        closingLeftMs -= int(waited.elapsed());
+    return state;
 }
 
 FileLock::State FileLock::tryNow()

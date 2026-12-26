@@ -2,6 +2,8 @@
 
 #include <QFile>
 
+#include <atomic>
+
 namespace Spool {
 
 // A lock that one window holds at a time. The system drops it with the process,
@@ -21,7 +23,10 @@ public:
     {
     }
 
-    // Waits only for a busy lock. Not on the main thread, but as Spool closes.
+    // Waits only for a busy lock. On the main thread only with Closing, as Spool
+    // ends: what is left of one second for all files together.
+    static constexpr int Closing = -1;
+    static inline std::atomic<int> closingLeftMs = 1000;
     State take(int waitMs = 0);
 
 private:

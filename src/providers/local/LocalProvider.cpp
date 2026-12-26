@@ -278,7 +278,7 @@ void LocalProvider::shutdown()
     m_saveInFlight = false;
     if (m_stateDirty) {
         m_stateDirty = false;
-        saved(saveStates(m_stateRoot, std::exchange(m_pendingStates, {}), 200));
+        saved(saveStates(m_stateRoot, std::exchange(m_pendingStates, {}), FileLock::Closing));
     }
 }
 

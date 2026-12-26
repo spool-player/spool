@@ -36,8 +36,8 @@ WatchHistoryModel::WatchHistoryModel(QString filePath, QObject *parent)
 WatchHistoryModel::~WatchHistoryModel()
 {
     const QSignalBlocker blocker(this);
-    if (!m_unsaved.empty())
-        saveEdits(200);
+    if (!m_unsaved.empty() && !saveEdits(FileLock::Closing))
+        qWarning("history: the last changes are lost");
 }
 
 int WatchHistoryModel::rowCount(const QModelIndex& parent) const
