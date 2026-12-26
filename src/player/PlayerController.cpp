@@ -1992,8 +1992,12 @@ void PlayerController::judgePicture(const QByteArray& answer)
 
 void PlayerController::rendererLost(const std::shared_ptr<MpvCore>& core)
 {
-    if (core == m_mpvLifecycle.core() && m_mediaKind == QStringLiteral("video"))
-        losePicture();
+    if (core != m_mpvLifecycle.core() || m_mediaKind != QStringLiteral("video"))
+        return;
+    // Losing another renderer says nothing about whether the film can play.
+    if (m_picture == Picture::Retried)
+        m_picture = Picture::None;
+    losePicture();
 }
 
 // Starts the film anew where it was, once. If its picture does not come then
@@ -2284,6 +2288,8 @@ void PlayerController::playSession(
     emit trickplayChanged();
     if (generation != m_playGeneration)
         return;
+    if (m_inBackground)
+        m_backgroundTeardownTimer.start();
     finishPlaySession(session, startPaused, localFiles, generation);
 }
 
@@ -2317,6 +2323,9 @@ void PlayerController::finishPlaySession(
             if (generation != m_playGeneration)
                 return;
             if (!surfaceReady) {
+                // hide() can destroy the renderer before the unexpose event arrives.
+                if (!m_window->isVisible() || !m_window->isExposed())
+                    return losePicture();
                 m_errorText = surfaceReadyError;
                 teardownMpv();
                 if (generation == m_playGeneration)
@@ -2917,8 +2926,7 @@ void PlayerController::prepareForBackground()
 
 void PlayerController::teardownForBackground()
 {
-    if (!platformUsesBackgroundPlaybackPolicy())
-        return;
+    m_inBackground = true;
     prepareForBackground();
     if (!m_sessionActive)
         return;
@@ -2931,8 +2939,9 @@ void PlayerController::teardownForBackground()
 
 void PlayerController::resyncForForeground()
 {
-    if (!platformUsesBackgroundPlaybackPolicy())
+    if (!m_inBackground && !platformUsesBackgroundPlaybackPolicy())
         return;
+    m_inBackground = false;
     m_idleMpvPreparationEnabled = platformIdleMpvPreparationEnabled();
     scheduleIdleMpvPreparation();
     if (m_backgroundTeardownTimer.isActive()) {

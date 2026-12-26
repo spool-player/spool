@@ -1058,7 +1058,7 @@ void MpvVideoItem::whenRenderContextReady(QObject *context, int timeoutMs, std::
         if (hasContext && !guard)
             return;
         const bool ready = serial == m_attachSerial && completed->load() && m_renderLink->context.load();
-        if (!ready && serial == m_attachSerial)
+        if (timedOut && !ready && serial == m_attachSerial)
             logRenderContextTimeout(timer->interval(), completed->load());
         callback(ready);
     };

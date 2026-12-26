@@ -621,6 +621,47 @@ void getsItsPictureBack(Loss loss)
     require(again == 1 && stage.player->sessionActive(), "once is enough");
 }
 
+void hidesDuringRendererHandoff(bool restarting)
+{
+    Stage stage;
+    stage.configure("ao=null");
+    const auto film = Stage::film(kFilm, QStringLiteral("handoff"));
+    int restarts = 0;
+    QObject::connect(stage.player.get(), &Spool::PlayerController::playbackInterrupted, stage.player.get(),
+        [&](const QString&, qint64 ticks) {
+            ++restarts;
+            auto rest = film;
+            rest.startTimeTicks = ticks;
+            stage.player->play(rest, false, true);
+        });
+    // Connect before the player on first play, after it on restart. In both
+    // cases the renderer exists but the film has yet to load.
+    if (restarting) {
+        stage.player->play(film);
+        waitUntil([&] { return stage.player->playbackReady(); }, "the film starts");
+        losesWhatItDrawsWith(stage);
+        waitUntil([&] { return restarts == 1 && stage.player->embeddedVideoOutput(); }, "the film restarts hidden");
+    }
+    bool hidden = false;
+    QObject::connect(
+        stage.video.get(), &Spool::MpvVideoItem::renderContextHandoffCompleted, stage.player.get(),
+        [&] {
+            require(!stage.player->fileLoaded(), "the window goes before file load");
+            losesWhatItDrawsWith(stage);
+            hidden = true;
+        },
+        Qt::SingleShotConnection);
+    if (restarting)
+        stage.window->show();
+    else
+        stage.player->play(film);
+    waitUntil([&] { return hidden; }, "the window goes during handoff");
+    const int before = firstSwaps;
+    stage.window->show();
+    waitUntil([&] { return firstSwaps > before && stage.player->playbackReady(); }, "the picture comes back");
+    require(restarts == (restarting ? 2 : 1), "each lost renderer restarts the film once");
+}
+
 void releasesAChannelWaitingForItsPicture()
 {
     Stage stage;
@@ -638,6 +679,16 @@ void releasesAChannelWaitingForItsPicture()
     require(!failures && stage.player->liveStreamReleased(), "a late renderer cannot fail the released channel");
     stage.player->stop();
     require(stage.account.stops == 1, "the tuner is returned exactly once before file load");
+
+    stage.player->teardownForBackground();
+    stage.player->play(channel, false, true);
+    require(stage.player->sessionActive(), "the channel restarts in the background");
+    waitUntil([&] { return !stage.player->sessionActive(); }, "the background restart ends");
+    require(stage.account.stops == 2, "background teardown returns the tuner");
+    stage.player->resyncForForeground();
+    stage.window->show();
+    stage.player->play(channel);
+    waitUntil([&] { return stage.player->positionSeconds() > 1; }, "the channel plays past the teardown deadline");
 }
 
 // Between two files of a list mpv keeps its video output, but no track.
@@ -767,6 +818,8 @@ SPOOL_TEST_MAIN("player-stuck-core")
     getsItsPictureBack(Loss::Slow);
     getsItsPictureBack(Loss::Filter);
     getsItsPictureBack(Loss::SwitchedOff);
+    hidesDuringRendererHandoff(false);
+    hidesDuringRendererHandoff(true);
     releasesAChannelWaitingForItsPicture();
     losesTheRendererBetweenFiles();
     quits(argv[0], "--quit", Spool::MpvCore::kHungExitCode);

@@ -848,6 +848,7 @@ private:
     QTimer m_uiPositionTimer;
     QTimer m_seekWatchdogTimer;
     QTimer m_backgroundTeardownTimer;
+    bool m_inBackground = false;
     QTimer m_mpvTeardownTimer;
     void checkMpvAnswers();
     QTimer m_aliveTimer;
