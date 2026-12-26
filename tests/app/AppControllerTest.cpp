@@ -13,6 +13,7 @@
 #include "app/RemoteTargetsController.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
+#include "common/StorageSpace.h"
 #include "models/MovieGridModel.h"
 #include "platform/NativeAppWindow.h"
 #include "player/PlayQueueController.h"
@@ -2071,6 +2072,24 @@ void uninstallForgetsQueue()
         "uninstall clears the module's visible and saved queue");
 }
 
+void fullStorageIsSaidOnce()
+{
+    Fixture f;
+    QList<bool> notices;
+    int toasts = 0;
+    QObject::connect(
+        f.app.get(), &AppController::storageNotice, [&](const QString&, bool shown) { notices.append(shown); });
+    QObject::connect(f.app.get(), &AppController::toastMessage, [&] { ++toasts; });
+    const QString full(StorageSpace::FullNotice);
+    emit f.database.recoveryNotice(full);
+    emit f.database.recoveryNotice(full);
+    require(notices == QList<bool> { true } && !toasts, "a full disk is said once, not at every refused save");
+    emit f.player->sessionActiveChanged();
+    require(notices == QList<bool> { true, false }, "and the notice goes when there is room again");
+    emit f.database.recoveryNotice(full);
+    require(notices.size() == 2 && !toasts, "it does not come back this session");
+}
+
 void filteredFirstPage()
 {
     Fixture f;
@@ -2768,6 +2787,7 @@ SPOOL_TEST_MAIN("app-controller")
     failedRemovalKeepsViewer();
     uninstallForgetsQueue();
     confirmEmptyLibraries();
+    fullStorageIsSaidOnce();
     filteredFirstPage();
     failedFeedPreservesState();
     sourceHiddenFromHomeStillReconciles();

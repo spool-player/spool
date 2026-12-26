@@ -1,6 +1,8 @@
 #include "ProviderRegistry.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/FileLock.h"
+#include "../common/SavedChanges.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/CredentialStore.h"
 #include "MediaDomain.h"
@@ -14,6 +16,7 @@
 #include <QCoroSignal>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDebug>
 #include <QDir>
 #include <QDirIterator>
@@ -429,12 +432,32 @@ namespace {
         return row.toObject().value(QStringLiteral("id")).toString();
     }
 
-    QJsonObject byId(const QJsonArray& rows)
+    QSet<QString> rowIds(const QJsonArray& rows)
     {
-        QJsonObject entries;
+        QSet<QString> ids;
         for (const auto& row : rows)
-            entries.insert(rowId(row), row);
-        return entries;
+            ids.insert(rowId(row));
+        return ids;
+    }
+
+    // What the credential store holds for an account. The stamp is for later
+    // versions; a source never sees it.
+    const QString CredentialVersion = QStringLiteral("spool.credentialVersion");
+
+    QString secretOf(const QVariantMap& configuration)
+    {
+        auto body = QJsonObject::fromVariantMap(configuration);
+        body.insert(CredentialVersion, 1);
+        return QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Compact));
+    }
+
+    // `now` with what another window renewed in `saved` since this one held
+    // `before`. Empty when `saved` could not be read: `now` may be the older one.
+    QString changedSecret(const QString& saved, const QString& before, const QString& now)
+    {
+        const auto body = [](const QString& text) { return QJsonDocument::fromJson(text.toUtf8()).object(); };
+        const auto held = body(saved);
+        return held.isEmpty() ? QString() : secretOf(SavedChanges::apply(held, body(before), body(now)).toVariantMap());
     }
 
     // Makes in the saved list what changed here between `before`, as this
@@ -449,19 +472,11 @@ namespace {
         if (list.value(QStringLiteral("format")).toInt(2) != 2)
             return std::nullopt;
         if (list.value(accounts).isArray()) {
-            const auto merge = [](QJsonObject entries, const QJsonObject& old, const QJsonObject& now) {
-                for (const auto& key : old.keys() + now.keys()) {
-                    if (!now.contains(key))
-                        entries.remove(key);
-                    else if (now.value(key) != old.value(key))
-                        entries.insert(key, now.value(key));
-                }
-                return entries;
-            };
             for (const auto& name : { QStringLiteral("activationOptions"), QStringLiteral("startup"),
                      QStringLiteral("networkProfiles"), QStringLiteral("networkEndpoints") })
                 list.insert(name,
-                    merge(list.value(name).toObject(), before.value(name).toObject(), after.value(name).toObject()));
+                    SavedChanges::apply(
+                        list.value(name).toObject(), before.value(name).toObject(), after.value(name).toObject()));
             // Approvals are only ever added.
             auto approved = list.value(lan).toArray();
             for (const auto& module : after.value(lan).toArray())
@@ -469,23 +484,15 @@ namespace {
                     approved.append(module);
             list.insert(lan, approved);
 
-            const auto there = list.value(accounts).toArray(), here = after.value(accounts).toArray();
-            const auto known = byId(before.value(accounts).toArray()), current = byId(there);
-            auto entries = merge(current, known, byId(here));
-            QJsonArray rows;
-            for (const auto& source : { there, here }) {
-                for (const auto& row : source) {
-                    const auto id = rowId(row);
-                    const auto entry = entries.take(id);
-                    if (entry.isObject() && (current.contains(id) || !known.contains(id) || signedIn.contains(id)))
-                        rows.append(entry);
-                }
-            }
-            list.insert(accounts, rows);
+            const auto there = list.value(accounts).toArray(), known = before.value(accounts).toArray();
+            auto here = after.value(accounts).toArray();
+            const auto removed = rowIds(known) - rowIds(there) - signedIn;
+            for (auto row = here.begin(); row != here.end();)
+                row = removed.contains(rowId(*row)) ? here.erase(row) : row + 1;
+            list.insert(accounts, SavedChanges::apply(there, known, here));
             after = list;
         }
-        for (const auto& row : after.value(accounts).toArray())
-            ids.insert(rowId(row));
+        ids = rowIds(after.value(accounts).toArray());
         return QString::fromUtf8(QJsonDocument(after).toJson(QJsonDocument::Compact));
     }
 } // namespace
@@ -538,16 +545,30 @@ ProviderRegistry::ProviderRegistry(DatabaseManager *database, QObject *parent)
     m_networkSaveTimer.setSingleShot(true);
     m_networkSaveTimer.setInterval(30000);
     connect(&m_networkSaveTimer, &QTimer::timeout, this, [this] { persist(false); });
+    m_credentialRetry.setSingleShot(true);
+    m_credentialRetry.setInterval(30000);
+    connect(&m_credentialRetry, &QTimer::timeout, this, [this] {
+        persist(true);
+        const auto left = std::exchange(m_secretsLeft, {});
+        for (auto it = left.cbegin(); it != left.cend(); ++it)
+            removeSecret(it.key(), it.value());
+    });
 }
 
 ProviderRegistry::~ProviderRegistry()
 {
-    if (m_database && (m_saveAgain || m_networkSaveTimer.isActive())) {
+    // A sign-in on its way may fail after the last event was handled.
+    m_closing = true;
+    if (m_database)
+        m_database->flush();
+    m_credentialPool.waitForDone();
+    const bool unsaved = m_saveAgain || m_secretsUnsaved;
+    if (m_database && (unsaved || m_networkSaveTimer.isActive())) {
         // A pending removal can outlive the event loop. Its database future
         // completes on the worker, so a final edit still follows its result.
         const auto saving = std::exchange(m_removalSave, {});
         const bool removed = saving && saving->result();
-        persist(m_saveAgain, removed ? std::make_shared<AccountRemoval>(m_removingAccounts.values()) : nullptr);
+        persist(unsaved, removed ? std::make_shared<AccountRemoval>(m_removingAccounts.values()) : nullptr);
     }
     for (const QString& id : m_running.keys())
         stop(id);
@@ -555,6 +576,9 @@ ProviderRegistry::~ProviderRegistry()
     // database thread: every queued save gets there before the pool goes.
     if (m_database)
         m_database->flush();
+    m_credentialPool.waitForDone();
+    if (m_secretsUnsaved)
+        qWarning("providers: a renewed sign-in is lost");
 }
 
 void ProviderRegistry::setRuntimeEnvironment(QVariantMap device, ScriptRuntime::NetworkHooks hooks)
@@ -649,6 +673,7 @@ QCoro::Task<void> ProviderRegistry::loadApprovals()
         if (it.value().toObject().value(QStringLiteral("channel")) == QStringLiteral("official"))
             m_approvals[it.key()].official = true;
     }
+    m_savedApprovals.read(approvalList());
     for (auto it = installed.cbegin(); it != installed.cend(); ++it)
         m_approvals.insert(it.key(), *it);
     m_approvalsLoaded = true;
@@ -659,8 +684,12 @@ QCoro::Task<void> ProviderRegistry::loadApprovals()
 void ProviderRegistry::saveApprovals()
 {
     // Before the saved ones are read, writing would drop them.
-    if (!m_approvalsLoaded)
-        return;
+    if (m_approvalsLoaded)
+        m_database->updateSetting(kApprovalsKey, m_savedApprovals.save(approvalList()));
+}
+
+QJsonObject ProviderRegistry::approvalList() const
+{
     QJsonObject root;
     for (auto it = m_approvals.cbegin(); it != m_approvals.cend(); ++it) {
         if (it->approved)
@@ -668,7 +697,7 @@ void ProviderRegistry::saveApprovals()
                 QJsonObject { { QStringLiteral("approved"), QJsonArray::fromStringList(*it->approved) },
                     { QStringLiteral("declined"), QJsonArray::fromStringList(it->declined) } });
     }
-    m_database->saveSetting(kApprovalsKey, QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
+    return root;
 }
 
 QStringList ProviderRegistry::grantedCapabilities(const QString& moduleId) const
@@ -794,15 +823,47 @@ void ProviderRegistry::finishRemoval(const QString& id, bool starting)
     if (removed)
         emit accountRemoved(id, &done);
     m_database->finishAccountRemoval(id, removed, !removed);
-    if (!removed)
-        return;
+    if (removed)
+        removeSecret(id, done);
+}
+
+// `last` when nothing else of the account is left.
+void ProviderRegistry::removeSecret(const QString& id, bool last)
+{
     Async::background(
-        [this, id, done] {
-            if (CredentialStore::remove(id) && done)
-                QMetaObject::invokeMethod(
-                    this, [this, id] { m_database->finishAccountRemoval(id, false, true); }, Qt::QueuedConnection);
+        [this, id, last] {
+            bool removed = false, kept = false;
+            withCredentials([&](const auto& listed) {
+                kept = listed.contains(id);
+                removed = kept || CredentialStore::remove(id);
+            });
+            QMetaObject::invokeMethod(
+                this,
+                [this, id, last, removed, kept] {
+                    if (!removed) {
+                        m_secretsLeft.insert(id, last);
+                        m_credentialRetry.start();
+                    } else if (last && !kept) {
+                        m_database->finishAccountRemoval(id, false, true);
+                    }
+                },
+                Qt::QueuedConnection);
         },
         &m_credentialPool);
+}
+
+bool ProviderRegistry::withCredentials(const std::function<void(const QSet<QString>& listed)>& work)
+{
+    FileLock lock(m_database->stateDirectory() + QStringLiteral("/credentials.lock"));
+    // A keyring can take seconds.
+    for (const QDeadlineTimer end(30000); lock.take(m_closing ? FileLock::Closing : 100) == FileLock::State::Busy;)
+        if (m_closing ? FileLock::closingLeftMs <= 0 : end.hasExpired())
+            return false;
+    const auto saved = m_database->savedNow(kAccountsKey).value_or(QString());
+    const auto list = QJsonDocument::fromJson(saved.toUtf8())[QStringLiteral("accounts")];
+    if (list.isArray())
+        work(rowIds(list.toArray()));
+    return list.isArray();
 }
 
 QSet<QString> ProviderRegistry::keptAccountIds() const
@@ -966,15 +1027,17 @@ QCoro::Task<std::vector<ProviderAccount>> ProviderRegistry::withConfigurations(s
         QSet<QString> unavailable;
     };
     auto loaded = co_await Async::background(
-        [accounts = std::move(accounts)]() mutable {
+        [accounts = std::move(accounts), stored = m_storedSecrets]() mutable {
             Loaded result { std::move(accounts), {} };
             for (ProviderAccount& account : result.accounts) {
                 const QJsonDocument configuration = QJsonDocument::fromJson(CredentialStore::load(account.id).toUtf8());
                 // An empty object is valid provider configuration; only missing,
                 // malformed, or non-object records are unavailable.
-                if (configuration.isObject())
+                if (configuration.isObject()) {
                     account.configuration = configuration.object().toVariantMap();
-                else
+                    account.configuration.remove(CredentialVersion);
+                    stored->insert(account.id, secretOf(account.configuration));
+                } else
                     result.unavailable.insert(account.id);
             }
             return result;
@@ -1197,10 +1260,13 @@ bool ProviderRegistry::startupDefault(const ProviderAccount& candidate) const
 // Startup choices decide which viewer each set opens before anything starts:
 // a pinned profile replaces whoever was last selected, and a set that asks
 // starts no one until a viewer is chosen.
-void ProviderRegistry::applyStartupChoices()
+void ProviderRegistry::applyStartupChoices(const QString& moduleId)
 {
-    m_awaitingChoice.clear();
     for (auto it = m_startupChoices.begin(); it != m_startupChoices.end();) {
+        if (!moduleId.isEmpty() && QJsonDocument::fromJson(it.key().toUtf8()).array().first() != moduleId) {
+            ++it;
+            continue;
+        }
         const auto choice = it.value().toMap();
         const QString mode = choice.value(QStringLiteral("mode")).toString();
         const ProviderAccount *pinned = account(choice.value(QStringLiteral("account")).toString());
@@ -1802,9 +1868,7 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
         // another account starts, changes settings, or is removed.
         if (m_unavailableConfigurations.contains(account.id))
             continue;
-        secrets.insert(account.id,
-            QString::fromUtf8(
-                QJsonDocument(QJsonObject::fromVariantMap(account.configuration)).toJson(QJsonDocument::Compact)));
+        secrets.insert(account.id, secretOf(account.configuration));
     }
     for (const QJsonObject& row : m_unloadedAccounts) {
         if (!removed.isEmpty() && omit(fromJson(row)))
@@ -1828,19 +1892,19 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
         [before = m_savedList, list, signedIn = m_signedIn, named](
             const QString& stored) { return changedAccountList(stored, *before, list, signedIn, *named); },
         removal);
-    // The credential store follows the account list, never leads it: only
-    // once the list is committed is a credential saved for an account it
-    // adds or removed for one it drops. A list that was not saved (the disk
-    // filled, the session saves nothing) leaves the credentials of the
-    // accounts durable state holds, and lets those take a new secret.
+    // The credential store follows the account list, never leads it: once
+    // this save has run, a credential goes to an account that is on the saved
+    // list at that moment, and is removed for one that is not. So a list that
+    // was not saved (the disk filled, the session saves nothing) still lets
+    // the accounts durable state holds take a new secret.
     // Runs where saved finishes, on the database thread, in commit order;
     // the destructor flushes the database before this pool goes.
     // The caller gets the commit's own answer, which nothing done about the
     // credentials can change: a removal acts on what the list now says.
     const QPointer<ProviderRegistry> guard(this);
     saved.then(QtFuture::Launch::Sync,
-        [this, guard, credentials, before = m_savedList, list, named, secrets, removal, stored = m_savedAccountIds,
-            signedIn = m_signedIn](QFuture<bool> result) {
+        [this, guard, credentials, before = m_savedList, list, named, secrets, removal, signedIn = m_signedIn](
+            QFuture<bool> result) {
             const bool committed = result.result();
             if (committed)
                 *before = list;
@@ -1858,26 +1922,47 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
                     Qt::QueuedConnection);
             if (!credentials)
                 return;
-            QHash<QString, QString> saving = secrets;
             // The transaction also found earlier sign-ins in damaged copies.
             const QStringList removing = committed && removal ? removal->ids : QStringList {};
-            saving.removeIf([&held = committed ? *named : stored](
-                                QHash<QString, QString>::iterator entry) { return !held.contains(entry.key()); });
-            if (saving.isEmpty() && removing.isEmpty())
+            if (secrets.isEmpty() && removing.isEmpty())
                 return;
             // One thread, so saves land in the order they were made.
             Async::background(
-                [this, guard, saving, removing] {
+                [this, guard, saving = secrets, removing, signedIn, known = m_storedSecrets]() mutable {
+                    // Only a sign-in replaces all that is stored, also when it
+                    // takes more than one try.
+                    known->removeIf([&](const auto& entry) { return signedIn.contains(entry.key()); });
+                    saving.removeIf([&](QHash<QString, QString>::iterator entry) {
+                        return known->value(entry.key()) == entry.value();
+                    });
+                    m_secretsUnsaved = !saving.isEmpty();
+                    if (saving.isEmpty() && removing.isEmpty())
+                        return;
                     QStringList succeeded;
                     QStringList failed;
-                    for (auto it = saving.cbegin(); it != saving.cend(); ++it) {
-                        if (CredentialStore::save(it.key(), it.value()))
-                            succeeded.append(it.key());
-                        else
-                            failed.append(it.key());
-                    }
-                    for (const QString& id : removing)
-                        CredentialStore::remove(id);
+                    const bool reached = withCredentials([&](const auto& listed) {
+                        for (auto it = saving.cbegin(); it != saving.cend(); ++it) {
+                            if (!listed.contains(it.key()))
+                                continue;
+                            const auto secret = known->contains(it.key())
+                                ? changedSecret(CredentialStore::load(it.key()), known->value(it.key()), it.value())
+                                : it.value();
+                            if (!secret.isEmpty() && CredentialStore::save(it.key(), secret)) {
+                                known->insert(it.key(), it.value());
+                                succeeded.append(it.key());
+                            } else {
+                                failed.append(it.key());
+                            }
+                        }
+                        for (const QString& id : removing) {
+                            known->remove(id);
+                            if (!listed.contains(id))
+                                CredentialStore::remove(id);
+                        }
+                    });
+                    if (!reached)
+                        failed = saving.keys();
+                    m_secretsUnsaved = !failed.isEmpty();
                     if (succeeded.isEmpty() && failed.isEmpty())
                         return;
                     QMetaObject::invokeMethod(
@@ -1895,6 +1980,10 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
 
 void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed)
 {
+    if (failed.isEmpty() && m_secretsLeft.isEmpty())
+        m_credentialRetry.stop();
+    else
+        m_credentialRetry.start();
     bool changed = false;
     for (const QString& id : succeeded) {
         if (m_accountErrors.value(id) == kCredentialSaveError) {
@@ -2197,14 +2286,12 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
     const auto kept = keptAccountIds();
     std::erase_if(returning, [&](const auto& entry) { return !kept.contains(entry.id); });
     std::erase_if(m_unloadedAccounts, isKept);
-    for (ProviderAccount& account : returning) {
-        // Who is watching is asked at the next start, so nobody is chosen now.
-        if (m_startupChoices.value(profileSet(account)).toMap().value(QStringLiteral("mode")).toString()
-            == QStringLiteral("ask"))
-            account.enabled = false;
-        m_accounts.push_back(std::move(account));
-    }
-    if (before || m_modules[id].runtime || !returning.empty())
+    // They come back as at a start, with the same answer to who is watching.
+    const bool back = !returning.empty();
+    std::ranges::move(returning, std::back_inserter(m_accounts));
+    if (back)
+        applyStartupChoices(id);
+    if (before || m_modules[id].runtime || back)
         restartModule(id);
     emit modulesChanged();
     emit accountsChanged();
