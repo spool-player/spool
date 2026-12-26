@@ -91,12 +91,16 @@ QJsonObject MediaBrowserFixture::movie() const
 }
 QJsonObject MediaBrowserFixture::episode() const
 {
+    // Let immediate refreshes race the stop, but converge before the app's
+    // two-second reconciliation window closes. Held requests keep their snapshot.
+    const auto ticks
+        = episodeStopClock.isValid() && episodeStopClock.elapsed() < 1000 ? previousEpisodeTicks : stoppedEpisodeTicks;
     return QJsonObject { { "Id", episodeId }, { "Name", "Journey Episode" }, { "SortName", "Journey Series" },
         { "Type", "Episode" }, { "MediaType", "Video" }, { "IsFolder", false }, { "LocationType", "FileSystem" },
         { "RunTimeTicks", 900000000 }, { "ProductionYear", 2026 },
         { "Overview", "An immutable episode with finite red then green media above a blue lower half." },
         { "ImageTags", QJsonObject { { "Primary", "journey-poster" } } },
-        { "UserData", QJsonObject { { "PlaybackPositionTicks", 0 }, { "Played", false } } },
+        { "UserData", QJsonObject { { "PlaybackPositionTicks", ticks }, { "Played", false } } },
         { "SeriesId", "journey-series" }, { "SeriesName", "Journey Series" }, { "SeasonId", "journey-season" },
         { "ParentIndexNumber", 1 }, { "IndexNumber", 1 }, { "MediaSources", QJsonArray { source() } } };
 }
@@ -668,8 +672,13 @@ void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, c
         json(QJsonObject {});
         // Release pre-stop snapshots after the newer stop. A details refresh
         // can already have cancelled an older request by this point.
-        if (path == "/Sessions/Playing/Stopped" && report["ItemId"] == episodeId && episodeDetailsHeld)
-            releaseEpisodeDetails();
+        if (path == "/Sessions/Playing/Stopped" && report["ItemId"] == episodeId) {
+            previousEpisodeTicks = stoppedEpisodeTicks;
+            stoppedEpisodeTicks = report["PositionTicks"].toInteger();
+            episodeStopClock.start();
+            if (episodeDetailsHeld)
+                releaseEpisodeDetails();
+        }
     } else if (method == "POST" && (path == "/Sessions/Capabilities/Full" || path == "/Sessions/Logout")) {
         json(QJsonObject {});
     } else {
