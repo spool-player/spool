@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import "SurfaceTestUtils.js" as Utils
 import Spool as Spool
 import "../../qml/shell" as Shell
 import "../../qml/theme"
@@ -156,6 +157,10 @@ TestCase {
 
     function cleanup() {
         host.active = false
+        Player.visible = Player.sessionActive = Player.fileLoaded = Player.paused = false
+        Player.mediaKind = "none"
+        PlayQueue.currentEntry = {}
+        App.playbackTransition = false
         Spool.Platform.touchscreen = false
         if (Providers === accounts.providers) {
             wait(0)
@@ -376,6 +381,495 @@ TestCase {
         }, 2000, stage + " in " + owner)
     }
 
+    function minimizeFromGrid() {
+        Router.reset("home")
+        App.initialized = true
+        host.active = true
+        const shell = host.item
+        tryVerify(() => shell.activePage && shell.chromeRoute === "home")
+        const stack = findChild(shell, "shellRouteStack")
+        stack.startupSettled = true
+        tryCompare(shell, "overlayInputOwned", false)
+        const page = openPage(shell, "libraryGrid")
+        reply({
+                  name: "libraryGrid",
+                  populated: true
+              }, page)
+        rows.append({
+                        item: {
+                            movieId: "fixture:other",
+                            title: "Another",
+                            itemType: "Movie"
+                        },
+                        loaded: true
+                    })
+        const grid = findChild(page, "libraryResultsGrid")
+        tryVerify(() => grid.currentItem && grid.currentItem.activeFocus)
+        keyClick(Qt.Key_Right)
+        tryCompare(grid, "currentIndex", 1)
+        const card = grid.currentItem
+        PlayQueue.currentEntry = {
+            itemType: "Audio",
+            title: "Song"
+        }
+        Player.mediaKind = "audio"
+        Player.visible = Player.fileLoaded = true
+        tryCompare(shell, "playerExpanded", true)
+        keyClick(Qt.Key_Back)
+        const bar = findChild(shell, "shellMiniPlayer")
+        tryVerify(() => bar.visible && Player.visible)
+        compare(stack.y + stack.height, bar.y)
+        checkFocus(card, "return from player")
+        return {
+            shell,
+            bar,
+            card
+        }
+    }
+
+    function test_tvMiniPlayerFocus() {
+        const {
+            shell,
+            bar,
+            card
+        } = minimizeFromGrid()
+        keyClick(Qt.Key_Down)
+        checkFocus(findChild(bar, "miniPlayerExpand"), "Down from the last row")
+        keyClick(Qt.Key_Up)
+        checkFocus(card, "Up restores the card")
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Up)
+        checkFocus(findChild(shell, "shellNavigationBar"), "navigation bar")
+        wait(330)
+        keyClick(Qt.Key_Up)
+        checkFocus(bar, "wrap from navigation")
+        keyClick(Qt.Key_Back)
+        checkFocus(card, "Back restores the card")
+        Player.visible = false
+        App.playbackTransition = true
+        wait(0)
+        verify(bar.visible && !shell.playerHoldsScreen)
+        Player.visible = true
+        App.playbackTransition = false
+        wait(0)
+        checkFocus(card, "next song")
+        Player.visible = false
+        tryVerify(() => !bar.visible)
+        checkFocus(card, "end of queue")
+    }
+
+    function direction(key, repeat = false) {
+        return {
+            key,
+            isAutoRepeat: repeat,
+            modifiers: 0,
+            text: "",
+            nativeScanCode: 0,
+            nativeVirtualKey: 0
+        }
+    }
+
+    function test_tvHoldUp_data() {
+        return [
+                    {
+                        tag: "unflagged"
+                    },
+                    {
+                        tag: "pairs"
+                    },
+                    {
+                        tag: "flagged"
+                    }
+                ]
+    }
+
+    function test_tvHoldUp(data) {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        shell.webOsScanCodes = true
+        const nav = findChild(shell, "shellNavigationBar")
+        for (let i = 0; i < 6; ++i) {
+            shell.dispatch(direction(Qt.Key_Up, i > 0 && data.tag === "flagged"), "press")
+            if (data.tag === "pairs")
+                shell.dispatch(direction(Qt.Key_Up), "release")
+            wait(40)
+            if (i >= 1)
+                verify(nav.activeFocus, "hold stops at navigation on press " + i)
+        }
+        shell.dispatch(direction(Qt.Key_Up), "release")
+        wait(330)
+        keyClick(Qt.Key_Up)
+        checkFocus(bar, "a fresh press wraps")
+    }
+
+    function test_tvHoldDownHome() {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        shell.goHome()
+        tryCompare(shell, "chromeRoute", "home")
+        Integration.finishLibraries(true)
+        const row = findChild(shell.activePage, "libraryMediaRow")
+        checkFocus(row, "Home library")
+        shell.dispatch(direction(Qt.Key_Down), "press")
+        for (let i = 0; i < 8; ++i) {
+            shell.dispatch(direction(Qt.Key_Down, true), "press")
+            wait(35)
+            verify(!bar.activeFocus, "held Down stops on the last row")
+        }
+        const last = testCase.Window.activeFocusItem
+        shell.dispatch(direction(Qt.Key_Down), "release")
+        keyPress(Qt.Key_Down)
+        checkFocus(bar, "fresh press at end of Home")
+        shell.dispatch(direction(Qt.Key_Down, true), "press")
+        shell.dispatch(direction(Qt.Key_Up, true), "press")
+        verify(bar.activeFocus)
+        keyRelease(Qt.Key_Down)
+        keyClick(Qt.Key_Back)
+        checkFocus(last, "return to Home")
+    }
+
+    function test_tvHoldDownAtEnd_data() {
+        const cases = []
+        for (const home of [false, true])
+            for (const pairs of [false, true])
+                cases.push({
+                               tag: (home ? "home" : "library") + (pairs ? "-pairs" : "-unflagged"),
+                               home,
+                               pairs
+                           })
+        return cases
+    }
+
+    function test_tvHoldDownAtEnd(data) {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        shell.webOsScanCodes = true
+        if (data.home) {
+            shell.goHome()
+            tryCompare(shell, "chromeRoute", "home")
+            Integration.finishLibraries(true)
+            checkFocus(findChild(shell.activePage, "libraryMediaRow"), "Home library")
+            keyClick(Qt.Key_Down)
+            wait(330)
+        }
+        for (let i = 0; i < 5; ++i) {
+            shell.dispatch(direction(Qt.Key_Down), "press")
+            if (data.pairs)
+                shell.dispatch(direction(Qt.Key_Down), "release")
+            wait(40)
+            verify(bar.activeFocus, "hold stays on the bar on press " + i)
+        }
+        shell.dispatch(direction(Qt.Key_Down), "release")
+        keyClick(Qt.Key_Up)
+        checkFocus(shell.activePage, "Up returns immediately")
+    }
+
+    function test_tvWaitForDetails() {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        const page = openPage(shell, "Season")
+        rows.clear()
+        verify(waitForRendering(page))
+        verify(page.loadingDetailRows)
+        page.focusActionRow()
+        keyClick(Qt.Key_Down)
+        verify(!bar.activeFocus)
+        checkFocus(page, "wait for season rows")
+    }
+
+    function test_tvFilmMenuEnd() {
+        const {
+            shell
+        } = minimizeFromGrid()
+        Player.visible = false
+        const page = openPage(shell, "Movie")
+        rows.clear()
+        reply({
+                  name: "Movie",
+                  populated: false
+              }, page)
+        verify(waitForPolish(page.Window.window))
+        compare(page.focusZones(), ["actions"])
+        const menu = page.orderedActions().find(action => action.label === "More")
+        verify(menu)
+        page.focusActionIndex(page.orderedActions().indexOf(menu))
+        keyClick(Qt.Key_Return)
+        tryCompare(page, "focusZone", "overflow")
+        page.focusOverflow(page.overflowOptions().length - 1)
+        keyClick(Qt.Key_Down)
+        verify(!page.overflowOpen)
+        checkFocus(menu, "Down at the end of the menu")
+    }
+
+    function test_tvBarFromLastRow_data() {
+        return [
+                    {
+                        tag: "Movie"
+                    },
+                    {
+                        tag: "search"
+                    }
+                ]
+    }
+
+    function test_tvBarFromLastRow(data) {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        const page = openPage(shell, data.tag)
+        reply({
+                  name: data.tag,
+                  populated: true
+              }, page)
+        verify(waitForPolish(page.Window.window))
+        if (data.tag === "search") {
+            keyClick(Qt.Key_Down)
+            tryVerify(() => page.results && page.results.activeFocus)
+            Search.retry()
+            verify(Search.busy)
+            for (let i = 0; i < 6; ++i)
+                keyClick(Qt.Key_Down)
+            verify(page.results.activeFocus, "stay in results while another source is answering")
+            reply({
+                      name: "search",
+                      populated: true
+                  }, page)
+        }
+        for (let i = 0; i < 12; ++i) {
+            const last = testCase.Window.activeFocusItem
+            keyClick(Qt.Key_Down)
+            wait(25)
+            if (bar.activeFocus) {
+                keyClick(Qt.Key_Back)
+                checkFocus(last, "return from bar to " + data.tag)
+                return
+            }
+        }
+        fail("Down at the end of " + data.tag + " did not reach playback")
+    }
+
+    function test_tvBarHintOnce() {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        const text = findChild(shell, "toastMessage")
+        compare(text.text, "Still playing. Press Up past the menu for the controls.")
+        tryCompare(text, "text", "", 4000)
+        bar.expand()
+        tryCompare(shell, "playerExpanded", true)
+        keyClick(Qt.Key_Back)
+        tryCompare(bar, "visible", true)
+        compare(text.text, "")
+    }
+
+    function test_tvBarKeepsLastCardVisible() {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        const grid = findChild(shell.activePage, "libraryResultsGrid")
+        Player.visible = false
+        tryCompare(bar, "visible", false)
+        for (let i = 2; i < 42; ++i)
+            rows.append({
+                            item: {
+                                movieId: "fixture:" + i,
+                                title: "Film " + i,
+                                itemType: "Movie"
+                            },
+                            loaded: true
+                        })
+        grid.currentIndex = rows.count - 1
+        grid.positionViewAtEnd()
+        tryVerify(() => grid.currentItem && grid.currentItem.activeFocus)
+        const card = grid.currentItem
+        const visible = () => card.mapToItem(grid, 0, card.height).y <= grid.height
+        tryVerify(visible)
+        Player.visible = true
+        tryCompare(shell, "playerExpanded", true)
+        keyClick(Qt.Key_Back)
+        tryCompare(bar, "visible", true)
+        checkFocus(card, "last card remains selected")
+        tryVerify(visible, 1000, "last card stays above the player")
+    }
+
+    function test_libraryScrollSurvivesSongEnd() {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        const grid = findChild(shell.activePage, "libraryResultsGrid")
+        for (let i = 2; i < 90; ++i)
+            rows.append({
+                            item: {
+                                movieId: "fixture:" + i,
+                                title: "Film " + i,
+                                itemType: "Movie"
+                            },
+                            loaded: true
+                        })
+        verify(waitForPolish(grid.Window.window))
+        // The resize queues ensureCurrentVisible after layout. Let it position
+        // the selected card before the pointer scrolls away from it.
+        let positioned = false
+        Qt.callLater(() => positioned = true)
+        tryVerify(() => positioned)
+        shell.activePage.beginPointerNavigation(null)
+        grid.contentY = grid.originY + grid.cellHeight * 4
+        verify(waitForPolish(grid.Window.window))
+        const before = grid.contentY
+        verify(grid.activeFocus && before > grid.originY, "focus " + grid.activeFocus + ", scroll " + (before
+                                                                                                       - grid.originY))
+        Player.visible = false
+        tryCompare(bar, "visible", false)
+        verify(waitForPolish(grid.Window.window))
+        compare(grid.contentY, before)
+    }
+
+    function test_libraryHeading_data() {
+        const cases = []
+        for (const w of [336, 411])
+            for (const scale of [100, 150])
+                cases.push({
+                               tag: w + "-" + scale,
+                               w,
+                               scale
+                           })
+        return cases
+    }
+
+    function test_libraryHeading(data) {
+        const {
+            shell
+        } = minimizeFromGrid()
+        const old = Settings.uiScalePercent
+        try {
+            browse.title = "Evening Sessions Live"
+            testCase.width = data.w
+            shell.setUiScale(data.scale)
+            tryCompare(Metrics, "zoomPercent", data.scale)
+            tryCompare(shell.activePage, "width", data.w)
+            verify(waitForPolish(shell.activePage.Window.window))
+            const title = Utils.text(shell.activePage, browse.title)
+            const count = Utils.text(shell.activePage, shell.activePage.headerDetail())
+            verify(title && count)
+            verify(title.width >= Metrics.scaled(36), "room for the first letters of the library name")
+            if (data.w === 411 || data.scale === 100)
+                verify(count.width >= count.implicitWidth, "item count needs " + count.implicitWidth + ", got "
+                       + count.width)
+            const heading = title.parent
+            verify(heading.mapToItem(count, heading.width, 0).x <= 0, "chevron clears item count")
+        } finally {
+            testCase.width = 1280
+            shell.setUiScale(old)
+            browse.title = "Films"
+        }
+    }
+
+    function test_tvMiniPlayerReplacement() {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        App.expandPlayerRequested()
+        tryVerify(() => shell.playerExpanded && !bar.visible && !bar.localMinimized)
+        keyClick(Qt.Key_Back)
+        tryCompare(bar, "visible", true)
+        Player.mediaKind = "video"
+        tryVerify(() => shell.playerExpanded && !bar.visible && !bar.localMinimized)
+    }
+
+    function test_tvMiniPlayerMediaKeys_data() {
+        return [
+                    {
+                        tag: "page"
+                    },
+                    {
+                        tag: "field",
+                        field: true
+                    }
+                ]
+    }
+
+    function test_tvMiniPlayerMediaKeys(data) {
+        const {
+            shell,
+            bar,
+            card
+        } = minimizeFromGrid()
+        if (data.field) {
+            shell.pushRoute("search")
+            tryCompare(shell, "chromeRoute", "search")
+            tryVerify(() => shell.textInputActive)
+        }
+        const focused = testCase.Window.activeFocusItem
+        keyClick(Qt.Key_MediaPause)
+        compare(Player.paused, true)
+        keyClick(Qt.Key_MediaPause)
+        compare(Player.paused, true)
+        keyClick(Qt.Key_MediaPlay)
+        compare(Player.paused, false)
+        keyClick(Qt.Key_Pause)
+        compare(Player.paused, true)
+        keyClick(Qt.Key_MediaTogglePlayPause)
+        compare(Player.paused, false)
+        keyClick(Qt.Key_MediaNext)
+        compare(App.lastStep, 1)
+        keyClick(Qt.Key_MediaPrevious)
+        compare(App.lastStep, -1)
+        keyClick(Qt.Key_MediaStop)
+        tryVerify(() => !Player.visible && !bar.visible)
+        checkFocus(focused, "transport keeps focus")
+    }
+
+    function openPlayerWithNotice() {
+        Router.reset("home")
+        App.initialized = true
+        host.active = true
+        const shell = host.item
+        tryVerify(() => shell.activePage && shell.chromeRoute === "home")
+        findChild(shell, "shellRouteStack").startupSettled = true
+        Player.sessionActive = Player.visible = true
+        tryVerify(() => shell.playbackTarget?.overlay)
+        shell.showToastAction("Subtitle appearance reset", "Undo", function () {})
+        verify(waitForPolish(shell.Window.window))
+        return shell.playbackTarget.overlay
+    }
+
+    function test_noticeClearsPlayerPanelsAndMenus() {
+        const overlay = openPlayerWithNotice()
+        const notice = findChild(host.item, "toastSurface")
+        const top = () => notice.mapToItem(host.item, 0, 0).y
+        verify(notice.visible && top() < height / 4)
+        overlay.openQueuePanel()
+        verify(waitForPolish(overlay.Window.window))
+        verify(notice.visible && top() > height / 2)
+        overlay.closeQueuePanel()
+        verify(top() < height / 4)
+        overlay.openMenu("debug")
+        verify(top() > height / 2)
+    }
+
+    function test_noticeClearsPlayerRightInset() {
+        const overlay = openPlayerWithNotice()
+        const chrome = findChild(overlay, "playerHud").parent
+        const notice = findChild(host.item, "toastSurface")
+        chrome.anchors.leftMargin = 20
+        chrome.anchors.rightMargin = 80
+        verify(chrome.width < host.width)
+        compare(notice.mapToItem(chrome, notice.width, 0).x, chrome.width - Metrics.pageMarginPx)
+    }
+
     function test_searchGrid_data() {
         return [
                     {
@@ -408,7 +902,7 @@ TestCase {
         const page = shell.activePage
         Search.search("Pilot")
         tryVerify(() => !Search.busy && Search.movieResults.count === 3 && Search.episodeResults.count === 80)
-        verify(waitForRendering(page))
+        verify(waitForPolish(page.Window.window))
         keyClick(Qt.Key_Down)
         tryVerify(() => page.results && page.results.activeFocus)
         keyClick(Qt.Key_Down)

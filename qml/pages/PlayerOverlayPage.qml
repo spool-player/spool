@@ -181,6 +181,12 @@ FocusScope {
     }
     readonly property bool modalOpen: isMenuOpen() || audioSyncVisible || subtitleSettingsVisible || queuePanelVisible
                                       || browsePanelVisible || chaptersPanelVisible
+    // Player notices share the top edge with Back, the live banner and speed feedback.
+    property rect notice
+    readonly property real noticeLeft: chrome.x + (controlsVisible ? chrome.backButtonRight : 0)
+    readonly property real noticeRight: overlay.width - chrome.x - chrome.width
+    readonly property real noticeTop: Math.max(chrome.y, liveBanner.visible ? liveBanner.y + liveBanner.height : 0, speedFeedback.visible
+                                               ? speedFeedback.y + speedFeedback.height : 0)
     readonly property string liveProgrammeTitle: liveBanner.programmeTitle
     readonly property string liveProgrammeStart: liveBanner.hasProgramme ? liveBanner.clockTime(liveBanner.startMs) : ""
     readonly property string liveUntil: liveBanner.untilText
@@ -240,7 +246,36 @@ FocusScope {
     // bar take it from here rather than reaching for it themselves.
     readonly property var syncPlay: ProviderCapabilities.groupPlayback ? Group : null
     readonly property bool syncPlayActive: syncPlay ? syncPlay.enabled : false
-    readonly property bool syncPlayWaiting: syncPlayActive && syncPlay.waitingForPlayback
+    // A seek passes briefly through Waiting and Paused. Give it time to finish
+    // before showing a sign or replacing the play button with a clock.
+    readonly property bool followsGroup: syncPlayActive && syncPlay.followsGroup && hasPlayer
+    readonly property bool groupWaiting: followsGroup && syncPlay.groupState === "Waiting"
+    readonly property bool groupStalled: groupWaiting && (player.buffering || player.seeking)
+    readonly property bool groupPaused: followsGroup && player.paused && (syncPlay.groupState === "Paused" || (
+                                                                              groupWaiting && syncPlay.groupStateReason
+                                                                              === "Pause"))
+    readonly property bool waitingForPeers: followsGroup && !groupPaused && (syncPlay.waitingForPlayback || (
+                                                                                 groupWaiting && player.paused
+                                                                                 && syncPlay.groupStateReason
+                                                                                 === "Seek"))
+    readonly property bool syncPlayWaiting: waitingForPeers && !groupStalled && !signDelay.running
+    readonly property bool showGroupStall: groupStalled && !signDelay.running
+    readonly property bool showGroupPause: groupPaused && !signDelay.running && (pauseStart.running || (controlsVisible &&
+                                                                                                        !audioOnly))
+    readonly property bool groupSign: groupWaiting || groupPaused || waitingForPeers
+    // A seek while paused keeps groupSign true in both directions.
+    onGroupPausedChanged: if (groupSign)
+                              signDelay.restart()
+    Timer {
+        id: signDelay
+        interval: 500
+        running: overlay.groupSign
+    }
+    Timer {
+        id: pauseStart
+        interval: 4000
+        running: overlay.groupPaused
+    }
     // In a group, repeat is the group's policy.
     readonly property string repeatMode: syncPlayActive ? syncPlay.repeatMode : playQueue.repeatMode
     readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive)
@@ -607,7 +642,7 @@ FocusScope {
         if (action === "forward")
             return "Forward 10 seconds"
         if (action === "pause" && syncPlayWaiting)
-            return "Waiting for group playback"
+            return qsTr("Waiting for the group")
         if (action === "pause")
             return hasPlayer && player.paused ? "Resume" : "Pause"
         if (action === "prevChapter")
@@ -625,7 +660,7 @@ FocusScope {
         if (action === "chapters")
             return "Chapters"
         if (action === "syncplay")
-            return syncPlayActive ? "SyncPlay group" : "Join or create a SyncPlay group"
+            return qsTr("Watch together")
         if (action === "fullscreen")
             return NativeWindow.fullScreen ? "Exit fullscreen" : "Fullscreen"
         return "Playback settings"
@@ -899,7 +934,7 @@ FocusScope {
         // Playback speed is the one row a SyncPlay group takes away; repeat
         // there sets the group's own repeat mode.
         if (action === "speed" && syncPlayActive)
-            return "Disabled by SyncPlay"
+            return "Disabled by Watch together"
         if (action === "volume")
             return qsTr("App volume")
         if (action === "mute")
@@ -910,7 +945,7 @@ FocusScope {
             return playQueue && playQueue.shuffled ? qsTr("On") : qsTr("Off")
         if (action === "sleep" || (menuKind === "sleep" && index === 0 && App.sleepTimerMode !== "off")) {
             if (syncPlayActive)
-                return "Unavailable in SyncPlay"
+                return "Unavailable in Watch together"
             if (App.sleepTimerMode === "afterCurrent")
                 return qsTr("End of this item")
             if (App.sleepTimerMode === "timed")
@@ -1360,7 +1395,7 @@ FocusScope {
         if (!hasPlayer)
             return
         if (playbackSpeedLocked) {
-            showSpeedFeedback(qsTr("Playback speed is controlled by SyncPlay"))
+            showSpeedFeedback(qsTr("Watch together controls playback speed"))
             return
         }
         const speed = player.stepPlaybackSpeed(direction)
@@ -1653,7 +1688,7 @@ FocusScope {
             toggleFullScreen()
             return true
         }
-        if (touchscreenControls || desktopControlsAvailable)
+        if (canMinimize || touchscreenControls || desktopControlsAvailable)
             return leavePlayback()
 
         if (controlsVisible && !App.playbackStarting)
@@ -1927,6 +1962,7 @@ FocusScope {
     }
 
     Rectangle {
+        id: speedFeedback
         objectName: "playerSpeedFeedback"
         anchors.top: parent.top
         anchors.topMargin: overlay.controlsVisible && x < chrome.backButtonRight + overlay.dp(8) ? chrome.backButtonBottom
