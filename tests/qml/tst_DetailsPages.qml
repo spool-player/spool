@@ -839,7 +839,7 @@ TestCase {
         tryVerify(() => findChild(page, "detailDownloadAction").visible)
         const icons = page.orderedActions().filter(action => action.iconRatio !== undefined)
         compare(icons.length, 4)
-        waitForRendering(page)
+        verify(waitForPolish(page.Window.window))
         const place = action => action.mapToItem(page, 0, 0)
         tryVerify(() => icons.every(icon => Math.abs(place(icon).y - place(icons[0]).y) < 1), 1000,
         "no icon stands alone")
@@ -888,7 +888,7 @@ TestCase {
                         label: "Converted"
                     }
                 ]
-        waitForRendering(page)
+        verify(waitForPolish(page.Window.window))
         mouseClick(button)
         compare(plays, [["openDownloads", "01234567:detail-film"]], "several versions are asked about")
 
@@ -909,7 +909,7 @@ TestCase {
                         "title": "Orbital Watch",
                         "playable": false
                     }, 412, 915)
-        waitForRendering(page)
+        verify(waitForPolish(page.Window.window))
         const season = {
             "movieId": "01234567:season",
             "itemType": "Season",
@@ -930,7 +930,7 @@ TestCase {
         }
         const button = findChild(page, "detailDownloadAction")
         tryVerify(() => button.visible)
-        waitForRendering(page)
+        verify(waitForPolish(page.Window.window))
         const heading = findChild(page, "detailTitle")
         compare(heading.text, "Season 1")
         verify(heading.visible && !heading.truncated && heading.contentWidth > 40 && heading.width <= page.width,
@@ -1962,7 +1962,7 @@ TestCase {
 
         for (const vp of [[400, 920], [850, 760], [1920, 1080]]) {
             setViewport(vp[0], vp[1], 100)
-            waitForRendering(page)
+            verify(waitForPolish(page.Window.window))
             const seriesLink = findChild(page, "detailSeriesLink")
             const seasonLink = findChild(page, "detailSeasonLink")
             verify(seriesLink !== null && seriesLink.visible, "series link visible at " + vp[0] + "x" + vp[1])
