@@ -203,6 +203,7 @@ TestCase {
         verify(sync.editing)
         const field = findChild(page, "audioFilterField_chain")
         // The buttons share a line: across with Left and Right, off it with Up.
+        verify(waitForPolish(page.Window.window))
         const buttons = page.formButtons
         page.formControls()[page.fields.length - 1].forceActiveFocus()
         page.moveForm(1)
@@ -214,7 +215,7 @@ TestCase {
         verify(buttons[0].activeFocus)
         keyClick(Qt.Key_Right)
         keyClick(Qt.Key_Up)
-        verify(!buttons.some(button => button.activeFocus))
+        verify(!buttons.some(button => button.activeFocus), "button positions " + buttons.map(button => button.y))
         field.text = "amovie=forbidden"
         page.save()
         compare(page.issue, "Unsupported audio filter")
@@ -293,13 +294,13 @@ TestCase {
         page.activate()
         verify(page.submissionConsent)
         tryVerify(() => qr.visible && qr.height > 0 && view.height > 0)
-        waitForRendering(page)
+        verify(waitForPolish(page.Window.window))
         verify(view.contentHeight > view.height + qr.height, "the long file pushes the QR below the fold")
         verify(qr.mapToItem(view, 0, 0).y >= view.height, "the QR starts off screen")
         for (let i = 0; i < 4 && !qr.activeFocus; ++i)
             verify(page.routeKey(Qt.Key_Down, "press", false))
         verify(qr.activeFocus, "the remote reaches the QR")
-        waitForRendering(page)
+        verify(waitForPolish(page.Window.window))
         const top = qr.mapToItem(view, 0, 0).y
         verify(top >= 0 && top + qr.height <= view.height + 1, "the QR is scrolled fully on screen")
         page.activate()
@@ -307,7 +308,7 @@ TestCase {
         for (let i = 0; i < 4 && !consent.activeFocus; ++i)
             verify(page.routeKey(Qt.Key_Up, "press", false))
         verify(consent.activeFocus, "the remote returns to the consent button")
-        waitForRendering(page)
+        verify(waitForPolish(page.Window.window))
         verify(consent.mapToItem(view, 0, 0).y >= 0, "the consent button is scrolled back on screen")
         page.activate()
         verify(!page.submissionConsent, "consent can be withdrawn from the remote")
