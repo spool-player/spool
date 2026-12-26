@@ -513,9 +513,9 @@ void freesTheRendererOfACoreThatBlocks()
     std::atomic<qint64> freed { -1 };
     beforeFreeing = [&] {
         stage.sound->hang();
-        // It takes a word with its sound output for the core to stand still.
-        const char *pause[] = { "cycle", "pause", nullptr };
-        mpv_command_async(drawing, 0, pause);
+        // The core itself stands still once it waits for that output.
+        const char *silence[] = { "set", "aid", "no", nullptr };
+        mpv_command_async(drawing, 0, silence);
         QThread::msleep(300);
         freeing.start();
     };
