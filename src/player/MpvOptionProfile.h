@@ -4,6 +4,7 @@
 #include "../platform/MpvConfigPolicy.h"
 
 #include <QByteArray>
+#include <QSize>
 #include <QString>
 #include <QStringList>
 
@@ -32,15 +33,21 @@ struct SubtitleTextStyle {
     bool backgroundBox;
 };
 
-// What the window asks of the subtitles, in whole percents: dragging it must
+// What the window asks of the subtitles, in steps of a percent: dragging it must
 // not send mpv new options for every pixel.
 struct SubtitleViewport {
     SubtitleViewport() = default;
-    SubtitleViewport(int width, int height, int bottomClearance, double fittedAspect = 0);
+    // A panel over the right of the picture and the Back button in its corner
+    // are given by the pixels they take.
+    SubtitleViewport(
+        int width, int height, int bottomClearance, double aspect = 0, int panelWidth = 0, QSize backButton = {});
 
     int textScale = 100;
     int lowestPosition = 100; // the sub-pos just above the controls
-    int bar = 0; // above and below a picture that makes room for a panel
+    double bar = 0; // above and below the picture, exact enough to stand text against it
+    double pillar = 0; // left and right of it
+    int panel = 0;
+    QSize back;
 
     bool operator==(const SubtitleViewport&) const = default;
 };

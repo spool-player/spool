@@ -191,6 +191,10 @@ TestCase {
         id: player
         property bool hdrPlayback: false
         property int subtitleBottomClearance: 0
+        property var subtitleSideClearance: [0, Qt.size(0, 0)]
+        function setSubtitleSideClearance(panelWidth, backButton) {
+            subtitleSideClearance = [panelWidth, backButton]
+        }
         function setSubtitleBottomClearance(clearancePx) {
             subtitleBottomClearance = clearancePx
         }
@@ -2597,12 +2601,22 @@ TestCase {
     function test_groupDriftDoesNotAnnounceSpeed() {
         capabilities.groupPlayback = true
         group.enabled = true
-        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const overlay = createTemporaryObject(overlayComponent, testCase, {
+                                                  width: 1280,
+                                                  height: 720
+                                              })
         player.effectivePlaybackSpeed = 1.03
         const feedback = findChild(overlay, "playerSpeedFeedback")
         verify(feedback && !feedback.visible)
+        overlay.controlsVisible = true
+        const clock = findChild(overlay, "seekDurationLabel")
+        tryVerify(() => clock.text.includes("Ends at"))
+        verify(!clock.text.includes("×"), "nobody chose " + clock.text)
         player.effectivePlaybackSpeed = 1
         verify(!feedback.visible)
+        player.effectivePlaybackSpeed = 1.03
+        group.enabled = false
+        tryVerify(() => clock.text.includes("1.03×"), 1000, "outside a group somebody did")
     }
 
     function test_renderErrorKeepsLentFileOpenUntilBack() {
@@ -2910,6 +2924,65 @@ TestCase {
         const onTv = player.subtitleBottomClearance
         Platform.isTV = wasTv
         compare(onTv, 0, "a television leaves its subtitles where they are")
+    }
+
+    function test_televisionTextClearOfPanel_data() {
+        return [
+                    {
+                        tag: "queue",
+                        open: "openQueuePanel",
+                        surface: "queuePanelSurface"
+                    },
+                    {
+                        tag: "chapters",
+                        open: "openChaptersPanel",
+                        surface: "chaptersPanelSurface"
+                    },
+                    {
+                        tag: "settings",
+                        open: "openMenu",
+                        surface: "playerOptionMenu"
+                    }
+                ]
+    }
+
+    function test_televisionTextClearOfPanel(data) {
+        const wasTv = Platform.isTV
+        try {
+            Platform.isTV = true
+            timeProfile(1920, 1080, 100)
+            const page = createTemporaryObject(routedPlayer, testCase).activeTarget
+            const overlay = page.requireOverlay()
+            overlay.controlsVisible = true
+            overlay[data.open](data.open === "openMenu" ? "debug" : undefined)
+            waitForRendering(overlay)
+            const panel = rectIn(findChild(overlay, data.surface), page)
+            const [side, back] = player.subtitleSideClearance
+            const bottom = page.height - player.subtitleBottomClearance
+            if (data.open === "openMenu") {
+                compare(side, 0)
+                verify(bottom <= panel.y && bottom > page.height / 5, "above the settings: " + bottom + " of " + panel)
+            } else {
+                verify(side >= page.width - panel.x && side < page.width * 0.4, "beside the panel: " + side)
+                verify(bottom <= rectIn(findChild(overlay, "playerHud"), page).y, "and above the controls")
+            }
+            overlay.back()
+            tryVerify(() => player.subtitleSideClearance[0] === 0 && player.subtitleBottomClearance === 0, 2000,
+            "back in its place")
+        } finally {
+            Platform.isTV = wasTv
+        }
+    }
+
+    function test_secondSubtitleLearnsWhereBackIs() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.controlsVisible = true
+        const back = rectIn(findChild(overlay, "playerBackButton"), overlay)
+        const reach = player.subtitleSideClearance[1]
+        verify(back.width > 0 && reach.width > back.x + back.width && reach.height >= back.y + back.height, reach
+               + " for " + back)
+        overlay.controlsVisible = false
+        compare(player.subtitleSideClearance[1], Qt.size(0, 0))
     }
 
     function test_restingPointerDoesNotHighlightControlsWhilePanelIsOpen() {

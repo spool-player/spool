@@ -19,13 +19,18 @@ Item {
     readonly property real backButtonRight: backButton.x + backButton.width
     readonly property real backButtonTop: backButton.y
     readonly property real backButtonBottom: backButton.y + backButton.height
-    // What the open menu leaves free, or nothing where it is a short popup.
+    // What the open menu leaves free, or nothing where it is a short popup. A
+    // television's, in the middle, leaves what is above it.
     readonly property rect menuRoom: menuPanel.sheetShown ? Qt.rect(0, y, overlay.width, overlay.height - y
                                                                     - menuPanel.height) : menuDialog.visible
                                                             && menuDialog.docked ? Qt.rect(0, 0, overlay.width
                                                                                            - menuPanel.dockedWidth,
-                                                                                           overlay.height) : Qt.rect(0,
-                                                                                                                     0, 0, 0)
+                                                                                           overlay.height) :
+                                                                                   menuDialog.visible
+                                                                                   && root.overlay.smartTvPlatform
+                                                                                   ? Qt.rect(0, 0, overlay.width, y
+                                                                                             + menuPanel.y) : Qt.rect(0,
+                                                                                                                      0, 0, 0)
     property alias upNext: upNextCard
     property int lastPointerX: -1
     property int lastPointerY: -1
@@ -949,10 +954,9 @@ Item {
                                 return String(root.overlay.jumpTime[index]).padStart(2, "0")
                             if (rowDebugAction === "volume")
                                 return Math.round(player?.volume ?? 100) + "%"
-                            return root.overlay.formatPlaybackSpeed(player.effectivePlaybackSpeed)
+                            return root.overlay.formatPlaybackSpeed(root.overlay.chosenSpeed)
                         }
-                        stepperEditText: stepperDigits ? stepperText : Number(
-                                                             root.overlay.player.effectivePlaybackSpeed || 1).toFixed(2)
+                        stepperEditText: stepperDigits ? stepperText : root.overlay.chosenSpeed.toFixed(2)
                         stepperEditable: stepperDigits ? !root.overlay.smartTvPlatform : rowDebugAction === "speed"
                                                          && root.overlay.desktopControlsAvailable
                         onStepperAccepted: text => {

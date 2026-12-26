@@ -3066,7 +3066,8 @@ void PlayerController::selectSecondarySubtitle(int index)
                     m_savedSubtitleLayout.push_back({ option.name, QByteArray(value) });
                     mpv_free(value);
                 }
-                const bool bars = !usesUserMpvConfig() && option.name.endsWith("-margins");
+                const bool bars
+                    = !usesUserMpvConfig() && (option.name.endsWith("-margins") || option.name == "sub-margin-x");
                 if (primary || bars || option.name.startsWith("secondary-sub-"))
                     setAsyncMpvProperty(handle, option.name.constData(), option.value.constData());
             }
@@ -4051,8 +4052,10 @@ SubtitleViewport PlayerController::subtitleViewport() const
     const QMargins insets = m_embeddedVideoOutput ? m_videoInsets : QMargins();
     const QSize size = m_window->size().shrunkBy(insets);
     // Image subtitles stay where the film has them, also behind the controls.
+    // mpv misplaces them in a letter box, on the picture more than in its bars.
     return { size.width(), size.height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance - insets.bottom(),
-        insets.isNull() ? 0 : videoAspect() };
+        m_imageSubtitle && insets.isNull() ? 0 : videoAspect(), m_subtitlePanelWidth,
+        m_subtitleBackButton - QSize(0, insets.top()) };
 }
 
 void PlayerController::setVideoInsets(int top, int right, int bottom)
@@ -4067,6 +4070,13 @@ void PlayerController::setSubtitleBottomClearance(int clearancePx)
     if (m_subtitleBottomClearance == clamped)
         return;
     m_subtitleBottomClearance = clamped;
+    updateSubtitleViewport();
+}
+
+void PlayerController::setSubtitleSideClearance(int panelWidth, const QSize& backButton)
+{
+    m_subtitlePanelWidth = panelWidth;
+    m_subtitleBackButton = backButton;
     updateSubtitleViewport();
 }
 

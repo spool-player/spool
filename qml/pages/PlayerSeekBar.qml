@@ -45,7 +45,7 @@ Item {
     function speedBadgeText() {
         if (!hasPlayer)
             return ""
-        const speed = Number(overlay.player.effectivePlaybackSpeed || 1)
+        const speed = Number(overlay.chosenSpeed)
         if (!Number.isFinite(speed) || Math.abs(speed - 1) < 0.005)
             return ""
         const rounded = Math.round(speed * 100) / 100
@@ -57,7 +57,7 @@ Item {
         if (!hasPlayer || liveMode || overlay.audioOnly || overlay.player.durationSeconds <= 0)
             return ""
         const remainingSeconds = Math.max(0, overlay.player.durationSeconds - overlay.positionSeconds())
-        const playbackSpeed = Math.max(0.01, Number(overlay.player.effectivePlaybackSpeed))
+        const playbackSpeed = Math.max(0.01, Number(overlay.chosenSpeed))
         const endTime = new Date(Date.now() + remainingSeconds / playbackSpeed * 1000)
         return qsTr("Ends at %1").arg(endTime.toLocaleTimeString(Qt.locale(), Locale.ShortFormat))
     }

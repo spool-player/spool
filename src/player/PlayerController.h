@@ -472,6 +472,8 @@ public:
     void setSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
     void previewSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
     Q_INVOKABLE void setSubtitleBottomClearance(int clearancePx);
+    // What a panel covers at the right, and how far the Back button reaches.
+    Q_INVOKABLE void setSubtitleSideClearance(int panelWidth, const QSize& backButton);
     // What the video leaves free of the window beside or above an open panel.
     Q_INVOKABLE void setVideoInsets(int top, int right, int bottom);
     void setDemuxerBudget(StreamingCacheTarget target);
@@ -981,6 +983,8 @@ private:
     SubtitlePreferences m_subtitlePreferences;
     std::optional<SubtitlePreferences> m_previewSubtitlePreferences;
     int m_subtitleBottomClearance = 0;
+    int m_subtitlePanelWidth = 0;
+    QSize m_subtitleBackButton;
     bool m_imageSubtitle = false;
     SubtitleViewport m_appliedSubtitleViewport;
     bool m_hdrPlayback = false;

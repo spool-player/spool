@@ -3819,6 +3819,19 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     player.m_videoWidth = 2400;
     player.m_videoHeight = 1000;
     require(player.subtitleViewport().bar > 0, "a wide film beside a panel has bars");
+    player.setVideoInsets(window.height() / 4, 0, 0);
+    require(player.subtitleViewport().bar > 0, "and so has one with the window's whole width");
+    player.setVideoInsets(0, 0, 0);
+    require(player.subtitleViewport().bar > 0, "or alone in the window");
+    player.m_imageSubtitle = true;
+    require(player.subtitleViewport().bar == 0, "but image subtitles are left to mpv");
+    player.m_imageSubtitle = false;
+    player.setVideoInsets(window.height() / 4, 0, 0);
+    player.setSubtitleSideClearance(window.width() / 4, QSize(window.width() / 10, window.height()));
+    require(player.m_appliedSubtitleViewport.panel == 25 && player.m_appliedSubtitleViewport.back == QSize(10, 100),
+        "what lies over the picture is counted from the picture's own corner");
+    player.setSubtitleSideClearance(0, {});
+    player.setVideoInsets(0, window.width() / 2, 0);
     player.m_videoWidth = player.m_videoHeight = 0;
     player.m_embeddedVideoOutput = false;
     require(player.subtitleViewport() == SubtitleViewport(window.width(), window.height(), window.height() / 2),

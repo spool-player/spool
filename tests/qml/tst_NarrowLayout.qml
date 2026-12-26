@@ -53,6 +53,8 @@ TestCase {
         property string errorText: ""
         property bool debugOsdVisible: false
         property bool trickplayAvailable: false
+        function setSubtitleSideClearance() {
+        }
         function setSubtitleBottomClearance() {
         }
         property string activeSegmentType: ""
