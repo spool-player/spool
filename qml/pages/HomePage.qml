@@ -206,8 +206,8 @@ FocusScope {
     }
 
     // The update prompt sits below the last row.
-    function edgeDown() {
-        return Boolean(root.shell && root.shell.focusUpdatePrompt && root.shell.focusUpdatePrompt())
+    function edgeDown(repeat) {
+        return repeat || Boolean(root.shell && root.shell.focusUpdatePrompt && root.shell.focusUpdatePrompt())
     }
 
     function routeKey(key, phase, repeat) {
@@ -223,7 +223,7 @@ FocusScope {
                 return true
             }
             if (phase === "press" && key === Qt.Key_Down)
-                return (!initialLoading && rows.focusPreferred("libraries")) || edgeDown() || initialLoading
+                return (!initialLoading && rows.focusPreferred("libraries")) || edgeDown(repeat) || initialLoading
             if (phase === "press" && key === Qt.Key_Up) {
                 if (root.shell)
                     root.shell.focusNavBar()
@@ -235,7 +235,7 @@ FocusScope {
             if (phase === "press") {
                 if (key === Qt.Key_Up && root.shell)
                     root.shell.focusNavBar()
-                else if (key === Qt.Key_Down && !edgeDown())
+                else if (key === Qt.Key_Down && !edgeDown(repeat))
                     edgeUp()
             }
             return true
@@ -243,7 +243,7 @@ FocusScope {
         const empty = !hasRetry && Home.libraries.count === 0 && Home.resumeItems.count === 0 && Home.nextUpItems.count
               === 0 && latestRows.length === 0
         if (phase === "press" && InputKeys.isDirection(key) && (!rows.activeFocus || empty)) {
-            if (key !== Qt.Key_Down || !empty || !edgeDown())
+            if (key !== Qt.Key_Down || !empty || !edgeDown(repeat))
                 edgeUp()
             return true
         }

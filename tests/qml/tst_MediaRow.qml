@@ -377,11 +377,11 @@ TestCase {
         libraryRow.currentIndex = 0
         libraryRow.focusList()
         tryVerify(() => libraryRow.currentCard() !== null)
-        waitForRendering(libraryRow)
+        verify(waitForPolish(libraryRow.Window.window))
         compare(libraryRow.currentCard().titleText(), "Movies")
 
         libraryRow.model = initialModel.slice().reverse()
-        waitForRendering(libraryRow)
+        verify(waitForPolish(libraryRow.Window.window))
         compare(libraryRow.currentCard().titleText(), "Movies")
         libraryRow.activate()
         compare(activatedSpy.count, 1)
@@ -440,12 +440,12 @@ TestCase {
         row.currentIndex = 2
         tryVerify(() => row.currentCard() !== null && row.activeFocus)
         viewport.forceLayout()
-        waitForRendering(row)
+        verify(waitForPolish(row.Window.window))
         // Real native ListView geometry after a horizontal scroll; there is no
         // synthetic pending flag or copied candidate/recovery implementation.
         viewport.contentX = viewport.originX + 6 * (row.cardWidth + row.cardGap)
         viewport.forceLayout()
-        waitForRendering(row)
+        verify(waitForPolish(row.Window.window))
         compare(row.currentIndex, 2)
         const scrollX = viewport.contentX
         const scrollY = router.stack.contentY
@@ -516,7 +516,7 @@ TestCase {
         viewport.forceLayout()
         viewport.contentX = viewport.originX + 6 * (row.cardWidth + row.cardGap)
         viewport.forceLayout()
-        waitForRendering(row)
+        verify(waitForPolish(row.Window.window))
         const scrollX = viewport.contentX - viewport.originX
         const scrollY = router.stack.contentY
         const event = {
@@ -533,7 +533,7 @@ TestCase {
         compare(viewport.contentX - viewport.originX, scrollX)
         compare(router.stack.contentY, scrollY)
         verify(router.dispatchNormalized(event, Qt.Key_Right, "release", false))
-        waitForRendering(movedRow)
+        verify(waitForPolish(movedRow.Window.window))
         compare(movedRow.moveMode, true)
         verify(movedRow.delegatesPresented)
         compare(movedRow.itemAt(movedRow.currentIndex).libraryId, "aaaaaaaa:library/7")

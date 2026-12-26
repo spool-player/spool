@@ -528,6 +528,8 @@ AppController::AppController(
                     m_player->stopWithReason(QStringLiteral("syncplay-group-switch"));
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     return;
+                if (m_playerMinimized && !m_player->sessionActive())
+                    setPlaybackTransition(true);
                 m_activePlaybackItem = item;
                 setStage(PlayAttempt::Stage::Starting);
                 Async::runScoped(
@@ -1432,6 +1434,8 @@ bool AppController::playExternalFiles(
     m_playQueue->clear();
     m_settings->preparePlayback({});
     m_player->playLocalFiles(urls, startTicks, muted);
+    if (m_playerMinimized && !retrying && m_player->sessionActive())
+        emit expandPlayerRequested();
     if (!m_player->sessionActive())
         endAttempt();
     else if (playbackStarting())
@@ -2501,6 +2505,11 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_player->play(session, startPaused, start != PlayStart::Fresh, parkedSeek);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
+    // A new Play can replace audio without changing the player's visibility.
+    // Keep queue steps and retries in the bar.
+    if (m_playerMinimized && m_player->sessionActive() && m_attempt
+        && (m_attempt->justPressed() || (m_attempt->remoteList && start == PlayStart::Fresh)))
+        emit expandPlayerRequested();
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty()) {
         // Unless the player has said so already.
         if (!starting || attemptPlays(playItem.id))
@@ -3246,8 +3255,13 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
     m_itemState->recordPlaybackStopped(m_activePlaybackItem, itemId, positionTicks, watched, successor, reportId);
     if (itemId == m_activePlaybackItem.id && !m_activePlaybackLive && positionTicks > 0)
         m_retryPositionTicks = watched ? 0 : positionTicks;
-    if (!reachedEnd || m_activePlaybackItem.id != itemId || beforeOpening() || inGroup()) {
+    if (!reachedEnd || m_activePlaybackItem.id != itemId || beforeOpening()) {
         setPlaybackTransition(false);
+        return;
+    }
+    if (inGroup()) {
+        // Keep minimized audio while the server chooses the next entry.
+        setPlaybackTransition(m_playerMinimized && autoAdvanceAllowed && !m_group->endsQueue(itemId));
         return;
     }
     if (stopIfSleepTimerExpired())

@@ -544,7 +544,7 @@ FocusScope {
         readonly property int touchSlackPx: touchRowPx > 0 ? (touchRowPx - 32) / 2 : 0
         signal activated(var row, var value)
         signal leaveUp
-        signal leaveDown
+        signal leaveDown(bool repeat)
 
         function focusPanel() {
             browsing = false
@@ -594,7 +594,7 @@ FocusScope {
             return false
         }
 
-        function moveRow(delta) {
+        function moveRow(delta, repeat) {
             const next = currentRow + delta
             if (next < 0) {
                 browsing = false
@@ -603,7 +603,7 @@ FocusScope {
             }
             if (next >= rows.length) {
                 browsing = false
-                leaveDown()
+                leaveDown(repeat)
                 return true
             }
             currentRow = next
@@ -646,7 +646,7 @@ FocusScope {
                     return true
                 }
                 if (key === Qt.Key_Down) {
-                    leaveDown()
+                    leaveDown(repeat)
                     return true
                 }
                 return InputKeys.isHorizontal(key)
@@ -658,7 +658,7 @@ FocusScope {
             if (key === Qt.Key_Up)
                 return moveRow(-1)
             if (key === Qt.Key_Down)
-                return moveRow(1)
+                return moveRow(1, repeat)
             return false
         }
 
@@ -1382,7 +1382,7 @@ FocusScope {
         return true
     }
 
-    function moveFocusZone(delta) {
+    function moveFocusZone(delta, repeat = false) {
         const zones = focusZones()
         const current = Math.max(0, zones.indexOf(focusZone))
         const next = current + delta
@@ -1393,7 +1393,11 @@ FocusScope {
                 shell.focusNavBar()
             return true
         }
-        return next >= zones.length || focusNamedZone(zones[next])
+        if (next < zones.length)
+            return focusNamedZone(zones[next])
+        if (!loadingDetailRows)
+            shell?.focusMiniPlayer?.(repeat)
+        return true
     }
 
     function focusActionRow() {
@@ -1686,12 +1690,10 @@ FocusScope {
             } else if (key === Qt.Key_Down && overflowIndex + 1 < options.length) {
                 focusOverflow(overflowIndex + 1)
             } else if (key === Qt.Key_Down) {
-                overflowOpen = false
-                focusZone = "actions"
-                moveFocusZone(1)
+                closeOverflow()
+                moveFocusZone(1, repeat)
             } else if (key === Qt.Key_Up || InputKeys.isHorizontal(key)) {
-                overflowOpen = false
-                focusActionIndex(orderedActions().indexOf(menuAction))
+                closeOverflow()
             } else {
                 return false
             }
@@ -1711,7 +1713,7 @@ FocusScope {
             }
             if (focusZone === "actions" && focusActionVertically(key === Qt.Key_Down ? 1 : -1))
                 return true
-            return moveFocusZone(key === Qt.Key_Down ? 1 : -1)
+            return moveFocusZone(key === Qt.Key_Down ? 1 : -1, repeat)
         }
         if (focusZone === "actions") {
             if (key === Qt.Key_Left)
@@ -2616,7 +2618,7 @@ FocusScope {
                             onRowsChanged: if (root.activeFocus && root.focusZone === "actions")
                                                root.focusReturnChip()
                             onLeaveUp: root.focusActionRow()
-                            onLeaveDown: root.focusFirstMediaRow()
+                            onLeaveDown: repeat => root.moveFocusZone(1, repeat)
                         }
                     }
                 }
@@ -2883,7 +2885,7 @@ FocusScope {
                                     Qt.callLater(albumTracksItem.positionCurrentTrackRow)
                                     return true
                                 }
-                                return root.moveFocusZone(1)
+                                return root.moveFocusZone(1, repeat)
                             }
                             return InputKeys.isHorizontal(key)
                         }

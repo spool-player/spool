@@ -143,7 +143,7 @@ TestCase {
         tryVerify(() => list.currentItem.current)
         const row = list.currentItem
         list.forceLayout()
-        waitForRendering(panel)
+        verify(waitForPolish(panel.Window.window))
         mouseMove(row, row.width / 2, row.height / 2)
         const remove = Utils.find(row, item => item.accessibleName === "Remove from queue")
         verify(remove)
@@ -332,7 +332,7 @@ TestCase {
 
     function test_rowRingFitsTheList() {
         const row = list.currentItem
-        waitForRendering(row)
+        verify(waitForPolish(row.Window.window))
         const ring = Utils.find(row, item => item.border && item.border.width > 0 && item.visible && item.width
                                              >= row.width)
         verify(ring)
