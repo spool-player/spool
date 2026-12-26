@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
@@ -297,6 +298,11 @@ FocusScope {
             readonly property int grip: CollectionEditing.movable ? Metrics.controlHeightPx : 0
             boundsBehavior: Flickable.StopAtBounds
             delegate: MenuRow {
+                ReaderRow {
+                    id: reader
+                    position: index
+                }
+                Accessible.ignored: !reader.inView
                 required property int index
                 // Media IDs may repeat; this identity is the exact occurrence.
                 required property string entryId

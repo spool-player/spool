@@ -952,8 +952,13 @@ TestCase {
                                           })
         const mark = findByObjectName(row, "mediaRowDownloadMark")
         compare(mark.visible, data.mark !== "")
+        verify(mark.Accessible.ignored)
+        const expected = ["Harbor Lights"]
+        if (data.played)
+            expected.push("Watched")
         if (data.mark)
-            compare(mark.Accessible.name, data.mark === "done" ? "Downloaded" : "Not downloaded yet")
+            expected.push(data.mark === "done" ? "Downloaded" : "Not downloaded yet")
+        compare(row.Accessible.name, expected.join(" · "))
     }
 
     function test_livePlayedUpdateWithoutRecreatingDelegate() {

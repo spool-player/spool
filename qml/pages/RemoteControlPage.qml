@@ -885,6 +885,11 @@ FocusScope {
                     DelegateChoice {
                         roleValue: "entry"
                         PlayerQueueRow {
+                            ReaderRow {
+                                id: reader
+                                position: index
+                            }
+                            readerVisible: reader.inView
                             required property int index
                             readonly property var dataRow: root.rows[index] || ({})
                             readonly property var media: dataRow.entry || ({})
@@ -943,6 +948,11 @@ FocusScope {
                     DelegateChoice {
                         roleValue: "volume"
                         RowLayout {
+                            required property int index
+                            ReaderRow {
+                                id: volumeReader
+                                position: index
+                            }
                             width: list.width
                             height: Math.max(Metrics.controlHeightPx, Metrics.scaled(54))
                             spacing: Metrics.scaled(12)
@@ -959,6 +969,7 @@ FocusScope {
                             }
                             InlineSlider {
                                 id: volume
+                                Accessible.ignored: !volumeReader.inView
                                 objectName: "remoteVolume"
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
@@ -993,6 +1004,11 @@ FocusScope {
                     DelegateChoice {
                         MenuRow {
                             required property int index
+                            ReaderRow {
+                                id: reader
+                                position: index
+                            }
+                            Accessible.ignored: !reader.inView
                             readonly property var entry: root.rows[index] || ({})
                             width: list.width
                             label: entry.label || ""

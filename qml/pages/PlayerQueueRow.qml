@@ -85,6 +85,23 @@ Item {
     signal removeRequested
     signal toggleRequested
 
+    property bool readerVisible: true
+    Accessible.ignored: !readerVisible
+    Accessible.role: Accessible.ListItem
+    Accessible.name: [hasBand ? groupLabel : "", hasBand ? groupDetail : "", showsEntry ? primaryText() : "",
+        showsEntry ? subtitle : "", showsEntry ? durationText() : "", current ? qsTr("Playing") : ""].filter(part
+                                                                                                             => part.length
+                                                                                                                > 0).join(
+        " · ")
+    Accessible.focusable: folded || activatable
+    Accessible.focused: highlighted && !actionFocus
+    Accessible.onPressAction: {
+        if (folded)
+            toggleRequested()
+        else if (activatable)
+            activated()
+    }
+
     readonly property bool audio: entryType === "Audio" || entryType === "AudioBook"
     property real artHeight: row.dp(audio ? 46 : 40)
     readonly property real artWidth: artShape === "square" ? artHeight : Math.round(artHeight * (artShape === "poster" ? 2 / 3 :
@@ -318,6 +335,7 @@ Item {
             }
 
             ImageCard {
+                decorative: true
                 Layout.preferredWidth: row.artWidth
                 Layout.leftMargin: Math.floor((row.artSlotWidth - row.artWidth) / 2)
                 Layout.rightMargin: Math.ceil((row.artSlotWidth - row.artWidth) / 2)
@@ -446,6 +464,7 @@ Item {
     }
 
     component QueueButton: IconButton {
+        Accessible.ignored: !row.readerVisible || !visible
         width: row.actionSize
         height: width
         focusPolicy: Qt.NoFocus

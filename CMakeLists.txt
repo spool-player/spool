@@ -285,6 +285,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/TrickplayService.h
     src/app/PendingRowGuard.cpp
     src/app/PendingRowGuard.h
+    src/app/ReaderRow.cpp
+    src/app/ReaderRow.h
     src/app/TouchSpeed.cpp
     src/app/TouchSpeed.h
     src/app/TrickplayPreviewItem.cpp
@@ -1846,7 +1848,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             if(qml_test_name STREQUAL "route-stack")
                 set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "details-pages")
-                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\"); qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
+                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\"); qputenv(\"SPOOL_ACCESSIBILITY_TEST\", \"1\"); qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
             elseif(qml_test_name MATCHES "^(page-back|player-queue-panel|player-overlay-fixes|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide|file-drop-dialog)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name STREQUAL "shell-focus")
@@ -1859,7 +1861,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
             elseif(qml_test_name STREQUAL "provider-forms")
                 set(qml_environment "qputenv(\"SPOOL_PROVIDER_FORMS_TEST\", \"1\");")
-            elseif(qml_test_name MATCHES "^(server-login|toast-layer)$")
+            elseif(qml_test_name MATCHES "^(server-login|toast-layer|media-row)$")
                 set(qml_environment "qputenv(\"SPOOL_ACCESSIBILITY_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "home-search")
                 set(qml_environment "qputenv(\"SPOOL_HOME_SEARCH_FIXTURE\", \"1\");")

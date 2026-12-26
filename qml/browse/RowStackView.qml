@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import "../theme"
 import "../primitives"
 import "../primitives/ModelAccess.js" as ModelAccess
@@ -404,6 +405,10 @@ FocusScope {
 
         delegate: Loader {
             id: slot
+            ReaderRow {
+                id: reader
+                position: index
+            }
 
             required property int index
             required property var sectionObject

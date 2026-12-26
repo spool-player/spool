@@ -297,6 +297,31 @@ TestCase {
         compare(libraryRow.currentCard().emphasizedTitle, true)
     }
 
+    function test_readerFollowsReusedCards() {
+        recycledRow.cardKind = "landscape"
+        recycledRow.model = Array.from({
+                                           length: 24
+                                       }, (_, i) => ({
+                                           title: "Title " + i
+                                       }))
+        tryVerify(() => recycledRow.currentCard() !== null)
+        const list = recycledRow.currentCard().ListView.view
+        for (const index of [0, 13, 4, 20]) {
+            list.positionViewAtIndex(index, ListView.Beginning)
+            wait(100)
+            const expected = []
+            for (let i = 0; i < list.count; ++i) {
+                const card = list.itemAtIndex(i)
+                if (card && card.x < list.contentX + list.width && card.x + card.width > list.contentX)
+                    expected.push("Title " + i)
+            }
+            verify(expected.length > 0)
+            const names = accessibilityProbe.names(testCase.Window.window)
+            compare(names.filter(name => name.startsWith("Title ")), expected)
+        }
+        recycledRow.model = null
+    }
+
     function test_recycledRowRebuildsCardsForANewKindOfModel() {
         failOnWarning(/TypeError/)
         const libraries = [

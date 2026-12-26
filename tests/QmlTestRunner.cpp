@@ -4,6 +4,7 @@
 #include "app/BrowseSessionController.h"
 #include "app/DisplayFormat.h"
 #include "app/PendingRowGuard.h"
+#include "app/ReaderRow.h"
 #include "app/SearchController.h"
 #include "app/ShortcutRegistry.h"
 #include "app/SignIn.h"
@@ -131,6 +132,20 @@ public:
         return { { "role", int(iface->role()) }, { "name", iface->text(QAccessible::Name) },
             { "description", iface->text(QAccessible::Description) }, { "focusable", bool(iface->state().focusable) },
             { "childCount", iface->childCount() } };
+    }
+
+    Q_INVOKABLE QStringList names(QObject *object) const
+    {
+        QStringList result;
+        const auto visit = [&](auto& self, QAccessibleInterface *node) -> void {
+            if (!node)
+                return;
+            result.append(node->text(QAccessible::Name));
+            for (int i = 0; i < node->childCount(); ++i)
+                self(self, node->child(i));
+        };
+        visit(visit, QAccessible::queryAccessibleInterface(object));
+        return result;
     }
 
 signals:
@@ -540,6 +555,7 @@ public slots:
             "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
         qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
+        qmlRegisterType<Spool::ReaderRow>("Spool", 1, 0, "ReaderRow");
         qmlRegisterType<Spool::TouchSpeed>("Spool", 1, 0, "TouchSpeed");
         if (qEnvironmentVariableIsSet("SPOOL_ARTWORK_INTEGRATION"))
             m_artwork = std::make_unique<ArtworkIntegration>();

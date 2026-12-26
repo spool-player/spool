@@ -1994,6 +1994,21 @@ TestCase {
                                           })
         verify(row !== null)
         compare(row.subtitleText(), "2025")
+        compare(accessibilityProbe.inspect(row).childCount, 0)
+        row.current = true
+        row.downloadMark = "done"
+        compare(accessibilityProbe.inspect(row).name, "Prelude for Rain · 2025 · Playing · Downloaded")
+        row.item = {
+            title: "First Light",
+            itemType: "Episode",
+            seriesName: "Harbour",
+            episodeCode: "S01E01",
+            played: true
+        }
+        row.current = false
+        row.downloadMark = ""
+        compare(accessibilityProbe.inspect(row).name, "First Light · Harbour · S01E01 · Watched")
+        row.item = audioItem
         const texts = visibleTexts(row).map(t => t.text)
         verify(texts.indexOf("2025") >= 0, "library list view track row must show its year")
 
@@ -2079,5 +2094,43 @@ TestCase {
         const titleItem = findChild(page, "detailTitle")
         verify(titleItem !== null && titleItem.visible, "single-season page shows plain heading")
         compare(titleItem.maximumLineCount, 2)
+    }
+
+    function test_albumTrackRowsInReaderOrder() {
+        for (let i = 1; i <= 40; ++i)
+            seasonsModel.append({
+                                    "movieId": "01234567:detail-track-" + i,
+                                    "itemType": "Audio",
+                                    "title": "Track " + (i < 10 ? "0" + i : String(i)),
+                                    "albumArtist": "Klara Lin",
+                                    "episodeNumber": i,
+                                    "runtimeTicks": 1200000000,
+                                    "albumId": "01234567:detail-album",
+                                    "playable": true
+                                })
+        const album = {
+            "movieId": "01234567:detail-album",
+            "itemType": "MusicAlbum",
+            "title": "Nocturnes in Glass",
+            "albumArtist": "Klara Lin",
+            "year": 2025,
+            "posterTag": "cover",
+            "playable": false
+        }
+        openDetails(album, 412, 915, 100)
+        tryVerify(() => page.contextRow && page.contextRow.rowStride !== undefined)
+        const flick = detailsFlickable(page)
+        for (const fraction of [0, 0.5, 1, 0.25]) {
+            flick.contentY = Math.round(fraction * Math.max(0, flick.contentHeight - flick.height))
+            wait(100)
+            const expected = allItems(page, item => item.objectName === "albumTrackRow").filter(row => {
+                const y = row.mapToItem(flick, 0, 0).y
+                return row.visible && y < flick.height && y + row.height > 0
+            }).sort((a, b) => a.y - b.y).map(row => row.item.title)
+            verify(expected.length > 0)
+            const names = accessibilityProbe.names(page.Window.window).filter(name => /Track [0-9]+/.test(name))
+            compare(names.map(name => name.match(/Track [0-9]+/)[0]), expected)
+            verify(names.every(name => name.includes("Klara Lin") && name.includes("2:00")))
+        }
     }
 }

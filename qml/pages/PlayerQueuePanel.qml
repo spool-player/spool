@@ -505,6 +505,11 @@ FocusScope {
         }
 
         delegate: PlayerQueueRow {
+            ReaderRow {
+                id: reader
+                position: index
+            }
+            readerVisible: reader.inView
             required property int index
             required property var model
 

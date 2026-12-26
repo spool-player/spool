@@ -117,6 +117,7 @@ FocusScope {
         focus: true
 
         delegate: MediaListRow {
+            readerIndex: index
             required property int index
             required property var model
 
