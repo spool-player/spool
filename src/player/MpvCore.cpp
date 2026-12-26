@@ -7,6 +7,7 @@ extern "C" {
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QDebug>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <algorithm>
@@ -16,30 +17,13 @@ extern "C" {
 
 namespace Spool {
 namespace {
-    // The cores with a film still to unload. Only the GUI thread looks here.
-    struct Retired {
-        std::shared_future<void> unloaded;
-        QDeadlineTimer limit { MpvCore::kUnloadLimitMs };
-        bool told = false;
-    };
-    std::vector<Retired> g_retired;
+    // The cores with a film to unload, and until when that is waited for. Only
+    // the GUI thread looks here.
+    std::vector<std::pair<std::shared_future<void>, QDeadlineTimer>> g_retired;
 
-    // Whether one of them hangs. The log gets a word of each.
-    bool leftBehind()
+    bool waiting(const std::shared_future<void>& unloaded)
     {
-        std::erase_if(g_retired, [](const Retired& core) {
-            return core.unloaded.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-        });
-        bool hangs = false;
-        for (Retired& core : g_retired) {
-            if (!core.limit.hasExpired())
-                continue;
-            hangs = true;
-            if (!std::exchange(core.told, true))
-                qWarning() << "player: left an mpv core behind that has not unloaded its film after"
-                           << MpvCore::kUnloadLimitMs << "ms";
-        }
-        return hangs;
+        return unloaded.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
     }
 }
 
@@ -52,12 +36,10 @@ QThreadPool& MpvCore::threads()
         qAddPostRoutine([] {
             const QDeadlineTimer limit(kQuitLimitMs);
             while (!threads().waitForDone(100)) {
-                const bool hangs = leftBehind();
-                if (!hangs && !limit.hasExpired())
+                const auto hangs = [](const auto& core) { return core.second.hasExpired() && waiting(core.first); };
+                if (!limit.hasExpired() && std::ranges::none_of(g_retired, hangs))
                     continue;
-                if (!hangs)
-                    qCritical() << "player: an mpv core still hangs" << kQuitLimitMs
-                                << "ms after quitting; leaving without it";
+                qCritical() << "player: an mpv core still hangs; leaving without it";
                 std::_Exit(kHungExitCode);
             }
         });
@@ -129,9 +111,14 @@ std::shared_future<void> MpvCore::retire(std::shared_ptr<MpvCore> core)
 {
     auto unloaded = core->m_unloaded.future();
     core->m_retired = true;
-    g_retired.push_back({ unloaded });
+    std::erase_if(g_retired, [](const auto& earlier) { return !waiting(earlier.first); });
+    g_retired.emplace_back(unloaded, QDeadlineTimer(kUnloadLimitMs));
     if (auto *app = QCoreApplication::instance())
-        QTimer::singleShot(kUnloadLimitMs + 50, Qt::PreciseTimer, app, [] { leftBehind(); });
+        QTimer::singleShot(kUnloadLimitMs, Qt::PreciseTimer, app, [unloaded] {
+            if (waiting(unloaded))
+                qWarning() << "player: left an mpv core behind that has not unloaded its film after" << kUnloadLimitMs
+                           << "ms";
+        });
     if (core.use_count() > 1) {
         threads().start([core = std::move(core)] {
             while (core.use_count() > 1) {

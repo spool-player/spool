@@ -81,9 +81,8 @@ namespace {
     // the same pause.
     constexpr double kSamePauseSeconds = 0.5;
     constexpr qint64 kStallMemoryMs = 120'000;
-    // How often the core of a film is asked whether it still answers, and how
-    // many times in a row it may owe the answer. Counted rather than timed, so
-    // that an app that was itself frozen meanwhile hears the answer first.
+    // Counted rather than timed, so that an app that was itself frozen meanwhile
+    // hears mpv's answer first.
     constexpr int kAliveMs = 2000;
     constexpr int kAliveMisses = 15;
     // What a seek to the end leaves to play, and the shortest film it is taken
@@ -251,18 +250,15 @@ namespace {
     constexpr uint64_t kMpvReplySerialMask = ~kMpvReplyKindMask;
 
     // mpv prints options it is given and requests it sends. A server may use a
-    // header of any name to know the viewer by, so no value gets into the log.
-    QByteArray withoutHeaderValues(QByteArray text, const QByteArray& headers)
+    // header of any name to know the viewer by, so none gets into the log.
+    QByteArray withoutHeaders(QByteArray text, const QByteArray& headers)
     {
         // As an option they are printed escaped, so all of them go.
         if (const qsizetype option = text.indexOf("http-header-fields"); option >= 0)
             return text.first(option) + "http-header-fields=<redacted:credential>";
         for (const QByteArray& header : headers.split('\n')) {
-            const qsizetype colon = header.indexOf(':');
-            const QByteArray value = header.sliced(colon + 1).trimmed();
-            // A short one could be part of any word.
-            if (colon > 0 && !value.isEmpty())
-                text.replace(value.size() < 6 ? header.trimmed() : value, "<redacted:credential>");
+            if (!header.trimmed().isEmpty())
+                text.replace(header.trimmed(), "<redacted:credential>");
         }
         return text;
     }
@@ -351,10 +347,7 @@ namespace {
         return copy;
     }
 
-    bool setAsyncMpvProperty(mpv_handle *handle, const char *name, const char *value)
-    {
-        return MpvOptionProfile::queueProperty(handle, name, value);
-    }
+    constexpr auto setAsyncMpvProperty = &MpvOptionProfile::queueProperty;
 
     bool setAsyncMpvDoubleProperty(mpv_handle *handle, const char *name, double value)
     {
@@ -2605,15 +2598,14 @@ void PlayerController::setLocalPlaylist(const QVariantList& playlist)
     refreshLocalPlaylist();
 }
 
-// Where the entry is now, for the edit that comes next.
-QByteArray PlayerController::localPlaylistIndex(const QString& entryId)
+bool PlayerController::commandLocalEntry(const char *command, const QString& entryId)
 {
     readLocalPlaylist();
     for (qsizetype index = 0; index < m_mpvPlaylist.size(); ++index) {
         if (m_mpvPlaylist[index].toMap().value(QStringLiteral("id")).toString() == entryId)
-            return QByteArray::number(index);
+            return commandLocalPlaylist({ command, QByteArray::number(index) });
     }
-    return {};
+    return false;
 }
 
 // The list as the viewer sees it, from mpv's own as it was last read.
@@ -2738,8 +2730,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
 
 void PlayerController::selectLocalPlaylistEntry(const QString& entryId)
 {
-    if (const QByteArray index = localPlaylistIndex(entryId); !index.isEmpty())
-        commandLocalPlaylist({ "playlist-play-index", index });
+    commandLocalEntry("playlist-play-index", entryId);
 }
 
 void PlayerController::stepLocalPlaylist(int direction)
@@ -2772,8 +2763,7 @@ void PlayerController::removeLocalPlaylistEntry(const QString& entryId)
 {
     // An append followed by a removal can leave mpv's observed playlist
     // unchanged. Read it after the command so we also release the loan.
-    if (const QByteArray index = localPlaylistIndex(entryId);
-        !index.isEmpty() && commandLocalPlaylist({ "playlist-remove", index }))
+    if (commandLocalEntry("playlist-remove", entryId))
         readLocalPlaylist();
 }
 
@@ -3147,8 +3137,7 @@ void PlayerController::selectSecondarySubtitle(int index)
         // be answered with what was set here.
         const bool ask = usesUserMpvConfig() && m_subtitleLayoutReads == 0;
         if (index == 0 && usesUserMpvConfig()) {
-            if (m_subtitleLayoutReads == 0)
-                restoreSubtitleLayout();
+            restoreSubtitleLayout();
         } else {
             const auto viewport = subtitleViewport();
             for (const auto& option :
@@ -3177,8 +3166,11 @@ void PlayerController::selectSecondarySubtitle(int index)
     emit tracksChanged();
 }
 
+// Once all of it is known: it can be switched off before the answers come.
 void PlayerController::restoreSubtitleLayout()
 {
+    if (m_subtitleLayoutReads > 0 || secondarySubtitleIndex() > 0)
+        return;
     applyAsyncOptions(m_mpvLifecycle.handle(), m_savedSubtitleLayout);
     m_savedSubtitleLayout.clear();
 }
@@ -3502,23 +3494,20 @@ void PlayerController::stop()
     stopWithReason(QStringLiteral("explicit-stop"), true);
 }
 
-bool PlayerController::playbackPositionSettled() const
+// Whether the position is one mpv reported. A jump may have landed without its
+// clock having told where, and whoever leaves now left from there: mpv is asked,
+// but a core that hangs is not waited for.
+bool PlayerController::readLanding()
 {
-    return m_fileLoaded && m_seekDispatchReady && !m_pendingSeek && !m_seeking && !m_positionTracker.seekInFlight();
-}
-
-// A jump may have landed without mpv's clock having told where. Whoever leaves
-// now left from there. mpv is asked, but a core that hangs is not waited for.
-void PlayerController::readLanding()
-{
+    if (!m_fileLoaded || !m_seekDispatchReady || m_pendingSeek || m_seeking || m_positionTracker.seekInFlight())
+        return false;
     auto *handle = m_mpvLifecycle.handle();
-    if (!handle || !playbackPositionSettled() || m_positionTracker.hasPlaybackPosition())
-        return;
-    const quint64 serial = ++m_landingSerial;
     m_landingAnswered.tryAcquire(m_landingAnswered.available());
-    if (mpv_get_property_async(handle, kLandingReply | serial, "time-pos", MPV_FORMAT_DOUBLE) >= 0
+    if (handle && !m_positionTracker.hasPlaybackPosition()
+        && mpv_get_property_async(handle, kLandingReply, "time-pos", MPV_FORMAT_DOUBLE) >= 0
         && m_landingAnswered.tryAcquire(1, 250))
         m_positionTracker.update(m_timeline.sourceSeconds(m_landingSeconds));
+    return m_mpvDurationKnown && m_positionTracker.hasPlaybackPosition();
 }
 
 quint64 PlayerController::releaseLiveStream()
@@ -3557,9 +3546,7 @@ void PlayerController::stopWithReason(const QString& reason, bool explicitStop)
 
     // A paused resume may still show its seed. Completion uses the last
     // position mpv reported, never a requested seek or an estimated one.
-    readLanding();
-    explicitStop
-        = explicitStop && playbackPositionSettled() && m_mpvDurationKnown && m_positionTracker.hasPlaybackPosition();
+    explicitStop = readLanding() && explicitStop;
 
     // Drop the UI synchronously so navigation never waits for backend unload.
     const quint64 generation = m_mpvEventGeneration;
@@ -3567,8 +3554,6 @@ void PlayerController::stopWithReason(const QString& reason, bool explicitStop)
     if (generation != m_mpvEventGeneration)
         return;
 
-    // mpv takes both in this order. The next film gets a core of its own, which
-    // never had this server's headers.
     if (auto *handle = m_mpvLifecycle.handle())
         setAsyncMpvProperty(handle, "http-header-fields", "");
     mpvCommand({ QByteArrayLiteral("stop") });
@@ -4956,14 +4941,10 @@ void PlayerController::handleMpvEvent(
                 postMpvEvent(generation, [this] { selectAudioTrackAgain(); });
             break;
         }
-        if ((event->reply_userdata & kMpvReplyKindMask) == kLandingReply) {
+        if (event->reply_userdata == kLandingReply) {
             const auto *property = static_cast<mpv_event_property *>(event->data);
-            if ((event->reply_userdata & kMpvReplySerialMask) == m_landingSerial) {
-                m_landingSeconds = event->error >= 0 && property && property->data
-                    ? *static_cast<double *>(property->data)
-                    : std::numeric_limits<double>::quiet_NaN();
-                m_landingAnswered.release();
-            }
+            m_landingSeconds = event->error < 0 ? qQNaN() : *static_cast<double *>(property->data);
+            m_landingAnswered.release();
             break;
         }
         if ((event->reply_userdata & kMpvReplyKindMask) == kPlaylistReply) {
@@ -4985,9 +4966,8 @@ void PlayerController::handleMpvEvent(
             postMpvEvent(generation, [this, option] {
                 if (option)
                     m_savedSubtitleLayout.push_back(*option);
-                // Switched off again before the answers came.
-                if (--m_subtitleLayoutReads == 0 && secondarySubtitleIndex() <= 0)
-                    restoreSubtitleLayout();
+                --m_subtitleLayoutReads;
+                restoreSubtitleLayout();
             });
             break;
         }
@@ -5565,7 +5545,7 @@ void PlayerController::handleMpvEvent(
         QByteArray text = QByteArray(message->text).trimmed();
         if (text.isEmpty())
             break;
-        text = withoutHeaderValues(std::move(text), headers);
+        text = withoutHeaders(std::move(text), headers);
         if (static_cast<int>(message->log_level) <= m_mpvLogLevelRank.load(std::memory_order_relaxed))
             qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();
         if (message->prefix && strcmp(message->prefix, "cplayer") == 0

@@ -69,7 +69,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(bool seekable READ seekable NOTIFY playbackStateChanged)
     Q_PROPERTY(bool live READ live NOTIFY playbackStateChanged)
     Q_PROPERTY(bool debugOsdVisible READ debugOsdVisible NOTIFY playbackStateChanged)
-    Q_PROPERTY(QString mpvStatsPage READ mpvStatsPage NOTIFY mpvStatsPageChanged)
+    Q_PROPERTY(QString mpvStatsPage MEMBER m_mpvStatsPage NOTIFY mpvStatsPageChanged)
     Q_PROPERTY(bool embeddedVideoOutput READ embeddedVideoOutput NOTIFY playbackStateChanged)
     Q_PROPERTY(qint64 decoderDroppedFrames READ decoderDroppedFrames NOTIFY performanceStatsChanged)
     Q_PROPERTY(qint64 outputDroppedFrames READ outputDroppedFrames NOTIFY performanceStatsChanged)
@@ -319,10 +319,6 @@ public:
     // mpv's own stats page as text, for a window that has to paint it itself.
     // Asks mpv for the page; mpvStatsPage changes when it answers.
     Q_INVOKABLE void requestMpvStatsPage();
-    QString mpvStatsPage() const
-    {
-        return m_mpvStatsPage;
-    }
     void prepareForBackground();
     void teardownForBackground();
     void resyncForForeground();
@@ -583,7 +579,7 @@ private:
     // Reads mpv's own list, behind everything it was asked before.
     void readLocalPlaylist();
     void setLocalPlaylist(const QVariantList& playlist);
-    QByteArray localPlaylistIndex(const QString& entryId);
+    bool commandLocalEntry(const char *command, const QString& entryId);
     bool commandLocalPlaylist(const QByteArrayList& command);
     void releaseLentFiles();
     void beginLocalEntry(qint64 entryId);
@@ -703,8 +699,7 @@ private:
     void refreshPositionThenReport(const char *cause, const QString& reason);
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
-    bool playbackPositionSettled() const;
-    void readLanding();
+    bool readLanding();
     void restoreSubtitleLayout();
     bool mpvCommand(QByteArrayList command, quint64 replyId = 0);
     bool beginSeekCommand(double targetSeconds, const QByteArray& flags);
@@ -840,7 +835,6 @@ private:
     QTimer m_aliveTimer;
     int m_aliveMisses = 0;
     // The answer to readLanding(), from the thread that reads mpv's events.
-    std::atomic<quint64> m_landingSerial { 0 };
     std::atomic<double> m_landingSeconds { 0 };
     QSemaphore m_landingAnswered;
     bool m_visible = false;

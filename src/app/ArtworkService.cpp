@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <tuple>
 #include <utility>
 
 namespace Spool {
@@ -1138,28 +1139,22 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
     if (url.scheme() == QLatin1String("spool-thumbnail")) {
         const auto cancelled = response->cancellation();
         const qint64 queued = monotonicNs();
-        struct Thumbnail {
-            QByteArray bytes;
-            QString error;
-            qint64 started = 0;
-            qint64 fetched = 0;
-        };
         Async::background(
             [cancelled, closing = m_closing, key, url, directory = m_thumbnailDirectory, cache = m_byteCache] {
-                Thumbnail made;
+                QString error;
                 if (cancelled->load() || closing->load())
-                    return made;
-                made.started = monotonicNs();
-                made.bytes = localThumbnail(url, directory, made.error);
-                made.fetched = monotonicNs() - made.started;
-                if (made.error.isEmpty() && !cancelled->load())
-                    cache->insert(key, made.bytes);
-                return made;
+                    return std::tuple(QByteArray(), error, qint64(0), qint64(0));
+                const qint64 started = monotonicNs();
+                const QByteArray bytes = localThumbnail(url, directory, error);
+                if (error.isEmpty() && !cancelled->load())
+                    cache->insert(key, bytes);
+                return std::tuple(bytes, error, started, monotonicNs() - started);
             },
             m_thumbnailPool.get())
-            .then(this, [this, requestId, queued](const Thumbnail& made) {
-                if (made.started)
-                    handleRenderFetched(requestId, made.bytes, made.error, true, made.started - queued, made.fetched);
+            .then(this, [this, requestId, queued](const std::tuple<QByteArray, QString, qint64, qint64>& made) {
+                const auto& [bytes, error, started, fetched] = made;
+                if (started)
+                    handleRenderFetched(requestId, bytes, error, true, started - queued, fetched);
             });
         return requestId;
     }

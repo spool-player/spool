@@ -166,9 +166,8 @@ namespace {
             freeContexts();
         }
 
-        // The graphics device may go next. A core that has not let go of its
-        // context by then keeps it until the app ends, and mpv aborts when a
-        // core goes before its context, so it is kept as well.
+        // The graphics device may go next. A context its core still uses then is
+        // kept until the app ends, and so is the core: mpv aborts if it goes first.
         void finish()
         {
             disconnectWindow();

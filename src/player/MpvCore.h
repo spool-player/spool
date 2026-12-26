@@ -1,7 +1,5 @@
 #pragma once
 
-#include <QThreadPool>
-
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -12,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+class QThreadPool;
 struct mpv_handle;
 
 namespace Spool {
