@@ -10,6 +10,7 @@
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "models/MovieGridModel.h"
+#include "platform/CredentialStore.h"
 #include "platform/NativeAppWindow.h"
 #include "player/PlayerController.h"
 #include "provider/ProviderRegistry.h"
@@ -261,6 +262,12 @@ export function createSource(config) {
         return registry->finishSetup({},
             { { "module", "fixture.outbox" }, { "account", name }, { "group", name }, { "label", name },
                 { "configuration", QVariantMap { { "origin", server.origin() } } } });
+    }
+
+    void waitForSavedSignIn() const
+    {
+        // The account list commits before the background credential write.
+        waitUntil([&] { return !CredentialStore::load(account).isEmpty(); }, "the first window saves the sign-in");
     }
 
     PlayOutbox& outbox()
@@ -577,8 +584,16 @@ void refusedWrites(bool dated)
         require(QMetaObject::invokeMethod(&timer, "timeout"), "the retry timer fires");
         idle();
     };
-    // Too early by a moment, then in time.
+    const auto read = [&] {
+        idle();
+        QCoro::waitFor(run.hub->call(run.account, "libraries"));
+        QCoreApplication::processEvents();
+        idle();
+    };
+    // Home is read meanwhile, which says nothing about writes. Then too early
+    // by a moment, then in time.
     const auto due = [&](qint64 at) {
+        read();
         tick(at - 1);
         tick(at);
     };
@@ -614,11 +629,29 @@ void refusedWrites(bool dated)
         box.send();
         idle();
         require(calls.last() == 200'000, "it is told as soon as it may be");
+        read();
         tick(210'000);
         due(220'000);
         require(calls.last() == 220'000 && !calls.contains(210'000) && !calls.contains(219'999),
             "a try with nothing to tell is no success");
+    } else {
+        due(200'000);
+        due(220'000);
     }
+    require(run.registry->accounts().front().toMap()["connectionState"] == "active",
+        "a source that only refuses writes is not shown as out of reach");
+    // Reads that fail too are a lost connection. Its end is worth a try, 40 seconds or not.
+    ms = 225'000;
+    server.refuses["libraries"] = 503;
+    try {
+        read();
+        require(false, "the source is out of reach");
+    } catch (const std::exception&) {
+    }
+    refuse(false);
+    due(235'000);
+    require(calls.last() == 235'000 && !calls.contains(234'999) && run.waiting().isEmpty(),
+        "back from a lost connection the plays go within 10 seconds");
 }
 
 void cannotCreateLock()
@@ -827,6 +860,7 @@ void sharedPlay()
         return results;
     };
     Run first(directory, server);
+    first.waitForSavedSignIn();
     QStringList settled;
     QObject::connect(&first.outbox(), &PlayOutbox::settled, [&](const QString& id) { settled.append(id); });
     first.outbox().add(first.at("shared", 30, now()));
@@ -1207,6 +1241,7 @@ void twoWindows()
         Run first(directory, server);
         first.outbox().add(first.at("known", 30, start));
         first.outbox().add(first.at("again", 10, start));
+        first.waitForSavedSignIn();
         Run second(directory, server);
         second.outbox().setHeld(true);
         first.outbox().add(first.at("m1", 30, start));
