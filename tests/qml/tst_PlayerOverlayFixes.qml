@@ -1426,6 +1426,13 @@ TestCase {
                         phone: false,
                         starting: false,
                         stops: 1
+                    },
+                    {
+                        tag: "television, controls raised after the first picture",
+                        phone: false,
+                        starting: false,
+                        controls: true,
+                        stops: 0
                     }
                 ]
     }

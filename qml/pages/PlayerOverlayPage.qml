@@ -1710,9 +1710,9 @@ FocusScope {
         if (canMinimize || touchscreenControls || desktopControlsAvailable)
             return leavePlayback()
 
-        // A slow start can outlast the guard while its opening controls are
-        // still up. Only controls raised later need a Back of their own.
-        if (controlsVisible && controlsReason !== "opening" && !App.playbackStarting && player.backAllowed)
+        // The controls a film opens with are not in the way of leaving it.
+        // Ones the viewer has used or raised need a Back of their own.
+        if (controlsVisible && controlsReason !== "opening" && !App.playbackStarting)
             return hideControls()
         return stopPlayback("overlay-back")
     }

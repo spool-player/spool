@@ -486,6 +486,12 @@ TestCase {
                     },
                     {
                         tag: "burst"
+                    },
+                    {
+                        tag: "used in the guard"
+                    },
+                    {
+                        tag: "used"
                     }
                 ]
     }
@@ -494,7 +500,8 @@ TestCase {
         const shell = openHome()
         const burst = data.tag === "burst"
         App.playbackStarting = true
-        Player.backAllowed = burst || data.tag === "slow"
+        const used = data.tag.startsWith("used")
+        Player.backAllowed = burst || data.tag === "slow" || data.tag === "used"
         if (burst) {
             App.startingPlayItemId = "fixture:film"
             keyClick(Qt.Key_Back)
@@ -505,12 +512,17 @@ TestCase {
         App.playbackStarting = false
         tryVerify(() => shell.playbackTarget?.overlay)
         const overlay = shell.playbackTarget.overlay
-        if (data.tag === "controls")
-            overlay.showControls("actions")
-        else if (data.tag === "slow")
-            verify(overlay.controlsVisible, "the opening controls are still up")
-        else
+        if (data.tag === "hidden" || burst)
             overlay.hideControls()
+        else
+            verify(overlay.controlsVisible, "the opening controls are still up")
+        if (used) {
+            keyClick(Qt.Key_Down)
+            compare(overlay.focusZone, "actions")
+            keyClick(Qt.Key_Back)
+            verify(Player.visible, "Back only hides controls the viewer has used")
+            verify(!overlay.controlsVisible)
+        }
         if (burst) {
             keyClick(Qt.Key_Back)
             keyClick(Qt.Key_Back)
