@@ -119,6 +119,7 @@ class GroupPlaybackController final : public GroupPlayback {
     Q_PROPERTY(bool ignoreWait READ ignoreWait NOTIFY groupChanged)
     Q_PROPERTY(double clockOffsetMs READ clockOffsetMs NOTIFY clockChanged)
     Q_PROPERTY(double pingMs READ pingMs NOTIFY clockChanged)
+    Q_PROPERTY(bool followsGroup READ followsGroup NOTIFY syncStatusChanged)
     Q_PROPERTY(bool waitingForPlayback READ waitingForPlayback NOTIFY syncStatusChanged)
     Q_PROPERTY(double playbackDiffMs READ playbackDiffMs NOTIFY syncStatusChanged)
     Q_PROPERTY(bool playbackDiffValid READ playbackDiffValid NOTIFY syncStatusChanged)
@@ -185,6 +186,10 @@ public:
     double pingMs() const
     {
         return m_clock.pingMs();
+    }
+    bool followsGroup() const
+    {
+        return m_followsGroup;
     }
     bool waitingForPlayback() const
     {
@@ -411,6 +416,7 @@ private:
     // one before it.
     bool m_entryOnScreen = true;
     bool m_commandDue = false;
+    bool m_followsGroup = false;
     bool m_waitingForGroupPlayback = false;
     bool m_playbackDiffValid = false;
     bool m_unpauseRequestPending = false;

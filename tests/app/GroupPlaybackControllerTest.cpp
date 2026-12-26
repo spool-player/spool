@@ -472,7 +472,8 @@ void onlyOtherMembersComeAndGo()
     f.event({ { QStringLiteral("type"), QStringLiteral("participants") },
         { QStringLiteral("participants"), QStringList { QStringLiteral("Ben"), QStringLiteral("Chris") } } });
     Access::deliverNotice(*f.group);
-    require(notices.size() == 2 && notices.last() == QStringLiteral("2 joined · Anna left"), "one notice per batch");
+    require(
+        notices.size() == 2 && notices.last() == QStringLiteral("2 people joined · Anna left"), "one notice per batch");
     member("participantJoined", "Dana");
     f.group->leaveGroup();
     Access::deliverNotice(*f.group);
@@ -936,19 +937,41 @@ void newestPressCounts(const char *only)
         require(requests == 3 && chosen("a"), "a refused press returns to the second copy");
         opens("a");
         require(f.server().value(QStringLiteral("ready")).toBool(), "the second copy releases the group");
-    } else if (is("moved during press")) {
+    } else if (is("moved during press") || is("deferred unpause") || is("timer while alone")) {
         answer("a", 2000);
         waitUntil([&] { return requests == 1; }, "the first film opens");
         opens("a");
-        publish("c");
-        answer("b", 3000);
-        const QVariantMap entry { { QStringLiteral("entryId"), QStringLiteral("entry-b") } };
-        f.command(QStringLiteral("seek"), 6'000'000'000, entry);
-        f.command(QStringLiteral("pause"), 6'000'000'000, entry);
+        const auto command = [&](const char *action, qint64 ticks) {
+            f.event({ { QStringLiteral("type"), QStringLiteral("command") },
+                { QStringLiteral("entryId"), QStringLiteral("entry-b") },
+                { QStringLiteral("command"), QLatin1String(action) }, { QStringLiteral("positionTicks"), ticks } });
+        };
+        if (is("moved during press")) {
+            publish("c");
+            answer("b", 3000);
+        } else {
+            answer("b", 3000);
+            command("unpause", 0);
+            if (is("deferred unpause"))
+                Access::execute(*f.group);
+            f.group->press();
+            if (is("timer while alone"))
+                Access::execute(*f.group);
+            require(f.player->paused(), "a command whose time has come leaves the old film alone");
+        }
+        require(!f.group->followsGroup(), "the old film is playing alone");
+        command("seek", 6'000'000'000);
+        command("pause", 6'000'000'000);
         require(f.player->positionSeconds() == 0, "the old film does not follow the new one");
         f.event({ { QStringLiteral("type"), QStringLiteral("error") } });
         waitUntil([&] { return requests == 2 && chosen("b"); }, "a refusal opens the peer's film");
+        require(f.group->followsGroup(), "the peer's film follows the group again");
         require(start == 6'000'000'000, "the peer's film opens at the latest pause");
+        Access::opening(*f.player);
+        Access::loaded(*f.player, start / 1e7, true, f.hub->scoped(f.account, QStringLiteral("b")));
+        emit f.player->playbackStateChanged();
+        require(f.player->paused() && f.player->positionSeconds() == 600,
+            "the latest pause supersedes an unpause deferred until the film opens");
     } else if (is("alone")) {
         f.event(f.queueEvent(2000, 0));
         waitUntil([&] { return requests == 1; }, "the group plays a film");
@@ -1038,6 +1061,23 @@ void clockDriftAndDisconnect()
 
 // One member runs out of data. The group waits for it, and takes its place in
 // the film as the group's when it can go on: it must not skip what it missed.
+void groupSeekWaitsForTheRightMember()
+{
+    Fixture f;
+    f.join();
+    Access::loaded(*f.player, 10, true);
+    f.state(QStringLiteral("Waiting"), QStringLiteral("Seek"));
+    Access::setSeeking(*f.player, true);
+    f.state(QStringLiteral("Waiting"), QStringLiteral("Buffer"));
+    require(!f.group->waitingForPlayback(), "the player still seeking is not waiting for the group");
+    Access::setSeeking(*f.player, false);
+    require(f.group->waitingForPlayback(), "a player that has arrived waits for the others");
+    Access::setBuffering(*f.player, true);
+    require(!f.group->waitingForPlayback(), "the device out of data is the one holding up the group");
+    Access::setBuffering(*f.player, false);
+    require(f.group->waitingForPlayback(), "the ready member waits for the group again");
+}
+
 void groupWaitsForStalledMember()
 {
     Fixture f;
@@ -1924,6 +1964,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
 #endif
     QGuiApplication app(argc, argv);
+    groupSeekWaitsForTheRightMember();
     lifecycleAndAccountIsolation();
     onlyOtherMembersComeAndGo();
     localRequestsAndServerReconciliation();
@@ -1931,7 +1972,8 @@ SPOOL_TEST_MAIN("group-playback-controller")
     stoppedBeforeTheGroupAnswers();
     for (const char *name : { "two called off", "pressed again", "overtaken", "unanswered", "refused",
              "repeat after Back", "stale answer", "lost reply", "taken and lost", "another group", "late answer",
-             "same title twice", "refused after duplicate", "moved during press", "alone", "edited meanwhile" })
+             "same title twice", "refused after duplicate", "moved during press", "deferred unpause",
+             "timer while alone", "alone", "edited meanwhile" })
         newestPressCounts(name);
     clockDriftAndDisconnect();
     groupWaitsForStalledMember();

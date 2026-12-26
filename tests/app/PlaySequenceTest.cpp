@@ -1103,6 +1103,7 @@ SPOOL_TEST_MAIN("play-sequences")
             waitUntil([&] { return sequence.f.call("stats").value(QStringLiteral("held")).toInt() > 0; },
                 "the group is looking up channel two");
             sequence.run(QStringLiteral("zap"));
+            require(sequence.f.app->liveTv()->stepping(), "the second channel press is still gathering");
             sequence.run(QStringLiteral("release"));
             sequence.run(QStringLiteral("settle"));
             require(sequence.f.playing() == QStringLiteral("c3"), "the second channel press survives the group switch");

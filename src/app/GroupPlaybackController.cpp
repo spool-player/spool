@@ -105,7 +105,7 @@ GroupPlaybackController::GroupPlaybackController(
             for (const auto& name : from)
                 if (name != self && !to.contains(name))
                     names.append(name);
-            return names.size() < 2 ? names.value(0) : QString::number(names.size());
+            return names.size() < 2 ? names.value(0) : tr("%1 people").arg(names.size());
         };
         const QString joined = changes(m_participants, m_beforeChanges);
         const QString left = changes(m_beforeChanges, m_participants);
@@ -191,6 +191,9 @@ GroupPlaybackController::Settled GroupPlaybackController::report(const char *req
 
 void GroupPlaybackController::synchronize(bool due)
 {
+    const bool following = enabled() && !playsAlone();
+    if (std::exchange(m_followsGroup, following) != following)
+        emit syncStatusChanged();
     if (!enabled())
         return;
     const auto differs
@@ -863,8 +866,12 @@ void GroupPlaybackController::handleCommand(const QVariantMap& event)
         if (m_passedOver
             && (command == QStringLiteral("pause") || command == QStringLiteral("seek")
                 || command == QStringLiteral("unpause"))
-            && (emittedAt <= 0 || emittedAt >= m_lastQueueUpdateMs))
+            && (emittedAt <= 0 || emittedAt >= m_lastQueueUpdateMs)) {
+            m_commandTimer.stop();
+            m_commandDue = false;
+            m_scheduledCommand.clear();
             m_lastQueue.insert(QStringLiteral("positionTicks"), positionTicks);
+        }
         return;
     }
     m_scheduledEntryId = entryId;
@@ -1081,6 +1088,7 @@ void GroupPlaybackController::clearGroup()
     m_tellAgainTimer.stop();
     m_tellAgainMs = kTellAgainMs;
     m_joinedAtServerMs = 0;
+    synchronize();
     setWaitingForGroupPlayback(false);
     setPlaybackDiff(0, false);
     setSyncMethod(QStringLiteral("None"));
@@ -1089,7 +1097,7 @@ void GroupPlaybackController::clearGroup()
 
 void GroupPlaybackController::executeScheduledCommand()
 {
-    if (m_scheduledCommand.isEmpty())
+    if (m_scheduledCommand.isEmpty() || playsAlone())
         return;
     if (m_scheduledCommand != QStringLiteral("stop")
         && (m_queueLoading || m_waitingForPlaybackStart || !m_player->sessionActive())) {
@@ -1230,6 +1238,9 @@ void GroupPlaybackController::handlePlayerStateChanged()
         m_entryOnScreen = m_entryOnScreen || m_stopped;
         m_stopped = false;
     }
+    if (m_groupState == QStringLiteral("Waiting") && m_groupStateReason == QStringLiteral("Buffer")
+        && m_player->paused() && !m_unpauseRequestPending)
+        setWaitingForGroupPlayback(heldForAnotherMember());
     synchronize();
     sendPendingUnpause();
 }
@@ -1237,7 +1248,7 @@ void GroupPlaybackController::handlePlayerStateChanged()
 bool GroupPlaybackController::heldForAnotherMember() const
 {
     return m_groupState == QStringLiteral("Waiting") && m_groupStateReason == QStringLiteral("Buffer")
-        && m_resumesAfterWait && !m_player->buffering();
+        && m_resumesAfterWait && !m_player->buffering() && !m_player->seeking();
 }
 
 void GroupPlaybackController::sendPendingUnpause()
