@@ -11,6 +11,7 @@
 #include "common/TlsTrust.h"
 #include "common/UserErrorFormatter.h"
 #include "platform/NativeAppWindow.h"
+#include "platform/PlatformCapabilities.h"
 #include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
@@ -2378,6 +2379,13 @@ void Spool::PlayerControllerTestAccess::runSavedLevels(NativeAppWindow& window)
             player.setVolume(volume);
         require(saved().isEmpty(), "dragging leaves storage alone");
         player.setLevelsForNow(9, false);
+        if (!platformCapabilities().hasDesktopPointer) {
+            settings.flushLevels();
+            require(saved().isEmpty()
+                    && QCoro::waitFor(database.loadSettingAsync(QStringLiteral("playback/muted"))).isEmpty(),
+                "devices without desktop volume controls leave volume and mute unsaved");
+            return;
+        }
         waitUntil([&] { return saved() == "37"; }, "the last chosen volume settles");
     }
     for (bool prepare : { false, true }) {
