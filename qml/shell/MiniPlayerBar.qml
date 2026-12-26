@@ -50,9 +50,9 @@ FocusScope {
     readonly property bool paused: localMinimized ? player.paused : snapshot.state === "paused"
     readonly property string toggleAction: paused ? "unpause" : "pause"
     readonly property var commands: snapshot.commands || []
-    readonly property bool remoteReady: remotePlaying && !remote.commandBusy
-    readonly property bool canToggle: localMinimized ? player.fileLoaded : remoteReady && commands.includes(
-                                                           toggleAction)
+    // Pause takes focus at either end of a queue, before the new file has loaded.
+    readonly property bool canToggle: localMinimized ? player.fileLoaded || (trackButtons && player.visible) :
+                                                       remotePlaying && commands.includes(toggleAction)
     readonly property bool canSeek: localMinimized ? player.fileLoaded && Boolean(player.seekable) : remotePlaying
                                                      && commands.includes("seek") && Boolean(remote.positionTicks)
     readonly property bool trackButtons: {
@@ -71,7 +71,7 @@ FocusScope {
     // Leave room for the title even at large text scales. The expanded
     // player always offers Stop, and errors always keep their dismiss button.
     readonly property bool roomForStop: width >= 4 * buttonSize + Math.max(196, Metrics.scaled(196))
-    readonly property bool canStop: localMinimized || (remoteReady && commands.includes("stop"))
+    readonly property bool canStop: localMinimized || (remotePlaying && commands.includes("stop"))
     readonly property bool dismissProblem: remoteShown && problem.length > 0 && !remotePlaying
     readonly property string title: localMinimized ? (player.title || localItem.title || qsTr("Audio playback")) : (
                                                          problem || snapshot.title || qsTr("Remote playback"))
@@ -350,11 +350,10 @@ FocusScope {
             }
         }
 
-        TransportButton {
+        TrackButton {
             id: backButton
             objectName: "miniPlayerBack"
-            visible: root.showSkip
-            enabled: !root.trackButtons || (root.localMinimized ? Boolean(root.group) || root.queue.canGoPrevious : root.remoteReady
+            enabled: !root.trackButtons || (root.localMinimized ? Boolean(root.group) || root.queue.canGoPrevious : root.remotePlaying
                                                                   && root.commands.includes("previous"))
 
             iconName: root.trackButtons ? "skip_previous" : "fast_rewind"
@@ -371,11 +370,10 @@ FocusScope {
             onClicked: root.toggle()
         }
 
-        TransportButton {
+        TrackButton {
             id: forwardButton
             objectName: "miniPlayerForward"
-            visible: root.showSkip
-            enabled: !root.trackButtons || (root.localMinimized ? Boolean(root.group) || root.queue.canGoNext : root.remoteReady
+            enabled: !root.trackButtons || (root.localMinimized ? Boolean(root.group) || root.queue.canGoNext : root.remotePlaying
                                                                   && root.commands.includes("next"))
 
             iconName: root.trackButtons ? "skip_next" : "fast_forward"
@@ -392,6 +390,12 @@ FocusScope {
             accessibleName: root.dismissProblem ? qsTr("Dismiss playback error") : qsTr("Stop playback")
             onClicked: root.stopOrClose()
         }
+    }
+
+    component TrackButton: TransportButton {
+        visible: root.showSkip
+        onEnabledChanged: if (!enabled && focus && root.activeFocus)
+                              InputKeys.focus(toggleButton)
     }
 
     component TransportButton: IconButton {

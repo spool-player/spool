@@ -417,10 +417,10 @@ TestCase {
         remote.busy = true
         verify(toggle.enabled)
         remote.commandBusy = true
-        verify(!toggle.enabled)
+        verify(toggle.enabled)
         selectRemote("playing")
-        verify(!toggle.enabled)
-        verify(!stop.enabled)
+        verify(toggle.enabled)
+        verify(stop.enabled)
         remote.commandBusy = false
         verify(toggle.enabled)
         verify(stop.enabled)
@@ -440,6 +440,55 @@ TestCase {
         compare(remote.problem, "")
         verify(!bar.visible)
         compare(remote.sent.length, 0)
+    }
+
+    function test_remoteCommandKeepsFocus() {
+        const bar = createFixture().bar
+        selectRemote("playing", ["previous", "next", "pause", "stop"])
+        remote.state = Object.assign({
+                                         item: {
+                                             type: "Audio"
+                                         }
+                                     }, remote.state)
+        for (const name of ["Back", "Forward", "Toggle", "Stop"]) {
+            const button = findChild(bar, "miniPlayer" + name)
+            button.forceActiveFocus()
+            verify(button.activeFocus)
+            remote.commandBusy = true
+            verify(button.activeFocus && button.enabled, name)
+            remote.commandBusy = false
+        }
+    }
+
+    function test_trackEndFocus() {
+        const bar = createFixture().bar
+        startLocal()
+        bar.localItem = {
+            itemType: "Audio"
+        }
+        verify(bar.minimizeLocal())
+        const middle = {
+            hasMultipleMusicTracks: true,
+            canGoNext: true,
+            canGoPrevious: true
+        }
+        for (const next of [true, false]) {
+            bar.queue = middle
+            const button = findChild(bar, next ? "miniPlayerForward" : "miniPlayerBack")
+            button.forceActiveFocus()
+            verify(button.activeFocus)
+            bar.queue = {
+                hasMultipleMusicTracks: true,
+                canGoNext: !next,
+                canGoPrevious: next
+            }
+            verify(!button.enabled)
+            const toggle = findChild(bar, "miniPlayerToggle")
+            verify(toggle.activeFocus)
+            player.fileLoaded = false
+            verify(toggle.activeFocus && toggle.enabled, "keep Pause while the next song loads")
+            player.fileLoaded = true
+        }
     }
 
     function test_keyboardTransport() {
