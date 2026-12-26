@@ -224,7 +224,9 @@ bool LocalCommandServer::startInternal(const QString& requestedInstance, int tcp
     }
     m_lock = std::make_unique<QLockFile>(QDir(directory).filePath(m_instance + QStringLiteral(".lock")));
     if (!m_lock->tryLock(0)) {
-        *error = QStringLiteral("Instance identifier is already in use");
+        *error = m_lock->error() == QLockFile::LockFailedError
+            ? QStringLiteral("Instance identifier is already in use")
+            : QStringLiteral("The control lock file could not be written");
         return false;
     }
     QString endpoint
@@ -981,6 +983,10 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             bool found = false;
             for (const QVariant& value : m_downloads->jobs()) {
                 if (value.toMap().value(QStringLiteral("id")).toString() == jobId) {
+                    if (value.toMap().value(QStringLiteral("elsewhere")).toBool()) {
+                        invalid(QStringLiteral("This download is in the other Spool window"));
+                        return;
+                    }
                     found = true;
                     break;
                 }

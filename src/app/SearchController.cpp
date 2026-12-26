@@ -14,6 +14,7 @@ namespace Spool {
 
 namespace {
     constexpr int kRowLimit = 80;
+    constexpr int kGridLimit = 300;
     constexpr int kSearchDebounceMs = 260;
 }
 
@@ -73,6 +74,7 @@ void SearchController::retry()
 void SearchController::clearStatus()
 {
     m_submitted = false;
+    m_clipped.clear();
     m_warning.clear();
     m_limitNotice.clear();
     m_needsSignIn = false;
@@ -110,17 +112,8 @@ void SearchController::start(bool retry)
         if (!guard || !m_searchGeneration.isCurrent(generation))
             return;
         *answered = results.answered;
-        QStringList limited;
-        for (const auto& account : std::as_const(results.atLimit)) {
-            const auto name = m_api->searchSourceName(account);
-            if (!name.isEmpty())
-                limited.append(name);
-        }
-        limited.sort();
-        m_limitNotice = results.atLimit.isEmpty() ? QString()
-            : limited.isEmpty()                   ? QStringLiteral("Some films, series or people may be missing.")
-                                : QStringLiteral("Some films, series or people from %1 may be missing.")
-                                      .arg(limited.join(QStringLiteral(", ")));
+        setResults(results);
+        QStringList messages;
         QStringList missing;
         QStringList expired;
         for (const auto& account : std::as_const(results.unanswered)) {
@@ -131,22 +124,21 @@ void SearchController::start(bool retry)
         }
         missing.sort();
         expired.sort();
-        QStringList messages;
         if (!missing.isEmpty())
             messages.append(QStringLiteral("No answer from %1").arg(missing.join(QStringLiteral(", "))));
         if (!expired.isEmpty())
             messages.append(QStringLiteral("Sign in again to %1").arg(expired.join(QStringLiteral(", "))));
-        if (!messages.isEmpty() && !results.value.empty())
+        if (!messages.isEmpty() && !results.partial && (m_grid ? m_grid->count() : resultCount()))
             messages.append(QStringLiteral("Showing results from your other sources."));
         m_warning = messages.join(QStringLiteral(". "));
         m_needsSignIn = !expired.isEmpty();
         m_needsAccounts = m_needsSignIn || !results.stopped.isEmpty();
         m_canRetry = !(results.unanswered - results.signIn - results.stopped).isEmpty();
-        setResults(std::move(results.value));
         emit resultsChanged();
     };
     Async::runLatest(
-        this, m_api->searchProgressively(m_query, kRowLimit, std::move(update), retry), m_searchGeneration, generation,
+        this, m_api->searchProgressively(m_query, m_grid ? kGridLimit : kRowLimit, std::move(update), retry, m_kind),
+        m_searchGeneration, generation,
         [this, answered, retry] {
             if (!answered->has_value()) {
                 if (!retry) {
@@ -248,6 +240,8 @@ void SearchController::reset()
 void SearchController::clearResults()
 {
     m_clipped.clear();
+    if (m_grid)
+        m_grid->clear();
     m_movieResults.clear();
     m_seriesResults.clear();
     m_episodeResults.clear();
@@ -256,43 +250,44 @@ void SearchController::clearResults()
     m_otherResults.clear();
 }
 
-void SearchController::setResults(std::vector<MovieItem> items)
+void SearchController::setResults(SearchSource::Results& results)
 {
-    std::vector<MovieItem> movies, series, episodes, people, music, other;
     m_clipped.clear();
-    auto append = [this](auto& row, const QString& kind, MovieItem& item) {
-        if (row.size() < kRowLimit)
-            row.push_back(std::move(item));
-        else if (!m_clipped.contains(kind))
+    QMap<QString, std::vector<MovieItem>> rows;
+    for (auto& item : results.value)
+        rows[searchKindOf(item.itemType)].push_back(std::move(item));
+    auto publish = [&](const QString& kind, MovieGridModel& model) {
+        auto& row = rows[kind];
+        const bool more = kind == "episodes" ? results.moreEpisodes : !results.atLimit.isEmpty();
+        if (!m_grid && !row.empty() && (row.size() > kRowLimit || more)) {
             m_clipped.append(kind);
-    };
-    for (MovieItem& item : items) {
-        const auto& type = item.itemType;
-        if (type == QStringLiteral("Movie"))
-            append(movies, QStringLiteral("movies"), item);
-        else if (type == QStringLiteral("Series"))
-            append(series, QStringLiteral("series"), item);
-        else if (type == QStringLiteral("Episode"))
-            append(episodes, QStringLiteral("episodes"), item);
-        else if (type == QStringLiteral("Person"))
-            append(people, QStringLiteral("people"), item);
-        else if (type == QStringLiteral("Audio") || type == QStringLiteral("MusicAlbum")
-            || type == QStringLiteral("MusicArtist") || type == QStringLiteral("MusicVideo"))
-            append(music, QStringLiteral("music"), item);
-        else
-            append(other, QStringLiteral("other"), item);
-    }
-    auto publish = [this](MovieGridModel& model, auto& row) {
+            row.resize(std::min(row.size(), size_t(kRowLimit)));
+        }
         if (m_prefetch && !row.empty())
             m_prefetch->prefetchPosters(row);
         model.setMovies(std::move(row));
     };
-    publish(m_movieResults, movies);
-    publish(m_seriesResults, series);
-    publish(m_episodeResults, episodes);
-    publish(m_peopleResults, people);
-    publish(m_musicResults, music);
-    publish(m_otherResults, other);
+    if (m_grid)
+        publish(m_kind, *m_grid);
+    else {
+        publish("movies", m_movieResults);
+        publish("series", m_seriesResults);
+        publish("episodes", m_episodeResults);
+        publish("people", m_peopleResults);
+        publish("music", m_musicResults);
+        publish("other", m_otherResults);
+    }
+    QStringList notices, capped, missing;
+    for (auto [account, count] : results.atLimit.asKeyValueRange())
+        (m_grid && count == kGridLimit ? capped : missing).append(m_api->searchSourceName(account));
+    const auto kind = m_kind == "other" || m_kind == "music" ? m_kind + " results" : m_kind;
+    if (!capped.isEmpty())
+        notices.append(QStringLiteral("Showing the first %1 %2 from %3.").arg(kGridLimit).arg(kind, capped.join(", ")));
+    if (!missing.isEmpty())
+        notices.append(m_grid
+                ? QStringLiteral("Some %1 from %2 may be missing.").arg(kind, missing.join(", "))
+                : QStringLiteral("Other kinds of results from %1 may be missing.").arg(missing.join(", ")));
+    m_limitNotice = notices.join(' ');
 }
 
 bool SearchController::authenticated() const

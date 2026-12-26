@@ -17,6 +17,11 @@ inline constexpr qint64 LowThresholdBytes = 64LL * 1024 * 1024;
 // its nearest existing parent), or -1 when the volume cannot be queried.
 qint64 availableBytes(const QString& path);
 bool isLow(const QString& path);
+// Too little for the smallest save.
+bool isFull(const QString& path);
+
+// The one notice about it. Saving to the database stays off for the session.
+inline constexpr QLatin1StringView FullNotice("Storage is full. Spool could not save; free space and restart.");
 
 // Deletes regenerable files: everything inside each of directories (which
 // stay in place) and the rotated copies (.1, .2) of each of logs. The logs

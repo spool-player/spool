@@ -125,6 +125,7 @@ FocusScope {
     readonly property var libraryQuery: Browse.query
     readonly property var filterOptions: Browse.filterOptions
     readonly property int activeFilterCount: Browse.filterActiveCount
+    readonly property var search: Browse.viewKind === "search" ? Browse.gridSearch : null
     readonly property bool browseLoading: Browse.loadingMore
     readonly property bool browseLoadFailed: Boolean(Browse.loadFailed)
     readonly property bool showingLoadError: grid.count === 0 && !browseLoading && browseLoadFailed
@@ -133,7 +134,7 @@ FocusScope {
                                              + String(Browse.containerId || "") + "|" + String(Browse.title || "")
     // Fixed descriptor-backed pages reuse this grid but have no library
     // switcher, sort, or filter controls.
-    readonly property bool isFixedBrowseView: ["genre", "studio", "playlist", "boxset", "folder", "artist"].indexOf(
+    readonly property bool isFixedBrowseView: ["genre", "studio", "playlist", "boxset", "folder", "artist", "search"].indexOf(
         Browse.viewKind) >= 0
     onIsFixedBrowseViewChanged: if (isFixedBrowseView)
                                     closeMenus()
@@ -951,13 +952,16 @@ FocusScope {
     }
 
     function focusToolbar() {
-        InputKeys.focus(filterChips.visible ? filterChips : libraryButton)
+        InputKeys.focus(retrySearch.visible ? retrySearch : searchAccounts.visible ? searchAccounts :
+                                                                                     filterChips.visible ? filterChips :
+                                                                                                           libraryButton)
     }
 
     function toolbarButtons() {
-        return [libraryButton, viewButton, sortButton, filterButton, clearFiltersButton].filter(function (button) {
-            return button.visible
-        })
+        return [libraryButton, retrySearch, searchAccounts, viewButton, sortButton, filterButton,
+                clearFiltersButton].filter(function (button) {
+                    return button.visible
+                })
     }
 
     function toggleViewMode() {
@@ -1116,7 +1120,7 @@ FocusScope {
             InputKeys.consumeRecoveryGesture(recoveryGesture, key, phase, repeat, false)
             return grid.routeKey(key, phase, repeat)
         }
-        if (InputKeys.isDirection(key) && grid.activeFocus) {
+        if (InputKeys.isDirection(key) && grid.activeFocus && grid.count > 0) {
             if (InputKeys.consumeRecoveryGesture(recoveryGesture, key, phase, repeat, false))
                 return true
             // A hold the grid is driving moves the selection between frames,
@@ -1228,6 +1232,8 @@ FocusScope {
             filterList.activate()
         else if (libraryButton.activeFocus)
             openLibraryMenu()
+        else if (retrySearch.activeFocus || searchAccounts.activeFocus)
+            (retrySearch.activeFocus ? retrySearch : searchAccounts).activated()
         else if (viewButton.activeFocus)
             toggleViewMode()
         else if (sortButton.activeFocus)
@@ -1387,6 +1393,23 @@ FocusScope {
             }
 
             ToolbarButton {
+                id: retrySearch
+                visible: !!root.search && !root.search.busy && root.search.canRetry
+                label: qsTr("Try again")
+                iconName: "refresh"
+                onActivated: {
+                    InputKeys.focus(grid)
+                    root.search.retry()
+                }
+            }
+            ToolbarButton {
+                id: searchAccounts
+                visible: !!root.search && !root.search.busy && root.search.needsAccounts
+                label: qsTr("Accounts")
+                iconName: "person"
+                onActivated: root.shell.pushRoute("accounts")
+            }
+            ToolbarButton {
                 id: viewButton
                 objectName: "libraryViewButton"
                 iconName: root.listMode ? "view_list" : "grid_view"
@@ -1431,6 +1454,14 @@ FocusScope {
                                       InputKeys.focus(filterButton)
                 onActivated: root.clearFilters()
             }
+        }
+
+        SecondaryText {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: root.search && !root.search.busy ? [root.search.warning, root.search.limitNotice].filter(Boolean).join(
+                                                         " ") : ""
+            wrapMode: Text.Wrap
         }
 
         LibraryFilterChips {
@@ -1790,7 +1821,7 @@ FocusScope {
                                                                               ""
                         shell: root.shell
                         kind: root.squareArtwork ? "square" : "poster"
-                        preferEpisodeTitle: false
+                        preferEpisodeTitle: Browse.viewKind === "search"
                         useSeriesPoster: true
                         focused: Metrics.keyboardFocusActive && root.navigationFocusVisible && grid.activeFocus &&
                                  !root.barActive && gridDelegate.GridView.isCurrentItem
@@ -2026,7 +2057,8 @@ FocusScope {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         visible: grid.count === 0 && !root.browseLoading && !root.browseLoadFailed
-        text: root.activeFilterCount > 0 ? qsTr("No items match these filters.") : qsTr("This library is empty.")
+        text: root.search ? (root.search.failed ? qsTr("Couldn't search") : qsTr("No Results")) : root.activeFilterCount
+                            > 0 ? qsTr("No items match these filters.") : qsTr("This library is empty.")
     }
 
     Timer {

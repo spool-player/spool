@@ -27,6 +27,7 @@ TestCase {
         property bool canChooseFolder: true
         property string destination: "/downloads"
         property string problem: ""
+        property string lostNotice: ""
         property real freeBytes: -1
         property var calls: []
         property bool startsJobs: false
@@ -167,6 +168,8 @@ TestCase {
         downloads.selectionEpisodes = {}
         sources.versions = []
         downloads.enabled = true
+        downloads.mobile = false
+        downloads.lostNotice = ""
         downloads.jobs = [
                     {
                         id: "job",
@@ -439,6 +442,39 @@ TestCase {
         downloads.jobs = [job("a", "queued"), job("c", "complete")]
         verify(!cancelAll.visible, "one download has its own Cancel")
         verify(!removeFailed.visible)
+    }
+
+    function test_lostListSaysSo() {
+        downloads.jobs = []
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const note = findChild(dialog, "downloadsEmptyNote")
+        const openFolder = findChild(dialog, "openDownloadFolderButton")
+        verify(note.text.startsWith("Nothing downloaded yet") && !openFolder.visible)
+        downloads.lostNotice = "Spool could not read its download list."
+        compare(note.text, downloads.lostNotice)
+        verify(note.visible && openFolder.visible, "the files can still be reached")
+        downloads.mobile = true
+        verify(!openFolder.visible)
+    }
+
+    function test_otherWindowsDownloadsAreOnlyShown() {
+        downloads.jobs = ["downloading", "paused", "failed"].map(state => job(state, state, {
+                                                                                  elsewhere: true
+                                                                              })).concat([job("done", "complete")])
+        const dialog = createTemporaryObject(dialogComponent, testCase)
+        const buttons = ["pause", "resume", "cancel", "remove"].map(name => name + "DownloadButton").concat(
+                  ["cancelAllDownloadsButton", "removeFailedDownloadsButton"])
+        for (const row of downloads.jobs.slice(0, 3)) {
+            dialog.selectedJobId = row.id
+            for (const name of buttons)
+                verify(!findChild(dialog, name).visible, name + " for " + row.state)
+            compare(dialog.statusText(row), "In your other Spool window")
+            dialog.activateJob(row)
+        }
+        compare(downloads.calls, [])
+        verify(!dialog.summary().includes("downloading"))
+        dialog.selectedJobId = "done"
+        compare(dialog.offered, ["play", "delete"])
     }
 
     function test_removingAPartIsAskedAbout() {

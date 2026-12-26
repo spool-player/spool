@@ -2,7 +2,9 @@
 
 #include "../../app/BrowseIndex.h"
 #include "../../common/AsyncTask.h"
+#include "../../common/SavedChanges.h"
 #include "../../common/StateFile.h"
+#include "../../common/StorageSpace.h"
 #include "../../common/VariantUtils.h"
 #include <QCoroFuture>
 #include <QCryptographicHash>
@@ -10,9 +12,7 @@
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QFutureWatcher>
-#include <QJsonDocument>
 #include <QJsonObject>
-#include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QUrl>
@@ -236,15 +236,11 @@ LocalProvider::LocalProvider(
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(500);
     connect(&m_saveTimer, &QTimer::timeout, this, &LocalProvider::savePendingStates);
-    connect(&m_saveWatcher, &QFutureWatcher<bool>::finished, this, [this] {
+    connect(&m_saveWatcher, &QFutureWatcher<QJsonObject>::finished, this, [this] {
         if (!m_saveInFlight)
             return;
         m_saveInFlight = false;
-        if (!m_saveWatcher.result()) {
-            m_stateDirty = true;
-            m_pendingStates = m_states;
-            emit errorOccurred(QStringLiteral("Could not save local playback progress."));
-        }
+        saved(m_saveWatcher.result());
         if (m_stateDirty)
             m_saveTimer.start();
     });
@@ -275,21 +271,33 @@ void LocalProvider::shutdown()
     // An older snapshot must finish before the final snapshot replaces it.
     if (m_saveWatcher.future().isValid())
         m_saveWatcher.waitForFinished();
-    const bool failed = m_saveWatcher.future().isValid() && !m_saveWatcher.result();
-    const bool needsFlush = m_stateDirty || (m_saveInFlight && failed);
+    if (m_saveInFlight)
+        saved(m_saveWatcher.result());
     // Ignore a queued completion after this synchronous flush, including on
     // a retired source waiting for deleteLater(). Shutdown is idempotent.
     m_saveInFlight = false;
-    if (needsFlush) {
-        if (!saveStates(m_stateRoot, failed ? m_states : m_pendingStates)) {
-            m_stateDirty = true;
-            m_pendingStates = m_states;
-            emit errorOccurred(QStringLiteral("Could not save local playback progress."));
-        } else {
-            m_stateDirty = false;
-            m_pendingStates = {};
-        }
+    if (m_stateDirty) {
+        m_stateDirty = false;
+        saved(saveStates(m_stateRoot, std::exchange(m_pendingStates, {}), FileLock::Closing));
     }
+}
+
+// What was not saved waits for the next try, below any newer change. The rest
+// of the library stays as it is on disk.
+void LocalProvider::saved(const QJsonObject& failed)
+{
+    const bool known = std::exchange(m_saveFailed, !failed.isEmpty());
+    if (failed.isEmpty())
+        return;
+    m_stateDirty = true;
+    m_pendingStates = SavedChanges::apply(failed, {}, m_pendingStates, true);
+    // Said once until a save works again; a full disk has its own notice.
+    if (known)
+        return;
+    if (StorageSpace::isFull(m_stateRoot))
+        emit toastRequested(StorageSpace::FullNotice, true);
+    else
+        emit errorOccurred(QStringLiteral("Could not save local playback progress."));
 }
 
 QString LocalProvider::id() const
@@ -304,7 +312,7 @@ QString LocalProvider::displayName() const
 
 Provider::Capabilities LocalProvider::capabilities() const
 {
-    return Capabilities(Search | UserItemState | PlaybackReporting);
+    return Capabilities(Search | SearchItemTypes | UserItemState | PlaybackReporting);
 }
 
 PlaybackSource *LocalProvider::playback()
@@ -506,12 +514,19 @@ void LocalProvider::restoreState(MovieItem& item, const QJsonObject& state)
 
 void LocalProvider::persistState(const Record& record)
 {
-    const auto& item = record.item;
-    m_states.insert(item.id,
-        QJsonObject { { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) },
+    const auto stateOf = [](const MovieItem& item) {
+        return QJsonObject { { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) },
             { QStringLiteral("played"), item.played }, { QStringLiteral("favorite"), item.favorite },
-            { QStringLiteral("playCount"), item.playCount } });
-    m_pendingStates.insert(item.id, m_states.value(item.id));
+            { QStringLiteral("playCount"), item.playCount } };
+    };
+    const auto& item = record.item;
+    MovieItem before;
+    restoreState(before, m_states.value(item.id).toObject());
+    const auto now = stateOf(item);
+    m_states.insert(item.id, now);
+    // Only what changed: the rest may be newer in the file, from another window.
+    m_pendingStates.insert(
+        item.id, SavedChanges::apply(m_pendingStates.value(item.id).toObject(), stateOf(before), now));
     m_stateDirty = true;
     // A fixed batch window also saves during uninterrupted progress reports.
     if (!m_saveTimer.isActive())
@@ -525,31 +540,26 @@ void LocalProvider::savePendingStates()
     m_stateDirty = false;
     m_saveInFlight = true;
     m_saveWatcher.setFuture(Async::background(
-        [root = m_stateRoot, states = std::exchange(m_pendingStates, {})] { return saveStates(root, states); }));
+        [root = m_stateRoot, states = std::exchange(m_pendingStates, {})] { return saveStates(root, states, 2000); }));
 }
 
-bool LocalProvider::saveStates(const QString& stateRoot, const QJsonObject& states)
+QJsonObject LocalProvider::saveStates(const QString& stateRoot, const QJsonObject& states, int waitMs)
 {
-    if (!QDir().mkpath(stateRoot))
-        return false;
+    QJsonObject failed;
     for (auto it = states.constBegin(); it != states.constEnd(); ++it) {
-        const QString path = QDir(stateRoot).filePath(it.key() + QStringLiteral(".json"));
-        StateFile saved = StateFile::open(path, stateVersion, 1);
+        StateFile saved
+            = StateFile::open(QDir(stateRoot).filePath(it.key() + QStringLiteral(".json")), stateVersion, 1, waitMs);
         if (saved.status == StateFile::Status::Newer)
             continue; // Left for the Spool that wrote it.
-        if (saved.status == StateFile::Status::Unavailable)
-            return false;
         // What this build does not know stays in the file.
         const QJsonObject state = it.value().toObject();
         for (auto value = state.constBegin(); value != state.constEnd(); ++value)
             saved.root.insert(value.key(), value.value());
         saved.root.insert(QStringLiteral("version"), stateVersion);
-        const QByteArray data = QJsonDocument(saved.root).toJson(QJsonDocument::Compact);
-        QSaveFile file(path);
-        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
-            return false;
+        if (saved.status == StateFile::Status::Unavailable || !saved.save(saved.root))
+            failed.insert(it.key(), state);
     }
-    return true;
+    return failed;
 }
 
 LocalProvider::ScanResult LocalProvider::scanFolders(
@@ -670,7 +680,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
     // Both reads and batched writes stay on workers.
     for (const Record& record : result.records) {
         const StateFile file
-            = StateFile::open(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
+            = StateFile::read(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
         if (file.status == StateFile::Status::Ready)
             result.states.insert(record.item.id, file.root);
     }
@@ -943,12 +953,19 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList i
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItems(QString searchTerm, int limit)
 {
+    return searchItemsInScope(std::move(searchTerm), limit, {});
+}
+
+QCoro::Task<std::vector<MovieItem>> LocalProvider::searchItemsInScope(
+    QString searchTerm, int limit, QString, SearchTypes types)
+{
     const QString term = searchTerm.trimmed();
     std::vector<MovieItem> matches;
     for (const Record& entry : m_records) {
         if (limit > 0 && static_cast<int>(matches.size()) >= limit)
             break;
-        if (term.isEmpty() || entry.item.title.contains(term, Qt::CaseInsensitive))
+        if (types.accepts(entry.item.itemType)
+            && (term.isEmpty() || entry.item.title.contains(term, Qt::CaseInsensitive)))
             matches.push_back(entry.item);
     }
     co_return matches;

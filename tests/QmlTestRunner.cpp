@@ -1,5 +1,6 @@
 #include "TestMain.h"
 #include "app/ArtworkService.h"
+#include "app/BrowseSessionController.h"
 #include "app/DisplayFormat.h"
 #include "app/PendingRowGuard.h"
 #include "app/SearchController.h"
@@ -228,7 +229,7 @@ public:
     {
         return QStringLiteral("Living Room");
     }
-    QCoro::Task<void> searchProgressively(QString query, int limit, SearchUpdate update, bool) override
+    QCoro::Task<void> searchProgressively(QString query, int limit, SearchUpdate update, bool, QString) override
     {
         Results result;
         result.value = co_await searchItems(query, limit);
@@ -303,7 +304,29 @@ public:
             m_picture->add("Jo", "Living Room", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
         if (state == "limit" || state == "clipped")
             m_picture->add("Alex", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
+        if (state == "seeAll")
+            m_picture->add("Alex", "Study",
+                { { "searchItems", SpoolTests::SearchFixture::crowded() }, { "searchItemTypes", true } });
         install("Search", &m_picture->search);
+    }
+    Q_INVOKABLE void addOfflineSearchAccount()
+    {
+        m_picture->add("Pat", "Kitchen",
+            { { "searchItemTypes", true },
+                { "searchItems",
+                    QVariantList {
+                        QVariantMap { { "type", "Episode" }, { "id", "last" }, { "title", "Pilot 201" } } } },
+                { "searchFailures", QVariantMap { { "episodes", "offline" } } } });
+    }
+    Q_INVOKABLE void installSearchGrid(QObject *app)
+    {
+        useSearchHub("seeAll");
+        auto *grid = new Spool::BrowseSessionController(&m_picture->ledger, nullptr, &m_picture->search);
+        install("Browse", grid);
+        connect(dynamic_cast<ShellServices *>(app), &ShellServices::openSearchKind, grid,
+            [this, grid](const QString& query, const QString& kind, const QString& title) {
+                grid->enterSearch(&m_picture->hub, query, kind, title);
+            });
     }
     Q_INVOKABLE void resetSearch()
     {

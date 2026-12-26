@@ -233,6 +233,10 @@ KeyRouter {
     readonly property bool startupFailurePending: App.startupError.length > 0
     readonly property bool overlayInputOwned: otherOverlayInputOwned || conflictPrompt.active
     readonly property bool otherOverlayInputOwned: navBar.menuOpen || layerInputOwned
+    // A source installed again can bring its viewers back: ask as at a start.
+    readonly property bool choicePending: Providers.startupChoicePending
+    onChoicePendingChanged: if (choicePending && App.initialized && Providers.restored)
+                                goHome()
     readonly property bool layerInputOwned: startupFailurePending || Providers.startupChoicePending
                                             || startupSplash.visible || updateDialog.open || tlsTrustPending
                                             || networkConsentPending || remoteGroupConfirmationPending
@@ -560,6 +564,12 @@ KeyRouter {
         }
         function onToastMessage(message, isError) {
             toast.show(message, 0, isError)
+        }
+        function onStorageNotice(message, shown) {
+            if (shown)
+                toast.show(message, toast.actionDurationMs)
+            else
+                toast.dismissErrors(entry => entry.text === message)
         }
         function onRemoteUiActionRequested(action) {
             root.handleRemoteUiAction(action)

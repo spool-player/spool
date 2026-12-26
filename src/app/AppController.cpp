@@ -4,6 +4,7 @@
 
 #include "../common/AsyncTask.h"
 #include "../common/LentFile.h"
+#include "../common/StorageSpace.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/PlatformPaths.h"
 #include "../player/PlayQueueController.h"
@@ -625,8 +626,14 @@ AppController::AppController(
         if (!channelFailed)
             cancelPendingPlaybackRequests(true);
     });
-    connect(&m_watchHistory, &WatchHistoryModel::saveFailed, this,
-        [this] { showErrorToast(tr("Could not save watch history on this device.")); });
+    connect(&m_watchHistory, &WatchHistoryModel::saveFailed, this, [this] {
+        const bool full = StorageSpace::isLow(persistentDataRoot());
+        showErrorToast(full ? QString(StorageSpace::FullNotice) : tr("Could not save watch history on this device."));
+    });
+    m_storageCheck.setSingleShot(true);
+    m_storageCheck.setInterval(30000);
+    connect(&m_storageCheck, &QTimer::timeout, this, &AppController::checkStorage);
+    connect(m_player, &PlayerController::sessionActiveChanged, this, &AppController::checkStorage);
     connect(&m_watchHistory, &WatchHistoryModel::savedHistoryLocked, this, &AppController::showErrorToast);
     connect(m_player, &PlayerController::playbackCheckpoint, this,
         [this](const QString& itemId, qint64 positionTicks, qint64 durationTicks, bool watched) {
@@ -890,6 +897,7 @@ QCoro::Task<void> AppController::initializeAsync()
         co_return;
     m_initialized = true;
     emit initializedChanged();
+    checkStorage();
 }
 
 void AppController::resetVisibleModels()
@@ -910,7 +918,6 @@ void AppController::resetVisibleModels()
     m_libraryFilterOptionsGeneration.invalidate();
     m_catalog->cancelRequests(BrowseScope);
     m_libraryListGeneration.invalidate();
-    m_browse->reset();
     setErrorText({});
 }
 
@@ -985,6 +992,11 @@ void AppController::followAccount(const AccountTransition& change)
         m_liveTv->dropOnNow(id);
     }
     resetVisibleModels();
+    // Removal changes the answers. A viewer switch must also forget the question.
+    if (auto *search = m_browse->gridSearch(); search && change.data != AccountData::Suspend)
+        search->submit();
+    else
+        m_browse->reset();
 }
 
 void AppController::goHome()
@@ -2643,8 +2655,29 @@ void AppController::quitWithFailure()
 
 void AppController::showToast(const QString& message, bool isError)
 {
-    if (!message.trimmed().isEmpty())
+    if (message == StorageSpace::FullNotice) {
+        if (std::exchange(m_storageNotice, std::max(m_storageNotice, StorageNotice::Shown)) == StorageNotice::None)
+            emit storageNotice(message, true);
+        m_storageCheck.start();
+    } else if (!message.trimmed().isEmpty()) {
         emit toastMessage(message, isError);
+    }
+}
+
+void AppController::checkStorage()
+{
+    if (StorageSpace::isFull(persistentDataRoot())) {
+        showToast(StorageSpace::FullNotice);
+    } else {
+        if (m_storageNotice == StorageNotice::Shown && m_database->unsavedReason().isEmpty()) {
+            m_storageNotice = StorageNotice::Withdrawn;
+            emit storageNotice(StorageSpace::FullNotice, false);
+        }
+        if (m_player->sessionActive())
+            m_storageCheck.start();
+        else
+            m_storageCheck.stop();
+    }
 }
 
 void AppController::showErrorToast(const QString& message)
@@ -2921,6 +2954,8 @@ void AppController::beginBrowse(BrowseLoad mode)
 
 void AppController::refreshBrowse()
 {
+    if (auto *search = m_browse->gridSearch())
+        return search->submit();
     const QString libraryId = m_browse->libraryId();
     const QString containerId = m_browse->containerId();
     // Rows stay up while their replacements load, unless what they came from is gone.
@@ -2933,9 +2968,11 @@ void AppController::refreshBrowse()
 QVariantMap AppController::browsePlace() const
 {
     const BrowseDescriptor descriptor = m_browse->descriptor();
-    if (!descriptor.isValid())
+    const auto *search = m_browse->gridSearch();
+    if (!descriptor.isValid() && !search)
         return {};
-    return { { QStringLiteral("browseKind"), m_browse->viewKind() }, { QStringLiteral("browseId"), descriptor.id },
+    return { { QStringLiteral("browseKind"), m_browse->viewKind() },
+        { QStringLiteral("browseId"), search ? search->query() : descriptor.id },
         { QStringLiteral("browseName"), m_browse->title() },
         { QStringLiteral("browseCollection"), m_browse->libraryCollectionType() } };
 }
@@ -2959,6 +2996,13 @@ bool AppController::returnToBrowse(const QVariantMap& place)
         openNamedCollection(kind, name, collectionType);
         return true;
     }
+    if (kind == QStringLiteral("search")) {
+        if (m_browse->gridSearch() && m_browse->gridSearch()->query() == id
+            && m_browse->libraryCollectionType() == collectionType)
+            return false;
+        openSearchKind(id, collectionType, name);
+        return true;
+    }
     static const QHash<QString, QString> containers { { QStringLiteral("playlist"), QStringLiteral("Playlist") },
         { QStringLiteral("boxset"), QStringLiteral("BoxSet") }, { QStringLiteral("folder"), QStringLiteral("Folder") },
         { QStringLiteral("artist"), QStringLiteral("MusicArtist") } };
@@ -2979,6 +3023,16 @@ void AppController::openNamedCollection(const QString& kind, const QString& valu
         return;
     m_browse->enterNamedCollection(kind, name, collectionType);
     beginBrowse();
+}
+
+void AppController::openSearchKind(const QString& query, const QString& kind, const QString& title)
+{
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty() || kind.isEmpty())
+        return;
+    m_libraryLoadGeneration.invalidate();
+    m_catalog->cancelRequests(BrowseScope);
+    m_browse->enterSearch(m_provider->search(), trimmed, kind, title);
 }
 
 QString AppController::connectionSpeedDescription() const

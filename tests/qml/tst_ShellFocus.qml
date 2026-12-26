@@ -156,6 +156,7 @@ TestCase {
 
     function cleanup() {
         host.active = false
+        Spool.Platform.touchscreen = false
         if (Providers === accounts.providers) {
             wait(0)
             SurfaceFixture.install("Providers", registry)
@@ -163,6 +164,11 @@ TestCase {
         }
         App.initialized = false
         Downloads.close()
+        if (Browse !== browse) {
+            SurfaceFixture.install("Browse", browse)
+            SurfaceFixture.resetSearch()
+        }
+        Metrics.keyboardFocusActive = true
         Search.clear()
         rows.clear()
         history.clear()
@@ -368,6 +374,86 @@ TestCase {
             const focus = testCase.Window.activeFocusItem
             return owner.activeFocus && focus && focus.visible && focus.enabled && focus.width > 0 && focus.height > 0
         }, 2000, stage + " in " + owner)
+    }
+
+    function test_searchGrid_data() {
+        return [
+                    {
+                        tag: "remote"
+                    },
+                    {
+                        tag: "mouse"
+                    },
+                    {
+                        tag: "touch"
+                    },
+                    {
+                        tag: "retry"
+                    }
+                ]
+    }
+
+    function test_searchGrid(data) {
+        Spool.Platform.touchscreen = data.tag === "touch"
+        SurfaceFixture.installSearchGrid(App)
+        Router.reset("home")
+        App.initialized = true
+        host.active = true
+        const shell = host.item
+        tryVerify(() => shell.activePage && shell.chromeRoute === "home")
+        findChild(shell, "shellRouteStack").startupSettled = true
+        tryCompare(shell, "overlayInputOwned", false)
+        shell.pushRoute("search")
+        tryCompare(shell, "chromeRoute", "search")
+        const page = shell.activePage
+        Search.search("Pilot")
+        tryVerify(() => !Search.busy && Search.movieResults.count === 3 && Search.episodeResults.count === 80)
+        verify(waitForRendering(page))
+        keyClick(Qt.Key_Down)
+        tryVerify(() => page.results && page.results.activeFocus)
+        keyClick(Qt.Key_Down)
+        tryVerify(() => page.results.currentRow() && page.results.currentRow().title === "Episodes"
+                        && page.results.currentRow().selectionVisiblyUsable(page.results))
+        const row = page.results.currentRow()
+        for (let i = 0; i < 80; ++i)
+            keyClick(Qt.Key_Right)
+        tryVerify(() => row.currentCard() && row.currentCard().objectName === "mediaRowSeeAllCard"
+                        && row.selectionVisiblyUsable(page.results))
+        keyClick(Qt.Key_Left)
+        compare(page.currentMediaItem().title, "Pilot 80")
+        keyClick(Qt.Key_Right)
+        const card = row.currentCard()
+        const x = row.contentX
+        const y = page.results.contentY
+        if (data.tag === "retry")
+            SurfaceFixture.addOfflineSearchAccount()
+        if (data.tag === "touch") {
+            const finger = touchEvent(card)
+            finger.press(0, card, card.width / 2, card.height / 2).commit()
+            finger.release(0, card, card.width / 2, card.height / 2).commit()
+        } else if (data.tag === "mouse")
+            mouseClick(card)
+        else
+            keyClick(Qt.Key_Return)
+        tryCompare(shell, "chromeRoute", "libraryGrid")
+        const grid = findChild(shell.activePage, "libraryResultsGrid")
+        tryCompare(grid, "count", 200)
+        tryVerify(() => grid.currentItem && grid.currentItem.item.title === "Pilot 1")
+        if (data.tag === "retry") {
+            tryVerify(() => shell.activePage.search.warning.includes("Kitchen") && !shell.activePage.search.busy)
+            keyClick(Qt.Key_Up)
+            tryVerify(() => !grid.activeFocus)
+            keyClick(Qt.Key_Return)
+            tryCompare(grid, "count", 201)
+            compare(shell.activePage.search.warning, "")
+        }
+        keyClick(Qt.Key_Back)
+        tryCompare(shell, "chromeRoute", "search")
+        compare(Search.query, "Pilot")
+        tryCompare(row, "contentX", x)
+        compare(page.results.contentY, y)
+        tryCompare(row, "activeFocus", true)
+        compare(row.currentCard(), card)
     }
 
     function test_pageFocus(data) {
