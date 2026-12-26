@@ -1968,22 +1968,20 @@ TestCase {
             const video = videoOf(page)
             const whole = Qt.rect(0, 0, page.width, page.height)
             compare(rectIn(video, page), whole)
-            const opened = Date.now()
-            let steps = 0, first = 0
-            page.videoShareChanged.connect(() => {
-                if (!steps++)
-                    first = Date.now() - opened
-            })
-            overlay[data.open](data.open === "openMenu" ? "debug" : undefined)
+            let steps = 0
+            page.videoShareChanged.connect(() => ++steps)
+            const open = () => overlay[data.open](data.open === "openMenu" ? "debug" : undefined)
+            open()
             waitForRendering(overlay)
             if (!data.surface) {
                 wait(300)
                 compare(rectIn(video, page), whole)
                 return
             }
-            const surface = findChild(overlay, data.surface)
+            let surface = findChild(overlay, data.surface)
             verify(surface.visible)
             const settled = () => {
+                surface = findChild(overlay, data.surface)
                 const panel = rectIn(surface, page)
                 const back = rectIn(findChild(overlay, "playerBackButton"), page)
                 const gap = surface.sheet ? 0 : page.width - panel.x - panel.width
@@ -1995,8 +1993,15 @@ TestCase {
                         / 2
             }
             tryVerify(settled, 2000, "the picture stands in the middle of what is free")
-            // One frame may outlast the whole movement of 200 ms.
-            verify(steps > 1 || first > 200, "it moves, and does not jump")
+            // A busy machine may draw the whole movement in one frame, but hardly every time.
+            for (let again = 0; steps < 2 && again < 5; ++again) {
+                overlay.back()
+                tryVerify(() => rectIn(video, page) === whole)
+                steps = 0
+                open()
+                tryVerify(settled, 2000, "the picture stands in the middle again")
+            }
+            verify(steps > 1, "it moves, and does not jump")
             compare(player.videoInsets, [video.y, page.width - video.width, page.height - video.y - video.height])
             if (surface.sheet) {
                 // From a phone held upright to one on its side.
