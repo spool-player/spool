@@ -269,20 +269,6 @@ public:
         return result;
     }
 
-    std::pair<qint64, QString> changedAccounts(qint64 version)
-    {
-        QSqlQuery query(m_database);
-        if (query.exec(QStringLiteral("PRAGMA data_version")) && query.next()) {
-            const auto now = query.value(0).toLongLong();
-            if (now != version) {
-                const auto list = value(QString(ProviderAccountsKey));
-                if (list.isValid())
-                    return { now, list.toString() };
-            }
-        }
-        return { version, {} };
-    }
-
     std::optional<AccountRemoval> pendingRemovals()
     {
         QSqlQuery query(m_database);
@@ -1514,14 +1500,6 @@ QCoro::Task<QVariantMap> DatabaseManager::loadValuesAsync(QStringList keys)
     co_return co_await workerTask(worker, [worker, keys]() { return worker ? worker->values(keys) : QVariantMap(); });
 }
 
-QCoro::Task<std::pair<qint64, QString>> DatabaseManager::changedAccounts(qint64 version)
-{
-    if (!co_await awaitInitialization() || !m_worker)
-        co_return std::pair { version, QString() };
-    auto *worker = m_worker;
-    co_return co_await workerTask(worker, [worker, version] { return worker->changedAccounts(version); });
-}
-
 QCoro::Task<std::optional<AccountRemoval>> DatabaseManager::pendingRemovals()
 {
     if (!co_await awaitInitialization())
@@ -1567,8 +1545,11 @@ QFuture<bool> DatabaseManager::updateSetting(
     promise->start();
     QFuture<bool> future = promise->future();
     DatabaseWorker *worker = m_worker;
-    auto save = [worker, key, change = std::move(change), promise, removal] {
-        promise->addResult(worker && worker->updateValue(key, change, removal.get()));
+    auto save = [worker, key, change = std::move(change), promise, removal, notice = removalNotice()] {
+        const bool saved = worker && worker->updateValue(key, change, removal.get());
+        if (QFile file(notice); saved && removal && file.open(QIODevice::WriteOnly))
+            file.write(QByteArray::number(QDateTime::currentMSecsSinceEpoch()));
+        promise->addResult(saved);
         promise->finish();
     };
     if (!worker || !QMetaObject::invokeMethod(worker, save, Qt::QueuedConnection))

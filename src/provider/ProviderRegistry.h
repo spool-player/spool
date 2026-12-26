@@ -9,6 +9,7 @@
 #include "ScriptRuntime.h"
 
 #include <QCoroTask>
+#include <QFileSystemWatcher>
 #include <QFuture>
 #include <QHash>
 #include <QJsonObject>
@@ -380,7 +381,7 @@ private:
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
     QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
-    void watchAccounts(qint64 version = -1);
+    void readSavedAccounts();
     void savedAccounts(const QSet<QString>& ids);
     void finishRemoval(const QString& id, bool starting);
     void forgetRemovedOrigins(const AccountRemoval& removal, const QSet<QString>& live);
@@ -542,6 +543,7 @@ private:
     // alone and removes none, so the credential store never runs ahead of
     // the account list it will be read with.
     QSet<QString> m_savedAccountIds;
+    QFileSystemWatcher m_removalNotice;
     QSet<QString> m_expired;
     // Provider-reported health, by account, with the generation that sent it:
     // a replacement's report survives the old generation stopping.

@@ -845,6 +845,36 @@ void removalReachesOpenWindows(const QString& directory)
         "a stale retry and a later save leave the account gone");
 }
 
+// A window that finds the list damaged keeps a copy and starts a new list. That
+// list names nobody from before, but nobody was removed.
+void newListIsNoRemoval(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    QString kept;
+    const auto progress = [&] { return localStateDirectory(directory, kept); };
+    {
+        Window first(directory);
+        kept = first.addFolder("first");
+        first.history.record(kept, film(), 100, 200, false);
+        queuePlay(first.outbox, kept);
+        require(first.saved(PlayOutboxKey).contains(kept) && QDir().mkpath(progress()), "the viewer has data");
+        SpoolTests::waitUntil([&] { return !CredentialStore::load(kept).isEmpty(); }, "the sign-in is stored");
+        alter(QDir(directory).filePath("state.sqlite"),
+            u"UPDATE kv SET value = '{\"format\":2,\"accounts\":' WHERE key = '%1'"_s.arg(ProviderAccountsKey));
+        Window second(directory);
+        require(second.registry.accounts().isEmpty(), "the damaged list opens empty");
+        second.addFolder("second");
+        first.addFolder("third");
+        second.remove(second.registry.accountList().front().id);
+        require(!first.listed().contains(kept), "the new list does not name the viewer");
+        require(first.saved(PlayOutboxKey).contains(kept), "a play not sent yet is kept");
+        require(first.hub.source(kept), "and the viewer stays until this window closes");
+    }
+    require(!CredentialStore::load(kept).isEmpty() && QDir(progress()).exists()
+            && read(QDir(directory).filePath("watch-history.json")).contains(kept.toUtf8()),
+        "the sign-in, progress and history of a viewer nobody removed are kept");
+}
+
 void twoWindows(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
@@ -2226,6 +2256,7 @@ SPOOL_TEST_MAIN("state-files")
     viewerReturns(directory("returned"));
     createdTogether(directory("created-together"));
     removalReachesOpenWindows(directory("live-removal"));
+    newListIsNoRemoval(directory("new-list"));
     twoWindows(directory("two-windows"));
     windowsShareLists(directory("shared-lists"));
     lockRules(directory("locks"));
