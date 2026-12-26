@@ -838,7 +838,7 @@ KeyRouter {
             return
         }
         if (action === "fullscreen") {
-            if (!Platform.isTV && !Platform.isAndroid)
+            if (!Platform.isTV && Platform.hasDesktopPointer)
                 NativeWindow.toggleFullScreen()
             return
         }

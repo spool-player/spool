@@ -30,6 +30,7 @@ FocusScope {
     signal guideRequested
     readonly property bool smartTvPlatform: Platform.isTV
     readonly property bool touchscreenControls: Boolean(Platform.touchscreen)
+    readonly property bool fullscreenAvailable: !smartTvPlatform && Platform.hasDesktopPointer
     readonly property bool desktopControlsAvailable: !smartTvPlatform && !touchscreenControls
     // mpv's software volume/mute scales PCM buffers on webOS (Starfish/Pulse/ALSA),
     // iOS/tvOS (AudioUnit) and Android (AudioTrack/OpenSL ES), except when SPDIF
@@ -258,7 +259,7 @@ FocusScope {
             values.push("chapters")
         if (syncPlay)
             values.push("syncplay")
-        if (desktopControlsAvailable && !audioOnly)
+        if (fullscreenAvailable && !audioOnly)
             values.push("fullscreen")
         values.push("debug")
         return values
@@ -439,41 +440,30 @@ FocusScope {
                             "mode": "RepeatOne"
                         }
                     ]
-        if (menuKind === "sleep")
-            return [
-                        {
-                            "label": "Off",
-                            "minutes": 0
-                        },
-                        {
-                            "label": "After current item",
-                            "minutes": -1
-                        },
-                        {
-                            "label": "15 minutes",
-                            "minutes": 15
-                        },
-                        {
-                            "label": "30 minutes",
-                            "minutes": 30
-                        },
-                        {
-                            "label": "45 minutes",
-                            "minutes": 45
-                        },
-                        {
-                            "label": "60 minutes",
-                            "minutes": 60
-                        },
-                        {
-                            "label": "90 minutes",
-                            "minutes": 90
-                        },
-                        {
-                            "label": "120 minutes",
-                            "minutes": 120
-                        }
-                    ]
+        if (menuKind === "sleep") {
+            if (App.sleepTimerMode !== "off") {
+                const actions = []
+                if (App.sleepTimerMode === "timed")
+                    actions.push({
+                                     "label": qsTr("Add 15 minutes"),
+                                     "extend": true
+                                 })
+                actions.push({
+                                 "label": qsTr("Turn off"),
+                                 "minutes": 0
+                             })
+                return actions
+            }
+            const choices = [15, 30, 45, 60, 90, 120, 180, 240].map(minutes => ({
+                "label": minutes < 120 ? qsTr("%1 minutes").arg(minutes) : qsTr("%1 hours").arg(minutes / 60),
+                "minutes": minutes
+            }))
+            choices.unshift({
+                                "label": qsTr("End of this item"),
+                                "minutes": -1
+                            })
+            return choices
+        }
         return []
     }
 
@@ -779,11 +769,11 @@ FocusScope {
             return repeatMode === "RepeatAll" ? "Queue" : repeatMode === "RepeatOne" ? "Current item" : "Off"
         if (action === "shuffle")
             return playQueue && playQueue.shuffled ? qsTr("On") : qsTr("Off")
-        if (action === "sleep") {
+        if (action === "sleep" || (menuKind === "sleep" && index === 0 && App.sleepTimerMode !== "off")) {
             if (syncPlayActive)
                 return "Unavailable in SyncPlay"
             if (App.sleepTimerMode === "afterCurrent")
-                return "After current item"
+                return qsTr("End of this item")
             if (App.sleepTimerMode === "timed")
                 return formatClock(App.sleepTimerRemainingSeconds) + " remaining"
             return "Off"
@@ -802,10 +792,6 @@ FocusScope {
             return Boolean(sourceOptions[index] && sourceOptions[index].itemId === App.playingItemId)
         if (menuKind === "repeat")
             return Boolean(menuOptions[index] && menuOptions[index].mode === repeatMode)
-        if (menuKind === "sleep") {
-            const minutes = App.sleepTimerMode === "afterCurrent" ? -1 : App.sleepTimerMinutes
-            return Boolean(menuOptions[index] && menuOptions[index].minutes === minutes)
-        }
         if (!hasPlayer)
             return false
         if (menuKind === "subtitles")
@@ -909,8 +895,8 @@ FocusScope {
             const option = menuOptions[index]
             if (!option || syncPlayActive)
                 return
-            if (option.minutes === -1)
-                App.stopAfterCurrentItem()
+            if (option.extend)
+                App.extendSleepTimer()
             else
                 App.setSleepTimerMinutes(option.minutes)
         } else if (kind === "quality") {
@@ -1361,7 +1347,7 @@ FocusScope {
     }
 
     function toggleFullScreen() {
-        if (desktopControlsAvailable)
+        if (fullscreenAvailable)
             NativeWindow.toggleFullScreen()
     }
 
@@ -1469,13 +1455,11 @@ FocusScope {
         if (hasError)
             return leavePlayback()
 
-        if (touchscreenControls)
-            return leavePlayback()
-        if (desktopControlsAvailable && NativeWindow.fullScreen) {
+        if (fullscreenAvailable && NativeWindow.fullScreen) {
             toggleFullScreen()
             return true
         }
-        if (desktopControlsAvailable)
+        if (touchscreenControls || desktopControlsAvailable)
             return leavePlayback()
 
         if (controlsVisible)

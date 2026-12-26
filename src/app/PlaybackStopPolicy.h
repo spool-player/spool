@@ -16,10 +16,6 @@ public:
     {
         return m_mode;
     }
-    int durationMinutes() const
-    {
-        return m_durationMinutes;
-    }
 
     int remainingSeconds(std::int64_t nowMs) const
     {
@@ -30,12 +26,19 @@ public:
 
     bool setDuration(int minutes, std::int64_t nowMs)
     {
-        if (minutes < 1 || minutes > 120)
+        if (minutes < 1 || minutes > 240)
             return false;
         cancel();
         m_mode = Mode::Timed;
-        m_durationMinutes = minutes;
         m_deadlineMs = nowMs + static_cast<std::int64_t>(minutes) * 60'000;
+        return true;
+    }
+
+    bool extend(std::int64_t nowMs)
+    {
+        if (m_mode != Mode::Timed || nowMs >= m_deadlineMs)
+            return false;
+        m_deadlineMs += 15 * 60'000;
         return true;
     }
 
@@ -71,7 +74,6 @@ public:
     {
         const bool wasActive = m_mode != Mode::Off;
         m_mode = Mode::Off;
-        m_durationMinutes = 0;
         m_deadlineMs = 0;
         m_itemId.clear();
         return wasActive;
@@ -79,7 +81,6 @@ public:
 
 private:
     Mode m_mode = Mode::Off;
-    int m_durationMinutes = 0;
     std::int64_t m_deadlineMs = 0;
     std::string m_itemId;
 };

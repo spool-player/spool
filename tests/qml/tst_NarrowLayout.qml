@@ -177,7 +177,6 @@ TestCase {
         property string playingItemId: "acct:item-1"
         property var bufferingPrompt: ({})
         property string sleepTimerMode: "off"
-        property int sleepTimerMinutes: 0
         property int sleepTimerRemainingSeconds: 0
 
         function playQueuePrevious() {

@@ -81,6 +81,18 @@ TestCase {
             "isAndroid": true
         }
 
+        const buttons = {
+            "platform": "colourKeys"
+        }
+        verify(SettingsNavigation.platformSupported(buttons, webos))
+        verify(SettingsNavigation.platformSupported(buttons, androidTv))
+        verify(!SettingsNavigation.platformSupported(buttons, androidPhone))
+        verify(!SettingsNavigation.platformSupported(buttons, desktop))
+        verify(!SettingsNavigation.platformSupported(buttons, {
+                                                         "isTV": true,
+                                                         "isTVOS": true
+                                                     }))
+
         verify(SettingsNavigation.rowAvailable({
                                                    "platform": "desktop"
                                                }, desktop, false, lookup))
