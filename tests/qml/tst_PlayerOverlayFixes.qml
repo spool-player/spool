@@ -191,6 +191,11 @@ TestCase {
             subtitleBottomClearance = clearancePx
         }
         property bool embeddedVideoOutput: false
+        property double videoAspect: 16 / 9
+        property var videoInsets: [0, 0, 0]
+        function setVideoInsets(top, right, bottom) {
+            videoInsets = [top, right, bottom]
+        }
         property bool sessionActive: true
         property bool fileLoaded: true
         property bool live: false
@@ -1641,6 +1646,271 @@ TestCase {
                 active: true
                 anchors.fill: parent
             }
+        }
+    }
+
+    function test_pictureClearOfPanel_data() {
+        const wide = {
+            touch: true,
+            w: 1280,
+            h: 800
+        }
+        const phone = {
+            touch: true,
+            w: 412,
+            h: 900
+        }
+        const desktop = {
+            touch: false,
+            w: 1920,
+            h: 1080
+        }
+        return [
+                    {
+                        tag: "queue, desktop",
+                        screen: desktop,
+                        open: "openQueuePanel",
+                        surface: "queuePanelSurface"
+                    },
+                    {
+                        tag: "chapters, tablet",
+                        screen: wide,
+                        open: "openChaptersPanel",
+                        surface: "chaptersPanelSurface"
+                    },
+                    {
+                        tag: "chapters, phone",
+                        screen: phone,
+                        open: "openChaptersPanel",
+                        surface: "chaptersPanelSurface"
+                    },
+                    {
+                        tag: "settings, tablet",
+                        screen: wide,
+                        open: "openMenu",
+                        surface: "playerOptionMenu"
+                    },
+                    {
+                        tag: "settings, phone",
+                        screen: phone,
+                        open: "openMenu",
+                        surface: "playerOptionMenu"
+                    },
+                    {
+                        tag: "short menu",
+                        screen: desktop,
+                        open: "openMenu",
+                        surface: ""
+                    },
+                    {
+                        tag: "television",
+                        screen: desktop,
+                        tv: true,
+                        open: "openChaptersPanel",
+                        surface: ""
+                    },
+                    {
+                        tag: "drawn by the system",
+                        screen: wide,
+                        direct: true,
+                        open: "openChaptersPanel",
+                        surface: ""
+                    },
+                    {
+                        tag: "no room beside it",
+                        screen: {
+                            touch: false,
+                            w: 412,
+                            h: 900
+                        },
+                        open: "openChaptersPanel",
+                        surface: ""
+                    }
+                ]
+    }
+
+    function videoOf(page) {
+        return Array.from(page.children).find(child => String(child).includes("MpvVideoItem"))
+    }
+
+    function test_pictureClearOfPanel(data) {
+        const before = [Platform.touchscreen, Platform.isTV]
+        try {
+            Platform.touchscreen = data.screen.touch
+            Platform.isTV = Boolean(data.tv)
+            player.embeddedVideoOutput = !data.direct
+            timeProfile(data.screen.w, data.screen.h, 100)
+            const page = createTemporaryObject(routedPlayer, testCase).activeTarget
+            const overlay = page.requireOverlay()
+            const video = videoOf(page)
+            const whole = Qt.rect(0, 0, page.width, page.height)
+            compare(rectIn(video, page), whole)
+            overlay[data.open](data.open === "openMenu" ? "debug" : undefined)
+            waitForRendering(overlay)
+            if (!data.surface) {
+                wait(300)
+                compare(rectIn(video, page), whole)
+                return
+            }
+            const surface = findChild(overlay, data.surface)
+            verify(surface.visible)
+            verify(rectIn(video, page).height > page.height / 2, "it moves, and does not jump")
+            const settled = () => {
+                const panel = rectIn(surface, page)
+                const back = rectIn(findChild(overlay, "playerBackButton"), page)
+                const gap = surface.sheet ? 0 : page.width - panel.x - panel.width
+                if (surface.sheet)
+                    return video.width === page.width && video.y + video.height === panel.y && (video.y === 0
+                                                                                                || video.y >= back.y
+                                                                                                + back.height)
+                return video.x === gap && video.x + video.width === panel.x - gap && video.y + video.height / 2 <= page.height
+                        / 2
+            }
+            tryVerify(settled, 2000, "the picture stands in the middle of what is free")
+            compare(player.videoInsets, [video.y, page.width - video.width, page.height - video.y - video.height])
+            if (surface.sheet) {
+                // From a phone held upright to one on its side.
+                timeProfile(data.screen.h, data.screen.w, 100)
+                tryVerify(settled)
+            }
+            overlay.back()
+            tryVerify(() => rectIn(video, page) === Qt.rect(0, 0, page.width, page.height))
+        } finally {
+            Platform.touchscreen = before[0]
+            Platform.isTV = before[1]
+            player.embeddedVideoOutput = false
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
+    }
+
+    function test_pictureStaysFittedFromQueueToBrowse() {
+        const touch = Platform.touchscreen
+        try {
+            Platform.touchscreen = false
+            player.embeddedVideoOutput = true
+            ThemeModule.Theme.reducedMotion = PlayerTheme.Theme.reducedMotion = true
+            timeProfile(640, 480, 100)
+            const page = createTemporaryObject(routedPlayer, testCase).activeTarget
+            const overlay = page.requireOverlay()
+            const video = videoOf(page)
+            overlay.openQueuePanel()
+            waitForRendering(overlay)
+            const beside = video.width
+            verify(beside < page.width / 2, "the picture makes room for the queue")
+            overlay.openBrowsePanel()
+            waitForRendering(overlay)
+            verify(video.width <= beside, "and for the wider panel to add from")
+            overlay.back()
+            verify(!overlay.browsePanelVisible && overlay.queuePanelVisible)
+            compare(video.width, beside, "and still on the way back")
+        } finally {
+            player.embeddedVideoOutput = false
+            ThemeModule.Theme.reducedMotion = PlayerTheme.Theme.reducedMotion = false
+            Platform.touchscreen = touch
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
+    }
+
+    function test_pictureShapesAboveSheet() {
+        const touch = Platform.touchscreen
+        try {
+            Platform.touchscreen = true
+            player.embeddedVideoOutput = true
+            ThemeModule.Theme.reducedMotion = PlayerTheme.Theme.reducedMotion = true
+            timeProfile(412, 900, 100)
+            const page = createTemporaryObject(routedPlayer, testCase).activeTarget
+            const overlay = page.requireOverlay()
+            const video = videoOf(page)
+            overlay.openMenu("debug")
+            const sheet = findChild(overlay, "playerOptionMenu")
+            const back = findChild(overlay, "playerBackButton")
+            const reaches = under => {
+                const top = under ? video.y - rectIn(back, page).y - back.height : video.y
+                return top >= 0 && top < 20 && video.y + video.height === rectIn(sheet, page).y
+            }
+            // One that would reach under the button begins below it.
+            player.videoAspect = 4 / 3
+            tryVerify(() => sheet.height > page.height / 2 && reaches(true))
+            // Lower ones and upright ones do not meet it: the middle of all of it.
+            player.videoAspect = 2.4
+            verify(video.y === 0 && reaches(false))
+            player.videoAspect = 9 / 16
+            verify(video.y === 0 && reaches(false))
+        } finally {
+            player.videoAspect = 16 / 9
+            player.embeddedVideoOutput = false
+            ThemeModule.Theme.reducedMotion = PlayerTheme.Theme.reducedMotion = false
+            Platform.touchscreen = touch
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
+    }
+
+    // Only a picture that makes room is there to be watched.
+    function test_sheetDimsWhatStaysUnderIt_data() {
+        return [
+                    {
+                        tag: "picture",
+                        embedded: true,
+                        kind: "video"
+                    },
+                    {
+                        tag: "drawn by the system",
+                        embedded: false,
+                        kind: "video"
+                    },
+                    {
+                        tag: "music",
+                        embedded: false,
+                        kind: "audio"
+                    }
+                ]
+    }
+
+    function test_sheetDimsWhatStaysUnderIt(data) {
+        const touch = Platform.touchscreen
+        try {
+            Platform.touchscreen = true
+            player.embeddedVideoOutput = data.embedded
+            player.mediaKind = data.kind
+            timeProfile(412, 900, 100)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            overlay.openChaptersPanel()
+            compare(findChild(overlay, "panelScrim").color.a > 0, !data.embedded)
+            overlay.openMenu("debug")
+            compare(findChild(overlay, "menuSheetScrim").color.a > 0, !data.embedded)
+        } finally {
+            player.embeddedVideoOutput = false
+            player.mediaKind = "video"
+            Platform.touchscreen = touch
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
+    }
+
+    function test_shadowLeavesPictureAlone() {
+        const touch = Platform.touchscreen
+        try {
+            Platform.touchscreen = true
+            player.embeddedVideoOutput = true
+            timeProfile(1280, 800, 100)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            const shadow = findChild(overlay, "playerHudShadow")
+            overlay.showControls("timeline")
+            verify(shadow.visible)
+            overlay.openMenu("debug")
+            verify(overlay.controlsVisible && !shadow.visible, "the controls stand below the picture")
+            // A phone on its side has no room for both.
+            timeProfile(900, 412, 100)
+            verify(shadow.visible)
+        } finally {
+            player.videoAspect = 16 / 9
+            player.embeddedVideoOutput = false
+            Platform.touchscreen = touch
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
         }
     }
 
