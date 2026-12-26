@@ -86,6 +86,18 @@ void catalogsCountAndSpell()
             "device.",
             "This account has no room for another device’s output chains (it keeps 2 documents). They stay on this "
             "device." },
+        { "SourceActions", "Remove %1 and its %n profiles from Spool on this device? %2",
+            "Remove %1 and its 1 profile from Spool on this device? %2",
+            "Remove %1 and its 2 profiles from Spool on this device? %2" },
+        { "SourceActions", "Remove %1 and its %n accounts from Spool on this device? %2",
+            "Remove %1 and its 1 account from Spool on this device? %2",
+            "Remove %1 and its 2 accounts from Spool on this device? %2" },
+        { "SourceActions", "Remove %1 from Spool on this device? This signs out %n accounts. %2",
+            "Remove %1 from Spool on this device? This signs out 1 account. %2",
+            "Remove %1 from Spool on this device? This signs out 2 accounts. %2" },
+        { "GroupMenu", "%n people", "1 person", "2 people" },
+        { "Spool::PlayQueueOutlineModel", "%n earlier episodes", "1 earlier episode", "2 earlier episodes" },
+        { "Spool::PlayQueueOutlineModel", "%n more episodes", "1 more episode", "2 more episodes" },
     };
     LocalizationManager manager;
     for (const QString& tag : manager.availableLocales()) {
@@ -100,7 +112,9 @@ void catalogsCountAndSpell()
         const bool us = tag == QLatin1String("en-US");
         require(Spool::settingText("Accent colour") == QLatin1String(us ? "Accent color" : "Accent colour")
                 && QCoreApplication::translate("ItemContextMenu", "Add favourite")
-                    == QLatin1String(us ? "Add favorite" : "Add favourite"),
+                    == QLatin1String(us ? "Add favorite" : "Add favourite")
+                && QCoreApplication::translate("Spool::ProviderStore", "Provider inspection cancelled")
+                    == QLatin1String(us ? "Provider inspection canceled" : "Provider inspection cancelled"),
             "a build mixes British and American spelling");
         for (const auto& spec : Spool::settingSpecs()) {
             const QString title = Spool::settingText(spec.title);

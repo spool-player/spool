@@ -549,7 +549,7 @@ FocusScope {
             // The page header already names the provider; this says what to do.
             AppText {
                 Layout.fillWidth: true
-                text: root.step === "server" ? "Choose a server" : "Sign in"
+                text: root.step === "server" ? qsTr("Choose a server") : qsTr("Sign in")
                 font.pixelSize: Metrics.scaled(40)
                 font.weight: Font.DemiBold
                 wrapMode: Text.WordWrap
@@ -557,9 +557,10 @@ FocusScope {
             AppText {
                 Layout.fillWidth: true
                 Layout.bottomMargin: Metrics.scaled(10)
-                text: root.step === "server" ? "Pick a " + (root.serviceName || "media")
-                                               + " server found on your network, or enter its address." :
-                                               "Sign in with your " + (root.serviceName || "server") + " account."
+                text: root.step === "server" ? qsTr("Pick a %1 server found on your network, or enter its address.").arg(
+                                                   root.serviceName || qsTr("media")) : qsTr(
+                                                   "Sign in with your %1 account.").arg(root.serviceName || qsTr(
+                                                                                            "server"))
                 color: Theme.textSecondary
                 font.pixelSize: Metrics.scaled(20)
                 wrapMode: Text.WordWrap
@@ -577,15 +578,15 @@ FocusScope {
             SecondaryText {
                 Layout.fillWidth: true
                 visible: root.step === "server" && !root.servers.length
-                text: root.discovering ? "Looking for servers on your network…" :
-                                         "No servers found. Enter your server address below."
+                text: root.discovering ? qsTr("Looking for servers on your network…") : qsTr(
+                                             "No servers found. Enter your server address below.")
                 wrapMode: Text.WordWrap
             }
             TextFieldRow {
                 id: address
                 Layout.fillWidth: true
                 visible: root.step === "server"
-                label: "Server address"
+                label: qsTr("Server address")
                 placeholderText: "192.168.1.20"
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 onTextChanged: {
@@ -598,7 +599,7 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(56))
                 visible: root.step === "server"
-                text: root.busy ? "Connecting…" : "Connect"
+                text: root.busy ? qsTr("Connecting…") : qsTr("Connect")
                 iconName: "arrow_forward"
                 kind: "primary"
                 enabled: root.validAddress && !root.busy
@@ -608,7 +609,7 @@ FocusScope {
                 Layout.fillWidth: true
                 font.pixelSize: Metrics.bodySizePx
                 visible: root.step === "server" && address.text.length > 0 && !root.validAddress && !root.busy
-                text: "Enter a server address, such as https://media.example.com or 192.168.1.20."
+                text: qsTr("Enter a server address, such as https://media.example.com or 192.168.1.20.")
                 wrapMode: Text.WordWrap
             }
             SecondaryText {
@@ -624,7 +625,7 @@ FocusScope {
                 Layout.fillWidth: true
                 visible: root.step === "server" && root.lanAvailable
                 iconName: root.lanSearching ? "close" : "search"
-                text: root.lanSearching ? "Cancel local search" : "Search local network"
+                text: root.lanSearching ? qsTr("Cancel local search") : qsTr("Search local network")
                 onClicked: root.searchLocalNetwork()
             }
             ActionButton {
@@ -675,7 +676,7 @@ FocusScope {
                 id: usernameField
                 Layout.fillWidth: true
                 visible: root.step === "account"
-                label: "Username"
+                label: qsTr("Username")
                 inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 enterKeyType: Qt.EnterKeyNext
                 onAccepted: password.focusRow()
@@ -687,7 +688,7 @@ FocusScope {
                                    root.error = ""
                 Layout.fillWidth: true
                 visible: root.step === "account"
-                label: "Password"
+                label: qsTr("Password")
                 echoMode: TextInput.Password
                 inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                 enterKeyType: Qt.EnterKeyGo
@@ -707,7 +708,7 @@ FocusScope {
                 implicitHeight: Math.max(errorIcon.height, errorCaption.implicitHeight) + Metrics.scaled(16)
                 Accessible.role: Accessible.AlertMessage
                 Accessible.name: root.error
-                Accessible.description: "Sign-in failed. Review the message and try again."
+                Accessible.description: qsTr("Sign-in failed. Review the message and try again.")
                 Accessible.ignored: !visible
                 Accessible.focusable: false
                 onHeightChanged: Qt.callLater(root.revealAccountError)
@@ -740,7 +741,7 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(56))
                 visible: root.step === "account"
-                text: root.busy ? "Signing in…" : "Sign in"
+                text: root.busy ? qsTr("Signing in…") : qsTr("Sign in")
                 iconName: "login"
                 kind: "primary"
                 enabled: !root.busy && !!usernameField.text.trim()
@@ -764,7 +765,7 @@ FocusScope {
                     color: Theme.border
                 }
                 SecondaryText {
-                    text: "or"
+                    text: qsTr("or")
                 }
                 Rectangle {
                     Layout.fillWidth: true

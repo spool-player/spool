@@ -139,7 +139,7 @@ Item {
         if (!posterKind)
             return subtitleText() || type
         const year = Number(item && item.year || 0)
-        return year > 0 ? String(year) : (type || "Poster")
+        return year > 0 ? String(year) : (type || qsTr("Poster"))
     }
 
     ImageCard {
@@ -284,7 +284,7 @@ Item {
                     id: moveLabel
                     anchors.centerIn: parent
                     Accessible.ignored: !moveOverlay.visible
-                    text: "↔ Move"
+                    text: qsTr("↔ Move")
                     color: Theme.accent
                     font.pixelSize: Metrics.metaSizePx
                     font.weight: Font.DemiBold

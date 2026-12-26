@@ -3,26 +3,26 @@
 // Human-readable words for every provider item type in sdk/provider.d.ts.
 // Unknown types pass through unchanged so new provider kinds stay legible.
 const TYPE_LABELS = {
-    "Movie": "Film",
-    "Series": "Series",
-    "Season": "Season",
-    "Episode": "Episode",
-    "Audio": "Track",
-    "AudioBook": "Audiobook",
-    "MusicAlbum": "Album",
-    "MusicArtist": "Artist",
-    "Playlist": "Playlist",
-    "BoxSet": "Collection",
-    "Folder": "Folder",
-    "Video": "Video",
-    "MusicVideo": "Music video",
-    "Book": "Book",
-    "Photo": "Photo",
-    "PhotoAlbum": "Photo album",
-    "TvChannel": "TV channel",
-    "TvProgram": qsTr("TV programme"),
-    "Trailer": "Trailer",
-    "Person": "Person"
+    "Movie": QT_TR_NOOP("Film"),
+    "Series": QT_TR_NOOP("Series"),
+    "Season": QT_TR_NOOP("Season"),
+    "Episode": QT_TR_NOOP("Episode"),
+    "Audio": QT_TR_NOOP("Track"),
+    "AudioBook": QT_TR_NOOP("Audiobook"),
+    "MusicAlbum": QT_TR_NOOP("Album"),
+    "MusicArtist": QT_TR_NOOP("Artist"),
+    "Playlist": QT_TR_NOOP("Playlist"),
+    "BoxSet": QT_TR_NOOP("Collection"),
+    "Folder": QT_TR_NOOP("Folder"),
+    "Video": QT_TR_NOOP("Video"),
+    "MusicVideo": QT_TR_NOOP("Music video"),
+    "Book": QT_TR_NOOP("Book"),
+    "Photo": QT_TR_NOOP("Photo"),
+    "PhotoAlbum": QT_TR_NOOP("Photo album"),
+    "TvChannel": QT_TR_NOOP("TV channel"),
+    "TvProgram": QT_TR_NOOP("TV programme"),
+    "Trailer": QT_TR_NOOP("Trailer"),
+    "Person": QT_TR_NOOP("Person")
 }
 
 // What stands in for missing artwork; any other type is a film.
@@ -47,7 +47,7 @@ function label(type) {
     const raw = String(type || "")
     if (raw.length === 0)
         return ""
-    return Object.prototype.hasOwnProperty.call(TYPE_LABELS, raw) ? TYPE_LABELS[raw] : raw
+    return Object.prototype.hasOwnProperty.call(TYPE_LABELS, raw) ? qsTr(TYPE_LABELS[raw]) : raw
 }
 
 function icon(type) {

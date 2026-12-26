@@ -48,7 +48,7 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
         endAttempt();
     if (startIndex < 0 || startIndex >= static_cast<int>(items.size()) || items[size_t(startIndex)].id.isEmpty()
         || !isPlayableItem(items[size_t(startIndex)])) {
-        showErrorToast(QStringLiteral("This item cannot be queued."));
+        showErrorToast(tr("This item cannot be queued."));
         return true;
     }
     QStringList ids;
@@ -141,7 +141,7 @@ bool AppController::enqueueForGroup(const MovieItem& item, bool queueNext)
     if (!inGroup())
         return false;
     if (item.id.isEmpty() || !item.isPlayable()) {
-        setErrorText(QStringLiteral("This item cannot be queued."));
+        setErrorText(tr("This item cannot be queued."));
         return true;
     }
     m_group->requestQueueItems({ item.id }, queueNext);
@@ -326,7 +326,7 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
         .local = true,
         .remoteList = true,
         .run = [this, itemIds, requestedIndex, startTicks, shuffled = mode == QStringLiteral("shuffle")] {
-            const auto generation = lookUp(QStringLiteral("Starting playback…"));
+            const auto generation = lookUp(tr("Starting playback…"));
             Async::runLatest(
                 this, m_catalog->fetchItemsByIds(itemIds), m_playbackLoadGeneration, generation,
                 [this, itemIds, requestedIndex, startTicks, shuffled,
@@ -370,7 +370,7 @@ void AppController::queueRemoteItems(const QStringList& itemIds, bool next)
             if (ordered.empty())
                 showErrorToast(tr("That item isn’t available here."));
             else if (!enqueueItems(ordered, next))
-                showErrorToast(QStringLiteral("This item cannot be queued."));
+                showErrorToast(tr("This item cannot be queued."));
         },
         [this](const std::exception_ptr& error) { showFailure(exceptionMessage(error)); }, "remote queue");
 }

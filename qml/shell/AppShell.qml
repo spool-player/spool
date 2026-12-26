@@ -591,7 +591,7 @@ KeyRouter {
             root.pushRoute("itemDetails", {
                                "itemId": itemId,
                                "itemType": itemType || "Video",
-                               "title": title || "Selected item",
+                               "title": title || qsTr("Selected item"),
                                "returnRoute": root.route
                            })
         }
@@ -1835,7 +1835,7 @@ KeyRouter {
                 ActionButton {
                     id: switchServerButton
                     Layout.alignment: Qt.AlignHCenter
-                    text: "Accounts"
+                    text: qsTr("Accounts")
                     kind: "secondary"
                     onClicked: {
                         startupSplash.dismissed = true
@@ -1910,9 +1910,10 @@ KeyRouter {
             z: 60
             active: root.remoteGroupConfirmationPending
             sourceComponent: ConfirmationDialog {
-                title: "Leave Watch together?"
-                message: "Controlling another device takes you out of your group. Selecting the device does not transfer or start playback."
-                confirmText: "Leave and select device"
+                title: qsTr("Leave Watch together?")
+                message: qsTr(
+                             "Controlling another device takes you out of your group. Selecting the device does not transfer or start playback.")
+                confirmText: qsTr("Leave and select device")
                 onAccepted: {
                     RemoteTargets.confirmLeaveGroup(true)
                     root.focusContent()
@@ -2178,7 +2179,7 @@ KeyRouter {
                 title: {
                     const kind = root.networkConsent.kind
                     if (kind === "lan")
-                        return "Search local network?"
+                        return qsTr("Search local network?")
                     if (kind === "domain")
                         return qsTr("Allow %1 and its servers?").arg(String(root.networkConsent.domain || ""))
                     return qsTr("Allow provider connection?")
@@ -2200,7 +2201,7 @@ KeyRouter {
                                                      "%1 wants permission to connect to this exact origin:\n\n%2\n\nAllow only if you trust this destination.").arg(
                                                      owner).arg(String(consent.origin || ""))
                 }
-                confirmText: root.networkConsent.kind === "lan" ? "Search" : "Allow"
+                confirmText: root.networkConsent.kind === "lan" ? qsTr("Search") : qsTr("Allow")
                 onAccepted: root.resolveNetworkConsent(true)
                 onDismissed: root.resolveNetworkConsent(false)
             }
@@ -2211,9 +2212,9 @@ KeyRouter {
             z: 300
             active: root.startupFailurePending
             sourceComponent: ConfirmationDialog {
-                title: "Unable to start Spool"
+                title: qsTr("Unable to start Spool")
                 message: App.startupError
-                confirmText: "Quit"
+                confirmText: qsTr("Quit")
                 cancelText: ""
                 focusConfirm: true
                 onAccepted: App.quitWithFailure()

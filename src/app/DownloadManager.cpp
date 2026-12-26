@@ -121,7 +121,7 @@ QVariantList DownloadManager::destinationChoices()
 {
     QVariantList choices;
 #if defined(Q_OS_ANDROID)
-    choices.push_back(QVariantMap { { QStringLiteral("label"), QStringLiteral("Internal app storage") },
+    choices.push_back(QVariantMap { { QStringLiteral("label"), tr("Internal app storage") },
         { QStringLiteral("url"), QUrl::fromLocalFile(defaultDestination()) } });
     const QJniObject context = QNativeInterface::QAndroidApplication::context();
     const auto external
@@ -129,7 +129,7 @@ QVariantList DownloadManager::destinationChoices()
     if (external.isValid()) {
         const QString path = external.callObjectMethod("getAbsolutePath", "()Ljava/lang/String;").toString();
         if (!path.isEmpty())
-            choices.push_back(QVariantMap { { QStringLiteral("label"), QStringLiteral("External app storage") },
+            choices.push_back(QVariantMap { { QStringLiteral("label"), tr("External app storage") },
                 { QStringLiteral("url"), QUrl::fromLocalFile(QDir(path).filePath(QStringLiteral("downloads"))) } });
     }
 #endif

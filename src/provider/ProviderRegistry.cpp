@@ -270,7 +270,7 @@ namespace {
     {
         const std::string_view code(error.what());
         if (requiresSignIn(error))
-            return QStringLiteral("Sign in again to use this profile.");
+            return QCoreApplication::translate("ProviderRegistry", "Sign in again to use this profile.");
         if (code == "invalid_pin")
             return QCoreApplication::translate("ProviderRegistry", "That PIN wasn’t accepted. Try again.");
         if (code == "permission_denied")
@@ -282,12 +282,17 @@ namespace {
     // become "Some of this library isn't loading."
     QString catalogueOperationName(const QString& operation)
     {
-        static const QHash<QString, QString> names { { QStringLiteral("libraries"), QStringLiteral("Libraries") },
-            { QStringLiteral("latest"), QStringLiteral("Recently added") },
-            { QStringLiteral("resume"), QStringLiteral("Continue watching") },
-            { QStringLiteral("nextUp"), QCoreApplication::translate("ProviderRegistry", "Next Up") },
-            { QStringLiteral("browse"), QStringLiteral("Browsing") } };
-        return names.value(operation);
+        if (operation == QLatin1String("libraries"))
+            return QCoreApplication::translate("ProviderRegistry", "Libraries");
+        if (operation == QLatin1String("latest"))
+            return QCoreApplication::translate("ProviderRegistry", "Recently added");
+        if (operation == QLatin1String("resume"))
+            return QCoreApplication::translate("ProviderRegistry", "Continue watching");
+        if (operation == QLatin1String("nextUp"))
+            return QCoreApplication::translate("ProviderRegistry", "Next Up");
+        if (operation == QLatin1String("browse"))
+            return QCoreApplication::translate("ProviderRegistry", "Browsing");
+        return {};
     }
 
     // Outcomes that say nothing about the account's health: the request was
@@ -305,13 +310,13 @@ namespace {
     {
         switch (UserErrorFormatter::classify(code)) {
         case UserErrorFormatter::Family::Timeout:
-            return QStringLiteral("the server took too long.");
+            return QCoreApplication::translate("ProviderRegistry", "the server took too long.");
         case UserErrorFormatter::Family::NotFound:
             return QCoreApplication::translate("ProviderRegistry", "the server couldn’t find it.");
         case UserErrorFormatter::Family::Permission:
             return QCoreApplication::translate("ProviderRegistry", "this profile isn’t allowed to see it.");
         case UserErrorFormatter::Family::RateLimited:
-            return QStringLiteral("the server asked Spool to slow down.");
+            return QCoreApplication::translate("ProviderRegistry", "the server asked Spool to slow down.");
         default:
             break;
         }
@@ -320,7 +325,7 @@ namespace {
             || code == QLatin1String("invalid_result") || code == QLatin1String("invalid_media_page")
             || code == QLatin1String("invalid_pagination"))
             return QCoreApplication::translate("ProviderRegistry", "the provider sent something Spool couldn’t read.");
-        return QStringLiteral("the provider reported an error.");
+        return QCoreApplication::translate("ProviderRegistry", "the provider reported an error.");
     }
 
     const QHash<QString, Provider::Capability>& capabilityNames()
@@ -1409,8 +1414,8 @@ QCoro::Task<void> ProviderRegistry::start(
     ProviderModule& module = m_modules[candidate.module];
     if (m_unavailableConfigurations.contains(accountId)
         && (!replacement || !select || candidate.configuration.isEmpty())) {
-        reportProblem(QStringLiteral("Saved configuration for %1 is unavailable. Unlock your credential store "
-                                     "and restart Spool, or sign in again.")
+        reportProblem(tr("Saved configuration for %1 is unavailable. Unlock your credential store "
+                         "and restart Spool, or sign in again.")
                           .arg(candidate.label),
             !select);
         co_return;
@@ -2408,7 +2413,7 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
                 m_expired.insert(sourceId);
                 m_accountErrors.insert(sourceId, activationError(error));
                 if (const ProviderAccount *entry = account(sourceId))
-                    reportProblem(QStringLiteral("Sign in to %1 again").arg(entry->label), true, sourceId);
+                    reportProblem(tr("Sign in to %1 again").arg(entry->label), true, sourceId);
                 emit accountsChanged();
                 transition(sourceId);
             } else if (connectionFailure(error) && !refusedWrite(capability, error)
@@ -2933,16 +2938,14 @@ QVariantList ProviderRegistry::accountIssues(const ProviderAccount& account) con
     const ProviderModule *owner = module(account.module);
     if (m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id)) {
         issues.append(ProviderIssue::make(QStringLiteral("sign_in_required"), QStringLiteral("error"),
-            QStringLiteral("Sign in again to keep watching."), {}, QStringLiteral("signIn")));
+            tr("Sign in again to keep watching."), {}, QStringLiteral("signIn")));
     } else if (owner && owner->failed) {
         issues.append(ProviderIssue::make(QStringLiteral("provider_stopped"), QStringLiteral("error"),
-            QStringLiteral("%1 stopped responding and was turned off.").arg(owner->manifest.name), {},
-            QStringLiteral("retry")));
+            tr("%1 stopped responding and was turned off.").arg(owner->manifest.name), {}, QStringLiteral("retry")));
     } else if (m_failedAccounts.contains(account.id)) {
         const QString reason = m_accountErrors.value(account.id);
         issues.append(ProviderIssue::make(QStringLiteral("connection_failed"), QStringLiteral("error"),
-            reason.isEmpty() ? QStringLiteral("Spool could not reach the server.") : reason, {},
-            QStringLiteral("retry")));
+            reason.isEmpty() ? tr("Spool could not reach the server.") : reason, {}, QStringLiteral("retry")));
     }
     if (const QStringList details = failingOperations(account.id); !details.isEmpty())
         issues.append(ProviderIssue::make(QStringLiteral("libraries_failing"), QStringLiteral("warning"),
@@ -3150,7 +3153,7 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
             [](QVariantMap) {},
             [this, draftId](const std::exception_ptr&) {
                 stop(draftId);
-                reportProblem(QStringLiteral("This provider could not start"));
+                reportProblem(tr("This provider could not start"));
             },
             "provider setup");
     }
@@ -3372,7 +3375,7 @@ QString ProviderRegistry::admit(const Running& draft, const QVariantMap& result,
         const ProviderAccount *target = account(context.value(QStringLiteral("accountId")).toString());
         if (!target || target->module != moduleId || target->key != key
             || target->group != result.value(QStringLiteral("group")).toString()) {
-            reportProblem(QStringLiteral("Sign in as the saved profile on its original server."));
+            reportProblem(tr("Sign in as the saved profile on its original server."));
             return {};
         }
     }
@@ -3380,7 +3383,7 @@ QString ProviderRegistry::admit(const Running& draft, const QVariantMap& result,
         [&](const auto& account) { return account.module == moduleId && account.key == key; });
     // Signing in again keeps working: the account and its credential stay in step.
     if (const QString unsaved = m_database->unsavedReason(); existing == m_accounts.end() && !unsaved.isEmpty()) {
-        reportProblem(QStringLiteral("Account not added. ") + unsaved);
+        reportProblem(tr("Account not added. %1").arg(unsaved));
         return {};
     }
     ProviderAccount candidate = existing == m_accounts.end() ? ProviderAccount {} : *existing;
@@ -3529,7 +3532,7 @@ void ProviderRegistry::useAccount(const QString& accountId)
     if (!chosen || removingAccount(accountId))
         return;
     if (m_expired.contains(accountId)) {
-        reportProblem(QStringLiteral("Sign in to %1 again").arg(chosen->label));
+        reportProblem(tr("Sign in to %1 again").arg(chosen->label));
         emit accountSelectionFinished(accountId, false);
         return;
     }

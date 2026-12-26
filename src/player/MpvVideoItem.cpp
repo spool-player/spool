@@ -440,7 +440,7 @@ namespace {
                 qWarning() << "player: render backend" << backend << "unavailable:" << mpv_error_string(err);
             }
             if (err < 0) {
-                const QString message = QStringLiteral("Failed to initialize video rendering: %1")
+                const QString message = MpvVideoItem::tr("Failed to initialize video rendering: %1")
                                             .arg(QString::fromUtf8(mpv_error_string(err)));
                 m_lifecycle.reportError(message);
                 return;
@@ -643,7 +643,7 @@ namespace {
                 return false;
             m_renderFailed = true;
             const QString message
-                = QStringLiteral("Video rendering failed on %1: %2")
+                = MpvVideoItem::tr("Video rendering failed on %1: %2")
                       .arg(QString::fromLatin1(graphicsApiName()), QString::fromUtf8(mpv_error_string(err)));
             m_lifecycle.reportError(message);
             return false;
@@ -807,7 +807,7 @@ namespace {
                 qWarning() << "player: render backend" << backend << "unavailable:" << mpv_error_string(err);
             }
             if (err < 0) {
-                const QString message = QStringLiteral("Failed to initialize video rendering: %1")
+                const QString message = MpvVideoItem::tr("Failed to initialize video rendering: %1")
                                             .arg(QString::fromUtf8(mpv_error_string(err)));
                 m_lifecycle.reportError(message);
                 return;

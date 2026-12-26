@@ -1206,6 +1206,7 @@ QVariantList settingSchemaModel()
         QVariantMap row { { QStringLiteral("key"), QLatin1String(spec.key) },
             { QStringLiteral("source"), spec.persisted ? QStringLiteral("settings") : QStringLiteral("page") },
             { QStringLiteral("group"), QLatin1String(spec.group) },
+            { QStringLiteral("groupLabel"), settingText(spec.group) },
             { QStringLiteral("categoryId"), QLatin1String(spec.categoryId) },
             { QStringLiteral("searchKeywords"), QLatin1String(spec.searchKeywords) },
             { QStringLiteral("destinationKey"), QLatin1String(spec.destinationKey) },

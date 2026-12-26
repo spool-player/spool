@@ -5,6 +5,7 @@ extern "C" {
 }
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QLocale>
 #include <QVariantMap>
 
@@ -166,13 +167,15 @@ namespace {
         const QString& language, const QString& title, QString codec, bool forced, bool external, qsizetype number)
     {
         codec = prettySubtitleCodec(std::move(codec));
-        QString label = language.isEmpty() ? QStringLiteral("Subtitle %1").arg(number) : language;
+        QString label = language.isEmpty()
+            ? QCoreApplication::translate("PlaybackTrackParser", "Subtitle %1").arg(number)
+            : language;
         if (!title.isEmpty() && title.compare(language, Qt::CaseInsensitive) != 0)
             label += QStringLiteral(" (%1)").arg(title);
         if (forced && !title.contains(QStringLiteral("forced"), Qt::CaseInsensitive))
-            label += QStringLiteral(" (Forced)");
+            label = QCoreApplication::translate("PlaybackTrackParser", "%1 (Forced)").arg(label);
         if (external)
-            label += QStringLiteral(" (External)");
+            label = QCoreApplication::translate("PlaybackTrackParser", "%1 (External)").arg(label);
         if (!codec.isEmpty())
             label += QStringLiteral(" - %1").arg(codec);
         return label;
@@ -181,15 +184,16 @@ namespace {
     QString audioLabel(
         const QString& language, const QString& title, const QString& codec, int channels, qsizetype number)
     {
-        QString label = language.isEmpty() ? QStringLiteral("Audio %1").arg(number) : language;
+        QString label = language.isEmpty() ? QCoreApplication::translate("PlaybackTrackParser", "Audio %1").arg(number)
+                                           : language;
         if (!title.isEmpty() && title.compare(language, Qt::CaseInsensitive) != 0)
             label += QStringLiteral(" (%1)").arg(title);
 
         QStringList tail;
         if (channels > 0) {
-            tail.push_back(channels == 1 ? QStringLiteral("Mono")
-                    : channels == 2      ? QStringLiteral("Stereo")
-                                         : QStringLiteral("%1ch").arg(channels));
+            tail.push_back(channels == 1 ? QCoreApplication::translate("PlaybackTrackParser", "Mono")
+                    : channels == 2      ? QCoreApplication::translate("PlaybackTrackParser", "Stereo")
+                                         : QCoreApplication::translate("PlaybackTrackParser", "%1ch").arg(channels));
         }
         if (!codec.isEmpty())
             tail.push_back(codec.toUpper());
@@ -492,7 +496,7 @@ QVariantList PlaybackTrackParser::parseChapters(const mpv_node *node)
         const mpv_node *chapter = &list->values[i];
         QString title = nodeString(mapValue(chapter, "title"));
         if (title.isEmpty())
-            title = QStringLiteral("Chapter %1").arg(i + 1);
+            title = QCoreApplication::translate("PlaybackTrackParser", "Chapter %1").arg(i + 1);
 
         QVariantMap entry;
         entry.insert(QStringLiteral("title"), title);

@@ -219,7 +219,7 @@ LocalProvider::LocalProvider(
     }
     m_libraryName = downloads ? QStringLiteral("Downloads")
         : m_roots.size() == 1 ? QDir(m_roots.front()).dirName()
-                              : QStringLiteral("Local files");
+                              : tr("Local files");
     m_rescanTimer.setSingleShot(true);
     m_rescanTimer.setInterval(200);
     connect(&m_rescanTimer, &QTimer::timeout, this, [this] { startScan(false); });
@@ -297,7 +297,7 @@ void LocalProvider::saved(const QJsonObject& failed)
     if (StorageSpace::isFull(m_stateRoot))
         emit toastRequested(StorageSpace::FullNotice, true);
     else
-        emit errorOccurred(QStringLiteral("Could not save local playback progress."));
+        emit errorOccurred(tr("Could not save local playback progress."));
 }
 
 QString LocalProvider::id() const
@@ -307,7 +307,7 @@ QString LocalProvider::id() const
 
 QString LocalProvider::displayName() const
 {
-    return QStringLiteral("Local files");
+    return tr("Local files");
 }
 
 Provider::Capabilities LocalProvider::capabilities() const
@@ -920,9 +920,9 @@ QCoro::Task<QVariantMap> LocalProvider::fetchLibraryFilterOptions(QString librar
                                     QStringLiteral("filters:IsResumable") } },
         { QStringLiteral("years"), yearOptions },
         { QStringLiteral("itemTypes"),
-            QVariantList { QVariantMap { { QStringLiteral("label"), QStringLiteral("Video") },
+            QVariantList { QVariantMap { { QStringLiteral("label"), tr("Video") },
                                { QStringLiteral("value"), QStringLiteral("Video") } },
-                QVariantMap { { QStringLiteral("label"), QStringLiteral("Audio") },
+                QVariantMap { { QStringLiteral("label"), tr("Audio") },
                     { QStringLiteral("value"), QStringLiteral("Audio") } } } } };
 }
 

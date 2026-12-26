@@ -449,7 +449,7 @@ FocusScope {
                         })
         values.push({
                         "action": "speed",
-                        "label": "Playback speed"
+                        "label": qsTr("Playback speed")
                     })
         if (canSeek && !liveStream)
             values.push({
@@ -471,7 +471,7 @@ FocusScope {
         if (ProviderCapabilities.streamQuality)
             values.push({
                             "action": "quality",
-                            "label": "Quality"
+                            "label": qsTr("Quality")
                         })
         if (App.playbackAlternates.length > 1)
             values.push({
@@ -480,7 +480,7 @@ FocusScope {
                         })
         values.push({
                         "action": "repeat",
-                        "label": "Repeat"
+                        "label": qsTr("Repeat")
                     })
         if (shuffleAvailable) {
             values.push({
@@ -490,7 +490,7 @@ FocusScope {
         }
         values.push({
                         "action": "sleep",
-                        "label": "Sleep timer",
+                        "label": qsTr("Sleep timer"),
                         "enabled": !syncPlayActive
                     })
         if (!audioOnly && hasPlayer && player.pictureModeAvailable)
@@ -506,24 +506,24 @@ FocusScope {
         if (!audioOnly)
             values.push({
                             "action": "subtitleSettings",
-                            "label": "Subtitle settings"
+                            "label": qsTr("Subtitle settings")
                         }, {
                             "action": "subtitleSync",
-                            "label": "Subtitle sync"
+                            "label": qsTr("Subtitle sync")
                         })
         values.push({
                         "action": "audioSync",
-                        "label": "Audio sync"
+                        "label": qsTr("Audio sync")
                     })
         if (!audioOnly && Settings.nightModeAvailable)
             values.push({
                             "action": "nightMode",
-                            "label": nightModeEnabled ? "Disable night mode" : "Enable night mode"
+                            "label": nightModeEnabled ? qsTr("Disable night mode") : qsTr("Enable night mode")
                         })
         values.push({
                         "action": "stats",
-                        "label": hasPlayer && player.debugOsdVisible ? "Hide performance stats" :
-                                                                       "Show performance stats"
+                        "label": hasPlayer && player.debugOsdVisible ? qsTr("Hide performance stats") : qsTr(
+                                                                           "Show performance stats")
                     })
         return values
     }
@@ -568,15 +568,15 @@ FocusScope {
         if (menuKind === "repeat")
             return [
                         {
-                            "label": "Off",
+                            "label": qsTr("Off"),
                             "mode": "RepeatNone"
                         },
                         {
-                            "label": "Repeat queue",
+                            "label": qsTr("Repeat queue"),
                             "mode": "RepeatAll"
                         },
                         {
-                            "label": "Repeat current item",
+                            "label": qsTr("Repeat current item"),
                             "mode": "RepeatOne"
                         }
                     ]
@@ -652,36 +652,37 @@ FocusScope {
 
     function actionTooltip(action) {
         if (action === "prevQueue")
-            return audioOnly ? "Previous track" : playlistQueue ? "Play previous item" : "Play previous episode"
+            return audioOnly ? qsTr("Previous track") : playlistQueue ? qsTr("Play previous item") : qsTr(
+                                                                            "Play previous episode")
         if (action === "nextQueue")
-            return audioOnly ? "Next track" : playlistQueue ? "Play next item" : "Play next episode"
+            return audioOnly ? qsTr("Next track") : playlistQueue ? qsTr("Play next item") : qsTr("Play next episode")
         if (action === "back")
-            return "Back 10 seconds"
+            return qsTr("Back 10 seconds")
         if (action === "forward")
-            return "Forward 10 seconds"
+            return qsTr("Forward 10 seconds")
         if (action === "pause" && syncPlayWaiting)
             return qsTr("Waiting for the group")
         if (action === "pause")
-            return hasPlayer && player.paused ? "Resume" : "Pause"
+            return hasPlayer && player.paused ? qsTr("Resume") : qsTr("Pause")
         if (action === "prevChapter")
-            return "Previous chapter"
+            return qsTr("Previous chapter")
         if (action === "nextChapter")
-            return "Next chapter"
+            return qsTr("Next chapter")
         if (action === "guide")
             return qsTr("Guide")
         if (action === "subtitles")
-            return "Subtitles"
+            return qsTr("Subtitles")
         if (action === "audio")
-            return "Audio track"
+            return qsTr("Audio track")
         if (action === "queue")
-            return "Play queue"
+            return qsTr("Play queue")
         if (action === "chapters")
-            return "Chapters"
+            return qsTr("Chapters")
         if (action === "syncplay")
             return qsTr("Watch together")
         if (action === "fullscreen")
-            return NativeWindow.fullScreen ? "Exit fullscreen" : "Fullscreen"
-        return "Playback settings"
+            return NativeWindow.fullScreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
+        return qsTr("Playback settings")
     }
 
     function clampSeconds(seconds) {
@@ -892,23 +893,24 @@ FocusScope {
         if (menuKind === "secondary")
             return qsTr("Second subtitle")
         if (menuKind === "subtitles")
-            return "Subtitles"
+            return qsTr("Subtitles")
         if (menuKind === "audio")
-            return "Audio"
+            return qsTr("Audio")
         if (menuKind === "quality")
-            return "Quality"
+            return qsTr("Quality")
         if (menuKind === "source")
             return qsTr("Account")
         if (menuKind === "repeat")
-            return "Repeat"
+            return qsTr("Repeat")
         if (menuKind === "sleep")
-            return "Sleep timer"
-        return "Playback settings"
+            return qsTr("Sleep timer")
+        return qsTr("Playback settings")
     }
 
     function menuPlaceholder() {
-        return menuKind === "subtitles" ? "No subtitles available" : menuKind === "audio" ? "No audio tracks available" :
-                                                                                            "No items available"
+        return menuKind === "subtitles" ? qsTr("No subtitles available") : menuKind === "audio" ? qsTr(
+                                                                                                      "No audio tracks available") :
+                                                                                                  qsTr("No items available")
     }
 
     function menuLabel(item) {
@@ -958,7 +960,8 @@ FocusScope {
         if (action === "mute")
             return hasPlayer && player.muted ? qsTr("On") : qsTr("Off")
         if (action === "repeat")
-            return repeatMode === "RepeatAll" ? "Queue" : repeatMode === "RepeatOne" ? "Current item" : "Off"
+            return repeatMode === "RepeatAll" ? qsTr("Queue") : repeatMode === "RepeatOne" ? qsTr("Current item") : qsTr(
+                                                                                                 "Off")
         if (action === "shuffle")
             return playQueue && playQueue.shuffled ? qsTr("On") : qsTr("Off")
         if (action === "sleep" || (menuKind === "sleep" && index === 0 && App.sleepTimerMode !== "off")) {
@@ -967,8 +970,8 @@ FocusScope {
             if (App.sleepTimerMode === "afterCurrent")
                 return qsTr("End of this item")
             if (App.sleepTimerMode === "timed")
-                return formatClock(App.sleepTimerRemainingSeconds) + " remaining"
-            return "Off"
+                return qsTr("%1 remaining").arg(formatClock(App.sleepTimerRemainingSeconds))
+            return qsTr("Off")
         }
         return ""
     }

@@ -45,7 +45,7 @@ FocusScope {
             Providers.accounts
         return {
             "key": "libraries",
-            "title": "Libraries",
+            "title": qsTr("Libraries"),
             "model": Home.libraries,
             "kind": "library",
             "moveItem": (from, to) => Home.libraries.moveLibrary(from, to),
@@ -325,7 +325,7 @@ FocusScope {
         RowLayout {
             Layout.fillWidth: true
             AppText {
-                text: "Home"
+                text: qsTr("Home")
                 font.pixelSize: Metrics.titleSizePx
                 Layout.fillWidth: true
             }
@@ -339,7 +339,7 @@ FocusScope {
                     color: Theme.textMuted
                 }
                 SecondaryText {
-                    text: "Loading more…"
+                    text: qsTr("Loading more…")
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
                 }
@@ -374,7 +374,7 @@ FocusScope {
             }
             ActionButton {
                 id: accountsButton
-                text: "Accounts"
+                text: qsTr("Accounts")
                 onClicked: if (root.shell)
                                root.shell.pushRoute("accounts")
             }
@@ -394,7 +394,7 @@ FocusScope {
             color: Theme.textMuted
         }
         SecondaryText {
-            text: "Loading your libraries…"
+            text: qsTr("Loading your libraries…")
             color: Theme.textMuted
             font.pixelSize: Metrics.bodySizePx
         }

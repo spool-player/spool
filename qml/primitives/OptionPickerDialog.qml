@@ -6,7 +6,7 @@ import "../theme"
 FocusScope {
     id: root
 
-    property string title: "Choose an option"
+    property string title: qsTr("Choose an option")
     property var options: []
     property int currentIndex: 0
     property Item anchorItem: null

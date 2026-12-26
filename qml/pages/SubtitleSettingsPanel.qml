@@ -104,8 +104,8 @@ FocusScope {
                              "section": false,
                              "spec": {
                                  "key": "action/toggleAdvanced",
-                                 "title": "Advanced",
-                                 "description": "Font, outline, image subtitles, and HDR",
+                                 "title": qsTr("Advanced"),
+                                 "description": qsTr("Font, outline, image subtitles, and HDR"),
                                  "type": "submenu"
                              }
                          })
@@ -498,7 +498,7 @@ FocusScope {
             anchors.right: closeButton.visible ? closeButton.left : parent.right
             anchors.rightMargin: Metrics.scaled(12)
             anchors.verticalCenter: parent.verticalCenter
-            text: "Subtitle appearance"
+            text: qsTr("Subtitle appearance")
             font.pixelSize: Metrics.titleSizePx
             font.weight: Font.DemiBold
             maximumLineCount: 1
@@ -515,7 +515,7 @@ FocusScope {
             focusPolicy: Qt.NoFocus
             chromeless: true
             iconName: "close"
-            accessibleName: "Close subtitle appearance"
+            accessibleName: qsTr("Close subtitle appearance")
             onClicked: root.requestClose()
         }
     }
@@ -648,7 +648,7 @@ FocusScope {
             rowFocus: parent ? parent.rowCurrent : false
             title: spec ? spec.title : ""
             description: spec ? spec.description : ""
-            valueText: isSubmenu ? "" : "Reset"
+            valueText: isSubmenu ? "" : qsTr("Reset")
             valueTextVisible: !isSubmenu
             trailing: [
                 MaterialIcon {
@@ -763,9 +763,9 @@ FocusScope {
         active: root.resetVisible
         z: 200
         sourceComponent: ConfirmationDialog {
-            title: "Reset subtitle appearance?"
+            title: qsTr("Reset subtitle appearance?")
             message: qsTr("Font, colour, size, position, and HDR settings all go back to their defaults.")
-            confirmText: "Reset"
+            confirmText: qsTr("Reset")
             destructive: true
             onAccepted: root.confirmReset()
             onDismissed: {
@@ -782,7 +782,7 @@ FocusScope {
         sourceComponent: OptionPickerDialog {
             visible: true
             anchorItem: root.choiceAnchor
-            title: root.choiceRow ? root.choiceRow.title : "Choose an option"
+            title: root.choiceRow ? root.choiceRow.title : qsTr("Choose an option")
             options: root.choiceRow ? root.choiceLabels(root.choiceRow) : []
             currentIndex: root.choiceRow ? root.currentChoice(root.choiceRow) : 0
             onSelected: index => {

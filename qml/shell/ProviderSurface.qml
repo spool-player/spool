@@ -132,7 +132,7 @@ FocusScope {
                 visible: frame.showCloseButton
                 anchors.verticalCenter: parent.verticalCenter
                 iconName: root.overlay ? "close" : "arrow_back"
-                accessibleName: root.overlay ? "Close" : "Back"
+                accessibleName: root.overlay ? qsTr("Close") : qsTr("Back")
                 onClicked: root.back()
             }
 

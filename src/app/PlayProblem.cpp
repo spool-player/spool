@@ -75,10 +75,13 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
                 "PlayProblem", "The group plays from another server, so %1 can’t play this for it.")
                 .arg(source));
     if (code == QLatin1String("setup_required"))
-        return own(code, QStringLiteral("%1 needs more setup before it can play this.").arg(source), {},
+        return own(code,
+            QCoreApplication::translate("PlayProblem", "%1 needs more setup before it can play this.").arg(source), {},
             account.hasSettings ? QStringLiteral("settings") : QString());
     if (code == QLatin1String("stream_broken"))
-        return own(code, QStringLiteral("The stream from %1 stopped coming through.").arg(source), {}, {}, true);
+        return own(code,
+            QCoreApplication::translate("PlayProblem", "The stream from %1 stopped coming through.").arg(source), {},
+            {}, true);
 
     // Whatever words the source used, read the way a toast would read them.
     const bool printable = printableCode(code);
@@ -89,7 +92,8 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
                                                                     : UserErrorFormatter::classify(code);
     switch (family) {
     case Family::SignIn:
-        return own(named("sign_in_required"), QStringLiteral("%1 needs you to sign in again.").arg(source), {},
+        return own(named("sign_in_required"),
+            QCoreApplication::translate("PlayProblem", "%1 needs you to sign in again.").arg(source), {},
             QStringLiteral("signIn"));
     case Family::Permission:
         // Signing in again cannot grant access, and trying again changes nothing.
@@ -102,8 +106,10 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
         // The viewer refused the server the stream is on, or its account may
         // not use it; asking again can be answered differently.
         return own(named("origin_denied"),
-            QStringLiteral("Spool was not allowed to connect to the server %1 plays this from.").arg(source), {}, {},
-            true);
+            QCoreApplication::translate(
+                "PlayProblem", "Spool was not allowed to connect to the server %1 plays this from.")
+                .arg(source),
+            {}, {}, true);
     case Family::Certificate:
         return own(QStringLiteral("certificate_failed"),
             QCoreApplication::translate(
@@ -112,24 +118,31 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
             {}, {}, true);
     case Family::Timeout:
         return own(QStringLiteral("timeout"),
-            QStringLiteral("%1 took too long to respond. Check your connection and try again.").arg(source), {}, {},
-            true);
+            QCoreApplication::translate(
+                "PlayProblem", "%1 took too long to respond. Check your connection and try again.")
+                .arg(source),
+            {}, {}, true);
     case Family::Unreachable:
         return own(QStringLiteral("unreachable"),
-            QStringLiteral("Spool could not reach %1. Check your connection and try again.").arg(source), {}, {}, true);
+            QCoreApplication::translate("PlayProblem", "Spool could not reach %1. Check your connection and try again.")
+                .arg(source),
+            {}, {}, true);
     case Family::BadRequest:
         return own(named("bad_request"),
-            QStringLiteral("%1 could not accept this request. Check your choices and try again.").arg(source), {}, {},
-            true);
+            QCoreApplication::translate(
+                "PlayProblem", "%1 could not accept this request. Check your choices and try again.")
+                .arg(source),
+            {}, {}, true);
     case Family::Media:
-        return own(
-            named("media_failed"), QStringLiteral("Spool could not play the file %1 sent.").arg(source), {}, {}, true);
+        return own(named("media_failed"),
+            QCoreApplication::translate("PlayProblem", "Spool could not play the file %1 sent.").arg(source), {}, {},
+            true);
     default:
         break;
     }
     QStringList details;
     if (printable)
-        details << QStringLiteral("Reason code: %1").arg(code);
+        details << QCoreApplication::translate("PlayProblem", "Reason code: %1").arg(code);
     else if (UserErrorFormatter::readable(code))
         // What the toast would have said: the source's own sentence.
         details << code;

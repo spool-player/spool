@@ -183,9 +183,9 @@ OverlayDialog {
     // "12 episodes · 2 already in Downloads · about 14.2 GB · 31.0 GB free"
     function episodesText() {
         if (episodes.loading)
-            return "Counting episodes…"
+            return qsTr("Counting episodes…")
         if (episodes.failed)
-            return "Spool could not list these episodes. Check the connection and try again."
+            return qsTr("Spool could not list these episodes. Check the connection and try again.")
         const total = Number(episodes.total)
         const present = Number(episodes.present)
         const bytes = Number(episodes.bytes)
@@ -220,7 +220,7 @@ OverlayDialog {
             return DownloadStatus.waiting(job)
         switch (job.state) {
         case "queued":
-            return DownloadStatus.waiting(job) || "Waiting"
+            return DownloadStatus.waiting(job) || qsTr("Waiting")
         case "paused":
             return Number(job.total) > 0 ? qsTr("Paused · %1 of %2").arg(received).arg(Format.bytes(job.total)) : qsTr(
                                                "Paused · %1 received").arg(received)
@@ -450,7 +450,7 @@ OverlayDialog {
             objectName: "closeDownloadsSheet"
             visible: root.sheet
             iconName: "close"
-            accessibleName: root.editingDestination ? "Done" : "Close"
+            accessibleName: root.editingDestination ? qsTr("Done") : qsTr("Close")
             chromeless: true
             onClicked: root.back()
         }
@@ -460,15 +460,18 @@ OverlayDialog {
         objectName: "downloadsSummary"
         Layout.fillWidth: true
         visible: text.length > 0
-        text: root.editingDestination ? Platform.isWebOS
-                                        ? "Choose a folder on a USB drive, such as /media/usb/Spool. Avoid the TV's own storage and check free space. Changes apply only to new downloads." :
-                                          "Folder changes apply only to new downloads. Existing files stay where they are." :
-                                          !root.downloads.enabled
-                                          ? "Downloads are off. Enable Allow downloads in Settings → Downloads to save new files. Existing files remain available offline." :
-                                            root.selecting ? root.severalEpisodes ? root.episodesText() :
-                                                                                    "Choose the version to save. Converted versions are prepared by your server." :
-                                                                                    root.listingAll && root.jobs.length
-                                                                                    > 0 ? root.summary() : ""
+        text: root.editingDestination ? Platform.isWebOS ? qsTr(
+                                                               "Choose a folder on a USB drive, such as /media/usb/Spool. Avoid the TV's own storage and check free space. Changes apply only to new downloads.") :
+                                                           qsTr("Folder changes apply only to new downloads. Existing files stay where they are.") :
+                                                           !root.downloads.enabled ? qsTr(
+                                                                                         "Downloads are off. Enable Allow downloads in Settings → Downloads to save new files. Existing files remain available offline.") :
+                                                                                     root.selecting
+                                                                                     ? root.severalEpisodes
+                                                                                       ? root.episodesText() : qsTr(
+                                                                                             "Choose the version to save. Converted versions are prepared by your server.") :
+                                                                                         root.listingAll
+                                                                                         && root.jobs.length > 0
+                                                                                         ? root.summary() : ""
         color: root.tooLarge ? Theme.errorText : Theme.textSecondary
         wrapMode: Text.WordWrap
     }
@@ -513,7 +516,7 @@ OverlayDialog {
     Note {
         Layout.fillWidth: true
         visible: root.downloads.mobile && !root.downloads.canChooseFolder
-        text: "Stored in Spool on this device."
+        text: qsTr("Stored in Spool on this device.")
         wrapMode: Text.WordWrap
     }
 
@@ -525,13 +528,13 @@ OverlayDialog {
             id: chooseFolderButton
             // As in OptionPickerDialog.
             readonly property bool activatesOnRelease: true
-            text: "Choose folder…"
+            text: qsTr("Choose folder…")
             iconName: "folder"
             onClicked: root.chooseDestination()
         }
         ActionButton {
             id: resetFolderButton
-            text: "Use default folder"
+            text: qsTr("Use default folder")
             onClicked: root.downloads.resetDestination()
         }
     }
@@ -540,7 +543,7 @@ OverlayDialog {
         id: folderPath
         Layout.fillWidth: true
         visible: root.folderControls && root.destinationExpanded && Platform.isWebOS
-        label: "Download folder path"
+        label: qsTr("Download folder path")
         placeholderText: "/media/usb/Spool"
         text: root.downloads.destination
         inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
@@ -550,7 +553,7 @@ OverlayDialog {
     ActionButton {
         id: saveFolderButton
         visible: folderPath.visible
-        text: "Use this folder"
+        text: qsTr("Use this folder")
         enabled: !!folderPath.text.trim()
         onClicked: root.savePath()
     }
@@ -570,7 +573,7 @@ OverlayDialog {
     Note {
         Layout.fillWidth: true
         visible: root.destinationExpanded && root.downloads.mobile
-        text: "Folder changes apply only to new downloads. App storage is removed when you uninstall Spool."
+        text: qsTr("Folder changes apply only to new downloads. App storage is removed when you uninstall Spool.")
         wrapMode: Text.WordWrap
     }
 
@@ -619,8 +622,8 @@ OverlayDialog {
             section: job && modelData.section === true
             label: root.folderBrowsing || root.selecting ? String(modelData.label) : String(headed && modelData.titleInSeries
                                                                                             || modelData.title)
-            detail: root.folderBrowsing ? "" : root.selecting ? modelData.mode === "original" ? "Original file" :
-                                                                                                "Converted by server" :
+            detail: root.folderBrowsing ? "" : root.selecting ? modelData.mode === "original" ? qsTr("Original file") : qsTr(
+                                                                                                    "Converted by server") :
                                                                                                 root.statusText(
                                                                                                     modelData)
             detailLines: job ? 3 : 1
@@ -681,7 +684,7 @@ OverlayDialog {
                 visible: downloadRow.active && !downloadRow.unknown
                 Accessible.role: Accessible.ProgressBar
                 Accessible.name: root.statusText(downloadRow.modelData)
-                Accessible.description: "Download progress"
+                Accessible.description: qsTr("Download progress")
                 Rectangle {
                     width: parent.width * Math.max(0, Math.min(1, Number(downloadRow.modelData.received) / Math.max(1, Number(
                                                                                                                         downloadRow.modelData.total))))
@@ -721,9 +724,9 @@ OverlayDialog {
         objectName: "downloadsEmptyNote"
         Layout.fillWidth: true
         visible: !root.editingDestination && list.count === 0 && !root.severalEpisodes
-        text: root.selecting ? "No download versions are available for this item." : root.downloads.lostNotice || (
+        text: root.selecting ? qsTr("No download versions are available for this item.") : root.downloads.lostNotice || (
                                    root.downloads.elsewhere ? qsTr("Downloads are managed in your other Spool window.") :
-                                                              "Nothing downloaded yet. Open a film or an episode and press Download.")
+                                                              qsTr("Nothing downloaded yet. Open a film or an episode and press Download."))
         wrapMode: Text.WordWrap
     }
 
@@ -761,7 +764,7 @@ OverlayDialog {
         ActionButton {
             id: chooseVersionButton
             visible: root.downloads.enabled && root.listing && !!root.itemId && root.selectedJob.state === "failed"
-            text: "Choose another version"
+            text: qsTr("Choose another version")
             onClicked: root.choosingAgain = true
         }
         JobButton {
@@ -781,28 +784,28 @@ OverlayDialog {
             id: cancelAllButton
             objectName: "cancelAllDownloadsButton"
             visible: root.listingAll && root.unfinishedJobs.length > 1
-            text: "Cancel all"
+            text: qsTr("Cancel all")
             onClicked: root.confirm("cancelAll", null)
         }
         ActionButton {
             id: removeEndedButton
             objectName: "removeFailedDownloadsButton"
             visible: root.listingAll && root.endedCount > 0
-            text: "Remove failed"
+            text: qsTr("Remove failed")
             onClicked: root.confirm("removeEnded", null)
         }
         ActionButton {
             id: openFolderButton
             objectName: "openDownloadFolderButton"
             visible: root.offersFolder
-            text: "Open folder"
+            text: qsTr("Open folder")
             onClicked: Qt.openUrlExternally(root.folderUrl(root.downloads.destination))
         }
         ActionButton {
             id: closeButton
             objectName: "closeDownloadsButton"
             visible: !root.sheet
-            text: root.editingDestination ? "Done" : "Close"
+            text: root.editingDestination ? qsTr("Done") : qsTr("Close")
             onClicked: {
                 if (root.editingDestination) {
                     root.destinationExpanded = false
@@ -816,7 +819,7 @@ OverlayDialog {
     component JobButton: ActionButton {
         required property string action
         visible: !root.rowMenus && root.offered.includes(action)
-        text: DownloadStatus.actions[action].label
+        text: DownloadStatus.actionInfo(action).label
         onClicked: root.act(action, root.selectedJob)
     }
 
@@ -846,7 +849,7 @@ OverlayDialog {
         active: false
         source: active ? Qt.resolvedUrl("../pages/DesktopFolderDialog.qml") : ""
         onLoaded: {
-            item.title = "Choose download folder"
+            item.title = qsTr("Choose download folder")
             item.open()
         }
     }
@@ -895,13 +898,13 @@ OverlayDialog {
                                                                                                                      " ") : loss
                                                                                                                  || qsTr("Nothing has been downloaded yet.")
             confirmText: ({
-                              "cancel": "Cancel download",
-                              "delete": "Delete file",
-                              "remove": "Remove",
-                              "cancelAll": "Cancel all",
-                              "removeEnded": "Remove"
+                              "cancel": qsTr("Cancel download"),
+                              "delete": qsTr("Delete file"),
+                              "remove": qsTr("Remove"),
+                              "cancelAll": qsTr("Cancel all"),
+                              "removeEnded": qsTr("Remove")
                           })[question] || ""
-            cancelText: question === "cancel" || question === "cancelAll" ? "Keep downloading" : "Cancel"
+            cancelText: question === "cancel" || question === "cancelAll" ? qsTr("Keep downloading") : qsTr("Cancel")
             destructive: true
             onAccepted: {
                 const id = String(root.confirmedJob.id || "")

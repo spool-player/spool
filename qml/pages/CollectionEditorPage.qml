@@ -20,24 +20,24 @@ FocusScope {
         if (CollectionEditing.movable) {
             result.push({
                             id: "top",
-                            label: "Move to top",
+                            label: qsTr("Move to top"),
                             icon: "vertical_align_top"
                         })
             result.push({
                             id: "bottom",
-                            label: "Move to bottom",
+                            label: qsTr("Move to bottom"),
                             icon: "vertical_align_bottom"
                         })
         }
         if (CollectionEditing.removable)
             result.push({
                             id: "remove",
-                            label: "Remove",
+                            label: qsTr("Remove"),
                             icon: "remove_circle_outline"
                         })
         result.push({
                         id: "refresh",
-                        label: "Refresh",
+                        label: qsTr("Refresh"),
                         icon: "refresh"
                     })
         return result

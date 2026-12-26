@@ -188,7 +188,7 @@ FocusScope {
                 focusPolicy: Qt.NoFocus
                 chromeless: true
                 iconName: "arrow_back"
-                accessibleName: "Back"
+                accessibleName: qsTr("Back")
                 onClicked: root.pop()
             }
 
@@ -234,8 +234,8 @@ FocusScope {
             rowActions: root.showingDestinations ? [] : root.rowActions
             rowTitle: root.showingDestinations ? (item, index) => String((item && item.title) || "") : null
             rowIcon: root.showingDestinations ? (item, index) => String((item && item.icon) || "") : null
-            emptyTitle: root.showingDestinations ? "Nothing to browse" : "Nothing here"
-            emptyDetail: root.showingDestinations ? "Your libraries have not loaded yet." : ""
+            emptyTitle: root.showingDestinations ? qsTr("Nothing to browse") : qsTr("Nothing here")
+            emptyDetail: root.showingDestinations ? qsTr("Your libraries have not loaded yet.") : ""
             focus: true
 
             onEdgeUp: root.dismissed()

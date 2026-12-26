@@ -21,12 +21,12 @@ FocusScope {
     }
     function save() {
         if (!folders.length) {
-            error = "Choose at least one folder. Nothing is added automatically."
+            error = qsTr("Choose at least one folder. Nothing is added automatically.")
             return
         }
         provider.complete({
                               account: "local-library",
-                              label: "Local files",
+                              label: qsTr("Local files"),
                               configuration: {
                                   folders: folders
                               }
@@ -46,13 +46,14 @@ FocusScope {
         width: Math.min(parent.width - Metrics.pageMarginPx * 2, Metrics.scaled(720))
         spacing: Metrics.scaled(12)
         AppText {
-            text: "Local files"
+            text: qsTr("Local files")
             font.pixelSize: Metrics.titleSizePx
             font.weight: Font.DemiBold
         }
         SecondaryText {
             Layout.fillWidth: true
-            text: "Choose the folders to combine into one library. Subfolders are included; overlapping folders do not duplicate files. Changes are detected automatically."
+            text: qsTr(
+                      "Choose the folders to combine into one library. Subfolders are included; overlapping folders do not duplicate files. Changes are detected automatically.")
             wrapMode: Text.WordWrap
         }
         ListView {
@@ -70,7 +71,7 @@ FocusScope {
                     elide: Text.ElideMiddle
                 }
                 ActionButton {
-                    text: "Remove"
+                    text: qsTr("Remove")
                     kind: "flat"
                     onClicked: root.folders = root.folders.filter((_, i) => i !== index)
                 }
@@ -79,17 +80,17 @@ FocusScope {
         TextFieldRow {
             id: path
             Layout.fillWidth: true
-            label: "Folder path"
+            label: qsTr("Folder path")
             onAccepted: root.addFolder(text)
         }
         RowLayout {
             ActionButton {
-                text: "Add folder"
+                text: qsTr("Add folder")
                 enabled: path.text.trim().length > 0
                 onClicked: root.addFolder(path.text)
             }
             ActionButton {
-                text: "Browse…"
+                text: qsTr("Browse…")
                 onClicked: folderDialog.active = true
             }
         }
@@ -102,7 +103,8 @@ FocusScope {
         }
         ActionButton {
             Layout.fillWidth: true
-            text: root.provider && root.provider.role === "settings" ? "Save folders and rescan" : "Add library"
+            text: root.provider && root.provider.role === "settings" ? qsTr("Save folders and rescan") : qsTr(
+                                                                           "Add library")
             kind: "primary"
             onClicked: root.save()
         }
@@ -112,7 +114,7 @@ FocusScope {
         active: false
         source: "DesktopFolderDialog.qml"
         onLoaded: {
-            item.title = "Choose a media folder"
+            item.title = qsTr("Choose a media folder")
             item.open()
         }
         Connections {

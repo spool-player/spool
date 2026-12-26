@@ -740,4 +740,62 @@
         <translation>License and corresponding source</translation>
     </message>
 </context>
+<context>
+    <name>SourceActions</name>
+    <message numerus="yes">
+        <source>Remove %1 and its %n profiles from Spool on this device? %2</source>
+        <translation>
+            <numerusform>Remove %1 and its %n profile from Spool on this device? %2</numerusform>
+            <numerusform>Remove %1 and its %n profiles from Spool on this device? %2</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Remove %1 and its %n accounts from Spool on this device? %2</source>
+        <translation>
+            <numerusform>Remove %1 and its %n account from Spool on this device? %2</numerusform>
+            <numerusform>Remove %1 and its %n accounts from Spool on this device? %2</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Remove %1 from Spool on this device? This signs out %n accounts. %2</source>
+        <translation>
+            <numerusform>Remove %1 from Spool on this device? This signs out %n account. %2</numerusform>
+            <numerusform>Remove %1 from Spool on this device? This signs out %n accounts. %2</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>GroupMenu</name>
+    <message numerus="yes">
+        <source>%n people</source>
+        <translation>
+            <numerusform>%n person</numerusform>
+            <numerusform>%n people</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>Spool::PlayQueueOutlineModel</name>
+    <message numerus="yes">
+        <source>%n earlier episodes</source>
+        <translation>
+            <numerusform>%n earlier episode</numerusform>
+            <numerusform>%n earlier episodes</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n more episodes</source>
+        <translation>
+            <numerusform>%n more episode</numerusform>
+            <numerusform>%n more episodes</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>Spool::ProviderStore</name>
+    <message>
+        <source>Provider inspection cancelled</source>
+        <translation>Provider inspection canceled</translation>
+    </message>
+</context>
 </TS>

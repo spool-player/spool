@@ -22,7 +22,8 @@ RowLayout {
 
     spacing: Metrics.scaled(8)
     Accessible.role: Accessible.StaticText
-    Accessible.name: (severity === "info" ? "" : severity === "error" ? "Problem: " : "Warning: ") + text
+    Accessible.name: severity === "error" ? qsTr("Problem: %1").arg(text) : severity === "warning" ? qsTr("Warning: %1").arg(
+                                                                                                         text) : text
 
     MaterialIcon {
         Layout.alignment: Qt.AlignTop

@@ -666,18 +666,17 @@ QVariantList SourceHub::downloadOptions(const QString& itemId) const
     const Provider *provider = owner(itemId);
     if (!provider || !accountEnabled(provider->id()) || !provider->capabilities().testFlag(Downloads))
         return {};
-    QVariantList options { QVariantMap { { QStringLiteral("label"), QStringLiteral("Original") },
-        { QStringLiteral("mode"), QStringLiteral("original") } } };
+    QVariantList options { QVariantMap {
+        { QStringLiteral("label"), tr("Original") }, { QStringLiteral("mode"), QStringLiteral("original") } } };
     if (provider->capabilities().testFlag(DownloadTranscode)) {
         const auto rungs = StreamQualityControl::defaultLadder(0);
         for (size_t index = 0; index < rungs.size(); ++index) {
             const auto& rung = rungs[index];
             if (rung.height > 1080 || (index + 1 < rungs.size() && rungs[index + 1].height == rung.height))
                 continue;
-            options.push_back(
-                QVariantMap { { QStringLiteral("label"), QStringLiteral("Server-converted · ") + rung.label },
-                    { QStringLiteral("mode"), QStringLiteral("transcoded") },
-                    { QStringLiteral("maxBitrate"), rung.bitrate }, { QStringLiteral("maxHeight"), rung.height } });
+            options.push_back(QVariantMap { { QStringLiteral("label"), tr("Server-converted · %1").arg(rung.label) },
+                { QStringLiteral("mode"), QStringLiteral("transcoded") },
+                { QStringLiteral("maxBitrate"), rung.bitrate }, { QStringLiteral("maxHeight"), rung.height } });
         }
     }
     return options;
@@ -1084,11 +1083,11 @@ QVariantMap SourceHub::homeProviderStatus(const QStringList& hiddenModuleIds) co
         }
         if (!shownEligible && hiddenEligible) {
             effective.clear();
-            message = QStringLiteral("None of the providers turned on for Home has a signed-in profile, so Home is "
-                                     "showing all providers. Turn one on or reconnect in Accounts.");
+            message = tr("None of the providers turned on for Home has a signed-in profile, so Home is "
+                         "showing all providers. Turn one on or reconnect in Accounts.");
         } else if (shownEligible && disconnected && homeSources({ hiddenModuleIds }).empty()) {
-            message = QStringLiteral("The providers turned on for Home are temporarily disconnected. "
-                                     "Reconnect in Accounts or turn on another provider.");
+            message = tr("The providers turned on for Home are temporarily disconnected. "
+                         "Reconnect in Accounts or turn on another provider.");
         }
     }
     return { { QStringLiteral("hiddenModuleIds"), effective }, { QStringLiteral("message"), message } };
@@ -1320,8 +1319,7 @@ int SourceHub::requestItemActions(
             },
             [this, request](const std::exception_ptr&) {
                 if (request == m_itemActionsRequest)
-                    emit itemActionsReady(
-                        request, {}, QStringLiteral("Provider actions are unavailable. Try reopening the menu."));
+                    emit itemActionsReady(request, {}, tr("Provider actions are unavailable. Try reopening the menu."));
             },
             "item menu");
     });
@@ -1659,14 +1657,13 @@ QString SourceHub::speedDescription(const Entry& entry) const
 {
     QString detail;
     if (entry.measuredBitrate > 0)
-        detail = QStringLiteral("Measured limit: %1").arg(formatBitrate(entry.measuredBitrate));
+        detail = tr("Measured limit: %1").arg(formatBitrate(entry.measuredBitrate));
     if (entry.speedState == Entry::SpeedState::Running)
-        return detail.isEmpty() ? QStringLiteral("Measuring connection speed…")
-                                : detail + QStringLiteral(" · Measuring…");
+        return detail.isEmpty() ? tr("Measuring connection speed…") : tr("%1 · Measuring…").arg(detail);
     if (entry.speedState == Entry::SpeedState::Pending && m_playbackActive)
-        return detail.isEmpty() ? QStringLiteral("Speed test deferred until playback stops") : detail;
+        return detail.isEmpty() ? tr("Speed test deferred until playback stops") : detail;
     if (entry.speedState == Entry::SpeedState::Pending)
-        return detail.isEmpty() ? QStringLiteral("Waiting to measure connection speed…") : detail;
+        return detail.isEmpty() ? tr("Waiting to measure connection speed…") : detail;
     if (entry.speedState == Entry::SpeedState::Failed)
         return detail.isEmpty() ? tr("Spool couldn’t measure this connection. Try the test again.")
                                 : tr("%1 · Last test failed").arg(detail);
@@ -1750,11 +1747,11 @@ QString SourceHub::autoDescription() const
         = m_playbackPreferenceResolver ? m_playbackPreferenceResolver(m_playbackAccount) : m_preferences;
     const qint64 preferred = preferences.value(QStringLiteral("preferredMaxBitrate")).toLongLong();
     if (preferred > 0)
-        details.append(QStringLiteral("Settings limit: %1").arg(formatBitrate(preferred)));
+        details.append(tr("Settings limit: %1").arg(formatBitrate(preferred)));
     if (entry != m_entries.cend() && entry->provider && entry->provider->capabilities().testFlag(Provider::SpeedTest))
         details.append(speedDescription(*entry));
     if (details.isEmpty())
-        return QStringLiteral("Original quality");
+        return tr("Original quality");
     return details.join(QStringLiteral(" · "));
 }
 

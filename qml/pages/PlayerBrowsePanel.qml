@@ -31,12 +31,12 @@ FocusScope {
         {
             "action": "next",
             "icon": "playlist_play",
-            "label": "Play next"
+            "label": qsTr("Play next")
         },
         {
             "action": "end",
             "icon": "playlist_add",
-            "label": "Add to end"
+            "label": qsTr("Add to end")
         }
     ]
 

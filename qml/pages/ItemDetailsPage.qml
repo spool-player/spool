@@ -1148,7 +1148,7 @@ FocusScope {
             const season = Content.detailSeasonOptions.get(index) || ({})
             const id = String(season.movieId || "")
             entries.push({
-                             "label": String(season.title || "Season"),
+                             "label": String(season.title || qsTr("Season")),
                              "seasonId": id,
                              "modelIndex": index
                          })
@@ -1814,7 +1814,7 @@ FocusScope {
     }
 
     function primaryLabel() {
-        return canPlayAlbum ? "Play album" : (item.playActionLabel || "Play")
+        return canPlayAlbum ? qsTr("Play album") : (item.playActionLabel || qsTr("Play"))
     }
 
     function runtimeText(ticks) {
@@ -1829,7 +1829,7 @@ FocusScope {
 
     function remainingText() {
         const remaining = Number(item.runtimeTicks || 0) - Number(item.resumeTicks || 0)
-        return remaining > 0 ? runtimeText(remaining) + " left" : ""
+        return remaining > 0 ? qsTr("%1 left").arg(runtimeText(remaining)) : ""
     }
 
     function progressText() {
@@ -1865,13 +1865,13 @@ FocusScope {
 
     function contextRowTitle() {
         if (typeText === "Series")
-            return "Seasons"
+            return qsTr("Seasons")
         if (typeText === "BoxSet")
-            return "Collection"
+            return qsTr("Collection")
         if (typeText === "MusicAlbum")
-            return "Tracks"
+            return qsTr("Tracks")
         if (typeText === "Season")
-            return "Episodes"
+            return qsTr("Episodes")
         return seasonTitleText !== qsTr("Season") ? qsTr("More from %1").arg(seasonTitleText) : qsTr(
                                                         "More from this season")
 
@@ -1985,25 +1985,25 @@ FocusScope {
         const studios = valuesFromStrings(studioList)
         if (directors.length > 0)
             rows.push({
-                          label: directors.length === 1 ? "Director" : "Directors",
+                          label: directors.length === 1 ? qsTr("Director") : qsTr("Directors"),
                           kind: "person",
                           values: directors
                       })
         if (writers.length > 0)
             rows.push({
-                          label: writers.length === 1 ? "Writer" : "Writers",
+                          label: writers.length === 1 ? qsTr("Writer") : qsTr("Writers"),
                           kind: "person",
                           values: writers
                       })
         if (genres.length > 0)
             rows.push({
-                          label: genres.length === 1 ? "Genre" : "Genres",
+                          label: genres.length === 1 ? qsTr("Genre") : qsTr("Genres"),
                           kind: "genre",
                           values: genres
                       })
         if (studios.length > 0)
             rows.push({
-                          label: studios.length === 1 ? "Studio" : "Studios",
+                          label: studios.length === 1 ? qsTr("Studio") : qsTr("Studios"),
                           kind: "studio",
                           values: studios
                       })
@@ -2435,7 +2435,7 @@ FocusScope {
                             id: restartAction
                             objectName: "detailRestartAction"
                             iconName: starting ? "" : "replay"
-                            label: "Start from beginning"
+                            label: qsTr("Start from beginning")
                             visible: !root.canPlayEpisodicContainer && root.showPrimaryAction && root.hasProgress &&
                                      !root.lookupOnly
                             enabledButton: visible && !App.busy
@@ -2485,7 +2485,7 @@ FocusScope {
                                 id: downloadAction
                                 objectName: "detailDownloadAction"
                                 iconName: DownloadStatus.icon(root.downloadJob)
-                                label: root.item.itemType === "Season" ? "Download season" : DownloadStatus.label(
+                                label: root.item.itemType === "Season" ? qsTr("Download season") : DownloadStatus.label(
                                                                              root.downloadJob)
                                 checked: DownloadStatus.phase(root.downloadJob) === "done"
                                 Binding on iconColor {
@@ -2499,7 +2499,7 @@ FocusScope {
                             IconAction {
                                 id: menuAction
                                 iconName: "menu"
-                                label: "More"
+                                label: qsTr("More")
                                 checked: root.overflowOpen
                                 visible: String(root.item.movieId || "").length > 0
                                 enabledButton: Boolean(root.item.movieId)
@@ -3025,7 +3025,7 @@ FocusScope {
                         anchors.leftMargin: root.contentMargin
                         anchors.rightMargin: root.contentMargin
                         y: detailRowsArea.trailersY
-                        title: "Trailers"
+                        title: qsTr("Trailers")
                         model: Content.detailTrailers
                         shell: root.shell
                         cardKind: "landscape"
@@ -3049,7 +3049,7 @@ FocusScope {
                         anchors.leftMargin: root.contentMargin
                         anchors.rightMargin: root.contentMargin
                         y: detailRowsArea.extrasY
-                        title: "Extras"
+                        title: qsTr("Extras")
                         model: Content.detailExtras
                         shell: root.shell
                         cardKind: "landscape"
@@ -3178,7 +3178,7 @@ FocusScope {
                     id: playAllOption
                     visible: root.showContextPlaybackActions
                     iconName: "play_arrow"
-                    label: "Play all"
+                    label: qsTr("Play all")
                     onActivated: root.playDetailContext(false)
                 }
 
@@ -3186,7 +3186,7 @@ FocusScope {
                     id: shuffleOption
                     visible: root.showContextPlaybackActions
                     iconName: "shuffle"
-                    label: "Shuffle play"
+                    label: qsTr("Shuffle play")
                     onActivated: root.playDetailContext(true)
                 }
 
@@ -3203,7 +3203,7 @@ FocusScope {
                     enabled: visible
                     visible: root.item.itemType === "Series" && root.downloadOptions.length > 0
                     iconName: "download"
-                    label: "Download all episodes…"
+                    label: qsTr("Download all episodes…")
                     onActivated: {
                         root.closeOverflow()
                         root.activateDownload()
@@ -3228,7 +3228,7 @@ FocusScope {
                     id: mediaInfoOption
                     visible: root.mediaInfoAvailable
                     iconName: "info"
-                    label: "Media info"
+                    label: qsTr("Media info")
                     onActivated: root.openMediaInfo()
                 }
 
@@ -3236,7 +3236,7 @@ FocusScope {
                     id: letterboxdOption
                     visible: root.showLetterboxdAction
                     iconName: "open_in_new"
-                    label: "Open in Letterboxd"
+                    label: qsTr("Open in Letterboxd")
                     onActivated: root.openLetterboxd()
                 }
 
@@ -3311,7 +3311,7 @@ FocusScope {
         model: root.sourceEntries
         currentIndex: root.sourcePickerIndex
         edgeEscapeItem: sourceAction
-        title: "Play from"
+        title: qsTr("Play from")
         // The copy preselected when the menu opened, wherever it moves to.
         checkedFor: function (entry) {
             return Boolean(entry) && entry.itemId === root.sourcePickerDefault

@@ -125,9 +125,9 @@ void SearchController::start(bool retry)
         missing.sort();
         expired.sort();
         if (!missing.isEmpty())
-            messages.append(QStringLiteral("No answer from %1").arg(missing.join(QStringLiteral(", "))));
+            messages.append(tr("No answer from %1").arg(missing.join(QStringLiteral(", "))));
         if (!expired.isEmpty())
-            messages.append(QStringLiteral("Sign in again to %1").arg(expired.join(QStringLiteral(", "))));
+            messages.append(tr("Sign in again to %1").arg(expired.join(QStringLiteral(", "))));
         if (!messages.isEmpty() && !results.partial && (m_grid ? m_grid->count() : resultCount()))
             messages.append(tr("Showing results from your other accounts."));
         m_warning = messages.join(QStringLiteral(". "));
@@ -280,13 +280,18 @@ void SearchController::setResults(SearchSource::Results& results)
     QStringList notices, capped, missing;
     for (auto [account, count] : results.atLimit.asKeyValueRange())
         (m_grid && count == kGridLimit ? capped : missing).append(m_api->searchSourceName(account));
-    const auto kind = m_kind == "other" || m_kind == "music" ? m_kind + " results" : m_kind;
+    const auto kind = m_kind == "other" ? tr("other results")
+        : m_kind == "music"             ? tr("music results")
+        : m_kind == "movies"            ? tr("movies")
+        : m_kind == "series"            ? tr("series")
+        : m_kind == "episodes"          ? tr("episodes")
+        : m_kind == "people"            ? tr("people")
+                                        : m_kind;
     if (!capped.isEmpty())
-        notices.append(QStringLiteral("Showing the first %1 %2 from %3.").arg(kGridLimit).arg(kind, capped.join(", ")));
+        notices.append(tr("Showing the first %1 %2 from %3.").arg(kGridLimit).arg(kind, capped.join(", ")));
     if (!missing.isEmpty())
-        notices.append(m_grid
-                ? QStringLiteral("Some %1 from %2 may be missing.").arg(kind, missing.join(", "))
-                : QStringLiteral("Other kinds of results from %1 may be missing.").arg(missing.join(", ")));
+        notices.append(m_grid ? tr("Some %1 from %2 may be missing.").arg(kind, missing.join(", "))
+                              : tr("Other kinds of results from %1 may be missing.").arg(missing.join(", ")));
     m_limitNotice = notices.join(' ');
 }
 

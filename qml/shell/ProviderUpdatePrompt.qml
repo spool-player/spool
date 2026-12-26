@@ -65,8 +65,9 @@ FocusScope {
 
     function title() {
         if (review)
-            return names([review]) + " update needs your OK"
-        return (offered.length > 1 ? "Updates for " : "Update for ") + names(offered)
+            return qsTr("%1 update needs your OK").arg(names([review]))
+        return offered.length > 1 ? qsTr("Updates for %1").arg(names(offered)) : qsTr("Update for %1").arg(names(
+                                                                                                               offered))
     }
 
     function detail() {
@@ -195,7 +196,7 @@ FocusScope {
                     minimumWidth: card.narrow ? 0 : Metrics.scaled(132)
                     Layout.fillWidth: card.narrow
                     Layout.minimumWidth: 0
-                    text: "Not now"
+                    text: qsTr("Not now")
                     kind: "flat"
                     onClicked: root.dismiss()
                 }
@@ -205,7 +206,7 @@ FocusScope {
                     minimumWidth: card.narrow ? 0 : Metrics.scaled(132)
                     Layout.fillWidth: card.narrow
                     Layout.minimumWidth: 0
-                    text: root.review ? "Review" : "Update"
+                    text: root.review ? qsTr("Review") : qsTr("Update")
                     kind: "primary"
                     onClicked: root.accept()
                 }

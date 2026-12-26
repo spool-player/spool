@@ -383,19 +383,20 @@ FocusScope {
         }
         for (let index = 0; index < SettingsNavigation.categories.length; ++index) {
             const category = SettingsNavigation.categories[index]
+            const categoryTitle = SettingsNavigation.categoryTitle(category.id)
             rowMap["action/category/" + category.id] = {
                 "key": "action/category/" + category.id,
-                "title": category.title,
+                "title": categoryTitle,
                 "categoryId": category.id,
                 "description": "",
                 "type": "index"
             }
             rowMap[disclosureKey(category.id)] = {
                 "key": disclosureKey(category.id),
-                "group": category.title,
+                "group": categoryTitle,
                 "categoryId": category.id,
                 "title": qsTr("Advanced"),
-                "description": qsTr("More %1 settings").arg(category.title.toLocaleLowerCase()),
+                "description": qsTr("More %1 settings").arg(categoryTitle.toLocaleLowerCase()),
                 "type": "submenu"
             }
         }
@@ -587,15 +588,14 @@ FocusScope {
                     + capability
         }
         if (pageMode === "search")
-            return SettingsNavigation.categoryTitle(row.categoryId) + " · " + row.group + (availabilityReason(
-                                                                                               row).length ? " · "
-                                                                                                             + availabilityReason(
-                                                                                                                 row) : "")
+            return SettingsNavigation.categoryTitle(row.categoryId) + " · " + (row.groupLabel || row.group) + (
+                        availabilityReason(row).length ? " · " + availabilityReason(row) : "")
         const reason = availabilityReason(row)
         if (reason.length)
             return (row.description ? row.description + " · " : "") + reason
         if (row.destination === "subtitleSettings")
-            return qsTr("Open in Subtitle appearance · ") + (row.description || "")
+            return row.description ? qsTr("Open in Subtitle appearance · %1").arg(row.description) : qsTr(
+                                         "Open in Subtitle appearance")
         if (row.destination === "player")
             return qsTr("Open in the playback audio sync panel")
         if (row.key === "action/settingsSync")

@@ -339,7 +339,7 @@ FocusScope {
         ActionButton {
             visible: root.choosing && !root.exhausted
             enabled: !root.busy
-            text: root.busy ? "Loading…" : "Load more"
+            text: root.busy ? qsTr("Loading…") : qsTr("Load more")
             onClicked: root.loadTargets(true)
         }
         Repeater {
@@ -374,7 +374,7 @@ FocusScope {
                 Layout.alignment: Qt.AlignVCenter
                 visible: root.choosing
                 enabled: !root.busy && !!name.text.trim()
-                text: "Create"
+                text: qsTr("Create")
                 kind: "primary"
                 KeyNavigation.left: name
                 KeyNavigation.down: cancelButton
@@ -387,12 +387,12 @@ FocusScope {
             spacing: Metrics.scaled(10)
             ActionButton {
                 id: cancelButton
-                text: root.kind === "remoteControls" ? "Close" : "Cancel"
+                text: root.kind === "remoteControls" ? qsTr("Close") : qsTr("Cancel")
                 onClicked: root.provider.close()
             }
             ActionButton {
                 visible: root.kind === "homePin"
-                text: "Unlock"
+                text: qsTr("Unlock")
                 kind: "primary"
                 onClicked: root.submitPin()
             }
@@ -400,7 +400,7 @@ FocusScope {
                 id: confirm
                 visible: root.kind === "confirm" || (root.naming && !root.choosing)
                 enabled: !root.busy && (root.kind === "confirm" || !!name.text.trim())
-                text: root.kind === "confirm" ? "Delete" : "Save"
+                text: root.kind === "confirm" ? qsTr("Delete") : qsTr("Save")
                 kind: root.kind === "confirm" ? "danger" : "primary"
                 onClicked: root.provider.complete(root.kind === "confirm" ? {
                                                                                 confirmed: true

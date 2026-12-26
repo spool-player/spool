@@ -36,15 +36,15 @@ ColumnLayout {
     readonly property var policies: [
         {
             "key": "auto",
-            "label": "Automatic"
+            "label": qsTr("Automatic")
         },
         {
             "key": "ask",
-            "label": "Ask first"
+            "label": qsTr("Ask first")
         },
         {
             "key": "manual",
-            "label": "Only when I check"
+            "label": qsTr("Only when I check")
         }
     ]
     // Why the latest check of this provider failed. An update on offer says
@@ -80,7 +80,7 @@ ColumnLayout {
     function ago(milliseconds) {
         const minutes = Math.max(0, Math.floor((now - milliseconds) / 60000))
         if (minutes < 1)
-            return "just now"
+            return qsTr("just now")
         if (minutes < 60)
             return qsTr("%n min ago", "", minutes)
         const hours = Math.floor(minutes / 60)
@@ -98,9 +98,9 @@ ColumnLayout {
         day.setHours(0, 0, 0, 0)
         const days = Math.round((today - day) / 86400000)
         if (days <= 0)
-            return "Updated today"
+            return qsTr("Updated today")
         if (days === 1)
-            return "Updated yesterday"
+            return qsTr("Updated yesterday")
         return qsTr("Updated on %1").arg(then.toLocaleDateString(Qt.locale(), "d MMM"))
     }
 
@@ -109,7 +109,7 @@ ColumnLayout {
         if (!updatable)
             return ""
         if (updateState === "installing")
-            return "Installing…"
+            return qsTr("Installing…")
         if (updateState === "review")
             return qsTr("Update to %1 needs your OK").arg(offered)
         if (updateState === "waiting")
@@ -117,7 +117,7 @@ ColumnLayout {
         if (updateState === "failed")
             return qsTr("Couldn’t install %1").arg(offered)
         if (store.checking)
-            return "Checking…"
+            return qsTr("Checking…")
         if (updateState === "available")
             return qsTr("Update to %1 available").arg(offered)
         if (checkFailed)
@@ -182,7 +182,7 @@ ColumnLayout {
     GroupHeader {
         objectName: "updateSectionHeader"
         Layout.fillWidth: true
-        title: (root.module ? root.module.name : "Provider") + " provider"
+        title: qsTr("%1 provider").arg(root.module ? root.module.name : qsTr("Provider"))
     }
 
     AppText {
@@ -264,8 +264,10 @@ ColumnLayout {
             visible: root.updatable && ["available", "review", "failed"].indexOf(root.updateState) >= 0
             kind: "primary"
             iconName: "system_update"
-            text: root.updateState === "review" ? "Review update" : root.updateState === "failed" ? "Try again" : "Update to "
-                                                                                                    + root.offered
+            text: root.updateState === "review" ? qsTr("Review update") : root.updateState === "failed" ? qsTr(
+                                                                                                              "Try again") :
+                                                                                                          qsTr("Update to %1").arg(
+                                                                                                              root.offered)
             // A release that waits for review makes the store ask for it;
             // the shell opens the review dialog.
             onClicked: root.store.update(root.moduleId)
@@ -275,7 +277,7 @@ ColumnLayout {
             objectName: "updateCheck"
             readonly property string focusKey: "update:check"
             visible: root.updatable
-            text: root.checkError && !root.store.checking ? "Check again" : "Check for updates"
+            text: root.checkError && !root.store.checking ? qsTr("Check again") : qsTr("Check for updates")
             onClicked: root.store.checkNow()
         }
     }
@@ -288,8 +290,8 @@ ColumnLayout {
         implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(68), implicitContentHeight + Metrics.scaled(28))
         visible: root.updatable
         focusPolicy: Metrics.keyboardFocusActive ? Qt.StrongFocus : Qt.NoFocus
-        title: "Updates"
-        description: "For every provider"
+        title: qsTr("Updates")
+        description: qsTr("For every provider")
         valueText: (root.policies.find(entry => entry.key === root.policy) || root.policies[0]).label
         onClicked: root.openPicker()
     }
@@ -298,17 +300,19 @@ ColumnLayout {
         objectName: "updateProvenance"
         Layout.fillWidth: true
         visible: Boolean(root.module)
-        text: root.module ? [({
-                                  "native": "Built into Spool",
-                                  "bundled": "Bundled with Spool",
-                                  "official": "Spool provider store",
-                                  "community": "Community provider store",
-                                  "url": "Installed from a provider link",
-                                  "file": "Installed from a local file (unverified publisher)"
-                              })[root.provenance] || "Installation source not recorded", root.module.publisher ? "by "
-                                                                                                                 + root.module.publisher :
-                                                                                                                 ""].filter(
-                                part => part.length > 0).join(" · ") : ""
+        text: {
+            if (!root.module)
+                return ""
+            const sourceLabel = ({
+                                     "native": qsTr("Built into Spool"),
+                                     "bundled": qsTr("Bundled with Spool"),
+                                     "official": qsTr("Spool provider store"),
+                                     "community": qsTr("Community provider store"),
+                                     "url": qsTr("Installed from a provider link"),
+                                     "file": qsTr("Installed from a local file (unverified publisher)")
+                                 })[root.provenance] || qsTr("Installation source not recorded")
+            return root.module.publisher ? qsTr("%1 · by %2").arg(sourceLabel).arg(root.module.publisher) : sourceLabel
+        }
         color: Theme.textMuted
         font.pixelSize: Metrics.metaSizePx
         wrapMode: Text.Wrap
@@ -328,7 +332,7 @@ ColumnLayout {
     Component {
         id: pickerComponent
         OptionPickerDialog {
-            title: "Provider updates"
+            title: qsTr("Provider updates")
             options: root.policies.map(entry => entry.label)
             onDismissed: root.closePicker()
             onSelected: index => {

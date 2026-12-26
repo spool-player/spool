@@ -127,7 +127,7 @@ ColumnLayout {
             Layout.alignment: Qt.AlignVCenter
             visible: root.interactive
             iconName: root.copied ? "check" : "content_copy"
-            text: root.copied ? "Copied" : "Copy"
+            text: root.copied ? qsTr("Copied") : qsTr("Copy")
             onClicked: {
                 clipboard.copyText(root.code)
                 root.copied = true

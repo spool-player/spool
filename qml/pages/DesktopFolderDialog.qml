@@ -4,7 +4,7 @@ import QtQuick.Dialogs
 
 Item {
     id: root
-    property string title: "Choose custom mpv directory"
+    property string title: qsTr("Choose custom mpv directory")
     property bool useSystemDialog: Qt.platform.os !== "osx" || Settings.values["appearance/systemFileDialogs"] !== false
 
     signal folderSelected(url folder)

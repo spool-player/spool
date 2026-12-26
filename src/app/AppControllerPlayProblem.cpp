@@ -327,7 +327,7 @@ void AppController::rejoinGroup()
 {
     if (!inGroup())
         return fetchPlayItem();
-    waitForGroup(QStringLiteral("Joining the group…"));
+    waitForGroup(tr("Joining the group…"));
     m_group->rejoin();
 }
 

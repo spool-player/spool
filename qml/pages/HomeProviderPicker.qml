@@ -36,12 +36,12 @@ FocusScope {
 
     function detail(entry) {
         if (entry.all)
-            return allShown ? "Every provider is on" : "Turn every provider back on"
+            return allShown ? qsTr("Every provider is on") : qsTr("Turn every provider back on")
         if (entry.required)
-            return "Home needs at least one provider"
+            return qsTr("Home needs at least one provider")
         const profiles = Number(entry.profiles || 0)
         if (profiles <= 0)
-            return "No signed-in profile"
+            return qsTr("No signed-in profile")
         return qsTr("%n profiles", "", profiles)
     }
 
@@ -159,7 +159,7 @@ FocusScope {
 
             AppText {
                 Layout.fillWidth: true
-                text: "Providers on Home"
+                text: qsTr("Providers on Home")
                 font.pixelSize: Metrics.bodySizePx + Metrics.scaled(2)
                 font.weight: Font.DemiBold
                 Accessible.role: Accessible.Heading
@@ -168,7 +168,7 @@ FocusScope {
             SecondaryText {
                 Layout.fillWidth: true
                 Layout.bottomMargin: Metrics.scaled(6)
-                text: "Search and playback still use every provider."
+                text: qsTr("Search and playback still use every provider.")
                 color: Theme.textMuted
                 wrapMode: Text.WordWrap
             }
@@ -206,7 +206,7 @@ FocusScope {
                 width: list.width
                 height: root.rowHeight
                 Accessible.role: modelData.all ? Accessible.Button : Accessible.CheckBox
-                Accessible.name: modelData.all ? "All providers" : String(modelData.name)
+                Accessible.name: modelData.all ? qsTr("All providers") : String(modelData.name)
                 Accessible.description: root.detail(modelData)
                 Accessible.checkable: !modelData.all
                 Accessible.checked: on
@@ -257,7 +257,7 @@ FocusScope {
                         spacing: Metrics.scaled(2)
                         AppText {
                             Layout.fillWidth: true
-                            text: row.modelData.all ? "All providers" : String(row.modelData.name)
+                            text: row.modelData.all ? qsTr("All providers") : String(row.modelData.name)
                             color: row.on || row.highlighted ? Theme.textPrimary : Theme.textSecondary
                             font.pixelSize: Metrics.bodySizePx
                             font.weight: Font.Medium

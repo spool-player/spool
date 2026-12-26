@@ -75,8 +75,10 @@ ColumnLayout {
         Accessible.role: Accessible.Button
         Accessible.name: [root.source.title, root.status.text, root.primary.label].join(", ")
         Accessible.description: [root.source.subtitle].concat(root.issues.map(issue => issue.summary)).concat(
-            [Metrics.coarsePointer ? "Hold for more" : "Press Menu or hold for more"]).filter(part => part.length
-                                                                                                      > 0).join(". ")
+            [Metrics.coarsePointer ? qsTr("Hold for more") : qsTr("Press Menu or hold for more")]).filter(part
+                                                                                                          => part.length
+                                                                                                             > 0).join(
+            ". ")
         Accessible.focusable: true
         Accessible.focused: activeFocus
         Accessible.onPressAction: root.primaryRequested()
@@ -284,7 +286,7 @@ ColumnLayout {
                 providerId: root.source.moduleId
                 providerName: root.source.providerName
                 providerIcon: root.source.iconUrl
-                detail: modelData.state === "watching" && root.source.current === modelData ? "Watching" :
+                detail: modelData.state === "watching" && root.source.current === modelData ? qsTr("Watching") :
                                                                                               SourceActions.personStateLabel(
                                                                                                   modelData.state)
                 detailColor: modelData.state === "failed" || modelData.state === "signIn" ? Theme.errorText :

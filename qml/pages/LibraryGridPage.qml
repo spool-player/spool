@@ -429,25 +429,25 @@ FocusScope {
         for (let i = 0; i < sortEntries.length; ++i)
             if (sortEntries[i].value === by)
                 return sortEntries[i].label
-        return "Sort"
+        return qsTr("Sort")
     }
 
     function buildSortEntries() {
         const entries = [
                   {
-                      label: "Name",
+                      label: qsTr("Name"),
                       value: "SortName"
                   },
                   {
-                      label: "Random",
+                      label: qsTr("Random"),
                       value: "Random"
                   },
                   {
-                      label: "Community rating",
+                      label: qsTr("Community rating"),
                       value: "CommunityRating"
                   },
                   {
-                      label: "Date added",
+                      label: qsTr("Date added"),
                       value: "DateCreated"
                   },
                   {
@@ -455,41 +455,41 @@ FocusScope {
                       value: isSeriesLibrary() ? "SeriesDatePlayed" : "DatePlayed"
                   },
                   {
-                      label: "Parental rating",
+                      label: qsTr("Parental rating"),
                       value: "OfficialRating"
                   },
                   {
-                      label: "Release date",
+                      label: qsTr("Release date"),
                       value: "PremiereDate"
                   }
               ]
         if (isSeriesLibrary())
             entries.splice(4, 0, {
-                               label: "Date episode added",
+                               label: qsTr("Date episode added"),
                                value: "DateLastContentAdded"
                            })
         else
             entries.splice(3, 0, {
-                               label: "Critic rating",
+                               label: qsTr("Critic rating"),
                                value: "CriticRating"
                            })
         entries.push({
-                         label: "Play count",
+                         label: qsTr("Play count"),
                          value: "PlayCount"
                      })
         entries.push({
-                         label: "Runtime",
+                         label: qsTr("Runtime"),
                          value: "Runtime"
                      })
         return [
                     {
-                        label: currentSortOrder(),
+                        label: currentSortOrder() === "Ascending" ? qsTr("Ascending") : qsTr("Descending"),
                         iconName: currentSortOrder() === "Ascending" ? "arrow_upward" : "arrow_downward",
                         value: currentSortOrder() === "Ascending" ? "order:Descending" : "order:Ascending"
                     },
                     {
                         section: true,
-                        label: "Sort by"
+                        label: qsTr("Sort by")
                     }
                 ].concat(entries)
     }
@@ -1353,7 +1353,7 @@ FocusScope {
                         id: titleText
                         anchors.verticalCenter: parent.verticalCenter
                         width: Math.max(0, titleRow.width - 30)
-                        text: Browse.title.length > 0 ? Browse.title : "Library"
+                        text: Browse.title.length > 0 ? Browse.title : qsTr("Library")
                         font.pixelSize: Metrics.bodySizePx + 4
                         font.weight: Font.DemiBold
                         maximumLineCount: 1
@@ -1437,14 +1437,16 @@ FocusScope {
                 id: viewButton
                 objectName: "libraryViewButton"
                 iconName: root.listMode ? "view_list" : "grid_view"
-                label: root.listMode ? "List" : "Posters"
+                label: root.listMode ? qsTr("List") : qsTr("Posters")
                 onActivated: root.toggleViewMode()
             }
 
             ToolbarButton {
                 id: sortButton
                 objectName: "librarySortButton"
-                accessibleLabel: qsTr("Sort by %1, %2").arg(label).arg(root.currentSortOrder())
+                accessibleLabel: qsTr("Sort by %1, %2").arg(label).arg(root.currentSortOrder() === "Ascending" ? qsTr(
+                                                                                                                     "Ascending") :
+                                                                                                                 qsTr("Descending"))
                 visible: !root.isFixedBrowseView
                 iconName: root.currentSortOrder() === "Descending" ? "south" : "north"
                 label: root.currentSortLabel()
@@ -1458,7 +1460,7 @@ FocusScope {
                 accessibleLabel: qsTr("Filters (%1 active)").arg(root.activeFilterCount)
                 visible: !root.isFixedBrowseView
                 iconName: "filter_list"
-                label: "Filter"
+                label: qsTr("Filter")
                 checked: root.filtersOpen
                 badge: root.activeFilterCount > 0
                 onActivated: root.filtersOpen ? root.closeMenus() : root.openFilterMenu()
@@ -2049,7 +2051,7 @@ FocusScope {
             SecondaryText {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: root.typeAheadMissed
-                text: Platform.isTV ? "OK to search" : "Enter to search"
+                text: Platform.isTV ? qsTr("OK to search") : qsTr("Enter to search")
                 font.pixelSize: Metrics.metaSizePx
             }
         }

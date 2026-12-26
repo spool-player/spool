@@ -33,16 +33,26 @@ function personState(person) {
 }
 
 function personStateLabel(state) {
-    return ({
-                removing: "Removing…",
-                opening: "Opening…",
-                signIn: "Sign in needed",
-                failed: "Can't connect",
-                watching: "Watching",
-                hidden: "Open · hidden from Home",
-                locked: "PIN needed",
-                connecting: "Connecting…"
-            })[state] || ""
+    switch (state) {
+    case "removing":
+        return qsTr("Removing…")
+    case "opening":
+        return qsTr("Opening…")
+    case "signIn":
+        return qsTr("Sign in needed")
+    case "failed":
+        return qsTr("Can't connect")
+    case "watching":
+        return qsTr("Watching")
+    case "hidden":
+        return qsTr("Open · hidden from Home")
+    case "locked":
+        return qsTr("PIN needed")
+    case "connecting":
+        return qsTr("Connecting…")
+    default:
+        return ""
+    }
 }
 
 const severityRank = {
@@ -155,55 +165,55 @@ function statusOf(source) {
     case "watching":
         return {
             text: sameText(person.label, source.title) || sameText(person.label, source.providerName) || sameText(
-                      person.label, source.subtitle) ? "Connected" : "Watching as " + person.label,
+                      person.label, source.subtitle) ? qsTr("Connected") : qsTr("Watching as %1").arg(person.label),
             tone: "accent",
             busy: false
         }
     case "hidden":
         return {
-            text: "Open · hidden from Home",
+            text: qsTr("Open · hidden from Home"),
             tone: "muted",
             busy: false
         }
     case "opening":
         return {
-            text: "Opening…",
+            text: qsTr("Opening…"),
             tone: "muted",
             busy: true
         }
     case "connecting":
         return {
-            text: "Connecting…",
+            text: qsTr("Connecting…"),
             tone: "muted",
             busy: true
         }
     case "removing":
         return {
-            text: "Removing…",
+            text: qsTr("Removing…"),
             tone: "muted",
             busy: true
         }
     case "signIn":
         return {
-            text: "Sign in needed",
+            text: qsTr("Sign in needed"),
             tone: "error",
             busy: false
         }
     case "failed":
         return {
-            text: "Can't connect",
+            text: qsTr("Can't connect"),
             tone: "error",
             busy: false
         }
     case "locked":
         return {
-            text: "PIN needed",
+            text: qsTr("PIN needed"),
             tone: "muted",
             busy: false
         }
     default:
         return {
-            text: "Nobody watching",
+            text: qsTr("Nobody watching"),
             tone: "muted",
             busy: false
         }
@@ -234,17 +244,17 @@ function primaryAction(source, update) {
     if (source.state === "opening")
         return {
             action: "cancel",
-            label: "Cancel"
+            label: qsTr("Cancel")
         }
     if (source.state === "signIn")
         return {
             action: "signIn",
-            label: "Sign in again"
+            label: qsTr("Sign in again")
         }
     if (source.state === "failed")
         return {
             action: "retry",
-            label: "Try again"
+            label: qsTr("Try again")
         }
     const actionable = severity => (source.issues || []).find(issue => issue.severity === severity && issue.action
                                                                && issue.action.length > 0)
@@ -258,7 +268,7 @@ function primaryAction(source, update) {
     if (update)
         return {
             action: "update",
-            label: "Update to " + update.version
+            label: qsTr("Update to %1").arg(update.version)
         }
     const warning = actionable("warning")
     if (warning)
@@ -270,12 +280,12 @@ function primaryAction(source, update) {
     if (source.state === "nobody" && source.people.length === 1)
         return {
             action: "watch",
-            label: "Watch as " + source.people[0].label,
+            label: qsTr("Watch as %1").arg(source.people[0].label),
             person: source.people[0]
         }
     return {
         action: "manage",
-        label: "Manage"
+        label: qsTr("Manage")
     }
 }
 
@@ -292,7 +302,7 @@ function cardIssues(source) {
 }
 
 function addLabel(source) {
-    return source.kind === "server" ? "Add a profile" : "Add another account"
+    return source.kind === "server" ? qsTr("Add a profile") : qsTr("Add another account")
 }
 
 // The account the source's settings belong to: the open person's, else the
@@ -308,25 +318,25 @@ function moreActions(source) {
     const account = settingsAccount(source)
     const running = Boolean(account && account.running)
     const actions = [{
-                         label: "Manage",
+                         label: qsTr("Manage"),
                          value: "manage"
                      }]
     if (running && account.hasSettings)
         actions.push({
-                         label: "Account settings",
+                         label: qsTr("Account settings"),
                          value: "settings"
                      })
     if (account)
         actions.push({
-                         label: "Playback settings",
+                         label: qsTr("Playback settings"),
                          value: "playback"
                      })
     if (running)
         actions.push(account.enabled ? {
-                                           label: "Hide from Home",
+                                           label: qsTr("Hide from Home"),
                                            value: "hide"
                                        } : {
-                                           label: "Show on Home",
+                                           label: qsTr("Show on Home"),
                                            value: "show"
                                        })
     if (source.profiles)
@@ -335,7 +345,7 @@ function moreActions(source) {
                          value: "add"
                      })
     actions.push({
-                     label: "Remove from this device…",
+                     label: qsTr("Remove from this device…"),
                      value: "remove"
                  })
     return actions
@@ -346,12 +356,12 @@ function personActions(person) {
     const actions = []
     if (person.state === "signIn")
         actions.push({
-                         label: "Sign in again",
+                         label: qsTr("Sign in again"),
                          value: "signIn"
                      })
     if (person.state !== "removing")
         actions.push({
-                         label: "Remove from this device…",
+                         label: qsTr("Remove from this device…"),
                          value: "remove"
                      })
     return actions
@@ -369,21 +379,25 @@ function personName(source, person) {
 // What removing from this device leaves alone: the server's data, or the
 // account at the provider.
 function keptNote(kind, providerName) {
-    return kind === "account" ? "Your " + providerName + " account itself is not deleted." :
-                                "Nothing is deleted from the server."
+    return kind === "account" ? qsTr("Your %1 account itself is not deleted.").arg(providerName) :
+                                qsTr("Nothing is deleted from the server.")
 }
 
 function removeSourceMessage(source) {
     const count = source.people.length
-    const noun = source.kind === "server" ? "profiles" : "accounts"
-    return "Remove " + source.title + (count > 1 ? " and its " + count + " " + noun : "") + " from Spool on this device? "
-            + keptNote(source.kind, source.providerName)
+    const kept = keptNote(source.kind, source.providerName)
+    if (count > 1) {
+        return source.kind === "server"
+                ? qsTr("Remove %1 and its %n profiles from Spool on this device? %2", "", count).arg(source.title).arg(kept)
+                : qsTr("Remove %1 and its %n accounts from Spool on this device? %2", "", count).arg(source.title).arg(kept)
+    }
+    return qsTr("Remove %1 from Spool on this device? %2").arg(source.title).arg(kept)
 }
 
 function removePersonMessage(source, person) {
     const kind = source ? source.kind : person && person.kind
     const provider = source ? source.providerName : person && person.providerName
-    return "Remove " + personName(source, person) + " from Spool on this device? " + keptNote(kind, provider)
+    return qsTr("Remove %1 from Spool on this device? %2").arg(personName(source, person)).arg(keptNote(kind, provider))
 }
 
 // Removing a provider signs out every account it has; account-type
@@ -391,12 +405,11 @@ function removePersonMessage(source, person) {
 function removeProviderMessage(providerName, accounts) {
     const count = (accounts || []).length
     const accountType = count > 0 && accounts.every(account => account.kind === "account")
-    return "Remove " + providerName + " from Spool on this device?" + (count > 0 ? " This signs out " + (count === 1
-                                                                                                          ? "1 account" :
-                                                                                                            count
-                                                                                                            + " accounts")
-                                                                                   + "." : "") + " " + keptNote(
-                accountType ? "account" : "server", providerName)
+    const kept = keptNote(accountType ? "account" : "server", providerName)
+    if (count > 0) {
+        return qsTr("Remove %1 from Spool on this device? This signs out %n accounts. %2", "", count).arg(providerName).arg(kept)
+    }
+    return qsTr("Remove %1 from Spool on this device? %2").arg(providerName).arg(kept)
 }
 
 // Whether the nav bar's Accounts item wears its dot.

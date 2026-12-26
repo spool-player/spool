@@ -18,7 +18,7 @@ FocusScope {
     // [{ action, icon, label }] offered on every row.
     property var rowActions: []
     property string cardKind: "landscape"
-    property string emptyTitle: "Nothing here"
+    property string emptyTitle: qsTr("Nothing here")
     property string emptyDetail: ""
     property bool busy: false
     property int currentIndex: 0

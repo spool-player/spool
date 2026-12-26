@@ -400,7 +400,7 @@ FocusScope {
     }
     function timeLabel(seconds) {
         if (!isFinite(seconds))
-            return "Unknown"
+            return qsTr("Unknown")
         const whole = Math.max(0, Math.floor(seconds))
         const hours = Math.floor(whole / 3600)
         const minutes = Math.floor((whole % 3600) / 60)
@@ -1079,7 +1079,7 @@ FocusScope {
         anchors.margins: Metrics.scaled(12)
         visible: root.customContext !== null
         ActionButton {
-            text: "Back to devices"
+            text: qsTr("Back to devices")
             kind: "flat"
             iconName: "arrow_back"
             onClicked: root.back()

@@ -111,7 +111,7 @@ FocusScope {
             }
             SecondaryText {
                 Layout.fillWidth: true
-                text: "Waiting for you to enter the code…"
+                text: qsTr("Waiting for you to enter the code…")
                 font.pixelSize: Metrics.bodySizePx
                 wrapMode: Text.WordWrap
             }
@@ -174,7 +174,7 @@ FocusScope {
         ActionButton {
             Layout.fillWidth: true
             visible: root.pinRequired
-            text: "Unlock"
+            text: qsTr("Unlock")
             kind: "primary"
             enabled: !root.busy
             onClicked: root.submitPin()
@@ -217,7 +217,7 @@ FocusScope {
                                     })
                                 }
                 iconName: "refresh"
-                text: "Get a new code"
+                text: qsTr("Get a new code")
                 enabled: !root.busy
                 onClicked: {
                     panel.resetNotice()

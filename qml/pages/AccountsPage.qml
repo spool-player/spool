@@ -614,10 +614,10 @@ FocusScope {
             AppText {
                 Layout.fillWidth: true
                 visible: text.length > 0
-                text: root.onboardingId.length > 0 ? "Your library opens as soon as the server answers." :
-                                                     root.startupMode
-                                                     ? "Choose a profile for each server that asks. Other servers are already open." :
-                                                       ""
+                text: root.onboardingId.length > 0 ? qsTr("Your library opens as soon as the server answers.") :
+                                                     root.startupMode ? qsTr(
+                                                                            "Choose a profile for each server that asks. Other servers are already open.") :
+                                                                        ""
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 color: Theme.textSecondary
@@ -698,7 +698,7 @@ FocusScope {
                 Layout.topMargin: Metrics.scaled(6)
                 kind: "secondary"
                 iconName: "add"
-                text: "Add an account"
+                text: qsTr("Add an account")
                 onClicked: root.shell.pushRoute("addProvider")
             }
         }
@@ -754,15 +754,15 @@ FocusScope {
         z: 210
         sourceComponent: ConfirmationDialog {
             readonly property var source: root.sourceByKey(root.onboardingPerson.set)
-            title: "When Spool starts"
+            title: qsTr("When Spool starts")
             message: source && source.title !== root.onboardingPerson.label ? qsTr(
                                                                                   "Use %1 on %2 every time, or choose a profile at startup? You can change this here later.").arg(
                                                                                   root.onboardingPerson.label).arg(
                                                                                   source.title) : qsTr(
                                                                                   "Use %1 every time, or choose a profile at startup? You can change this here later.").arg(
                                                                                   root.onboardingPerson.label)
-            cancelText: "Not now"
-            alternativeText: "Choose a profile at startup"
+            cancelText: qsTr("Not now")
+            alternativeText: qsTr("Choose a profile at startup")
             confirmText: qsTr("Always use %1").arg(root.onboardingPerson.label)
             focusConfirm: true
             onAccepted: root.answerOnboarding("always")
@@ -782,15 +782,17 @@ FocusScope {
                                                               ? root.removingPerson.accounts : []
             readonly property bool syncAccount: typeof SettingsSync !== "undefined" && rows.some(account => account.id
                                                                                                             === SettingsSync.accountId)
-            title: "Remove from this device?"
-            message: (root.removingSource ? SourceActions.removeSourceMessage(root.removingSource) :
-                                            root.removingPerson ? SourceActions.removePersonMessage(root.sourceByKey(
-                                                                                                        root.removingPerson.set),
-                                                                                                    root.removingPerson) :
-                                                                  "") + (syncAccount
-                                                                         ? " This is your settings sync account. Sync will pause until you choose another account." :
-                                                                           "")
-            confirmText: "Remove"
+            title: qsTr("Remove from this device?")
+            message: {
+                const base = root.removingSource ? SourceActions.removeSourceMessage(root.removingSource) :
+                                                   root.removingPerson ? SourceActions.removePersonMessage(
+                                                                             root.sourceByKey(root.removingPerson.set),
+                                                                             root.removingPerson) : ""
+                return syncAccount ? qsTr(
+                                         "%1 This is your settings sync account. Sync will pause until you choose another account.").arg(
+                                         base) : base
+            }
+            confirmText: qsTr("Remove")
             destructive: true
             onAccepted: {
                 for (const account of rows)

@@ -51,17 +51,17 @@ namespace {
 
     QString errorMessage(const QString& code)
     {
-        static const QHash<QString, QString> messages {
-            { QStringLiteral("group_missing"), QStringLiteral("That group no longer exists.") },
-            { QStringLiteral("access_denied"),
-                GroupPlaybackController::tr("This account can’t play what the group is watching.") },
-            { QStringLiteral("create_denied"),
-                GroupPlaybackController::tr("The server didn’t allow creating a group.") },
-            { QStringLiteral("join_denied"),
-                GroupPlaybackController::tr("The server didn’t allow joining that group.") },
-            { QStringLiteral("disabled"), QStringLiteral("Watch together is turned off on this server.") },
-        };
-        return messages.value(code, QStringLiteral("Watch together: %1").arg(code));
+        if (code == QLatin1String("group_missing"))
+            return GroupPlaybackController::tr("That group no longer exists.");
+        if (code == QLatin1String("access_denied"))
+            return GroupPlaybackController::tr("This account can’t play what the group is watching.");
+        if (code == QLatin1String("create_denied"))
+            return GroupPlaybackController::tr("The server didn’t allow creating a group.");
+        if (code == QLatin1String("join_denied"))
+            return GroupPlaybackController::tr("The server didn’t allow joining that group.");
+        if (code == QLatin1String("disabled"))
+            return GroupPlaybackController::tr("Watch together is turned off on this server.");
+        return GroupPlaybackController::tr("Watch together: %1").arg(code);
     }
 } // namespace
 
@@ -843,7 +843,7 @@ void GroupPlaybackController::applyInfo(const QVariantMap& info)
     const QString id = info.value(QStringLiteral("groupId")).toString();
     if (!id.isEmpty())
         m_groupId = id;
-    m_groupName = info.value(QStringLiteral("name"), QStringLiteral("Watch together")).toString();
+    m_groupName = info.value(QStringLiteral("name"), tr("Watch together")).toString();
     applyState(info);
     setParticipants(info.value(QStringLiteral("participants")).toStringList(),
         info.value(QStringLiteral("type")).toString() != QStringLiteral("update"));
@@ -1206,11 +1206,11 @@ void GroupPlaybackController::correctPlaybackDrift(qint64 nowMs)
     if (correction.method == GroupCorrection::Method::Speed) {
         m_speedCorrectionActive = true;
         m_player->setSyncPlaybackSpeed(correction.speed);
-        setSyncMethod(QStringLiteral("Speed ×%1").arg(correction.speed, 0, 'f', 2));
+        setSyncMethod(tr("Speed ×%1").arg(correction.speed, 0, 'f', 2));
         m_speedCorrectionTimer.start(correction.durationMs);
         return;
     }
-    setSyncMethod(QStringLiteral("Skip (%1)").arg(m_syncCorrectionAttempts));
+    setSyncMethod(tr("Skip (%1)").arg(m_syncCorrectionAttempts));
     m_suppressSeekBufferingUntilMs = nowMs + kInternalSeekBufferingSuppressionMs;
     m_player->keepInStep(static_cast<double>(expectedTicks) / kTicksPerSecond);
 }
