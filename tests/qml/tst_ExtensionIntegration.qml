@@ -214,6 +214,94 @@ TestCase {
         }
     }
 
+    // The dialog owns the keys while it is up, and goes with its page.
+    function test_playProblemInShell() {
+        const wasTV = Spool.Platform.isTV
+        Spool.Platform.isTV = true
+        shellLoader.active = true
+        const shell = shellLoader.item
+        verify(shell)
+        const stack = findChild(shell, "shellRouteStack")
+        stack.startupSettled = true
+        tryCompare(shell, "otherOverlayInputOwned", false)
+        const route = shell.route
+        const start = Router.route
+        function fail() {
+            App.playProblem = {
+                "itemId": "den:film",
+                "accountId": "den",
+                "sourceName": "Den",
+                "issue": {
+                    "code": "http_403",
+                    "severity": "error",
+                    "summary": "Den doesn't allow this account to play this title.",
+                    "details": [],
+                    "action": "",
+                    "actionLabel": ""
+                },
+                "retry": false,
+                "otherSource": {}
+            }
+            tryVerify(() => shell.activeTarget && shell.activeTarget.objectName === "playProblemDialog")
+        }
+        fail()
+        for (const key of [Qt.Key_Comma, Qt.Key_K, Qt.Key_F]) {
+            keyClick(key, Qt.ControlModifier)
+            compare(shell.route, route, "no shortcut opens a page behind the dialog")
+        }
+        // A question drawn under the dialog waits for its turn.
+        shell.providerOverlay = {
+            "moduleId": "",
+            "component": "",
+            "close": function () {}
+        }
+        compare(shell.activeTarget.objectName, "playProblemDialog")
+        verify(shell.back())
+        verify(!App.playProblem.itemId && shell.providerOverlay !== null, "Back answers what is on top")
+        shell.providerOverlay = null
+        fail()
+        Router.push("settings")
+        tryVerify(() => !App.playProblem.itemId, 2000, "leaving the page closes the dialog")
+        // One title's page after another is the same route, and another page.
+        Router.reset("itemDetails", {
+                         "itemId": "den:film",
+                         "title": "Film",
+                         "itemType": "Movie"
+                     })
+        const left = App.pagesLeft
+        Router.push("itemDetails", {
+                        "itemId": "den:sequel",
+                        "title": "Sequel",
+                        "itemType": "Movie"
+                    })
+        verify(App.pagesLeft > left, "the first title's Play does not follow to the next")
+        // A Play that waits for a sign-in hears how the sign-in ended.
+        for (const signedIn of [false, true]) {
+            shell.linkingAccountId = "den"
+            Providers.accountSelectionFinished("den", signedIn)
+        }
+        compare(Array.from(App.signIns), ["den failed", "den"])
+        Router.reset(start)
+        // Back takes back a Play on its way before it moves any page, the
+        // home screen included, which has nowhere to go back to.
+        for (const page of ["home", "settings"]) {
+            Router.reset("home")
+            if (page !== "home")
+                Router.push(page)
+            tryCompare(shell, "otherOverlayInputOwned", false)
+            InputKeys.focus(stack)
+            App.startingPlayItemId = "den:film"
+            keyClick(Qt.Key_Back)
+            compare(App.startingPlayItemId, "", "Back calls the start off from " + page)
+            compare(Router.route, page, "and stays there")
+            keyClick(Qt.Key_Back)
+            compare(Router.route, "home", "the next Back is an ordinary one")
+        }
+        Router.reset(start)
+        shellLoader.active = false
+        Spool.Platform.isTV = wasTV
+    }
+
     function test_conflictsTogether() {
         tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
         const keys = ["subtitles/textColor", "theme/accent", "theme/technicalMetadata"]
@@ -277,7 +365,9 @@ TestCase {
             restore()
             disagree()
             const keepAll = conflictPrompt.item.buttons[3]
-            verify(waitForRendering(keepAll))
+            // Laid out is enough for a touch: a prompt that is drawn already and
+            // does not change draws no further frame to wait for.
+            verify(waitForItemPolished(keepAll))
             const touch = touchEvent(keepAll)
             touch.press(0, keepAll).commit()
             touch.release(0, keepAll).commit()

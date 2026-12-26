@@ -68,8 +68,6 @@ TestCase {
         function playEpisodicContainer(seriesId, seasonId) {
             testCase.plays.push(["playEpisodicContainer", seriesId, seasonId])
         }
-        function cancelEpisodicPlaybackSelection() {
-        }
         function openNamedCollection(kind, name) {
             testCase.collectionOpens.push([kind, name])
         }
@@ -1445,7 +1443,7 @@ TestCase {
         // Let the scroll from focusing the row run before the layout changes.
         wait(0)
         setViewport(1024, 768, 100)
-        waitForRendering(page)
+        verify(waitForPolish(page.Window.window))
         tryVerify(() => focusedRowVisible(45), 2000, "focused track must stay in view after a lane change")
 
         seasonsModel.remove(12, 48)

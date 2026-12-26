@@ -166,6 +166,10 @@ KeyRouter {
     readonly property bool setupRoute: chromeRoute === "addProvider" || chromeRoute === "providerScreen"
     readonly property bool signedIn: Providers.hasAccounts || Downloads.jobs.some(job => job.state === "complete")
     onRouteChanged: root.exitArmedAt = 0
+    // One title's page after another is the same route. A Play still on its
+    // way, or why it failed, belongs to the page it was pressed on.
+    readonly property string pageKey: [route, routeArgs.itemId || "", routeArgs.personId || ""].join(" ")
+    onPageKeyChanged: App.leavePage()
 
     // Back is how an Android app is left, and at the top of the stack there is
     // nowhere further to go. Nothing here ever exited, so the press did
@@ -195,9 +199,10 @@ KeyRouter {
     readonly property bool otherOverlayInputOwned: startupFailurePending || Providers.startupChoicePending
                                                    || startupSplash.visible || updateDialog.open || tlsTrustPending
                                                    || networkConsentPending || remoteGroupConfirmationPending
-                                                   || providerOverlay !== null || Downloads.opened || itemMenuOpen
-                                                   || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
-                                                       videoSurface.active && videoSurface.modalInputActive)
+                                                   || providerOverlay !== null || playProblemPending
+                                                   || Downloads.opened || itemMenuOpen || mediaInfoVisible
+                                                   || navBar.menuOpen || pageInputOwned || (videoSurface.active
+                                                                                            && videoSurface.modalInputActive)
                                                    || openMenu.opened
     // Something opened from another app plays over a form; a drop waits for it.
     readonly property bool unrelatedFileInputOwned: overlayInputOwned || shortcutsHelpOpen || (!(fileDropDialog
@@ -212,6 +217,8 @@ KeyRouter {
     readonly property var networkConsent: Providers.networkConsent || ({})
     readonly property bool networkConsentPending: Boolean(networkConsent.id)
     readonly property bool remoteGroupConfirmationPending: RemoteTargets.groupLeaveConfirmationPending
+    // A Play the viewer asked for could not start.
+    readonly property bool playProblemPending: Boolean(App.playProblem && App.playProblem.itemId)
     shortcutsHelp: shortcutsHelpDialog
     shortcutsHelpAvailable: desktopFilesAvailable && !Platform.isMobile && !overlayInputOwned &&
                             !providerInstallDialog.visible && !(fileDropDialog && fileDropDialog.visible)
@@ -249,20 +256,22 @@ KeyRouter {
                                                                                                 ? fileDropDialog :
                                                                                                   openMenu.opened
                                                                                                   ? openMenu :
-                                                                                                    remoteGroupConfirmationPending
-                                                                                                    ? remoteGroupConfirmationLoader.item :
-                                                                                                      providerOverlay
-                                                                                                      ? providerOverlayLoader.item :
-                                                                                                        Downloads.opened
-                                                                                                        ? downloadsDialogLoader.item :
-                                                                                                          itemMenuOpen
-                                                                                                          ? itemContextMenuLoader.item :
-                                                                                                            mediaInfoVisible
-                                                                                                            ? mediaInfoOverlayLoader.item :
-                                                                                                              playbackTarget
-                                                                                                              || providerReviewLoader.item
-                                                                                                              || conflictPrompt.item
-                                                                                                              || navigationTarget
+                                                                                                    playProblemPending
+                                                                                                    ? playProblemLoader.item :
+                                                                                                      remoteGroupConfirmationPending
+                                                                                                      ? remoteGroupConfirmationLoader.item :
+                                                                                                        providerOverlay
+                                                                                                        ? providerOverlayLoader.item :
+                                                                                                          Downloads.opened
+                                                                                                          ? downloadsDialogLoader.item :
+                                                                                                            itemMenuOpen
+                                                                                                            ? itemContextMenuLoader.item :
+                                                                                                              mediaInfoVisible
+                                                                                                              ? mediaInfoOverlayLoader.item :
+                                                                                                                playbackTarget
+                                                                                                                || providerReviewLoader.item
+                                                                                                                || conflictPrompt.item
+                                                                                                                || navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -434,13 +443,17 @@ KeyRouter {
             if (accountId !== root.linkingAccountId)
                 return
             root.linkingAccountId = ""
-            if (!selected)
+            if (!selected) {
+                App.playAfterSignIn(accountId, false)
                 return
+            }
             const account = Providers.accounts.find(entry => entry.id === accountId)
             if (!account || String(account.startupMode || "") !== "ask")
                 Providers.setStartupChoice(accountId, "always")
             Providers.finishOnboarding(accountId)
             root.goHome()
+            // A sign-in asked for by a Play that failed goes on with it.
+            App.playAfterSignIn(accountId, true)
             if (account)
                 toast.show("Signed in" + (account.detail ? " to " + account.detail : ""))
         }
@@ -860,6 +873,30 @@ KeyRouter {
         }
     }
 
+    // The fix a play problem offers: the account's settings or its reconnect.
+    function runPlayIssue(action, accountId) {
+        if (action === "settings") {
+            const context = Providers.openSettings(accountId)
+            if (context)
+                openProviderScreen(context)
+            else
+                App.showErrorToast("This account's settings aren't available until it's open.")
+        } else if (action === "signIn") {
+            const account = (Providers.accounts || []).find(entry => entry.id === accountId)
+            const context = account ? Providers.beginSetup(account.moduleId, accountId, "reconnect") : null
+            if (context) {
+                // Leaving the sign-in leaves the Play waiting on it too.
+                context.finished.connect((result, cancelled) => {
+                    if (cancelled)
+                        App.playAfterSignIn(accountId, false)
+                })
+                openProviderScreen(context)
+            } else {
+                App.playAfterSignIn(accountId, false)
+            }
+        }
+    }
+
     function openProviderScreen(context) {
         if (context)
             pushRoute("providerScreen", {
@@ -915,7 +952,8 @@ KeyRouter {
     function openPlaybackSetting(key) {
         if (conflictPrompt.active || textInputActive || updateDialog.open || tlsTrustPending || networkConsentPending
                 || providerInstallDialog.visible || remoteGroupConfirmationPending || providerOverlay
-                || Downloads.opened || itemMenuOpen || mediaInfoVisible || (fileDropDialog && fileDropDialog.opened)
+                || playProblemPending || Downloads.opened || itemMenuOpen || mediaInfoVisible || (fileDropDialog
+                                                                                                  && fileDropDialog.opened)
                 || pageInputOwned)
             return false
         return videoSurface.openPlaybackSetting(key)
@@ -954,6 +992,10 @@ KeyRouter {
             return fileDropDialog.back()
         if (openMenu.opened)
             return openMenu.back()
+        if (playProblemPending) {
+            App.dismissPlayProblem()
+            return true
+        }
         if (remoteGroupConfirmationPending) {
             RemoteTargets.confirmLeaveGroup(false)
             return true
@@ -1002,6 +1044,9 @@ KeyRouter {
             }
             return true
         }
+        // A Play still on its way would start over whatever Back went to.
+        if (App.callOffPlay())
+            return true
         if (routeStack.back())
             return true
         if (route === "itemDetails") {
@@ -1194,7 +1239,7 @@ KeyRouter {
                 delete pressedShortcutKeys[key]
             return true
         }
-        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active)
+        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active || playProblemPending)
             return false
         const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)
         if (phase === "press") {
@@ -1620,6 +1665,23 @@ KeyRouter {
                     InputKeys.focus(root.activeTarget)
                 }
             }
+        }
+
+        Loader {
+            id: playProblemLoader
+            anchors.fill: parent
+            z: 61
+            active: root.playProblemPending
+            sourceComponent: PlayProblemDialog {
+                problem: App.playProblem
+                onIssueAction: (action, accountId) => {
+                    if (action === "signIn")
+                        App.keepPlayForSignIn()
+                    root.runPlayIssue(action, accountId)
+                }
+            }
+            onActiveChanged: if (!active && !root.overlayInputOwned)
+                                 Qt.callLater(root.focusContent)
         }
 
         Loader {

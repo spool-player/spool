@@ -693,6 +693,9 @@ SPOOL_TEST_MAIN("source-hub")
             const QVariantMap origin = identityHub.originOf(identityHub.scoped(account, QStringLiteral("lib")));
             require(origin.value(QStringLiteral("serverName")).toString() == QStringLiteral("media.example:32400"),
                 "machine IDs and generic names display the usable host and port, never username or secrets");
+            const QString named = identityHub.sourceNameOf(identityHub.scoped(account, QStringLiteral("lib")));
+            require(!named.isEmpty() && !named.contains(QStringLiteral("media")) && !named.contains(QLatin1Char(':')),
+                "why something can't play names the provider instead, never an address");
         }
         std::vector<MovieItem> results;
         QCoro::waitFor(identityHub.searchProgressively(

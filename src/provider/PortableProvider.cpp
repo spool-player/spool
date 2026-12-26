@@ -1,5 +1,6 @@
 #include "PortableProvider.h"
 
+#include "ProviderIssue.h"
 #include "ProviderLogging.h"
 #include "ProviderRegistry.h"
 
@@ -247,6 +248,10 @@ public:
             args.insert(choice);
             result = co_await m_owner->call(QStringLiteral("resolve"), args);
         }
+
+        // The provider's own reason there is nothing to play.
+        if (result.contains(QStringLiteral("unavailable")))
+            ProviderIssue::throwUnavailable(result.value(QStringLiteral("unavailable")));
 
         PlaybackSession session;
         session.itemId = item.id;

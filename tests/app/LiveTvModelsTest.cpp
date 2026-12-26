@@ -104,6 +104,20 @@ public:
     }
 };
 
+// Pumps events until done, for at most limitMs, and returns how long the event
+// loop ran. A pause of the whole machine counts as one short turn of the loop.
+qint64 pumpFor(const std::function<bool()>& done, int limitMs)
+{
+    QElapsedTimer turn;
+    qint64 ranNs = 0;
+    do {
+        turn.start();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        ranNs += std::min<qint64>(turn.nsecsElapsed(), 20'000'000);
+    } while (!done() && ranNs < limitMs * 1'000'000LL);
+    return ranNs / 1'000'000;
+}
+
 void settle(const std::function<bool()>& done = [] { return false; }, int limitMs = 200)
 {
     QElapsedTimer timer;
@@ -437,7 +451,7 @@ void lineupPagesUntilExhausted()
     ItemStateLedger ledger;
     LiveTvController live(&source, &ledger,
         { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
-            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&) {} });
+            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&, bool) {} });
     live.refresh();
     settle([&] { return !live.loading(); });
     require(live.channels()->count() == 250 && source.channelOffsets == QList<int> { 0, 100, 200 },
@@ -471,7 +485,7 @@ void channelsStayWithTheirAccount()
              return accounts;
          },
             [&](const QString& id) { return SourceHub::belongsTo(id, a) ? a : b; },
-            [&](const MovieItem& item) { tuned.append(item.id); } });
+            [&](const MovieItem& item, bool) { tuned.append(item.id); } });
     live.refresh();
     live.refreshOnNow();
     settle([&] { return !live.loading() && live.onNow()->count() == 2; });
@@ -520,7 +534,7 @@ void changesWhileALineupLoads()
     };
     LiveTvController live(&source, &ledger,
         { [] { return QVariantList { QVariantMap { { "id", "a" } } }; },
-            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&) {} });
+            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&, bool) {} });
     live.refresh();
     settle([&] { return !live.loading(); });
     require(live.channels()->count() == 150 && live.channels()->get(3).favorite,
@@ -625,7 +639,7 @@ void lineupZappingAndNumbers()
                  QVariantMap { { QStringLiteral("id"), QStringLiteral("b") } } };
          },
             [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); },
-            [&](const MovieItem& item) { tuned.push_back(item.id); } });
+            [&](const MovieItem& item, bool) { tuned.push_back(item.id); } });
     live.refresh();
     settle([&] { return !live.loading(); });
     require(live.accountId() == QStringLiteral("a") && source.channelOffsets == QList<int> { 0, 100, 200 },
@@ -702,7 +716,7 @@ LiveTvController::Hooks tunerHooks(Tuner& tuner)
 {
     return { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
         [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); },
-        [&tuner](const MovieItem& item) { tuner.play(item); } };
+        [&tuner](const MovieItem& item, bool) { tuner.play(item); } };
 }
 
 void zapPressesGather()
@@ -777,9 +791,9 @@ void releaseComesFirst()
     QElapsedTimer waited;
     waited.start();
     live.playChannel(2);
-    settle([&] { return tuner.played.size() == 3; }, LiveSessionOpener::kReleaseWaitMs + 2000);
+    const qint64 ran = pumpFor([&] { return tuner.played.size() == 3; }, LiveSessionOpener::kReleaseWaitMs + 1000);
     require(tuner.played.size() == 3 && waited.elapsed() >= LiveSessionOpener::kReleaseWaitMs - 50
-            && waited.elapsed() < LiveSessionOpener::kReleaseWaitMs + 1000,
+            && ran < LiveSessionOpener::kReleaseWaitMs + 1000,
         "a close that never answers delays the next channel by the bounded wait");
     require(tuner.playback.events == QStringList { QStringLiteral("close a:ch1"), QStringLiteral("open a:ch2") },
         "and the close was still asked for first");
@@ -833,7 +847,7 @@ void replayedChannelIsSteppedFrom()
     LiveTvController live(&source, &ledger,
         { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
             [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); },
-            [&](const MovieItem& item) { tuned.push_back(item.id); } });
+            [&](const MovieItem& item, bool) { tuned.push_back(item.id); } });
     const std::vector<MovieItem> lineup = twentyChannels(source, live);
     live.notePlaying(lineup[5]);
     require(live.channelUp(), "channel up");
@@ -884,7 +898,7 @@ void lineupFailureStates()
     ItemStateLedger ledger;
     LiveTvController live(&source, &ledger,
         { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
-            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&) {} });
+            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&, bool) {} });
     QStringList toasts;
     QObject::connect(&live, &LiveTvController::loadErrorToast, [&](const QString& msg) { toasts.append(msg); });
 

@@ -366,6 +366,10 @@ set(SPOOL_SHELL_SOURCES
     src/app/AppController.h
     src/app/AppControllerRemote.cpp
     src/app/AppControllerSources.cpp
+    src/app/AppControllerPlayProblem.cpp
+    src/app/PlayAttempt.h
+    src/app/PlayProblem.cpp
+    src/app/PlayProblem.h
     src/app/RebufferMonitor.cpp
     src/app/RebufferMonitor.h
     src/app/GroupClock.cpp
@@ -716,6 +720,7 @@ qt_add_qml_module(spool
         qml/pages/LibraryGridPage.qml
         qml/pages/LibraryNavigation.js
         qml/pages/SourceChoices.js
+        qml/pages/PlayProblem.js
         qml/pages/LiveTvGuide.qml
         qml/pages/LiveTvProgrammeSheet.qml
         qml/pages/LiveTvPage.qml
@@ -820,6 +825,7 @@ qt_add_qml_module(spool
         qml/shell/OpenLinkDialog.qml
         qml/shell/OpenMenu.qml
         qml/shell/SettingsConflictPrompt.qml
+        qml/shell/PlayProblemDialog.qml
         qml/shell/ShortcutsHelpDialog.qml
         qml/shell/ProviderSurface.qml
         qml/shell/ServerLogin.qml
@@ -1104,6 +1110,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         live-tv-app tests/app/LiveTvAppTest.cpp
         app-controller tests/app/AppControllerTest.cpp
         playback-source-switch tests/app/PlaybackSourceSwitchTest.cpp
+        play-problem tests/app/PlayProblemTest.cpp
+        play-problem-rules tests/app/PlayProblemRulesTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp
@@ -1118,6 +1126,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         artwork-url tests/app/ArtworkUrlTest.cpp
         trickplay tests/app/TrickplayTest.cpp
     )
+    # Uses a FIFO as a file that opens slowly.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND SPOOL_TESTS_app play-sequences tests/app/PlaySequenceTest.cpp)
+    endif()
     set(SPOOL_TESTS_cache
         database-manager tests/cache/DatabaseManagerTest.cpp
     )
@@ -1346,7 +1358,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         endforeach()
     else()
     find_package(Threads REQUIRED)
-    find_package(Qt6 REQUIRED COMPONENTS QuickTest)
+    find_package(Qt6 REQUIRED COMPONENTS QuickTest QuickTestPrivate)
     # Packaged libmpv disables Meson's test executables. Keep its standalone
     # policy and accounting contracts in the native application's CI suite.
     foreach(transport_module IN ITEMS budget controller policy)
@@ -1576,7 +1588,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     if(SPOOL_TEST_RENDER_BACKEND STREQUAL "opengl")
         target_compile_definitions(spool-e2e-tests PRIVATE SPOOL_TEST_OPENGL_ONLY=1)
     endif()
-    target_link_libraries(spool-e2e-tests PRIVATE spool-core Qt6::QuickTest)
+    target_link_libraries(spool-e2e-tests PRIVATE spool-core Qt6::QuickTest Qt6::QuickTestPrivate)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT SPOOL_WEBOS)
         target_compile_definitions(spool-e2e-tests PRIVATE SPOOL_TEST_WAYLAND=1)
         target_link_libraries(spool-e2e-tests PRIVATE PkgConfig::WAYLAND_CLIENT)
@@ -1676,6 +1688,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             provider-details-page tests/qml/tst_ProviderDetailsPage.qml
             source-actions tests/qml/tst_SourceActions.qml
         )
+        # When Play can't start: the dialog, the line under Play and a title
+        # its source only lists, on the real details page.
+        list(APPEND SPOOL_QML_TESTS
+            play-problem-dialog tests/qml/tst_PlayProblemDialog.qml
+        )
 
         # Register component and integration selectors inside the GUI binary.
         list(APPEND SPOOL_QML_TESTS
@@ -1747,6 +1764,12 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 app/icons/png/spool/64.png
         )
 
+        qt_add_resources(spool-e2e-tests "play_problem_qml_tests"
+            PREFIX "/qt/qml/Spool"
+            FILES
+                tests/qml/tst_PlayProblemDialog.qml
+        )
+
         qt_add_resources(spool-e2e-tests "accounts_qml_tests"
             PREFIX "/qt/qml/Spool"
             FILES
@@ -1770,7 +1793,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
             endif()
-            if(qml_test_name MATCHES "^(accounts-page|provider-details-page|source-actions|provider-update-section|provider-update-prompt)$")
+            if(qml_test_name MATCHES "^(accounts-page|provider-details-page|source-actions|play-problem-dialog|provider-update-section|provider-update-prompt)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             endif()
             set(qml_environment "")
@@ -1791,6 +1814,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             elseif(qml_test_name STREQUAL "home-search")
                 set(qml_environment "qputenv(\"SPOOL_HOME_SEARCH_FIXTURE\", \"1\");")
             elseif(qml_test_name MATCHES "^(accounts-page|provider-details-page)$")
+                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
+            elseif(qml_test_name STREQUAL "play-problem-dialog")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             endif()
             file(APPEND "${qml_registry}" "int test${qml_index}(int argc, char **argv) { ${qml_environment} return spoolRunQml(argc, argv, \"${qml_input}\"); }\nconst bool registered${qml_index} = SpoolTests::registerTest(\"${qml_test_name}\", &test${qml_index});\n")
