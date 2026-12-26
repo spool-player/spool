@@ -842,7 +842,7 @@ TestCase {
                     if (Platform.isTV)
                         verify(label.font.pixelSize >= 24)
                     const hud = findChild(frame, "playerHud")
-                    waitForRendering(frame)
+                    verify(waitForPolish(frame.Window.window))
                     verify(ground.visible && hud.visible && !label.truncated && label.lineCount === 1, name + zoom)
                     const bottom = ground.mapToItem(frame, 0, ground.height).y
                     verify(bottom <= h * 0.63 && bottom <= findChild(frame, "playerHudColumn").mapToItem(frame, 0, 0).y,
@@ -853,7 +853,7 @@ TestCase {
                     const notice = Qt.rect(w - 180, frame.overlay.noticeTop + PlayerTheme.Metrics.pageMarginPx, 160,
                                            PlayerTheme.Metrics.controlHeightPx)
                     frame.overlay.notice = notice
-                    waitForRendering(frame)
+                    verify(waitForPolish(frame.Window.window))
                     const right = ground.mapToItem(frame, ground.width, 0)
                     verify(ground.visible && (right.y >= notice.y + notice.height || right.x <= notice.x), name + zoom)
                     group.followsGroup = false

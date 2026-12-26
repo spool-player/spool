@@ -387,7 +387,7 @@ TestCase {
         Player.sessionActive = Player.visible = true
         tryVerify(() => shell.playbackTarget?.overlay)
         shell.showToastAction("Subtitle appearance reset", "Undo", function () {})
-        verify(waitForRendering(shell))
+        verify(waitForPolish(shell.Window.window))
         return shell.playbackTarget.overlay
     }
 
@@ -397,7 +397,7 @@ TestCase {
         const top = () => notice.mapToItem(host.item, 0, 0).y
         verify(notice.visible && top() < height / 4)
         overlay.openQueuePanel()
-        verify(waitForRendering(overlay))
+        verify(waitForPolish(overlay.Window.window))
         verify(notice.visible && top() > height / 2)
         overlay.closeQueuePanel()
         verify(top() < height / 4)
