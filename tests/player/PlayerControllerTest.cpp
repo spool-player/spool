@@ -2864,6 +2864,42 @@ int partialAppend(int argc, char **argv)
     waitUntil([&] { return player.fileLoaded() && player.localPlaylistEntries().size() == 3; },
         "files added during preparation follow the opened list");
     require(errors.size() == 3 && errors.last().contains("gone.m3u"), "a partial opening also names the refusal");
+
+    // A held key asks for the next step before the last one is drawn. Drawing
+    // each of them would leave a long list seconds behind the viewer.
+    const auto ids = [&] {
+        QStringList result;
+        for (const auto& row : player.localPlaylistEntries())
+            result.append(row.toMap().value("id").toString());
+        return result;
+    };
+    const auto seen = ids();
+    int drawn = 0;
+    const auto counted = QObject::connect(&player, &PlayerController::localPlaylistChanged, [&] { ++drawn; });
+    for (int step = 0; step < 30; ++step)
+        require(player.moveLocalPlaylistRange(step % 2, 1, 1 - step % 2, step > 0), "a held key takes another step");
+    require(player.moveLocalPlaylistRange(0, 1, 2, true), "the last step goes to the end");
+    waitUntil([&] { return ids() == QStringList { seen[1], seen[2], seen[0] }; }, "the row ends where the key left it");
+    QObject::disconnect(counted);
+    require(drawn == 1, "steps that are already overtaken are not drawn");
+
+    // Letting go of the picture runs events. A media key among them finds the
+    // list still there and its core gone.
+    QTimer mediaKey;
+    int pressed = 0;
+    QObject::connect(&mediaKey, &QTimer::timeout, [&] {
+        pressed += player.localPlaylist();
+        player.stepLocalPlaylist(1);
+    });
+    mediaKey.start(0);
+    PlaybackSession film;
+    film.itemId = QStringLiteral("film");
+    film.url = QUrl::fromLocalFile(SpoolTests::fixturePath("tests/fixtures/two-subtitles.mkv")).toString();
+    film.playMethod = QStringLiteral("DirectPlay");
+    player.play(film);
+    mediaKey.stop();
+    require(pressed > 0, "the key arrives while the list gives way");
+    waitUntil([&] { return player.fileLoaded() && player.playbackItemId() == film.itemId; }, "the film plays");
     player.stop();
     return EXIT_SUCCESS;
 }

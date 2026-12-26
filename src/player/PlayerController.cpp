@@ -2661,8 +2661,12 @@ void PlayerController::playlistEditAnswered(bool accepted)
 
 void PlayerController::readLocalPlaylist()
 {
+    // Releasing the picture of a core that is gone runs events, such as a media key.
+    auto *handle = m_mpvLifecycle.handle();
+    if (!handle)
+        return;
     const auto serial = ++m_playlistSerial;
-    if (mpv_get_property_async(m_mpvLifecycle.handle(), kPlaylistReply | serial, "playlist", MPV_FORMAT_NODE) < 0)
+    if (mpv_get_property_async(handle, kPlaylistReply | serial, "playlist", MPV_FORMAT_NODE) < 0)
         // A full event queue can accept the question once it drains.
         QTimer::singleShot(kAliveMs, this, [this, serial, generation = m_mpvEventGeneration] {
             if (generation == m_mpvEventGeneration && m_sessionActive && serial == m_playlistSerial)
@@ -2676,7 +2680,10 @@ void PlayerController::setLocalPlaylist(const QVariantList& playlist)
     releaseLentFiles();
     if (!m_playlistEdits.isEmpty())
         sendPlaylistEdit();
-    refreshLocalPlaylist();
+    // Drawing a long list takes longer than a held key waits. Its next step
+    // brings the list again.
+    if (m_playlistEdits.isEmpty() || m_playlistEdits.first().command.first() != "playlist-move")
+        refreshLocalPlaylist();
 }
 
 // The list as the viewer sees it, from mpv's own as it was last read.
