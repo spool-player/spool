@@ -241,7 +241,9 @@ export function createSource(configuration, sourceHost) {
             advances.push(args.itemId + (args.autoAdvance ? ' advance' : ''));
             resolved.push(args.itemId + '@' + String(args.positionTicks));
             if (media && playable.includes(args.itemId))
-                return {url: media, playMethod: 'DirectPlay', streams: [{index: 0, type: 'Audio'}]};
+                return gated('resolve:' + args.itemId, () => ({
+                    url: media, playMethod: 'DirectPlay', streams: [{index: 0, type: 'Audio'}]
+                }));
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
             return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
@@ -2580,13 +2582,15 @@ void groupTrackTransitions()
     waitUntil([&] { return f.app->group()->enabled(); }, "the listener joins a group");
     const auto transition = [&] { return f.app->property("playbackTransition").toBool(); };
     f.app->playQueue()->playNow(f.movies(3), 2, false);
+    // A fast reply can make the new player visible before the signal returns.
+    f.hold("resolve:m2");
     emit f.app->group()->queuePlaybackRequested(0);
-    const bool switching = !f.player->visible() && transition();
+    require(!f.player->visible() && transition(), "the bar stays up while the group switches tracks");
+    f.release("resolve:m2");
     waitUntil([&] { return f.player->fileLoaded() && f.player->playbackItemId() == f.scoped("m2") && !transition(); },
         "the group track opens and ends the transition");
     emit f.player->playbackStopped(f.scoped("m2"), 600'000'000, true, true, 0, true);
     require(transition(), "at the end of a track the bar waits for the group");
-    require(switching, "the bar stays up while the group switches tracks");
     const QVariantList entries { QVariantMap { { "entryId", "first" }, { "itemId", "m1" } },
         QVariantMap { { "entryId", "last" }, { "itemId", "m2" } } };
     for (const QString mode : { "RepeatAll", "RepeatOne", "RepeatNone" }) {
