@@ -95,6 +95,7 @@ TestCase {
 
     function test_optionsBackAndRemove() {
         openFirstOptions()
+        compare(page.optionActions.slice(0, 2).map(o => o.label), ["Mark watched", "Clear progress"])
         keyClick(Qt.Key_Back)
         tryCompare(page, "modalVisible", false)
         tryCompare(control("historyList"), "activeFocus", true)

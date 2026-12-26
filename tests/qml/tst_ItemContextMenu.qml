@@ -105,6 +105,9 @@ TestCase {
         function setMenuItem(item) {
             menuItem = item
         }
+        function clearProgress(id, covered) {
+            testCase.calls.push(["clear", id, covered || []])
+        }
         signal favoriteSet(string item, bool value)
         signal playedSet(string item, bool value)
         function setFavorite(item, value) {
@@ -214,6 +217,36 @@ TestCase {
                                                           title: "Fixture film",
                                                           runtimeTicks: 72000000000
                                                       }, values || {}))
+    }
+
+    function test_progressActions() {
+        for (const source of ["resumeItems", "movies", "details"]) {
+            for (const itemType of ["Movie", "Episode"]) {
+                for (const played of [false, true]) {
+                    calls = []
+                    open(film({
+                                  itemType,
+                                  played,
+                                  resumeTicks: 36000000000,
+                                  seriesId: itemType === "Episode" ? "show" : ""
+                              }), {
+                             source
+                         })
+                    settle()
+                    const actions = menu.menuOptions.filter(o => ["played", "unwatched", "clear"].includes(o.action))
+                    compare(actions.map(o => o.label), [played ? "Mark unwatched" : "Mark watched", "Clear progress"])
+                    compare(!!option("series"), itemType === "Episode")
+                    choose("clear")
+                    compare(calls, [["clear", "fixture-film", []]])
+                }
+            }
+        }
+        open(film(), {
+                 source: "resumeItems"
+             })
+        verify(!option("clear"))
+        choose("played")
+        compare(playedSpy.signalArguments[0][1], true)
     }
 
     function test_playComesFirst() {

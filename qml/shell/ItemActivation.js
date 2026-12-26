@@ -20,6 +20,28 @@ function itemType(item) {
     return String((item && item.itemType) || "")
 }
 
+function watchActions(item, hasProgress) {
+    const played = Boolean(item.played)
+    const actions = [{
+        action: "played", icon: played ? "visibility" : "visibility_off",
+        label: played ? qsTr("Mark unwatched") : qsTr("Mark watched"), checkable: true, checked: played
+    }]
+    const type = itemType(item)
+    if (hasProgress || ((type === "Movie" || type === "Episode") && Number(item.resumeTicks) > 0))
+        actions.push({ action: "clear", icon: "replay", label: qsTr("Clear progress") })
+    if ((type === "Episode" || type === "Season") && item.seriesId)
+        actions.push({ action: "series", icon: "live_tv", label: qsTr("Go to series") })
+    return actions
+}
+
+function mark(item, action, state) {
+    const covered = item.coveredItemIds || []
+    if (action === "clear")
+        state.clearProgress(item.movieId, covered)
+    else
+        state.setPlayed(item.movieId, !item.played, covered)
+}
+
 // Something whose children are played as a run rather than opened.
 function isContainer(item) {
     return CONTAINER_TYPES.indexOf(itemType(item)) >= 0

@@ -174,6 +174,9 @@ TestCase {
         function setFavorite(itemId, value) {
             testCase.stateWrites.push(["favorite", itemId, value])
         }
+        function clearProgress(itemId, covered) {
+            testCase.stateWrites.push(["clear", itemId, covered || []])
+        }
         function setPlayed(itemId, value) {
             testCase.stateWrites.push(["played", itemId, value])
         }
@@ -371,6 +374,23 @@ TestCase {
             return actions.length === 0 || actions[0].activeFocus
         })
         return page
+    }
+
+    function test_progressMenu() {
+        openDetails({
+                        "movieId": "film",
+                        "itemType": "Movie",
+                        "title": "Film",
+                        "resumeTicks": 1200000000
+                    })
+        page.toggleOverflow()
+        tryCompare(page, "focusZone", "overflow")
+        const options = page.overflowOptions()
+        compare(options.slice(0, 2).map(option => option.label), ["Mark watched", "Clear progress"])
+        page.focusOverflow(1)
+        page.activate()
+        compare(stateWrites, [["clear", "film", []]])
+        verify(!page.overflowOpen)
     }
 
     function test_actionsFollowTheItem() {
