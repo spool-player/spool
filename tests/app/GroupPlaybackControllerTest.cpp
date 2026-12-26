@@ -540,7 +540,7 @@ void lifecycleAndAccountIsolation()
         f.group.get(), &GroupPlaybackController::errorText, f.group.get(), [&](const QString& text) { error = text; });
     f.event({ { QStringLiteral("type"), QStringLiteral("error") },
         { QStringLiteral("code"), QStringLiteral("access_denied") } });
-    require(error.contains(QStringLiteral("can't play")) && f.group->enabled(),
+    require(error.contains(QStringLiteral("can’t play")) && f.group->enabled(),
         "provider error is readable without dropping membership");
     f.group->requestUnpauseWhenReady();
     f.group->leaveGroup();

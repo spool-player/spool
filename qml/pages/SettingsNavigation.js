@@ -181,9 +181,9 @@ var categories = [
     { "id": "playback", "title": qsTr("Playback") },
     { "id": "subtitles", "title": qsTr("Subtitles") },
     { "id": "streaming", "title": qsTr("Streaming") },
-    { "id": "sources", "title": qsTr("Sources") },
+    { "id": "sources", "title": qsTr("Accounts") },
     { "id": "downloads", "title": qsTr("Downloads") },
-    { "id": "diagnostics", "title": qsTr("Diagnostics & About") }
+    { "id": "diagnostics", "title": qsTr("Diagnostics & about") }
 ]
 
 function categoryTitle(id) {

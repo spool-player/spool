@@ -30,7 +30,7 @@ Item {
         const queue = overlay.playQueue
         if (!queue || queue.count <= 1)
             return ""
-        return "Track " + (queue.currentIndex + 1) + " of " + queue.count
+        return qsTr("Track %1 of %2").arg(queue.currentIndex + 1).arg(queue.count)
     }
     readonly property real viewportScale: Math.max(1, Math.min(1.8, Math.min(root.width / root.dp(1600), root.height
                                                                              / root.dp(900))))

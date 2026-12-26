@@ -42,7 +42,7 @@ FocusScope {
         case "available":
         case "downloading":
         case "ready":
-            return "Spool " + updateVersion
+            return qsTr("Spool %1").arg(updateVersion)
         case "permission":
             return "Android needs permission to install Spool updates. Turn it on, then come back."
         case "installing":
@@ -278,13 +278,14 @@ FocusScope {
 
                 AppText {
                     Layout.fillWidth: true
-                    text: Format.bytes(root.updateReceivedBytes) + (root.updateTotalBytes > 0 ? " of " + Format.bytes(
-                                                                                                    root.updateTotalBytes) :
-                                                                                                "") + (root.updateBytesPerSecond
-                                                                                                       > 0 ? "  ·  "
-                                                                                                             + Format.bytes(
-                                                                                                                 root.updateBytesPerSecond)
-                                                                                                             + "/s" : "")
+                    text: {
+                        const progress = root.updateTotalBytes > 0 ? qsTr("%1 of %2").arg(Format.bytes(root.updateReceivedBytes)).arg(
+                                                                         Format.bytes(root.updateTotalBytes)) :
+                                                                     Format.bytes(root.updateReceivedBytes)
+                        return root.updateBytesPerSecond > 0 ? qsTr("%1  ·  %2/s").arg(progress).arg(Format.bytes(
+                                                                                                         root.updateBytesPerSecond)) :
+                                                               progress
+                    }
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
                     horizontalAlignment: Text.AlignHCenter

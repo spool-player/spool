@@ -42,7 +42,7 @@ FocusScope {
         const profiles = Number(entry.profiles || 0)
         if (profiles <= 0)
             return "No signed-in profile"
-        return profiles === 1 ? "1 profile" : profiles + " profiles"
+        return qsTr("%n profiles", "", profiles)
     }
 
     function choose(index) {

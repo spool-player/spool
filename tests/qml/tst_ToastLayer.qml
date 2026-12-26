@@ -238,7 +238,7 @@ TestCase {
         Screenshots.save(testCase, toast, "toast-retry")
         keyClick(Qt.Key_Select)
         compare(fakeApp.attempts, 1)
-        compare(toast.message, "Trying again...")
+        compare(toast.message, "Trying again…")
         compare(toast.actionText, "")
         keyClick(Qt.Key_Select)
         compare(fakeApp.attempts, 1)

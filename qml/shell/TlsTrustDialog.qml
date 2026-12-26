@@ -143,7 +143,7 @@ FocusScope {
                 ActionButton {
                     id: onceButton
                     Layout.fillWidth: true
-                    text: "Trust Once"
+                    text: qsTr("Trust once")
                     onActiveFocusChanged: if (activeFocus)
                                               root.actionIndex = 1
                     onClicked: root.trustController.trustOnce()

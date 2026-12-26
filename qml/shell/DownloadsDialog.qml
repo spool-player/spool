@@ -171,10 +171,13 @@ OverlayDialog {
         const kept = jobs.filter(job => DownloadStatus.phase(job) === "done" && !job.missing).reduce((sum, job) => sum
                                                                                                                    + Number(job.received),
         0)
-        return [running > 0 ? running + " downloading" : "", waiting > 0 ? waiting + " waiting" : "", kept > 0 ? Format.bytes(
-                                                                                                                     kept) + " on this device" :
-                                                                                                                 "", root.downloads.freeBytes
-                >= 0 ? Format.bytes(root.downloads.freeBytes) + " free" : ""].filter(Boolean).join(" · ")
+        return [running > 0 ? qsTr("%n downloading", "", running) : "", waiting > 0 ? qsTr("%n waiting", "", waiting) : "",
+                kept > 0 ? qsTr("%1 on this device").arg(Format.bytes(kept)) : "", root.downloads.freeBytes >= 0 ? qsTr(
+                                                                                                                       "%1 free").arg(
+                                                                                                                       Format.bytes(
+                                                                                                                           root.downloads.freeBytes)) :
+                                                                                                                   ""].filter(
+                    Boolean).join(" · ")
     }
 
     // "12 episodes · 2 already in Downloads · about 14.2 GB · 31.0 GB free"
@@ -188,10 +191,11 @@ OverlayDialog {
         const bytes = Number(episodes.bytes)
         const free = root.downloads.freeBytes
         if (tooLarge)
-            return "The original files need about " + Format.bytes(bytes) + ". " + Format.bytes(free) + " free."
-        return [total + (total === 1 ? " episode" : " episodes"), present > 0 ? present + " already in Downloads" : "",
-                bytes > 0 ? "originals about " + Format.bytes(bytes) : "", free >= 0 ? Format.bytes(free) + " free" :
-                                                                                       ""].filter(Boolean).join(" · ")
+            return qsTr("The original files need about %1. %2 free.").arg(Format.bytes(bytes)).arg(Format.bytes(free))
+        return [qsTr("%n episodes", "", total), present > 0 ? qsTr("%n already in Downloads", "", present) : "", bytes
+                > 0 ? qsTr("originals about %1").arg(Format.bytes(bytes)) : "", free >= 0 ? qsTr("%1 free").arg(Format.bytes(
+                                                                                                                    free)) : ""].filter(
+                    Boolean).join(" · ")
     }
 
     function choose(option) {
@@ -218,20 +222,23 @@ OverlayDialog {
         case "queued":
             return DownloadStatus.waiting(job) || "Waiting"
         case "paused":
-            return "Paused · " + received + (Number(job.total) > 0 ? " of " + Format.bytes(job.total) : " received")
+            return Number(job.total) > 0 ? qsTr("Paused · %1 of %2").arg(received).arg(Format.bytes(job.total)) : qsTr(
+                                               "Paused · %1 received").arg(received)
         case "preparing":
-            return "Preparing…"
+            return qsTr("Preparing…")
         case "downloading":
-            return Number(job.total) > 0 ? Math.min(100, Math.floor(Number(job.received) / Number(job.total) * 100))
-                                           + "% · " + received + " of " + Format.bytes(job.total) : received
-                                           + " received · Downloading…"
-
+            return Number(job.total) > 0 ? qsTr("%1% · %2 of %3").arg(Math.min(100, Math.floor(Number(job.received)
+                                                                                               / Number(job.total)
+                                                                                               * 100))).arg(
+                                               received).arg(Format.bytes(job.total)) : qsTr(
+                                               "%1 received · Downloading…").arg(received)
         case "complete":
-            return job.missing === "drive" ? conciseError(job.error) : job.missing ? "Failed · " + conciseError(
-                                                                                         job.error) : "Downloaded · "
-                                                                                     + received
+            return job.missing === "drive" ? conciseError(job.error) : job.missing ? qsTr("Failed · %1").arg(conciseError(
+                                                                                                                 job.error)) :
+                                                                                     qsTr("Downloaded · %1").arg(
+                                                                                         received)
         case "failed":
-            return job.error ? "Failed · " + conciseError(job.error) : "Failed"
+            return job.error ? qsTr("Failed · %1").arg(conciseError(job.error)) : qsTr("Failed")
         case "cancelled":
             return qsTr("Cancelled")
         default:
@@ -430,9 +437,10 @@ OverlayDialog {
         AppText {
             objectName: "downloadsTitle"
             Layout.fillWidth: true
-            text: root.editingDestination ? "Download folder" : !root.selecting ? "Downloads" : root.severalEpisodes
-                                                                                  ? "Download " + root.selectionTitle :
-                                                                                    "Download"
+            text: root.editingDestination ? qsTr("Download folder") : !root.selecting ? qsTr("Downloads") : root.severalEpisodes
+                                                                                        ? qsTr("Download %1").arg(
+                                                                                              root.selectionTitle) :
+                                                                                          "Download"
             wrapMode: Text.WordWrap
             font.pixelSize: Metrics.titleSizePx
             font.weight: Font.DemiBold
@@ -479,11 +487,11 @@ OverlayDialog {
     Note {
         Layout.fillWidth: true
         visible: !root.downloads.mobile || root.destinationExpanded
-        text: "Save new downloads to: " + root.downloads.destination
+        text: qsTr("Save new downloads to: %1").arg(root.downloads.destination)
         wrapMode: Text.WrapAnywhere
         maximumLineCount: 2
         elide: Text.ElideMiddle
-        Accessible.name: "Save new downloads to " + root.downloads.destination
+        Accessible.name: qsTr("Save new downloads to %1").arg(root.downloads.destination)
     }
 
     Note {
@@ -497,8 +505,7 @@ OverlayDialog {
         id: downloadButton
         objectName: "startDownloadButton"
         visible: !root.editingDestination && root.selecting && root.options.length === 1
-        text: !root.severalEpisodes ? "Download" : root.missingEpisodes === 1 ? "Download 1 episode" : "Download "
-                                                                                + root.missingEpisodes + " episodes"
+        text: !root.severalEpisodes ? qsTr("Download") : qsTr("Download %n episodes", "", root.missingEpisodes)
         kind: "primary"
         onClicked: root.choose(root.options[0])
     }
@@ -658,7 +665,7 @@ OverlayDialog {
                 height: parent.height
                 visible: root.rowMenus && !downloadRow.section
                 iconName: "more_vert"
-                accessibleName: "More for " + downloadRow.label
+                accessibleName: qsTr("More for %1").arg(downloadRow.label)
                 chromeless: true
                 focusOnClick: false
                 onClicked: root.menuJobId = downloadRow.modelData.id
@@ -871,21 +878,22 @@ OverlayDialog {
                                                                                               === root.confirmedJob.id)
             readonly property int count: asked.length
             readonly property real partial: asked.reduce((sum, job) => sum + DownloadStatus.partial(job), 0)
-            readonly property string loss: partial > 0 ? Format.bytes(partial)
-                                                         + " downloaded so far will be discarded." : ""
+            readonly property string loss: partial > 0 ? qsTr("%1 downloaded so far will be discarded.").arg(Format.bytes(
+                                                                                                                 partial)) :
+                                                         ""
             title: ({
-                        "cancel": "Cancel download?",
-                        "delete": "Delete downloaded file?",
-                        "remove": "Remove this download?",
-                        "cancelAll": "Cancel " + count + " downloads?",
-                        "removeEnded": "Remove " + count + " failed " + (count === 1 ? "download" : "downloads")
-                                       + " from the list?"
+                        "cancel": qsTr("Cancel download?"),
+                        "delete": qsTr("Delete downloaded file?"),
+                        "remove": qsTr("Remove this download?"),
+                        "cancelAll": qsTr("Cancel %n downloads?", "", count),
+                        "removeEnded": qsTr("Remove %n failed downloads from the list?", "", count)
                     })[question] || ""
-            message: question === "delete" ? "Delete “" + String(root.confirmedJob.title)
-                                             + "” from this device? The server copy is not changed." : question
-                                             === "removeEnded" ? [loss, "Downloaded files stay on this device."].filter(
-                                                                     Boolean).join(" ") : loss
-                                                                 || "Nothing has been downloaded yet."
+            message: question === "delete" ? qsTr("Delete “%1” from this device? The server copy is not changed.").arg(
+                                                 String(root.confirmedJob.title)) : question === "removeEnded" ? [loss,
+                                                                                                                  qsTr("Downloaded files stay on this device.")].filter(
+                                                                                                                     Boolean).join(
+                                                                                                                     " ") : loss
+                                                                                                                 || qsTr("Nothing has been downloaded yet.")
             confirmText: ({
                               "cancel": "Cancel download",
                               "delete": "Delete file",

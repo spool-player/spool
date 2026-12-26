@@ -153,7 +153,7 @@ SPOOL_TEST_MAIN("search-controller")
     source.complete("partial");
     source.waitForCompletion(7);
     require(!controller.failed()
-            && controller.warning() == "No answer from Study. Showing results from your other sources."
+            && controller.warning() == "No answer from Study. Showing results from your other accounts."
             && controller.resultCount() == 1,
         "partial search retains results and identifies the missing source");
     controller.retry();

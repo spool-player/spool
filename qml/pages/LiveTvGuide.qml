@@ -143,7 +143,7 @@ FocusScope {
 
     function guideStatus(row) {
         if (row && row.failed)
-            return qsTr("Couldn't load guide")
+            return qsTr("Couldn’t load guide")
         return row && row.loaded ? qsTr("No guide data") : qsTr("Loading guide…")
     }
 

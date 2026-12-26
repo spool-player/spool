@@ -189,9 +189,11 @@ FocusScope {
     }
     function packageDescription() {
         const p = preview
-        const source = p.host ? "download from " + String(p.host) + (p.linkHost && p.linkHost !== p.host
-                                                                     ? ", through a link on " + String(p.linkHost) :
-                                                                       "") : "local file"
+        const source = p.host ? (p.linkHost && p.linkHost !== p.host ? qsTr(
+                                                                           "download from %1, through a link on %2").arg(
+                                                                           String(p.host)).arg(String(p.linkHost)) :
+                                                                       qsTr("download from %1").arg(String(p.host))) :
+                                qsTr("local file")
         return "Provider: " + String(p.name || "") + "\nID: " + String(p.id || "") + "\nPublisher (not verified): " + String(
                     p.publisher || "Not supplied") + "\nSource: " + source + " — unverified executable provider code"
                 + "\nInstalled source: " + String(p.installedProvenance || "Not installed") + "\nVersion: " + (
@@ -321,19 +323,26 @@ FocusScope {
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                     text: root.phase === "consent" ? root.packageDescription() : root.phase === "error"
-                                                     ? root.errorMessage : root.phase === "mixed"
-                                                       ? root.packages.length + " provider package(s), "
-                                                         + root.media.length
-                                                         + " media file(s). Choose one operation; nothing has been installed or played. Each provider is inspected and approved separately." :
-                                                         root.phase === "media" ? "Play " + root.media.length
-                                                                                  + " file(s) in their supplied order, or add them to the current local queue. Play now replaces the current playback. Playlist formats are handled by mpv. Mounted shares and UNC paths are preserved; availability and network protocol support depend on mpv."
-                                                                                  + (Player.localPlaylist ? "" :
-                                                                                                            "\n\nAdd to queue is available for local file sessions, not provider or group sessions.") :
-                                                                                  root.phase === "inspecting"
-                                                                                  ? "Reading the package without executing its JavaScript or QML. Cancel is the default." :
-                                                                                    root.phase === "classifying"
-                                                                                    ? "Checking package contents away from the interface thread. Nothing is installed or played until classification finishes." :
-                                                                                      "Installing the exact approved package. See installation progress."
+                                                     ? root.errorMessage : root.phase === "mixed" ? qsTr(
+                                                                                                        "%1, %2. Choose one operation; nothing has been installed or played. Each provider is inspected and approved separately.").arg(
+                                                                                                        qsTr("%n provider packages",
+                                                                                                             "", root.packages.length)).arg(
+                                                                                                        qsTr("%n media files",
+                                                                                                             "", root.media.length)) :
+                                                                                                    root.phase
+                                                                                                    === "media" ? qsTr(
+                                                                                                                      "Play %n files in their supplied order, or add them to the current local queue. Play now replaces the current playback. Playlist formats are handled by mpv. Mounted shares and UNC paths are preserved; availability and network protocol support depend on mpv.",
+                                                                                                                      "", root.media.length)
+                                                                                                                  + (Player.localPlaylist
+                                                                                                                     ? "" : "\n\n"
+                                                                                                                       + qsTr("Add to queue is available for local file sessions, not provider or group sessions.")) :
+                                                                                                                  root.phase
+                                                                                                                  === "inspecting"
+                                                                                                                  ? "Reading the package without executing its JavaScript or QML. Cancel is the default." :
+                                                                                                                    root.phase
+                                                                                                                    === "classifying"
+                                                                                                                    ? "Checking package contents away from the interface thread. Nothing is installed or played until classification finishes." :
+                                                                                                                      "Installing the exact approved package. See installation progress."
                     font.pixelSize: Metrics.bodySizePx
                 }
             }

@@ -126,7 +126,7 @@ TestCase {
         tryVerify(() => picker.item)
         tryCompare(picker.item, "placementReady", true)
         verify(picker.item.options[0].indexOf("5") >= 0, picker.item.options[0])
-        compare(picker.item.options[1], "Replace them with this device's chains")
+        compare(picker.item.options[1], "Replace them with this device’s chains")
         compare(picker.item.currentIndex, 2)
 
         picker.item.selected(0)

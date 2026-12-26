@@ -125,7 +125,7 @@ Row {
 
     SegmentButton {
         objectName: "dismissSegmentButton"
-        buttonName: root.sourcePrompt ? qsTr("Dismiss source prompt") : qsTr("Dismiss skip prompt")
+        buttonName: root.sourcePrompt ? qsTr("Dismiss account prompt") : qsTr("Dismiss skip prompt")
         zone: "skipDismiss"
         width: height
         onTriggered: root.overlay.dismissActiveSegment()

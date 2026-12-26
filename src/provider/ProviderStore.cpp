@@ -108,8 +108,8 @@ namespace {
             return QStringLiteral("There is no file at “%1”.").arg(QDir::toNativeSeparators(url.toLocalFile()));
         if (info.isDir())
             return QStringLiteral("“%1” is a folder. Choose the files inside it.").arg(name);
-        return name.isEmpty() ? QStringLiteral("That file can't be read.")
-                              : QStringLiteral("“%1” can't be read.").arg(name);
+        return name.isEmpty() ? QCoreApplication::translate("ProviderStore", "That file can’t be read.")
+                              : QCoreApplication::translate("ProviderStore", "“%1” can’t be read.").arg(name);
     }
 
     bool packageMagic(const QByteArray& magic)
@@ -223,7 +223,8 @@ namespace {
             { QStringLiteral("suggestions"), QStringLiteral("Can now suggest what to watch") },
             { QStringLiteral("playbackPreferences"), QStringLiteral("Can now read and change your playback settings") },
             { QStringLiteral("settingsStorage"), QStringLiteral("Can now keep its own settings on this device") },
-            { QStringLiteral("itemActions"), QStringLiteral("Can now add entries to item menus") },
+            { QStringLiteral("itemActions"),
+                QCoreApplication::translate("ProviderStore", "Can now add actions to item menus") },
             { QStringLiteral("collectionEditing"), QStringLiteral("Can now change your collections and playlists") },
             { QStringLiteral("playbackQueueReporting"), QStringLiteral("Can now tell the server what is queued") },
             { QStringLiteral("remoteTargets"), QStringLiteral("Can now control playback on other devices") },
@@ -350,7 +351,7 @@ QCoro::Task<void> ProviderStore::loadOrigins()
         if (!std::exchange(m_originsReadReported, true))
             QMetaObject::invokeMethod(
                 this,
-                [this] { reportProblem(tr("Spool couldn't read your sources' update settings. Try again later.")); },
+                [this] { reportProblem(tr("Spool couldn’t read your providers’ update settings. Try again later.")); },
                 Qt::QueuedConnection);
         co_return;
     }
@@ -577,7 +578,7 @@ void ProviderStore::refresh(bool includeCommunity)
             [this, name](const std::exception_ptr& error) {
                 m_refreshing.remove(name);
                 --m_loading;
-                m_error = QStringLiteral("Can't reach the provider store right now");
+                m_error = tr("Can’t reach the provider store right now");
                 emit catalogChanged();
                 offerFromCatalogue(name, QStringLiteral("failed (%1)").arg(failureCode(error)));
             },
@@ -1003,7 +1004,7 @@ QCoro::Task<void> ProviderStore::prepareSetupAsync(QString id)
         if (!official)
             entry = catalogEntry(m_community.entries, id);
         if (entry.isEmpty()) {
-            reportProblem(QStringLiteral("That provider isn't available right now"));
+            reportProblem(tr("That provider isn’t available right now"));
             co_return;
         }
         co_await installEntry(entry, { official ? QStringLiteral("official") : QStringLiteral("community"), {} });
@@ -1068,7 +1069,7 @@ void ProviderStore::addFromUrl(const QString& input)
     }
     const QUrl feed = feedUrlFor(input);
     if (feed.isEmpty()) {
-        reportProblem(QStringLiteral("That doesn't look like a link"));
+        reportProblem(tr("That doesn’t look like a link"));
         return;
     }
     if (m_busy.contains(QStringLiteral("url")))
@@ -1097,7 +1098,7 @@ void ProviderStore::addFromUrl(const QString& input)
                 co_return;
             self->reportProblem(QByteArray(error.what()) == "not_found"
                     ? QStringLiteral("No spool-provider.json was found there")
-                    : QStringLiteral("That link isn't a Spool provider"));
+                    : tr("That link isn’t a Spool provider"));
         }
     };
     Async::runScoped(this, add(this, feed), [] { }, [](const std::exception_ptr&) { }, "provider add");
@@ -1220,7 +1221,7 @@ QString ProviderStore::classifyFiles(const QVariantList& urls)
             },
             [this, requestId, wanted](const std::exception_ptr&) {
                 if (*wanted)
-                    emit filesClassified(requestId, {}, {}, QStringLiteral("Those files can't be read."));
+                    emit filesClassified(requestId, {}, {}, tr("Those files can’t be read."));
             },
             "provider drop classification");
     });
@@ -1268,7 +1269,7 @@ QString ProviderStore::inspectFile(const QUrl& url)
     if (!linksAllowed())
         error = QStringLiteral("This version of Spool only installs providers from its store");
     else if (m_inspecting || m_fileInstalling)
-        error = QStringLiteral("A provider file is already being processed. Please wait.");
+        error = tr("A provider file is already being processed. Wait a moment and try again.");
     else if (!deviceFile(url) && (!providerLink(url) || !Http::validUrl(url) || url.scheme() != QLatin1String("https")))
         error = QStringLiteral("Choose a provider package file or its https link");
     if (!error.isEmpty()) {
@@ -1286,7 +1287,7 @@ QString ProviderStore::inspectFile(const QUrl& url)
             [this, requestId](const std::exception_ptr&) {
                 m_inspecting = false;
                 setBusy(QStringLiteral("file"), {});
-                failInspection(requestId, QStringLiteral("Couldn't inspect that provider package"));
+                failInspection(requestId, tr("Couldn’t inspect that provider package."));
             },
             "provider file inspection");
     });
@@ -1303,7 +1304,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         m_inspecting = false;
         setBusy(QStringLiteral("file"), {});
         if (generation == m_inspectionGeneration)
-            failInspection(requestId, tr("Can't install this source because its update settings couldn't be read."));
+            failInspection(requestId, tr("Can’t install this provider because its update settings couldn’t be read."));
         else
             emit fileInspectionFinished(requestId, {}, QStringLiteral("Provider inspection cancelled"));
         co_return;
@@ -1327,7 +1328,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
             }
             downloaded = co_await fetch(package, ProviderPackage::maxArchiveBytes, {}, {}, false, nullptr, &servedFrom);
         } catch (const std::exception&) {
-            problem = QStringLiteral("Couldn't download that provider. Check the link and your connection.");
+            problem = tr("Couldn’t download that provider. Check the link and your connection.");
         }
         if (!guard)
             co_return;
@@ -1363,7 +1364,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         QFile local;
         const LentFile lent = held || !LentFile::is(url) ? held : LentFile::open(url);
         if (!lent && (LentFile::is(url) || !openRegularFile(local, url))) {
-            result.error = QStringLiteral("Couldn't open that provider package");
+            result.error = tr("Couldn’t open that provider package.");
             return result;
         }
         QFile& file = lent ? *lent.file : local;
@@ -1376,7 +1377,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
             archive.append(more);
         }
         if (file.error() != QFileDevice::NoError) {
-            result.error = QStringLiteral("Couldn't read a bounded provider package");
+            result.error = tr("Couldn’t read a bounded provider package.");
             return result;
         }
         if (archive.isEmpty() || archive.size() > ProviderPackage::maxArchiveBytes) {
@@ -1563,7 +1564,7 @@ QCoro::Task<void> ProviderStore::installInspectedAsync(std::unique_ptr<Inspectio
         setBusy(id, {});
         m_installingToken.clear();
         m_inspectionRequestId.clear();
-        const QString error = QStringLiteral("Couldn't install that provider file. Inspect it again before retrying.");
+        const QString error = tr("Couldn’t install that provider file. Inspect it again before trying again.");
         emit fileInstallationFinished(token, id, error);
         reportProblem(error);
     }
@@ -1612,7 +1613,7 @@ QCoro::Task<void> ProviderStore::installEntry(
     if (!guard)
         co_return;
     if (!m_originsLoaded) {
-        reportProblem(tr("Can't install this source because its update settings couldn't be read."), background);
+        reportProblem(tr("Can’t install this provider because its update settings couldn’t be read."), background);
         co_return;
     }
     const auto refused = [background, &id](const char *code) {
@@ -1622,13 +1623,12 @@ QCoro::Task<void> ProviderStore::installEntry(
     if (!permitsSource(id, origin)) {
         refused("source_not_permitted");
         reportProblem(
-            QStringLiteral("This provider can't be installed from that source. Use its existing update source."),
-            background);
+            tr("This provider can’t be installed from that source. Use its existing update source."), background);
         co_return;
     }
     if (m_busy.contains(id)) {
         refused("busy");
-        reportProblem(QStringLiteral("That provider is already being changed. Please wait."), background);
+        reportProblem(tr("That provider is already being changed. Wait a moment and try again."), background);
         co_return;
     }
     if (entry.value(QStringLiteral("format")).toInt() != 3) {
@@ -1759,12 +1759,12 @@ QCoro::Task<void> ProviderStore::installEntry(
             reportProblem(revision
                     ? QStringLiteral("%1 changed before the update could be installed").arg(name)
                     : QStringLiteral(
-                          "This provider can't be installed from that source. Use its existing update source."),
+                          "This provider can’t be installed from that source. Use its existing update source."),
                 background);
         else
             reportProblem(QByteArray(error.what()) == "package_mismatch"
-                    ? QStringLiteral("%1 didn't match what was published, so it wasn't installed").arg(name)
-                    : QStringLiteral("Couldn't download %1").arg(name),
+                    ? tr("%1 didn’t match what was published, so it wasn’t installed.").arg(name)
+                    : tr("Couldn’t download %1.").arg(name),
                 background);
     }
 }
@@ -2110,7 +2110,7 @@ QCoro::Task<void> ProviderStore::checkAsync(QString trigger)
         QVariantMap latest;
         QString failure;
         // What the viewer reads on the provider's page when its source fails.
-        QString unreachable = QStringLiteral("Couldn't reach the provider store");
+        QString unreachable = tr("Couldn’t reach the provider store");
         if (origin.channel == QStringLiteral("url") && permitsSource(id, origin) && revision
             && m_registry->updateRevision(id) == revision) {
             if (m_feedChecks.contains(id)) {
@@ -2139,7 +2139,7 @@ QCoro::Task<void> ProviderStore::checkAsync(QString trigger)
                 outcomes.insert(id, QStringLiteral("source not permitted"));
                 continue;
             }
-            unreachable = QStringLiteral("Couldn't reach where %1 is published")
+            unreachable = tr("Couldn’t reach where %1 is published")
                               .arg(m_registry->module(id) ? m_registry->module(id)->manifest.name : id);
         } else if (origin.channel == QStringLiteral("official")) {
             failure = officialFailure;

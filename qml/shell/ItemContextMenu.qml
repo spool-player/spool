@@ -252,7 +252,7 @@ FocusScope {
                 options.push({
                                  action: "collectionEditor",
                                  icon: "edit",
-                                 label: qsTr("Manage entries"),
+                                 label: qsTr("Manage items"),
                                  checked: false
                              })
             for (const action of providerActions) {

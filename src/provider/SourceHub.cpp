@@ -1668,8 +1668,8 @@ QString SourceHub::speedDescription(const Entry& entry) const
     if (entry.speedState == Entry::SpeedState::Pending)
         return detail.isEmpty() ? QStringLiteral("Waiting to measure connection speed…") : detail;
     if (entry.speedState == Entry::SpeedState::Failed)
-        return detail.isEmpty() ? QStringLiteral("Connection speed unavailable")
-                                : detail + QStringLiteral(" · Last test failed");
+        return detail.isEmpty() ? tr("Spool couldn’t measure this connection. Try the test again.")
+                                : tr("%1 · Last test failed").arg(detail);
     return detail;
 }
 

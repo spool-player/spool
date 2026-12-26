@@ -218,7 +218,7 @@ FocusScope {
                         wrapMode: Text.Wrap
                         color: Theme.errorText
                         visible: root.failed
-                        text: qsTr("Couldn't load more programme details.")
+                        text: qsTr("Couldn’t load more programme details.")
                     }
                     BusySpinner {
                         running: root.pending

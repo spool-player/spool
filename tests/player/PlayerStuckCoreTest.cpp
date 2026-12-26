@@ -153,8 +153,10 @@ public:
         m_timer.start(5);
         m_rescue = std::thread([this, &sound] {
             while (!m_ends) {
-                if (m_clock.elapsed() - m_last > 10000)
+                if (m_clock.elapsed() - m_last > 10000) {
+                    require(bool(sound), "the interface stalled reading a playlist");
                     sound->play();
+                }
                 QThread::msleep(50);
             }
         });
@@ -164,11 +166,11 @@ public:
         m_ends = true;
         m_rescue.join();
     }
-    void answers(const char *what)
+    void answers(const char *what, qint64 limit = kAnswerMs)
     {
         beat();
         std::fprintf(stderr, "interface: %s: away for %lld ms at most\n", what, static_cast<long long>(m_longest));
-        m_answered = m_answered && m_longest <= kAnswerMs;
+        m_answered = m_answered && m_longest <= limit;
         m_longest = 0;
     }
     bool answered() const
@@ -727,6 +729,114 @@ void losesTheRendererBetweenFiles()
         "the lost picture has one notice");
 }
 
+// An open write end proves that mpv is reading, without giving it any bytes.
+struct LateList {
+    explicit LateList(const Stage& stage)
+        : path(QFile::encodeName(stage.directory.filePath(QStringLiteral("late.m3u"))))
+    {
+        require(::mkfifo(path.constData(), 0600) == 0, "the playlist pipe is made");
+    }
+    void waitForReader()
+    {
+        waitUntil([&] { return writer >= 0 || (writer = ::open(path.constData(), O_WRONLY | O_NONBLOCK)) >= 0; },
+            "mpv is waiting for the list");
+    }
+    QByteArray path;
+    int writer = -1;
+};
+
+enum class LeaveList { Back, Quit, Timeout };
+
+void lateList(bool append, LeaveList leave)
+{
+    Stage stage;
+    stage.configure("ao=null");
+    LateList list(stage);
+    auto& player = *stage.player;
+    const auto film = QUrl::fromLocalFile(SpoolTests::fixturePath(kFilm));
+    const auto url = QUrl::fromLocalFile(QFile::decodeName(list.path));
+    if (append) {
+        player.playLocalFiles({ film });
+        waitUntil([&] { return player.playbackReady() && player.positionSeconds() > 0; }, "a file plays");
+    }
+    Interface interface(stage.sound);
+    if (append)
+        require(player.appendLocalFiles({ url }), "the request to add a list is accepted");
+    else
+        player.playLocalFiles({ url });
+    list.waitForReader();
+    require(player.appendLocalFiles({ film, film }), "edits can follow a list that has yet to arrive");
+    if (leave == LeaveList::Timeout) {
+        QString problem;
+        problemOf(stage, problem);
+        waitForNotice([&] { return !problem.isEmpty(); }, "the usual retry notice arrives for an unresponsive list");
+        require(!player.sessionActive() && problem.contains("stopped responding"), "the viewer can try again");
+        ::close(list.writer);
+    } else if (leave == LeaveList::Quit) {
+        std::fprintf(stderr, "quits now\n");
+        player.prepareForShutdown();
+        // Keep the pipe open until the process goes.
+    } else {
+        player.stop();
+        require(!player.sessionActive(), "Back leaves a list that never came");
+        player.playLocalFiles({ film });
+        waitUntil([&] { return player.playbackReady() && player.positionSeconds() > 0; }, "another film plays");
+        ::close(list.writer);
+        waitUntil([] { return busyThreads() == 0; }, "the previous core finishes");
+        require(player.localPlaylistEntries().size() == 1, "late edits stay with the old core");
+    }
+    interface.answers(append ? "add list" : "open list", 200);
+    require(interface.answered(), "a slow playlist never holds up the interface");
+}
+
+void editsWhileBusy()
+{
+    Stage stage;
+    stage.configure("ao=null");
+    LateList list(stage);
+    const auto film = QUrl::fromLocalFile(SpoolTests::fixturePath(kFilm));
+    const auto loan = QUrl(QStringLiteral("content://lender.invalid/7"));
+    auto file = std::make_shared<QFile>(film.toLocalFile());
+    require(file->open(QFile::ReadOnly), "a file to lend opens");
+    file->moveToThread(nullptr);
+    std::weak_ptr<QFile> lent = file;
+    auto& player = *stage.player;
+    player.setLentFiles([&](const QUrl& url) { return Spool::LentFile { url, "loan.mkv", std::move(file) }; });
+    player.playLocalFiles({ film, film, loan, film, film });
+    const auto ids = [&] {
+        QStringList result;
+        for (const auto& row : player.localPlaylistEntries())
+            result.append(row.toMap().value("id").toString());
+        return result;
+    };
+    waitUntil([&] { return player.playbackReady() && ids().size() == 5 && drawing; }, "the queue plays");
+    const auto seen = ids();
+    const char *command[] = { "loadlist", list.path.constData(), "append", nullptr };
+    require(mpv_command_async(drawing, 0, command) >= 0, "mpv opens another list");
+    list.waitForReader();
+    Interface interface(stage.sound);
+    require(player.moveLocalPlaylistRange(1, 2, 2), "the move is accepted while busy");
+    require(player.moveLocalPlaylistRange(2, 2, 3, true), "a held key moves the same rows again");
+    player.removeLocalPlaylistEntry(seen[2]);
+    player.removeLocalPlaylistEntry(seen[2]);
+    player.selectLocalPlaylistEntry(seen[3]);
+    require(player.appendLocalFiles({ film }), "the append is accepted while busy");
+    require(!lent.expired() && ids() == seen, "the loan and rows stay until mpv answers");
+    interface.answers("edit while busy", 200);
+    require(interface.answered(), "editing a busy queue never holds up the interface");
+    const auto bytes = "#EXTM3U\n" + QFile::encodeName(film.toLocalFile()) + "\n";
+    require(::write(list.writer, bytes.constData(), bytes.size()) == bytes.size(), "the list arrives");
+    ::close(list.writer);
+    waitUntil(
+        [&] {
+            return lent.expired() && ids().size() == 6 && player.fileLoaded()
+                && player.playbackItemId() == "local-playlist:" + seen[3];
+        },
+        "the loan returns and the chosen row plays");
+    require(ids().first(4) == QStringList { seen[0], seen[3], seen[4], seen[1] },
+        "moves and removals follow the rows the viewer saw, even among duplicates");
+}
+
 // In a process of its own: from the middle of a film whose core hangs, or hung
 // for longer than the app waits and then went on.
 void quits(const char *program, const char *how, int expected)
@@ -784,6 +894,11 @@ SPOOL_TEST_MAIN("player-stuck-core")
     QGuiApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
     std::signal(SIGPIPE, SIG_IGN);
+    const QByteArray mode(argv[argc - 1]);
+    if (mode == "--quit-open" || mode == "--quit-append") {
+        lateList(mode == "--quit-append", LeaveList::Quit);
+        return EXIT_SUCCESS;
+    }
     const bool slow = qstrcmp(argv[argc - 1], "--quit-slow") == 0;
     if (slow || qstrcmp(argv[argc - 1], "--quit") == 0) {
         auto stage = std::make_unique<Stage>();
@@ -813,6 +928,7 @@ SPOOL_TEST_MAIN("player-stuck-core")
     keepsTheSignInToItsServer();
     answersWhileTheFilmHangs();
     givesUpOnlyWhatHangs();
+    lateList(false, LeaveList::Timeout);
     freesTheRendererOfACoreThatBlocks();
     getsItsPictureBack(Loss::Hidden);
     getsItsPictureBack(Loss::Slow);
@@ -825,6 +941,24 @@ SPOOL_TEST_MAIN("player-stuck-core")
     quits(argv[0], "--quit", Spool::MpvCore::kHungExitCode);
     quits(argv[0], "--quit-slow", EXIT_SUCCESS);
     return EXIT_SUCCESS;
+}
+
+namespace {
+int latePlaylists(int argc, char **argv)
+{
+    qputenv("QSG_RENDER_LOOP", "threaded");
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+    QGuiApplication app(argc, argv);
+    std::setlocale(LC_NUMERIC, "C");
+    std::signal(SIGPIPE, SIG_IGN);
+    editsWhileBusy();
+    lateList(false, LeaveList::Back);
+    lateList(true, LeaveList::Back);
+    quits(argv[0], "--quit-open", Spool::MpvCore::kHungExitCode);
+    quits(argv[0], "--quit-append", Spool::MpvCore::kHungExitCode);
+    return EXIT_SUCCESS;
+}
+[[maybe_unused]] const bool lateRegistered = SpoolTests::registerTest("player-late-playlist", latePlaylists);
 }
 
 #endif

@@ -232,7 +232,7 @@ FocusScope {
 
             SectionHeader {
                 Layout.fillWidth: true
-                title: "License and corresponding source"
+                title: qsTr("Licence and corresponding source")
             }
 
             AppText {
@@ -291,7 +291,8 @@ FocusScope {
             AppText {
                 Layout.fillWidth: true
                 Layout.bottomMargin: root.contentMargin
-                text: "The exact runtime set varies by platform and build configuration. Copyright remains with each project's authors and contributors. Project names are used only for attribution and do not imply endorsement."
+                text: qsTr(
+                          "The exact runtime set varies by platform and build configuration. Copyright remains with each project’s authors and contributors. Project names are used only for attribution and do not imply endorsement.")
                 color: Theme.textMuted
                 font.pixelSize: Metrics.metaSizePx + Metrics.scaled(2)
                 wrapMode: Text.Wrap

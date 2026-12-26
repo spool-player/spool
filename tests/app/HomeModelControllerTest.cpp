@@ -743,11 +743,11 @@ void testHomeOnlyLibraries()
     require(rows[0].toMap()["title"] == shelf.name && rows[0].toMap()["homeOnly"].toBool(),
         "a Home-only row carries the provider's title verbatim");
     require(
-        rows[1].toMap()["title"] == QStringLiteral("Recently Added in Films") && !rows[1].toMap()["homeOnly"].toBool(),
+        rows[1].toMap()["title"] == QStringLiteral("Recently added in Films") && !rows[1].toMap()["homeOnly"].toBool(),
         "an ordinary library's row is unchanged");
     shelf.homeOnly = false;
     home.refresh({ shelf, films });
-    require(home.latestLibraryRows()[0].toMap()["title"] == QStringLiteral("Recently Added in Popular Movies"),
+    require(home.latestLibraryRows()[0].toMap()["title"] == QStringLiteral("Recently added in Popular Movies"),
         "a placement change rebuilds the row");
 }
 

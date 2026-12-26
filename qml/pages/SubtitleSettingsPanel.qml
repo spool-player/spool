@@ -65,7 +65,7 @@ FocusScope {
         if (systemFonts) {
             const families = settingsController.systemSubtitleFonts
             for (let index = 0; index < families.length; ++index) {
-                expanded.choiceLabels.push("System — " + families[index])
+                expanded.choiceLabels.push(qsTr("System — %1").arg(families[index]))
                 expanded.choiceValues.push("system:" + families[index])
             }
         } else {

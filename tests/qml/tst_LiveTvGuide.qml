@@ -739,7 +739,7 @@ TestCase {
         tryVerify(() => status.visible)
         compare(status.text, title.text)
         source.guide.setProperty(0, "failed", true)
-        tryCompare(title, "text", "Couldn't load guide", 1000)
+        tryCompare(title, "text", "Couldn’t load guide", 1000)
         source.guide.set(0, {
                              loaded: true,
                              failed: false

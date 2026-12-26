@@ -620,7 +620,7 @@ Item {
                         }
                         AppText {
                             objectName: "playerRetryingLabel"
-                            text: qsTr("Trying again...")
+                            text: qsTr("Trying again…")
                             color: Theme.textPrimary
                             font.pixelSize: root.dp(18)
                             font.weight: Font.DemiBold

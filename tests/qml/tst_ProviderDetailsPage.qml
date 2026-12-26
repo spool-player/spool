@@ -367,7 +367,7 @@ TestCase {
              })
         tap("startupRow")
         tryVerify(() => pickerOpen("startupMenu"))
-        compare(control("startupMenu").options, ["Always SachK", "Ask who's watching"])
+        compare(control("startupMenu").options, ["Always SachK", "Ask who’s watching"])
         keyClick(Qt.Key_Down)
         keyClick(Qt.Key_Return)
         tryVerify(() => findChild(page, "startupMenu") === null)

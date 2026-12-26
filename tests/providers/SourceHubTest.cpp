@@ -897,7 +897,7 @@ SPOOL_TEST_MAIN("source-hub")
         identityHub.setVideoCodecs({ QStringLiteral("h264") }, true);
         choices = QCoro::waitFor(identityHub.sourceChoices(copy));
         require(choices.size() == 2 && choices[0].candidate.itemId == winner->id
-                && choices[1].problem == QStringLiteral("This device can't play HEVC"),
+                && choices[1].problem == QStringLiteral("This device can’t play HEVC"),
             "a copy this device can't decode ranks last with a reason");
         identityHub.setVideoCodecs({}, false);
         identityHub.noteHeavyBuffering(copy);

@@ -73,7 +73,7 @@ FocusScope {
 
             AppText {
                 Layout.fillWidth: true
-                text: "Remembered Certificates"
+                text: qsTr("Remembered certificates")
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
             }
@@ -128,7 +128,7 @@ FocusScope {
                         }
                         AppText {
                             Layout.fillWidth: true
-                            text: "Issuer: " + String(modelData.issuer || "Not provided")
+                            text: qsTr("Issuer: %1").arg(String(modelData.issuer || qsTr("Not provided")))
                             color: Theme.textSecondary
                             wrapMode: Text.Wrap
                         }
@@ -160,7 +160,7 @@ FocusScope {
                 }
                 ActionButton {
                     id: forgetButton
-                    text: "Forget Selected"
+                    text: qsTr("Forget selected")
                     kind: "danger"
                     enabled: certificates.count > 0
                     onClicked: {

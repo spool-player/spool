@@ -257,6 +257,13 @@ AppController::AppController(
         else
             m_playQueue->clear();
     });
+    connect(m_player, &PlayerController::localFilesLoaded, this,
+        [this](const QList<QUrl>& added, const QStringList& refused, bool opening) {
+            if (!added.isEmpty())
+                setLastLocalFiles(opening ? added : m_lastLocalFiles + added);
+            if (!refused.isEmpty())
+                showErrorToast(tr("Could not add %1.").arg(refused.join(QStringLiteral(", "))));
+        });
     connect(m_player, &PlayerController::localEntrySkipped, this, [this](const QString& message) {
         showErrorToast(Diagnostics::userError(message, UserErrorFormatter::Context::Playback));
     });
@@ -634,7 +641,9 @@ AppController::AppController(
     });
     connect(&m_watchHistory, &WatchHistoryModel::saveFailed, this, [this] {
         const bool full = StorageSpace::isLow(persistentDataRoot());
-        showErrorToast(full ? QString(StorageSpace::FullNotice) : tr("Could not save watch history on this device."));
+        showErrorToast(full
+                ? QString(StorageSpace::FullNotice)
+                : tr("Spool couldn’t save your watch history here. Check storage permissions and try again."));
     });
     m_storageCheck.setSingleShot(true);
     m_storageCheck.setInterval(30000);
@@ -872,7 +881,7 @@ QCoro::Task<void> AppController::initializeAsync()
     }
 
     if (startupState.values.isEmpty()) {
-        setStartupError(tr("Spool couldn't read your saved settings. Restart Spool to try again."));
+        setStartupError(tr("Spool couldn’t read your saved settings. Restart Spool to try again."));
         co_return;
     }
     QString deviceId = std::move(startupState.deviceId);
@@ -1100,7 +1109,7 @@ void AppController::playFromHistory(const QString& accountId, const QString& ite
 {
     const auto positionTicks = m_watchHistory.resumePosition(accountId, itemId);
     if (!positionTicks || m_provider->accountOf(itemId) != accountId || !m_provider->source(accountId)) {
-        showErrorToast(tr("This item's account is not available."));
+        showErrorToast(tr("This item’s account is not available."));
         return;
     }
     if (inGroup()) {
@@ -1208,7 +1217,7 @@ void AppController::playFromModel(QObject *model, int index, bool fromStart)
         }
     }
     if (item.id.isEmpty()) {
-        showErrorToast(QStringLiteral("This item cannot be queued."));
+        showErrorToast(tr("Spool couldn’t add this to the queue. Refresh the list and try again."));
         return;
     }
     // Try again starts the list at the same row while it still holds the
@@ -1409,9 +1418,7 @@ bool AppController::playExternalFiles(
     }
     if (append) {
         const bool appended = m_player->appendLocalFiles(urls);
-        if (appended)
-            setLastLocalFiles(m_lastLocalFiles + urls);
-        else
+        if (!appended)
             showErrorToast(QStringLiteral("Add to queue is available during local file playback."));
         return appended;
     }
@@ -1770,10 +1777,10 @@ void AppController::dismissUpNext()
 // Previewed locally even in a group. Waiting on a round trip per step would
 // make a held D-pad key and a pointer drag both unusable; the group's own
 // PlayQueue broadcast is what settles the order a moment later.
-bool AppController::previewQueueMoveRange(int from, int count, int to)
+bool AppController::previewQueueMoveRange(int from, int count, int to, bool continuing)
 {
     if (m_player->localPlaylist())
-        return m_player->moveLocalPlaylistRange(from, count, to);
+        return m_player->moveLocalPlaylistRange(from, count, to, continuing);
     return m_playQueue->moveRange(from, count, to);
 }
 
@@ -1920,7 +1927,7 @@ void AppController::playQueuedItems(const std::vector<MovieItem>& items, int sta
     }
     if (!m_playQueue->playNow(items, startIndex)) {
         endAttempt();
-        showErrorToast(QStringLiteral("This item cannot be queued."));
+        showErrorToast(tr("Spool couldn’t add this to the queue. Refresh the list and try again."));
         return;
     }
     // Shuffled once this list is the queue, so a play that goes no further
@@ -1957,7 +1964,7 @@ void AppController::playModel(MovieGridModel *model, bool shuffled)
     const auto firstPlayable = std::find_if(
         items.begin(), items.end(), [](const MovieItem& item) { return !item.id.isEmpty() && isPlayableItem(item); });
     if (firstPlayable == items.end()) {
-        showErrorToast(QStringLiteral("This list has no playable items."));
+        showErrorToast(tr("Nothing here can play. Open one item to try it alone."));
         return;
     }
     const QString container = containerOf(model);
@@ -2018,9 +2025,8 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
                          endAttempt();
                          const bool watchedEpisode = std::any_of(episodes.cbegin(), episodes.cend(),
                              [](const MovieItem& episode) { return episode.played; });
-                         showToast(watchedEpisode
-                                 ? QStringLiteral("There is no unplayed episode after the last watched episode.")
-                                 : QStringLiteral("No playable episodes are available."));
+                         showToast(watchedEpisode ? tr("There is no unwatched episode after the last watched episode.")
+                                                  : QStringLiteral("No playable episodes are available."));
                          return;
                      }
                      playQueuedItems(episodes, startIndex);
@@ -2042,7 +2048,7 @@ void AppController::playQueuedItem(const MovieItem& item)
             playQueuedItem(liveChannelItem(item));
         } else {
             endAttempt();
-            showErrorToast(tr("This programme isn't on now."));
+            showErrorToast(tr("This programme isn’t on now."));
         }
         return;
     }
@@ -2144,7 +2150,7 @@ void AppController::startQueuedPlayback()
         itemIds.push_back(item.itemId);
 
     const MovieItem item = queueItemToPlay();
-    waitForGroup(QStringLiteral("Updating the group's queue…"));
+    waitForGroup(tr("Updating the group’s queue…"));
     const auto generation = m_playbackLoadGeneration.current();
     // Arm this before SetNewQueue: the websocket PlayQueue update can arrive
     // before or after the HTTP response. Waiting for the response allowed an
@@ -2652,8 +2658,9 @@ void AppController::setErrorText(const QString& errorText)
 
 void AppController::setStartupError(const QString& message)
 {
-    const QString resolved
-        = message.trimmed().isEmpty() ? QStringLiteral("Could not open the application database") : message.trimmed();
+    const QString resolved = message.trimmed().isEmpty() ? tr("Spool couldn’t open its storage. Restart Spool; if it "
+                                                              "keeps failing, check free space and folder permissions.")
+                                                         : message.trimmed();
     if (m_startupError == resolved)
         return;
     m_startupError = resolved;

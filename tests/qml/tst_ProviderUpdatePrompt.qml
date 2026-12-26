@@ -119,7 +119,7 @@ TestCase {
                                    })]
         verify(home.prompt.visible, "ask first offers the update")
         compare(title(home), "Update for Example Add-on")
-        compare(findChild(home, "providerUpdatePromptDetail").text, "Version 0.2.2. What's new: Adds live TV.")
+        compare(findChild(home, "providerUpdatePromptDetail").text, "Version 0.2.2. What’s new: Adds live TV.")
         compare(findChild(home, "providerUpdateAccept").text, "Update")
         setPolicy("auto")
         verify(!home.prompt.visible, "automatic updates do not ask")
@@ -252,7 +252,7 @@ TestCase {
         const dialog = createTemporaryObject(reviewDialogComponent, testCase)
         compare(dialog.title, "Update Example Add-on to 0.2.2?")
         compare(dialog.message, "This update can do more than the version you have:\n"
-                + "• Can now connect to api.example.com\n• Can now search your local network\n\nWhat's new: Adds live TV.")
+                + "• Can now connect to api.example.com\n• Can now search your local network\n\nWhat’s new: Adds live TV.")
         compare(dialog.confirmText, "Update")
         compare(dialog.cancelText, "Cancel")
     }

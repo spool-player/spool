@@ -82,7 +82,7 @@ Item {
             anchors.margins: Metrics.scaled(10)
             visible: root.fallbackKind === 2
             Accessible.ignored: !visible
-            text: root.fallbackText.length > 0 ? root.fallbackText : "..."
+            text: root.fallbackText.length > 0 ? root.fallbackText : "…"
             color: Theme.textMuted
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter

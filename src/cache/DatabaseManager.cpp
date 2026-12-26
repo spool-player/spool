@@ -1378,7 +1378,9 @@ bool DatabaseManager::initialize(const QString& databasePath)
                 if (success)
                     emit manager->recoveryNotice(recoveryNotice);
                 else {
-                    manager->m_initializationError = QStringLiteral("Could not open the application database");
+                    manager->m_initializationError = QCoreApplication::translate("AppController",
+                        "Spool couldn’t open its storage. Restart Spool; if it keeps failing, check free space and "
+                        "folder permissions.");
                     emit manager->initializationFailed(manager->m_initializationError);
                 }
             },
@@ -1406,7 +1408,9 @@ QString DatabaseManager::initializationError() const
     if (!m_initializationError.isEmpty())
         return m_initializationError;
     if (m_initializationFuture.isValid() && m_initializationFuture.isFinished() && !m_initializationFuture.result())
-        return QStringLiteral("Could not open the application database");
+        return QCoreApplication::translate("AppController",
+            "Spool couldn’t open its storage. Restart Spool; if it keeps failing, check free space and folder "
+            "permissions.");
     return {};
 }
 

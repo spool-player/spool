@@ -66,7 +66,7 @@ void AppController::connectPlayProblems()
                 m_group->cancelPendingUnpause();
                 startFailed(error);
             } else if (exceptionMessage(error) == QLatin1String("item_not_found")) {
-                showErrorToast(QStringLiteral("The group's current item isn't available here."));
+                showErrorToast(tr("The group’s current item isn’t available here."));
             } else {
                 showFailure(exceptionMessage(error));
             }
@@ -128,7 +128,7 @@ QVariantMap AppController::playProblem() const
         const QString last = names.takeLast();
         const QString everyone = names.isEmpty() ? last : tr("%1 and %2").arg(names.join(QStringLiteral(", ")), last);
         issue = ProviderIssue::make(QStringLiteral("no_copy_plays"), QStringLiteral("error"),
-            tr("%1 couldn't play this title.").arg(everyone), reasons);
+            tr("%1 couldn’t play this item.").arg(everyone), reasons);
         problem.insert(QStringLiteral("sourceName"), QString());
     }
     // Something the viewer can do outlives the refusals after it: an expired

@@ -92,7 +92,7 @@ namespace {
         = { { "Always", "Always" }, { "On details only", "Details page only" }, { "Hidden", "Never" } };
     // "%1" is replaced with the user's preferred-language name when shown.
     constexpr SettingChoice kAudioTrackModeChoices[]
-        = { { "Default", "Default (the file's own default)" }, { "Smart", "Smart (%1 when available)" } };
+        = { { "Default", "Default (the file’s own default)" }, { "Smart", "Smart (%1 when available)" } };
     constexpr SettingChoice kSubtitleModeChoices[] = { { "Default", "Default (whatever the file marks)" },
         { "Smart", "Smart (%1 when the audio is another language)" }, { "OnlyForced", "Only forced" },
         { "Always", "Always (%1 when available)" }, { "None", "Off" } };
@@ -120,7 +120,7 @@ namespace {
     constexpr SettingChoice kSubtitlePresetChoices[] = { { "classic", "Classic" }, { "cinema", "Cinema" },
         { "high-contrast", "High Contrast" }, { "minimal", "Minimal" } };
     constexpr SettingChoice kSubtitleStylingChoices[]
-        = { { "Auto", "Automatic" }, { "Native", "Keep the subtitle's own style" }, { "Scale", "Scale authored text" },
+        = { { "Auto", "Automatic" }, { "Native", "Keep the subtitle’s own style" }, { "Scale", "Scale authored text" },
               { "Custom", "Apply my style to dialogue" }, { "Strip", "Remove all authored formatting" } };
     constexpr SettingChoice kSubtitleTextWeightChoices[] = { { "normal", "Normal" }, { "bold", "Bold" } };
     constexpr SettingChoice kSubtitleFontChoices[]
@@ -468,7 +468,7 @@ const QVector<SettingSpec>& settingSpecs()
             selectSpec("theme/accent", "Appearance", "Accent colour", "", "0", kAccentChoices, SettingTarget::External),
             toggleSpec("theme/reducedMotion", "Appearance", "Reduced motion", "", false, SettingTarget::External),
             toggleSpec("appearance/systemFileDialogs", "Appearance", "macOS file and folder dialogs",
-                "Turn off to use Spool's file and folder dialogs", true, SettingTarget::External)
+                "Turn off to use Spool’s file and folder dialogs", true, SettingTarget::External)
                 .onMacOS(),
             toggleSpec("appearance/macOSNavigateMenu", "Appearance", "macOS Navigate menu",
                 "Add Open Files, Search, and Settings to the system menu bar", false, SettingTarget::External)
@@ -512,7 +512,7 @@ const QVector<SettingSpec>& settingSpecs()
             toggleSpec("playback/rememberSeriesAudioTrack", "Playback", "Remember audio track per series", "", true,
                 SettingTarget::RememberSeriesAudioTrack),
             toggleSpec(kAutoAdvanceEpisodesKey, "Playback", "Auto-play next episode",
-                "Show Up Next near the end of an episode", true, SettingTarget::External),
+                "Show Next Up near the end of an episode", true, SettingTarget::External),
             toggleSpec("playback/autoSkipIntro", "Playback", "Automatically skip intros",
                 "With this turned off, show a Skip intro button", false, SettingTarget::AutoSkipIntro),
             toggleSpec("playback/autoSkipCredits", "Playback", "Automatically skip credits",
@@ -523,7 +523,7 @@ const QVector<SettingSpec>& settingSpecs()
                 "Manage playback and resume points on this device", SettingType::Action),
             sliderSpec("playback/watchedThresholdPercent", "Playback", "Mark watched at",
                 "Spool marks watched when playback stops at this percentage. Your server may mark it sooner. "
-                "Applies only on this device; does not change the server's resume policy",
+                "Applies only on this device; does not change the server’s resume policy",
                 "90", 50, 100, 1, "%", SettingTarget::External),
             sliderSpec("settings/audioDelayMs", "Playback", "Audio sync", "", "0", -2000, 2000, 10, "ms",
                 SettingTarget::AudioDelay),
@@ -542,7 +542,7 @@ const QVector<SettingSpec>& settingSpecs()
                 .advanced()
                 .whenSetTo("playback/seekPreviews", "true"),
             sliderSpec("playback/trickplayPreviewScalePercent", "Playback", "Seek preview size",
-                "Relative to the interface scale, independent of the server's thumbnail resolution", "100", 25, 200, 5,
+                "Relative to the interface scale, independent of the server’s thumbnail resolution", "100", 25, 200, 5,
                 "%", SettingTarget::External)
                 .advanced()
                 .whenSetTo("playback/seekPreviews", "true"),
@@ -850,13 +850,13 @@ const QVector<SettingSpec>& settingSpecs()
 #endif
 
             toggleSpec("downloads/enabled", "Downloads", "Allow downloads",
-                "For a USB drive plugged into this TV. Off by default because the TV's own storage is small", false,
+                "For a USB drive plugged into this TV. Off by default because the TV’s own storage is small", false,
                 SettingTarget::External)
                 .onWebOS(),
             toggleSpec("downloads/onMobileData", "Downloads", "Download on mobile data",
                 "Also on a hotspot or other Wi-Fi with a data limit. When off, downloads wait", false,
                 SettingTarget::External),
-            pageSpec("action/downloads", "Downloads", "Downloads", "Manage downloads and play saved files offline",
+            pageSpec("action/downloads", "Downloads", "Downloads", "Manage downloads and play them offline",
                 SettingType::Action),
             pageSpec("action/downloadDestination", "Downloads", "Download folder", "Applies only to new downloads",
                 SettingType::Action),
