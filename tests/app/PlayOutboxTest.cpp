@@ -994,6 +994,8 @@ void editsMeanwhile()
             }
         };
     };
+    const auto idle
+        = [&] { waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "the pass is over"); };
     once("item:m1", [&] { run.app->itemState()->setPlayed(run.id("m1"), true); });
     run.outbox().add(run.at("m1", 30, now()));
     run.outbox().send();
@@ -1011,14 +1013,14 @@ void editsMeanwhile()
     run.outbox().add(run.at("m3", 30, now()));
     run.outbox().add(run.at("m4", 30, now()));
     run.outbox().send();
-    SpoolTests::waitForEvent([] { return false; }, 200);
+    idle();
     require(
         server.writes.isEmpty() && run.waiting() == QStringList { "m3", "m4" }, "a play that starts ends the round");
     // The account goes as the write is out: nobody knows whether it arrived.
     once("position:m3", [&] { run.app->itemState()->holdAccount(run.account); });
     run.outbox().setHeld(false);
     waitUntil([&] { return server.writes.contains("position:m3"); }, "the next round starts");
-    SpoolTests::waitForEvent([] { return false; }, 100);
+    idle();
     require(run.waiting().contains("m3"), "a write that was dropped keeps its play");
 
     // Another device plays on before the source is back.
@@ -1034,7 +1036,7 @@ void editsMeanwhile()
     once("item:m5", [&] { run.app->itemState()->holdAccount(run.account); });
     run.outbox().add(run.at("m5", 30, now()));
     run.outbox().send();
-    SpoolTests::waitForEvent([] { return false; }, 200);
+    idle();
     require(run.waiting() == QStringList { "m5" }, "an answer that comes while it is away is too old to act on");
     comesBack("m5");
 }
