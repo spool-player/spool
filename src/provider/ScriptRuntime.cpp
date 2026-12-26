@@ -324,7 +324,8 @@ public:
 
     void add(const QString& id, const QVariantMap& configuration, const QList<QUrl>& origins,
         const QVariantMap& capabilities, bool loginDraft, std::shared_ptr<std::atomic_bool> activationApproval,
-        quint64 generation, const std::shared_ptr<QPromise<QVariantMap>>& promise)
+        std::shared_ptr<std::atomic<qint64>> serverClock, quint64 generation,
+        const std::shared_ptr<QPromise<QVariantMap>>& promise)
     {
         if (!m_engine) {
             // Runs from a queued call: an exception here would escape the
@@ -353,6 +354,7 @@ public:
         access.capabilities = capabilities;
         access.loginDraft = loginDraft;
         access.activationApproval = std::move(activationApproval);
+        access.serverClock = std::move(serverClock);
         if (loginDraft && capabilities.value(QStringLiteral("lanProbe")).toBool()) {
             access.lanSession = std::make_shared<LanProbeSession>();
             access.lanSession->targets = m_hooks.lanTargets;
@@ -741,6 +743,7 @@ struct ScriptRuntime::Private {
     std::atomic<int> queued = 0;
     std::shared_ptr<std::atomic<int>> inFlight = std::make_shared<std::atomic<int>>(0);
     QHash<QString, quint64> sourceGenerations;
+    QHash<QString, std::shared_ptr<std::atomic<qint64>>> serverClocks;
     quint64 nextGeneration = 0;
 
     template <typename T, typename Decoder>
@@ -814,13 +817,15 @@ QCoro::Task<QVariantMap> ScriptRuntime::addSource(QString sourceId, QVariantMap 
     if (source == d->sourceGenerations.end())
         source = d->sourceGenerations.insert(sourceId, ++d->nextGeneration);
     const quint64 generation = source.value();
+    const auto serverClock = std::make_shared<std::atomic<qint64>>(0);
+    d->serverClocks.insert(sourceId, serverClock);
     QMetaObject::invokeMethod(
         d->worker,
         [worker = d->worker, sourceId = std::move(sourceId), configuration = std::move(configuration),
             origins = std::move(origins), capabilities = std::move(capabilities), loginDraft,
-            activationApproval = std::move(activationApproval), generation, promise] {
-            worker->add(
-                sourceId, configuration, origins, capabilities, loginDraft, activationApproval, generation, promise);
+            activationApproval = std::move(activationApproval), serverClock, generation, promise] {
+            worker->add(sourceId, configuration, origins, capabilities, loginDraft, activationApproval, serverClock,
+                generation, promise);
         },
         Qt::QueuedConnection);
     return awaitResult(std::move(future));
@@ -920,6 +925,7 @@ void ScriptRuntime::cancelScope(const QString& sourceId, const QString& scope)
 void ScriptRuntime::removeSource(const QString& sourceId)
 {
     d->sourceGenerations.remove(sourceId);
+    d->serverClocks.remove(sourceId);
     QMetaObject::invokeMethod(
         d->worker, [worker = d->worker, sourceId] { worker->remove(sourceId); }, Qt::QueuedConnection);
 }
@@ -927,6 +933,12 @@ void ScriptRuntime::removeSource(const QString& sourceId)
 int ScriptRuntime::inFlightOperations() const
 {
     return d->inFlight->load(std::memory_order_relaxed);
+}
+
+qint64 ScriptRuntime::serverClockOffset(const QString& sourceId) const
+{
+    const auto clock = d->serverClocks.value(sourceId);
+    return clock ? clock->load() : 0;
 }
 
 } // namespace Spool

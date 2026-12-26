@@ -4,6 +4,7 @@
 #include "ItemStateLedger.h"
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
+#include "ScriptBridge.h"
 
 #include <QCborArray>
 #include <QDateTime>
@@ -831,6 +832,16 @@ bool SourceHub::accountEnabled(const QString& accountId) const
     const auto found = std::find_if(accounts.begin(), accounts.end(), [&](const auto& a) { return a.id == accountId; });
     // A native source with no saved account (tests, the local folder) is browsed.
     return !m_registry->removingAccount(accountId) && (found == accounts.end() || found->enabled);
+}
+
+bool SourceHub::signInExpired(const QString& accountId) const
+{
+    return m_registry->signInExpired(accountId);
+}
+
+qint64 SourceHub::serverClockOffset(const QString& accountId) const
+{
+    return m_registry->serverClockOffset(accountId);
 }
 
 bool SourceHub::accountExpected(const QString& scopedId) const
@@ -2200,6 +2211,23 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchSourceItems(QStringList item
     for (MovieItem& item : items)
         item = scopedItem(std::move(item), account);
     co_return items;
+}
+
+QCoro::Task<std::vector<MovieItem>> SourceHub::glanceAtItems(QStringList itemIds)
+{
+    const QString account = accountOf(itemIds.value(0));
+    for (QString& id : itemIds)
+        id = rawId(id);
+    const int count = std::min(int(itemIds.size()), 100);
+    const QVariantMap arguments { { QStringLiteral("ids"), itemIds }, { QStringLiteral("limit"), count } };
+    const QPointer<SourceHub> guard(this);
+    auto page
+        = co_await m_registry->callSourceMediaPage(account, QStringLiteral("items"), arguments, count, SingleTryScope);
+    if (!guard)
+        throw std::runtime_error("source_changed");
+    for (MovieItem& item : page.items)
+        item = scopedItem(std::move(item), account);
+    co_return std::move(page.items);
 }
 
 QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemIds)

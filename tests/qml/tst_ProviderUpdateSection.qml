@@ -451,7 +451,7 @@ TestCase {
         tryVerify(() => picker.placementReady)
         const list = findChild(picker, "optionPickerList")
         tryVerify(() => list.itemAtIndex(2) !== null && list.itemAtIndex(2).height > 0)
-        waitForRendering(list)
+        verify(waitForPolish(list.Window.window))
         const point = list.itemAtIndex(2).mapToItem(testCase, list.width / 2, picker.rowHeight / 2)
         // A second click this soon would be read as a double click.
         wait(Qt.styleHints.mouseDoubleClickInterval + 50)

@@ -59,10 +59,10 @@ TestCase {
         verify(list.width > 200)
         verify(list.count >= 2)
         bar.edge = "bottom"
-        verify(waitForRendering(bar))
+        verify(waitForPolish(bar.Window.window))
         verify(list.height > 100)
         bar.edge = "top"
-        verify(waitForRendering(bar))
+        verify(waitForPolish(bar.Window.window))
         verify(list.height > 100)
         compare(bar.lastIndex(), 3 + (bar.remoteVisible ? 1 : 0) + (bar.groupVisible ? 1 : 0))
         verify(bar.back())

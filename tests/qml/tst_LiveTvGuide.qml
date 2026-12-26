@@ -348,7 +348,7 @@ TestCase {
         page.focusEntry()
         if (!waitingForLineup)
             tryVerify(() => rows.height > 0 && rows.count === entries.length)
-        waitForRendering(page)
+        verify(waitForPolish(page.Window.window))
         // On a busy machine a press can come before the list has made its rows, and reaches nothing.
         if (!waitingForLineup)
             tryVerify(() => rows.itemAtIndex(0) && !isPolishScheduled(rows))

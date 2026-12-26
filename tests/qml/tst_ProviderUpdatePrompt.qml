@@ -102,7 +102,7 @@ TestCase {
 
     // The card lays itself out once it is shown: click where it has settled.
     function tap(home, name) {
-        waitForRendering(home)
+        verify(waitForPolish(home.Window.window))
         const button = findChild(home, name)
         verify(button.visible && button.enabled)
         mouseClick(button)
@@ -333,7 +333,7 @@ TestCase {
                 home.width = size.width
                 home.height = size.height
                 fakeStore.updates = shot.updates
-                waitForRendering(home)
+                verify(waitForPolish(home.Window.window))
                 const card = findChild(home, "providerUpdatePrompt")
                 const accept = findChild(home, "providerUpdateAccept")
                 // The resize lays the card out again over the next frames.

@@ -194,7 +194,7 @@ TestCase {
         compare(bar.y + bar.height, fixture.height)
         compare(fixture.browsingArea.y + fixture.browsingArea.height, bar.y)
         compare(fixture.nav.y, 0)
-        waitForRendering(bar)
+        verify(waitForPolish(bar.Window.window))
         const cover = findChild(bar, "miniPlayerArtwork")
         verify(cover.visible)
         compare(cover.fallbackIcon, "music_note")

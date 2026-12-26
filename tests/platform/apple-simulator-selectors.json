@@ -42,6 +42,7 @@
     "tests/app/GroupPlaybackControllerTest.cpp": "only skips a host-only case on mobile",
     "tests/app/LiveTvAppTest.cpp": "Live TV playback logic has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
     "tests/app/RouterControllerTest.cpp": "only picks the offscreen platform on the host; the router has no Apple mobile branch",
+    "tests/app/PlayOutboxTest.cpp": "keeping and telling plays has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
     "tests/app/PlaybackSourceSwitchTest.cpp": "source switching has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
     "tests/app/StartupDatabaseFailureTest.cpp": "database startup failure has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
     "tests/app/PlayProblemTest.cpp": "play problems have no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",

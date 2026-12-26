@@ -48,6 +48,7 @@ class Catalog;
 class GroupPlaybackController;
 class LibraryPrefetchController;
 class PlaybackSource;
+class PlayOutbox;
 class SourceHub;
 class SettingsSyncController;
 class StreamQualityControl;
@@ -112,6 +113,11 @@ public:
     void attachSettingsSync(SettingsSyncController *sync)
     {
         m_settingsSync = sync;
+    }
+    // The items a download holds at the source it came from, the one chosen first.
+    void setDownloadOrigins(std::function<QStringList(const QString& itemId)> origins)
+    {
+        m_downloadOrigins = std::move(origins);
     }
     void attachRemoteTargets(RemoteTargetsController *targets)
     {
@@ -563,6 +569,8 @@ private:
     SettingsSyncController *m_settingsSync = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
     UserItemStateController *m_itemState = nullptr;
+    PlayOutbox *m_outbox = nullptr;
+    std::function<QStringList(const QString&)> m_downloadOrigins;
     SearchController *m_search = nullptr;
     LibraryListModel m_libraries;
     bool m_librariesLoading = false;

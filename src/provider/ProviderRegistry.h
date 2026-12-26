@@ -224,6 +224,12 @@ public:
         return m_removingAccounts.contains(id);
     }
     int inFlightOperations() const;
+    bool signInExpired(const QString& accountId) const
+    {
+        return m_expired.contains(accountId);
+    }
+    // The server's clock minus this device's, in ms, or zero.
+    qint64 serverClockOffset(const QString& accountId) const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
     QString deviceId() const
     {

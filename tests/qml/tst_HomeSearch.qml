@@ -86,7 +86,7 @@ TestCase {
         const selectedCard = row.currentCard()
         verify(selectedCard)
         HomeSearchFixture.refreshLibraries()
-        verify(waitForRendering(page))
+        verify(waitForPolish(page.Window.window))
         compare(row.currentCard(), selectedCard)
         compare(row.currentIndex, 1)
 

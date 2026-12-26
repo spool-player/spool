@@ -257,6 +257,8 @@ SPOOL_TEST_MAIN("user-error-formatter")
         { "origin_denied", Context::General, "origin_denied" },
         { "400 Bad Request", Context::General, "bad_request" },
         { "item_not_found", Context::General, "media_unavailable" },
+        { "not_found", Context::General, "media_unavailable" },
+        { "http_410", Context::General, "media_unavailable" },
         { "decoder_error", Context::Playback, "playback" },
         { "update_check_failed", Context::Update, "update_check" },
         { "update download failed", Context::Update, "update_install" },
@@ -271,6 +273,11 @@ SPOOL_TEST_MAIN("user-error-formatter")
                 == QLatin1String(sample.category),
             sample.detail);
     }
+    for (const char *lasting : { "http_400", "http_403", "http_404", "http_410", "not_found" })
+        require(!UserErrorFormatter::mayPass(QString::fromLatin1(lasting)), lasting);
+    for (const char *passing :
+        { "network_error", "host_not_found", "operation_timeout", "http_401", "http_429", "http_500", "http_503" })
+        require(UserErrorFormatter::mayPass(QString::fromLatin1(passing)), passing);
     QStringList names;
     for (int index = 0; index < UserErrorFormatter::FamilyCount; ++index)
         names.append(UserErrorFormatter::familyName(Family(index)));
