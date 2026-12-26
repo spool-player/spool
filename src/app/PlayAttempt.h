@@ -55,6 +55,7 @@ struct PlayAttempt {
     bool container = false;
     bool fromStart = false;
     bool local = false; // never sent to a selected device
+    bool remoteList = false; // a new list, not a step sent by the same device
     bool muted = false;
     bool autoAdvance = false; // nobody opened this item; the queue went on to it
     bool afterEnd = false; // and by itself, as the one before it was over

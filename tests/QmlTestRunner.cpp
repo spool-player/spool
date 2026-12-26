@@ -1,4 +1,5 @@
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "app/ArtworkService.h"
 #include "app/BrowseSessionController.h"
 #include "app/DisplayFormat.h"
@@ -424,6 +425,12 @@ class QmlTestSetup final : public QObject {
 public slots:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
+        // A missing expose otherwise leaves when: windowShown tests idle,
+        // or a pending grab waiting for its entire rendering deadline.
+        m_firstExpose.setSingleShot(true);
+        connect(
+            &m_firstExpose, &QTimer::timeout, engine, [] { SpoolTests::require(false, "the window was never shown"); });
+
         // Ahead of the test log's own handler, so once that is in place.
         QuickTestResult().startLogging();
         s_testLog = qInstallMessageHandler(&logExceptQtTimerNoise);
@@ -542,16 +549,23 @@ protected:
     // it when the window is back; no event loop runs before that moment.
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        if (event->type() == QEvent::Show && qobject_cast<QQuickView *>(watched)
+            && !QTestRootObject::instance()->windowShown())
+            m_firstExpose.start(15000);
         const auto *view = event->type() == QEvent::Expose ? qobject_cast<QQuickView *>(watched) : nullptr;
-        if (view && view->isExposed() && QThread::currentThread()->loopLevel() > 0)
-            QTimer::singleShot(0, [] {
-                if (auto *root = QTestRootObject::instance(); !root->windowShown())
-                    root->setWindowShown(true);
-            });
+        if (view && view->isExposed()) {
+            m_firstExpose.stop();
+            if (QThread::currentThread()->loopLevel() > 0)
+                QTimer::singleShot(0, [] {
+                    if (auto *root = QTestRootObject::instance(); !root->windowShown())
+                        root->setWindowShown(true);
+                });
+        }
         return QObject::eventFilter(watched, event);
     }
 
 private:
+    QTimer m_firstExpose;
     std::unique_ptr<QmlAccessibilityProbe> m_accessibility;
     ExtensionIntegration *m_integration = nullptr;
     std::unique_ptr<ArtworkIntegration> m_artwork;

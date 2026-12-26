@@ -243,6 +243,11 @@ public:
     {
         return m_queueEntryIds.contains(entryId);
     }
+    bool endsQueue(const QString& itemId) const
+    {
+        return m_entryOnScreen && m_entryItemId == itemId && !m_entryId.isEmpty() && m_queueEntryIds.last() == m_entryId
+            && m_repeatMode == QStringLiteral("RepeatNone");
+    }
     // Something is asked for here. Until the group's queue names it, or
     // nothing comes of it, no queue opens or stops anything.
     void press();
