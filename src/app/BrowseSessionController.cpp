@@ -820,7 +820,7 @@ void BrowseSessionController::prefetchNextPage()
 void BrowseSessionController::enterLibrary(
     const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery)
 {
-    resetPaging();
+    clearBrowseIdentity();
     m_libraryId = library.id;
     m_libraryViewKey = libraryViewSettingsKey(accountId, library.id);
     m_libraryCollectionType = library.collectionType;
@@ -896,6 +896,21 @@ void BrowseSessionController::enterNamedCollection(
     emit changed();
 }
 
+void BrowseSessionController::enterSearch(
+    SearchSource *source, const QString& query, const QString& kind, const QString& title)
+{
+    enterNamedCollection("search", title, kind);
+    clear();
+    m_gridSearch = std::make_unique<SearchController>(source, m_ledger, m_prefetch);
+    connect(m_gridSearch.get(), &SearchController::busyChanged, this, [this] { setLoadingMore(m_gridSearch->busy()); });
+    connect(m_gridSearch.get(), &SearchController::resultsChanged, this, [this] {
+        m_totalCount = m_items.count();
+        emit pagingChanged();
+    });
+    emit changed();
+    m_gridSearch->showKind(query, kind, &m_items);
+}
+
 void BrowseSessionController::setSort(const QString& sortBy, const QString& sortOrder)
 {
     QVariantMap next = m_query;
@@ -964,10 +979,12 @@ bool BrowseSessionController::setQuery(QVariantMap query)
     resetPaging();
     if (!m_libraryId.isEmpty()) {
         QSettings settings;
+        auto view = m_query;
+        view.insert(QStringLiteral("version"), 1);
         if (m_query == defaultLibraryQuery({}))
             settings.remove(m_libraryViewKey);
         else
-            settings.setValue(m_libraryViewKey, m_query);
+            settings.setValue(m_libraryViewKey, view);
     }
     emit changed();
     return true;
@@ -1027,6 +1044,7 @@ void BrowseSessionController::setFilterOptions(const QVariantMap& options)
 
 void BrowseSessionController::clearBrowseIdentity()
 {
+    m_gridSearch.reset();
     resetPaging();
     m_libraryId.clear();
     m_libraryViewKey.clear();

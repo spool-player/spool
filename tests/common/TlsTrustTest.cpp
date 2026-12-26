@@ -20,6 +20,7 @@
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <algorithm>
 
 #include <cstdlib>
 #include <iostream>
@@ -199,6 +200,10 @@ SPOOL_TEST_MAIN("tls-trust")
         QTemporaryDir directory;
         require(directory.isValid(), "a private playback bundle directory exists");
         restored.rememberCertificate(url, certificate);
+        const auto saved = QSettings().allKeys();
+        require(std::ranges::count_if(saved, [](const QString& key) { return key.endsWith("/version"); })
+                == std::ranges::count_if(saved, [](const QString& key) { return key.endsWith("/fingerprint"); }),
+            "every remembered certificate carries a version");
         const auto path = Spool::writeTrustBundle(directory.path(), restored.rememberedCertificatePems());
 #if defined(Q_OS_LINUX) && !defined(SPOOL_ANDROID) && !defined(SPOOL_WEBOS)
         require(QDir(settingsDirectory.path()).mkpath("tls"), "temporary leaf cache");

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../common/RequestGeneration.h"
+#include "../common/SavedChanges.h"
 #include "../media/MediaTypes.h"
 #include "../platform/MpvConfigPolicy.h"
 #include "../player/AudioFilters.h"
@@ -262,7 +263,7 @@ private:
     void endAudioFilterTrial(const QString& reason);
     std::optional<AudioFilters::Filter> catalogFilter(const QString& slug, QString& error) const;
     QString commitAudioFilters(const AudioFilters::Profile& filters);
-    void persistServerOverrides(const QString& accountId);
+    void persistServerOverrides();
     void submitValues(QVariantMap values, ChangeOrigin origin);
     void mirrorExternalValue(const QString& key, const QVariant& value);
     void applyExternalValue(const SettingSpec& spec, const QVariant& value);
@@ -300,6 +301,7 @@ private:
     QVariantMap m_values;
     QSet<QString> m_unreadableSettings;
     QVariantMap m_serverOverrides;
+    SavedChanges::Object m_savedServerOverrides;
     AudioFilters::Profile m_audioFilters = AudioFilters::defaults();
     bool m_hasSavedAudioFilterProfile = false;
     FilterCatalog *m_filterCatalog = nullptr;

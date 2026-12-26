@@ -8,6 +8,7 @@
 #include "MediaSegmentTracker.h"
 #include "MpvLifecycle.h"
 #include "MpvOptionProfile.h"
+#include "PlaybackFailurePolicy.h"
 #include "PlaybackPositionTracker.h"
 #include "PlaybackReporter.h"
 #include "PlaybackTimeline.h"
@@ -19,6 +20,7 @@
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QMargins>
 #include <QObject>
 #include <QPointer>
 #include <QSemaphore>
@@ -53,6 +55,7 @@ class PlayerController final : public QObject {
     friend struct AppleMediaControlsTestAccess;
     friend struct AppControllerTestAccess;
     friend struct PlayerControllerTestAccess;
+    friend struct PlayProblemTestAccess;
     friend struct LocalCommandServerTestAccess;
     Q_PROPERTY(bool visible READ visible NOTIFY visibleChanged)
     Q_PROPERTY(QVariantMap transportCapabilities READ transportCapabilities NOTIFY transportCapabilitiesChanged)
@@ -80,6 +83,8 @@ class PlayerController final : public QObject {
     Q_PROPERTY(int selectedSubtitleIndex READ selectedSubtitleIndex NOTIFY tracksChanged)
     Q_PROPERTY(int secondarySubtitleIndex READ secondarySubtitleIndex NOTIFY tracksChanged)
     Q_PROPERTY(QString pictureMode READ pictureMode NOTIFY playbackStateChanged)
+    // The shape of the picture on screen, or 0 where it fills whatever it is given.
+    Q_PROPERTY(double videoAspect READ videoAspect NOTIFY playbackStateChanged)
     Q_PROPERTY(bool pictureModeAvailable READ pictureModeAvailable NOTIFY playbackStateChanged)
     Q_PROPERTY(QString playbackMethod READ playbackMethod NOTIFY playbackStateChanged)
     Q_PROPERTY(QString conversionExplanation READ conversionExplanation NOTIFY playbackStateChanged)
@@ -300,6 +305,12 @@ public:
     void setMediaSegments(const QString& itemId, const std::vector<MediaSegment>& segments);
     void setAutoSkipSegments(bool intro, bool credits);
     void setGroupPlaybackActive(bool active);
+    // Whether a pause is the group's, which waits for its members and goes on
+    // by itself.
+    void setGroupHold(std::function<bool()> held)
+    {
+        m_groupHold = std::move(held);
+    }
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE bool forwardMpvKey(int key, int modifiers, const QString& text, bool pressed, bool repeat);
     Q_INVOKABLE void releaseMpvKeys();
@@ -352,6 +363,7 @@ public:
         return m_pictureMode;
     }
     bool pictureModeAvailable() const;
+    double videoAspect() const;
     Q_INVOKABLE void setPictureMode(const QString& mode);
     QString playbackMethod() const;
     QString conversionExplanation() const;
@@ -464,6 +476,8 @@ public:
     void setSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
     void previewSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
     Q_INVOKABLE void setSubtitleBottomClearance(int clearancePx);
+    // What the video leaves free of the window beside or above an open panel.
+    Q_INVOKABLE void setVideoInsets(int top, int right, int bottom);
     void setDemuxerBudget(StreamingCacheTarget target);
     void setForwardCacheSizeMiB(int sizeMiB);
     void setThreadedStreaming(bool enabled);
@@ -664,6 +678,7 @@ private:
     void failLoad(const QString& message);
     void updateBackgroundNetwork();
     void updateNetworkTransport();
+    void checkBrokenStream();
     double networkMediaBitrate() const;
     void logStreamingPerformance(qint64 inputBytesPerSecond);
     void synchronizeWindowFullscreen(mpv_handle *handle);
@@ -754,6 +769,8 @@ private:
     // changes, so neither is acted on until the pair is complete.
     int m_videoWidth = 0;
     int m_videoHeight = 0;
+    int m_videoRotation = 0;
+    QMargins m_videoInsets;
     NativeAppWindow *m_window = nullptr;
     PlaybackSource *m_api = nullptr;
     TrickplayService *m_trickplay = nullptr;
@@ -806,6 +823,7 @@ private:
     QSslCertificate m_sessionTrustCertificate;
     bool m_networkQueryPending = false;
     double m_networkBufferSeconds = 0;
+    double m_demuxedUntilSeconds = 0;
     qint64 m_transportEpoch = 0; // curl-transport-control playback epoch, per load
     struct PendingTransportLoad {
         quint64 coreGeneration;
@@ -854,6 +872,8 @@ private:
     bool m_buffering = false;
     QTimer m_bufferingNoticeTimer;
     QElapsedTimer m_lastStall;
+    PlaybackFailurePolicy::StreamStall m_streamStall;
+    std::function<qint64()> m_stallClock;
     bool m_seeking = false;
     bool m_mpvSeeking = false;
     bool m_waitingForData = false;
@@ -1010,6 +1030,7 @@ private:
     std::optional<MediaSegmentTracker::Action> m_segmentPrompt;
     std::optional<double> m_segmentSeekFrom;
     bool m_groupPlaybackActive = false;
+    std::function<bool()> m_groupHold;
 };
 
 } // namespace Spool

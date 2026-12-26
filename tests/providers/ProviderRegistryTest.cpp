@@ -141,8 +141,7 @@ void credentialRecordRestore()
         for (auto& record : unavailable)
             record.id = signIn(registry, record.key, record.key);
     }
-    const auto emptyDocument = QJsonDocument::fromJson(CredentialStore::load(empty).toUtf8());
-    require(emptyDocument.isObject() && emptyDocument.object().isEmpty(),
+    require(CredentialStore::load(empty) == QStringLiteral(R"({"spool.credentialVersion":1})"),
         "a login with empty configuration persists a JSON object, not an absent credential");
     for (auto& record : unavailable) {
         record.original = CredentialStore::load(record.id);
@@ -186,6 +185,9 @@ void credentialRecordRestore()
                 && libraries.front().toMap().value(QStringLiteral("title")) == QStringLiteral("Shelf")
                 && libraries.front().toMap().value(QStringLiteral("collectionType")) == QStringLiteral("movies"),
             "the restored empty configuration serves the fixture's actual public library");
+        for (const auto& account : registry.accountList())
+            require(account.id != empty || account.configuration.isEmpty(),
+                "the version stored with a credential is not part of its configuration");
         verifyUnavailable(registry);
         for (const auto& record : unavailable)
             require(failure(registry.callSource(record.id, QStringLiteral("libraries")))
@@ -513,7 +515,23 @@ void profileStartupChoices()
         QCoro::waitFor(registry.restore());
         require(registry.startupChoicePending() && registry.accountList().size() == 3,
             "the choice to ask persists, and removed profiles stay removed");
+        registry.useAccount(alice);
+        waitUntil([&] { return registry.sourceRunning(alice); }, "someone else than the pinned viewer was last");
+        registry.useAccount(carol);
+        waitUntil([&] { return registry.sourceRunning(carol); }, "and someone was chosen where Spool asks");
     }
+    require(QDir(installs).removeRecursively(), "the source goes missing");
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(installs);
+    registry.loadModules();
+    SourceHub hub(&registry);
+    QCoro::waitFor(registry.restore());
+    require(registry.accountList().empty() && !registry.startupChoicePending(), "its accounts wait without a question");
+    QCoro::waitFor(registry.install(ProviderFixture::package()));
+    waitUntil([&] { return registry.sourceRunning(bob); }, "installing it again opens the pinned viewer");
+    require(!registry.sourceRunning(alice) && !registry.sourceRunning(carol) && registry.startupChoicePending()
+            && row(registry, carol).value(QStringLiteral("connectionState")) == QStringLiteral("choose"),
+        "and asks who is watching where the viewer wants to be asked");
 }
 
 // webOS learns the set's own name after startup, and again on a rename.

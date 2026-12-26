@@ -181,7 +181,10 @@ KeyRouter {
     // One title's page after another is the same route. A Play still on its
     // way, or why it failed, belongs to the page it was pressed on.
     readonly property string pageKey: [route, routeArgs.itemId || "", routeArgs.personId || ""].join(" ")
-    onPageKeyChanged: App.leavePage()
+    onPageKeyChanged: if (!closingPlayer)
+                          App.leavePage()
+    // The page behind the player changes to what played last. Nobody leaves it.
+    property bool closingPlayer: false
 
     // Back is how an Android app is left, and at the top of the stack there is
     // nowhere further to go. Nothing here ever exited, so the press did
@@ -230,6 +233,10 @@ KeyRouter {
     readonly property bool startupFailurePending: App.startupError.length > 0
     readonly property bool overlayInputOwned: otherOverlayInputOwned || conflictPrompt.active
     readonly property bool otherOverlayInputOwned: navBar.menuOpen || layerInputOwned
+    // A source installed again can bring its viewers back: ask as at a start.
+    readonly property bool choicePending: Providers.startupChoicePending
+    onChoicePendingChanged: if (choicePending && App.initialized && Providers.restored)
+                                goHome()
     readonly property bool layerInputOwned: startupFailurePending || Providers.startupChoicePending
                                             || startupSplash.visible || updateDialog.open || tlsTrustPending
                                             || networkConsentPending || remoteGroupConfirmationPending
@@ -255,7 +262,7 @@ KeyRouter {
     readonly property var networkConsent: Providers.networkConsent || ({})
     readonly property bool networkConsentPending: Boolean(networkConsent.id)
     readonly property bool remoteGroupConfirmationPending: RemoteTargets.groupLeaveConfirmationPending
-    // A Play the viewer asked for could not start.
+    // What the viewer plays could not start or go on.
     readonly property bool playProblemPending: Boolean(App.playProblem && App.playProblem.itemId)
     shortcutsHelp: shortcutsHelpDialog
     shortcutsHelpAvailable: desktopFilesAvailable && !Platform.isMobile && !overlayInputOwned &&
@@ -558,6 +565,12 @@ KeyRouter {
         function onToastMessage(message, isError) {
             toast.show(message, 0, isError)
         }
+        function onStorageNotice(message, shown) {
+            if (shown)
+                toast.show(message, toast.actionDurationMs)
+            else
+                toast.dismissErrors(entry => entry.text === message)
+        }
         function onRemoteUiActionRequested(action) {
             root.handleRemoteUiAction(action)
         }
@@ -786,6 +799,12 @@ KeyRouter {
         }
     }
 
+    Binding {
+        target: App
+        property: "playerMinimized"
+        value: miniPlayer.localMinimized
+    }
+
     Connections {
         target: root.player
         function onVisibleChanged() {
@@ -801,7 +820,9 @@ KeyRouter {
     }
 
     function playerClosed() {
+        closingPlayer = true
         finishPlaybackBackNavigation()
+        closingPlayer = false
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
     }

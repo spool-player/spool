@@ -71,7 +71,8 @@ private:
     std::vector<size_t> m_visibleIndices;
     QStringList m_hiddenIds;
     void rebuildVisibleIndices();
-    void saveOrder() const;
+    void saveOrder(bool moved = true) const;
+    void setHidden(const QString& libraryId, bool hidden);
     void setHomeOnlyHidden(const QString& libraryId, bool hidden);
 };
 

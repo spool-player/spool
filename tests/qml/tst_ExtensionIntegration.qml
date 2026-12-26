@@ -303,6 +303,42 @@ TestCase {
         Spool.Platform.isTV = wasTV
     }
 
+    // The player closes over the page of what it played, which may not be the
+    // one it was started from: nobody left anything.
+    function test_theEpisodeThatBrokeSaysSoOverItsOwnPage() {
+        const shell = openShell(false)
+        Router.reset("itemDetails", {
+                         "itemId": "den:first",
+                         "title": "First",
+                         "itemType": "Episode"
+                     })
+        PlayQueue.currentEntry = {
+            "movieId": "den:second",
+            "title": "Second",
+            "itemType": "Episode"
+        }
+        Player.sessionActive = true
+        Player.visible = true
+        tryVerify(() => shell.playerExpanded)
+        App.playProblem = {
+            "itemId": "den:second",
+            "accountId": "den",
+            "sourceName": "Den",
+            "issue": {
+                "code": "stream_broken",
+                "summary": "The stream from Den stopped coming through."
+            },
+            "retry": true
+        }
+        Player.sessionActive = false
+        Player.visible = false
+        tryVerify(() => shell.routeArgs.itemId === "den:second")
+        compare(App.playProblem.itemId, "den:second", "the page behind the player leaves the dialog open")
+        tryVerify(() => shell.activeTarget?.objectName === "playProblemDialog")
+        Router.push("settings")
+        tryVerify(() => !App.playProblem.itemId, 2000, "leaving that page closes it")
+    }
+
     // The shell with its startup screen gone, on a television or a phone.
     property var platformBefore: null
     property string routeBefore: ""

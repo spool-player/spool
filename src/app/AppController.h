@@ -100,6 +100,8 @@ class AppController final : public QObject {
     // retry, otherSource}; empty otherwise. Once every copy has refused it
     // names no source and offers only trying again.
     Q_PROPERTY(QVariantMap playProblem READ playProblem NOTIFY playProblemChanged)
+    // The shell's word that playback goes on behind the pages.
+    Q_PROPERTY(bool playerMinimized MEMBER m_playerMinimized)
     // The last such problem of each title, by item ID, until a Play of it
     // starts, its account's issues change or the account restarts.
     Q_PROPERTY(QVariantMap playProblems READ playProblems NOTIFY playProblemChanged)
@@ -292,6 +294,7 @@ public:
     Q_INVOKABLE QVariantMap browsePlace() const;
     Q_INVOKABLE bool returnToBrowse(const QVariantMap& place);
     Q_INVOKABLE void openNamedCollection(const QString& kind, const QString& name, const QString& collectionType = {});
+    Q_INVOKABLE void openSearchKind(const QString& query, const QString& kind, const QString& title = {});
     Q_INVOKABLE void onMemoryPressure(const QString& level);
     Q_INVOKABLE void clearError();
     QString startupError() const
@@ -309,6 +312,7 @@ public:
     // is not a plain sentence. Background problems share a cooldown; explicit
     // actions bypass it for immediate retry.
     void showToast(const QString& message, bool isError = false);
+    void checkStorage();
     Q_INVOKABLE void showErrorToast(const QString& message);
     void showPageErrorToast(const QString& message);
     void showProblem(const QString& message, bool background = false);
@@ -381,6 +385,8 @@ signals:
     void initializedChanged();
     void aggressiveMemoryPressure();
     void toastMessage(const QString& message, bool isError);
+    // At most once a session, and taken back when saving works again.
+    void storageNotice(const QString& message, bool shown);
     void pageErrorToast(const QString& message);
     void remoteUiActionRequested(const QString& action);
     void remoteMessageRequested(const QString& message);
@@ -460,6 +466,8 @@ private:
     std::optional<PlayAttempt> takeAttempt();
     void setAttempt(std::optional<PlayAttempt> attempt);
     void setStage(PlayAttempt::Stage stage);
+    void prepareRetryAttempt(qint64 positionTicks);
+    void rejoinGroup();
     void noteFirstPicture();
     // Before a request for what is to play; its answer counts while the token
     // is current and attemptGoesOn().
@@ -491,7 +499,9 @@ private:
     // The queue's current item, resuming where it was asked to.
     MovieItem queueItemToPlay();
     // Starts the item the queue has moved to.
-    void playQueueStep(bool fromStart = false, bool autoAdvance = false, bool transition = false);
+    void playQueueRow(const QString& id, bool transition = false);
+    void playQueueStep(bool fromStart = false, bool autoAdvance = false, bool transition = false,
+        PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
 
     // Every start that fails is answered here, by who asked for it.
     void startFailed(const std::exception_ptr& error);
@@ -527,9 +537,9 @@ private:
     bool enqueueItems(const std::vector<MovieItem>& items, bool next);
     // A uniformly random playable row, or -1 when there is none.
     static int randomPlayableIndex(const std::vector<MovieItem>& items);
-    void playAdjacentEpisode(int direction, bool local);
-    void playLocalQueueNext(bool local);
-    void playLocalQueuePrevious(bool local);
+    void playAdjacentEpisode(int direction, bool local, PlayAttempt::Asker asker);
+    void playLocalQueueNext(bool local, PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
+    void playLocalQueuePrevious(bool local, PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
     // AppControllerRemote.cpp: commands another client sent through a source.
     void handleRemoteCommand(const QString& accountId, const QVariantMap& command);
     void playRemoteItems(const QString& accountId, const QVariantMap& command);
@@ -619,7 +629,7 @@ private:
     // Hands the attempt to the group and waits for it to start the title.
     void waitForGroup(const QString& busyText);
     // A row of the queue panel, or a step to it, while in a group.
-    void playGroupRow(int index, bool autoAdvance = false);
+    void playGroupRow(int index, bool autoAdvance = false, PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
     std::optional<PlayAttempt> m_attempt;
     // The player still opens a title that was not the last one asked for. It
     // may play until that one does, but has nothing to say if it cannot.
@@ -642,6 +652,7 @@ private:
     QString m_playProblemItem; // the one the dialog shows
     bool m_busy = false;
     bool m_playbackTransition = false;
+    bool m_playerMinimized = false;
     QString m_playbackRetryMessage;
     bool m_playbackRetrying = false;
     qint64 m_retryPositionTicks = 0;
@@ -660,6 +671,9 @@ private:
     // while the device sleeps.
     qint64 m_awaySinceMs = 0;
     QTimer m_sleepTimer;
+    // Playback saves nothing until it pauses or stops, so the disk is looked at.
+    QTimer m_storageCheck;
+    enum class StorageNotice { None, Shown, Withdrawn } m_storageNotice = StorageNotice::None;
     bool m_initialized = false;
     QString m_busyText;
     QString m_errorText;

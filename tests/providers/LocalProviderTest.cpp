@@ -247,6 +247,81 @@ void savedItemFiles()
         QDir(state).entryList({ id + ".json.unreadable-*" }, QDir::Files).size() == 1, "a damaged item is set aside");
 }
 
+void refusedSaves()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    const QString media = fixture.filePath("media");
+    const QString state = fixture.filePath("state");
+    require(QDir().mkpath(media), "media folder exists");
+    writeMedia(media + "/Alpha.mp4");
+    writeMedia(media + "/Beta.mp4");
+    LocalProvider local("refused-saves", { media }, nullptr, {}, state);
+    local.scan();
+    const QString alpha = QCoro::waitFor(local.searchItems("Alpha"))[0].id;
+    const QString beta = QCoro::waitFor(local.searchItems("Beta"))[0].id;
+    QCoro::waitFor(local.setItemPlaybackPosition(alpha, 100));
+    QCoro::waitFor(local.setItemPlaybackPosition(beta, 100));
+    waitUntil([&] { return storedStates(state).size() == 2; }, "both items are saved");
+
+    int errors = 0;
+    QObject::connect(&local, &LocalProvider::errorOccurred, &local, [&] { ++errors; });
+    const QString path = QDir(state).filePath(alpha + ".json");
+    require(QFile::remove(path) && QDir().mkpath(path), "one item cannot be saved");
+    QCoro::waitFor(local.setItemPlaybackPosition(alpha, 200));
+    waitUntil([&] { return errors > 0; }, "the refused save is reported");
+    QFile other(QDir(state).filePath(beta + ".json"));
+    require(other.open(QIODevice::WriteOnly) && other.write(R"({"version":1,"resumeTicks":"900"})") > 0,
+        "another window saves the other item");
+    other.close();
+    QElapsedTimer retries;
+    retries.start();
+    while (retries.elapsed() < 1800)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    require(errors == 1, "and said once, not at every try");
+    require(QDir().rmdir(path), "it can be saved again");
+    waitUntil([&] { return storedStates(state).value(alpha).toObject().value("resumeTicks") == "200"; },
+        "what was refused is saved after all");
+    local.shutdown();
+    require(storedStates(state).value(beta).toObject().value("resumeTicks") == "900",
+        "without writing again what was not refused");
+}
+
+// Two items change at once and one of them cannot be saved: the other is not
+// written a second time over what another window saved since.
+void halfRefusedBatch()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    const QString media = fixture.filePath("media");
+    const QString state = fixture.filePath("state");
+    require(QDir().mkpath(media), "media folder exists");
+    writeMedia(media + "/Alpha.mp4");
+    writeMedia(media + "/Beta.mp4");
+    LocalProvider local("half-refused", { media }, nullptr, {}, state);
+    local.scan();
+    QStringList ids { QCoro::waitFor(local.searchItems("Alpha"))[0].id,
+        QCoro::waitFor(local.searchItems("Beta"))[0].id };
+    ids.sort();
+    const QString refused = QDir(state).filePath(ids[1] + ".json");
+    require(QDir().mkpath(refused), "the second item cannot be saved");
+    int errors = 0;
+    QObject::connect(&local, &LocalProvider::errorOccurred, &local, [&] { ++errors; });
+    for (const auto& id : std::as_const(ids))
+        QCoro::waitFor(local.setItemFavorite(id, true));
+    waitUntil([&] { return errors > 0; }, "the refused save is reported");
+    require(storedStates(state).value(ids[0]).toObject().value("favorite").toBool(), "the first item is saved");
+    QFile other(QDir(state).filePath(ids[0] + ".json"));
+    require(other.open(QIODevice::WriteOnly) && other.write(R"({"version":1,"favorite":false})") > 0,
+        "another window takes that favourite back");
+    other.close();
+    require(QDir().rmdir(refused), "the second item can be saved again");
+    waitUntil([&] { return storedStates(state).value(ids[1]).toObject().value("favorite").toBool(); },
+        "what was refused is saved after all");
+    require(!storedStates(state).value(ids[0]).toObject().value("favorite").toBool(),
+        "and what the other window took back stays so");
+}
+
 void backgroundBatchesAndWatcher()
 {
     using namespace Spool;
@@ -383,7 +458,8 @@ SPOOL_TEST_MAIN("local-provider")
     QObject::connect(&provider, &Provider::contentChanged, &app, [&scanned] { scanned = true; });
     require(provider.id() == QStringLiteral("local-account"), "the provider is named after its account");
     require(provider.ready(), "a folder needs no sign-in");
-    require(provider.capabilities() == (Provider::Search | Provider::UserItemState | Provider::PlaybackReporting),
+    require(provider.capabilities()
+            == (Provider::Search | Provider::SearchItemTypes | Provider::UserItemState | Provider::PlaybackReporting),
         "a folder searches, remembers state and reports progress");
     require(
         provider.catalog() && provider.playback() && provider.artwork() && provider.search() && provider.itemState(),
@@ -470,6 +546,12 @@ SPOOL_TEST_MAIN("local-provider")
     SearchSource *search = provider.search();
     const auto hits = QCoro::waitFor(search->searchItems(QStringLiteral("H264")));
     require(hits.size() == 1 && hits.front().title == QStringLiteral("remux-h264"), "search matches titles, any case");
+    require(QCoro::waitFor(
+                search->searchItemsInScope(QStringLiteral("H264"), 10, {}, { { QStringLiteral("Episode") }, {} }))
+                .empty(),
+        "local search honours includeItemTypes");
+    require(QCoro::waitFor(search->searchItemsInScope("H264", 10, {}, { {}, { hits.front().itemType } })).empty(),
+        "local search honours excludeItemTypes");
     require(QCoro::waitFor(search->searchItems(QStringLiteral("zzz"))).empty(), "search misses cleanly");
     require(QCoro::waitFor(search->fetchSearchSuggestions(3)).size() == 3, "suggestions honour the limit");
 
@@ -639,6 +721,8 @@ SPOOL_TEST_MAIN("local-provider")
 
     persistentFoldersAndBrowsing();
     savedItemFiles();
+    refusedSaves();
+    halfRefusedBatch();
     backgroundBatchesAndWatcher();
 
     {

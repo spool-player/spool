@@ -5,7 +5,9 @@
 #include <QAbstractListModel>
 #include <QDateTime>
 #include <QSet>
+#include <QTimer>
 
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -42,6 +44,7 @@ public:
     static constexpr int MaxEntries = 300;
 
     explicit WatchHistoryModel(QString filePath, QObject *parent = nullptr);
+    ~WatchHistoryModel() override;
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
@@ -60,7 +63,7 @@ public:
     // Missing/hidden entries return nullopt; zero means play from the start.
     std::optional<qint64> resumePosition(const QString& accountId, const QString& itemId) const;
     Q_INVOKABLE void remove(const QString& accountId, const QString& itemId);
-    // False when the saved history could not be changed.
+    // False when the saved history could not be changed yet.
     Q_INVOKABLE bool clearAccount(const QString& accountId);
     Q_INVOKABLE void clearAll();
     Q_INVOKABLE void setCompleted(const QString& accountId, const QString& itemId, bool completed);
@@ -68,6 +71,7 @@ public:
 signals:
     void filterChanged();
     void countChanged();
+    // Once, until a save works again: the changes wait for it.
     void saveFailed();
     // Once a session: the saved history must be left as it is, so what is
     // watched now is only remembered until Spool closes.
@@ -95,17 +99,24 @@ private:
     };
 
     static std::vector<Entry> entriesOf(const QJsonObject& root);
-    // What an edit starts from: another window may have saved since this one.
-    std::vector<Entry> latest() const;
-    bool save(const std::vector<Entry>& entries);
-    bool locked() const;
-    bool replace(std::vector<Entry> entries);
+    static QJsonObject documentOf(const std::vector<Entry>& entries);
+    // Says whether it changed anything. It runs again when a save has to wait.
+    using Edit = std::function<bool(std::vector<Entry>&)>;
+    // False when it is not saved yet.
+    bool edit(const Edit& change);
+    // Makes the waiting edits, in order, in what is saved now: another window
+    // may have saved since this one.
+    bool saveEdits(int waitMs = 0);
+    void show(std::vector<Entry> entries);
     void rebuildRows();
     bool accountVisible(const QString& account) const;
 
     const QString m_filePath;
-    StateFile::Status m_fileStatus = StateFile::Status::Missing;
-    bool m_lockAnnounced = false;
+    std::vector<Edit> m_unsaved;
+    QTimer m_retry;
+    bool m_saveFailed = false;
+    // The file is from a later Spool, and left alone for the session.
+    bool m_newer = false;
     std::vector<Entry> m_entries;
     std::vector<int> m_rows;
     std::optional<QSet<QString>> m_retained;

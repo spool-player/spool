@@ -11,6 +11,7 @@
 #include "common/TlsTrust.h"
 #include "common/UserErrorFormatter.h"
 #include "platform/NativeAppWindow.h"
+#include "platform/PlatformCapabilities.h"
 #include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
@@ -38,6 +39,7 @@
 #include <QPointer>
 #include <QPromise>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QSemaphore>
 #include <QSettings>
 #include <QStandardPaths>
@@ -47,6 +49,8 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+
+#include <qpa/qwindowsysteminterface.h>
 
 #include <algorithm>
 #include <atomic>
@@ -181,6 +185,35 @@ struct PlayerControllerTestAccess {
     static void failVideoOutput(PlayerController& player)
     {
         player.handleVideoRenderError(QStringLiteral("Video output failed."));
+    }
+
+    static void setAliveMisses(PlayerController& player, int misses)
+    {
+        player.m_aliveMisses = misses;
+    }
+    static void setStallClock(PlayerController& player, std::function<qint64()> clock)
+    {
+        player.m_stallClock = std::move(clock);
+    }
+
+    static void pollNetwork(PlayerController& player)
+    {
+        player.updateNetworkTransport();
+    }
+
+    static void tickBrokenStream(PlayerController& player)
+    {
+        player.checkBrokenStream();
+    }
+
+    static double demuxedUntil(PlayerController& player)
+    {
+        return player.m_demuxedUntilSeconds;
+    }
+
+    static void lookOften(PlayerController& player)
+    {
+        player.m_networkTimer.setInterval(10);
     }
 
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
@@ -1689,6 +1722,681 @@ struct StallingOrigin {
     }
 };
 
+// A local HTTP server that can serve steadily, stall silently, break off once,
+// or answer one request after the other and close with nothing sent.
+struct FaultyOrigin {
+    enum class Mode { Normal, Silent, BreakOnce, KeepBreaking };
+    QTcpServer server;
+    QByteArray body;
+    qint64 available = 0;
+    Mode mode = Mode::Normal;
+    int breaks = 0;
+    struct Reply {
+        QPointer<QTcpSocket> socket;
+        qint64 next;
+        qint64 end;
+    };
+    QList<Reply> replies;
+
+    explicit FaultyOrigin(const QString& path)
+    {
+        QFile file(path);
+        require(file.open(QIODevice::ReadOnly), "faulty origin fixture opens");
+        body = file.readAll();
+        require(server.listen(QHostAddress::LocalHost), "faulty origin listens");
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] { answer(socket); });
+        });
+    }
+    void answer(QTcpSocket *socket)
+    {
+        const QByteArray request = socket->readAll();
+        const qsizetype range = request.toLower().indexOf("range: bytes=");
+        const QList<QByteArray> bounds
+            = range < 0 ? QList<QByteArray> { "0", "" } : request.mid(range + 13).split('\r').first().split('-');
+        const qint64 first = bounds.at(0).toLongLong();
+        const qint64 end
+            = bounds.at(1).isEmpty() ? body.size() : qMin<qint64>(body.size(), bounds.at(1).toLongLong() + 1);
+        socket->write("HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: "
+                      "audio/wav\r\nContent-Range: bytes "
+            + QByteArray::number(first) + '-' + QByteArray::number(end - 1) + '/' + QByteArray::number(body.size())
+            + "\r\nContent-Length: " + QByteArray::number(end - first) + "\r\n\r\n");
+        if (request.startsWith("HEAD"))
+            return;
+        // mpv gives a connection up after five tries, so the last ones are held.
+        if (mode == Mode::KeepBreaking && breaks++ < 3) {
+            socket->disconnectFromHost();
+            return;
+        }
+        if (mode == Mode::BreakOnce && breaks++ == 0) {
+            socket->write(body.mid(first, 1));
+            socket->disconnectFromHost();
+            return;
+        }
+        replies.append({ socket, first, end });
+        send(available);
+    }
+    void send(qint64 upTo)
+    {
+        available = qMax(available, upTo);
+        for (Reply& reply : replies) {
+            const qint64 end = qMin(reply.end, available);
+            if (reply.socket && reply.next < end) {
+                reply.socket->write(body.mid(reply.next, end - reply.next));
+                reply.next = end;
+            }
+        }
+    }
+    void dropAll()
+    {
+        for (const Reply& reply : std::as_const(replies)) {
+            if (reply.socket)
+                reply.socket->disconnectFromHost();
+        }
+        replies.clear();
+    }
+    void lose()
+    {
+        server.close();
+        for (const Reply& reply : std::as_const(replies)) {
+            if (reply.socket)
+                reply.socket->abort();
+        }
+        replies.clear();
+    }
+};
+
+// Cases A, B, C and every "never" with real libmpv and a local HTTP server,
+// driven by a deterministic test clock so loaded CI machines never race it.
+void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAppWindow& window)
+{
+    constexpr qint64 second = 8000 * 2 * 6;
+    const auto makeSession = [&](FaultyOrigin& origin, const QString& id, bool live = false) {
+        PlaybackSession session = audioSession(directory, id, 40, 6);
+        session.itemId = id;
+        session.url = QStringLiteral("http://127.0.0.1:%1/film.wav").arg(origin.server.serverPort());
+        session.runtimeTicks = live ? 0 : 400'000'000;
+        session.sourceBitrate = second * 8;
+        session.live = live;
+        return session;
+    };
+    const QString wavPath = QUrl(audioSession(directory, QStringLiteral("broken-base"), 40, 6).url).toLocalFile();
+
+    // Case A: breaks off at the same byte again and again -> fails at 60 s, not 40 s.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        qint64 clockMs = 10'000;
+        PlayerControllerTestAccess::setStallClock(player, [&] { return clockMs; });
+        QString failedMessage;
+        bool watched = false, reachedEnd = false;
+        qint64 savedTicks = -1;
+        QObject::connect(&player, &PlayerController::playbackStopped, &player,
+            [&](const QString&, qint64 ticks, bool w, bool end, quint64, bool) {
+                savedTicks = ticks;
+                watched = w;
+                reachedEnd = end;
+            });
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
+            [&](const QString&, qint64, const QString& msg, bool, std::optional<bool>) { failedMessage = msg; });
+        player.play(makeSession(origin, QStringLiteral("case-a")));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "case A plays");
+        origin.mode = FaultyOrigin::Mode::KeepBreaking;
+        origin.dropAll();
+        waitUntil(
+            [&] {
+                PlayerControllerTestAccess::pollNetwork(player);
+                return player.buffering()
+                    && player.networkMetrics().value(QStringLiteral("retry-attempts")).toLongLong() >= 2;
+            },
+            "case A runs dry after breaking off again and again");
+        PlayerControllerTestAccess::setAliveMisses(player, 2);
+        for (int s = 0; s < 70; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(failedMessage.isEmpty() && player.sessionActive(), "a core that owes an answer is not a broken stream");
+        PlayerControllerTestAccess::setAliveMisses(player, 0);
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 40; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(failedMessage.isEmpty() && player.sessionActive(), "case A does not fire at 40 s");
+        for (int s = 0; s < 20; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(failedMessage == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage) && !player.sessionActive(),
+            "case A fails with the broken-stream word at 60 s");
+        require(!watched && !reachedEnd && savedTicks > 0, "case A keeps place and does not mark watched");
+        player.teardownMpv();
+    }
+
+    // Case B: vanished server on an HTTP play-url no longer ends silently as if over.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        QString failedMessage;
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
+            [&](const QString&, qint64, const QString& msg, bool, std::optional<bool>) { failedMessage = msg; });
+        player.playLocalFiles({ QUrl(QStringLiteral("http://127.0.0.1:%1/film.wav").arg(origin.server.serverPort())) });
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "case B play-url plays");
+        origin.lose();
+        waitUntil([&] { return !player.sessionActive(); }, "case B ends when server vanishes");
+        require(failedMessage == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage)
+                && !player.errorText().isEmpty(),
+            "case B reports a broken stream instead of a silent end");
+        player.teardownMpv();
+    }
+
+    // Case C: server stays silent -> nothing at 40 s, fails at 60 s.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        qint64 clockMs = 10'000;
+        PlayerControllerTestAccess::setStallClock(player, [&] { return clockMs; });
+        QString failedMessage;
+        bool watched = false, reachedEnd = false;
+        QObject::connect(&player, &PlayerController::playbackStopped, &player,
+            [&](const QString&, qint64, bool w, bool end, quint64, bool) {
+                watched = w;
+                reachedEnd = end;
+            });
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
+            [&](const QString&, qint64, const QString& msg, bool, std::optional<bool>) { failedMessage = msg; });
+        player.play(makeSession(origin, QStringLiteral("case-c")));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "case C plays");
+        waitUntil(
+            [&] {
+                PlayerControllerTestAccess::pollNetwork(player);
+                return player.buffering()
+                    && player.networkMetrics().value(QStringLiteral("received-bytes")).toLongLong() > 0;
+            },
+            "case C buffers on silence");
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 40; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(failedMessage.isEmpty() && player.sessionActive(), "case C does not fire at 40 s");
+        for (int s = 0; s < 20; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(failedMessage == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage) && !watched && !reachedEnd,
+            "case C fails at 60 s without marking watched");
+        player.teardownMpv();
+    }
+
+    // Never: server back after 40 s recovers without a word; Buffering sign shows meanwhile.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        qint64 clockMs = 10'000;
+        PlayerControllerTestAccess::setStallClock(player, [&] { return clockMs; });
+        bool failed = false;
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player, [&] { failed = true; });
+        player.play(makeSession(origin, QStringLiteral("recover-40")));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "40 s recovery plays");
+        waitUntil([&] { return player.bufferingShown(); }, "40 s recovery shows Buffering sign");
+        const double stopped = player.positionSeconds();
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 40; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed && player.sessionActive(), "40 s silent does not fail");
+        origin.send(origin.body.size());
+        waitUntil([&] { return !player.buffering() && player.positionSeconds() > stopped + 0.5; },
+            "server back after 40 s goes on without a word");
+        require(!failed, "no error after recovery");
+        player.stop();
+        player.teardownMpv();
+    }
+
+    // Never: slow but steady (0 breaks) and breaks once (1 break, then steady).
+    for (const bool breakOnce : { false, true }) {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        qint64 clockMs = 10'000;
+        PlayerControllerTestAccess::setStallClock(player, [&] { return clockMs; });
+        bool failed = false;
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player, [&] { failed = true; });
+        player.play(makeSession(origin, breakOnce ? QStringLiteral("break-once") : QStringLiteral("slow-steady")));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "slow/once plays");
+        if (breakOnce) {
+            origin.mode = FaultyOrigin::Mode::BreakOnce;
+            origin.dropAll();
+            waitUntil(
+                [&] {
+                    PlayerControllerTestAccess::pollNetwork(player);
+                    return player.buffering() && origin.breaks >= 1
+                        && player.networkMetrics().value(QStringLiteral("retry-attempts")).toLongLong() >= 1;
+                },
+                "single break occurs");
+            origin.mode = FaultyOrigin::Mode::Normal;
+        } else {
+            waitUntil(
+                [&] {
+                    PlayerControllerTestAccess::pollNetwork(player);
+                    return player.buffering();
+                },
+                "slow link buffers");
+        }
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int step = 0; step < 8; ++step) {
+            const double beforeEnd = player.bufferedUntil();
+            const double beforePos = player.positionSeconds();
+            origin.send(origin.available + static_cast<qint64>(0.8 * second));
+            waitUntil(
+                [&] {
+                    return player.bufferedUntil() >= beforeEnd + 0.55 || player.positionSeconds() >= beforePos + 0.2;
+                },
+                "slow buffer grows or playback advances");
+            for (int s = 0; s < 10; ++s) {
+                clockMs += 1000;
+                PlayerControllerTestAccess::tickBrokenStream(player);
+            }
+        }
+        require(!failed && player.sessionActive(),
+            breakOnce ? "a single break never triggers broken stream"
+                      : "a slow steady link never triggers broken stream");
+        player.stop();
+        player.teardownMpv();
+    }
+
+    // Never: paused, sought by hand a moment ago, in the background, live channel, local file.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        qint64 clockMs = 10'000;
+        PlayerControllerTestAccess::setStallClock(player, [&] { return clockMs; });
+        bool failed = false;
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player, [&] { failed = true; });
+        player.play(makeSession(origin, QStringLiteral("never-guards")));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "guards plays");
+        waitUntil([&] { return player.buffering(); }, "guards buffers");
+        PlayerControllerTestAccess::tickBrokenStream(player);
+
+        // Paused during break.
+        player.setPaused(true);
+        waitUntil([&] { return player.paused(); }, "paused during break");
+        for (int s = 0; s < 120; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed && player.sessionActive(), "never fires while paused");
+        player.setPaused(false);
+        waitUntil([&] { return !player.paused(); }, "unpaused");
+        PlayerControllerTestAccess::tickBrokenStream(player);
+
+        // Sought by hand a moment ago (after 55 s stalled, seek resets the clock).
+        for (int s = 0; s < 55; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed, "55 s does not fire");
+        player.seek(20);
+        waitUntil([&] { return PlayerControllerTestAccess::demuxedUntil(player) == 0; }, "the seek begins");
+        for (int s = 0; s < 15; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed && player.sessionActive(), "never fires right after a manual seek");
+
+        // In the background.
+        using WindowSystem = QWindowSystemInterface;
+        const auto restoreState = qScopeGuard([] {
+            WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+        });
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationHidden);
+        for (int s = 0; s < 120; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed && player.sessionActive(), "never fires in the background");
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+        player.stop();
+        player.teardownMpv();
+
+        // Live channel with its own reconnect.
+        FaultyOrigin liveOrigin(wavPath);
+        liveOrigin.send(3 * second);
+        player.play(makeSession(liveOrigin, QStringLiteral("live-guard"), true));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "live plays");
+        waitUntil([&] { return player.buffering(); }, "live buffers");
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 120; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed && player.sessionActive(), "never fires for a live channel");
+        player.stop();
+        player.teardownMpv();
+
+        // Local file on this device.
+        PlaybackSession local = audioSession(directory, QStringLiteral("local-guard"), 10, 6);
+        player.play(local);
+        waitUntil([&] { return player.fileLoaded(); }, "local file loads");
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 120; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed && player.sessionActive(), "never fires for files on this device");
+        player.stop();
+        player.teardownMpv();
+    }
+
+    // Round 2 faults (1, 3, 6, group seek):
+    // 1. Optimized streaming OFF (FFmpeg HTTP) with a slow buffer fill must keep going.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        player.setThreadedStreaming(false);
+        qint64 clockMs = 10'000;
+        PlayerControllerTestAccess::setStallClock(player, [&] { return clockMs; });
+        bool failed = false;
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player, [&] { failed = true; });
+        player.play(makeSession(origin, QStringLiteral("ffmpeg-slow")));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "ffmpeg slow plays");
+        waitUntil([&] { return player.buffering(); }, "ffmpeg slow buffers");
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int step = 0; step < 8; ++step) {
+            const double beforeEnd = player.bufferedUntil();
+            const double beforePos = player.positionSeconds();
+            origin.send(origin.available + static_cast<qint64>(0.8 * second));
+            waitUntil(
+                [&] {
+                    return player.bufferedUntil() >= beforeEnd + 0.55 || player.positionSeconds() >= beforePos + 0.2;
+                },
+                "slow buffer grows or playback advances");
+            for (int s = 0; s < 10; ++s) {
+                clockMs += 1000;
+                PlayerControllerTestAccess::tickBrokenStream(player);
+            }
+        }
+        require(!failed && player.sessionActive(),
+            "a slow stream with Optimized streaming off keeps going while its buffer grows");
+        player.stop();
+        player.teardownMpv();
+    }
+
+    // 3 & group seek: a >5 s sleep gap and a group seek (keepInStep) both reset the wait.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+        qint64 clockMs = 10'000;
+        PlayerControllerTestAccess::setStallClock(player, [&] { return clockMs; });
+        bool failed = false;
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player, [&] { failed = true; });
+        player.play(makeSession(origin, QStringLiteral("sleep-and-group-seek")));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "sleep/group plays");
+        waitUntil([&] { return player.buffering(); }, "sleep/group buffers");
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 55; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed, "55 s does not fire");
+        // Machine sleeps 120 s (> 5 s gap): resets wait instead of failing on wake.
+        clockMs += 120'000;
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 55; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed && player.sessionActive(), "waking from sleep does not fail a stalled stream");
+        // Watch group seek via keepInStep also resets the wait.
+        player.keepInStep(20);
+        waitUntil([&] { return PlayerControllerTestAccess::demuxedUntil(player) == 0; }, "the group's seek begins");
+        for (int s = 0; s < 15; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(!failed && player.sessionActive(), "a watch-group seek resets the wait");
+        player.stop();
+        player.teardownMpv();
+    }
+
+    // 6. cache-pause=no (as on webOS): mpv never reports paused-for-cache,
+    // yet a stream whose position stops moving with an empty buffer still fails at 60 s.
+    {
+        QTemporaryDir noPauseDir;
+        require(noPauseDir.isValid(), "no-pause config dir");
+        QFile conf(noPauseDir.filePath(QStringLiteral("mpv.conf")));
+        require(conf.open(QIODevice::WriteOnly) && conf.write("cache-pause=no\n") > 0, "write cache-pause=no");
+        conf.close();
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, noPauseDir.path() });
+        qint64 clockMs = 10'000;
+        PlayerControllerTestAccess::setStallClock(player, [&] { return clockMs; });
+        QString failedMessage;
+        QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
+            [&](const QString&, qint64, const QString& msg, bool, std::optional<bool>) { failedMessage = msg; });
+        player.play(makeSession(origin, QStringLiteral("no-cache-pause")));
+        waitUntil([&] { return player.positionSeconds() > 0.4; }, "cache-pause=no plays");
+        // Wait until the 3 s buffer has drained and mpv's real time-pos stands still.
+        waitUntil(
+            [&] {
+                const auto a = player.sampledPositionSeconds();
+                if (!a)
+                    return false;
+                QElapsedTimer pause;
+                for (pause.start(); pause.elapsed() < 2000;)
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                const auto b = player.sampledPositionSeconds();
+                return b && std::abs(*b - *a) < 0.02
+                    && PlayerControllerTestAccess::mpvProperty(player, "demuxer-cache-duration").toDouble() < 0.2;
+            },
+            "cache-pause=no runs dry and stands still");
+        require(!player.buffering(), "cache-pause=no never sets m_buffering");
+        PlayerControllerTestAccess::tickBrokenStream(player);
+        for (int s = 0; s < 60; ++s) {
+            clockMs += 1000;
+            PlayerControllerTestAccess::tickBrokenStream(player);
+        }
+        require(failedMessage == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage) && !player.sessionActive(),
+            "cache-pause=no standstill still ends with a word at 60 s");
+        player.teardownMpv();
+    }
+}
+
+// Spool gives up on silence, not on slowness: an index that takes minutes to
+// come in and an exact seek far from its keyframe go on for as long as data
+// arrives, and end 60 s after the last of it.
+void arrivingDataKeepsAStartAndASeekAlive(const QString& directory, NativeAppWindow& window)
+{
+    constexpr qint64 second = 8000 * 2 * 6;
+    const QString wavPath = QUrl(audioSession(directory, QStringLiteral("alive-base"), 40, 6).url).toLocalFile();
+    QTemporaryDir farKeyframes;
+    require(farKeyframes.isValid(), "far keyframe config dir");
+    QFile conf(farKeyframes.filePath(QStringLiteral("mpv.conf")));
+    // Every exact seek decodes its way through the 20 s before the target.
+    require(conf.open(QIODevice::WriteOnly) && conf.write("ao=null\nhr-seek-demuxer-offset=20\n") > 0,
+        "write far keyframe config");
+    conf.close();
+    struct Watched {
+        PlayerController player;
+        qint64 clockMs = 10'000;
+        QString failed;
+        Watched(NativeAppWindow& window, const QString& config)
+            : player(&window, nullptr, nullptr, {})
+        {
+            player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, config });
+            PlayerControllerTestAccess::setStallClock(player, [this] { return clockMs; });
+            QObject::connect(&player, &PlayerController::playbackLoadFailed, &player,
+                [this](
+                    const QString&, qint64, const QString& message, bool, std::optional<bool>) { failed = message; });
+        }
+        void pass(int seconds)
+        {
+            for (int s = 0; s < seconds && player.sessionActive(); ++s) {
+                clockMs += 1000;
+                PlayerControllerTestAccess::tickBrokenStream(player);
+            }
+        }
+        bool goesOn() const
+        {
+            return failed.isEmpty() && player.sessionActive();
+        }
+        bool gaveUp() const
+        {
+            return failed == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage) && !player.sessionActive();
+        }
+    };
+    const auto session = [&](FaultyOrigin& origin, const QString& id) {
+        PlaybackSession session = audioSession(directory, id, 40, 6);
+        session.itemId = id;
+        session.url = QStringLiteral("http://127.0.0.1:%1/film.wav").arg(origin.server.serverPort());
+        session.runtimeTicks = 400'000'000;
+        session.sourceBitrate = second * 8;
+        return session;
+    };
+
+    const auto demuxedUntil = PlayerControllerTestAccess::demuxedUntil;
+
+    // Before the file is open. FFmpeg says nothing about what it receives there,
+    // and ends a silent start itself.
+    for (const bool optimized : { true, false }) {
+        FaultyOrigin origin(wavPath);
+        Watched w(window, directory);
+        w.player.setThreadedStreaming(optimized);
+        w.player.play(session(origin, QStringLiteral("slow-index-%1").arg(optimized)));
+        waitUntil([&] { return !origin.replies.isEmpty(); }, "the start of the film is asked for");
+        for (int step = 1; step <= 12; ++step) {
+            origin.send(step * 40);
+            if (optimized)
+                waitUntil(
+                    [&] {
+                        PlayerControllerTestAccess::pollNetwork(w.player);
+                        return w.player.networkMetrics().value(QStringLiteral("copy-in-bytes")).toLongLong()
+                            >= step * 40;
+                    },
+                    "a little more of the index arrives");
+            w.pass(10);
+            require(w.goesOn(), "a start goes on while its index still comes in");
+        }
+        require(!w.player.fileLoaded(), "two minutes on, the film is still opening");
+        w.pass(49);
+        require(w.goesOn(), "59 s of silence are no end");
+        w.pass(2);
+        require(optimized ? w.gaveUp() : w.goesOn(), "a start ends 60 s after the last data seen");
+        w.player.stop();
+        w.player.teardownMpv();
+    }
+
+    // An exact seek: the decoder takes every packet as it comes, so nothing
+    // gathers in the cache and the position stays until the target is reached.
+    for (const bool optimized : { true, false }) {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        Watched w(window, farKeyframes.path());
+        w.player.setThreadedStreaming(optimized);
+        w.player.play(session(origin, QStringLiteral("far-seek-%1").arg(optimized)));
+        waitUntil([&] { return w.player.positionSeconds() > 0.4; }, "the film plays before the seek");
+        w.player.seek(35);
+        // Too little for a cache end, as in a seek that reads its way through
+        // a file without an index. FFmpeg does not tell of it.
+        for (int step = 1; optimized && step <= 12; ++step) {
+            const auto received = [&] {
+                PlayerControllerTestAccess::pollNetwork(w.player);
+                return w.player.networkMetrics().value(QStringLiteral("copy-in-bytes")).toLongLong();
+            };
+            waitUntil([&] { return demuxedUntil(w.player) == 0; }, "nothing of the new place is there yet");
+            const qint64 before = received();
+            origin.send(15 * second + step * 40);
+            waitUntil([&] { return received() > before; }, "a few bytes come in");
+            w.pass(10);
+            require(w.goesOn(), "a seek goes on while bytes come in");
+        }
+        for (int step = 1; step <= 12; ++step) {
+            const double before = demuxedUntil(w.player);
+            origin.send((15 + step) * second);
+            waitUntil(
+                [&] {
+                    const double end = demuxedUntil(w.player);
+                    return end > 14 && end > before;
+                },
+                "the stretch before the target comes in");
+            w.pass(10);
+            require(w.goesOn(), "an exact seek goes on while its data comes in");
+        }
+        require(w.player.seeking(), "two minutes on, the seek is still on its way");
+        w.pass(49);
+        require(w.goesOn(), "59 s of silence do not end a seek");
+        w.pass(2);
+        require(w.gaveUp(), "a seek ends 60 s after the last data");
+        w.player.teardownMpv();
+    }
+
+    // Seeking back leaves the old, later end of the cache behind.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        Watched w(window, farKeyframes.path());
+        PlaybackSession late = session(origin, QStringLiteral("back-seek"));
+        late.startTimeTicks = 360'000'000;
+        origin.send(origin.body.size());
+        w.player.play(late);
+        waitUntil([&] { return w.player.positionSeconds() > 36.1; }, "a later part of the film plays");
+        origin.available = 0;
+        w.player.seek(30);
+        // Short of what is still cached from the start at 36 s.
+        for (int step = 1; step <= 5; ++step) {
+            const double before = demuxedUntil(w.player);
+            origin.send((10 + step) * second);
+            w.pass(1);
+            waitUntil(
+                [&] {
+                    const double end = demuxedUntil(w.player);
+                    return end > 9 && end < 30 && (before > 30 || end > before);
+                },
+                "the stretch before the earlier target comes in");
+            w.pass(14);
+            require(w.goesOn(), "a seek back goes on while its data comes in");
+        }
+        w.player.stop();
+        w.player.teardownMpv();
+    }
+
+    // The player looks by itself, and performance logging has no say in it.
+    {
+        FaultyOrigin origin(wavPath);
+        origin.send(3 * second);
+        Watched w(window, directory);
+        w.player.setThreadedStreaming(false);
+        w.player.setLogStreamingPerformance(true);
+        w.player.play(session(origin, QStringLiteral("logging-off")));
+        waitUntil([&] { return w.player.buffering(); }, "the logged film runs dry");
+        w.player.setLogStreamingPerformance(false);
+        PlayerControllerTestAccess::setStallClock(w.player, [&w] { return w.clockMs += 1000; });
+        PlayerControllerTestAccess::lookOften(w.player);
+        waitUntil([&] { return w.gaveUp(); }, "a dead stream ends with the log switched off mid-film");
+        w.player.teardownMpv();
+    }
+}
+
 // The film runs out of data: it stops where it is, says so once the stop is
 // long enough to notice, and goes on from there. The clock never runs on over
 // a still picture, and so never jumps back.
@@ -2562,6 +3270,13 @@ void Spool::PlayerControllerTestAccess::runSavedLevels(NativeAppWindow& window)
             player.setVolume(volume);
         require(saved().isEmpty(), "dragging leaves storage alone");
         player.setLevelsForNow(9, false);
+        if (!platformCapabilities().hasDesktopPointer) {
+            settings.flushLevels();
+            require(saved().isEmpty()
+                    && QCoro::waitFor(database.loadSettingAsync(QStringLiteral("playback/muted"))).isEmpty(),
+                "devices without desktop volume controls leave volume and mute unsaved");
+            return;
+        }
         waitUntil([&] { return saved() == "37"; }, "the last chosen volume settles");
     }
     for (bool prepare : { false, true }) {
@@ -2996,7 +3711,14 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     require(!player.pictureModeAvailable(), "a direct Surface cannot apply mpv geometry");
     player.m_starfishVideoOutput = true;
     require(player.pictureModeAvailable(), "Starfish exports mpv crop regions");
+    player.m_videoWidth = 1920;
+    player.m_videoHeight = 800;
+    require(player.videoAspect() == 2.4, "the picture has the film's shape");
+    player.m_videoRotation = 90;
+    require(qAbs(player.videoAspect() - 1 / 2.4) < 1e-9, "a clip filmed upright stands upright");
+    player.m_videoRotation = 0;
     player.setPictureMode(QStringLiteral("fill"));
+    require(player.videoAspect() == 0, "a picture that fills has the shape of its place");
     waitUntil([&] { return mpvProperty(player, "panscan").toDouble() == 1; }, "fill crops in mpv");
     player.setPictureMode(QStringLiteral("stretch"));
     waitUntil([&] { return mpvProperty(player, "keepaspect") == "no"; }, "stretch ignores aspect");
@@ -3010,6 +3732,7 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
                 && mpvProperty(player, "video-aspect-override").toDouble() < 0;
         },
         "fit restores original geometry");
+    player.m_videoWidth = player.m_videoHeight = 0;
     player.m_starfishVideoOutput = false;
     player.m_mediaKind = QStringLiteral("audio");
 
@@ -3203,6 +3926,26 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     standsAt(50, "lifted before the next film");
     play(QStringLiteral("lift-second"));
     standsAt(50, "the next film starts under the same controls");
+    // A sheet a quarter of the window high leaves that much less to clear.
+    player.m_embeddedVideoOutput = true;
+    player.setVideoInsets(0, 0, window.height() / 4);
+    require(player.m_appliedSubtitleViewport
+            == SubtitleViewport(
+                window.width(), window.height() - window.height() / 4, window.height() / 2 - window.height() / 4),
+        "subtitles are placed in what an open sheet leaves");
+    player.setVideoInsets(0, window.width() / 2, 0);
+    require(
+        player.m_appliedSubtitleViewport == SubtitleViewport(window.width() / 2, window.height(), window.height() / 2),
+        "and sized for what a panel leaves");
+    player.m_videoWidth = 2400;
+    player.m_videoHeight = 1000;
+    require(player.subtitleViewport().bar > 0, "a wide film beside a panel has bars");
+    player.m_videoWidth = player.m_videoHeight = 0;
+    player.m_embeddedVideoOutput = false;
+    require(player.subtitleViewport() == SubtitleViewport(window.width(), window.height(), window.height() / 2),
+        "a direct output that takes over with a panel open has the whole window");
+    player.setVideoInsets(0, 0, 0);
+    standsAt(50, "and stand as before when it closes");
     player.setSubtitleBottomClearance(0);
     standsAt(resting, "and its subtitle comes down too");
     player.stop();
@@ -4148,6 +4891,8 @@ SPOOL_TEST_MAIN("player-controller")
     retryFailedLooseFile(directory.path(), window);
     localPlaylistLifecycle(directory.path(), window);
     runningOutOfDataStopsPlayback(directory.path(), window);
+    brokenStreamsEndWithAWordAndSlowOnesGoOn(directory.path(), window);
+    arrivingDataKeepsAStartAndASeekAlive(directory.path(), window);
     nextEntryForgetsStalls(directory.path(), window);
     unseenEndIsNotAFinishedFilm(directory.path(), window);
     playedEndsAreFinished(directory.path(), window);

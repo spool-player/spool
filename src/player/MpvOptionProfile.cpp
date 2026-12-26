@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <QUrl>
 #include <QtGlobal>
+#include <QtMath>
 
 #include <algorithm>
 #include <cmath>
@@ -860,7 +861,7 @@ bool MpvOptionProfile::choosesMarkedSubtitles(const SubtitlePreferences& prefere
     return preferences.mode.isEmpty() || preferences.mode == QLatin1String("Default");
 }
 
-SubtitleViewport::SubtitleViewport(int width, int height, int bottomClearance)
+SubtitleViewport::SubtitleViewport(int width, int height, int bottomClearance, double fittedAspect)
 {
     if (width <= 0 || height <= 0)
         return;
@@ -869,6 +870,8 @@ SubtitleViewport::SubtitleViewport(int width, int height, int bottomClearance)
     textScale = qMin(100, qRound(100.0 * tallest / height));
     if (bottomClearance > 0)
         lowestPosition = qMax(25, 100 * (height - bottomClearance) / height);
+    if (fittedAspect > 0)
+        bar = qMax(0, qCeil(50 * (1 - width / fittedAspect / height) - 0.01));
 }
 
 std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferences& preferences, bool subtitlesEnabled,
@@ -903,8 +906,26 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferenc
         return viewport.textScale < 100 ? QByteArray::number(value * viewport.textScale / 100.0, 'f', 2)
                                         : QByteArray::number(value);
     };
-    const int verticalPosition = dual ? qMin(qMax(75, style.verticalPosition), qMax(35, viewport.lowestPosition))
-                                      : qMin(style.verticalPosition, viewport.lowestPosition);
+    int verticalPosition = dual ? qMin(qMax(75, style.verticalPosition), qMax(35, viewport.lowestPosition))
+                                : qMin(style.verticalPosition, viewport.lowestPosition);
+    int secondaryPosition = 15;
+    bool useBars = prefs.allowSubtitlesInBlackBars;
+    if (viewport.bar > 0) {
+        // Beside a panel, two lines stand whole and close to the picture in its
+        // bars, or whole on it. All in percent of the height, as sub-pos is.
+        const double unit = style.scalePercent / 720.0;
+        const double lines = 2.2 * SubtitleTextStyle::fontSize * viewport.textScale / 100.0 * unit;
+        const double lowest = 100 - style.textMargin * unit;
+        const int below = qCeil(100 * (100 - viewport.bar + lines) / lowest);
+        useBars = useBars && verticalPosition >= below;
+        if (useBars) {
+            verticalPosition = below;
+            secondaryPosition = qFloor(100 * (viewport.bar - lines / 10) / lowest);
+        } else if (viewport.lowestPosition < 100) {
+            const int onPicture = 100 * (viewport.lowestPosition - viewport.bar) / (100 - 2 * viewport.bar);
+            verticalPosition = qMin(style.verticalPosition, qBound(25, onPicture, 100));
+        }
+    }
 
     std::vector<MpvOption> options {
         { "sid", !subtitlesEnabled || noSubtitles ? QByteArrayLiteral("no") : QByteArrayLiteral("auto") },
@@ -924,8 +945,8 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferenc
         { "sub-ass-override", dual ? QByteArrayLiteral("strip") : assOverride },
         { "sub-ass-override-colors", mpvBool(prefs.overrideTextColor) },
         { "sub-scale-signs", mpvBool(overrideGeometry) },
-        { "sub-use-margins", mpvBool(prefs.allowSubtitlesInBlackBars) },
-        { "sub-ass-force-margins", mpvBool(prefs.allowSubtitlesInBlackBars) },
+        { "sub-use-margins", mpvBool(useBars) },
+        { "sub-ass-force-margins", mpvBool(useBars) },
         { "sub-font", style.fontFamily },
         { "sub-font-size", scaled(SubtitleTextStyle::fontSize) },
         { "sub-scale-by-window", "yes" },
@@ -969,7 +990,7 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferenc
     if (dual) {
         options.push_back({ "secondary-sub-ass-override", "strip" });
         // Keep the translation below the back button and title while controls are visible.
-        options.push_back({ "secondary-sub-pos", "15" });
+        options.push_back({ "secondary-sub-pos", QByteArray::number(secondaryPosition) });
         options.push_back({ "secondary-sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) });
     }
     return options;
