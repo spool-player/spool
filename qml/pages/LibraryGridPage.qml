@@ -974,6 +974,12 @@ FocusScope {
     }
 
     function toggleViewMode() {
+        // The rows move the moment the mode changes. Note what is in view
+        // first: a finger or a wheel scrolls without moving the selection,
+        // and rows it left behind are not what the viewer is looking at.
+        grid.viewSwitched = true
+        grid.revealSelection = grid.selectionInView()
+        grid.scheduleGeometryRelayout()
         listMode = !listMode
     }
 
@@ -1001,9 +1007,8 @@ FocusScope {
 
     onListModeChanged: {
         touchPreviewItemId = ""
-        // A finger or a wheel scrolls without moving the selection. Rows it
-        // left behind are not what the viewer is looking at.
-        grid.revealSelection = grid.selectionInView()
+        if (!grid.viewSwitched)
+            grid.viewSwitched = grid.revealSelection = true
         grid.scheduleGeometryRelayout()
     }
 
@@ -1628,6 +1633,7 @@ FocusScope {
                                                                          12
                 readonly property int focusPadding: Math.max(2, Metrics.scaled(2))
                 property int geometryAnchorIndex: -1
+                property bool viewSwitched: false
                 property bool revealSelection: false
                 holdTraversalSeconds: root.listMode && count > 200 ? 3.5 : 5
                 holdSpeedMultiplier: root.listMode ? 1 : 0.5
@@ -1758,16 +1764,19 @@ FocusScope {
                 }
 
                 function applyGeometryRelayout() {
-                    if (revealSelection) {
+                    const anchor = geometryAnchorIndex
+                    if (viewSwitched) {
                         // The preview column changes the grid width at polish.
-                        // Finish that resize before placing the selected card.
+                        // Finish that resize before placing anything.
                         libraryLayout.ensurePolished()
                         geometryRelayout.stop()
+                    }
+                    if (revealSelection) {
                         forceLayout()
                         ensureCurrentVisible()
-                        revealSelection = false
                     } else
-                        restoreShapeAnchor(geometryAnchorIndex)
+                        restoreShapeAnchor(anchor)
+                    viewSwitched = revealSelection = false
                     geometryAnchorIndex = -1
                     requestMoreIfNeeded()
                 }

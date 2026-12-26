@@ -101,10 +101,12 @@ TestCase {
         const page = openPagedList(200, 199)
         const grid = findChild(page, "libraryResultsGrid")
         grid.currentIndex = 0
+        verify(waitForPolish(grid.Window.window))
         for (const list of [true, false]) {
             grid.positionViewAtIndex(150, GridView.Beginning)
-            verify(waitForPolish(grid.Window.window))
+            page.beginPointerNavigation(null)
             const top = grid.topLeftVisibleIndex()
+            verify(top > 100)
             page.toggleViewMode()
             compare(page.listMode, list)
             verify(waitForPolish(grid.Window.window))
@@ -121,8 +123,8 @@ TestCase {
         const page = openPagedList(200, 199)
         const grid = findChild(page, "libraryResultsGrid")
         grid.currentIndex = 40
-        grid.ensureCurrentVisible()
         verify(waitForPolish(grid.Window.window))
+        grid.ensureCurrentVisible()
         for (const size of [[560, 640], [960, 400], [400, 640], [960, 640]]) {
             page.toggleViewMode()
             page.width = size[0]
