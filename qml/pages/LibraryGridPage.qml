@@ -1178,6 +1178,10 @@ FocusScope {
             focusToolbar()
             return true
         }
+        if (key === Qt.Key_Down && !repeat && grid.activeFocus && grid.currentIndex >= 0 && Math.floor(
+                    grid.currentIndex / columns) === Math.floor((grid.count - 1) / columns) && !Browse.hasMore && shell
+                ?.focusMiniPlayer?.())
+            return true
         return grid.count > 0 && grid.routeKey(key, phase, repeat)
     }
 

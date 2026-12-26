@@ -156,6 +156,10 @@ TestCase {
 
     function cleanup() {
         host.active = false
+        Player.visible = Player.fileLoaded = Player.paused = false
+        Player.mediaKind = "none"
+        PlayQueue.currentEntry = {}
+        App.playbackTransition = false
         Spool.Platform.touchscreen = false
         if (Providers === accounts.providers) {
             wait(0)
@@ -374,6 +378,138 @@ TestCase {
             const focus = testCase.Window.activeFocusItem
             return owner.activeFocus && focus && focus.visible && focus.enabled && focus.width > 0 && focus.height > 0
         }, 2000, stage + " in " + owner)
+    }
+
+    function minimizeFromGrid() {
+        Router.reset("home")
+        App.initialized = true
+        host.active = true
+        const shell = host.item
+        tryVerify(() => shell.activePage && shell.chromeRoute === "home")
+        const stack = findChild(shell, "shellRouteStack")
+        stack.startupSettled = true
+        tryCompare(shell, "overlayInputOwned", false)
+        const page = openPage(shell, "libraryGrid")
+        reply({
+                  name: "libraryGrid",
+                  populated: true
+              }, page)
+        rows.append({
+                        item: {
+                            movieId: "fixture:other",
+                            title: "Another",
+                            itemType: "Movie"
+                        },
+                        loaded: true
+                    })
+        const grid = findChild(page, "libraryResultsGrid")
+        tryVerify(() => grid.currentItem && grid.currentItem.activeFocus)
+        keyClick(Qt.Key_Right)
+        tryCompare(grid, "currentIndex", 1)
+        const card = grid.currentItem
+        PlayQueue.currentEntry = {
+            itemType: "Audio",
+            title: "Song"
+        }
+        Player.mediaKind = "audio"
+        Player.visible = Player.fileLoaded = true
+        tryCompare(shell, "playerExpanded", true)
+        keyClick(Qt.Key_Back)
+        const bar = findChild(shell, "shellMiniPlayer")
+        tryVerify(() => bar.visible && Player.visible)
+        compare(stack.y + stack.height, bar.y)
+        checkFocus(card, "return from player")
+        return {
+            shell,
+            bar,
+            card
+        }
+    }
+
+    function test_tvMiniPlayerFocus() {
+        const {
+            shell,
+            bar,
+            card
+        } = minimizeFromGrid()
+        keyClick(Qt.Key_Down)
+        checkFocus(findChild(bar, "miniPlayerExpand"), "Down from the last row")
+        keyClick(Qt.Key_Up)
+        checkFocus(card, "Up restores the card")
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Up)
+        checkFocus(findChild(shell, "shellNavigationBar"), "navigation bar")
+        keyClick(Qt.Key_Up)
+        checkFocus(bar, "wrap from navigation")
+        keyClick(Qt.Key_Back)
+        checkFocus(card, "Back restores the card")
+        Player.visible = false
+        App.playbackTransition = true
+        wait(0)
+        verify(bar.visible && !shell.playerHoldsScreen)
+        Player.visible = true
+        App.playbackTransition = false
+        wait(0)
+        checkFocus(card, "next song")
+        Player.visible = false
+        tryVerify(() => !bar.visible)
+        checkFocus(card, "end of queue")
+    }
+
+    function test_tvMiniPlayerReplacement() {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        App.expandPlayerRequested()
+        tryVerify(() => shell.playerExpanded && !bar.visible && !bar.localMinimized)
+        keyClick(Qt.Key_Back)
+        tryCompare(bar, "visible", true)
+        Player.mediaKind = "video"
+        tryVerify(() => shell.playerExpanded && !bar.visible && !bar.localMinimized)
+    }
+
+    function test_tvMiniPlayerMediaKeys_data() {
+        return [
+                    {
+                        tag: "page"
+                    },
+                    {
+                        tag: "field",
+                        field: true
+                    }
+                ]
+    }
+
+    function test_tvMiniPlayerMediaKeys(data) {
+        const {
+            shell,
+            bar,
+            card
+        } = minimizeFromGrid()
+        if (data.field) {
+            shell.pushRoute("search")
+            tryCompare(shell, "chromeRoute", "search")
+            tryVerify(() => shell.textInputActive)
+        }
+        const focused = testCase.Window.activeFocusItem
+        keyClick(Qt.Key_MediaPause)
+        compare(Player.paused, true)
+        keyClick(Qt.Key_MediaPause)
+        compare(Player.paused, true)
+        keyClick(Qt.Key_MediaPlay)
+        compare(Player.paused, false)
+        keyClick(Qt.Key_Pause)
+        compare(Player.paused, true)
+        keyClick(Qt.Key_MediaTogglePlayPause)
+        compare(Player.paused, false)
+        keyClick(Qt.Key_MediaNext)
+        compare(App.lastStep, 1)
+        keyClick(Qt.Key_MediaPrevious)
+        compare(App.lastStep, -1)
+        keyClick(Qt.Key_MediaStop)
+        tryVerify(() => !Player.visible && !bar.visible)
+        checkFocus(focused, "transport keeps focus")
     }
 
     function test_searchGrid_data() {

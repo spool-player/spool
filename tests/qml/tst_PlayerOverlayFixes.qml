@@ -1250,6 +1250,28 @@ TestCase {
 
     // On a desktop Escape and the mouse's Back keep waiting out the guard, as
     // they always have.
+    function test_tvBackMinimizesMusicWithControlsShowing() {
+        const oldTv = Platform.isTV
+        const oldKind = player.mediaKind
+        try {
+            Platform.isTV = true
+            player.mediaKind = "audio"
+            const overlay = createTemporaryObject(overlayComponent, testCase, {
+                                                      canMinimize: true
+                                                  })
+            let minimized = 0
+            overlay.minimizeRequested.connect(() => ++minimized)
+            overlay.showControls("actions")
+            player.stopCalls = 0
+            verify(overlay.back())
+            compare(minimized, 1)
+            compare(player.stopCalls, 0)
+        } finally {
+            Platform.isTV = oldTv
+            player.mediaKind = oldKind
+        }
+    }
+
     function test_desktopBackWaitsForTheGuard() {
         const before = [Platform.touchscreen, Platform.isTV]
         try {

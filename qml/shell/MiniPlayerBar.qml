@@ -12,6 +12,8 @@ FocusScope {
 
     required property var player
     required property var remote
+    property var queue: null
+    property var group: null
     property var localItem: ({})
     property bool isTV: false
     property bool browsing: true
@@ -24,24 +26,26 @@ FocusScope {
     signal expandLocalRequested
     signal expandRemoteRequested
     signal toggleLocalRequested
+    signal stepLocalRequested(int direction)
     signal skipLocalRequested(int seconds)
     signal stopLocalRequested
     signal moveFocusRequested(int key)
     signal contentRequested
 
     // Between two tracks there is no player to ask, only the next in the queue.
-    readonly property bool localAudio: player.visible ? player.mediaKind === "audio" : playbackTransition && ["Audio",
-                                                                                                              "AudioBook"].includes(
+    readonly property bool localAudio: player.visible ? player.mediaKind === "audio" && !player.live :
+                                                        playbackTransition && ["Audio", "AudioBook"].includes(
                                                             localItem.itemType)
-    readonly property bool canMinimize: !isTV && browsing && localAudio
-    readonly property bool playerExpanded: player.visible && !(localMinimized && localAudio && !isTV)
+    readonly property bool canMinimize: browsing && localAudio
+    readonly property bool playerExpanded: player.visible && !(localMinimized && localAudio)
     readonly property var snapshot: remote.state
     readonly property bool targetSelected: remote.selectedTargetId.length > 0
     readonly property bool remotePlaying: targetSelected && ["playing", "paused", "buffering"].includes(snapshot.state)
     readonly property string problem: remote.problem || (targetSelected && snapshot.state === "error" ? qsTr(
                                                                                                             "Remote playback unavailable") :
                                                                                                         "")
-    readonly property bool remoteShown: !localMinimized && !remoteControlsOpen && (remotePlaying || problem.length > 0)
+    readonly property bool remoteShown: !localMinimized && !remoteControlsOpen && (remotePlaying || problem.length > 0
+                                                                                   || (isTV && targetSelected))
     readonly property string targetName: remoteShown && targetSelected ? remote.selectedTarget.name || qsTr(
                                                                              "Remote device") : ""
     readonly property bool paused: localMinimized ? player.paused : snapshot.state === "paused"
@@ -52,6 +56,16 @@ FocusScope {
                                                            toggleAction)
     readonly property bool canSeek: localMinimized ? player.fileLoaded && Boolean(player.seekable) : remotePlaying
                                                      && commands.includes("seek") && Boolean(remote.positionTicks)
+    readonly property bool trackButtons: {
+        if (localMinimized)
+            return localItem.itemType === "Audio" && Boolean(queue?.hasMultipleMusicTracks)
+        // The target need not publish its queue or even the item type.
+        const type = snapshot.item?.type
+        return remotePlaying && (!type || type === "Audio") && commands.includes("previous") && commands.includes(
+                    "next")
+
+    }
+    readonly property bool showSkip: trackButtons || canSeek
     readonly property real progress: {
         const duration = Number(localMinimized ? player.durationSeconds : remote.runtimeTicks)
         const position = Number(localMinimized ? player.positionSeconds : remote.positionTicks)
@@ -78,7 +92,7 @@ FocusScope {
 
     anchors.bottom: parent.bottom
     anchors.bottomMargin: bottomInset
-    visible: !isTV && browsing && !keyboardVisible && !playerExpanded && (localMinimized || remoteShown)
+    visible: browsing && !keyboardVisible && !playerExpanded && (localMinimized || remoteShown)
     height: visible ? implicitHeight : 0
     implicitHeight: Math.max(Metrics.scaled(62), Metrics.touchTargetPx + Metrics.scaled(8))
 
@@ -90,7 +104,7 @@ FocusScope {
     }
 
     function resetMinimizedIfEnded() {
-        if (isTV || (player.visible && !localAudio) || (!player.visible && !playbackTransition))
+        if ((player.visible && !localAudio) || (!player.visible && !playbackTransition))
             localMinimized = false
     }
 
@@ -98,7 +112,10 @@ FocusScope {
     // old session. Let that update settle before deciding the queue is done.
     onLocalAudioChanged: Qt.callLater(resetMinimizedIfEnded)
     onPlaybackTransitionChanged: Qt.callLater(resetMinimizedIfEnded)
-    onIsTVChanged: resetMinimizedIfEnded()
+
+    function focusTitle() {
+        InputKeys.focus(expandButton)
+    }
 
     function expand() {
         if (localMinimized) {
@@ -109,11 +126,57 @@ FocusScope {
         }
     }
 
-    function skip(seconds) {
-        if (localMinimized)
-            skipLocalRequested(seconds)
+    function step(direction) {
+        if (!localMinimized)
+            remote.send({
+                            action: direction < 0 ? "previous" : "next"
+                        })
+        else if (!group)
+            stepLocalRequested(direction)
+        else if (direction < 0)
+            group.requestPreviousItem()
         else
-            remote.seekRelativeMs(seconds * 1000)
+            group.requestNextItem()
+    }
+
+    function skip(direction) {
+        if (trackButtons)
+            step(direction)
+        else if (localMinimized)
+            skipLocalRequested(direction * 10)
+        else
+            remote.seekRelativeMs(direction * 10000)
+    }
+
+    // Hardware transport keys keep their meaning while typing or browsing.
+    function mediaKey(key) {
+        if (!localMinimized)
+            return false
+        switch (key) {
+        case Qt.Key_MediaPrevious:
+        case Qt.Key_MediaNext:
+            step(key === Qt.Key_MediaPrevious ? -1 : 1)
+            break
+        case Qt.Key_MediaStop:
+            stopOrClose()
+            break
+        case Qt.Key_MediaPause:
+        case Qt.Key_Pause:
+        case Qt.Key_MediaPlay:
+        case Qt.Key_Play:
+            const pause = key === Qt.Key_MediaPause || key === Qt.Key_Pause
+            if (group)
+                group.requestPause(pause)
+            else if (paused !== pause)
+                toggle()
+            break
+        case Qt.Key_MediaTogglePlayPause:
+            toggle()
+            break
+        default:
+            return false
+        }
+        return true
     }
 
     function toggle() {
@@ -137,10 +200,10 @@ FocusScope {
     }
 
     function activate() {
-        if (backButton.activeFocus && backButton.visible)
-            skip(-10)
-        else if (forwardButton.activeFocus && forwardButton.visible)
-            skip(10)
+        if (backButton.activeFocus && backButton.visible && backButton.enabled)
+            skip(-1)
+        else if (forwardButton.activeFocus && forwardButton.visible && forwardButton.enabled)
+            skip(1)
         else if (toggleButton.activeFocus && toggleButton.enabled)
             toggle()
         else if (stopButton.activeFocus && stopButton.visible && stopButton.enabled)
@@ -285,10 +348,13 @@ FocusScope {
             objectName: "miniPlayerBack"
             Layout.preferredWidth: root.buttonSize
             Layout.preferredHeight: root.buttonSize
-            visible: root.canSeek
-            iconName: "fast_rewind"
-            accessibleName: qsTr("Back 10 seconds")
-            onClicked: root.skip(-10)
+            visible: root.showSkip
+            enabled: !root.trackButtons || (root.localMinimized ? Boolean(root.group) || root.queue.canGoPrevious :
+                                                                  root.remoteReady)
+
+            iconName: root.trackButtons ? "skip_previous" : "fast_rewind"
+            accessibleName: root.trackButtons ? qsTr("Previous track") : qsTr("Back 10 seconds")
+            onClicked: root.skip(-1)
         }
 
         IconButton {
@@ -307,15 +373,18 @@ FocusScope {
             objectName: "miniPlayerForward"
             Layout.preferredWidth: root.buttonSize
             Layout.preferredHeight: root.buttonSize
-            visible: root.canSeek
-            iconName: "fast_forward"
-            accessibleName: qsTr("Forward 10 seconds")
-            onClicked: root.skip(10)
+            visible: root.showSkip
+            enabled: !root.trackButtons || (root.localMinimized ? Boolean(root.group) || root.queue.canGoNext :
+                                                                  root.remoteReady)
+
+            iconName: root.trackButtons ? "skip_next" : "fast_forward"
+            accessibleName: root.trackButtons ? qsTr("Next track") : qsTr("Forward 10 seconds")
+            onClicked: root.skip(1)
         }
 
         IconButton {
             id: stopButton
-            visible: !root.canSeek || root.roomForStop
+            visible: !root.showSkip || root.roomForStop
             objectName: "miniPlayerStop"
             Layout.preferredWidth: root.buttonSize
             Layout.preferredHeight: Layout.preferredWidth

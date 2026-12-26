@@ -30,6 +30,7 @@ TestCase {
         property bool paused: false
         property bool bufferingShown: false
         property bool seekable: true
+        property bool live: false
         property real durationSeconds: 120
         property real positionSeconds: 30
     }
@@ -133,6 +134,7 @@ TestCase {
         player.title = ""
         player.paused = false
         player.bufferingShown = false
+        player.live = false
         remote.disconnectTarget()
         remote.busy = false
         remote.commandBusy = false
@@ -458,6 +460,103 @@ TestCase {
         compare(fixture.remoteExpansions, 1)
     }
 
+    function test_trackButtons_data() {
+        return [
+                    {
+                        tag: "album",
+                        type: "Audio",
+                        tracks: true
+                    },
+                    {
+                        tag: "single",
+                        type: "Audio",
+                        single: true
+                    },
+                    {
+                        tag: "book",
+                        type: "AudioBook"
+                    },
+                    {
+                        tag: "group",
+                        type: "Audio",
+                        tracks: true,
+                        group: true
+                    },
+                    {
+                        tag: "remote",
+                        remote: true,
+                        tracks: true
+                    },
+                    {
+                        tag: "remote book",
+                        remote: true,
+                        type: "AudioBook"
+                    },
+                    {
+                        tag: "remote seek",
+                        remote: true
+                    }
+                ]
+    }
+
+    function test_trackButtons(data) {
+        Metrics.mobileLayout = true
+        Metrics.coarsePointer = true
+        Metrics.viewportWidth = 320
+        Metrics.viewportHeight = 800
+        const fixture = createFixture({
+                                          width: 320
+                                      })
+        const bar = fixture.bar
+        const steps = []
+        if (data.remote) {
+            selectRemote("playing", data.tracks || data.type ? ["previous", "next", "seek", "pause"] : ["previous",
+                                                                                                        "seek", "pause"])
+            if (data.type)
+                remote.state = Object.assign({
+                                                 item: {
+                                                     type: data.type
+                                                 }
+                                             }, remote.state)
+        } else {
+            startLocal()
+            bar.localItem = {
+                itemType: data.type
+            }
+            bar.queue = {
+                hasMultipleMusicTracks: !data.single,
+                canGoPrevious: true,
+                canGoNext: true
+            }
+            bar.stepLocalRequested.connect(direction => steps.push(direction))
+            if (data.group)
+                bar.group = {
+                    requestPreviousItem: () => steps.push("previous"),
+                    requestNextItem: () => steps.push("next")
+                }
+            verify(bar.minimizeLocal())
+        }
+        waitForRendering(bar)
+        const back = findChild(bar, "miniPlayerBack")
+        const next = findChild(bar, "miniPlayerForward")
+        compare(back.iconName, data.tracks ? "skip_previous" : "fast_rewind")
+        compare(next.iconName, data.tracks ? "skip_next" : "fast_forward")
+        verify(!findChild(bar, "miniPlayerStop").visible)
+        const toggle = findChild(bar, "miniPlayerToggle")
+        const title = findChild(bar, "miniPlayerTitle")
+        tryVerify(() => title.width > 0 && title.mapToItem(back, title.width, 0).x <= 0)
+        verify(back.x + back.width <= toggle.x && toggle.x + toggle.width <= next.x)
+        mouseClick(back)
+        if (!data.tracks && !data.remote)
+            compare(fixture.localSkip, -10)
+        mouseClick(next)
+        compare(fixture.localSkip, 0)
+        if (data.remote)
+            compare(remote.sent, data.tracks ? ["previous", "next"] : [-10000, 10000])
+        else
+            compare(steps, data.group ? ["previous", "next"] : data.tracks ? [-1, 1] : [])
+    }
+
     function test_hiddenStates() {
         const fixture = createFixture()
         const bar = fixture.bar
@@ -469,13 +568,16 @@ TestCase {
         selectRemote("playing")
         verify(bar.visible)
         bar.isTV = true
-        verify(!bar.visible)
-        compare(bar.height, 0)
+        verify(bar.visible)
         startLocal()
-        verify(!bar.canMinimize)
-        verify(!bar.minimizeLocal())
-        verify(bar.playerExpanded)
+        player.live = true
+        verify(!bar.canMinimize && !bar.visible)
+        player.live = false
+        verify(bar.canMinimize)
+        verify(bar.minimizeLocal())
+        verify(!bar.playerExpanded && bar.visible && !bar.remoteShown)
         endLocal()
+        tryVerify(() => !bar.localMinimized && bar.remoteShown)
 
         bar.isTV = false
         bar.browsing = false
