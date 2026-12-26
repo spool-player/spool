@@ -394,6 +394,8 @@ FocusScope {
             return false
         if (entry.entry)
             return Boolean(entry.command) && !remote.queueBusy && !remote.commandBusy
+        if (entry.command?.action === "stop")
+            return true
         if (entry.command || entry.key === "transfer")
             return !remote.commandBusy
         return !remote.busy || (entry.key !== "refresh" && !entry.targetId)
@@ -448,7 +450,14 @@ FocusScope {
                                                                                             rows[lastFocusedIndex]?.key
                                                                                             || "")
     }
+    function transportEnabled(key) {
+        if (key === "back" || key === "forward")
+            return !remote.seekBlocked
+        return key === "toggle" || !remote.commandBusy
+    }
     function pressTransport(key) {
+        if (!transportEnabled(key))
+            return
         editingKey = ""
         // A skip from the transport must leave the queue selection in place.
         if (!focusedRow?.entry || key === "toggle")
@@ -456,7 +465,7 @@ FocusScope {
         InputKeys.focus(root)
         if (key === "back" || key === "forward")
             remote.seekRelativeMs(key === "back" ? -10000 : 10000)
-        else if (!remote.commandBusy)
+        else
             remote.send({
                             action: key === "toggle" ? toggleAction : key
                         })
@@ -531,7 +540,7 @@ FocusScope {
     function activate() {
         if (customContext)
             customSurface.activate()
-        else if (focusedKey === "seek" && seekKnown) {
+        else if (focusedKey === "seek" && seekKnown && !remote.seekBlocked) {
             if (editingKey === "seek")
                 commitEditing()
             else
@@ -640,7 +649,7 @@ FocusScope {
         required property string control
         objectName: "remote-" + control
         visible: root.transport.includes(control)
-        enabled: control === "back" || control === "forward" || !root.remote.commandBusy
+        enabled: root.transportEnabled(control)
         Layout.preferredWidth: root.buttonSize
         Layout.preferredHeight: root.buttonSize
         selected: control === "toggle"
@@ -731,6 +740,8 @@ FocusScope {
                     id: timeline
                     objectName: "remoteSeekBar"
                     visible: root.seekKnown
+                    enabled: !root.remote.seekBlocked
+                    opacity: enabled ? 1 : 0.6
                     Layout.preferredHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(76))
                     duration: Number(root.remote.runtimeTicks) / 10000000
                     position: root.adjustmentValue("seek")
@@ -993,6 +1004,7 @@ FocusScope {
                             checked: Boolean(entry.checked)
                             highlighted: Metrics.keyboardFocusActive && root.focusedKey === entry.key
                             actionable: root.actionable(entry)
+                            enabled: section || actionable
                             onActivated: {
                                 root.perform(entry)
                                 InputKeys.focus(root)

@@ -286,6 +286,19 @@ SPOOL_TEST_MAIN("remote-targets")
             && changes[2].toMap().value("positionTicks") == "210000000",
         "a volume burst behind a seek publishes and sends only the last value without losing a pending seek");
 
+    for (const auto& last : { "pause", "stop" }) {
+        setup({ { "commandDelay", 120 } });
+        select();
+        remote.send({ { "action", "volume" }, { "value", 30 } });
+        remote.send({ { "action", "pause" } });
+        remote.send({ { "action", "unpause" } });
+        remote.send({ { "action", last } });
+        settledCommand();
+        const auto sent = stats().value("commands").toList();
+        require(sent.size() == 2 && sent.last().toMap().value("action") == last,
+            "only the last transport request follows a busy command");
+    }
+
     qint64 skipClock = 1000;
     Access::setClock(remote, [&] { return skipClock; });
     setup({ { "commandDelay", 120 } });
