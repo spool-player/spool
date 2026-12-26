@@ -890,13 +890,16 @@ void cleanupIsRepeated(const QString& directory)
         require(!traces(second, gone).contains(false), "the other window still writes for the removed viewer");
     }
     QFile::setPermissions(progress(gone), QFileDevice::ReadOwner | QFileDevice::ExeOwner);
-    const bool locked = !QFileInfo(progress(gone)).isWritable();
+    [[maybe_unused]] const bool locked = !QFileInfo(progress(gone)).isWritable();
     {
         Window start(directory);
         require(!traces(start, gone).contains(true), "the next start clears what came late");
         require(!traces(start, kept).contains(false) && QDir(progress(kept)).exists("position.json"),
             "and leaves the other viewer's data again");
-        require(QDir(progress(gone)).exists() == locked && start.saved(marker).isEmpty() == !locked,
+#ifndef Q_OS_WIN // Which deletes a folder marked read-only all the same.
+        require(QDir(progress(gone)).exists() == locked, "the folder cannot be deleted");
+#endif
+        SpoolTests::waitUntil([&] { return QDir(progress(gone)).exists() != start.saved(marker).isEmpty(); },
             "a folder that could not be deleted keeps the removal open");
     }
     QFile::setPermissions(progress(gone), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
