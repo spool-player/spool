@@ -79,6 +79,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QString pictureMode READ pictureMode NOTIFY playbackStateChanged)
     Q_PROPERTY(bool pictureModeAvailable READ pictureModeAvailable NOTIFY playbackStateChanged)
     Q_PROPERTY(QString playbackMethod READ playbackMethod NOTIFY playbackStateChanged)
+    Q_PROPERTY(QString conversionExplanation READ conversionExplanation NOTIFY playbackStateChanged)
     Q_PROPERTY(QStringList audioTracks READ audioTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedAudioIndex READ selectedAudioIndex NOTIFY tracksChanged)
     Q_PROPERTY(bool backAllowed READ backAllowed NOTIFY playbackStateChanged)
@@ -344,6 +345,7 @@ public:
     bool pictureModeAvailable() const;
     Q_INVOKABLE void setPictureMode(const QString& mode);
     QString playbackMethod() const;
+    QString conversionExplanation() const;
     // Tracks the viewer chose and does not have yet, by stream number: the one
     // place that says so. A choice replaces the one of its kind; it ends when
     // it plays, when the viewer returns to what plays, or when it fails.

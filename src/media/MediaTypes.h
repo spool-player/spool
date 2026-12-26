@@ -548,6 +548,7 @@ struct PlaybackSession {
     QString mediaSourceId;
     QString playSessionId;
     QString playMethod = QStringLiteral("DirectPlay");
+    QStringList conversionReasons;
     QString container;
     qint64 startTimeTicks = 0;
     std::optional<bool> initialMute; // Session override, restored on stop.

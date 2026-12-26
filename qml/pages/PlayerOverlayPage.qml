@@ -833,7 +833,12 @@ FocusScope {
             return SourceChoices.detail(sourceOptions[index])
         }
         const action = debugAction(index)
-        if (action === "stats")
+        if (action === "quality") {
+            const chosen = qualityOptions.find(option => option.selected)?.label || ""
+            const reason = player.conversionExplanation || ""
+            return chosen && reason ? qsTr("%1 · %2").arg(chosen).arg(reason) : chosen || reason
+        }
+        if (action === "stats" && !ProviderCapabilities.streamQuality)
             return player.playbackMethod || ""
         if (action === "secondary")
             return player.subtitleTracks[player.secondarySubtitleIndex] || ""
@@ -894,7 +899,7 @@ FocusScope {
     function openMenu(kind) {
         if (syncPlayMenuOpen)
             chrome.closeSyncPlayMenu()
-        if (kind === "quality")
+        if (kind === "quality" || (kind === "debug" && ProviderCapabilities.streamQuality))
             qualityOptions = App.streamingQualityOptions()
         if (kind === "source") {
             // Names at once; quality and ranking follow from each copy's details.
