@@ -1242,13 +1242,20 @@ QCoro::Task<void> ProviderRegistry::restore()
             finishRemoval(id, true);
     emit restoredChanged();
     if (!m_restoreFailed) {
-        // Only a file that exists can be watched.
-        const auto notice = m_database->removalNotice();
-        if (QFile file(notice); !file.open(QIODevice::Append))
-            qWarning("providers: removals in other windows are noticed late");
-        connect(&m_removalNotice, &QFileSystemWatcher::fileChanged, this, &ProviderRegistry::readSavedAccounts);
-        m_removalNotice.addPath(notice);
-        readSavedAccounts();
+        const auto watch = [this, notice = m_database->removalNotice()] {
+            // Deleting or replacing the file drops its watch. Reattach before
+            // reading so a removal during the gap cannot go unnoticed.
+            if (!m_removalNotice.files().contains(notice)) {
+                QFile file(notice);
+                if (!file.exists() && file.open(QIODevice::NewOnly | QIODevice::WriteOnly))
+                    file.close();
+                if (!m_removalNotice.addPath(notice))
+                    qWarning("providers: removals in other windows are noticed late");
+            }
+            readSavedAccounts();
+        };
+        connect(&m_removalNotice, &QFileSystemWatcher::fileChanged, this, watch);
+        watch();
     }
     QHash<QString, QStringList> modules;
     for (const ProviderAccount& account : m_accounts) {

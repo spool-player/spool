@@ -33,6 +33,7 @@
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QProcess>
+#include <QSaveFile>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -853,6 +854,31 @@ void removalReachesOpenWindows(const QString& directory)
     second.registry.setAccountEnabled(other, false);
     require(!second.hub.source(gone) && second.listed() == QStringList { other },
         "a stale retry and a later save leave the account gone");
+}
+
+void noticeReplaced(const QString& directory, bool replace)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    Window first(directory);
+    const auto one = first.addFolder("first");
+    const auto two = first.addFolder("second");
+    Window second(directory);
+    const auto path = first.database.removalNotice();
+    if (replace) {
+        QSaveFile file(path);
+        require(file.open(QIODevice::WriteOnly) && file.write("replacement") > 0 && file.commit(),
+            "the notice is replaced atomically");
+    } else {
+        require(QFile::remove(path), "the notice is deleted");
+        SpoolTests::waitUntil([&] { return QFile::exists(path); }, "a window recreates the missing notice");
+    }
+    // The first write can precede delivery of the replacement event. Once
+    // the other window has caught up, the next write needs a working watch.
+    first.removeUnheard(one);
+    SpoolTests::waitUntil([&] { return !second.registry.accountSaved(one) && !first.registry.accountSaved(one); },
+        "the first removal reaches the other window");
+    first.remove(two);
+    SpoolTests::waitUntil([&] { return !second.registry.accountSaved(two); }, "the next removal reaches it too");
 }
 
 // A window that finds the list damaged keeps a copy and starts a new list. That
@@ -2272,6 +2298,8 @@ SPOOL_TEST_MAIN("state-files")
     viewerReturns(directory("returned"));
     createdTogether(directory("created-together"));
     removalReachesOpenWindows(directory("live-removal"));
+    noticeReplaced(directory("replace-notice"), true);
+    noticeReplaced(directory("delete-notice"), false);
     newListIsNoRemoval(directory("new-list"));
     twoWindows(directory("two-windows"));
     windowsShareLists(directory("shared-lists"));

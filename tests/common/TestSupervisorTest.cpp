@@ -35,6 +35,7 @@ QJsonObject journal(const QString& path)
 void startSupervisor(QProcess& process, const QString& path, const QStringList& extra = {}, const QString& tree = {})
 {
     auto environment = QProcessEnvironment::systemEnvironment();
+    environment.remove(QStringLiteral("XDG_DATA_HOME"));
     environment.insert(QStringLiteral("SPOOL_TEST_RESUME"), QStringLiteral("0"));
     environment.insert(QStringLiteral("SPOOL_TEST_RETRY_FAILED"), QStringLiteral("0"));
     environment.insert(QStringLiteral("SPOOL_TEST_FIXTURE_TREE"), tree);
@@ -274,6 +275,17 @@ SPOOL_TEST_MAIN("test-supervisor")
     require(status(rows, QStringLiteral("fixture-pass-a")) == QStringLiteral("passed")
             && status(rows, QStringLiteral("fixture-pass-b")) == QStringLiteral("passed"),
         "noncrashing selectors continue and pass");
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    const auto dataHome = [&rows](const QString& name) {
+        QFile log(rows.value(name).toObject().value(QStringLiteral("log")).toString());
+        require(log.open(QIODevice::ReadOnly), "read fixture data directory");
+        const QString path = QFile::decodeName(log.readAll().trimmed());
+        require(!path.isEmpty() && !QFile::exists(path), "supervisor removed the selector data directory");
+        return path;
+    };
+    require(dataHome(QStringLiteral("fixture-pass-a")) != dataHome(QStringLiteral("fixture-pass-b")),
+        "each selector receives its own data directory");
+#endif
     require(first.value(QStringLiteral("peakWorkers")).toInt() == 2, "two workers actually execute concurrently");
     struct Event {
         qint64 time;
