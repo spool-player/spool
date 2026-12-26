@@ -39,6 +39,10 @@ TestCase {
         property bool loadingGroups: false
         property var groups: []
         property int refreshCount: 0
+        property string created: ""
+        function createGroup(accountId, name) {
+            created = name
+        }
         signal groupChanged
         function refreshGroups() {
             ++refreshCount
@@ -378,6 +382,9 @@ TestCase {
                         id: "acct-1",
                         label: "Audit Viewer",
                         providerName: "Jellyfin",
+                        capabilities: {
+                            groupPlayback: true
+                        },
                         running: true,
                         enabled: true,
                         needsSignIn: false,
@@ -399,6 +406,41 @@ TestCase {
         tryVerify(() => list.activeFocus && list.currentIndex >= 0)
         verify(groupMenu.isActionable(groupMenu.entries[list.currentIndex]))
         compare(group.refreshCount, 1)
+        groupMenu.activateEntry(list.currentIndex)
+        compare(group.created, "Audit Viewer's group")
+        providers.accounts = [
+                    {
+                        id: "a",
+                        label: "",
+                        providerName: "Cinema",
+                        running: true,
+                        enabled: true,
+                        capabilities: {
+                            groupPlayback: true
+                        }
+                    },
+                    {
+                        id: "b",
+                        label: "Offline",
+                        providerName: "Local",
+                        running: true,
+                        enabled: true,
+                        capabilities: {}
+                    }
+                ]
+        group.groups = [
+                    {
+                        id: "g",
+                        name: "Anna's group",
+                        participants: ["Anna", "Ben"],
+                        accountLabel: "Cinema"
+                    }
+                ]
+        bar.openGroupMenu()
+        compare(groupMenu.entries.length, 2)
+        compare(groupMenu.entries[0].label, "Anna's group")
+        compare(groupMenu.entries[0].sub, "2 people · Cinema")
+        compare(groupMenu.entries[1].groupName, "Cinema's group")
         verify(bar.back())
         compare(bar.groupMenuOpen, false)
     }
@@ -639,6 +681,9 @@ TestCase {
                         id: "acct-1",
                         label: "Viewer",
                         providerName: "Jellyfin",
+                        capabilities: {
+                            groupPlayback: true
+                        },
                         running: true,
                         enabled: true,
                         needsSignIn: false,

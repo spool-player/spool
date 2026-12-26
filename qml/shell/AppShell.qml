@@ -1899,8 +1899,8 @@ KeyRouter {
             z: 60
             active: root.remoteGroupConfirmationPending
             sourceComponent: ConfirmationDialog {
-                title: "Leave watch together?"
-                message: "Controlling another device leaves your current watch-together group. Selecting the device does not transfer or start playback."
+                title: "Leave Watch together?"
+                message: "Controlling another device takes you out of your group. Selecting the device does not transfer or start playback."
                 confirmText: "Leave and select device"
                 onAccepted: {
                     RemoteTargets.confirmLeaveGroup(true)

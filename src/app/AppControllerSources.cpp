@@ -117,7 +117,7 @@ void AppController::switchPlaybackSource(const QString& itemId)
     if (itemId.isEmpty() || itemId == current)
         return;
     if (inGroup()) {
-        showErrorToast(tr("Leave the playback group to switch source."));
+        showErrorToast(tr("Leave Watch together to switch source."));
         return;
     }
     if (!m_player->sessionActive() || !playbackAlternates().contains(itemId))

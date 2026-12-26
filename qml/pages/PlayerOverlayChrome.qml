@@ -331,69 +331,34 @@ Item {
         onDismissed: App.dismissUpNext()
     }
 
-    Item {
-        id: syncPlayWaitingIcon
-
-        anchors.centerIn: parent
-        width: root.dp(116)
-        height: width
-        visible: root.overlay.syncPlayWaiting
-        z: 20
-
-        Rectangle {
-            anchors.fill: parent
-            radius: width / 2
-            color: Theme.overlayFeedback
-            border.width: 1
-            border.color: Theme.borderStrong
-        }
-
-        MaterialIcon {
-            anchors.centerIn: parent
-            name: "schedule"
-            iconColor: Theme.textPrimary
-            iconSize: root.dp(82)
-        }
-
-        MaterialIcon {
-            anchors.centerIn: parent
-            anchors.horizontalCenterOffset: root.dp(20)
-            anchors.verticalCenterOffset: root.dp(15)
-            name: "play_arrow"
-            iconColor: Theme.accent
-            iconSize: root.dp(38)
-        }
-
-        SequentialAnimation on opacity {
-            running: syncPlayWaitingIcon.visible && !Theme.reducedMotion
-            loops: Animation.Infinite
-            NumberAnimation {
-                from: 1
-                to: 0.58
-                duration: 650
-            }
-            NumberAnimation {
-                from: 0.58
-                to: 1
-                duration: 650
-            }
-        }
-    }
-
-    // The shell's busy overlay stands down while the player owns the screen, so
-    // a restart that keeps the player up — a quality change — needs to say so
-    // here, in the same badge SyncPlay waits behind. So does a film that has
-    // run out of data.
+    // One place for the reason the picture stopped. A local wait takes
+    // precedence over the group's, and a playback failure has its own dialog.
     Item {
         id: playbackBusyBadge
         objectName: "playbackBusyBadge"
-        readonly property bool buffering: !App.busy && root.overlay.hasPlayer && root.overlay.player.bufferingShown
-        readonly property string message: buffering ? qsTr("Buffering…") : App.busyText
+        readonly property bool buffering: root.overlay.hasPlayer && root.overlay.player.bufferingShown
+        readonly property bool busy: App.busy || buffering
+        readonly property bool waiting: !busy && root.overlay.syncPlayWaiting
+        readonly property bool groupPaused: root.overlay.syncPlayActive && root.overlay.hasPlayer
+                                            && root.overlay.player.paused && root.overlay.syncPlay.groupState
+                                            === "Paused" && root.overlay.syncPlay.groupStateReason === "Pause"
+        readonly property string message: App.busy ? App.busyText : buffering ? qsTr("Buffering…") : waiting ? qsTr(
+                                                                                                                   "Waiting for the group") :
+                                                                                                               groupPaused
+                                                                                                               ? qsTr("Group paused") :
+                                                                                                                 ""
 
-        anchors.centerIn: parent
-        width: root.dp(116)
+        // Keep the line above the controls and out of the lower subtitle area.
+        // In a shallow window the clock gives up space before the words do.
+        readonly property real limit: Math.min(root.height * 0.62, hud.visible ? hud.y + hudColumn.y - root.dp(12) :
+                                                                                 root.height)
+        readonly property real room: limit - ground.height - root.dp(14)
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: busy || waiting ? Math.max(0, Math.min(root.dp(116), room - root.dp(12))) : 0
         height: width
-        visible: (App.busy || buffering) && !syncPlayWaitingIcon.visible
+        y: Math.max(0, Math.min((root.height - height) / 2, room - height))
+        visible: (busy || waiting || groupPaused) && !root.overlay.hasError && !(App.playProblem
+                                                                                 && App.playProblem.itemId)
         z: 21
 
         Rectangle {
@@ -404,16 +369,55 @@ Item {
             border.color: Theme.borderStrong
         }
 
+        Item {
+            id: syncPlayWaitingIcon
+            anchors.fill: parent
+            visible: playbackBusyBadge.waiting
+
+            MaterialIcon {
+                anchors.centerIn: parent
+                name: "schedule"
+                iconColor: Theme.textPrimary
+                iconSize: Math.round(parent.width * 0.71)
+            }
+
+            MaterialIcon {
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: parent.width * 0.17
+                anchors.verticalCenterOffset: parent.width * 0.13
+                name: "play_arrow"
+                iconColor: Theme.accent
+                iconSize: Math.round(parent.width * 0.33)
+            }
+
+            SequentialAnimation on opacity {
+                running: syncPlayWaitingIcon.visible && !Theme.reducedMotion
+                loops: Animation.Infinite
+                NumberAnimation {
+                    from: 1
+                    to: 0.58
+                    duration: 650
+                }
+                NumberAnimation {
+                    from: 0.58
+                    to: 1
+                    duration: 650
+                }
+            }
+        }
+
         BusySpinner {
             anchors.centerIn: parent
-            width: root.dp(56)
+            width: Math.min(root.dp(56), parent.width)
             height: width
-            running: playbackBusyBadge.visible
+            running: playbackBusyBadge.visible && playbackBusyBadge.busy
+            visible: running
             color: Theme.accent
         }
 
         // The text lies over the picture, so it brings its own ground.
         OverlayPill {
+            id: ground
             objectName: "playbackBusyGround"
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.bottom
@@ -428,7 +432,8 @@ Item {
                 anchors.centerIn: parent
                 width: Math.min(implicitWidth, root.width - root.dp(84))
                 horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
+                wrapMode: playbackBusyBadge.busy ? Text.WordWrap : Text.NoWrap
+                elide: playbackBusyBadge.busy ? Text.ElideNone : Text.ElideRight
                 text: playbackBusyBadge.message
                 color: Theme.textPrimary
                 font.pixelSize: root.dp(20)
@@ -489,6 +494,7 @@ Item {
 
         ColumnLayout {
             id: hudColumn
+            objectName: "playerHudColumn"
             // Two rows of controls or an error bar need more than the fixed
             // height, so they grow upward from the foot instead.
             height: actionRow.singleRow && !hud.compactHud && !errorRow.visible ? parent.height : undefined
@@ -533,7 +539,9 @@ Item {
                         id: metadataLine
                         Layout.fillWidth: true
                         Layout.preferredHeight: visible ? Math.ceil(implicitHeight) : 0
-                        visible: !root.overlay.audioOnly && root.overlay.overlayMetadataText.length > 0
+                        // Leave room above a two-row transport for Back and the wait sign.
+                        visible: !root.overlay.audioOnly && root.overlay.overlayMetadataText.length > 0 && (
+                                     actionRow.singleRow || root.height >= actionRow.implicitHeight + root.dp(330))
                         text: root.overlay.overlayMetadataText
                         color: Theme.textSecondary
                         font.pixelSize: root.dp(22)

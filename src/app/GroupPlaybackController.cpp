@@ -56,7 +56,7 @@ namespace {
             { QStringLiteral("access_denied"), QStringLiteral("This account can't play what the group is watching.") },
             { QStringLiteral("create_denied"), QStringLiteral("The server didn't allow creating a group.") },
             { QStringLiteral("join_denied"), QStringLiteral("The server didn't allow joining that group.") },
-            { QStringLiteral("disabled"), QStringLiteral("Watching together is turned off on this server.") },
+            { QStringLiteral("disabled"), QStringLiteral("Watch together is turned off on this server.") },
         };
         return messages.value(code, QStringLiteral("Watch together: %1").arg(code));
     }
@@ -94,6 +94,29 @@ GroupPlaybackController::GroupPlaybackController(
     , m_playQueue(playQueue)
     , m_asking([](const QString&) { return nullptr; })
 {
+    m_membershipTimer.setSingleShot(true);
+    m_membershipTimer.setInterval(2000);
+    connect(&m_membershipTimer, &QTimer::timeout, this, [this] {
+        const Provider *source = m_hub->source(m_account);
+        if (!source)
+            return;
+        const auto changes = [self = source->displayName()](const QStringList& from, const QStringList& to) {
+            QStringList names;
+            for (const auto& name : from)
+                if (name != self && !to.contains(name))
+                    names.append(name);
+            return names.size() < 2 ? names.value(0) : QString::number(names.size());
+        };
+        const QString joined = changes(m_participants, m_beforeChanges);
+        const QString left = changes(m_beforeChanges, m_participants);
+        QStringList parts;
+        if (!joined.isEmpty())
+            parts << tr("%1 joined").arg(joined);
+        if (!left.isEmpty())
+            parts << tr("%1 left").arg(left);
+        if (!parts.isEmpty())
+            emit membershipNotice(parts.join(QStringLiteral(" · ")));
+    });
     m_timeSyncTimer.setSingleShot(true);
     m_commandTimer.setSingleShot(true);
     // mpv's seeking flag is often a short transition, not starvation; wait
@@ -746,13 +769,16 @@ void GroupPlaybackController::handleEvent(const QString& accountId, const QVaria
         m_toldReady.sure = false;
         synchronize(true);
     } else if (type == QStringLiteral("participants")) {
-        m_participants = event.value(QStringLiteral("participants")).toStringList();
+        setParticipants(event.value(QStringLiteral("participants")).toStringList());
         emit groupChanged();
     } else if (type == QStringLiteral("participantJoined") || type == QStringLiteral("participantLeft")) {
         const QString name = event.value(QStringLiteral("name")).toString();
-        m_participants.removeAll(name);
-        if (type == QStringLiteral("participantJoined") && !name.isEmpty())
-            m_participants.append(name);
+        QStringList names = m_participants;
+        if (type == QStringLiteral("participantJoined"))
+            names.append(name);
+        else
+            names.removeAll(name);
+        setParticipants(std::move(names));
         emit groupChanged();
     } else if (type == QStringLiteral("state")) {
         const bool held = heldForAnotherMember();
@@ -783,6 +809,19 @@ void GroupPlaybackController::handleEvent(const QString& accountId, const QVaria
     }
 }
 
+void GroupPlaybackController::setParticipants(QStringList names, bool initial)
+{
+    names.removeAll(QString());
+    names.removeDuplicates();
+    if (initial)
+        m_membershipTimer.stop();
+    else if (names != m_participants && !m_membershipTimer.isActive()) {
+        m_beforeChanges = m_participants;
+        m_membershipTimer.start();
+    }
+    m_participants = std::move(names);
+}
+
 void GroupPlaybackController::applyState(const QVariantMap& event)
 {
     m_groupState = event.value(QStringLiteral("state")).toString();
@@ -800,7 +839,8 @@ void GroupPlaybackController::applyInfo(const QVariantMap& info)
         m_groupId = id;
     m_groupName = info.value(QStringLiteral("name"), QStringLiteral("Watch together")).toString();
     applyState(info);
-    m_participants = info.value(QStringLiteral("participants")).toStringList();
+    setParticipants(info.value(QStringLiteral("participants")).toStringList(),
+        info.value(QStringLiteral("type")).toString() != QStringLiteral("update"));
     if (!m_speedCorrectionActive)
         m_player->setSyncPlaybackSpeed(1.0);
     emit groupChanged();
@@ -1024,6 +1064,8 @@ void GroupPlaybackController::clearGroup()
     m_groupName.clear();
     m_groupState.clear();
     m_groupStateReason.clear();
+    m_membershipTimer.stop();
+    m_beforeChanges.clear();
     m_participants.clear();
     m_entryId.clear();
     m_entryItemId.clear();

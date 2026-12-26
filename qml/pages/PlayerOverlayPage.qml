@@ -240,7 +240,13 @@ FocusScope {
     // bar take it from here rather than reaching for it themselves.
     readonly property var syncPlay: ProviderCapabilities.groupPlayback ? Group : null
     readonly property bool syncPlayActive: syncPlay ? syncPlay.enabled : false
-    readonly property bool syncPlayWaiting: syncPlayActive && syncPlay.waitingForPlayback
+    // A seek can have finished here while the server waits for another player.
+    readonly property bool syncPlayWaiting: syncPlayActive && (syncPlay.waitingForPlayback || (hasPlayer
+                                                                                               && player.paused
+                                                                                               && syncPlay.groupState
+                                                                                               === "Waiting"
+                                                                                               && syncPlay.groupStateReason
+                                                                                               === "Seek"))
     // In a group, repeat is the group's policy.
     readonly property string repeatMode: syncPlayActive ? syncPlay.repeatMode : playQueue.repeatMode
     readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive)
@@ -607,7 +613,7 @@ FocusScope {
         if (action === "forward")
             return "Forward 10 seconds"
         if (action === "pause" && syncPlayWaiting)
-            return "Waiting for group playback"
+            return qsTr("Waiting for the group")
         if (action === "pause")
             return hasPlayer && player.paused ? "Resume" : "Pause"
         if (action === "prevChapter")
@@ -625,7 +631,7 @@ FocusScope {
         if (action === "chapters")
             return "Chapters"
         if (action === "syncplay")
-            return syncPlayActive ? "SyncPlay group" : "Join or create a SyncPlay group"
+            return qsTr("Watch together")
         if (action === "fullscreen")
             return NativeWindow.fullScreen ? "Exit fullscreen" : "Fullscreen"
         return "Playback settings"
@@ -899,7 +905,7 @@ FocusScope {
         // Playback speed is the one row a SyncPlay group takes away; repeat
         // there sets the group's own repeat mode.
         if (action === "speed" && syncPlayActive)
-            return "Disabled by SyncPlay"
+            return "Disabled by Watch together"
         if (action === "volume")
             return qsTr("App volume")
         if (action === "mute")
@@ -910,7 +916,7 @@ FocusScope {
             return playQueue && playQueue.shuffled ? qsTr("On") : qsTr("Off")
         if (action === "sleep" || (menuKind === "sleep" && index === 0 && App.sleepTimerMode !== "off")) {
             if (syncPlayActive)
-                return "Unavailable in SyncPlay"
+                return "Unavailable in Watch together"
             if (App.sleepTimerMode === "afterCurrent")
                 return qsTr("End of this item")
             if (App.sleepTimerMode === "timed")
@@ -1360,7 +1366,7 @@ FocusScope {
         if (!hasPlayer)
             return
         if (playbackSpeedLocked) {
-            showSpeedFeedback(qsTr("Playback speed is controlled by SyncPlay"))
+            showSpeedFeedback(qsTr("Watch together controls playback speed"))
             return
         }
         const speed = player.stepPlaybackSpeed(direction)

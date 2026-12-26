@@ -196,8 +196,8 @@
         <translation>Playback speed %1</translation>
     </message>
     <message>
-        <source>Playback speed is controlled by SyncPlay</source>
-        <translation>Playback speed is controlled by SyncPlay</translation>
+        <source>Watch together controls playback speed</source>
+        <translation>Watch together controls playback speed</translation>
     </message>
 </context>
 <context>

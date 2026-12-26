@@ -47,6 +47,13 @@ struct GroupPlaybackControllerTestAccess {
         ask();
         group.m_account = account;
     }
+    static void deliverNotice(GroupPlaybackController& group)
+    {
+        if (group.m_membershipTimer.isActive()) {
+            group.m_membershipTimer.stop();
+            QMetaObject::invokeMethod(&group.m_membershipTimer, "timeout");
+        }
+    }
     static void execute(GroupPlaybackController& group)
     {
         group.m_commandTimer.stop();
@@ -434,6 +441,43 @@ export function createSource(configuration, host) {
                         { QStringLiteral("entryId"), QStringLiteral("entry-a2") } } } } };
     }
 };
+
+void onlyOtherMembersComeAndGo()
+{
+    Fixture f;
+    QStringList notices;
+    QObject::connect(f.group.get(), &GroupPlaybackController::membershipNotice, f.group.get(),
+        [&](const QString& text) { notices.append(text); });
+    f.join();
+    const auto member = [&](const char *event, const char *name) {
+        f.event({ { QStringLiteral("type"), QLatin1String(event) }, { QStringLiteral("name"), QLatin1String(name) } });
+    };
+    f.event(
+        { { QStringLiteral("type"), QStringLiteral("joined") }, { QStringLiteral("groupId"), QStringLiteral("room") },
+            { QStringLiteral("participants"), QStringList { QStringLiteral("Ben") } } });
+    member("participantJoined", "Ben");
+    member("participantJoined", "Fixture");
+    Access::deliverNotice(*f.group);
+    require(notices.isEmpty(), "no notice for the initial roster, repeats or this viewer");
+    member("participantJoined", "Anna");
+    member("participantJoined", "Anna");
+    require(notices.isEmpty(), "joins wait for the rest of the batch");
+    Access::deliverNotice(*f.group);
+    require(notices == QStringList { QStringLiteral("Anna joined") }, "one notice for a new member");
+    notices.clear();
+    member("participantLeft", "Ben");
+    member("participantLeft", "Fixture");
+    Access::deliverNotice(*f.group);
+    require(notices == QStringList { QStringLiteral("Ben left") }, "only the other member leaves");
+    f.event({ { QStringLiteral("type"), QStringLiteral("participants") },
+        { QStringLiteral("participants"), QStringList { QStringLiteral("Ben"), QStringLiteral("Chris") } } });
+    Access::deliverNotice(*f.group);
+    require(notices.size() == 2 && notices.last() == QStringLiteral("2 joined · Anna left"), "one notice per batch");
+    member("participantJoined", "Dana");
+    f.group->leaveGroup();
+    Access::deliverNotice(*f.group);
+    require(notices.size() == 2, "nothing from the old group after leaving");
+}
 
 void lifecycleAndAccountIsolation()
 {
@@ -1881,6 +1925,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
 #endif
     QGuiApplication app(argc, argv);
     lifecycleAndAccountIsolation();
+    onlyOtherMembersComeAndGo();
     localRequestsAndServerReconciliation();
     queueBroadcastAndHandoff();
     stoppedBeforeTheGroupAnswers();

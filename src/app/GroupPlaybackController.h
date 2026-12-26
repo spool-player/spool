@@ -266,6 +266,7 @@ signals:
     void clockChanged();
     void syncStatusChanged();
     void errorText(const QString& text);
+    void membershipNotice(const QString& text);
     // The item the group moved to cannot be fetched or queued here, or the
     // group would not move; without an item nobody here pressed for it.
     void queueItemFailed(const QString& itemId, const std::exception_ptr& error);
@@ -305,6 +306,7 @@ private:
     void dropOut(const QString& itemId, const std::exception_ptr& error);
     void requestEntry(const QString& action, const QString& entryId);
     void forgetPlayback();
+    void setParticipants(QStringList names, bool initial = false);
     void applyState(const QVariantMap& event);
     void handleCommand(const QVariantMap& event);
     void applyQueue(const QVariantMap& event);
@@ -335,6 +337,8 @@ private:
     QString m_groupId;
     QString m_groupName;
     QStringList m_participants;
+    QStringList m_beforeChanges;
+    QTimer m_membershipTimer;
     QString m_groupState;
     QString m_groupStateReason;
     QVariantList m_groups;
