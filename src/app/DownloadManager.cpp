@@ -1104,7 +1104,8 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
             waitForConnection(job);
         else if (status != 0 && status != 200 && status != 206)
             finish(job, tr("The server did not return a complete media file."), job->received > 0);
-        else if (reply->error() != QNetworkReply::NoError)
+        // Qt can report a clean close even when the promised bytes have not all arrived.
+        else if (reply->error() != QNetworkReply::NoError || (job->headersChecked && job->received < job->total))
             connectionBroke(job);
         else if (!job->headersChecked || job->received <= 0 || (job->total >= 0 && job->received != job->total)
             || (job->plan.size > 0 && job->received != job->plan.size)
