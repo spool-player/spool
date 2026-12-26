@@ -1430,6 +1430,8 @@ bool AppController::playExternalFiles(
     m_playQueue->clear();
     m_settings->preparePlayback({});
     m_player->playLocalFiles(urls, startTicks, muted);
+    if (m_playerMinimized && !retrying && m_player->sessionActive())
+        emit expandPlayerRequested();
     if (!m_player->sessionActive())
         endAttempt();
     else if (playbackStarting())
@@ -2499,6 +2501,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_player->play(session, startPaused, start != PlayStart::Fresh, parkedSeek);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
+    // A new Play can replace audio without changing the player's visibility.
+    // Keep queue steps and retries in the bar.
+    if (m_playerMinimized && m_player->sessionActive() && m_attempt && m_attempt->justPressed())
+        emit expandPlayerRequested();
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty()) {
         // Unless the player has said so already.
         if (!starting || attemptPlays(playItem.id))

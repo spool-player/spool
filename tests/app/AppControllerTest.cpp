@@ -2569,6 +2569,36 @@ void episodeDelays()
     require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "a film starts in sync");
 }
 
+void replaceMinimizedAudio()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { QStringLiteral("m1"), QStringLiteral("m2") });
+    f.play(20, "AudioBook");
+    f.app->setProperty("playerMinimized", true);
+    int expansions = 0;
+    QObject::connect(f.app.get(), &AppController::expandPlayerRequested, [&] { ++expansions; });
+    qint64 stoppedAt = 0;
+    QObject::connect(f.player.get(), &PlayerController::playbackStopped, [&](const QString& id, qint64 ticks) {
+        if (id == f.scoped("m1"))
+            stoppedAt = ticks;
+    });
+    f.app->playItemId(f.scoped("m2"));
+    waitUntil(
+        [&] {
+            return f.player->fileLoaded() && f.player->playbackItemId() == f.scoped("m2")
+                && f.reports().contains("stop");
+        },
+        "a new selection replaces the book and reports its stop");
+    require(expansions == 1 && stoppedAt >= 190'000'000, "a new Play opens the player and keeps the book's position");
+    auto next = f.movies(2).back();
+    next.itemType = "Audio";
+    f.app->playQueue()->addToQueue(next);
+    f.app->stepLocalPlaybackQueue(1);
+    waitUntil([&] { return f.player->fileLoaded() && f.player->playbackItemId() == next.id; }, "next song starts");
+    require(expansions == 1, "stepping the queue stays minimized");
+    f.app->stopPlayback();
+}
+
 void failedQualityChangeKeepsPlaying()
 {
     Fixture f;
@@ -2770,6 +2800,7 @@ SPOOL_TEST_MAIN("app-controller")
     }
     sleepTimerDeadlines();
     episodeDelays();
+    replaceMinimizedAudio();
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();
