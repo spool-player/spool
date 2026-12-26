@@ -1509,16 +1509,18 @@ void AppController::playQueueStep(bool fromStart, bool autoAdvance, bool transit
         .local = true,
         .autoAdvance = autoAdvance,
         .afterEnd = transition,
-        .run = [this, id, transition] {
-            // Asked again once the queue has gone elsewhere.
-            if (m_playQueue->currentItem().id != id)
-                return fetchPlayItem();
-            // Hold the surface across the gap while the item is negotiated
-            // and decoded.
-            if (transition)
-                setPlaybackTransition(true);
-            startQueuedPlayback();
-        } });
+        .run = [this, id, transition] { playQueueRow(id, transition); } });
+}
+
+void AppController::playQueueRow(const QString& id, bool transition)
+{
+    // Asked again once the queue has gone elsewhere.
+    if (m_playQueue->currentItem().id != id)
+        return fetchPlayItem();
+    // Hold the surface across the gap while the item is negotiated and decoded.
+    if (transition)
+        setPlaybackTransition(true);
+    startQueuedPlayback();
 }
 
 void AppController::playGroupRow(int index, bool autoAdvance, PlayAttempt::Asker asker)
@@ -2074,6 +2076,11 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                                             : QStringLiteral("There is no next episode."));
                     return;
                 }
+                // From here on it is the found episode that is played, and
+                // asked for again from the queue it is in.
+                const QString id = episodes[static_cast<size_t>(targetIndex)].id;
+                m_attempt->itemId = id;
+                m_attempt->run = [this, id] { playQueueRow(id); };
             }
             qInfo() << "play queue: loaded episode context" << episodes.size() << "items, target" << targetIndex;
             playQueuedItems(episodes, targetIndex);

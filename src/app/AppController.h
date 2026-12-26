@@ -495,6 +495,7 @@ private:
     // The queue's current item, resuming where it was asked to.
     MovieItem queueItemToPlay();
     // Starts the item the queue has moved to.
+    void playQueueRow(const QString& id, bool transition = false);
     void playQueueStep(bool fromStart = false, bool autoAdvance = false, bool transition = false,
         PlayAttempt::Asker asker = PlayAttempt::Asker::Queue);
 
