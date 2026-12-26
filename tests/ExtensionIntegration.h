@@ -236,6 +236,7 @@ public:
         placeholders->insert("sessionActive", false);
         placeholders->insert("mediaKind", QStringLiteral("none"));
         placeholders->insert("fileLoaded", false);
+        placeholders->insert("backAllowed", false);
         placeholders->insert("paused", false);
         placeholders->insert("lastStep", 0);
         placeholders->insert("title", QStringLiteral("Song"));

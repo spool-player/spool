@@ -321,7 +321,25 @@ KeyRouter {
                                                                                                                 || providerReviewLoader.item
                                                                                                                 || conflictPrompt.item
                                                                                                                 || navigationTarget
+    // Back can start on the page or the busy panel and repeat over the
+    // first picture. Only that burst belongs to the cancelled start.
+    readonly property Timer startBack: Timer {
+        interval: 300
+    }
+
+    function repeatedStartBack(target) {
+        if (!Platform.isTV || (!App.playbackStarting && !startBack.running))
+            return false
+        if (target !== videoSurface && target !== busyOverlayLoader.item && target !== navigationTarget)
+            return false
+        const repeated = startBack.running
+        startBack.restart()
+        return repeated
+    }
+
     backFirst: function (target) {
+        if (repeatedStartBack(target))
+            return true
         return target === navigationTarget && !textInputActive && !navBar.menuOpen && (App.callOffPlay()
                                                                                        || root.callOffNextItem())
     }
@@ -418,7 +436,8 @@ KeyRouter {
     Connections {
         target: NativeWindow
         function onPointerBackRequested() {
-            root.back()
+            if (!root.repeatedStartBack(root.inputTarget))
+                root.back()
         }
         function onPointerForwardRequested() {
             root.forward()
@@ -1251,7 +1270,7 @@ KeyRouter {
                 root.minimizeAudioPlayback()
                 return true
             }
-            if (root.player.backAllowed || Platform.touchscreen || (Platform.isTV && App.playbackStarting)) {
+            if (root.player.backAllowed || Platform.touchscreen || Platform.isTV) {
                 root.preparePlaybackBackNavigation(PlayQueue.currentIndex >= 0 ? PlayQueue.get(PlayQueue.currentIndex) :
                                                                                  ({}))
                 root.player.stopWithReason("shell-back-fallback", true)

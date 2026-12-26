@@ -1422,10 +1422,10 @@ TestCase {
                         stops: 1
                     },
                     {
-                        tag: "television, just started",
+                        tag: "television, fresh Back after the first picture",
                         phone: false,
                         starting: false,
-                        stops: 0
+                        stops: 1
                     }
                 ]
     }

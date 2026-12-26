@@ -159,6 +159,8 @@ TestCase {
         host.active = false
         Player.visible = Player.sessionActive = Player.fileLoaded = Player.paused = false
         Player.mediaKind = "none"
+        Player.backAllowed = false
+        App.playbackStarting = false
         PlayQueue.currentEntry = {}
         App.playbackTransition = false
         Spool.Platform.touchscreen = false
@@ -381,7 +383,7 @@ TestCase {
         }, 2000, stage + " in " + owner)
     }
 
-    function minimizeFromGrid() {
+    function openHome() {
         Router.reset("home")
         App.initialized = true
         host.active = true
@@ -390,6 +392,60 @@ TestCase {
         const stack = findChild(shell, "shellRouteStack")
         stack.startupSettled = true
         tryCompare(shell, "overlayInputOwned", false)
+        return shell
+    }
+
+    function test_tvBackAfterPicture_data() {
+        return [
+                    {
+                        tag: "hidden"
+                    },
+                    {
+                        tag: "controls"
+                    },
+                    {
+                        tag: "slow"
+                    },
+                    {
+                        tag: "burst"
+                    }
+                ]
+    }
+
+    function test_tvBackAfterPicture(data) {
+        const shell = openHome()
+        const burst = data.tag === "burst"
+        App.playbackStarting = true
+        Player.backAllowed = burst || data.tag === "slow"
+        if (burst) {
+            App.startingPlayItemId = "fixture:film"
+            keyClick(Qt.Key_Back)
+            compare(App.startingPlayItemId, "")
+        }
+        Player.mediaKind = "video"
+        Player.sessionActive = Player.visible = Player.fileLoaded = true
+        App.playbackStarting = false
+        tryVerify(() => shell.playbackTarget?.overlay)
+        const overlay = shell.playbackTarget.overlay
+        if (data.tag === "controls")
+            overlay.showControls("actions")
+        else if (data.tag === "slow")
+            verify(overlay.controlsVisible, "the opening controls are still up")
+        else
+            overlay.hideControls()
+        if (burst) {
+            keyClick(Qt.Key_Back)
+            keyClick(Qt.Key_Back)
+            verify(Player.visible, "the burst only calls off the start")
+            tryCompare(shell.startBack, "running", false)
+        }
+        keyClick(Qt.Key_Back)
+        verify(!Player.visible, "a fresh Back stops the film")
+    }
+
+    function minimizeFromGrid() {
+        const shell = openHome()
+        const stack = findChild(shell, "shellRouteStack")
         const page = openPage(shell, "libraryGrid")
         reply({
                   name: "libraryGrid",
