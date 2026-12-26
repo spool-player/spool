@@ -440,9 +440,10 @@ void GroupPlaybackController::press()
     else
         m_declined.clear();
     awaitQueue({});
-    // What the player has been given already opens and may play on.
+    // A loaded copy of the same title may still be the previous entry.
     if (m_queueLoading
-        || (m_waitingForPlaybackStart && !(m_player->sessionActive() && m_player->playbackItemId() == m_entryItemId))) {
+        || (m_waitingForPlaybackStart
+            && (m_replacingSession || !m_player->sessionActive() || m_player->playbackItemId() != m_entryItemId))) {
         ++m_queueGeneration;
         m_queueLoading = m_waitingForPlaybackStart = false;
         m_passedOver = true;
@@ -816,8 +817,16 @@ void GroupPlaybackController::handleCommand(const QVariantMap& event)
     const QString entryId = event.value(QStringLiteral("entryId")).toString();
     if (!entryId.isEmpty() && !m_entryId.isEmpty() && entryId != m_entryId)
         return;
-    if (playsAlone())
+    if (playsAlone()) {
+        // A press may still be refused. Keep the place to rejoin without
+        // moving the film that is still on screen.
+        if (m_passedOver
+            && (command == QStringLiteral("pause") || command == QStringLiteral("seek")
+                || command == QStringLiteral("unpause"))
+            && (emittedAt <= 0 || emittedAt >= m_lastQueueUpdateMs))
+            m_lastQueue.insert(QStringLiteral("positionTicks"), positionTicks);
         return;
+    }
     m_scheduledEntryId = entryId;
     const QString key = QStringLiteral("%1|%2|%3|%4").arg(command).arg(serverTimeMs).arg(positionTicks).arg(m_entryId);
     if (key == m_lastCommandKey && m_commandTimer.isActive())

@@ -673,7 +673,11 @@ void newestPressCounts(const char *only)
     Fixture f;
     f.join();
     int requests = 0;
-    QObject::connect(f.group.get(), &GroupPlayback::queuePlaybackRequested, f.group.get(), [&](qint64) { ++requests; });
+    qint64 start = -1;
+    QObject::connect(f.group.get(), &GroupPlayback::queuePlaybackRequested, f.group.get(), [&](qint64 ticks) {
+        ++requests;
+        start = ticks;
+    });
     QStringList failures;
     QObject::connect(f.group.get(), &GroupPlaybackController::queueItemFailed, f.group.get(),
         [&](const QString&, const std::exception_ptr&) { failures.append(QStringLiteral("failed")); });
@@ -873,6 +877,34 @@ void newestPressCounts(const char *only)
         f.event(f.startEvent(4000, 2, "SetCurrentItem"));
         waitUntil([&] { return requests == 2; }, "the last one is");
         waitUntil([&] { return f.queue->currentIndex() == 2; }, "so the queue ends after it");
+    } else if (is("refused after duplicate")) {
+        f.event(f.queueEvent(2000, 0));
+        waitUntil([&] { return requests == 1; }, "the first copy opens");
+        opens("a");
+        f.group->press();
+        f.group->requestPlayItem(QStringLiteral("entry-a2"));
+        f.event(f.startEvent(3000, 2, "SetCurrentItem"));
+        waitUntil([&] { return requests == 2; }, "the second copy is negotiating while the first is on screen");
+        f.group->press();
+        f.group->requestPlayItem(QStringLiteral("entry-b"));
+        f.event({ { QStringLiteral("type"), QStringLiteral("error") } });
+        f.settle();
+        require(requests == 3 && chosen("a"), "a refused press returns to the second copy");
+        opens("a");
+        require(f.server().value(QStringLiteral("ready")).toBool(), "the second copy releases the group");
+    } else if (is("moved during press")) {
+        answer("a", 2000);
+        waitUntil([&] { return requests == 1; }, "the first film opens");
+        opens("a");
+        publish("c");
+        answer("b", 3000);
+        const QVariantMap entry { { QStringLiteral("entryId"), QStringLiteral("entry-b") } };
+        f.command(QStringLiteral("seek"), 6'000'000'000, entry);
+        f.command(QStringLiteral("pause"), 6'000'000'000, entry);
+        require(f.player->positionSeconds() == 0, "the old film does not follow the new one");
+        f.event({ { QStringLiteral("type"), QStringLiteral("error") } });
+        waitUntil([&] { return requests == 2 && chosen("b"); }, "a refusal opens the peer's film");
+        require(start == 6'000'000'000, "the peer's film opens at the latest pause");
     } else if (is("alone")) {
         f.event(f.queueEvent(2000, 0));
         waitUntil([&] { return requests == 1; }, "the group plays a film");
@@ -1854,7 +1886,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     stoppedBeforeTheGroupAnswers();
     for (const char *name : { "two called off", "pressed again", "overtaken", "unanswered", "refused",
              "repeat after Back", "stale answer", "lost reply", "taken and lost", "another group", "late answer",
-             "same title twice", "alone", "edited meanwhile" })
+             "same title twice", "refused after duplicate", "moved during press", "alone", "edited meanwhile" })
         newestPressCounts(name);
     clockDriftAndDisconnect();
     groupWaitsForStalledMember();

@@ -613,15 +613,15 @@ AppController::AppController(
 
     connect(m_player, &PlayerController::stopRequested, this, [this](const QString& reason) {
         m_upNextPolicy = {};
+        // A group switch retires only the old session. A newer channel
+        // press may already be gathering while the first one opens.
+        if (reason == QStringLiteral("syncplay-group-switch"))
+            return;
         // A channel that would not open closes the one before it; its own
         // start is what says so, unless the viewer has stepped on already.
         const bool channelFailed = reason == QStringLiteral("live channel failed");
         if (!channelFailed || !m_liveTv->stepping())
             m_liveTv->cancelPending();
-        // The group-switch callback already retired the old App request and
-        // owns the new handoff. Other Stops must retire every pending lookup.
-        if (reason == QStringLiteral("syncplay-group-switch"))
-            return;
         cancelSleepTimer();
         if (!channelFailed)
             cancelPendingPlaybackRequests(true);
