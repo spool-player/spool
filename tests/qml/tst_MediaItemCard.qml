@@ -748,12 +748,12 @@ TestCase {
         compare(isShown(findByObjectName(liveCard, "mediaCardProgressBar")), false)
 
         const libraryRow = createTemporaryObject(libraryMediaRowComponent, testCase)
-        waitForRendering(libraryRow)
+        verify(waitForPolish(libraryRow.Window.window))
         compare(isShown(findByObjectName(libraryRow, "mediaCardStateBadge")), false, "library card never shows tick")
         compare(isShown(findByObjectName(libraryRow, "mediaCardProgressBar")), false, "library card never shows bar")
 
         const personRow = createTemporaryObject(personMediaRowComponent, testCase)
-        waitForRendering(personRow)
+        verify(waitForPolish(personRow.Window.window))
         compare(isShown(findByObjectName(personRow, "mediaCardStateBadge")), false, "person card never shows tick")
         compare(isShown(findByObjectName(personRow, "mediaCardProgressBar")), false, "person card never shows bar")
     }
@@ -775,7 +775,7 @@ TestCase {
                                                            "played": true
                                                        }
                                                    })
-                waitForRendering(card)
+                verify(waitForPolish(card.Window.window))
                 const sourceBadge = findByObjectName(card, "mediaCardSourceBadge")
                 const stateBadge = findByObjectName(card, "mediaCardStateBadge")
                 verify(sourceBadge !== null && stateBadge !== null)
@@ -835,7 +835,7 @@ TestCase {
                                                    "downloadMark": "done",
                                                    "item": data.item
                                                })
-            waitForRendering(card)
+            verify(waitForPolish(card.Window.window))
             const source = findByObjectName(card, "mediaCardSourceBadge")
             const badge = findByObjectName(card, "mediaCardStateBadge")
             const label = findByObjectName(card, "mediaCardStateLabel")
@@ -959,7 +959,7 @@ TestCase {
     function test_livePlayedUpdateWithoutRecreatingDelegate() {
         const list = createTemporaryObject(dynamicListComponent, testCase)
         verify(list !== null)
-        waitForRendering(list)
+        verify(waitForPolish(list.Window.window))
         const delegate = list.itemAtIndex(0)
         verify(delegate !== null)
         compare(findByObjectName(delegate, "mediaCardStateBadge"), null)
@@ -1127,7 +1127,7 @@ TestCase {
                                                      "played": false
                                                  }
                                              })
-        waitForRendering(narrow)
+        verify(waitForPolish(narrow.Window.window))
         const sourceBadge = findByObjectName(narrow, "mediaCardSourceBadge")
         const stateBadge = findByObjectName(narrow, "mediaCardStateBadge")
         verify(stateBadge.visible)
@@ -1163,7 +1163,7 @@ TestCase {
 
         // Live model update switches a series delegate between count and tick without recreation.
         const list = createTemporaryObject(dynamicListComponent, testCase)
-        waitForRendering(list)
+        verify(waitForPolish(list.Window.window))
         const delegate = list.itemAtIndex(0)
         list.model.setRow(0, {
                               "item": {
@@ -1344,7 +1344,7 @@ TestCase {
                                                "model": entries
                                            })
         verify(grid !== null)
-        waitForRendering(grid)
+        verify(waitForPolish(grid.Window.window))
         const richCard = grid.itemAtIndex(0)
         verify(richCard !== null)
         const expectedArtHeight = richCard.artHeight
@@ -1355,7 +1355,7 @@ TestCase {
 
         // Scroll past the rich rows onto plain rows so GridView pools & reuses delegates.
         grid.contentY = 5 * grid.cellHeight
-        waitForRendering(grid)
+        verify(waitForPolish(grid.Window.window))
         tryVerify(() => grid.reusedCount > 0)
         const plainCard = grid.itemAtIndex(10)
         verify(plainCard !== null)
@@ -1382,7 +1382,7 @@ TestCase {
 
         // Scroll further onto count+badged series cards.
         grid.contentY = 9 * grid.cellHeight
-        waitForRendering(grid)
+        verify(waitForPolish(grid.Window.window))
         const countCard = grid.itemAtIndex(18)
         verify(countCard !== null)
         const countSource = findByObjectName(countCard, "mediaCardSourceBadge")
