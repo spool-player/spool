@@ -77,6 +77,7 @@ FocusScope {
             return available
         return Math.min(Math.round(available * 0.42), Metrics.scaled(430))
     }
+    readonly property alias room: panelSurface.room
     readonly property real occupiedWidth: visible ? Math.min(width, Math.max(0, width - panelSurface.x)) : 0
 
     function focusSourceRow(sourceRow) {
@@ -372,6 +373,7 @@ FocusScope {
         id: panelSurface
         objectName: "queuePanelSurface"
         panel: root
+        dimmed: !root.overlay.fitsVideo
         content: list
         contentHeight: heading.height + list.anchors.topMargin + list.contentHeight + list.anchors.bottomMargin
                        + addButton.height

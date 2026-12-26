@@ -1,6 +1,7 @@
 import QtQuick
 import Spool
 import "../primitives"
+import "../theme"
 
 FocusScope {
     id: root
@@ -122,9 +123,29 @@ FocusScope {
         z: -1
     }
 
+    // Beside an open panel or above a sheet, video and subtitles have what is
+    // left. In shares, so a window that changes size takes them along.
+    property rect videoShare: overlay ? overlay.videoPlace.area : Qt.rect(0, 0, 1, 1)
+    readonly property rect videoArea: {
+        const x = Math.round(width * videoShare.x)
+        const y = Math.round(height * videoShare.y)
+        return Qt.rect(x, y, Math.round(width * videoShare.right) - x, Math.round(height * videoShare.bottom) - y)
+    }
+    onVideoAreaChanged: Player.setVideoInsets(videoArea.y, width - videoArea.width, height - videoArea.bottom)
+    Behavior on videoShare {
+        enabled: root.active && !Theme.reducedMotion
+        PropertyAnimation {
+            duration: 200
+            easing.type: Easing.OutCubic
+        }
+    }
+
     // Registered dynamically by main.cpp, so no static .qmltypes entry exists.
     MpvVideoItem {
-        anchors.fill: parent
+        x: root.videoArea.x
+        y: root.videoArea.y
+        width: root.videoArea.width
+        height: root.videoArea.height
         hdrOutput: NativeWindow.hdrOutput
         visible: root.active && Player.embeddedVideoOutput
         opacity: 1.0
