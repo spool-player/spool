@@ -10,6 +10,7 @@
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "models/MovieGridModel.h"
+#include "platform/CredentialStore.h"
 #include "platform/NativeAppWindow.h"
 #include "player/PlayerController.h"
 #include "provider/ProviderRegistry.h"
@@ -232,6 +233,12 @@ export function createSource(config) {
         return registry->finishSetup({},
             { { "module", "fixture.outbox" }, { "account", "a" }, { "group", "a" }, { "label", "a" },
                 { "configuration", QVariantMap { { "origin", server.origin() } } } });
+    }
+
+    void waitForSavedSignIn() const
+    {
+        // The account list commits before the background credential write.
+        waitUntil([&] { return !CredentialStore::load(account).isEmpty(); }, "the first window saves the sign-in");
     }
 
     PlayOutbox& outbox()
@@ -807,6 +814,7 @@ void twoWindows()
         Run first(directory, server);
         first.outbox().add(first.at("known", 30, start));
         first.outbox().add(first.at("again", 10, start));
+        first.waitForSavedSignIn();
         Run second(directory, server);
         second.outbox().setHeld(true);
         first.outbox().add(first.at("m1", 30, start));
