@@ -408,6 +408,7 @@ TestCase {
         tryVerify(() => panel.item)
         const cancel = findChild(panel.item, "cancelPlaybackStart")
         verify(cancel.visible)
+        verify(waitForPolish(shell.Window.window))
         waitForRendering(shell)
         screenshot.save(testCase, shell, "r2-cancel-music")
         mouseClick(cancel)

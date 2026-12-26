@@ -1660,7 +1660,7 @@ TestCase {
         overlay.openMenu("goTo")
         const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
         tryVerify(() => menu.itemAtIndex(3) !== null)
-        waitForRendering(menu)
+        verify(waitForPolish(menu.Window.window))
         const minutes = menu.itemAtIndex(1)
         if (data.tag === "screen reader") {
             minutes.Accessible.pressAction()
@@ -1712,10 +1712,10 @@ TestCase {
         overlay.openMenu("debug")
         const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
         const index = overlay.debugOptions.findIndex(o => o.action === "speed")
-        waitForRendering(menu)
+        verify(waitForPolish(menu.Window.window))
         menu.currentIndex = index
         menu.positionViewAtIndex(index, ListView.Contain)
-        waitForRendering(menu)
+        verify(waitForPolish(menu.Window.window))
         const row = menu.itemAtIndex(index)
         const input = findChild(row, "menuRowStepperInput")
         mouseClick(input)
