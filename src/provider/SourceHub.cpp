@@ -266,6 +266,8 @@ struct SourceHub::SearchRun final : ItemStateFollower {
         };
         std::vector<Identity> identities;
         identities.reserve(ranked.size());
+        using Key = std::pair<QString, QString>; // empty namespace for title and year
+        QMultiHash<Key, size_t> byKey;
         for (size_t index = 0; index < ranked.size(); ++index) {
             const MovieItem& item = *ranked[index].item;
             Identity candidate { index, item.itemType.toCaseFolded(), {}, {}, { index } };
@@ -289,31 +291,41 @@ struct SourceHub::SearchRun final : ItemStateFollower {
             if ((candidate.type == QStringLiteral("movie") || candidate.type == QStringLiteral("series"))
                 && item.year > 0 && !item.title.isEmpty())
                 candidate.titles.insert(item.title.toCaseFolded() + QLatin1Char('\n') + QString::number(item.year));
-            for (auto previous = identities.begin(); previous != identities.end();) {
-                bool sharedId = false;
-                bool conflict = candidate.type != previous->type;
-                for (auto id = candidate.ids.cbegin(); !conflict && id != candidate.ids.cend(); ++id) {
-                    const auto known = previous->ids.constFind(id.key());
-                    if (known != previous->ids.cend()) {
-                        conflict = known.value() != id.value();
-                        sharedId |= !conflict;
+            const auto keys = [&](auto visit) {
+                for (auto [name, id] : std::as_const(candidate.ids).asKeyValueRange())
+                    visit(Key { name, id });
+                for (const auto& title : std::as_const(candidate.titles))
+                    visit(Key { {}, title });
+            };
+            // A joined group may add keys that connect an earlier one. Keep the
+            // original order when two groups share a title but disagree on IDs.
+            for (;;) {
+                size_t match = identities.size();
+                keys([&](const Key& key) {
+                    for (size_t pos : byKey.values(key)) {
+                        const auto& other = identities[pos];
+                        if (pos >= match || other.members.empty() || other.type != candidate.type)
+                            continue;
+                        bool conflict = false;
+                        for (auto [name, id] : std::as_const(candidate.ids).asKeyValueRange())
+                            conflict |= other.ids.value(name, id) != id;
+                        if (!conflict)
+                            match = pos;
                     }
-                }
-                const bool sameTitle = candidate.titles.intersects(previous->titles);
-                if (conflict || (!sharedId && !sameTitle)) {
-                    ++previous;
-                    continue;
-                }
-                candidate.winner = std::min(candidate.winner, previous->winner);
-                candidate.ids.insert(previous->ids);
-                candidate.titles.unite(previous->titles);
-                candidate.members.insert(candidate.members.end(), previous->members.begin(), previous->members.end());
-                previous = identities.erase(previous);
-                // IDs contributed by this group can connect an earlier group.
-                previous = identities.begin();
+                });
+                if (match == identities.size())
+                    break;
+                auto& previous = identities[match];
+                candidate.winner = std::min(candidate.winner, previous.winner);
+                candidate.ids.insert(previous.ids);
+                candidate.titles.unite(previous.titles);
+                candidate.members.insert(candidate.members.end(), previous.members.begin(), previous.members.end());
+                previous.members.clear();
             }
+            keys([&](const Key& key) { byKey.insert(key, identities.size()); });
             identities.push_back(std::move(candidate));
         }
+        std::erase_if(identities, [](const Identity& group) { return group.members.empty(); });
         // A merged title keeps its best member's place, but is shown and
         // played by default from a copy that can play: lookups come last.
         const auto lookupLast = [&](size_t a, size_t b) {
