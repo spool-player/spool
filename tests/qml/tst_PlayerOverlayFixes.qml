@@ -1795,11 +1795,11 @@ TestCase {
             const overlay = page.requireOverlay()
             const video = videoOf(page)
             overlay.openQueuePanel()
-            waitForRendering(overlay)
+            verify(waitForPolish(overlay.Window.window))
             const beside = video.width
             verify(beside < page.width / 2, "the picture makes room for the queue")
             overlay.openBrowsePanel()
-            waitForRendering(overlay)
+            verify(waitForPolish(overlay.Window.window))
             verify(video.width <= beside, "and for the wider panel to add from")
             overlay.back()
             verify(!overlay.browsePanelVisible && overlay.queuePanelVisible)
