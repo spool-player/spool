@@ -1178,9 +1178,8 @@ FocusScope {
             focusToolbar()
             return true
         }
-        if (key === Qt.Key_Down && !repeat && grid.activeFocus && grid.currentIndex >= 0 && Math.floor(
-                    grid.currentIndex / columns) === Math.floor((grid.count - 1) / columns) && !Browse.hasMore && shell
-                ?.focusMiniPlayer?.())
+        if (key === Qt.Key_Down && grid.activeFocus && grid.currentIndex >= 0 && Math.floor(grid.currentIndex / columns)
+                === Math.floor((grid.count - 1) / columns) && !Browse.hasMore && shell?.focusMiniPlayer?.(repeat))
             return true
         return grid.count > 0 && grid.routeKey(key, phase, repeat)
     }
@@ -1326,6 +1325,20 @@ FocusScope {
                     border.color: Theme.accent
                 }
 
+                // Measure the full strings independently of the two elided widths.
+                TextMetrics {
+                    id: titleMetrics
+                    text: titleText.text
+                    font: titleText.font
+                    renderType: titleText.renderType
+                }
+                TextMetrics {
+                    id: detailMetrics
+                    text: headerDetailText.text
+                    font: headerDetailText.font
+                    renderType: headerDetailText.renderType
+                }
+
                 Row {
                     id: titleRow
                     anchors.left: parent.left
@@ -1333,8 +1346,8 @@ FocusScope {
                     anchors.leftMargin: 4
                     anchors.rightMargin: 8
                     spacing: 6
-                    width: Math.min(titleText.implicitWidth + 30, Math.max(160, parent.width - headerDetailText.width
-                                                                           - 32))
+                    width: Math.min(Math.ceil(titleMetrics.advanceWidth) + 30, Math.max(0, parent.width
+                                                                                        - headerDetailText.width - 12))
 
                     AppText {
                         id: titleText
@@ -1377,7 +1390,14 @@ FocusScope {
                     font.pixelSize: Metrics.metaSizePx
                     maximumLineCount: 1
                     elide: Text.ElideRight
-                    width: Math.min(520, Math.max(0, parent.width * 0.52))
+                    // Leave space for the library name before the chevron, even at large text sizes.
+                    width: {
+                        if (parent.width < Metrics.scaled(120))
+                            return 0
+                        const free = parent.width - titleMetrics.advanceWidth - 42
+                        return Math.min(520, parent.width * 0.52, Math.max(Math.ceil(detailMetrics.advanceWidth) + 1,
+                                                                           free))
+                    }
                 }
 
                 BusySpinner {
@@ -1624,6 +1644,8 @@ FocusScope {
                     requestMoreIfNeeded()
                     gridReveal.reset()
                 }
+                onHeightChanged: if (activeFocus)
+                                     Qt.callLater(ensureCurrentVisible)
                 onCellWidthChanged: scheduleGeometryRelayout()
                 onCellHeightChanged: scheduleGeometryRelayout()
                 onCountChanged: {

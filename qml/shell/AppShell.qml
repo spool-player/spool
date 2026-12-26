@@ -853,9 +853,15 @@ KeyRouter {
         videoSurface.focusInput()
     }
 
+    property bool miniPlayerHintShown: false
+
     function minimizeAudioPlayback() {
         if (!miniPlayer.minimizeLocal())
             return
+        if (Platform.isTV && !miniPlayerHintShown) {
+            miniPlayerHintShown = true
+            toast.show(qsTr("Still playing. Press Up past the menu for the controls."))
+        }
         pendingPlaybackBackItem = ({})
         focusContent()
     }
@@ -1398,10 +1404,9 @@ KeyRouter {
         navBar.focusCurrent()
     }
 
-    // Up past navigation wraps to playback on every TV page. Home and
-    // the library also offer Down from the last row.
-    function focusMiniPlayer() {
-        if (!Platform.isTV || !miniPlayer.visible)
+    // Up past navigation or Down past the last row on a TV.
+    function focusMiniPlayer(repeat = false) {
+        if (repeat || !Platform.isTV || !miniPlayer.visible)
             return false
         miniPlayer.focusTitle()
         return true
@@ -1427,7 +1432,15 @@ KeyRouter {
         Settings.setUiScalePercent(Math.max(50, Math.min(180, Math.round(Number(percent || 100) / 5) * 5)))
     }
 
+    property double lastUpAt: 0
+
     function globalShortcut(key, phase, repeat, modifiers) {
+        // webOS can send a held Up as separate, unflagged clicks.
+        if (phase === "press" && key === Qt.Key_Up) {
+            const now = Date.now()
+            repeat = repeat || activeTarget === navBar && now - lastUpAt <= releaseGrace
+            lastUpAt = now
+        }
         if (pressedShortcutKeys[key]) {
             if (phase === "release" && !repeat)
                 delete pressedShortcutKeys[key]
