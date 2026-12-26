@@ -401,10 +401,8 @@ TestCase {
         Audit.applyViewport(ThemeModule.Metrics, 1920, 1080, 100, false)
     }
 
-    // Measure what is drawn: until a frame is, the layout still holds its old size.
     function settle(item) {
-        waitForRendering(item, 1000)
-        waitForRendering(item, 50)
+        verify(waitForPolish(item.Window.window, 1000))
     }
 
     function test_sevenCellsNoOverlapAt412Scale150() {
