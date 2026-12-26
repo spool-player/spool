@@ -96,6 +96,7 @@ GATE_NEEDS = {
     "tvos": re.compile(r"^tvos / "),
     "webos-ipk": re.compile(r"^webOS IPK$"),
     "android-apks": re.compile(r"^Android (?!universal ).+ APK$"),
+    "android-device-tests": re.compile(r"^Android .+ tests$"),
     "android-universal-apk": re.compile(r"^Android universal APK$"),
     "windows-x64": re.compile(r"^Windows x64 portable and installer$"),
 }
