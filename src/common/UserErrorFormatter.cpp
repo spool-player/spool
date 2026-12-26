@@ -117,35 +117,29 @@ namespace {
     // viewer can do about the rest. Empty leaves the general sentence.
     QString downloadSentence(const QString& text, UserErrorFormatter::Family family)
     {
-        static const QHash<QString, QString> refusals {
-            { QStringLiteral("download_forbidden"), QStringLiteral("This server does not let this account download.") },
-            { QStringLiteral("download_not_permitted"),
-                QStringLiteral("This server does not let this account download.") },
-            // Also what a server reached only through a relay answers.
-            { QStringLiteral("download_unavailable"),
-                QStringLiteral("The server offers no download for this right now. A connection through a relay cannot "
-                               "download.") },
-            { QStringLiteral("download_transcode_forbidden"),
-                QStringLiteral(
-                    "This server does not let this account convert videos. Download the original instead.") },
-            { QStringLiteral("download_transcode_unavailable"),
-                QStringLiteral("The server could not convert this. Download the original instead.") },
-            { QStringLiteral("download_requires_single_file"),
-                QStringLiteral("The server does not have this as one file, so it cannot be saved.") },
-            { QStringLiteral("download_finite_file_unavailable"),
-                QStringLiteral("The server does not have this as one file, so it cannot be saved.") },
-        };
-        if (const auto refusal = refusals.constFind(text); refusal != refusals.cend())
-            return *refusal;
+        if (text == QLatin1String("download_forbidden") || text == QLatin1String("download_not_permitted"))
+            return UserErrorFormatter::tr("This server does not let this account download.");
+        // Also what a server reached only through a relay answers.
+        if (text == QLatin1String("download_unavailable"))
+            return UserErrorFormatter::tr(
+                "The server offers no download for this right now. A connection through a relay cannot download.");
+        if (text == QLatin1String("download_transcode_forbidden"))
+            return UserErrorFormatter::tr(
+                "This server does not let this account convert items. Download the original instead.");
+        if (text == QLatin1String("download_transcode_unavailable"))
+            return UserErrorFormatter::tr("The server could not convert this. Download the original instead.");
+        if (text == QLatin1String("download_requires_single_file")
+            || text == QLatin1String("download_finite_file_unavailable"))
+            return UserErrorFormatter::tr("The server does not have this as one file, so it cannot be downloaded.");
         using Family = UserErrorFormatter::Family;
         switch (family) {
         case Family::Permission:
-            return QStringLiteral("This server does not let this account download.");
+            return UserErrorFormatter::tr("This server does not let this account download.");
         case Family::SignIn:
-            return QStringLiteral("Sign in again to download this.");
+            return UserErrorFormatter::tr("Sign in again to download this.");
         case Family::Timeout:
         case Family::Unreachable:
-            return QStringLiteral("Connection lost. Retry to carry on.");
+            return UserErrorFormatter::tr("Connection lost. Try again to carry on.");
         default:
             return {};
         }
@@ -191,31 +185,31 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
     case Family::Permission:
         // Signing in again cannot grant access, and the registry keeps such
         // accounts signed in.
-        return QStringLiteral("This account doesn't have permission to do that.");
+        return tr("This account doesn’t have permission to do that.");
     case Family::SignIn:
-        return QStringLiteral("Your sign-in has expired. Sign in again in Spool.");
+        return tr("Your sign-in has expired. Sign in again in Spool.");
     case Family::OriginDenied:
-        return QStringLiteral("Spool was not allowed to connect to that server.");
+        return tr("Spool was not allowed to connect to that server.");
     case Family::Certificate:
-        return QStringLiteral("Spool could not verify the server's certificate. Check the server's security settings.");
+        return tr("Spool could not verify the server’s certificate. Check the server’s security settings.");
     case Family::Timeout:
-        return QStringLiteral("The server took too long to respond. Check your connection and try again.");
+        return tr("The server took too long to respond. Check your connection and try again.");
     case Family::Unreachable:
-        return QStringLiteral("Spool could not reach the server. Check your connection and try again.");
+        return tr("Spool could not reach the server. Check your connection and try again.");
     case Family::RateLimited:
-        return QStringLiteral("Too many requests. Try again in a moment.");
+        return tr("Too many requests. Try again in a moment.");
     case Family::BadRequest:
-        return QStringLiteral("The server could not accept this request. Check your choices and try again.");
+        return tr("The server could not accept this request. Check your choices and try again.");
     case Family::NotFound:
-        return QStringLiteral("This media is no longer available. Try another item or refresh your library.");
+        return tr("This media is no longer available. Try another item or refresh your library.");
     case Family::Track:
-        return QStringLiteral("The server could not send that audio or subtitle track.");
+        return tr("The server could not send that audio or subtitle track.");
     case Family::Media:
-        return QStringLiteral("Spool could not play this media. Try another quality or open the item again.");
+        return tr("Spool could not play this media. Try another quality or open the item again.");
     case Family::UpdateCheck:
-        return QStringLiteral("Spool could not check for updates. Try again later.");
+        return tr("Spool could not check for updates. Try again later.");
     case Family::Update:
-        return QStringLiteral("Spool could not complete the update. Try again later.");
+        return tr("Spool could not complete the update. Try again later.");
     case Family::Conflict:
     case Family::Unsupported:
     case Family::Other:
@@ -227,13 +221,13 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
         return text;
     switch (context) {
     case Context::Playback:
-        return QStringLiteral("Spool could not start playback. Try opening this item again.");
+        return tr("Spool could not start playback. Try opening this item again.");
     case Context::Update:
-        return QStringLiteral("Spool could not complete the update. Try again later.");
+        return tr("Spool could not complete the update. Try again later.");
     case Context::Download:
-        return QStringLiteral("Could not prepare this download. Check the account and server, then retry.");
+        return tr("Could not prepare this download. Check the account and server, then try again.");
     case Context::General:
-        return QStringLiteral("Spool could not complete this action. Try again.");
+        return tr("Spool could not complete this action. Try again.");
     }
     return {};
 }
