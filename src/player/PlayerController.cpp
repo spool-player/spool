@@ -878,6 +878,7 @@ void PlayerController::teardownMpv()
     m_previewSubtitlePreferences.reset();
     m_adoptedMpvMetadata.reset();
     m_appliedRequestHeaders.clear();
+    m_pendingAudioFilter.reset();
     m_appliedAudioFilter.clear();
     setRejectedAudioFilter({});
     m_restoreAudioTrackAfterFilterFailure = false;
@@ -3721,28 +3722,38 @@ void PlayerController::refreshAudioFilters()
     auto filter = desiredAudioFilter(passthroughEnabled);
     if (!filter.isEmpty() && filter == m_rejectedAudioFilter)
         filter.clear();
-    if (filter != m_appliedAudioFilter) {
-        if (mpvCommand({ "af", filter.isEmpty() ? "remove" : "add",
-                           filter.isEmpty() ? QByteArray(MpvOptionProfile::audioFilterLabel) : filter },
-                kAudioFilterReply | ++m_audioFilterSerial)) {
-            // Taken for applied until mpv refuses it: see audioFilterRefused().
-            m_appliedAudioFilter = filter;
-            if (!filter.isEmpty())
-                setRejectedAudioFilter({});
-        }
+    // mpv can reorder asynchronous commands. Let one finish before
+    // submitting the latest choice, even when it is a removal.
+    m_audioFilterChanged = m_pendingAudioFilter && filter != *m_pendingAudioFilter;
+    if (!m_pendingAudioFilter && filter != m_appliedAudioFilter
+        && mpvCommand({ "af", filter.isEmpty() ? "remove" : "add",
+                          filter.isEmpty() ? QByteArray(MpvOptionProfile::audioFilterLabel) : filter },
+            kAudioFilterReply | (m_audioFilterSerial + 1))) {
+        ++m_audioFilterSerial;
+        m_pendingAudioFilter = filter;
+        if (!filter.isEmpty())
+            setRejectedAudioFilter({});
     }
     if (passthroughChanged)
         emit audioPassthroughEnabledChanged();
 }
 
-void PlayerController::audioFilterRefused(quint64 serial)
+void PlayerController::audioFilterReply(quint64 serial, bool accepted)
 {
-    // The answer to a later one counts, not this.
-    if (serial != m_audioFilterSerial || m_appliedAudioFilter.isEmpty())
+    if (serial != m_audioFilterSerial || !m_pendingAudioFilter)
         return;
-    qWarning() << "player: failed to apply audio filters, falling back to unfiltered audio";
-    setRejectedAudioFilter(std::exchange(m_appliedAudioFilter, {}));
-    mpvCommand({ "af", "remove", MpvOptionProfile::audioFilterLabel });
+    const auto filter = *std::exchange(m_pendingAudioFilter, {});
+    if (accepted)
+        m_appliedAudioFilter = filter;
+    // A refused removal leaves the previous graph installed. Retry it on
+    // the next refresh, without spinning on an immediate refusal.
+    if (m_audioFilterChanged)
+        refreshAudioFilters();
+    else if (!accepted && !filter.isEmpty()) {
+        qWarning() << "player: failed to apply audio filters, falling back to unfiltered audio";
+        setRejectedAudioFilter(filter);
+        refreshAudioFilters();
+    }
 }
 
 void PlayerController::setRejectedAudioFilter(QByteArray filter)
@@ -3756,12 +3767,13 @@ void PlayerController::setRejectedAudioFilter(QByteArray filter)
 void PlayerController::recoverFailedAudioFilter()
 {
     auto *handle = m_mpvLifecycle.handle();
-    if (!handle || m_appliedAudioFilter.isEmpty())
+    const auto filter = m_pendingAudioFilter.value_or(m_appliedAudioFilter);
+    if (!handle || filter.isEmpty())
         return;
 
     qWarning() << "player: audio filter graph failed during playback, falling back to unfiltered audio";
-    setRejectedAudioFilter(std::exchange(m_appliedAudioFilter, {}));
-    mpvCommand({ "af", "remove", MpvOptionProfile::audioFilterLabel });
+    setRejectedAudioFilter(filter);
+    refreshAudioFilters();
 
     // mpv deselects the audio track when filter initialization fails during
     // stream startup, before playback_initialized is set. Defer track
@@ -4957,8 +4969,7 @@ void PlayerController::handleMpvEvent(
         }
         if ((event->reply_userdata & kMpvReplyKindMask) == kAudioFilterReply) {
             const quint64 serial = event->reply_userdata & kMpvReplySerialMask;
-            if (event->error < 0)
-                postMpvEvent(generation, [this, serial] { audioFilterRefused(serial); });
+            postMpvEvent(generation, [this, serial, ok = event->error >= 0] { audioFilterReply(serial, ok); });
             break;
         }
         if (event->reply_userdata == kInitialSubtitleAddReply) {

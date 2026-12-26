@@ -405,17 +405,38 @@ struct PlayerControllerTestAccess {
             player.checkMpvAnswers();
         require(player.m_sessionActive, "a full event queue does not end the film");
         // Nor does a filter that mpv would not take count as set.
+        const auto before = player.m_audioFilterSerial;
         player.setAudioFilterChain({ QStringLiteral("anull"), {} });
         player.m_mpvOptionPlatform = MpvOptionProfile::Platform::WebOS;
         player.refreshAudioFilters();
         require(player.m_appliedAudioFilter.isEmpty(), "a filter that mpv refused is not set");
+        require(player.m_audioFilterSerial == before, "a refused submission cannot supersede an earlier reply");
         reading.release(100000);
         SpoolTests::waitUntil(
             [&] {
                 player.refreshAudioFilters();
-                return !player.m_appliedAudioFilter.isEmpty();
+                return player.m_audioFilterSerial > before;
             },
             "it is set once mpv takes it");
+        // This fixture holds back mpv's replies. Deliver success for the add, then failure for the removal.
+        const auto answer = [&](int error) {
+            mpv_event reply { MPV_EVENT_COMMAND_REPLY, error, 0x6166000000000000ULL | player.m_audioFilterSerial,
+                nullptr };
+            player.handleMpvEvent(&reply, player.m_mpvEventGeneration, handle, {});
+        };
+        const auto added = player.m_audioFilterSerial;
+        player.setAudioFilterChain({});
+        require(player.m_audioFilterSerial == added, "the removal waits for the pending add");
+        answer(0);
+        const auto installed = player.m_appliedAudioFilter;
+        require(!installed.isEmpty() && player.m_audioFilterSerial == added + 1, "the add is confirmed before removal");
+        answer(MPV_ERROR_COMMAND);
+        require(player.m_appliedAudioFilter == installed, "refused removal leaves the confirmed filter in place");
+        const auto refused = player.m_audioFilterSerial;
+        player.refreshAudioFilters();
+        require(player.m_audioFilterSerial == refused + 1, "the next refresh retries a refused removal");
+        answer(0);
+        require(player.m_appliedAudioFilter.isEmpty(), "a successful removal clears the filter");
         player.m_sessionActive = false;
 
         // Its late end would take the picture from the next film.
@@ -3356,7 +3377,7 @@ void Spool::PlayerControllerTestAccess::runAudioLayoutContract(NativeAppWindow& 
         "AO reconfiguration replaces the stereo mix with a mono mix during the same session");
     profile.defaultStack.entries.first().enabled = false;
     player.setAudioFilterChain(AudioFilters::composeStack(profile));
-    require(player.m_appliedAudioFilter.isEmpty(), "disabling the stack removes the internal mix");
+    waitUntil([&] { return player.m_appliedAudioFilter.isEmpty(); }, "disabling the stack removes the internal mix");
 }
 
 void Spool::PlayerControllerTestAccess::runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath)
@@ -3370,11 +3391,19 @@ void Spool::PlayerControllerTestAccess::runMixerLayoutContract(NativeAppWindow& 
             && mpv_set_option_string(handle, "loop-file", "inf") >= 0
             && mpv_set_option_string(handle, "pause", "yes") >= 0 && mpv_initialize(handle) >= 0,
         "initialize a silent output that accepts any layout");
-    require(player.m_mpvLifecycle.adopt(MpvCore::own(handle), [](mpv_event *) { }), "adopt the silent mixer fixture");
+    const auto generation = player.m_mpvEventGeneration;
+    player.m_sessionActive = true;
+    require(player.m_mpvLifecycle.adopt(MpvCore::own(handle),
+                [&player, handle, generation](mpv_event *event) {
+                    if (event->event_id == MPV_EVENT_COMMAND_REPLY)
+                        player.handleMpvEvent(event, generation, handle, {});
+                }),
+        "adopt the silent mixer fixture");
     player.m_mpvAudioDriver = QStringLiteral("pipewire");
     player.m_audioFilterOutputLayout = QStringLiteral("5.1");
     player.setAudioFilterChain({ QStringLiteral("volume=0.5"), {} });
-    require(player.m_appliedAudioFilter.contains("aresample=ochl=stereo"), "an unknown mixer route folds to stereo");
+    waitUntil([&] { return player.m_appliedAudioFilter.contains("aresample=ochl=stereo"); },
+        "an unknown mixer route folds to stereo");
 
     const auto path = QFile::encodeName(mediaPath);
     const char *load[] { "loadfile", path.constData(), nullptr };
@@ -3387,12 +3416,13 @@ void Spool::PlayerControllerTestAccess::runMixerLayoutContract(NativeAppWindow& 
     const auto hdmi = QStringLiteral("pulse/hdmi");
     const QMap<QString, QString> routes { { speakers, QStringLiteral("stereo") }, { hdmi, QStringLiteral("5.1") } };
     player.setPlatformAudioRoute(hdmi, QStringLiteral("HDMI"), true, routes);
-    require(player.m_appliedAudioFilter.contains("aresample=ochl=5.1"), "a live route installs the surround graph");
+    waitUntil([&] { return player.m_appliedAudioFilter.contains("aresample=ochl=5.1"); },
+        "a live route installs the surround graph");
     require(mpv_set_property_string(handle, "pause", "no") >= 0, "resume the silent fixture to drain output");
     waitUntil([&] { return layoutIs("5.1"); }, "a live stereo-to-surround route switch widens the active graph");
     player.m_mpvAudioDevice = QStringLiteral("pipewire/hdmi");
     player.setPlatformAudioRoute(speakers, QStringLiteral("Speakers"), true, routes);
-    require(player.m_appliedAudioFilter.contains("aresample=ochl=5.1"),
+    waitUntil([&] { return player.m_appliedAudioFilter.contains("aresample=ochl=5.1"); },
         "an explicit PipeWire target uses its own PulseAudio map after the default changes");
 
     auto updated = routes;
@@ -3608,7 +3638,8 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
     // Pre-install an unparseable filter graph before video+audio media loads,
     // matching prepared-core startup on webOS when a lavfi filter is missing.
     player.setAudioFilterChain({ QStringLiteral("no_such_webos_filter=1"), {} });
-    require(!player.m_appliedAudioFilter.isEmpty(), "idle af add succeeds before audio stream initialization");
+    waitUntil([&] { return !player.m_appliedAudioFilter.isEmpty(); },
+        "idle af add succeeds before audio stream initialization");
 
     const QByteArray avPath = QFile::encodeName(QStringLiteral(TEST_SOURCE_DIR "/tests/media/fixtures/remux-h264.mp4"));
     const char *loadAv[] { "loadfile", avPath.constData(), nullptr };
@@ -3638,19 +3669,26 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
 
     // Verify live runtime rejection while playing also falls back to unfiltered audio.
     player.setAudioFilterChain({ QStringLiteral("volume=0.5"), {} });
-    require(player.m_appliedAudioFilter.contains("volume=0.5") && !player.audioFilterBypassed()
-            && mpvProperty(player, "af").contains("volume=0.5"),
+    waitUntil(
+        [&] {
+            return player.m_appliedAudioFilter.contains("volume=0.5") && !player.audioFilterBypassed()
+                && mpvProperty(player, "af").contains("volume=0.5");
+        },
         "a valid filter graph applies during playback");
     player.setAudioFilterChain({ QStringLiteral("no_such_live_filter=1"), {} });
-    waitUntil([&] { return player.audioFilterBypassed(); }, "mpv refuses a failing live filter graph");
+    waitUntil([&] { return player.audioFilterBypassed() && player.m_appliedAudioFilter.isEmpty(); },
+        "mpv refuses a failing live filter graph");
     require(player.m_appliedAudioFilter.isEmpty() && !mpvProperty(player, "af").contains("spool-audio"),
         "a failing live filter graph drops the active filter instead of keeping stale or broken state");
     player.refreshAudioFilters();
     require(player.m_appliedAudioFilter.isEmpty() && player.audioFilterBypassed() && mpvProperty(player, "aid") != "no",
         "rejected filter graph is not re-applied and audio remains active");
     player.setAudioFilterChain({ QStringLiteral("volume=0.25"), {} });
-    require(player.m_appliedAudioFilter.contains("volume=0.25") && !player.audioFilterBypassed()
-            && mpvProperty(player, "af").contains("volume=0.25"),
+    waitUntil(
+        [&] {
+            return player.m_appliedAudioFilter.contains("volume=0.25") && !player.audioFilterBypassed()
+                && mpvProperty(player, "af").contains("volume=0.25");
+        },
         "changing to a valid filter graph clears the rejection state");
     player.teardownMpv();
 
@@ -3714,7 +3752,7 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
         installBrokenFilter(quietPlayer);
         if (audioOnly)
             require(mpv_set_property_string(quietHandle, "start", "1") >= 0, "resume the WAV one second in");
-        require(!quietPlayer.m_appliedAudioFilter.isEmpty(),
+        waitUntil([&] { return !quietPlayer.m_appliedAudioFilter.isEmpty(); },
             "idle af add succeeds before audio stream initialization at quiet log levels");
         int stops = 0;
         QObject::connect(&quietPlayer, &PlayerController::playbackStopped, [&] { ++stops; });

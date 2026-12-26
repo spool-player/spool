@@ -688,7 +688,7 @@ private:
     void recoverFailedAudioFilter();
     void restoreAudioTrackAfterFilterFailure();
     void selectAudioTrackAgain();
-    void audioFilterRefused(quint64 serial);
+    void audioFilterReply(quint64 serial, bool accepted);
     void noteAudioOutput(const QByteArray& option, const QString& driver, const QVariantMap& devices);
     void scheduleMpvTeardown();
     void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle, const QByteArray& headers);
@@ -971,6 +971,8 @@ private:
     bool m_followPlatformDefaultAudioRoute = false;
     bool m_audioPassthroughEnabled = false;
     QByteArray m_appliedAudioFilter;
+    std::optional<QByteArray> m_pendingAudioFilter;
+    bool m_audioFilterChanged = false;
     QByteArray m_rejectedAudioFilter;
     quint64 m_audioFilterSerial = 0;
     bool m_restoreAudioTrackAfterFilterFailure = false;
