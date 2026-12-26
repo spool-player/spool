@@ -82,15 +82,19 @@ void MpvCore::continueHook()
         threads().start([core = shared_from_this(), id] { mpv_hook_continue(core->m_handle, id); });
 }
 
-std::shared_future<void> MpvCore::releaseVideo(std::function<void()> released)
+std::shared_future<void> MpvCore::releaseVideo(std::function<void()> lost, std::function<void()> released)
 {
     if (m_retired) {
         m_unloaded.then(std::move(released));
         return m_unloaded.future();
     }
-    m_videoTaken = true;
     auto done = std::make_shared<std::promise<void>>();
-    threads().start([core = shared_from_this(), done, released = std::move(released)] {
+    threads().start([core = shared_from_this(), done, lost = std::move(lost), released = std::move(released)] {
+        // Ask before disabling the track. A viewer who turned video off wants it left off.
+        char *wanted = mpv_get_property_string(core->m_handle, "options/vid");
+        if (qstrcmp(wanted, "no") != 0)
+            lost();
+        mpv_free(wanted);
         // Without a track mpv closes the video output, and opens none again.
         // Between two files, or for a filter graph, it keeps the open one.
         mpv_set_property_string(core->m_handle, "vid", "no");

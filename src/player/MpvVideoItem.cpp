@@ -223,8 +223,11 @@ namespace {
             resetFrames();
             if (auto *context = m_link->context.exchange(nullptr)) {
                 mpv_render_context_set_update_callback(context, nullptr, nullptr);
-                auto done
-                    = m_core->releaseVideo([link = m_link] { link->post([](MpvVideoItem *item) { item->update(); }); });
+                auto done = m_core->releaseVideo(
+                    [link = m_link, core = m_core] {
+                        link->post([core](MpvVideoItem *item) { emit item->renderContextLost(core); });
+                    },
+                    [link = m_link] { link->post([](MpvVideoItem *item) { item->update(); }); });
                 m_released.push_back({ context, std::move(m_core), std::move(done) });
             }
             m_core.reset();
@@ -1010,80 +1013,61 @@ void MpvVideoItem::whenRenderContextReady(QObject *context, int timeoutMs, std::
         return;
     }
 
-    struct WaitState {
-        std::shared_ptr<std::atomic_bool> completed;
-        quint64 serial = 0;
-        int timeoutMs = 0;
-        QPointer<QObject> context;
-        bool hasContext = false;
-        std::function<void(bool)> callback;
+    // Qt cannot hand off a renderer until the window can draw. Give each
+    // exposure the full deadline, without resetting it on ordinary repaints.
+    struct Deadline final : QTimer {
+        using QTimer::QTimer;
         bool settled = false;
-        QMetaObject::Connection handoffConnection;
-        QMetaObject::Connection timeoutConnection;
-        QMetaObject::Connection destroyedConnection;
-        QPointer<QTimer> timer;
+        QPointer<QQuickWindow> window;
+
+        void checkExposure()
+        {
+            if (!window || !window->isExposed())
+                stop();
+            else if (!settled && !isActive())
+                start();
+        }
+
+        void watch(QQuickWindow *next)
+        {
+            if (window)
+                window->removeEventFilter(this);
+            window = next;
+            if (next)
+                next->installEventFilter(this);
+            checkExposure();
+        }
+
+        bool eventFilter(QObject *, QEvent *event) override
+        {
+            if (event->type() == QEvent::Expose)
+                checkExposure();
+            return false;
+        }
     };
-    auto state = std::make_shared<WaitState>();
-    state->completed = std::move(completed);
-    state->serial = serial;
-    state->timeoutMs = timeoutMs;
-    state->context = context;
-    state->hasContext = context != nullptr;
-    state->callback = std::move(callback);
-    auto *timer = new QTimer(this);
+    auto *timer = new Deadline(this);
     timer->setSingleShot(true);
-    state->timer = timer;
-
-    const auto finish = [this, state](bool timedOut) {
-        if (state->settled)
+    timer->setInterval(timeoutMs);
+    const auto finish = [this, timer, serial, completed, guard = QPointer(context), hasContext = context != nullptr,
+                            callback = std::move(callback)](bool timedOut) {
+        if (timer->settled || (!timedOut && serial == m_attachSerial && !completed->load()))
             return;
-        state->settled = true;
-        QObject::disconnect(state->handoffConnection);
-        QObject::disconnect(state->timeoutConnection);
-        QObject::disconnect(state->destroyedConnection);
-        if (state->timer) {
-            state->timer->stop();
-            state->timer->deleteLater();
-        }
-        if (state->hasContext && !state->context)
+        timer->settled = true;
+        timer->stop();
+        timer->deleteLater();
+        if (hasContext && !guard)
             return;
-        quint64 currentSerial = 0;
-        {
-            QMutexLocker locker(&m_handleMutex);
-            currentSerial = m_attachSerial;
-        }
-        const bool handedOff = state->completed->load();
-        const bool ready = currentSerial == state->serial && handedOff && m_renderLink->context.load() != nullptr;
-        if (!ready && (timedOut || currentSerial == state->serial))
-            logRenderContextTimeout(state->timeoutMs, handedOff);
-        state->callback(ready);
+        const bool ready = serial == m_attachSerial && completed->load() && m_renderLink->context.load();
+        if (!ready && serial == m_attachSerial)
+            logRenderContextTimeout(timer->interval(), completed->load());
+        callback(ready);
     };
-
-    state->handoffConnection = connect(this, &MpvVideoItem::renderContextHandoffCompleted, this, [this, state, finish] {
-        quint64 currentSerial = 0;
-        {
-            QMutexLocker locker(&m_handleMutex);
-            currentSerial = m_attachSerial;
-        }
-        if (state->completed->load() || currentSerial != state->serial)
-            finish(false);
-    });
-    state->timeoutConnection = connect(timer, &QTimer::timeout, this, [finish] { finish(true); });
-    if (context) {
-        state->destroyedConnection = connect(context, &QObject::destroyed, this, [state] {
-            if (state->settled)
-                return;
-            state->settled = true;
-            QObject::disconnect(state->handoffConnection);
-            QObject::disconnect(state->timeoutConnection);
-            QObject::disconnect(state->destroyedConnection);
-            if (state->timer) {
-                state->timer->stop();
-                state->timer->deleteLater();
-            }
-        });
-    }
-    timer->start(timeoutMs);
+    connect(this, &MpvVideoItem::renderContextHandoffCompleted, timer, [finish] { finish(false); });
+    connect(timer, &QTimer::timeout, timer, [finish] { finish(true); });
+    if (context)
+        connect(context, &QObject::destroyed, timer, &QObject::deleteLater);
+    connect(this, &QQuickItem::windowChanged, timer, &Deadline::watch);
+    timer->watch(window());
 }
 
 bool MpvVideoItem::waitForRenderContext(int timeoutMs)

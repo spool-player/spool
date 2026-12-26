@@ -525,7 +525,7 @@ signals:
         const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute, bool paused);
     // The film was started anew for its picture and still has none. It has
     // stopped by now.
-    void pictureFailed(const QString& message);
+    void pictureFailed(const QString& message, qint64 positionTicks);
     void playbackSeekOutsideStream(const QString& itemId, qint64 positionTicks);
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
         bool retryableCodecFailure, std::optional<bool> retryMute);
@@ -745,6 +745,7 @@ private:
     void handleVideoRenderError(const QString& message);
     void checkPicture();
     void judgePicture(const QByteArray& answer);
+    void rendererLost(const std::shared_ptr<MpvCore>& core);
     void losePicture();
     // Where to take the film up again after a failure.
     qint64 resumeTicks() const;
@@ -939,7 +940,7 @@ private:
     bool m_renderStrainReported = false;
     bool m_embeddedVideoOutput = false;
     // Whether the film has shown its picture, or was started anew to get it back.
-    enum class Picture { None, Shown, Retried };
+    enum class Picture { None, Shown, Retried, Failed };
     Picture m_picture = Picture::None;
     PlaybackTrackState m_tracks;
     std::vector<MpvOption> m_savedSubtitleLayout;

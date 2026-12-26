@@ -1891,8 +1891,11 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
             << "idlePrepared=" << idlePrepared;
 
     if (needsVideoSurface && embeddedVideo) {
-        if (auto *item = MpvVideoItem::instance())
+        if (auto *item = MpvVideoItem::instance()) {
             item->setRenderBackend(m_softwareRenderer);
+            connect(
+                item, &MpvVideoItem::renderContextLost, this, &PlayerController::rendererLost, Qt::UniqueConnection);
+        }
     }
 
     QString attachmentError;
@@ -1970,9 +1973,7 @@ void PlayerController::checkPicture()
 void PlayerController::judgePicture(const QByteArray& answer)
 {
     const QByteArrayList parts = answer.split(' ');
-    // Whether it is gone because its renderer is, not because the viewer said so.
-    const bool taken = m_mpvLifecycle.core() && m_mpvLifecycle.core()->videoTaken();
-    if (parts.size() != 5 || (parts[0] == "no" && !taken))
+    if (parts.size() != 5 || parts[0] == "no")
         return;
     // Without a surface a film goes to mpv's null output. Whatever happens to
     // it there is looked at once the surface is back.
@@ -1982,9 +1983,15 @@ void PlayerController::judgePicture(const QByteArray& answer)
     if (parts[2] != "no") {
         if (parts[4] == "yes" && !(away && m_picture == Picture::Retried))
             m_picture = Picture::Shown;
-    } else if (parts[1] == "no" && !away && (taken || m_picture != Picture::None)) {
+    } else if (parts[1] == "no" && !away && m_picture != Picture::None) {
         losePicture();
     }
+}
+
+void PlayerController::rendererLost(const std::shared_ptr<MpvCore>& core)
+{
+    if (core == m_mpvLifecycle.core() && m_mediaKind == QStringLiteral("video"))
+        losePicture();
 }
 
 // Starts the film anew where it was, once. If its picture does not come then
@@ -1994,7 +2001,9 @@ void PlayerController::losePicture()
     if (!m_sessionActive)
         return;
     const bool again = m_picture != Picture::Retried && !m_localPlaylist;
-    m_picture = again ? Picture::Retried : Picture::None;
+    m_picture = again ? Picture::Retried : Picture::Failed;
+    if (!again)
+        m_errorText = tr("The picture did not come back. Play it again to retry.");
     qWarning() << "player: the film lost its picture; starting it anew=" << again;
     const QString itemId = m_session.itemId;
     const qint64 positionTicks = m_session.live ? 0 : m_fileLoaded ? resumeTicks() : m_session.startTimeTicks;
@@ -2003,12 +2012,8 @@ void PlayerController::losePicture()
     const quint64 generation = m_mpvEventGeneration;
     scheduleMpvTeardown();
     stopProgressReporting(!again);
-    if (generation != m_mpvEventGeneration)
-        return;
-    if (again)
+    if (again && generation == m_mpvEventGeneration)
         emit playbackInterrupted(itemId, positionTicks, true, retryMute, paused);
-    else
-        emit pictureFailed(tr("The picture did not come back. Play it again to retry."));
 }
 
 void PlayerController::reportStartFailure(const QString& message)
@@ -4539,8 +4544,12 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     }
     // Synchronous load rejection, startup errors and a stream breaking after
     // FILE_LOADED all finish here. A stop handler may already have replaced us.
-    if (failed && generation == m_playGeneration)
-        emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, retryMute);
+    if (failed && generation == m_playGeneration) {
+        if (m_picture == Picture::Failed)
+            emit pictureFailed(m_errorText, retryTicks);
+        else
+            emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, retryMute);
+    }
 }
 
 void PlayerController::setDirectVideoOutput(bool direct)

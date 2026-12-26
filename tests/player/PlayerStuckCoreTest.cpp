@@ -60,6 +60,7 @@ std::atomic<mpv_handle *> drawing = nullptr;
 constexpr qint64 kAnswerMs = 700;
 
 std::atomic<int> coresLeftBehind = 0;
+std::atomic<int> firstSwaps = 0;
 QMutex logLock;
 QString said;
 
@@ -70,6 +71,7 @@ void listen(QtMsgType, const QMessageLogContext&, const QString& message)
     if (!message.contains(QLatin1String("[debug]")) && !message.contains(QLatin1String("[v]")))
         std::fprintf(stderr, "%s\n", qPrintable(message));
     coresLeftBehind += message.contains(QLatin1String("left an mpv core behind"));
+    firstSwaps += message == QLatin1String("player: first video frame swapped");
 }
 
 // mpv's sound output. Its core stands still while nobody reads: from the moment
@@ -551,11 +553,14 @@ void losesWhatItDrawsWith(Stage& stage)
     stage.window->hide();
 }
 
-void getsItsPictureBack(bool slow)
+enum class Loss { Hidden, Slow, Filter, SwitchedOff };
+
+void getsItsPictureBack(Loss loss)
 {
     Stage stage;
+    const bool slow = loss == Loss::Slow;
     // Without its picture a film would race through a sound that is only written.
-    stage.configure("ao=null");
+    stage.configure(loss == Loss::Filter ? "ao=null\nlavfi-complex=[vid1]bwdif[vo]" : "ao=null");
     if (slow) {
         stage.openSound();
         stage.sound->play();
@@ -579,16 +584,30 @@ void getsItsPictureBack(bool slow)
         mpv_command_async(drawing, 0, another);
         pump(300);
     }
+    if (loss == Loss::SwitchedOff) {
+        require(mpv_set_property_string(drawing, "vid", "no") >= 0, "the viewer switches the picture off");
+        waitUntil([] { return mpvSays("current-vo").isEmpty(); }, "the picture is off");
+    }
     QElapsedTimer away;
     away.start();
     losesWhatItDrawsWith(stage);
     std::fprintf(stderr, "interface: the renderer is gone after %lld ms\n", static_cast<long long>(away.elapsed()));
     require(away.elapsed() < 4000, "the end of a renderer waits only so long");
-    stage.configure("ao=null");
+    if (slow)
+        stage.configure("ao=null");
+    if (loss == Loss::Hidden)
+        pump(7000);
+    const int before = firstSwaps;
     stage.window->show();
+    if (loss == Loss::SwitchedOff) {
+        pump(500);
+        require(!again && stage.player->sessionActive() && mpvSays("options/vid") == "no", "the picture stays off");
+        return;
+    }
     if (slow)
         stage.sound->play();
-    waitUntil([&] { return again == 1 && drawing && stage.player->playbackReady(); }, "the film begins anew");
+    waitUntil([&] { return again == 1 && drawing && stage.player->playbackReady() && firstSwaps > before; },
+        "the replacement film swaps a new frame");
     waitUntil([] { return mpvSays("current-vo") == "libmpv" && mpvSays("current-tracks/video/id") == "1"; },
         "and has its picture again");
     pump(1000);
@@ -603,8 +622,13 @@ void losesTheRendererBetweenFiles()
     require(config.open(QIODevice::WriteOnly) && config.write("ao=null\nhwdec=no\n") > 0, "the configuration writes");
     config.close();
     QString problem;
-    QObject::connect(stage.player.get(), &Spool::PlayerController::pictureFailed, stage.player.get(),
-        [&](const QString& message) { problem = message; });
+    int failures = 0;
+    QObject::connect(stage.player.get(), &Spool::PlayerController::playbackLoadFailed, [&] { ++failures; });
+    QObject::connect(
+        stage.player.get(), &Spool::PlayerController::pictureFailed, stage.player.get(), [&](const QString& message) {
+            ++failures;
+            problem = message;
+        });
     QByteArray output;
     bool between = false;
     QObject::connect(stage.player.get(), &Spool::PlayerController::localEntryEnded, stage.player.get(), [&] {
@@ -622,6 +646,8 @@ void losesTheRendererBetweenFiles()
     waitUntil([&] { return between; }, "the first file ends");
     require(output.isEmpty(), "a context is not freed while mpv may still draw with it");
     waitUntil([&] { return !problem.isEmpty(); }, "the viewer hears that the picture is gone");
+    require(failures == 1 && problem.contains(QLatin1String("picture did not come back")),
+        "the lost picture has one notice");
 }
 
 // In a process of its own: from the middle of a film whose core hangs, or hung
@@ -711,8 +737,10 @@ SPOOL_TEST_MAIN("player-stuck-core")
     answersWhileTheFilmHangs();
     givesUpOnlyWhatHangs();
     freesTheRendererOfACoreThatBlocks();
-    getsItsPictureBack(false);
-    getsItsPictureBack(true);
+    getsItsPictureBack(Loss::Hidden);
+    getsItsPictureBack(Loss::Slow);
+    getsItsPictureBack(Loss::Filter);
+    getsItsPictureBack(Loss::SwitchedOff);
     losesTheRendererBetweenFiles();
     quits(argv[0], "--quit", Spool::MpvCore::kHungExitCode);
     quits(argv[0], "--quit-slow", EXIT_SUCCESS);

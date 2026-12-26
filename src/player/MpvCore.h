@@ -41,12 +41,8 @@ public:
 
     // For the renderer: mpv frees a render context only once the core has let
     // go of it, however long that takes. Ready, and told, once it has.
-    std::shared_future<void> releaseVideo(std::function<void()> released);
-    // A film that plays on then has no picture until it gets another core.
-    bool videoTaken() const
-    {
-        return m_videoTaken;
-    }
+    // A live core may need a new picture before it lets go of the old one.
+    std::shared_future<void> releaseVideo(std::function<void()> lost, std::function<void()> released);
 
     MpvCore(const MpvCore&) = delete;
     MpvCore& operator=(const MpvCore&) = delete;
@@ -113,7 +109,6 @@ private:
     mpv_handle *const m_handle;
     std::atomic<uint64_t> m_hook { 0 };
     std::atomic_bool m_retired { false };
-    std::atomic_bool m_videoTaken { false };
     bool m_stopSent = false;
     bool m_stopped = false;
     // The order matters: first mpv goes, then what it borrowed, then the word.
