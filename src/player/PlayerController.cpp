@@ -4215,7 +4215,7 @@ void PlayerController::checkBrokenStream()
     // While the file opens, and while a seek reads its way through a file
     // without an index, there is no cache end, only what our transport counts.
     // FFmpeg, which reads without it, tells nothing then, and gives up on a
-    // silent server by itself.
+    // silent server by itself, after its own retries.
     const bool told = m_demuxedUntilSeconds > 0 || m_networkMetrics.value(QStringLiteral("active-streams")).toInt() > 0;
     const bool watched = !m_session.live && isHttpUrl(m_session.url) && !m_scrubbing && told
         && QGuiApplication::applicationState() > Qt::ApplicationHidden;
