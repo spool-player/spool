@@ -67,7 +67,9 @@ void AppController::connectPlayProblems()
                 startFailed(error);
             } else if (exceptionMessage(error) == QLatin1String("item_not_found")) {
                 showErrorToast(tr("The group’s current item isn’t available here."));
-            } else {
+            } else if (!m_liveTv->stepping()) {
+                // The viewer has stepped to a newer channel while this answer was
+                // out: that step's own start is what says so, as startFailed says.
                 showFailure(exceptionMessage(error));
             }
         });

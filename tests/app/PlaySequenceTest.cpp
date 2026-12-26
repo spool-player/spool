@@ -932,6 +932,7 @@ constexpr const char *kKnown[] {
     "join;film 2 group=late;wait 55;film 4;wait 35;film 2;wait 30;settle last",
     "join;film 1;settle;channel 3;someone f1 items=late401;wait 5;settle last",
     "join;channel 4;settle;film 4 resolve=latenone group=late;zap items=401 resolve=late403;settle first",
+    "join;channel 4;settle;film 4 resolve=latenone group=late;wait 30;zap items=401 resolve=late403;settle first",
     "join;film 1;settle;finish send=500;settle;channel 3;someone f1 items=late401;settle last",
     // Only the newest press is waited for: its answer too late, after another
     // press, after a lost one, or beside somebody else's change or a refused
