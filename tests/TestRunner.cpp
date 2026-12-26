@@ -22,6 +22,7 @@
 #endif
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QThread>
 #include <algorithm>
 #include <cerrno>
@@ -30,6 +31,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -110,6 +112,28 @@ void abortAsOsCrash(int)
 }
 #endif
 
+// Some desktops export the XDG default itself. Only a custom location
+// requests persistent test data (for example, to inspect a failed run).
+bool prepareDataHome(std::optional<QTemporaryDir>& home)
+{
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    const QString configured = qEnvironmentVariable("XDG_DATA_HOME");
+    if (configured.isEmpty() || configured == QDir::home().filePath(QStringLiteral(".local/share"))) {
+        home.emplace(QDir::temp().filePath(QStringLiteral("spool-test-XXXXXX")));
+        if (!home->isValid()) {
+            std::cerr << "cannot create selector data directory\n";
+            return false;
+        }
+    }
+#endif
+    return true;
+}
+
+bool useDataHome(std::optional<QTemporaryDir>& home)
+{
+    return prepareDataHome(home) && (!home || qputenv("XDG_DATA_HOME", QFile::encodeName(home->path())));
+}
+
 #ifndef SPOOL_MOBILE_TEST_BUNDLE
 #ifdef Q_OS_UNIX
 volatile std::sig_atomic_t interruptedSignal = 0;
@@ -171,6 +195,19 @@ public:
             DeleteProcThreadAttributeList(startup.lpAttributeList);
 #endif
     }
+    // Keep the directory in the parent until the entire process tree is gone,
+    // even when a selector crashes or the watchdog has to kill it.
+    bool prepareEnvironment()
+    {
+        if (!prepareDataHome(dataHome))
+            return false;
+        if (dataHome) {
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert(QStringLiteral("XDG_DATA_HOME"), dataHome->path());
+            setProcessEnvironment(environment);
+        }
+        return true;
+    }
     bool ownershipReady() const
     {
 #ifdef Q_OS_WIN
@@ -197,6 +234,7 @@ public:
     }
 
 private:
+    std::optional<QTemporaryDir> dataHome;
     qint64 treePid = 0;
 #ifdef Q_OS_WIN
     struct JobHandle {
@@ -352,6 +390,8 @@ int fixture(const QString& name, int argc, char **argv)
             QThread::msleep(20);
         }
     }
+    if (name.startsWith(QStringLiteral("fixture-pass-")))
+        std::cout << qgetenv("XDG_DATA_HOME").constData() << '\n';
     QThread::msleep(120);
     if (name == QStringLiteral("fixture-fail")) {
         std::cerr << "fixture-fail: deliberate failure\n";
@@ -579,6 +619,9 @@ int runBatch(const char *program, const QString& selectors, const QString& direc
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
         nativeStage("selector-entry");
 #endif
+        std::optional<QTemporaryDir> dataHome;
+        if (!useDataHome(dataHome))
+            return 2;
         std::string argument0(program);
         // The credentials consumer echoes the launch nonce in its own receipt.
         QByteArray credentialNonce = nonce.toUtf8();
@@ -766,6 +809,8 @@ int supervise(QCoreApplication& app)
         while (!journalFailed && next < pending.size() && int(running.size()) < workers) {
             const QString name = pending[next++];
             auto process = std::make_unique<SelectorProcess>();
+            if (!process->prepareEnvironment())
+                return 2;
             const int attempt = results.value(name).toObject().value(QStringLiteral("attempts")).toArray().size() + 1;
             const QString logPath
                 = path + QLatin1Char('.') + name + QLatin1Char('.') + QString::number(attempt) + QStringLiteral(".log");
@@ -1033,6 +1078,10 @@ int main(int argc, char **argv)
         return supervise(app);
 #endif
     }
+    // Direct selectors can call std::exit(), which skips automatic destructors.
+    static std::optional<QTemporaryDir> dataHome;
+    if (!useDataHome(dataHome))
+        return 2;
     if (selectorIndex >= argc)
         return 2;
     // A selector that dies names its signal or exception and its stack in
