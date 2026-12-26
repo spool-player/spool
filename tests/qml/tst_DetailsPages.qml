@@ -174,6 +174,9 @@ TestCase {
         function setFavorite(itemId, value) {
             testCase.stateWrites.push(["favorite", itemId, value])
         }
+        function clearProgress(itemId, covered) {
+            testCase.stateWrites.push(["clear", itemId, covered || []])
+        }
         function setPlayed(itemId, value) {
             testCase.stateWrites.push(["played", itemId, value])
         }
@@ -373,6 +376,46 @@ TestCase {
         return page
     }
 
+    function test_noWatchMarks_data() {
+        return [
+                    {
+                        tag: "Playlist"
+                    },
+                    {
+                        tag: "Person"
+                    }
+                ]
+    }
+
+    function test_noWatchMarks(data) {
+        openDetails({
+                        movieId: "entry",
+                        itemType: data.tag,
+                        title: data.tag
+                    })
+        verify(!page.canMarkWatched)
+        page.toggleOverflow()
+        tryCompare(page, "focusZone", "overflow")
+        verify(!page.overflowOptions().some(option => option.label.startsWith("Mark ")))
+    }
+
+    function test_progressMenu() {
+        openDetails({
+                        "movieId": "film",
+                        "itemType": "Movie",
+                        "title": "Film",
+                        "resumeTicks": 1200000000
+                    })
+        page.toggleOverflow()
+        tryCompare(page, "focusZone", "overflow")
+        const options = page.overflowOptions()
+        compare(options.slice(0, 2).map(option => option.label), ["Mark watched", "Clear progress"])
+        page.focusOverflow(1)
+        page.activate()
+        compare(stateWrites, [["clear", "film", []]])
+        verify(!page.overflowOpen)
+    }
+
     function test_actionsFollowTheItem() {
         const film = values => Object.assign({
                                                  "movieId": "film",
@@ -383,7 +426,7 @@ TestCase {
                                              }, values)
         const offers = (played, favorite, message) => {
             stateWrites = []
-            page.togglePlayed()
+            findChild(page, "detailPlayedAction").activated()
             page.toggleFavorite()
             compare(stateWrites, [["played", "film", !played], ["favorite", "film", !favorite]], message)
             compare(findChild(page, "detailPlayedAction").label, played ? "Mark unwatched" : "Mark watched")

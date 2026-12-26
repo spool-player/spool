@@ -31,6 +31,14 @@ TestCase {
             }
         ]
         property var calls: []
+        function acknowledgeChanges(id, version) {
+            calls.push("seen:" + id + ":" + version)
+            const current = updateInfo[id]
+            if (current && current.installedVersion === version)
+                testCase.setInfo(Object.assign({}, current, {
+                                                   changes: []
+                                               }))
+        }
         function checkNow() {
             calls = calls.concat(["check"])
         }
@@ -153,6 +161,26 @@ TestCase {
         fakeStore.updateInfo = ({
                                     "example.addon": info(fields)
                                 })
+    }
+
+    function test_installedChangesShownOnce() {
+        setInfo({
+                    changes: ["Can now show live TV"]
+                })
+        const page = createPage()
+        verify(waitForPolish(page.Window.window))
+        verify(findChild(page, "updateChange"))
+        tryCompare(page.section, "seenVersion", "0.2.1")
+        page.visible = false
+        compare(fakeStore.calls, ["seen:example.addon:0.2.1"])
+        page.visible = true
+        verify(!findChild(page, "updateChange"))
+        setInfo({
+                    state: "review",
+                    changes: ["Can now use the network"]
+                })
+        page.visible = false
+        compare(fakeStore.calls.length, 1, "pending review is never acknowledged")
     }
 
     function createPage() {

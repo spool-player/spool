@@ -1,4 +1,5 @@
 #include "app/HomeModelController.h"
+#include "HomeModelControllerTestAccess.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
@@ -24,16 +25,6 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
-
-namespace Spool {
-// Wait for the disk read itself rather than for an unrelated query after it.
-struct HomeModelControllerTestAccess {
-    static QCoro::Task<void> loadCachedPayload(HomeModelController& home)
-    {
-        return home.loadCachedPayloadAsync();
-    }
-};
-}
 
 using namespace Spool;
 using SpoolTests::require;
@@ -360,6 +351,8 @@ void testMergeAndScope(const QString& path)
     betaSource->failResume = true;
     writer.refresh(libraries);
     require(savedCount() == 6, "one failed account cannot replace the saved Home with empty shelves");
+    require(writer.failedRows().value("resumeItems").toStringList() == QStringList { beta },
+        "the hub returns an empty feed and the identity of its failed account");
     writer.refreshPlaybackRows();
     require(savedCount() == 6, "a failed playback feed also preserves the saved Home");
     betaSource->failResume = false;
@@ -638,11 +631,14 @@ void testDiskCache(const QString& path)
     restored.refresh({ shelf });
     require(!restored.loading() && restored.resumeItems()->count() == 0 && restored.nextUpItems()->count() == 0
             && restored.latestLibraryRows().isEmpty(),
-        "complete failure without cache settles to empty and removes placeholders");
+        "a single server outage does not repeat errors for every library");
+    require(
+        restored.failedRows().keys() == QStringList { "resumeItems" }, "one retry stays at the first unavailable row");
     catalog.failResume = catalog.failNext = catalog.failLatest = false;
     restored.refresh({ shelf });
     require(!restored.loading() && restored.resumeItems()->count() == 2 && restored.latestLibraryRows().size() == 1,
         "complete failure remains retryable for the same inventory");
+    require(restored.failedRows().isEmpty(), "successful retry clears the failure");
 }
 
 void testPlaybackReconciliation()
@@ -774,8 +770,10 @@ void testHomeOnlyRowFailureAndHiding()
     catalog.failLatestIds.insert(shelf.id);
     libraries.setLibraries({ shelf, films });
     home.refresh(libraries.libraries());
-    require(home.latestLibraryRows().size() == 1 && home.latestLibraryRows()[0].toMap()["libraryId"] == films.id,
-        "a failing Home-only row without cached cards drops out");
+    require(home.failedRows().contains("latestLibrary:shelf"), "the missing catalogue has a retry");
+    require(home.latestLibraryRows().size() == 2 && home.latestLibraryRows()[0].toMap()["libraryId"] == shelf.id
+            && home.latestLibraryRows()[1].toMap()["libraryId"] == films.id,
+        "a failing Home-only row without cached cards keeps its place");
     const int resumeRequests = catalog.resumeRequests;
     home.refresh(libraries.libraries());
     require(catalog.resumeRequests == resumeRequests && !home.loading(),

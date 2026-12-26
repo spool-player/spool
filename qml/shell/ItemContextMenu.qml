@@ -20,7 +20,6 @@ FocusScope {
     property alias menuIndex: menuList.currentIndex
     property var menuOptions: []
     readonly property bool favoriteState: Boolean(item.favorite)
-    readonly property bool playedState: Boolean(item.played)
     property bool opened: false
     property bool backdropDismissArmed: false
     property int actionsRequest: -1
@@ -47,11 +46,8 @@ FocusScope {
                                                                                   * menuRowHeight + 12)
     readonly property string itemId: item && item.movieId ? String(item.movieId) : ""
     readonly property string itemType: item && item.itemType ? String(item.itemType) : ""
-    readonly property bool episodeOrSeason: itemType === "Episode" || itemType === "Season"
-    readonly property bool hasProgress: Number(item && item.resumeTicks ? item.resumeTicks : 0) > 0
     readonly property bool continueWatchingContext: String(context && context.source ? context.source : "")
                                                     === "resumeItems"
-    readonly property bool partialEpisode: itemType === "Episode" && hasProgress && !playedState
     readonly property bool actionable: itemId.length > 0
     readonly property bool queueable: actionable && ItemTypes.isPlayable(item)
     readonly property bool inPlaylist: containerId.length > 0 && Browse.viewKind === "playlist"
@@ -208,21 +204,6 @@ FocusScope {
                              label: qsTr("Go to details"),
                              checked: false
                          })
-        if (episodeOrSeason && item.seriesId)
-            options.push({
-                             action: "series",
-                             icon: "live_tv",
-                             label: qsTr("Go to series"),
-                             checked: false
-                         })
-        if ((itemType === "Episode" && item.seriesId && item.seasonId) || (itemType === "Season" && item.seriesId
-                                                                           && itemId))
-            options.push({
-                             action: "season",
-                             icon: "video_library",
-                             label: qsTr("Go to season"),
-                             checked: false
-                         })
         if (actionable) {
             if (queueable) {
                 options.push({
@@ -238,29 +219,14 @@ FocusScope {
                                  checked: false
                              })
             }
-            if (continueWatchingContext)
+            options.push(...ItemActivation.watchActions(item))
+            if (item.seriesId && (itemType === "Season" || (itemType === "Episode" && item.seasonId)))
                 options.push({
-                                 action: "unwatched",
-                                 icon: "visibility_off",
-                                 label: qsTr("Mark unwatched"),
+                                 action: "season",
+                                 icon: "video_library",
+                                 label: qsTr("Go to season"),
                                  checked: false
                              })
-            else {
-                options.push({
-                                 action: "played",
-                                 icon: playedState ? "visibility" : "visibility_off",
-                                 label: playedState ? qsTr("Mark unwatched") : qsTr("Mark watched"),
-                                 checkable: true,
-                                 checked: playedState
-                             })
-                if (partialEpisode)
-                    options.push({
-                                     action: "clear",
-                                     icon: "replay",
-                                     label: qsTr("Clear progress"),
-                                     checked: false
-                                 })
-            }
             options.push({
                              action: "favorite",
                              icon: favoriteState ? "favorite" : "favorite_border",
@@ -465,18 +431,8 @@ FocusScope {
             App.playNextFromItem(item)
         } else if (action === "addQueue") {
             App.addToQueueFromItem(item)
-        } else if (action === "played") {
-            const covered = item && item.coveredItemIds ? item.coveredItemIds : []
-            if (covered.length > 0)
-                ItemState.setPlayed(itemId, !playedState, covered)
-            else
-                ItemState.setPlayed(itemId, !playedState)
-        } else if (action === "unwatched" || action === "clear") {
-            const covered = item && item.coveredItemIds ? item.coveredItemIds : []
-            if (covered.length > 0)
-                ItemState.clearProgress(itemId, covered)
-            else
-                ItemState.clearProgress(itemId)
+        } else if (action === "played" || action === "clear") {
+            ItemActivation.mark(item, action, ItemState)
         } else if (action === "favorite") {
             ItemState.setFavorite(itemId, !favoriteState)
         } else if (action === "download") {
