@@ -211,7 +211,7 @@ TestCase {
                             "checkedAt": today - 2 * hour
                         },
                         "status": "Updated today · Up to date, checked 2 h ago",
-                        "notes": "What's new: Fixes add-on skipping.",
+                        "notes": "What’s new: Fixes add-on skipping.",
                         "keys": ["update:check", "update:policy"]
                     },
                     {
@@ -242,7 +242,7 @@ TestCase {
                             "changes": ["Can now show live TV"]
                         },
                         "status": "Update to 0.2.2 available",
-                        "notes": "What's new: Adds live TV.",
+                        "notes": "What’s new: Adds live TV.",
                         "primary": "Update to 0.2.2",
                         "keys": ["update:primary", "update:check", "update:policy"]
                     },
@@ -281,7 +281,7 @@ TestCase {
                             "state": "failed",
                             "version": "0.2.2"
                         },
-                        "status": "Couldn't install 0.2.2",
+                        "status": "Couldn’t install 0.2.2",
                         "primary": "Try again",
                         "keys": ["update:primary", "update:check", "update:policy"]
                     },

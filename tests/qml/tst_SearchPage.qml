@@ -154,10 +154,10 @@ TestCase {
         compare(requestSpy.signalArguments[0][0], "matrix")
         verify(Search.busy)
         verify(Utils.find(page, item => item.running === true && item.visible))
-        verify(!Utils.text(page, "No Results"))
+        verify(!Utils.text(page, "No matches. Try fewer words or another spelling."))
         verify(SurfaceFixture.finishSearch("matrix", "empty"))
         tryVerify(() => !Search.busy)
-        tryVerify(() => Utils.text(page, "No Results") !== null)
+        tryVerify(() => Utils.text(page, "No matches. Try fewer words or another spelling.") !== null)
     }
 
     function test_enterSubmitsBeforeDebounce() {
@@ -170,7 +170,7 @@ TestCase {
         tryCompare(Search, "resultCount", 4)
         tryVerify(() => !Search.busy)
         compare(requestSpy.count, 1)
-        verify(!Utils.text(page, "No Results"))
+        verify(!Utils.text(page, "No matches. Try fewer words or another spelling."))
         tryVerify(() => Utils.text(page, "film Movie") !== null)
         verify(Utils.text(page, "Movies"))
         compare(Search.movieResults.get(0).title, "film Movie")
@@ -182,13 +182,13 @@ TestCase {
     function test_partialFailureRemote() {
         start("partial")
         verify(SurfaceFixture.finishSearch("partial"))
-        tryVerify(() => Utils.text(page, "No answer from Living Room. Showing results from your other sources.")
+        tryVerify(() => Utils.text(page, "No answer from Living Room. Showing results from your other accounts.")
                         !== null)
         tryVerify(() => Utils.text(page, "partial Movie") !== null)
         verify(page.routeKey(Qt.Key_Down, "press", false))
         verify(page.retryButton.activeFocus)
         compare(page.retryButton.Accessible.description,
-                "No answer from Living Room. Showing results from your other sources.")
+                "No answer from Living Room. Showing results from your other accounts.")
         verify(page.routeKey(Qt.Key_Down, "press", false))
         tryVerify(() => page.results.activeFocus)
         verify(page.routeKey(Qt.Key_Up, "press", false))
@@ -212,7 +212,7 @@ TestCase {
         ThemeModule.Theme.textEntryFollowsFocus = false
         start("expired")
         verify(SurfaceFixture.finishSearch("expired"))
-        tryVerify(() => Utils.text(page, "Sign in again to Living Room. Showing results from your other sources.")
+        tryVerify(() => Utils.text(page, "Sign in again to Living Room. Showing results from your other accounts.")
                         !== null)
         verify(page.routeKey(Qt.Key_Down, "press", false))
         verify(page.routeKey(Qt.Key_Right, "press", false))
@@ -279,8 +279,8 @@ TestCase {
         start("broken")
         verify(SurfaceFixture.finishSearch("broken", "error"))
         tryVerify(() => page.showSearchFailure)
-        verify(Utils.text(page, "Couldn't search"))
-        verify(!Utils.text(page, "No Results"))
+        verify(Utils.text(page, "Couldn’t search"))
+        verify(!Utils.text(page, "No matches. Try fewer words or another spelling."))
         verify(page.routeKey(Qt.Key_Down, "press", false))
         const retry = Utils.find(page, item => item.text === "Try again" && item.clicked !== undefined)
         verify(retry && retry.activeFocus)
@@ -294,7 +294,7 @@ TestCase {
         verify(!page.showSearchFailure)
         verify(SurfaceFixture.finishSearch("broken", "empty"))
         tryVerify(() => !Search.busy)
-        tryVerify(() => Utils.text(page, "No Results") !== null)
+        tryVerify(() => Utils.text(page, "No matches. Try fewer words or another spelling.") !== null)
     }
 
     function test_resultFocusAndBackNavigation() {

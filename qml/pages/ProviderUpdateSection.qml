@@ -82,12 +82,12 @@ ColumnLayout {
         if (minutes < 1)
             return "just now"
         if (minutes < 60)
-            return minutes + " min ago"
+            return qsTr("%n min ago", "", minutes)
         const hours = Math.floor(minutes / 60)
         if (hours < 24)
-            return hours + " h ago"
+            return qsTr("%n h ago", "", hours)
         const days = Math.floor(hours / 24)
-        return days === 1 ? "yesterday" : days + " days ago"
+        return days === 1 ? qsTr("yesterday") : qsTr("%n days ago", "", days)
     }
 
     function updatedText(milliseconds) {
@@ -101,7 +101,7 @@ ColumnLayout {
             return "Updated today"
         if (days === 1)
             return "Updated yesterday"
-        return "Updated on " + then.toLocaleDateString(Qt.locale(), "d MMM")
+        return qsTr("Updated on %1").arg(then.toLocaleDateString(Qt.locale(), "d MMM"))
     }
 
     // The line under the version: what is happening, in order of urgency.
@@ -111,22 +111,22 @@ ColumnLayout {
         if (updateState === "installing")
             return "Installing…"
         if (updateState === "review")
-            return "Update to " + offered + " needs your OK"
+            return qsTr("Update to %1 needs your OK").arg(offered)
         if (updateState === "waiting")
-            return "Update to " + offered + " · Waiting for playback to finish"
+            return qsTr("Update to %1 · Waiting for playback to finish").arg(offered)
         if (updateState === "failed")
-            return "Couldn't install " + offered
+            return qsTr("Couldn’t install %1").arg(offered)
         if (store.checking)
             return "Checking…"
         if (updateState === "available")
-            return "Update to " + offered + " available"
+            return qsTr("Update to %1 available").arg(offered)
         if (checkFailed)
             return checkError
         const parts = []
         if (info && Number(info.installedAt) > 0 && info.previousVersion)
             parts.push(updatedText(Number(info.installedAt)))
         if (info && Number(info.checkedAt) > 0)
-            parts.push("Up to date, checked " + ago(Number(info.checkedAt)))
+            parts.push(qsTr("Up to date, checked %1").arg(ago(Number(info.checkedAt))))
         return parts.join(" · ")
     }
 
@@ -188,7 +188,7 @@ ColumnLayout {
     AppText {
         objectName: "updateVersion"
         Layout.fillWidth: true
-        text: root.module ? "Version " + root.module.version : "Not installed"
+        text: root.module ? qsTr("Version %1").arg(root.module.version) : qsTr("Not installed")
         font.pixelSize: Metrics.bodySizePx
         font.weight: Font.Medium
         wrapMode: Text.Wrap
@@ -220,7 +220,7 @@ ColumnLayout {
         objectName: "updateNotes"
         Layout.fillWidth: true
         visible: root.updatable && text.length > 0
-        text: root.info && root.info.notes ? "What's new: " + root.info.notes : ""
+        text: root.info && root.info.notes ? qsTr("What’s new: %1").arg(root.info.notes) : ""
         wrapMode: Text.Wrap
     }
 
@@ -319,7 +319,7 @@ ColumnLayout {
         objectName: "unknownCapabilities"
         Layout.fillWidth: true
         visible: names.length > 0
-        text: "Asks for features this version of Spool does not have: " + names.join(", ")
+        text: qsTr("Asks for features this version of Spool does not have: %1").arg(names.join(", "))
         color: Theme.textMuted
         font.pixelSize: Metrics.metaSizePx
         wrapMode: Text.Wrap

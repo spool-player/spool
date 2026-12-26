@@ -454,7 +454,7 @@ void onePressIsOneAnswer()
         "the failed Play names its title, account and source");
     require(f.issue().value(QStringLiteral("code")).toString() == QStringLiteral("nothing_to_play")
             && f.issue().value(QStringLiteral("summary")).toString()
-                == QStringLiteral("Den Plex has nothing it can play for this title.")
+                == QStringLiteral("Den Plex has nothing it can play for this item.")
             && f.issue().value(QStringLiteral("action")).toString().isEmpty()
             && !f.problem().value(QStringLiteral("retry")).toBool(),
         "nothing to play reads in Spool's words, with no settings to offer and nothing to try again");
@@ -481,7 +481,7 @@ void onePressIsOneAnswer()
     f.press([&] { f.app->playItemId(a); }, f.den, "an invalid unavailable answer is shown");
     require(f.issue().value(QStringLiteral("code")).toString() == QStringLiteral("nothing_to_play")
             && f.issue().value(QStringLiteral("summary")).toString()
-                == QStringLiteral("Den Plex has nothing it can play for this title."),
+                == QStringLiteral("Den Plex has nothing it can play for this item."),
         "an invalid unavailable answer reads as nothing to play");
 
     // A standing note of the account with the thrown code is the reason, and
@@ -844,14 +844,14 @@ void everyCopyRefusesOnce()
     require(f.otherSource().isEmpty(), "a copy that has refused is not offered again");
     const auto allRefused = [&] {
         return f.issue().value(QStringLiteral("summary")).toString()
-            == QStringLiteral("Den Plex and Loft couldn't play this title.")
+            == QStringLiteral("Den Plex and Loft couldn’t play this item.")
             && f.issue().value(QStringLiteral("action")).toString().isEmpty()
             && f.problem().value(QStringLiteral("retry")).toBool() && f.otherSource().isEmpty();
     };
     require(allRefused(), "one sentence says no copy plays, with nothing but Try again and Close");
     require(f.issue().value(QStringLiteral("details")).toStringList().size() == 2, "each copy's reason is under it");
     require(f.remembered(b).value(QStringLiteral("issue")).toMap().value(QStringLiteral("summary")).toString()
-            == QStringLiteral("Loft doesn't allow this account to play this title."),
+            == QStringLiteral("Loft doesn’t allow this account to play this item."),
         "the copy's own page keeps its own reason");
     f.press([&] { f.app->retryPlay(); }, f.loft, "trying again asks once more");
     require(allRefused(), "and is answered the same way");

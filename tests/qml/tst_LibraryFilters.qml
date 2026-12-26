@@ -500,7 +500,7 @@ TestCase {
         verify(errorBox && retryBtn && emptyText)
         verify(errorBox.visible)
         verify(!emptyText.visible)
-        compare(errorBox.title, "Couldn't load this library")
+        compare(errorBox.title, "Couldn’t load this library")
         compare(errorBox.detail, "Spool could not complete this action. Try again.")
         compare(page.loadErrorText, errorBox.detail)
         tryVerify(() => retryBtn.activeFocus)

@@ -342,9 +342,9 @@ QVariantMap SettingsSyncController::states() const
         else
             status = QStringLiteral("synced");
         if (channel == QStringLiteral("native"))
-            help = tr("Changes the service's own preference.");
+            help = tr("Changes the provider’s own preference.");
         else if (channel == QStringLiteral("spool") || library)
-            help = tr("Spool-specific sync. Does not change the service's settings.");
+            help = tr("Spool-specific sync. Does not change the provider’s settings.");
         else
             help = tr("This account does not support synchronizing this setting.");
         if (!label.isEmpty())
@@ -353,7 +353,7 @@ QVariantMap SettingsSyncController::states() const
         if (library && !m_libraryNotice.isEmpty())
             help += QLatin1Char(' ') + m_libraryNotice;
         if (library && m_libraryChoicePending)
-            help += QLatin1Char(' ') + tr("Choose how to combine this device's audio chains with the account's.");
+            help += QLatin1Char(' ') + tr("Choose how to combine this device’s audio chains with the account’s.");
         if (!channelProblem.isEmpty())
             help += QLatin1Char(' ') + channelProblem;
         if (!m_problem.isEmpty())
@@ -429,7 +429,7 @@ QString SettingsSyncController::summary() const
     if (state == QStringLiteral("removed"))
         return tr("Your sync account was removed. Choose another account.");
     if (state == QStringLiteral("unloaded"))
-        return tr("The source of your sync account did not load. Sync resumes when it is installed again.");
+        return tr("The provider for your sync account did not load. Sync resumes when it is installed again.");
     if (state == QStringLiteral("signedOut"))
         return tr("Sign in to your sync account again to resume.");
     if (state == QStringLiteral("starting"))
@@ -443,7 +443,7 @@ QString SettingsSyncController::summary() const
     if (state == QStringLiteral("offline"))
         return tr("Changes are kept on this device until you are back online.");
     if (state == QStringLiteral("saveFailed"))
-        return tr("Could not save settings on this device. Retry to recover.");
+        return tr("Could not save settings on this device. Try again to recover.");
     if (state == QStringLiteral("error"))
         return tr("Could not sync settings. Your local settings are kept.");
     if (state == QStringLiteral("syncing"))
@@ -472,7 +472,7 @@ bool SettingsSyncController::customized() const
 QString SettingsSyncController::accountChangeWarning() const
 {
     return tr("Changing the settings sync account discards unsent changes for the previous account. "
-              "The selected account's saved settings will be loaded first. Continue?");
+              "The selected account’s saved settings will be loaded first. Continue?");
 }
 
 quint64 SettingsSyncController::keyGeneration(const QString& key) const
@@ -893,7 +893,7 @@ void SettingsSyncController::loadFailed()
     m_loaded = false;
     m_loadFailed = true;
     m_persistenceFailed = true;
-    m_problem = tr("Saved settings sync state could not be read. Sync is paused; Retry, or restart Spool.");
+    m_problem = tr("Saved settings sync state could not be read. Sync is paused; try again, or restart Spool.");
     emit changed();
 }
 
@@ -1117,7 +1117,7 @@ void SettingsSyncController::finishCycle(Token token, bool success)
     m_busy = false;
     if (m_generation.isCurrent(token)) {
         if (!success)
-            m_problem = tr("Settings could not be synchronized. Retry.");
+            m_problem = tr("Settings could not be synchronized. Try again.");
         const bool failed = !m_problem.isEmpty() || !m_nativeProblem.isEmpty() || !m_storageProblem.isEmpty();
         m_lastFailure = failed ? m_clock.elapsed() : NoFailure;
     }
@@ -1198,7 +1198,7 @@ void SettingsSyncController::persistenceFailed()
 {
     m_persistenceFailed = true;
     invalidate();
-    m_problem = tr("Settings could not be saved locally. Sync is paused; Retry after storage is available.");
+    m_problem = tr("Settings could not be saved locally. Sync is paused; try again after storage is available.");
     emit changed();
 }
 
@@ -1269,7 +1269,7 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
         } catch (const std::exception&) {
             if (!guard || !m_generation.isCurrent(token))
                 co_return;
-            m_problem = tr("Could not remove this device's audio filter backup. Retry to remove it.");
+            m_problem = tr("Could not remove this device’s audio filter backup. Try again to remove it.");
         }
         if (!guard || !m_generation.isCurrent(token))
             co_return;
@@ -1293,7 +1293,7 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
                 m_nativeKnown = true;
                 m_nativeWritable.clear();
             }
-            m_nativeProblem = tr("Service preferences are unavailable. Retry.");
+            m_nativeProblem = tr("Provider preferences are unavailable. Try again.");
         }
         if (!guard || !current(token))
             co_return;
@@ -1308,7 +1308,7 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
             if (!guard || !current(token))
                 co_return;
             m_storageOffline = offlineProblem(QString::fromUtf8(error.what()));
-            m_storageProblem = tr("Spool-specific sync is unavailable. Retry.");
+            m_storageProblem = tr("Spool-specific sync is unavailable. Try again.");
             co_return;
         }
         if (!guard || !current(token))
@@ -1324,12 +1324,13 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
             const auto code = QString::fromUtf8(error.what());
             m_storageOffline = offlineProblem(code);
             if (code == QStringLiteral("unsupported_library"))
-                m_libraryProblem = tr("Update Spool to read this account's audio chains.");
+                m_libraryProblem = tr("Update Spool to read this account’s audio chains.");
             else if (code == QStringLiteral("malformed_library"))
-                m_libraryProblem = tr("The account's audio chains are damaged. They have not been overwritten.");
+                m_libraryProblem = tr("The account’s audio chains are damaged. They have not been overwritten.");
             else
-                m_libraryProblem = m_storageOffline ? tr("Spool-specific sync is unavailable. Retry.")
-                                                    : tr("The audio chain library could not be synchronized. Retry.");
+                m_libraryProblem = m_storageOffline
+                    ? tr("Spool-specific sync is unavailable. Try again.")
+                    : tr("The audio chain library could not be synchronized. Try again.");
         }
     }
 }
@@ -1641,7 +1642,7 @@ void SettingsSyncController::publishComposition(const AudioLibrarySync::Composit
     }
     if (!composition.leftOutNames.isEmpty())
         lines.append(
-            tr("Left out to fit Spool's limits: %1.").arg(composition.leftOutNames.join(QStringLiteral(", "))));
+            tr("Left out to fit Spool’s limits: %1.").arg(composition.leftOutNames.join(QStringLiteral(", "))));
     m_settings->setAudioFilterSyncNotes(notes);
     m_libraryNotice = lines.join(QLatin1Char(' '));
 }
@@ -1838,10 +1839,10 @@ QCoro::Task<void> SettingsSyncController::libraryCycle(Token token)
             const auto code = QString::fromUtf8(failure.what());
             m_deviceDocumentProblem = code.contains(QStringLiteral("full")) || code.contains(QStringLiteral("limit"))
                     || code.contains(QStringLiteral("quota"))
-                ? tr("This account has no room for another device's output stacks (it keeps %n documents). "
+                ? tr("This account has no room for another device’s output chains (it keeps %n documents). "
                      "They stay on this device.",
                       nullptr, static_cast<int>(m_storageDocuments))
-                : tr("This device's output stacks could not be synced. They stay on this device.");
+                : tr("This device’s output chains could not be synced. They stay on this device.");
         }
     } else {
         m_deviceDocumentProblem.clear();
@@ -2044,7 +2045,7 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
     // meanwhile. The round that change asked for sends it.
     if (accountAgrees && m_requested)
         co_return;
-    throw std::runtime_error("Settings changed concurrently. Pending changes are retained; Retry to converge.");
+    throw std::runtime_error("Settings changed concurrently. Pending changes are retained; try again to converge.");
 }
 
 } // namespace Spool

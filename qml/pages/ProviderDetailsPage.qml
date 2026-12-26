@@ -213,12 +213,12 @@ FocusScope {
         const options = []
         if (watching)
             options.push({
-                             label: "Always " + watching.label,
+                             label: qsTr("Always %1").arg(watching.label),
                              mode: "always",
                              account: watching.accounts.find(row => row.running).id
                          })
         options.push({
-                         label: "Ask who's watching",
+                         label: qsTr("Ask who’s watching"),
                          mode: "ask",
                          account: source.people[0].accounts[0].id
                      })
@@ -231,7 +231,7 @@ FocusScope {
             return "Ask who's watching"
         const pinned = source.people.find(entry => entry.accounts.some(row => row.startupDefault))
         if (source.startupMode === "always" && pinned)
-            return "Always " + pinned.label
+            return qsTr("Always %1").arg(pinned.label)
         return "Whoever watched last"
     }
 
@@ -373,7 +373,7 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(14)
                 visible: root.showPeople
-                title: "Who's watching"
+                title: qsTr("Who’s watching")
             }
             Repeater {
                 id: personRepeater
@@ -529,7 +529,7 @@ FocusScope {
                     readonly property string focusKey: "remove:" + modelData.key
                     Layout.fillWidth: true
                     enabled: modelData.state !== "removing" && modelData.state !== "opening"
-                    title: "Remove " + SourceActions.personName(root.source, modelData) + " from this device…"
+                    title: qsTr("Remove %1 from this device…").arg(SourceActions.personName(root.source, modelData))
                     valueTextVisible: false
                     onClicked: {
                         root.focusControl(removePersonRow)
@@ -544,7 +544,7 @@ FocusScope {
                 Layout.fillWidth: true
                 visible: Boolean(root.installedModule && root.installedModule.removable)
                 enabled: !Store.busy[root.moduleId]
-                title: "Remove " + root.providerName + " from Spool…"
+                title: qsTr("Remove %1 from Spool…").arg(root.providerName)
                 valueTextVisible: false
                 onClicked: {
                     root.focusControl(removeProviderRow)

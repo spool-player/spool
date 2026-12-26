@@ -53,9 +53,12 @@ namespace {
     {
         static const QHash<QString, QString> messages {
             { QStringLiteral("group_missing"), QStringLiteral("That group no longer exists.") },
-            { QStringLiteral("access_denied"), QStringLiteral("This account can't play what the group is watching.") },
-            { QStringLiteral("create_denied"), QStringLiteral("The server didn't allow creating a group.") },
-            { QStringLiteral("join_denied"), QStringLiteral("The server didn't allow joining that group.") },
+            { QStringLiteral("access_denied"),
+                GroupPlaybackController::tr("This account can’t play what the group is watching.") },
+            { QStringLiteral("create_denied"),
+                GroupPlaybackController::tr("The server didn’t allow creating a group.") },
+            { QStringLiteral("join_denied"),
+                GroupPlaybackController::tr("The server didn’t allow joining that group.") },
             { QStringLiteral("disabled"), QStringLiteral("Watch together is turned off on this server.") },
         };
         return messages.value(code, QStringLiteral("Watch together: %1").arg(code));

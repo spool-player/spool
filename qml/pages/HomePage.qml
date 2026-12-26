@@ -27,8 +27,8 @@ FocusScope {
         return account.enabled && (account.needsSignIn || (!pendingContent && account.connectionState === "failed" &&
                                                            !homeRows.retryAccounts.has(account.id)))
     }).map(account => {
-        const problem = account.errorText || (account.needsSignIn ? "Sign in again to use this profile." :
-                                                                    "Couldn't reach this server.")
+        const problem = account.errorText || (account.needsSignIn ? "Sign in again to use this profile." : qsTr(
+                                                                        "Couldn’t reach this server."))
         return String(account.detail || account.providerName) + ": " + problem
     }).join("\n")
     // An all-hidden library row has management controls instead of cards.
@@ -61,14 +61,14 @@ FocusScope {
     }
     readonly property var resumeSection: ({
                                               "key": "resumeItems",
-                                              "title": "Continue Watching",
+                                              "title": qsTr("Continue watching"),
                                               "model": Home.resumeItems,
                                               "kind": "landscape",
                                               "reserveWhileLoading": true
                                           })
     readonly property var nextUpSection: ({
                                               "key": "nextUpItems",
-                                              "title": "Next Up",
+                                              "title": qsTr("Next Up"),
                                               "model": Home.nextUpItems,
                                               "kind": "landscape",
                                               "reserveWhileLoading": latestRows.some(row => row.collectionType
@@ -78,7 +78,7 @@ FocusScope {
     // What is airing now across every account with Live TV.
     readonly property var onNowSection: ({
                                              "key": "onNow",
-                                             "title": qsTr("On Now"),
+                                             "title": qsTr("On now"),
                                              "model": LiveTv.onNow,
                                              "kind": "landscape",
                                              "enabled": ProviderCapabilities.liveTv
@@ -105,7 +105,7 @@ FocusScope {
         for (const row of latestRows) {
             sections.push({
                               "key": "latestLibrary:" + String(row.libraryId),
-                              "title": row && row.title ? row.title : "Recently Added",
+                              "title": row && row.title ? row.title : qsTr("Recently added"),
                               "model": row && row.model ? row.model : null,
                               "kind": row && row.kind ? row.kind : "poster",
                               "enabled": !hiddenLibraryIds.has(row.libraryId),
@@ -347,7 +347,7 @@ FocusScope {
             ActionButton {
                 id: allProvidersButton
                 visible: Home.providerScopeMessage.length > 0
-                text: "Show all"
+                text: qsTr("See all")
                 onClicked: Home.showAllProviders()
             }
         }

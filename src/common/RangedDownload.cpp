@@ -205,7 +205,7 @@ bool RangedDownload::check(Lane *lane)
         if (m_total < 0 && !setTotal(length.toLongLong()))
             return false;
         if (length.toLongLong() != m_total) {
-            fail(QStringLiteral("The server's file is not the expected size."));
+            fail(tr("The server’s file is not the expected size."));
             return false;
         }
     }
@@ -364,7 +364,7 @@ void RangedDownload::restartWhole()
 bool RangedDownload::setTotal(qint64 total)
 {
     if (m_expected >= 0 && total != m_expected) {
-        fail(QStringLiteral("The server's file is not the expected size."));
+        fail(tr("The server’s file is not the expected size."));
         return false;
     }
     m_total = total;

@@ -633,7 +633,7 @@ KeyRouter {
             // A sign-in asked for by a Play that failed goes on with it.
             App.playAfterSignIn(accountId, true)
             if (account)
-                toast.show("Signed in" + (account.detail ? " to " + account.detail : ""))
+                toast.show(account.detail ? qsTr("Signed in to %1").arg(account.detail) : qsTr("Signed in"))
         }
         function onComponentRequested(context) {
             root.providerOverlay = context
@@ -649,7 +649,7 @@ KeyRouter {
             root.providerReviewId = id
         }
         function onUpdateWaiting(id, name) {
-            toast.show(name + " will update when playback ends.")
+            toast.show(qsTr("%1 will update when playback ends.").arg(name))
         }
     }
 
@@ -2180,25 +2180,25 @@ KeyRouter {
                     if (kind === "lan")
                         return "Search local network?"
                     if (kind === "domain")
-                        return "Allow " + String(root.networkConsent.domain || "") + " and its servers?"
-                    return "Allow provider connection?"
+                        return qsTr("Allow %1 and its servers?").arg(String(root.networkConsent.domain || ""))
+                    return qsTr("Allow provider connection?")
                 }
                 message: {
                     const consent = root.networkConsent
                     const owner = String(consent.provider || "") + (consent.account ? " — " + consent.account : "")
                     if (consent.kind === "lan")
-                        return owner + " wants to search nearby private networks for servers.\n\n"
-                                + "This sends bounded, unauthenticated HTTP requests. It does not sign in "
-                                + "or allow authenticated connections to discovered servers."
+                        return qsTr(
+                                    "%1 wants to search nearby private networks for servers.\n\nThis sends bounded, unauthenticated HTTP requests. It does not sign in or allow authenticated connections to discovered servers.").arg(
+                                    owner)
                     if (consent.kind === "domain")
-                        return owner + " wants permission to connect to " + String(consent.domain || "")
-                                + " and every server under it, over HTTPS, for this account.\n\n"
-                                + "Allow only if you trust this destination."
-                    return owner + " wants permission to connect to this exact origin:\n\n" + String(consent.origin
-                                                                                                     || "") + "\n\n" + (
-                                consent.unencrypted
-                                ? "This connection is unencrypted. Other people on the network may be able to read or change its traffic.\n\n" :
-                                  "") + "Allow only if you trust this destination."
+                        return qsTr(
+                                    "%1 wants permission to connect to %2 and every server under it, over HTTPS, for this account.\n\nAllow only if you trust this destination.").arg(
+                                    owner).arg(String(consent.domain || ""))
+                    return consent.unencrypted ? qsTr(
+                                                     "%1 wants permission to connect to this exact origin:\n\n%2\n\nThis connection is unencrypted. Other people on the network may be able to read or change its traffic.\n\nAllow only if you trust this destination.").arg(
+                                                     owner).arg(String(consent.origin || "")) : qsTr(
+                                                     "%1 wants permission to connect to this exact origin:\n\n%2\n\nAllow only if you trust this destination.").arg(
+                                                     owner).arg(String(consent.origin || ""))
                 }
                 confirmText: root.networkConsent.kind === "lan" ? "Search" : "Allow"
                 onAccepted: root.resolveNetworkConsent(true)

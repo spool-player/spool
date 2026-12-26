@@ -305,7 +305,7 @@ FocusScope {
             parts.push(String(year))
         const director = String(currentQueueItem.director || "").trim()
         if (director.length > 0)
-            parts.push("Directed by " + director)
+            parts.push(qsTr("Directed by %1").arg(director))
         return parts.join(" · ")
     }
     readonly property bool showEpisodeTitle: episodeQueue && !Boolean(currentQueueItem.genericEpisodeTitle) && String(
@@ -476,7 +476,7 @@ FocusScope {
         if (App.playbackAlternates.length > 1)
             values.push({
                             "action": "source",
-                            "label": "Source"
+                            "label": qsTr("Account")
                         })
         values.push({
                         "action": "repeat",
@@ -898,7 +898,7 @@ FocusScope {
         if (menuKind === "quality")
             return "Quality"
         if (menuKind === "source")
-            return "Source"
+            return qsTr("Account")
         if (menuKind === "repeat")
             return "Repeat"
         if (menuKind === "sleep")
@@ -952,7 +952,7 @@ FocusScope {
         // Playback speed is the one row a SyncPlay group takes away; repeat
         // there sets the group's own repeat mode.
         if (action === "speed" && syncPlayActive)
-            return "Disabled by Watch together"
+            return qsTr("Unavailable in Watch together")
         if (action === "volume")
             return qsTr("App volume")
         if (action === "mute")
@@ -963,7 +963,7 @@ FocusScope {
             return playQueue && playQueue.shuffled ? qsTr("On") : qsTr("Off")
         if (action === "sleep" || (menuKind === "sleep" && index === 0 && App.sleepTimerMode !== "off")) {
             if (syncPlayActive)
-                return "Unavailable in Watch together"
+                return qsTr("Unavailable in Watch together")
             if (App.sleepTimerMode === "afterCurrent")
                 return qsTr("End of this item")
             if (App.sleepTimerMode === "timed")

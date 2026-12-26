@@ -653,7 +653,7 @@ TestCase {
         open({
                  startup: true
              })
-        compare(control("accountsTitle").text, "Who's watching?")
+        compare(control("accountsTitle").text, "Who’s watching?")
         compare(focusedKey(), "person:a2")
         screenshot.save(testCase, page, "startup-tv")
         verify(control("sourceCard:set-a2").mapToItem(page, 0, 0).y < control("sourceCard:set-a1").mapToItem(page, 0,

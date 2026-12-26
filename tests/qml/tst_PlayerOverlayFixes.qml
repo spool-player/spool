@@ -2604,7 +2604,7 @@ TestCase {
             verify(waitForPolish(overlay.Window.window))
             verify(!retryBtn.visible, "Try again button must hide during automatic retry")
             verify(retryingLbl && retryingLbl.visible, "Trying again... label must show during automatic retry")
-            compare(retryingLbl.text, "Trying again...")
+            compare(retryingLbl.text, "Trying again…")
             overlay.activate()
             compare(app.retryCalls, 2, "activating while auto-retrying must not double-retry")
 

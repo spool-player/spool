@@ -129,7 +129,7 @@ void SearchController::start(bool retry)
         if (!expired.isEmpty())
             messages.append(QStringLiteral("Sign in again to %1").arg(expired.join(QStringLiteral(", "))));
         if (!messages.isEmpty() && !results.partial && (m_grid ? m_grid->count() : resultCount()))
-            messages.append(QStringLiteral("Showing results from your other sources."));
+            messages.append(tr("Showing results from your other accounts."));
         m_warning = messages.join(QStringLiteral(". "));
         m_needsSignIn = !expired.isEmpty();
         m_needsAccounts = m_needsSignIn || !results.stopped.isEmpty();

@@ -269,7 +269,7 @@ void credentialSaveFailureSurfacesError()
     int accountsChangedCount = 0;
     QObject::connect(&registry, &ProviderRegistry::accountsChanged, &registry, [&] { ++accountsChangedCount; });
     const QString alice = signIn(registry, QStringLiteral("alice"), QStringLiteral("server-1"));
-    const QString expectedError = QStringLiteral("Spool couldn't save this sign-in to the system credential store.");
+    const QString expectedError = QStringLiteral("Spool couldn’t save this sign-in to the system credential store.");
     waitUntil([&] { return row(registry, alice).value(QStringLiteral("errorText")).toString() == expectedError; },
         "a failing credential save surfaces an account error");
     require(registry.sourceRunning(alice) && accountsChangedCount > 0 && CredentialStore::load(alice).isEmpty(),
@@ -706,9 +706,9 @@ export function createSource(config, sourceHost) {
     require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), {}, 10)).isEmpty(), "latest fails");
     QVariantMap failing = issueOf(registry, bob, QStringLiteral("libraries_failing"));
     require(failing.value(QStringLiteral("severity")) == QStringLiteral("warning")
-            && failing.value(QStringLiteral("summary")) == QStringLiteral("Some of this library isn't loading.")
+            && failing.value(QStringLiteral("summary")) == QStringLiteral("Some of this library isn’t loading.")
             && failing.value(QStringLiteral("details")).toStringList()
-                == QStringList { QStringLiteral("Libraries: the server couldn't find it."),
+                == QStringList { QStringLiteral("Libraries: the server couldn’t find it."),
                     QStringLiteral("Recently added: the server took too long.") }
             && failing.value(QStringLiteral("action")) == QStringLiteral("retry"),
         "each failing operation is named in plain words");
@@ -776,7 +776,7 @@ export function createSource(config, sourceHost) {
         registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("forbidden") } }));
     require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries forbidden");
     require(issueOf(registry, bob, QStringLiteral("libraries_failing")).value(QStringLiteral("details")).toStringList()
-            == QStringList { QStringLiteral("Libraries: this profile isn't allowed to see it.") },
+            == QStringList { QStringLiteral("Libraries: this profile isn’t allowed to see it.") },
         "forbidden uses the shared permission classification in library health");
     QCoro::waitFor(registry.callSource(
         bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("too_many_requests") } }));

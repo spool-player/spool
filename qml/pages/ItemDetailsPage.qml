@@ -1837,7 +1837,7 @@ FocusScope {
         const total = runtimeText(item.runtimeTicks)
         if (watched.length <= 0)
             return ""
-        return total.length > 0 ? watched + " of " + total : watched
+        return total.length > 0 ? qsTr("%1 of %2").arg(watched).arg(total) : watched
     }
 
     function twoDigit(value) {
@@ -1860,7 +1860,7 @@ FocusScope {
         if (typeText === "Season" && item.title)
             return item.title
         const season = Number(item.seasonNumber || 0)
-        return season > 0 ? "Season " + season : "Season"
+        return season > 0 ? qsTr("Season %1").arg(season) : qsTr("Season")
     }
 
     function contextRowTitle() {
@@ -1872,7 +1872,9 @@ FocusScope {
             return "Tracks"
         if (typeText === "Season")
             return "Episodes"
-        return seasonTitleText !== "Season" ? "More from " + seasonTitleText : "More from this season"
+        return seasonTitleText !== qsTr("Season") ? qsTr("More from %1").arg(seasonTitleText) : qsTr(
+                                                        "More from this season")
+
     }
 
     function yearFromDate(value) {
@@ -2366,7 +2368,7 @@ FocusScope {
                                 id: lookupOtherAction
                                 objectName: "detailLookupOtherSource"
                                 iconName: starting ? "" : "play_arrow"
-                                label: "Play from " + String(root.otherSource.name || "")
+                                label: qsTr("Play from %1").arg(String(root.otherSource.name || ""))
                                 primary: true
                                 visible: root.lookupOnly && String(root.otherSource.itemId || "").length > 0
                                 enabledButton: visible && !App.busy
@@ -2446,7 +2448,8 @@ FocusScope {
                             objectName: "detailSourceAction"
                             iconName: starting ? "" : "dns"
                             starting: root.playStarting && root.pressedAction === sourceAction
-                            label: root.sourceEntries.length > 0 ? "Play from " + root.sourceEntries[0].label : ""
+                            label: root.sourceEntries.length > 0 ? qsTr("Play from %1").arg(
+                                                                       root.sourceEntries[0].label) : ""
                             visible: root.chooseSource && root.showPrimaryAction
                             enabledButton: visible && !App.busy
                             onActivated: root.openSourcePicker(false, sourceAction)
@@ -2743,9 +2746,9 @@ FocusScope {
                         enabledRow: !root.albumDetail && root.showContextRow
                         reserveWhenEmpty: !root.albumDetail && root.reserveContextRow
                         loading: !root.albumDetail && root.reserveContextRow
-                        emptyText: root.typeText === "Series" ? "Loading seasons..." : (root.typeText === "BoxSet"
-                                                                                        ? "Loading collection..." :
-                                                                                          "Loading episodes...")
+                        emptyText: root.typeText === "Series" ? qsTr("Loading seasons…") : (root.typeText === "BoxSet"
+                                                                                            ? "Loading collection..." :
+                                                                                              "Loading episodes...")
                         useSeriesPoster: root.typeText === "Series"
                         preferEpisodeTitle: !root.contextPosterCards
                         onCurrentIndexChanged: {
@@ -2926,7 +2929,7 @@ FocusScope {
                                 width: parent.width
                                 y: tracksHeader.height + tracksColumn.gap
                                 visible: root.contextCount === 0 && root.reserveContextRow
-                                text: "Loading tracks..."
+                                text: qsTr("Loading tracks…")
                                 color: Theme.textMuted
                                 font.pixelSize: Metrics.bodySizePx
                             }
@@ -2999,7 +3002,7 @@ FocusScope {
                         anchors.leftMargin: root.contentMargin
                         anchors.rightMargin: root.contentMargin
                         y: detailRowsArea.peopleY
-                        title: "Cast & Crew"
+                        title: qsTr("Cast & crew")
                         model: root.people
                         shell: root.shell
                         cardKind: "person"
@@ -3071,7 +3074,7 @@ FocusScope {
                         anchors.leftMargin: root.contentMargin
                         anchors.rightMargin: root.contentMargin
                         y: detailRowsArea.similarY
-                        title: "More Like This"
+                        title: qsTr("More like this")
                         model: Content.detailSimilarItems
                         shell: root.shell
                         cardWidth: root.typeText === "Episode" ? root.rowLandscapeWidth : root.rowPosterWidth
@@ -3191,7 +3194,7 @@ FocusScope {
                     id: collectionEditorOption
                     visible: root.canEditCollection
                     iconName: "edit"
-                    label: "Manage entries"
+                    label: qsTr("Manage items")
                     onActivated: root.openCollectionEditor()
                 }
                 MenuOption {
@@ -3245,7 +3248,7 @@ FocusScope {
                         required property var modelData
                         externalUrl: String(modelData.url || "")
                         iconName: "open_in_new"
-                        label: "Open in " + String(modelData.name || "")
+                        label: qsTr("Open in %1").arg(String(modelData.name || ""))
                         onActivated: root.openExternalUrl(externalUrl)
                     }
                 }

@@ -100,7 +100,7 @@ Rectangle {
 
                 AppText {
                     Layout.fillWidth: true
-                    text: qsTr("Up Next")
+                    text: qsTr("Next Up")
                     color: Theme.textSecondary
                     font.pixelSize: root.dp(14)
                     font.weight: Font.DemiBold
@@ -160,14 +160,14 @@ Rectangle {
                 objectName: "upNextPlayNow"
                 index: 0
                 primary: true
-                text: qsTr("Play Now")
+                text: qsTr("Play now")
                 onClicked: root.playNowRequested()
             }
             UpNextAction {
                 objectName: "upNextWatchCredits"
                 index: 1
                 visible: root.hasCredits
-                text: qsTr("Watch Credits")
+                text: qsTr("Watch credits")
                 onClicked: root.watchCreditsRequested()
             }
             UpNextAction {

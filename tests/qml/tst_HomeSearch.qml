@@ -337,7 +337,8 @@ TestCase {
 
         Search.search("empty")
         tryCompare(Search, "resultCount", 0)
-        tryVerify(() => findItem(page, item => item.visible && item.text === "No Results") !== null)
+        tryVerify(() => findItem(page, item => item.visible && item.text
+                                               === "No matches. Try fewer words or another spelling.") !== null)
         tryCompare(stack, "activeFocus", false)
         Search.clear()
         verify(page.routeKey(Qt.Key_Down, "press", false))

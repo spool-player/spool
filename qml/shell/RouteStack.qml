@@ -519,7 +519,7 @@ FocusScope {
                 ActionButton {
                     id: retryButton
                     objectName: "routeRetryButton"
-                    text: qsTr("Retry")
+                    text: qsTr("Try again")
                     kind: "primary"
                     onClicked: root.retryLoad()
                 }

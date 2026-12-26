@@ -726,7 +726,7 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
             m_queue.begin(), m_queue.end(), [&](const QVariant& row) { return row.toMap().value("entryId") == entry; });
         if (m_queueBusy || found == m_queue.end()
             || ((name == "queueRemove" || name == "queueMove") && m_target.value("queueEditing") == "none")) {
-            setProblem(tr("Refresh the queue before changing that entry."));
+            setProblem(tr("Refresh the queue before changing that item."));
             co_return false;
         }
         if (name == "queueMove") {
@@ -742,7 +742,7 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
                 = predecessor < 0 ? QVariant::fromValue(nullptr) : m_queue.at(predecessor).toMap().value("entryId");
             if (!value.contains("afterEntryId")
                 || (after.isNull() ? !value.value("afterEntryId").isNull() : value.value("afterEntryId") != after)) {
-                setProblem(tr("The queue changed. Refresh it before moving this entry."));
+                setProblem(tr("The queue changed. Refresh it before moving this item."));
                 co_return false;
             }
         }
@@ -789,7 +789,7 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
             failTarget(selected, tr("The target is unavailable. Playback remains on its current device."));
         } else {
             setProblem(QString::fromUtf8(error.what()).contains("mixed_source_queue")
-                    ? tr("A remote queue can only contain media from the selected target's account.")
+                    ? tr("A remote queue can only contain media from the selected target’s account.")
                     : tr("The remote command could not be confirmed. Refresh before trying again."));
             requestState();
             if (m_queueVisible && (name.startsWith("queue") || name == "play"))
@@ -858,7 +858,7 @@ QCoro::Task<bool> RemoteTargetsController::play(
     // a caller may otherwise perform after dispatch.
     for (const auto& id : ids)
         if (m_hub->accountOf(id) != selected.accountId) {
-            setProblem(tr("A remote queue can only contain media from the selected target's account."));
+            setProblem(tr("A remote queue can only contain media from the selected target’s account."));
             co_return false;
         }
     QVariantMap value { { "action", "play" }, { "itemIds", ids }, { "index", index }, { "positionTicks", position },
@@ -900,7 +900,7 @@ void RemoteTargetsController::requestQueuePage(bool reset)
             if (!isCurrent(selected) || generation != m_queueGeneration)
                 return;
             clearQueue();
-            setProblem(tr("The remote queue could not be refreshed. Retry before changing an entry."));
+            setProblem(tr("The remote queue could not be refreshed. Try again before changing an item."));
         },
         "remote target queue");
 }

@@ -400,7 +400,7 @@ QVariantList HomeModelController::latestLibraryRows() const
             { QStringLiteral("rowIndex"), static_cast<int>(row) },
             { QStringLiteral("title"),
                 section.library.homeOnly ? section.library.name
-                                         : QStringLiteral("Recently Added in %1").arg(section.library.name) },
+                                         : tr("Recently added in %1").arg(section.library.name) },
             { QStringLiteral("homeOnly"), section.library.homeOnly },
             { QStringLiteral("libraryName"), section.library.name },
             { QStringLiteral("libraryId"), section.library.id },

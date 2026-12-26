@@ -779,7 +779,7 @@ export function createSource(config, sourceHost) {
         waitUntil([&] { return field(reachable, "state") == "complete"; },
             "one title that cannot be reached does not hold the others for ever");
         waitUntil([&] { return field(unreachable, "state") == "failed"; }, "and fails in the end");
-        require(field(unreachable, "error") == "Connection lost. Retry to carry on.", "with its reason");
+        require(field(unreachable, "error") == "Connection lost. Try again to carry on.", "with its reason");
         downloads.remove(field(reachable, "id").toString());
         downloads.remove(field(unreachable, "id").toString());
 

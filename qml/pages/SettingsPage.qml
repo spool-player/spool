@@ -369,7 +369,7 @@ FocusScope {
         rowMap["action/settingsSync"] = {
             "key": "action/settingsSync",
             "categoryId": "sources",
-            "group": "Sources",
+            "group": "Accounts",
             "title": qsTr("Settings sync"),
             "description": "",
             "type": "action",
@@ -605,8 +605,8 @@ FocusScope {
         if (row.key === "artwork/downloads" && Art.downloadStatus.length > 0)
             return row.description + qsTr(" · Now ") + Art.downloadStatus
         if (row.key === "action/downloads")
-            return Downloads.jobs.length ? qsTr("%n downloads · Play saved files offline", "", Downloads.jobs.length) :
-                                           qsTr("Manage downloads and play saved files offline")
+            return Downloads.jobs.length ? qsTr("%n downloads · Play downloads offline", "", Downloads.jobs.length) :
+                                           qsTr("Manage downloads and play them offline")
         if (row.key === "action/downloadDestination" || row.key === "action/mobileDownloadDestination")
             return Downloads.destination + qsTr(" · Applies only to new downloads")
         if (row.key === "home/hiddenProviderIds")

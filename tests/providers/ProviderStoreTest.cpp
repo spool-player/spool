@@ -416,7 +416,7 @@ SPOOL_TEST_MAIN("provider-store")
         store.install(QStringLiteral("fixture.bad"));
         waitUntil([&] { return !problems.isEmpty(); }, "a mismatching download is reported");
         require(
-            problems.last().contains(QStringLiteral("didn't match")) && !registry.module(QStringLiteral("fixture.bad")),
+            problems.last().contains(QStringLiteral("didn’t match")) && !registry.module(QStringLiteral("fixture.bad")),
             "a download whose digest or identity differs is never installed");
 
         require(store.transfers().isEmpty(), "failed validation closes the progress popup too");
@@ -1729,7 +1729,7 @@ SPOOL_TEST_MAIN("provider-store")
             etags.insert(index, tag);
             const QVariantMap failed = info(store, gate);
             const QVariantMap answered = info(store, cadence);
-            require(failed.value("checkError") == QStringLiteral("Couldn't reach the provider store")
+            require(failed.value("checkError") == QStringLiteral("Couldn’t reach the provider store")
                     && failed.value("checkedAt").toLongLong() == 0,
                 "the community provider says its store did not answer");
             require(answered.value("checkError").toString().isEmpty() && answered.value("checkedAt").toLongLong() > 0

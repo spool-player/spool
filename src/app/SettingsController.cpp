@@ -525,7 +525,7 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
     if (storedValues.isEmpty()) {
         if (!std::exchange(m_localReadFailed, true))
             emit errorOccurred(
-                tr("Spool couldn't read your settings. Changes won't be saved. Restart Spool to try again."));
+                tr("Spool couldn’t read your settings. Changes won’t be saved. Restart Spool to try again."));
         return;
     }
     m_localReadFailed = false;
@@ -622,8 +622,8 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
     }
     if (!alreadyReported && !m_unreadableSettings.isEmpty())
         emit errorOccurred(m_unreadableSettings.contains(QLatin1String(AudioFilters::ProfileKey))
-                ? tr("Spool couldn't read your saved audio chains. They're unchanged and editing is off this session.")
-                : tr("Spool couldn't read some settings. Your saved values are kept until you change them."));
+                ? tr("Spool couldn’t read your saved audio chains. They’re unchanged and editing is off this session.")
+                : tr("Spool couldn’t read some settings. Your saved values are kept until you change them."));
     bool tooltipCountValid = false;
     const int tooltipSessions
         = storedValues.value(QString::fromLatin1(kPlayerControlTooltipSessionsKey)).toInt(&tooltipCountValid);
@@ -1237,7 +1237,7 @@ AudioFilters::Stack& SettingsController::editableAudioFilterStack(
 QString SettingsController::commitAudioFilters(const AudioFilters::Profile& profile)
 {
     if (!settingReadable(QLatin1String(AudioFilters::ProfileKey)))
-        return tr("Your saved audio chains couldn't be read. Changes can't be saved.");
+        return tr("Your saved audio chains couldn’t be read. Changes can’t be saved.");
     const QString error = AudioFilters::validateProfile(profile);
     if (error.isEmpty())
         setValue(QLatin1String(AudioFilters::ProfileKey), AudioFilters::encodeProfile(profile));

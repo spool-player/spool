@@ -106,7 +106,8 @@ FocusScope {
             if (entry && root.errorOf(entry).length === 0) {
                 const source = root.sourceByKey(entry.set)
                 const active = source ? source.people.find(person => person.state === "watching") : null
-                root.notice = active ? "Nothing changed. " + active.label + " is still watching." : "Nothing changed."
+                root.notice = active ? qsTr("Nothing changed. %1 is still watching.").arg(active.label) : qsTr(
+                                           "Nothing changed.")
             }
         }
     }
@@ -601,7 +602,8 @@ FocusScope {
                 objectName: "accountsTitle"
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(8)
-                text: root.onboardingId.length > 0 ? "Signing in…" : root.startupMode ? "Who's watching?" : "Accounts"
+                text: root.onboardingId.length > 0 ? qsTr("Signing in…") : root.startupMode ? qsTr("Who’s watching?") :
+                                                                                              qsTr("Accounts")
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
                 horizontalAlignment: Text.AlignHCenter
@@ -641,7 +643,7 @@ FocusScope {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.maximumWidth: content.width
                     kind: "secondary"
-                    text: "Remove " + modelData.label + "…"
+                    text: qsTr("Remove %1…").arg(modelData.label)
                     onActiveFocusChanged: if (activeFocus)
                                               root.lastFocus = focusKey
                     onClicked: root.removingPerson = {
@@ -753,12 +755,15 @@ FocusScope {
         sourceComponent: ConfirmationDialog {
             readonly property var source: root.sourceByKey(root.onboardingPerson.set)
             title: "When Spool starts"
-            message: "Use " + root.onboardingPerson.label + (source && source.title !== root.onboardingPerson.label
-                                                             ? " on " + source.title : "")
-                     + " every time, or choose a profile at startup? You can change this here later."
+            message: source && source.title !== root.onboardingPerson.label ? qsTr(
+                                                                                  "Use %1 on %2 every time, or choose a profile at startup? You can change this here later.").arg(
+                                                                                  root.onboardingPerson.label).arg(
+                                                                                  source.title) : qsTr(
+                                                                                  "Use %1 every time, or choose a profile at startup? You can change this here later.").arg(
+                                                                                  root.onboardingPerson.label)
             cancelText: "Not now"
             alternativeText: "Choose a profile at startup"
-            confirmText: "Always use " + root.onboardingPerson.label
+            confirmText: qsTr("Always use %1").arg(root.onboardingPerson.label)
             focusConfirm: true
             onAccepted: root.answerOnboarding("always")
             onAlternativeChosen: root.answerOnboarding("ask")

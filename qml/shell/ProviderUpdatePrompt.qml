@@ -60,7 +60,7 @@ FocusScope {
         const list = entries.map(entry => String(entry.name || entry.id))
         if (list.length <= 1)
             return list.join("")
-        return list.slice(0, -1).join(", ") + " and " + list[list.length - 1]
+        return qsTr("%1 and %2").arg(list.slice(0, -1).join(", ")).arg(list[list.length - 1])
     }
 
     function title() {
@@ -71,10 +71,10 @@ FocusScope {
 
     function detail() {
         if (review)
-            return "Version " + review.version + " can do more than before."
+            return qsTr("Version %1 can do more than before.").arg(review.version)
         if (offered.length === 1)
-            return offered[0].notes ? "Version " + offered[0].version + ". What's new: " + offered[0].notes :
-                                      "Version " + offered[0].version
+            return offered[0].notes ? qsTr("Version %1. What’s new: %2").arg(offered[0].version).arg(offered[0].notes) :
+                                      qsTr("Version %1").arg(offered[0].version)
         return ""
     }
 

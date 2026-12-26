@@ -581,7 +581,7 @@ FocusScope {
             height: width
             iconName: "chevron_left"
             chromeless: true
-            accessibleName: "Scroll " + root.title + " left"
+            accessibleName: qsTr("Scroll %1 left").arg(root.title)
             enabled: root.currentIndex > 0
             opacity: enabled ? 1 : 0.35
             onClicked: root.pageBy(-1)
@@ -592,7 +592,7 @@ FocusScope {
             height: width
             iconName: "chevron_right"
             chromeless: true
-            accessibleName: "Scroll " + root.title + " right"
+            accessibleName: qsTr("Scroll %1 right").arg(root.title)
             enabled: root.currentIndex < root.maxIndex
             opacity: enabled ? 1 : 0.35
             onClicked: root.pageBy(1)
@@ -642,7 +642,7 @@ FocusScope {
             text: "Done"
             iconName: "check"
             Accessible.role: Accessible.Button
-            Accessible.name: "Done moving " + root.title
+            Accessible.name: qsTr("Done moving %1").arg(root.title)
             Accessible.onPressAction: {
                 root.finishMove()
                 root.focusList()

@@ -750,7 +750,7 @@ FocusScope {
                 kind: "secondary"
                 Layout.fillWidth: true
                 visible: root.step === "account" && !!root.codeLabel && root.server[root.codeAvailableField] === false
-                text: "Retry " + root.codeLabel + " availability"
+                text: qsTr("Check %1 availability again").arg(root.codeLabel)
                 enabled: !root.busy
                 onClicked: root.retryAvailability()
             }
@@ -777,7 +777,7 @@ FocusScope {
                 kind: "secondary"
                 Layout.fillWidth: true
                 visible: root.step === "account" && !!root.codeLabel && root.server[root.codeEnabledField] === true
-                text: root.code ? "Cancel " + root.codeLabel : "Use " + root.codeLabel
+                text: root.code ? qsTr("Cancel %1").arg(root.codeLabel) : qsTr("Use %1").arg(root.codeLabel)
                 iconName: root.code ? "close" : "bolt"
                 enabled: !root.busy
                 onClicked: root.code ? root.cancelCode() : root.startCode()

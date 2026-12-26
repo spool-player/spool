@@ -127,7 +127,7 @@ QVariantList FilterCatalog::decode(const QByteArray& json, QString& error)
         chains.append(entry);
     }
     if (skipped)
-        error = tr("Skipped %n catalog chain(s) this version of Spool cannot use.", nullptr, static_cast<int>(skipped));
+        error = tr("Skipped %n catalog chains this version of Spool cannot use.", nullptr, static_cast<int>(skipped));
     return chains;
 }
 

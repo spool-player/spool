@@ -260,7 +260,7 @@ FocusScope {
             }
             AppText {
                 Layout.fillWidth: true
-                text: CollectionEditing.title || "Collection entries"
+                text: CollectionEditing.title || qsTr("Collection items")
                 font.pixelSize: Metrics.titleSizePx
                 elide: Text.ElideRight
             }
@@ -276,12 +276,12 @@ FocusScope {
                 if (CollectionEditing.busy)
                     return qsTr("Loading…")
                 if (CollectionEditing.entries.length === 0)
-                    return qsTr("No entries.")
+                    return qsTr("Nothing in this collection yet. Add items from an item’s menu.")
                 if (CollectionEditing.movable)
-                    return Metrics.coarsePointer ? qsTr("Drag a handle to move an entry.") : qsTr(
+                    return Metrics.coarsePointer ? qsTr("Drag a handle to move an item.") : qsTr(
                                                        "OK to move. Right for actions.")
-                return Metrics.coarsePointer ? qsTr("Tap an entry to select it.") : qsTr(
-                                                   "Use Up and Down to select an entry, and Right to choose its actions.")
+                return Metrics.coarsePointer ? qsTr("Tap an item to select it.") : qsTr(
+                                                   "Use Up and Down to select an item, and Right to choose its actions.")
             }
             color: Theme.textSecondary
             font.pixelSize: Metrics.bodySizePx
@@ -353,7 +353,7 @@ FocusScope {
                 width: list.width
                 visible: CollectionEditing.hasMore
                 height: visible ? Math.max(Metrics.touchTargetPx, Metrics.scaled(46)) : 0
-                label: CollectionEditing.busy ? "Loading…" : "Load more entries"
+                label: CollectionEditing.busy ? qsTr("Loading…") : qsTr("Load more items")
                 iconName: "expand_more"
                 actionable: !root.holdsBack && !CollectionEditing.busy
                 onActivated: CollectionEditing.requestNextPage()

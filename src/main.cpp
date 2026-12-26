@@ -1177,7 +1177,9 @@ int main(int argc, char **argv)
         const QString databasePath = Spool::persistentDataRoot() + QStringLiteral("/cache.sqlite");
         if (!database.initialize(databasePath)) {
             databaseInitFailed = true;
-            databaseInitError = QStringLiteral("Could not open the application database");
+            databaseInitError = QCoreApplication::translate("AppController",
+                "Spool couldn’t open its storage. Restart Spool; if it keeps failing, check free space and folder "
+                "permissions.");
         }
     }
 

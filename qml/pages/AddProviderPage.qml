@@ -301,8 +301,8 @@ FocusScope {
                 objectName: "addProviderSubtitle"
                 Layout.fillWidth: true
                 text: root.keptNotice ? root.keptNotice : root.firstAccount ? qsTr(
-                                                                                  "Where's your media? Choose the service it's on and sign in.") :
-                                                                              qsTr("Choose a service and sign in. You can add as many as you like.")
+                                                                                  "Where’s your media? Choose the provider it’s on and sign in.") :
+                                                                              qsTr("Choose a provider and sign in. You can add as many as you like.")
                 color: Theme.textSecondary
                 font.pixelSize: Metrics.scaled(20)
                 wrapMode: Text.WordWrap

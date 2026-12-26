@@ -46,14 +46,14 @@ FocusScope {
         const places = [
                   {
                       "key": "resume",
-                      "title": "Continue Watching",
+                      "title": qsTr("Continue watching"),
                       "icon": "play_circle",
                       "model": Home.resumeItems,
                       "kind": "landscape"
                   },
                   {
                       "key": "nextUp",
-                      "title": "Next Up",
+                      "title": qsTr("Next Up"),
                       "icon": "skip_next",
                       "model": Home.nextUpItems,
                       "kind": "landscape"
@@ -66,7 +66,7 @@ FocusScope {
                 continue
             places.push({
                             "key": "latest" + index,
-                            "title": String(row.title || "Recently Added"),
+                            "title": String(row.title || qsTr("Recently added")),
                             "icon": "video_library",
                             "model": row.model,
                             "kind": String(row.kind || "poster") === "landscape" ? "landscape" : "poster"

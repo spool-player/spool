@@ -3,6 +3,7 @@
 #include "common/UserErrorFormatter.h"
 #include "provider/ProviderIssue.h"
 
+#include <QCoreApplication>
 #include <QRegularExpression>
 
 namespace Spool::PlayProblem {
@@ -47,9 +48,11 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
             return fromIssue(issue);
     }
 
-    const QString source = account.sourceName.isEmpty() ? QStringLiteral("This source") : account.sourceName;
+    const QString source = account.sourceName.isEmpty() ? QCoreApplication::translate("PlayProblem", "This account")
+                                                        : account.sourceName;
     if (code == QLatin1String("nothing_to_play")) {
-        Reason reason = own(code, QStringLiteral("%1 has nothing it can play for this title.").arg(source));
+        Reason reason = own(
+            code, QCoreApplication::translate("PlayProblem", "%1 has nothing it can play for this item.").arg(source));
         // The account's own note usually says what to change.
         for (const QVariant& value : account.issues) {
             const QVariantMap issue = value.toMap();
@@ -67,8 +70,10 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
         return reason;
     }
     if (code == QLatin1String("mixed_source_queue"))
-        return own(
-            code, QStringLiteral("The group plays from another server, so %1 can't play this for it.").arg(source));
+        return own(code,
+            QCoreApplication::translate(
+                "PlayProblem", "The group plays from another server, so %1 can’t play this for it.")
+                .arg(source));
     if (code == QLatin1String("setup_required"))
         return own(code, QStringLiteral("%1 needs more setup before it can play this.").arg(source), {},
             account.hasSettings ? QStringLiteral("settings") : QString());
@@ -89,9 +94,10 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
     case Family::Permission:
         // Signing in again cannot grant access, and trying again changes nothing.
         return own(named("permission_denied"),
-            QStringLiteral("%1 doesn't allow this account to play this title.").arg(source));
+            QCoreApplication::translate("PlayProblem", "%1 doesn’t allow this account to play this item.").arg(source));
     case Family::NotFound:
-        return own(named("item_not_found"), QStringLiteral("%1 no longer has this title.").arg(source));
+        return own(named("item_not_found"),
+            QCoreApplication::translate("PlayProblem", "%1 no longer has this item.").arg(source));
     case Family::OriginDenied:
         // The viewer refused the server the stream is on, or its account may
         // not use it; asking again can be answered differently.
@@ -100,7 +106,8 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
             true);
     case Family::Certificate:
         return own(QStringLiteral("certificate_failed"),
-            QStringLiteral("Spool could not verify %1's certificate. Check the server's security settings.")
+            QCoreApplication::translate(
+                "PlayProblem", "Spool could not verify %1’s certificate. Check the server’s security settings.")
                 .arg(source),
             {}, {}, true);
     case Family::Timeout:
@@ -126,7 +133,8 @@ Reason reasonFor(const QString& rawCode, const std::optional<QVariantMap>& answe
     else if (UserErrorFormatter::readable(code))
         // What the toast would have said: the source's own sentence.
         details << code;
-    return own(named("play_failed"), QStringLiteral("%1 couldn't start this.").arg(source), details, {}, true);
+    return own(named("play_failed"), QCoreApplication::translate("PlayProblem", "%1 couldn’t start this.").arg(source),
+        details, {}, true);
 }
 
 } // namespace Spool::PlayProblem

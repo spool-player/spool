@@ -423,8 +423,8 @@
 <context>
     <name>LiveTvProgrammeSheet</name>
     <message>
-        <source>Couldn't load more programme details.</source>
-        <translation>Couldn't load more program details.</translation>
+        <source>Couldn’t load more programme details.</source>
+        <translation>Couldn’t load more program details.</translation>
     </message>
 </context>
 <context>
@@ -451,6 +451,34 @@
 </context>
 <context>
     <name>LibraryGridPage</name>
+    <message numerus="yes">
+        <source>%n items</source>
+        <translation>
+            <numerusform>%n item</numerusform>
+            <numerusform>%n items</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n filters</source>
+        <translation>
+            <numerusform>%n filter</numerusform>
+            <numerusform>%n filters</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n selected</source>
+        <translation>
+            <numerusform>%n selected</numerusform>
+            <numerusform>%n selected</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Filters · %n on</source>
+        <translation>
+            <numerusform>Filters · %n on</numerusform>
+            <numerusform>Filters · %n on</numerusform>
+        </translation>
+    </message>
     <message>
         <source>Favourite</source>
         <translation>Favorite</translation>
@@ -458,6 +486,55 @@
 </context>
 <context>
     <name>DownloadsDialog</name>
+    <message numerus="yes">
+        <source>%n downloading</source>
+        <translation>
+            <numerusform>%n downloading</numerusform>
+            <numerusform>%n downloading</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n waiting</source>
+        <translation>
+            <numerusform>%n waiting</numerusform>
+            <numerusform>%n waiting</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n episodes</source>
+        <translation>
+            <numerusform>%n episode</numerusform>
+            <numerusform>%n episodes</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n already in Downloads</source>
+        <translation>
+            <numerusform>%n already in Downloads</numerusform>
+            <numerusform>%n already in Downloads</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Download %n episodes</source>
+        <translation>
+            <numerusform>Download %n episode</numerusform>
+            <numerusform>Download %n episodes</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Cancel %n downloads?</source>
+        <translation>
+            <numerusform>Cancel %n download?</numerusform>
+            <numerusform>Cancel %n downloads?</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Remove %n failed downloads from the list?</source>
+        <translation>
+            <numerusform>Remove %n failed download from the list?</numerusform>
+            <numerusform>Remove %n failed downloads from the list?</numerusform>
+        </translation>
+    </message>
     <message>
         <source>Cancelled</source>
         <translation>Canceled</translation>
@@ -484,10 +561,10 @@
 <context>
     <name>SettingsPage</name>
     <message numerus="yes">
-        <source>%n downloads · Play saved files offline</source>
+        <source>%n downloads · Play downloads offline</source>
         <translation>
-            <numerusform>%n download · Play saved files offline</numerusform>
-            <numerusform>%n downloads · Play saved files offline</numerusform>
+            <numerusform>%n download · Play downloads offline</numerusform>
+            <numerusform>%n downloads · Play downloads offline</numerusform>
         </translation>
     </message>
     <message numerus="yes">
@@ -525,17 +602,17 @@
 <context>
     <name>SettingsSyncPage</name>
     <message numerus="yes">
-        <source>Use the account's chains (removes %n from this device)</source>
+        <source>Use the account’s chains (removes %n from this device)</source>
         <translation>
-            <numerusform>Use the account's chains (removes %n from this device)</numerusform>
-            <numerusform>Use the account's chains (removes %n from this device)</numerusform>
+            <numerusform>Use the account’s chains (removes %n from this device)</numerusform>
+            <numerusform>Use the account’s chains (removes %n from this device)</numerusform>
         </translation>
     </message>
     <message numerus="yes">
-        <source>Replace them with this device's chains (removes %n from all your devices)</source>
+        <source>Replace them with this device’s chains (removes %n from all your devices)</source>
         <translation>
-            <numerusform>Replace them with this device's chains (removes %n from all your devices)</numerusform>
-            <numerusform>Replace them with this device's chains (removes %n from all your devices)</numerusform>
+            <numerusform>Replace them with this device’s chains (removes %n from all your devices)</numerusform>
+            <numerusform>Replace them with this device’s chains (removes %n from all your devices)</numerusform>
         </translation>
     </message>
     <message numerus="yes">
@@ -562,6 +639,125 @@
     <message>
         <source>Rumble cut, centre-channel presence, four-band compression with slow bass release, at the highest CPU cost.</source>
         <translation>Rumble cut, center-channel presence, four-band compression with slow bass release, at the highest CPU cost.</translation>
+    </message>
+</context>
+<context>
+    <name>HomeProviderPicker</name>
+    <message numerus="yes">
+        <source>%n profiles</source>
+        <translation>
+            <numerusform>%n profile</numerusform>
+            <numerusform>%n profiles</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>ProviderUpdateSection</name>
+    <message numerus="yes">
+        <source>%n min ago</source>
+        <translation>
+            <numerusform>%n min ago</numerusform>
+            <numerusform>%n min ago</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n h ago</source>
+        <translation>
+            <numerusform>%n h ago</numerusform>
+            <numerusform>%n h ago</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n days ago</source>
+        <translation>
+            <numerusform>%n day ago</numerusform>
+            <numerusform>%n days ago</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>MediaListRow</name>
+    <message numerus="yes">
+        <source>%n left</source>
+        <translation>
+            <numerusform>%n left</numerusform>
+            <numerusform>%n left</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n episodes</source>
+        <translation>
+            <numerusform>%n episode</numerusform>
+            <numerusform>%n episodes</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n items</source>
+        <translation>
+            <numerusform>%n item</numerusform>
+            <numerusform>%n items</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>FileDropDialog</name>
+    <message numerus="yes">
+        <source>%n provider packages</source>
+        <translation>
+            <numerusform>%n provider package</numerusform>
+            <numerusform>%n provider packages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n media files</source>
+        <translation>
+            <numerusform>%n media file</numerusform>
+            <numerusform>%n media files</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Play %n files in their supplied order, or add them to the current local queue. Play now replaces the current playback. Playlist formats are handled by mpv. Mounted shares and UNC paths are preserved; availability and network protocol support depend on mpv.</source>
+        <translation>
+            <numerusform>Play %n file in its supplied order, or add it to the current local queue. Play now replaces the current playback. Playlist formats are handled by mpv. Mounted shares and UNC paths are preserved; availability and network protocol support depend on mpv.</numerusform>
+            <numerusform>Play %n files in their supplied order, or add them to the current local queue. Play now replaces the current playback. Playlist formats are handled by mpv. Mounted shares and UNC paths are preserved; availability and network protocol support depend on mpv.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>Spool::FilterCatalog</name>
+    <message numerus="yes">
+        <source>Skipped %n catalog chains this version of Spool cannot use.</source>
+        <translation>
+            <numerusform>Skipped %n catalog chain this version of Spool cannot use.</numerusform>
+            <numerusform>Skipped %n catalog chains this version of Spool cannot use.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>Spool::SettingsSyncController</name>
+    <message numerus="yes">
+        <source>This account has no room for another device’s output chains (it keeps %n documents). They stay on this device.</source>
+        <translation>
+            <numerusform>This account has no room for another device’s output chains (it keeps %n document). They stay on this device.</numerusform>
+            <numerusform>This account has no room for another device’s output chains (it keeps %n documents). They stay on this device.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>Spool::ProviderRegistry</name>
+    <message numerus="yes">
+        <source>%n saved accounts are waiting because their provider did not load. Add the provider again to get them back.</source>
+        <translation>
+            <numerusform>A saved account is waiting because its provider did not load. Add the provider again to get it back.</numerusform>
+            <numerusform>%n saved accounts are waiting because their provider did not load. Add the provider again to get them back.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>OpenSourceNoticesPage</name>
+    <message>
+        <source>Licence and corresponding source</source>
+        <translation>License and corresponding source</translation>
     </message>
 </context>
 </TS>

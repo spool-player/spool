@@ -41,7 +41,7 @@ FocusScope {
     readonly property bool targetSelected: remote.selectedTargetId.length > 0
     readonly property bool remotePlaying: targetSelected && ["playing", "paused", "buffering"].includes(snapshot.state)
     readonly property string problem: remote.problem || (targetSelected && snapshot.state === "error" ? qsTr(
-                                                                                                            "Remote playback unavailable") :
+                                                                                                            "That device couldn’t play this. Pick another device, or play here.") :
                                                                                                         "")
     readonly property bool remoteShown: !localMinimized && !remoteControlsOpen && (remotePlaying || problem.length > 0
                                                                                    || (isTV && targetSelected))

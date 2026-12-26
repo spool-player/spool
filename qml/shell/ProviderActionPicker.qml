@@ -202,7 +202,7 @@ FocusScope {
                        collectionSort: "Collection order",
                        confirm: "Delete from the server?",
                        remoteControls: "Device controls",
-                       homePin: "Unlock " + String(root.provider.arguments.title || "account")
+                       homePin: qsTr("Unlock %1").arg(String(root.provider.arguments.title || qsTr("account")))
                    })[root.kind] || ""
             font.pixelSize: Metrics.titleSizePx
             font.weight: Font.DemiBold
@@ -362,7 +362,7 @@ FocusScope {
                 id: name
                 objectName: "actionPickerNameField"
                 Layout.fillWidth: true
-                label: root.choosing ? "New " + root.kind : "Name"
+                label: root.choosing ? qsTr("New %1").arg(root.kind) : qsTr("Name")
                 KeyNavigation.right: createButton.visible && createButton.enabled ? createButton : null
                 KeyNavigation.down: cancelButton
                 onAccepted: root.submitNewName()
