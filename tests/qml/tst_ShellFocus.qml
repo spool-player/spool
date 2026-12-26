@@ -441,6 +441,7 @@ TestCase {
         keyClick(Qt.Key_Up)
         checkFocus(findChild(shell, "shellNavigationBar"), "navigation bar")
         wait(330)
+        tryCompare(shell, "heldReleaseKey", 0)
         keyClick(Qt.Key_Up)
         checkFocus(bar, "wrap from navigation")
         keyClick(Qt.Key_Back)
@@ -500,6 +501,7 @@ TestCase {
         }
         shell.dispatch(direction(Qt.Key_Up), "release")
         wait(330)
+        tryCompare(shell, "heldReleaseKey", 0)
         keyClick(Qt.Key_Up)
         checkFocus(bar, "a fresh press wraps")
     }
@@ -557,6 +559,7 @@ TestCase {
             checkFocus(findChild(shell.activePage, "libraryMediaRow"), "Home library")
             keyClick(Qt.Key_Down)
             wait(330)
+            tryCompare(shell, "heldReleaseKey", 0)
         }
         for (let i = 0; i < 5; ++i) {
             shell.dispatch(direction(Qt.Key_Down), "press")
@@ -971,7 +974,6 @@ TestCase {
         App.initialized = true
         host.active = true
         const shell = host.item
-        const bar = findChild(shell, "shellNavigationBar")
         tryVerify(() => shell.activePage && shell.chromeRoute === "home")
         findChild(shell, "shellRouteStack").startupSettled = true
         tryCompare(shell, "overlayInputOwned", false)
@@ -985,8 +987,10 @@ TestCase {
         const first = testCase.Window.activeFocusItem
         reply(data, page)
         wait(0)
-        const homeTarget = name === "home" && data.populated ? findChild(page, "libraryMediaRow") : bar
-        checkFocus(name === "home" ? homeTarget : page, "after reply")
+        // An empty Home says why, and its button is the way on.
+        const homeTarget = () => name === "home" && data.populated ? findChild(page, "libraryMediaRow") :
+                                                                     shell.activePage.headerAction
+        checkFocus(name === "home" ? homeTarget() : page, "after reply")
         if (name === "libraryGrid") {
             verify(grid.activeFocus)
             compare(grid.count, data.populated ? 1 : 0)
@@ -1010,6 +1014,6 @@ TestCase {
         }
         tryCompare(shell, "chromeRoute", "home", 1000)
         tryCompare(Downloads, "opened", false)
-        checkFocus(homeTarget, "after Back")
+        checkFocus(homeTarget(), "after Back")
     }
 }
