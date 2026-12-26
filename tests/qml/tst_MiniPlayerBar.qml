@@ -606,7 +606,7 @@ TestCase {
                 }
             verify(bar.minimizeLocal())
         }
-        waitForRendering(bar)
+        verify(waitForPolish(bar.Window.window))
         const back = findChild(bar, "miniPlayerBack")
         const next = findChild(bar, "miniPlayerForward")
         compare(back.enabled, data.missing !== "previous")
@@ -656,7 +656,7 @@ TestCase {
         bar.isTV = true
         startLocal()
         verify(bar.minimizeLocal())
-        waitForRendering(bar)
+        verify(waitForPolish(bar.Window.window))
         const title = findChild(bar, "miniPlayerTitle")
         const toggle = findChild(bar, "miniPlayerToggle")
         const progress = findChild(bar, "miniPlayerProgress")
