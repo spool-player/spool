@@ -1107,10 +1107,22 @@ void aPressUntilTheFirstPicture()
     // Another quality before the first picture opens another stream for the
     // same start, which owns the player until that one shows something.
     f.app->stopPlayback();
+    // Queue the change as the session opens, before the player can post its
+    // first picture. A poll can see both events in the same event-loop turn.
+    bool changed = false;
+    const auto opening = QObject::connect(
+        f.player.get(), &PlayerController::sessionActiveChanged, f.app.get(),
+        [&] {
+            if (changed || !f.player->sessionActive())
+                return;
+            require(f.app->playbackStarting() && !f.player->playbackStarted(), "but no picture yet");
+            changed = true;
+            f.app->selectStreamingQuality(4'000'000, 0);
+        },
+        Qt::QueuedConnection);
     f.app->playItemId(a);
-    waitUntil([&] { return f.player->sessionActive(); }, "the player has the title");
-    require(f.app->playbackStarting() && !f.player->playbackStarted(), "but no picture yet");
-    f.app->selectStreamingQuality(4'000'000, 0);
+    waitUntil([&] { return changed; }, "the player has the title");
+    QObject::disconnect(opening);
     waitUntil(
         [&] {
             require(f.app->playbackStarting() || f.player->playbackStarted(), "one start until the first picture");
