@@ -199,7 +199,7 @@ void subtitlesKeepClearOfEdges()
         int width, height, controls;
         QSize back;
     };
-    const Window windows[] = { { 412, 915, 250, { 84, 90 } }, { 915, 412, 150, { 84, 80 } },
+    const Window windows[] = { { 412, 915, 250, { 84, 90 } }, { 915, 412, 230, { 84, 80 } },
         { 842, 934, 210, { 90, 90 } }, { 1280, 800, 170, { 110, 100 } }, { 1920, 1080, 260, { 140, 130 } } };
     const auto check = [](const Window& window, double aspect, int scale, bool controls, bool allowed) {
         SubtitlePreferences prefs;
