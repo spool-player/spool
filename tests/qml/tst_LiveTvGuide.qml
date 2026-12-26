@@ -344,6 +344,8 @@ TestCase {
         grid = findChild(page, "liveTvGuide")
         verify(grid)
         grid.nowMs = evening
+        // The guide opened at today's date, perhaps days after this one ends.
+        grid.browseTo(evening)
         page.forceActiveFocus()
         page.focusEntry()
         if (!waitingForLineup)
