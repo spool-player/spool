@@ -26,7 +26,8 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
-#include <QTimer>
+#include <functional>
+#include <utility>
 
 // Inert services for the real AppShell. Playback transitions are driven by
 // the test, and window and store requests never reach the desktop.
@@ -128,8 +129,8 @@ public:
                         guard->disconnectFromHost();
                     };
                     socket->disconnect(this);
-                    if (operation == "dataRead" && delayRead > 0)
-                        QTimer::singleShot(delayRead, this, send);
+                    if (operation == "dataRead" && path.value(1) == "first" && std::exchange(holdRead, false))
+                        heldRead = send;
                     else
                         send();
                 });
@@ -243,9 +244,17 @@ public:
         document.insert("entries", entries);
         state.insert("document", document);
     }
-    Q_INVOKABLE void setReadDelay(int delay)
+    Q_INVOKABLE void holdNextRead()
     {
-        delayRead = delay;
+        holdRead = true;
+    }
+    Q_INVOKABLE bool readPending() const
+    {
+        return bool(heldRead);
+    }
+    Q_INVOKABLE void releaseRead()
+    {
+        std::exchange(heldRead, {})();
     }
     Q_INVOKABLE void setStorageFailure(bool fail)
     {
@@ -356,6 +365,8 @@ private:
     std::unique_ptr<Spool::DownloadManager> downloads;
     QPointer<QObject> context;
     QString first, second, protectedAccount;
-    int cycles = 0, delayRead = 0, commands = 0;
+    std::function<void()> heldRead;
+    bool holdRead = false;
+    int cycles = 0, commands = 0;
     bool failStorage = false;
 };
