@@ -484,7 +484,8 @@ FocusScope {
                     if (section && activeFocus)
                         root.preferredKind = String(section.key || "")
                 }
-                onEdgeDown: root.shell?.focusMiniPlayer?.()
+                onEdgeDown: if (!Search.busy)
+                                root.shell?.focusMiniPlayer?.()
                 onEdgeUp: root.partial ? InputKeys.focus(root.firstAction) : field.focusField()
                 onActivated: (section, index, item) => root.activateResult(section, index, item)
 

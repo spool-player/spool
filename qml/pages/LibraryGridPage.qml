@@ -1644,7 +1644,7 @@ FocusScope {
                     requestMoreIfNeeded()
                     gridReveal.reset()
                 }
-                onHeightChanged: if (activeFocus)
+                onHeightChanged: if (activeFocus && !root.pointerNavigationPending)
                                      Qt.callLater(ensureCurrentVisible)
                 onCellWidthChanged: scheduleGeometryRelayout()
                 onCellHeightChanged: scheduleGeometryRelayout()

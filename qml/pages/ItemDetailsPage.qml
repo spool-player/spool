@@ -1395,7 +1395,8 @@ FocusScope {
         }
         if (next < zones.length)
             return focusNamedZone(zones[next])
-        shell?.focusMiniPlayer?.(repeat)
+        if (!loadingDetailRows)
+            shell?.focusMiniPlayer?.(repeat)
         return true
     }
 
@@ -1692,12 +1693,10 @@ FocusScope {
             } else if (key === Qt.Key_Down && overflowIndex + 1 < options.length) {
                 focusOverflow(overflowIndex + 1)
             } else if (key === Qt.Key_Down) {
-                overflowOpen = false
-                focusZone = "actions"
+                closeOverflow()
                 moveFocusZone(1, repeat)
             } else if (key === Qt.Key_Up || InputKeys.isHorizontal(key)) {
-                overflowOpen = false
-                focusActionIndex(orderedActions().indexOf(menuAction))
+                closeOverflow()
             } else {
                 return false
             }

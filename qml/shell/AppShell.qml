@@ -1432,14 +1432,19 @@ KeyRouter {
         Settings.setUiScalePercent(Math.max(50, Math.min(180, Math.round(Number(percent || 100) / 5) * 5)))
     }
 
-    property double lastUpAt: 0
+    property int lastVerticalKey: 0
+    property double lastVerticalAt: 0
 
     function globalShortcut(key, phase, repeat, modifiers) {
-        // webOS can send a held Up as separate, unflagged clicks.
-        if (phase === "press" && key === Qt.Key_Up) {
+        // webOS can send a held direction as separate clicks across a focus change.
+        if (phase === "press" && (key === Qt.Key_Up || key === Qt.Key_Down)) {
             const now = Date.now()
-            repeat = repeat || activeTarget === navBar && now - lastUpAt <= releaseGrace
-            lastUpAt = now
+            const held = key === lastVerticalKey && now - lastVerticalAt <= releaseGrace
+            lastVerticalKey = key
+            lastVerticalAt = now
+            if (held && inputTarget === miniPlayer)
+                return true
+            repeat = repeat || held && key === Qt.Key_Up && inputTarget === navBar
         }
         if (pressedShortcutKeys[key]) {
             if (phase === "release" && !repeat)

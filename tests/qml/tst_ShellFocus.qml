@@ -532,6 +532,83 @@ TestCase {
         checkFocus(last, "return to Home")
     }
 
+    function test_tvHoldDownAtEnd_data() {
+        const cases = []
+        for (const home of [false, true])
+            for (const pairs of [false, true])
+                cases.push({
+                               tag: (home ? "home" : "library") + (pairs ? "-pairs" : "-unflagged"),
+                               home,
+                               pairs
+                           })
+        return cases
+    }
+
+    function test_tvHoldDownAtEnd(data) {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        shell.webOsScanCodes = true
+        if (data.home) {
+            shell.goHome()
+            tryCompare(shell, "chromeRoute", "home")
+            Integration.finishLibraries(true)
+            checkFocus(findChild(shell.activePage, "libraryMediaRow"), "Home library")
+            keyClick(Qt.Key_Down)
+            wait(330)
+        }
+        for (let i = 0; i < 5; ++i) {
+            shell.dispatch(direction(Qt.Key_Down), "press")
+            if (data.pairs)
+                shell.dispatch(direction(Qt.Key_Down), "release")
+            wait(40)
+            verify(bar.activeFocus, "hold stays on the bar on press " + i)
+        }
+        shell.dispatch(direction(Qt.Key_Down), "release")
+        keyClick(Qt.Key_Up)
+        checkFocus(shell.activePage, "Up returns immediately")
+    }
+
+    function test_tvWaitForDetails() {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        const page = openPage(shell, "Season")
+        rows.clear()
+        verify(waitForRendering(page))
+        verify(page.loadingDetailRows)
+        page.focusActionRow()
+        keyClick(Qt.Key_Down)
+        verify(!bar.activeFocus)
+        checkFocus(page, "wait for season rows")
+    }
+
+    function test_tvFilmMenuEnd() {
+        const {
+            shell
+        } = minimizeFromGrid()
+        Player.visible = false
+        const page = openPage(shell, "Movie")
+        rows.clear()
+        reply({
+                  name: "Movie",
+                  populated: false
+              }, page)
+        verify(waitForRendering(page))
+        compare(page.focusZones(), ["actions"])
+        const menu = page.orderedActions().find(action => action.label === "More")
+        verify(menu)
+        page.focusActionIndex(page.orderedActions().indexOf(menu))
+        keyClick(Qt.Key_Return)
+        tryCompare(page, "focusZone", "overflow")
+        page.focusOverflow(page.overflowOptions().length - 1)
+        keyClick(Qt.Key_Down)
+        verify(!page.overflowOpen)
+        checkFocus(menu, "Down at the end of the menu")
+    }
+
     function test_tvBarFromLastRow_data() {
         return [
                     {
@@ -557,6 +634,15 @@ TestCase {
         if (data.tag === "search") {
             keyClick(Qt.Key_Down)
             tryVerify(() => page.results && page.results.activeFocus)
+            Search.retry()
+            verify(Search.busy)
+            for (let i = 0; i < 6; ++i)
+                keyClick(Qt.Key_Down)
+            verify(page.results.activeFocus, "stay in results while another source is answering")
+            reply({
+                      name: "search",
+                      populated: true
+                  }, page)
         }
         for (let i = 0; i < 12; ++i) {
             const last = testCase.Window.activeFocusItem
@@ -615,6 +701,33 @@ TestCase {
         tryCompare(bar, "visible", true)
         checkFocus(card, "last card remains selected")
         tryVerify(visible, 1000, "last card stays above the player")
+    }
+
+    function test_libraryScrollSurvivesSongEnd() {
+        const {
+            shell,
+            bar
+        } = minimizeFromGrid()
+        const grid = findChild(shell.activePage, "libraryResultsGrid")
+        for (let i = 2; i < 90; ++i)
+            rows.append({
+                            item: {
+                                movieId: "fixture:" + i,
+                                title: "Film " + i,
+                                itemType: "Movie"
+                            },
+                            loaded: true
+                        })
+        verify(waitForRendering(grid))
+        shell.activePage.beginPointerNavigation(null)
+        grid.contentY = grid.originY + grid.cellHeight * 4
+        verify(waitForRendering(grid))
+        const before = grid.contentY
+        verify(grid.activeFocus && before > grid.originY)
+        Player.visible = false
+        tryCompare(bar, "visible", false)
+        verify(waitForRendering(grid))
+        compare(grid.contentY, before)
     }
 
     function test_libraryHeading_data() {
