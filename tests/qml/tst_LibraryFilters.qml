@@ -67,6 +67,50 @@ TestCase {
         return page
     }
 
+    function test_selectedRowStaysInView() {
+        const page = openPagedList(200, 199)
+        const grid = findChild(page, "libraryResultsGrid")
+        grid.currentIndex = 40
+        const button = findChild(page, "libraryViewButton")
+        const rowVisible = () => {
+            verify(waitForPolish(grid.Window.window))
+            tryCompare(grid, "geometryAnchorIndex", -1)
+            verify(waitForPolish(grid.Window.window))
+            compare(grid.currentIndex, 40)
+            const row = grid.currentItem
+            verify(row && row.item.title === "Movie 40")
+            return row.y >= grid.contentY - 1 && row.y + row.height <= grid.contentY + grid.height + 1
+        }
+        page.listMode = true
+        verify(waitForPolish(grid.Window.window))
+        tryCompare(grid, "geometryAnchorIndex", -1)
+        grid.ensureCurrentVisible()
+        verify(rowVisible())
+        const results = []
+        for (const list of [false, true]) {
+            button.forceActiveFocus()
+            keyClick(Qt.Key_Return)
+            compare(page.listMode, list)
+            results.push(rowVisible())
+        }
+        compare(results, [true, true])
+    }
+
+    function test_headerSpinnerScalesWithText() {
+        const page = openPagedList(50, 0)
+        const spinner = findChild(page, "libraryHeaderSpinner")
+        verify(spinner)
+        const zoom = ThemeModule.Metrics.zoomPercent
+        try {
+            ThemeModule.Metrics.zoomPercent = 180
+            verify(waitForPolish(page.Window.window))
+            compare(spinner.width, ThemeModule.Metrics.scaled(28))
+            compare(spinner.height, spinner.width)
+        } finally {
+            ThemeModule.Metrics.zoomPercent = zoom
+        }
+    }
+
     function test_returnsToARowOnALaterPage_data() {
         return [
                     {

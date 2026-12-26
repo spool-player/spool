@@ -1001,11 +1001,8 @@ FocusScope {
 
     onListModeChanged: {
         touchPreviewItemId = ""
-        Qt.callLater(function () {
-            grid.forceLayout()
-            grid.ensureCurrentVisible()
-            grid.requestMoreIfNeeded()
-        })
+        grid.revealSelection = true
+        grid.scheduleGeometryRelayout()
     }
 
     // Kodi-style media info for the focused item, formatted natively in one
@@ -1298,6 +1295,7 @@ FocusScope {
         return false
     }
     ColumnLayout {
+        id: libraryLayout
         anchors.fill: parent
         anchors.leftMargin: Metrics.pageMarginPx
         anchors.rightMargin: Metrics.pageMarginPx
@@ -1410,11 +1408,12 @@ FocusScope {
                 }
 
                 BusySpinner {
+                    objectName: "libraryHeaderSpinner"
                     anchors.right: headerDetailText.left
                     anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 28
-                    height: 28
+                    width: Metrics.scaled(28)
+                    height: width
                     running: root.browseLoading
                     visible: running
                 }
@@ -1627,6 +1626,7 @@ FocusScope {
                                                                          12
                 readonly property int focusPadding: Math.max(2, Metrics.scaled(2))
                 property int geometryAnchorIndex: -1
+                property bool revealSelection: false
                 holdTraversalSeconds: root.listMode && count > 200 ? 3.5 : 5
                 holdSpeedMultiplier: root.listMode ? 1 : 0.5
                 Layout.fillWidth: true
@@ -1756,7 +1756,16 @@ FocusScope {
                 }
 
                 function applyGeometryRelayout() {
-                    restoreShapeAnchor(geometryAnchorIndex)
+                    if (revealSelection) {
+                        // The preview column changes the grid width at polish.
+                        // Finish that resize before placing the selected card.
+                        libraryLayout.ensurePolished()
+                        geometryRelayout.stop()
+                        forceLayout()
+                        ensureCurrentVisible()
+                        revealSelection = false
+                    } else
+                        restoreShapeAnchor(geometryAnchorIndex)
                     geometryAnchorIndex = -1
                     requestMoreIfNeeded()
                 }
