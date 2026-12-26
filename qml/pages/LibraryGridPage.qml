@@ -1001,7 +1001,9 @@ FocusScope {
 
     onListModeChanged: {
         touchPreviewItemId = ""
-        grid.revealSelection = true
+        // A finger or a wheel scrolls without moving the selection. Rows it
+        // left behind are not what the viewer is looking at.
+        grid.revealSelection = grid.selectionInView()
         grid.scheduleGeometryRelayout()
     }
 
@@ -1774,6 +1776,11 @@ FocusScope {
                     id: geometryRelayout
                     interval: 0
                     onTriggered: grid.applyGeometryRelayout()
+                }
+
+                function selectionInView() {
+                    const card = currentItem
+                    return Boolean(card) && card.y + card.height > contentY && card.y < contentY + height
                 }
 
                 function ensureCurrentVisible() {

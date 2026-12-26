@@ -96,6 +96,46 @@ TestCase {
         compare(results, [true, true])
     }
 
+    // A finger or a wheel scrolls away from the selection without moving it.
+    function test_viewSwitchKeepsRowsScrolledTo() {
+        const page = openPagedList(200, 199)
+        const grid = findChild(page, "libraryResultsGrid")
+        grid.currentIndex = 0
+        for (const list of [true, false]) {
+            grid.positionViewAtIndex(150, GridView.Beginning)
+            verify(waitForPolish(grid.Window.window))
+            const top = grid.topLeftVisibleIndex()
+            page.toggleViewMode()
+            compare(page.listMode, list)
+            verify(waitForPolish(grid.Window.window))
+            tryCompare(grid, "geometryAnchorIndex", -1)
+            verify(waitForPolish(grid.Window.window))
+            const row = grid.itemAtIndex(top)
+            verify(row && row.y + row.height > grid.contentY && row.y < grid.contentY + grid.height, "row " + top
+                   + " left the view")
+            compare(grid.currentIndex, 0)
+        }
+    }
+
+    function test_selectedRowStaysInViewWhenResizedToo() {
+        const page = openPagedList(200, 199)
+        const grid = findChild(page, "libraryResultsGrid")
+        grid.currentIndex = 40
+        grid.ensureCurrentVisible()
+        verify(waitForPolish(grid.Window.window))
+        for (const size of [[560, 640], [960, 400], [400, 640], [960, 640]]) {
+            page.toggleViewMode()
+            page.width = size[0]
+            page.height = size[1]
+            verify(waitForPolish(grid.Window.window))
+            tryCompare(grid, "geometryAnchorIndex", -1)
+            verify(waitForPolish(grid.Window.window))
+            const row = grid.currentItem
+            verify(row && row.y >= grid.contentY - 1 && row.y + row.height <= grid.contentY + grid.height + 1, size
+                   + " hid row 40")
+        }
+    }
+
     function test_headerSpinnerScalesWithText() {
         const page = openPagedList(50, 0)
         const spinner = findChild(page, "libraryHeaderSpinner")
