@@ -291,7 +291,6 @@ FocusScope {
         ListView {
             id: list
             ReaderView {
-                id: reader
                 content: list.contentItem
             }
             Layout.fillWidth: true

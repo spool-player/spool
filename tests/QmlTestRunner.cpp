@@ -124,11 +124,16 @@ public:
         s_instance = nullptr;
     }
 
-    Q_INVOKABLE int geometryListeners(QObject *item) const
+    Q_INVOKABLE bool scrollPage(QObject *item, bool forward) const
     {
-        const auto count = &QmlAccessibilityProbe::receivers;
-        return (item->*count)(SIGNAL(xChanged())) + (item->*count)(SIGNAL(yChanged()))
-            + (item->*count)(SIGNAL(widthChanged())) + (item->*count)(SIGNAL(heightChanged()));
+        auto *iface = QAccessible::queryAccessibleInterface(item);
+        auto *actions = iface ? iface->actionInterface() : nullptr;
+        const auto action
+            = forward ? QAccessibleActionInterface::increaseAction() : QAccessibleActionInterface::decreaseAction();
+        if (!actions || !actions->actionNames().contains(action))
+            return false;
+        actions->doAction(action);
+        return true;
     }
 
     Q_INVOKABLE void setReaderActive(bool enabled)

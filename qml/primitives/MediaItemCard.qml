@@ -97,6 +97,17 @@ Item {
         return item && item[field] !== undefined && item[field] !== null ? String(item[field]) : ""
     }
 
+    function spokenName() {
+        const parts = [titleText(), showSubtitle ? subtitleText() : ""]
+        if (unplayedLabel)
+            parts.push(qsTr("%1 left").arg(unplayedLabel))
+        if (watchedMarkShown)
+            parts.push(qsTr("Watched"))
+        if (downloadMark)
+            parts.push(downloadMark === "done" ? qsTr("Downloaded") : qsTr("Not downloaded yet"))
+        return parts.filter(Boolean).join(" · ")
+    }
+
     function titleText() {
         if (titleOverride.length > 0)
             return titleOverride

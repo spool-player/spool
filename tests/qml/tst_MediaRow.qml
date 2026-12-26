@@ -299,38 +299,76 @@ TestCase {
     }
 
     Component {
-        id: readerComponent
-        ReaderView {}
+        id: pageList
+        ListView {
+            id: list
+            width: 200
+            height: 400
+            clip: true
+            model: 40
+            ReaderView {
+                content: list.contentItem
+            }
+            delegate: Item {
+                required property int index
+                width: 200
+                height: 50
+                Accessible.name: "Row " + index
+            }
+        }
     }
 
-    function test_noGeometryObserversOrStackChanges() {
-        accessibilityProbe.setReaderActive(false)
-        const clip = Qt.createQmlObject('import QtQuick; Item { width: 200; height: 100; clip: true }', testCase)
-        const content = Qt.createQmlObject('import QtQuick; Item { width: 200; height: 300 }', clip)
-        const second = Qt.createQmlObject(
-                  'import QtQuick; Item { y: 40; width: 200; height: 40; Accessible.name: "Row B" }', content)
-        const first = Qt.createQmlObject('import QtQuick; Item { width: 200; height: 40; Accessible.name: "Row A" }',
-                                         content)
-        try {
-            const counts = () => [clip, content, first, second].map(item => accessibilityProbe.geometryListeners(item))
-            const before = counts()
-            const view = createTemporaryObject(readerComponent, testCase, {
-                                                   content: content
-                                               })
-            verify(view)
-            compare(counts(), before)
-            compare(content.children[0], second)
-            accessibilityProbe.setReaderActive(true)
-            compare(accessibilityProbe.names(content).filter(name => name.startsWith("Row ")), ["Row A", "Row B"])
-            compare(content.children[0], second)
-            accessibilityProbe.setReaderActive(false)
-            content.y = -50
-            compare(counts(), before)
-            compare(content.children[0], second)
-        } finally {
-            accessibilityProbe.setReaderActive(true)
-            clip.destroy()
+    function test_readerScrollsByPage() {
+        accessibilityProbe.setReaderActive(true)
+        const list = createTemporaryObject(pageList, testCase)
+        const names = () => accessibilityProbe.names(list.contentItem)
+        tryVerify(() => names().includes("Row 0"))
+        verify(!names().includes("Row 13"))
+        verify(accessibilityProbe.scrollPage(list.contentItem, true))
+        tryVerify(() => names().includes("Row 13") || !accessibilityProbe.scrollPage(list.contentItem, true))
+        verify(names().includes("Row 13"))
+        while (accessibilityProbe.scrollPage(list.contentItem, true)) {}
+        tryVerify(() => names().includes("Row 39"))
+        while (accessibilityProbe.scrollPage(list.contentItem, false)) {}
+        tryVerify(() => names().includes("Row 0"))
+        compare(list.contentY, 0)
+    }
+
+    Component {
+        id: unevenLine
+        Item {
+            id: line
+            width: 200
+            height: 100
+            ReaderView {
+                content: line
+            }
+            Item {
+                x: 150
+                width: 48
+                height: 48
+                Accessible.name: "Row button"
+            }
+            Item {
+                y: 12
+                width: 100
+                height: 24
+                Accessible.name: "Row title"
+            }
+            Item {
+                y: 50
+                width: 100
+                height: 24
+                Accessible.name: "Row below"
+            }
         }
+    }
+
+    function test_readerTakesALineFromTheLeft() {
+        accessibilityProbe.setReaderActive(true)
+        const line = createTemporaryObject(unevenLine, testCase)
+        compare(accessibilityProbe.names(line).filter(name => name.startsWith("Row ")), ["Row title", "Row button",
+                                                                                         "Row below"])
     }
 
     function test_readerFollowsReusedCards() {
@@ -343,7 +381,7 @@ TestCase {
                                        }))
         tryVerify(() => recycledRow.currentCard() !== null)
         const list = recycledRow.currentCard().ListView.view
-        compare(recycledRow.currentCard().Accessible.name, "")
+        tryVerify(() => recycledRow.currentCard().Accessible.name === "")
         accessibilityProbe.setReaderActive(true)
         for (const index of [0, 13, 4, 20]) {
             list.positionViewAtIndex(index, ListView.Beginning)

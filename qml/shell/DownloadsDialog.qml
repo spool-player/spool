@@ -580,7 +580,6 @@ OverlayDialog {
     ListView {
         id: list
         ReaderView {
-            id: reader
             content: list.contentItem
         }
         objectName: "downloadsList"

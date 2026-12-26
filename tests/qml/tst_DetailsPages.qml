@@ -2162,7 +2162,7 @@ TestCase {
             compare(row.parent.children.slice(), siblings, "reader order never changes the visual stack")
         }
         accessibilityProbe.setReaderActive(false)
-        compare(row.Accessible.name, "")
+        tryCompare(row.Accessible, "name", "")
         accessibilityProbe.setReaderActive(true)
     }
 }

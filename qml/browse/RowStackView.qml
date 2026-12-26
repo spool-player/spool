@@ -379,7 +379,6 @@ FocusScope {
     ListView {
         id: sectionList
         ReaderView {
-            id: reader
             content: sectionList.contentItem
         }
 

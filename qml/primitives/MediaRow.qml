@@ -482,18 +482,7 @@ FocusScope {
             required property int index
             required property var modelData
             Accessible.role: Accessible.Button
-            Accessible.name: {
-                if (!reader.active)
-                    return ""
-                const parts = [titleText(), showSubtitle ? subtitleText() : ""]
-                if (unplayedLabel)
-                    parts.push(qsTr("%1 left").arg(unplayedLabel))
-                if (watchedMarkShown)
-                    parts.push(qsTr("Watched"))
-                if (downloadMark)
-                    parts.push(downloadMark === "done" ? qsTr("Downloaded") : qsTr("Not downloaded yet"))
-                return parts.filter(Boolean).join(" · ")
-            }
+            Accessible.name: reader.active ? spokenName() : ""
             Accessible.focusable: true
             Accessible.focused: focused
             Accessible.onPressAction: root.activateIndex(index)

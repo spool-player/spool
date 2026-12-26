@@ -67,6 +67,25 @@ TestCase {
         return page
     }
 
+    function test_readerNamesTheCardsInView() {
+        accessibilityProbe.setReaderActive(false)
+        const page = openPagedList(200, 0)
+        const grid = findChild(page, "libraryResultsGrid")
+        verify(waitForPolish(grid.Window.window))
+        tryVerify(() => grid.itemAtIndex(0) && grid.itemAtIndex(0).Accessible.name === "")
+        accessibilityProbe.setReaderActive(true)
+        const spoken = () => accessibilityProbe.names(grid.contentItem).filter(name => name.startsWith("Movie "))
+        tryVerify(() => spoken().length > page.columns)
+        const names = spoken()
+        compare(names.map(name => parseInt(name.slice(6))), names.map((name, index) => index))
+        verify(names.length < grid.count)
+        verify(accessibilityProbe.scrollPage(grid.contentItem, true))
+        tryVerify(() => spoken().length > 0 && !spoken().includes(names[0]))
+        accessibilityProbe.setReaderActive(false)
+        tryVerify(() => grid.itemAtIndex(grid.topLeftVisibleIndex()).Accessible.name === "")
+        accessibilityProbe.setReaderActive(true)
+    }
+
     function test_selectedRowStaysInView() {
         const page = openPagedList(200, 199)
         const grid = findChild(page, "libraryResultsGrid")
