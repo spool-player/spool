@@ -870,7 +870,7 @@ SubtitleViewport::SubtitleViewport(
     // The text stays in the middle of the picture, so it gives up as much on the
     // left. 42 letters, a full line of subtitles, fill 65% of a 16:9 picture.
     textScale = qMin(textScale, qRound((100 - 2 * panel) / 0.65));
-    back = { qCeil(100.0 * qMax(0, backButton.width()) / width), qCeil(100.0 * qMax(0, backButton.height()) / height) };
+    back = { qCeil(1000.0 * backButton.width() / width) / 10.0, 100.0 * backButton.height() / height };
 }
 
 std::vector<MpvOption> MpvOptionProfile::subtitleLayout(
@@ -944,7 +944,8 @@ std::vector<MpvOption> MpvOptionProfile::subtitleLayout(
     // Where three lines of the second one would meet Back, they stay beside it.
     const double top = useBars ? 0 : bar;
     const double second = qMax(top, top + secondaryPosition * (full - 2 * top) / 100 - 3 * line);
-    const double clear = qMax(viewport.panel, dual && viewport.back.height() > second ? viewport.back.width() : 0);
+    const double clear
+        = qMax(double(viewport.panel), dual && viewport.back.height() > second ? viewport.back.width() : 0.0);
     const double margin = 100 * (clear - (useBars ? 0 : viewport.pillar)) / qMax(1.0, 100 - 2 * viewport.pillar);
 
     const auto tenths = [](double at) { return QByteArray::number(qFloor(qMax(0.0, 10 * at) + 0.001) / 10.0); };

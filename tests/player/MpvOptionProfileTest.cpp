@@ -281,6 +281,11 @@ void subtitlesKeepClearOfEdges()
         }
     }
 
+    const auto beside80
+        = MpvOptionProfile::subtitleOptions({}, true, false, true, { 1280, 800, 170, 2.35, 0, { 80, 72 } });
+    const double given = valueFor(beside80, "sub-margin-x").toDouble() * 1280 / 960;
+    require(given >= 80 && given < 82.5, "a line gives way to Back no further than Back reaches");
+
     // A menu's top is a hard limit for one subtitle and for two, and those never meet.
     for (const int menu : { 186, 243, 270, 339, 360 }) {
         for (const double aspect : { 4.0 / 3, 16.0 / 9, 1.85, 2.0, 2.35, 2.76 }) {

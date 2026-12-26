@@ -4,7 +4,7 @@
 #include "../platform/MpvConfigPolicy.h"
 
 #include <QByteArray>
-#include <QSize>
+#include <QSizeF>
 #include <QString>
 #include <QStringList>
 
@@ -46,7 +46,7 @@ struct SubtitleViewport {
     double bar = 0; // above and below the picture, exact enough to stand text against it
     double pillar = 0; // left and right of it
     int panel = 0;
-    QSize back;
+    QSizeF back;
     bool menu = false; // over more than half of the window, and never over the text
     bool dual = false;
 
