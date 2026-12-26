@@ -301,6 +301,27 @@ SPOOL_TEST_MAIN("remote-targets")
 
     qint64 skipClock = 1000;
     Access::setClock(remote, [&] { return skipClock; });
+    setup({ { "commandDelay", 120 }, { "uncertainAction", "volume" } });
+    select();
+    remote.send({ { "action", "volume" }, { "value", 30 } });
+    remote.send({ { "action", "stop" } });
+    settledCommand();
+    require(stats().value("commands").toList().size() == 2 && remote.problem().isEmpty(),
+        "a successful stop clears the preceding error");
+
+    for (const auto& action : { "pause", "stop" }) {
+        setup({ { "commandDelay", 120 }, { "uncertain", QString(action) == "stop" } });
+        select();
+        remote.send({ { "action", "volume" }, { "value", 30 } });
+        remote.send({ { "action", action } });
+        skipClock += 5001;
+        settledCommand();
+        require(stats().value("commands").toList().size() == 1 && remote.problem().contains("was not sent"),
+            "a playback command that waited too long is reported and never sent");
+        waitUntil([&] { return remote.state().value("state") == "playing"; },
+            "the actual playback state returns after a dropped command");
+    }
+
     setup({ { "commandDelay", 120 } });
     select();
     skipClock += 2500;

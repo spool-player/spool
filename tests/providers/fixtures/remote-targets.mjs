@@ -127,7 +127,7 @@ export function createSource(config, sourceHost) {
             ++sequence;
             const result = settings.ack ? {commandSequence: sequence} : {};
             const finish = () => {
-                if (settings.uncertain) throw new Error('network_lost_after_commit');
+                if (settings.uncertain || settings.uncertainAction === command.action) throw new Error('network_lost_after_commit');
                 return result;
             };
             return settings.commandDelay ? host.delay(settings.commandDelay).then(finish) : finish();

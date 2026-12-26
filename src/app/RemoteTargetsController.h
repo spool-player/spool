@@ -160,6 +160,8 @@ private:
     // system ticks vs QElapsedTimer's QPC, or up to 5% coarse-timer jitter) so
     // a due periodic tick never misses the deadline and slips a full interval.
     static constexpr qint64 QueueRefreshTimerSlackMs = 250;
+    // Later than this, a waiting Stop could end something else.
+    static constexpr qint64 PendingTransportLimitMs = 5000;
 
     qint64 nowMs() const;
     void handleQueueRefreshTick();
@@ -176,6 +178,7 @@ private:
     void clearQueue();
     void updateMediaSession();
     void beginOptimistic(const QVariantMap& command);
+    bool dropLateTransport();
     QCoro::Task<bool> command(Selection selection, QVariantMap command);
     QCoro::Task<void> loadQueue(Selection selection, bool reset, quint64 queueGeneration);
     void cancelSelection();
@@ -204,6 +207,9 @@ private:
     bool m_connecting = false;
     QString m_inFlightAction;
     QString m_pendingTransport;
+    qint64 m_pendingTransportAt = 0;
+    // Shown while a later command was already on its way.
+    QString m_commandProblem;
     QList<QVariantMap> m_pendingAdjustments;
     bool m_readBusy = false;
     bool m_readAgain = false;
