@@ -81,6 +81,7 @@ private:
         // Where the play last moved to, and when. No time until it moves.
         qint64 movedToTicks = 0;
         qint64 movedAtMs = 0;
+        qint64 pausedAtMs = 0;
         qint64 reachedAtMs = 0;
         double stopPlaybackRate = 1.0;
         bool active = true;
