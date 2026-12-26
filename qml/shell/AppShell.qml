@@ -181,7 +181,10 @@ KeyRouter {
     // One title's page after another is the same route. A Play still on its
     // way, or why it failed, belongs to the page it was pressed on.
     readonly property string pageKey: [route, routeArgs.itemId || "", routeArgs.personId || ""].join(" ")
-    onPageKeyChanged: App.leavePage()
+    onPageKeyChanged: if (!closingPlayer)
+                          App.leavePage()
+    // The page behind the player changes to what played last. Nobody leaves it.
+    property bool closingPlayer: false
 
     // Back is how an Android app is left, and at the top of the stack there is
     // nowhere further to go. Nothing here ever exited, so the press did
@@ -259,7 +262,7 @@ KeyRouter {
     readonly property var networkConsent: Providers.networkConsent || ({})
     readonly property bool networkConsentPending: Boolean(networkConsent.id)
     readonly property bool remoteGroupConfirmationPending: RemoteTargets.groupLeaveConfirmationPending
-    // A Play the viewer asked for could not start.
+    // What the viewer plays could not start or go on.
     readonly property bool playProblemPending: Boolean(App.playProblem && App.playProblem.itemId)
     shortcutsHelp: shortcutsHelpDialog
     shortcutsHelpAvailable: desktopFilesAvailable && !Platform.isMobile && !overlayInputOwned &&
@@ -796,6 +799,12 @@ KeyRouter {
         }
     }
 
+    Binding {
+        target: App
+        property: "playerMinimized"
+        value: miniPlayer.localMinimized
+    }
+
     Connections {
         target: root.player
         function onVisibleChanged() {
@@ -811,7 +820,9 @@ KeyRouter {
     }
 
     function playerClosed() {
+        closingPlayer = true
         finishPlaybackBackNavigation()
+        closingPlayer = false
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
     }

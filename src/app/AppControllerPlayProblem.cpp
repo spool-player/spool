@@ -4,7 +4,10 @@
 // that is gone in two seconds.
 #include "AppController.h"
 
+#include "../common/AsyncTask.h"
 #include "../diagnostics/Diagnostics.h"
+#include "../player/PlayQueueController.h"
+#include "../player/PlaybackFailurePolicy.h"
 #include "../player/PlayerController.h"
 #include "../provider/ItemStateLedger.h"
 #include "../provider/ProviderIssue.h"
@@ -39,12 +42,15 @@ void AppController::connectPlayProblems()
     // A session that ended before its first picture has its own answer on the
     // way, or none; either way it is no longer starting.
     connect(m_player, &PlayerController::sessionActiveChanged, this, [this] {
-        if (m_player->sessionActive() || !m_attempt || m_attempt->stage != PlayAttempt::Stage::Opening)
+        if (m_player->sessionActive() || !m_attempt
+            || (m_attempt->stage != PlayAttempt::Stage::Opening && m_attempt->stage != PlayAttempt::Stage::Playing))
             return;
         QMetaObject::invokeMethod(
             this,
             [this] {
-                if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Opening && !m_player->sessionActive())
+                if (m_attempt && !m_player->sessionActive()
+                    && (m_attempt->stage == PlayAttempt::Stage::Opening
+                        || m_attempt->stage == PlayAttempt::Stage::Playing))
                     endAttempt();
             },
             Qt::QueuedConnection);
@@ -82,7 +88,7 @@ void AppController::connectPlayProblems()
     // One that is still opening is a Play's own, which goes on with its reply.
     connect(m_group, &GroupPlaybackController::queuePlaysHere, this, [this] {
         if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Grouping && m_player->playbackStarted())
-            endAttempt();
+            m_attempt->playedId == m_player->playbackItemId() ? setStage(PlayAttempt::Stage::Playing) : endAttempt();
     });
     connect(m_group, &GroupPlaybackController::groupChanged, this, [this] {
         // What the group was to start does not start without it.
@@ -101,6 +107,9 @@ QVariantMap AppController::playProblem() const
     const RememberedProblem shown = m_playProblems.value(m_playProblemItem);
     const std::vector<PlayAttempt::Refusal>& refusals = shown.attempt.refusals;
     QVariantMap problem = shown.problem;
+    if (!problem.isEmpty())
+        problem.insert(QStringLiteral("next"),
+            !inGroup() && m_playQueue->canGoNext() && m_playQueue->currentItem().id == shown.attempt.playedId);
     if (refusals.size() < 2)
         return problem;
     QVariantMap issue = problem.value(QStringLiteral("issue")).toMap();
@@ -182,7 +191,7 @@ QString AppController::startingPlayItemId() const
 {
     // The player shows its own progress once it has the stream.
     return playbackStarting() && m_attempt->asker == PlayAttempt::Asker::Viewer
-            && m_attempt->stage != PlayAttempt::Stage::Opening
+            && m_attempt->stage != PlayAttempt::Stage::Opening && !m_attempt->rejoining
         ? m_attempt->itemId
         : QString();
 }
@@ -198,21 +207,28 @@ void AppController::setAttempt(std::optional<PlayAttempt> attempt)
 
 void AppController::setStage(PlayAttempt::Stage stage)
 {
+    const bool starting = playbackStarting();
     const QString item = startingPlayItemId();
     m_attempt->stage = stage;
     if (stage == PlayAttempt::Stage::Opening)
         m_openingReplaced = false;
-    if (startingPlayItemId() != item)
+    else if (stage == PlayAttempt::Stage::Playing) {
+        m_attempt->refusals.clear();
+        m_attempt->rejoining = false;
+        setBusy(false);
+    }
+    if (playbackStarting() != starting || startingPlayItemId() != item)
         emit playbackStartingChanged();
 }
 
 std::optional<PlayAttempt> AppController::takeAttempt()
 {
     std::optional<PlayAttempt> attempt;
-    if (playbackStarting()) {
-        attempt = std::move(m_attempt);
-        m_attempt.reset();
-        emit playbackStartingChanged();
+    if (m_attempt && m_attempt->stage != PlayAttempt::Stage::SigningIn) {
+        const bool wasStarting = playbackStarting();
+        attempt = std::exchange(m_attempt, {});
+        if (wasStarting)
+            emit playbackStartingChanged();
     }
     return attempt;
 }
@@ -222,6 +238,9 @@ bool AppController::beginAttempt(PlayAttempt attempt)
     const QPointer<AppController> guard(this);
     if (m_player->sessionActive() && !m_player->playbackStarted())
         m_openingReplaced = true;
+    // What another device started goes on for that device.
+    if (attempt.afterEnd && m_attempt && m_attempt->asker == PlayAttempt::Asker::Device)
+        attempt.asker = PlayAttempt::Asker::Device;
     // From the dialog the same start goes on, with what was chosen for it.
     const StreamChoice chosen = attempt.itemId == m_playProblemItem ? m_player->awaitedTracks() : StreamChoice {};
     const auto generation = cancelPendingPlaybackRequests(false, !attempt.afterEnd);
@@ -237,6 +256,7 @@ bool AppController::beginAttempt(PlayAttempt attempt)
         return false;
     attempt.stage = PlayAttempt::Stage::LookingUp;
     attempt.grouped = false;
+    attempt.rejoining = false;
     attempt.destination = attempt.local ? std::nullopt : userPlayDestination();
     attempt.playedId = attempt.itemId;
     attempt.startTicks.reset();
@@ -263,13 +283,52 @@ void AppController::startAttempt(PlayAttempt attempt)
 
 void AppController::continueAttempt(const QString& busyText)
 {
-    if (!attemptPlays(m_activePlaybackItem.id))
+    if (m_attempt && m_attempt->stage == PlayAttempt::Stage::Playing && m_attempt->playedId == m_activePlaybackItem.id)
+        m_attempt->rejoining = true;
+    else if (!attemptPlays(m_activePlaybackItem.id))
         setAttempt(PlayAttempt { .asker = PlayAttempt::Asker::Queue,
             .itemId = m_activePlaybackItem.id,
             .local = true,
             .playedId = m_activePlaybackItem.id });
     setStage(PlayAttempt::Stage::Starting);
     setBusy(true, busyText);
+}
+
+void AppController::prepareRetryAttempt(qint64 positionTicks)
+{
+    if (!m_attempt || m_attempt->playedId != m_activePlaybackItem.id
+        || (m_attempt->stage != PlayAttempt::Stage::Playing && m_attempt->run))
+        return;
+    const MovieItem item = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
+    const PlayStart start = m_retryStart;
+    m_attempt->itemId = item.id;
+    m_attempt->container = m_attempt->fromStart = false;
+    m_attempt->position = PlayAttempt::Position { positionTicks, item.runtimeTicks };
+    m_attempt->positionAsked = positionTicks > 0;
+    m_attempt->run = [this, item, start] {
+        if (inGroup())
+            return rejoinGroup();
+        if (m_playQueue->currentItem().id != item.id)
+            return fetchPlayItem();
+        setStage(PlayAttempt::Stage::Starting);
+        setBusy(true, QStringLiteral("Starting…"));
+        Async::runScoped(
+            this, startPlayback(item, false, false, start), [] {},
+            [this](const std::exception_ptr& error) {
+                if (attemptGoesOn())
+                    startFailed(error);
+            },
+            "broken stream retry");
+    };
+}
+
+// The others have gone on meanwhile, and must neither wait nor be pulled back.
+void AppController::rejoinGroup()
+{
+    if (!inGroup())
+        return fetchPlayItem();
+    waitForGroup(QStringLiteral("Joining the group…"));
+    m_group->rejoin();
 }
 
 RequestGeneration::Token AppController::lookUp(const QString& busyText)
@@ -304,7 +363,7 @@ bool AppController::attemptPlays(const QString& itemId) const
 
 void AppController::endAttempt()
 {
-    if (!playbackStarting())
+    if (!m_attempt || m_attempt->stage == PlayAttempt::Stage::SigningIn)
         return;
     setAttempt({});
     setBusy(false);
@@ -359,11 +418,13 @@ void AppController::noteAttemptItem(const MovieItem& item)
 
 // Who answers a start that failed follows from who asked, here and nowhere
 // else, one answer each:
-// - A Play the viewer pressed, whatever step of it failed: the dialog
-//   (explain), which keeps what they asked for.
-// - Anything else, such as the next in the queue, another device's command, a
-//   launch or a stream that would not reconnect: one toast, with Try again
-//   once there is an item to try.
+// - What the viewer pressed or watches, the next in the queue and the group's
+//   included, whatever step of it failed: the dialog (explain), which keeps
+//   what was asked for.
+// - What nobody may be there to read a dialog about, such as another device's
+//   command, a launch or music behind the pages, and a step to a channel,
+//   which must not end the stepping: one toast, with Try again once there is
+//   an item to try.
 // While it runs, the account's own notice stays quiet (showAccountProblem).
 void AppController::startFailed(const std::exception_ptr& error)
 {
@@ -394,22 +455,29 @@ void AppController::streamFailed(const QString& detail)
         endAttempt();
         return clearPlaybackWait();
     }
-    if (attemptPlays(m_activePlaybackItem.id)) {
+    const bool broken = detail == QLatin1String("stream_broken")
+        || detail == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage);
+    if (attemptPlays(m_activePlaybackItem.id)
+        || (broken && m_attempt && m_attempt->stage == PlayAttempt::Stage::Playing
+            && m_attempt->playedId == m_activePlaybackItem.id)) {
         const auto attempt = takeAttempt();
-        const bool unplayable = UserErrorFormatter::classify(detail, context) == UserErrorFormatter::Family::Media;
-        if (explain(*attempt,
-                std::make_exception_ptr(
-                    std::runtime_error(unplayable ? std::string("media_failed") : detail.toStdString())))) {
+        const std::string code = broken ? std::string("stream_broken")
+            : UserErrorFormatter::classify(detail, context) == UserErrorFormatter::Family::Media
+            ? std::string("media_failed")
+            : detail.toStdString();
+        if (explain(*attempt, std::make_exception_ptr(std::runtime_error(code)))) {
             clearPlaybackWait();
             return;
         }
     }
-    offerPlaybackRetry(Diagnostics::userError(detail, context));
+    offerPlaybackRetry(broken ? QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage)
+                              : Diagnostics::userError(detail, context));
 }
 
 bool AppController::explain(const PlayAttempt& failed, const std::exception_ptr& error)
 {
-    if (failed.asker != PlayAttempt::Asker::Viewer)
+    if (!failed.run || failed.asker == PlayAttempt::Asker::Device || failed.asker == PlayAttempt::Asker::Channel
+        || (m_playerMinimized && !failed.justPressed()))
         return false;
     const QString code = exceptionMessage(error);
     // A Play the viewer called off, such as by closing the source's own picker,
@@ -482,7 +550,7 @@ void AppController::noteFirstPicture()
         || (!m_attempt->playedId.isEmpty() && m_player->playbackItemId() != m_attempt->playedId))
         return;
     const QString itemId = m_attempt->itemId;
-    endAttempt();
+    setStage(PlayAttempt::Stage::Playing);
     if (!m_playProblems.remove(itemId))
         return;
     if (m_playProblemItem == itemId)
@@ -534,6 +602,11 @@ void AppController::retryPlay(const QString& requested)
             again = *refusal->asked;
             again.refusals = refusals;
         }
+    }
+    // Whoever asked before, now it is the viewer.
+    if (again.asker != PlayAttempt::Asker::Viewer) {
+        again.asker = PlayAttempt::Asker::Viewer;
+        again.local = again.afterEnd = false;
     }
     startAttempt(std::move(again));
 }
