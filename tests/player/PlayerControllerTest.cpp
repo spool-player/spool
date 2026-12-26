@@ -386,8 +386,7 @@ struct PlayerControllerTestAccess {
         }
     }
 
-    // Nobody reads the events of this core, so mpv refuses every question. A
-    // film whose core owes no answer is not given up.
+    // A film whose core owes no answer is not given up.
     static void runRefusedQuestionContract(NativeAppWindow& window)
     {
         using SpoolTests::require;
@@ -395,11 +394,26 @@ struct PlayerControllerTestAccess {
         auto *handle = mpv_create();
         require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0,
             "an idle core starts");
-        QSemaphore reading;
-        require(player.m_mpvLifecycle.adopt(MpvCore::own(handle), [&](mpv_event *) { reading.acquire(); }),
+        QSemaphore replies, resume;
+        require(player.m_mpvLifecycle.adopt(MpvCore::own(handle),
+                    [&](mpv_event *event) {
+                        if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY) {
+                            replies.release();
+                            if (event->reply_userdata == 1)
+                                resume.acquire();
+                        }
+                    }),
             "the player takes the core");
-        while (mpv_get_property_async(handle, 0, "pause", MPV_FORMAT_FLAG) >= 0) {
-        }
+        // Park the reader on one reply before filling the queue. Otherwise
+        // taking that first reply can make room for the filter command.
+        require(mpv_get_property_async(handle, 1, "pause", MPV_FORMAT_FLAG) >= 0
+                && replies.tryAcquire(1, SpoolTests::kHangGuardMs),
+            "the reader holds the first reply");
+        int queued = 0;
+        int result;
+        while ((result = mpv_get_property_async(handle, 0, "pause", MPV_FORMAT_FLAG)) >= 0)
+            ++queued;
+        require(result == MPV_ERROR_EVENT_QUEUE_FULL, "mpv refuses a question because the queue is full");
         player.m_sessionActive = true;
         for (int tick = 0; tick < 100; ++tick)
             player.checkMpvAnswers();
@@ -411,7 +425,8 @@ struct PlayerControllerTestAccess {
         player.refreshAudioFilters();
         require(player.m_appliedAudioFilter.isEmpty(), "a filter that mpv refused is not set");
         require(player.m_audioFilterSerial == before, "a refused submission cannot supersede an earlier reply");
-        reading.release(100000);
+        resume.release();
+        require(replies.tryAcquire(queued, SpoolTests::kHangGuardMs), "the queue drains before the filter changes");
         SpoolTests::waitUntil(
             [&] {
                 player.refreshAudioFilters();
