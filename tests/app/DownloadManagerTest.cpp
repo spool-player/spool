@@ -263,8 +263,10 @@ SPOOL_TEST_MAIN("download-manager")
                     }
                     if (!partial || !omitResponseValidators.contains(path))
                         header += "ETag: " + etag + "\r\nLast-Modified: " + lastModified + "\r\n";
-                    header += "Content-Type: video/mp4\r\nContent-Length: " + QByteArray::number(body.size() - offset)
-                        + "\r\nConnection: close\r\n\r\n";
+                    // A close-delimited 206 ends without a Qt error even when it falls short of Content-Range.
+                    if (!partial || !dropTransfers.contains(path))
+                        header += "Content-Length: " + QByteArray::number(body.size() - offset) + "\r\n";
+                    header += "Content-Type: video/mp4\r\nConnection: close\r\n\r\n";
                     socket->write(header);
                     socket->setProperty("offset", offset);
                     if (path.startsWith("/queue-")) {
@@ -594,6 +596,18 @@ export function createSource(config, sourceHost) {
         require(completedBytes(item) == media
                 && requests["/resume-disconnect.mp4"].back().value("range").toByteArray() == "bytes=512-",
             "a transfer that broke off goes on by itself from its partial");
+
+        item = start("resume-short-range");
+        downloads->pause(idFor(item));
+        const qint64 prefix = downloads->statusFor(item).value("received").toLongLong();
+        dropTransfers.insert("/resume-short-range.mp4");
+        downloads->resume(idFor(item));
+        waitUntil([&] { return downloads->statusFor(item).value("waiting") == "network"; },
+            "a clean close before the end of a range waits for a connection");
+        require(completedBytes(item) == media
+                && requests["/resume-short-range.mp4"].back().value("range").toByteArray()
+                    == "bytes=" + QByteArray::number(prefix + 512) + '-',
+            "a short range resumes automatically from the last byte saved");
 
         QStringList queueItems;
         for (int index = 0; index < 4; ++index) {
