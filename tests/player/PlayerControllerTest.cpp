@@ -3060,6 +3060,8 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
 // Subtitles stand above the controls while those are up, and only then.
 void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow& window, const QString& directory)
 {
+    // An unshown mobile window has no initial size to take half of.
+    window.resize(1280, 720);
     PlayerController player(&window, nullptr, nullptr, {});
     player.m_idleStreamingMemoryTimer.stop();
     player.m_idleMpvPreparationEnabled = false;
@@ -3088,6 +3090,9 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     require(player.m_appliedSubtitleViewport.lowestPosition == 100, "an image subtitle stays where the film has it");
     player.applyParsedTracks({});
     require(player.m_appliedSubtitleViewport.lowestPosition == 50, "a text subtitle is lifted again");
+    // The old position is also 50. Wait for both queued writes (95, then 50)
+    // before testing the next change back to 95.
+    mpv_wait_async_requests(player.m_mpvLifecycle.handle());
     standsAt(50, "and mpv has it above the controls");
 
     player.setSubtitleBottomClearance(0);
