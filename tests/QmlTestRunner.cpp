@@ -32,6 +32,7 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlPropertyMap>
+#include <QQuickItem>
 #include <QQuickView>
 #include <QSettings>
 #include <QStyleHints>
@@ -519,6 +520,20 @@ protected:
     // it when the window is back; no event loop runs before that moment.
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        // Windows keeps a window within the screen unless the window says how
+        // large it may get, and a click beyond its edge reaches nothing.
+        // GitHub's Windows machine has room for 1028x749.
+        auto *shown = qobject_cast<QQuickView *>(watched);
+        if (shown && shown->rootObject() && QGuiApplication::platformName() == QLatin1String("windows")) {
+            const QSize wanted = shown->rootObject()->size().toSize();
+            if (event->type() == QEvent::Show) {
+                shown->setMaximumSize({ 8192, 8192 });
+                shown->resize(wanted);
+            } else if (event->type() == QEvent::Expose && shown->size() != wanted
+                && !QTestRootObject::instance()->windowShown()) {
+                qInfo() << "the test window is" << shown->size() << "instead of" << wanted;
+            }
+        }
         const auto *view = event->type() == QEvent::Expose ? qobject_cast<QQuickView *>(watched) : nullptr;
         if (view && view->isExposed() && QThread::currentThread()->loopLevel() > 0)
             QTimer::singleShot(0, [] {
