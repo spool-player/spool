@@ -2516,17 +2516,22 @@ void retryUsesTrackDefaults(bool failLoad)
 {
     Fixture f;
     const auto media = f.enableAudio();
+    f.setMedia(media, { QStringLiteral("m1"), QStringLiteral("m2") });
+    // What another film played says nothing about this one.
+    f.app->playItemId(f.scoped("m2"));
+    waitUntil([&] { return f.player->fileLoaded() && !f.busy(); }, "another film plays");
+    f.player->awaitTracks({ 3, 7 });
     f.setMedia(failLoad ? QUrl::fromLocalFile(f.directory.filePath("missing.wav")).toString() : QString());
     f.set("m1", { { "played", true } });
-    emit f.player->streamSelectionChanged(3, 7);
     f.app->playQueue()->playNow(f.movies(2), 1, false);
     f.app->playQueueItem(1);
     waitUntil([&] { return !f.retryMessage().isEmpty(); }, "failed negotiation or load offers retry");
     f.setMedia(media);
     f.app->retryPlayback();
-    waitUntil([&] { return f.player->sessionActive(); }, "the retry negotiates successfully");
+    waitUntil([&] { return f.player->sessionActive() && f.player->playbackItemId() == f.scoped("m1"); },
+        "the retry negotiates successfully");
     const auto& session = AppControllerTestAccess::session(*f.player);
-    require(!session.restoreStreamSelection && session.audioStreamIndex == -1 && session.subtitleStreamIndex == -1,
+    require(!session.restoreStreams.any() && session.audioStreamIndex == -1 && session.subtitleStreamIndex == -1,
         "retry before track selection leaves both indexes to defaults and remembered preferences");
     require(session.played, "a session knows the mark its item had");
     f.app->stopPlayback();
@@ -2580,7 +2585,7 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
 
     // A break further into the same item supersedes its original resume point.
     emit f.player->playbackLoadFailed(
-        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Stream lost"), false, -1, -1, std::nullopt);
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Stream lost"), false, std::nullopt);
     require(!f.app->playbackRetrying() && !f.retryMessage().isEmpty(), "a broken stream offers a manual retry");
     require(QMetaObject::invokeMethod(f.app.get(), "retryPlayback"), "AppController exposes retryPlayback()");
     waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "manual retry re-resolves the failed item");
@@ -2597,7 +2602,7 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
         = QObject::connect(f.app.get(), &AppController::toastMessage, [&](const QString&, bool) { ++extraToasts; });
     f.hold(QStringLiteral("resolve:m1"));
     emit f.player->playbackLoadFailed(
-        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Unsupported codec"), true, -1, -1, std::nullopt);
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Unsupported codec"), true, std::nullopt);
     waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "codec fallback auto-retry started");
     require(f.app->property("playbackRetrying").toBool(), "playbackRetrying is true while Spool retries on its own");
     QObject::disconnect(notice);

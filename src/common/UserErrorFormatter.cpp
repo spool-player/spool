@@ -48,6 +48,7 @@ namespace {
             { Family::NotFound,
                 pattern(SPOOL_STATUS(
                     "(?:404|410)") R"(|\b(?:404\s+not found|not_found|media unavailable|media_unavailable|item_not_found|file not found)\b)") },
+            { Family::Track, pattern(R"(\btrack_unavailable\b)") },
             { Family::Media,
                 pattern(
                     R"(\b(?:decoder|decoder_error|decoding|decode failed|decode_error|render_error|render failure|render failed|rendering failure|rendering failed|video output|audio output|unsupported codec|failed to initialize.*render)\b)") },
@@ -200,6 +201,8 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
         return QStringLiteral("The server could not accept this request. Check your choices and try again.");
     case Family::NotFound:
         return QStringLiteral("This media is no longer available. Try another item or refresh your library.");
+    case Family::Track:
+        return QStringLiteral("The server could not send that audio or subtitle track.");
     case Family::Media:
         return QStringLiteral("Spool could not play this media. Try another quality or open the item again.");
     case Family::UpdateCheck:
@@ -245,6 +248,8 @@ QString UserErrorFormatter::familyName(Family family)
         return QStringLiteral("bad_request");
     case Family::NotFound:
         return QStringLiteral("media_unavailable");
+    case Family::Track:
+        return QStringLiteral("track_unavailable");
     case Family::Media:
         return QStringLiteral("playback");
     case Family::UpdateCheck:
