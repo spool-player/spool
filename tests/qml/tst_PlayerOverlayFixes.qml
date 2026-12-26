@@ -1842,6 +1842,7 @@ TestCase {
             overlay.openMenu("goTo")
             const menu = Utils.list(findChild(overlay, "playerOptionMenu"))
             tryVerify(() => menu.itemAtIndex(3) !== null)
+            verify(waitForPolish(menu.Window.window))
             waitForRendering(menu)
             // On its way up, Go is still below the edge.
             tryCompare(findChild(overlay, "playerOptionMenu"), "sheetOffset", 0)
