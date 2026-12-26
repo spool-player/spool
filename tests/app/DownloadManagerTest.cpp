@@ -1466,5 +1466,45 @@ export function createSource(config, sourceHost) {
         require(missing.jobs().isEmpty() && missing.statusFor("missing").isEmpty(),
             "removing a missing Android document frees its download slot");
     }
+    // A crash after rename leaves the final display name and the old part URI
+    // in the ledger. Neither the tree nor the document ID is a filesystem path.
+    {
+        const QString ledger = root.filePath("published-document");
+        require(QDir().mkpath(ledger), "published document ledger directory");
+        const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QString tree = QStringLiteral("content://fixture/tree/usb");
+        const QString part = tree + QStringLiteral("/document/part");
+        const QJsonObject job { { "id", id }, { "itemId", movie }, { "destination", tree }, { "path", "Film.mp4" },
+            { "temporary", part }, { "state", "downloading" }, { "total", "2048" } };
+        const auto path = QDir(ledger).filePath("downloads.json");
+        QFile list(path);
+        require(list.open(QIODevice::WriteOnly)
+                && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { job } } }).toJson())
+                    > 0,
+            "interrupted publication writes");
+        list.close();
+        const auto saved = [&] {
+            return QJsonDocument::fromJson(readFile(path)).object().value("jobs").toArray().first().toObject();
+        };
+        {
+            DownloadManager detached(&hub, ledger, nullptr, nullptr,
+                [](const QUrl&, const QString&) -> std::optional<QUrl> { return std::nullopt; });
+            require(detached.jobs().first().toMap().value("state") == "failed" && saved().value("temporary") == part
+                    && saved().value("path") == "Film.mp4",
+                "an unavailable folder preserves both names and blocks an automatic restart");
+        }
+        DownloadManager restarted(
+            &hub, ledger, nullptr, nullptr, [](const QUrl& folder, const QString& name) -> std::optional<QUrl> {
+                require(folder == QUrl("content://fixture/tree/usb") && name == "Film.mp4",
+                    "publication is checked by display name in the original tree");
+                return QUrl("content://fixture/tree/usb/document/opaque");
+            });
+        const auto files = restarted.libraryFiles();
+        require(restarted.statusFor(movie).value("state") == "complete" && files.size() == 1
+                && files.first().toMap().value("path") == "content://fixture/tree/usb/document/opaque"
+                && saved().value("path").toString() == files.first().toMap().value("path").toString()
+                && saved().value("temporary").toString().isEmpty(),
+            "a restart publishes the provider's actual document URI without downloading again");
+    }
     return 0;
 }

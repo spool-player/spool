@@ -217,6 +217,25 @@ QUrl AndroidDownloadStorage::renameFile(const QUrl& document, const QString& nam
 #endif
 }
 
+std::optional<QUrl> AndroidDownloadStorage::findFile(const QUrl& tree, const QString& name)
+{
+#ifdef Q_OS_ANDROID
+    const auto resolver = contentResolver();
+    const auto uri = androidUri(tree);
+    if (resolver.isValid() && uri.isValid() && !name.isEmpty()) {
+        const auto found = QJniObject::callStaticObjectMethod("com/sachk/spool/SpoolActivity", "findDownload",
+            "(Landroid/content/ContentResolver;Landroid/net/Uri;Ljava/lang/String;)Ljava/lang/String;",
+            resolver.object<jobject>(), uri.object<jobject>(), QJniObject::fromString(name).object<jstring>());
+        if (found.isValid())
+            return QUrl(found.toString());
+    }
+#else
+    Q_UNUSED(tree)
+    Q_UNUSED(name)
+#endif
+    return std::nullopt;
+}
+
 bool AndroidDownloadStorage::removeFile(const QUrl& document)
 {
 #ifdef Q_OS_ANDROID
