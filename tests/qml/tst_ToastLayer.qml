@@ -47,6 +47,50 @@ TestCase {
         compare(args[2], politeness)
     }
 
+    function test_noticeFits_data() {
+        const rows = []
+        for (const w of [412, 1280])
+            for (const zoom of [100, 150])
+                rows.push({
+                              tag: w + "-" + zoom,
+                              w,
+                              h: w === 412 ? 915 : 800,
+                              zoom
+                          })
+        return rows
+    }
+
+    function test_noticeFits(data) {
+        const before = [Metrics.viewportWidth, Metrics.viewportHeight, Metrics.zoomPercent, Metrics.mobileLayout]
+        try {
+            width = Metrics.viewportWidth = data.w
+            height = Metrics.viewportHeight = data.h
+            Metrics.zoomPercent = data.zoom
+            Metrics.mobileLayout = data.w === 412
+            const surface = findChild(toast, "toastSurface")
+            const label = findChild(toast, "toastMessage")
+            toast.show("Ben joined")
+            waitForRendering(toast)
+            compare(label.lineCount, 1, "label " + label.width + " natural " + label.implicitWidth)
+            verify(surface.y > height / 2)
+            toast.pageCovered = true
+            verify(surface.y < height / 4)
+            toast.showNext()
+            toast.show("The connection to the server was lost. ".repeat(6))
+            waitForRendering(toast)
+            verify(label.lineCount > 1 && !label.truncated)
+            verify(label.contentWidth <= label.width && label.contentHeight <= surface.height)
+            verify(surface.width <= width && surface.height <= height)
+        } finally {
+            width = 800
+            height = 600
+            Metrics.viewportWidth = before[0]
+            Metrics.viewportHeight = before[1]
+            Metrics.zoomPercent = before[2]
+            Metrics.mobileLayout = before[3]
+        }
+    }
+
     function test_informationAndExitPromptArePolite() {
         toast.show("Downloaded")
         checkAnnouncement(0, "Downloaded", Accessible.Polite)

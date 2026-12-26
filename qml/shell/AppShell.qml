@@ -1693,6 +1693,7 @@ KeyRouter {
         id: videoSurface
         anchors.fill: parent
         active: root.playerExpanded
+        notice: toast.playerNotice
         canMinimize: miniPlayer.canMinimize
         shellFocused: root.activeFocus
         dialogOpen: root.overlayInputOwned || root.shortcutsHelpOpen || providerInstallDialog.visible || Boolean(
@@ -2056,6 +2057,9 @@ KeyRouter {
             retryInPlayer: root.playerExpanded && root.player.errorText.length > 0
             page: root.activePage
             pageCovered: root.playerExpanded
+            anchors.topMargin: pageCovered && videoSurface.overlay ? videoSurface.overlay.noticeTop : 0
+            anchors.leftMargin: pageCovered && videoSurface.overlay ? videoSurface.overlay.noticeLeft : 0
+            anchors.rightMargin: pageCovered ? root.safeRightPx : 0
             fallbackTarget: root.playerExpanded ? videoSurface : root.navigationTarget
             actionFocused: root.inputTarget === toast
             anchors.fill: parent

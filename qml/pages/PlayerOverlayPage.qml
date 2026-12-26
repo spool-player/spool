@@ -181,6 +181,11 @@ FocusScope {
     }
     readonly property bool modalOpen: isMenuOpen() || audioSyncVisible || subtitleSettingsVisible || queuePanelVisible
                                       || browsePanelVisible || chaptersPanelVisible
+    // Player notices share the top edge with Back, the live banner and speed feedback.
+    property rect notice
+    readonly property real noticeLeft: chrome.x + (controlsVisible ? chrome.backButtonRight : 0)
+    readonly property real noticeTop: Math.max(chrome.y, liveBanner.visible ? liveBanner.y + liveBanner.height : 0, speedFeedback.visible
+                                               ? speedFeedback.y + speedFeedback.height : 0)
     readonly property string liveProgrammeTitle: liveBanner.programmeTitle
     readonly property string liveProgrammeStart: liveBanner.hasProgramme ? liveBanner.clockTime(liveBanner.startMs) : ""
     readonly property string liveUntil: liveBanner.untilText
@@ -240,12 +245,31 @@ FocusScope {
     // bar take it from here rather than reaching for it themselves.
     readonly property var syncPlay: ProviderCapabilities.groupPlayback ? Group : null
     readonly property bool syncPlayActive: syncPlay ? syncPlay.enabled : false
-    // A seek can have finished here while the server waits for another player.
-    readonly property bool syncPlayWaiting: {
-        if (!syncPlayActive)
-            return false
-        return syncPlay.waitingForPlayback || (hasPlayer && player.paused && syncPlay.groupState === "Waiting"
-                                               && syncPlay.groupStateReason === "Seek")
+    // A seek passes briefly through Waiting and Paused. Give it time to finish
+    // before showing a sign or replacing the play button with a clock.
+    readonly property bool followsGroup: syncPlayActive && syncPlay.followsGroup && hasPlayer
+    readonly property bool groupWaiting: followsGroup && syncPlay.groupState === "Waiting"
+    readonly property bool groupStalled: groupWaiting && (player.buffering || player.seeking)
+    readonly property bool groupPaused: followsGroup && player.paused && (syncPlay.groupState === "Paused" || (
+                                                                              groupWaiting && syncPlay.groupStateReason
+                                                                              === "Pause"))
+    readonly property bool waitingForPeers: followsGroup && !groupPaused && (syncPlay.waitingForPlayback || (
+                                                                                 groupWaiting && player.paused
+                                                                                 && syncPlay.groupStateReason
+                                                                                 === "Seek"))
+    readonly property bool syncPlayWaiting: waitingForPeers && !groupStalled && !signDelay.running
+    readonly property bool showGroupStall: groupStalled && !signDelay.running
+    readonly property bool showGroupPause: groupPaused && !signDelay.running && (pauseStart.running || controlsVisible)
+    readonly property bool groupSign: groupWaiting || groupPaused || waitingForPeers
+    Timer {
+        id: signDelay
+        interval: 500
+        running: overlay.groupSign
+    }
+    Timer {
+        id: pauseStart
+        interval: 4000
+        running: overlay.groupPaused
     }
     // In a group, repeat is the group's policy.
     readonly property string repeatMode: syncPlayActive ? syncPlay.repeatMode : playQueue.repeatMode
@@ -1933,6 +1957,7 @@ FocusScope {
     }
 
     Rectangle {
+        id: speedFeedback
         objectName: "playerSpeedFeedback"
         anchors.top: parent.top
         anchors.topMargin: overlay.controlsVisible && x < chrome.backButtonRight + overlay.dp(8) ? chrome.backButtonBottom

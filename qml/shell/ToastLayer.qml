@@ -17,6 +17,11 @@ Item {
     // The page on screen, and whether the player hides it.
     property var page: null
     property bool pageCovered: false
+    readonly property rect playerNotice: pageCovered && toastSurface.visible ? Qt.rect(x + toastSurface.x, y
+                                                                                       + toastSurface.y,
+                                                                                       toastSurface.width,
+                                                                                       toastSurface.height) : Qt.rect(0,
+                                                                                                                      0, 0, 0)
     property bool actionFocused: retryActionVisible
     readonly property bool retryActionVisible: playbackNotice && actionText.length > 0
     property var app: typeof App !== "undefined" ? App : null
@@ -247,10 +252,11 @@ Item {
     Surface {
         id: toastSurface
         objectName: "toastSurface"
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: root.bottomInset > 0 ? root.bottomInset : Metrics.scaled(34)
-        width: Math.min(parent.width - Metrics.pageMarginPx * 2, toastContent.implicitWidth + Metrics.scaled(42))
+        x: root.pageCovered ? parent.width - Metrics.pageMarginPx - width : Math.round((parent.width - width) / 2)
+        y: root.pageCovered ? Metrics.pageMarginPx : parent.height - height - (root.bottomInset || Metrics.scaled(34))
+        // Round each inset once. Scaling their sum can leave the last word one pixel short.
+        readonly property int inset: Metrics.scaled(21)
+        width: Math.min(parent.width - Metrics.pageMarginPx * 2, toastContent.implicitWidth + 2 * inset)
         height: Math.max(Metrics.controlHeightPx, toastContent.implicitHeight + Metrics.scaled(24))
         visible: root.message.length > 0
         baseColor: root.isError ? Theme.errorPanel : Theme.bgPanel
@@ -263,8 +269,8 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: Metrics.scaled(21)
-            anchors.rightMargin: Metrics.scaled(21)
+            anchors.leftMargin: toastSurface.inset
+            anchors.rightMargin: toastSurface.inset
             columns: root.actionText.length > 0 && toastSurface.width < Metrics.scaled(380) ? 1 : 2
             columnSpacing: Metrics.scaled(16)
             rowSpacing: Metrics.scaled(8)

@@ -336,12 +336,10 @@ Item {
     Item {
         id: playbackBusyBadge
         objectName: "playbackBusyBadge"
-        readonly property bool buffering: root.overlay.hasPlayer && root.overlay.player.bufferingShown
+        readonly property bool buffering: root.overlay.showGroupStall || (root.overlay.hasPlayer
+                                                                          && root.overlay.player.bufferingShown)
         readonly property bool busy: App.busy || buffering
         readonly property bool waiting: !busy && root.overlay.syncPlayWaiting
-        readonly property bool groupPaused: root.overlay.syncPlayActive && root.overlay.hasPlayer
-                                            && root.overlay.player.paused && root.overlay.syncPlay.groupState
-                                            === "Paused" && root.overlay.syncPlay.groupStateReason === "Pause"
         readonly property string message: {
             if (App.busy)
                 return App.busyText
@@ -349,20 +347,23 @@ Item {
                 return qsTr("Buffering…")
             if (waiting)
                 return qsTr("Waiting for the group")
-            return groupPaused ? qsTr("Group paused") : ""
+            return root.overlay.showGroupPause ? qsTr("Group paused") : ""
         }
 
         // Keep the line above the controls and out of the lower subtitle area.
         // In a shallow window the clock gives up space before the words do.
         readonly property real limit: Math.min(root.height * 0.62, hud.visible ? hud.y + hudColumn.y - root.dp(12) :
                                                                                  root.height)
+        readonly property rect notice: root.overlay.notice
+        readonly property real topInset: notice.x < root.x + (root.width + Math.max(ground.width, root.dp(116))) / 2
+                                         ? Math.max(0, notice.y + notice.height - root.y) : 0
         readonly property real room: limit - ground.height - root.dp(14)
         anchors.horizontalCenter: parent.horizontalCenter
-        width: busy || waiting ? Math.max(0, Math.min(root.dp(116), room - root.dp(12))) : 0
+        width: busy || waiting ? Math.max(0, Math.min(root.dp(116), room - topInset - root.dp(12))) : 0
         height: width
-        y: Math.max(0, Math.min((root.height - height) / 2, room - height))
-        visible: (busy || waiting || groupPaused) && !root.overlay.hasError && !(App.playProblem
-                                                                                 && App.playProblem.itemId)
+        y: Math.max(topInset, Math.min((root.height - height) / 2, room - height))
+        visible: (topInset === 0 || room >= topInset) && (busy || waiting || root.overlay.showGroupPause) &&
+                 !root.overlay.hasError && !(App.playProblem && App.playProblem.itemId)
         z: 21
 
         Rectangle {
@@ -430,6 +431,7 @@ Item {
             height: busyMessage.height + root.dp(16)
             visible: playbackBusyBadge.message.length > 0
             overlay: true
+            color: Theme.bgPanel
 
             AppText {
                 id: busyMessage
@@ -440,7 +442,7 @@ Item {
                 elide: playbackBusyBadge.busy ? Text.ElideNone : Text.ElideRight
                 text: playbackBusyBadge.message
                 color: Theme.textPrimary
-                font.pixelSize: root.dp(20)
+                font.pixelSize: Platform.isTV ? Metrics.scaled(24) : root.dp(20)
                 font.weight: Font.DemiBold
             }
         }
@@ -545,7 +547,8 @@ Item {
                         Layout.preferredHeight: visible ? Math.ceil(implicitHeight) : 0
                         // Leave room above a two-row transport for Back and the wait sign.
                         visible: !root.overlay.audioOnly && root.overlay.overlayMetadataText.length > 0 && (
-                                     actionRow.singleRow || root.height >= actionRow.implicitHeight + root.dp(330))
+                                     !root.overlay.followsGroup || !playbackBusyBadge.visible || actionRow.singleRow
+                                     || root.height >= actionRow.implicitHeight + root.dp(330))
                         text: root.overlay.overlayMetadataText
                         color: Theme.textSecondary
                         font.pixelSize: root.dp(22)
