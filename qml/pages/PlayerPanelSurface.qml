@@ -37,6 +37,13 @@ Surface {
     // is up, where it grows instead of moving.
     property real pulled: 0
     readonly property real slide: Math.max(0, pulled)
+    // Whether a sheet darkens what stays under it.
+    property bool dimmed: true
+    // What it leaves free, with the same gap around as it has to the edge.
+    readonly property real gap: panel.width - x - width
+    readonly property rect room: sheet ? Qt.rect(0, panel.SafeArea.margins.top, panel.width, sheetTop
+                                                 - panel.SafeArea.margins.top) : Qt.rect(gap, gap, x - 2 * gap,
+                                                                                         panel.height - 2 * gap)
 
     signal dismissed
 
@@ -73,11 +80,12 @@ Surface {
     }
 
     Rectangle {
+        objectName: "panelScrim"
         parent: root.panel
         anchors.fill: parent
         z: -1
         visible: root.sheet
-        color: "#99000000"
+        color: root.dimmed ? "#99000000" : "transparent"
         opacity: 1 - Math.min(1, root.slide / Math.max(1, root.height))
 
         MouseArea {

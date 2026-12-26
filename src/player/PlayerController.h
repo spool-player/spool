@@ -19,6 +19,7 @@
 #include <QByteArrayList>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QMargins>
 #include <QObject>
 #include <QPointer>
 #include <QSslCertificate>
@@ -79,6 +80,8 @@ class PlayerController final : public QObject {
     Q_PROPERTY(int selectedSubtitleIndex READ selectedSubtitleIndex NOTIFY tracksChanged)
     Q_PROPERTY(int secondarySubtitleIndex READ secondarySubtitleIndex NOTIFY tracksChanged)
     Q_PROPERTY(QString pictureMode READ pictureMode NOTIFY playbackStateChanged)
+    // The shape of the picture on screen, or 0 where it fills whatever it is given.
+    Q_PROPERTY(double videoAspect READ videoAspect NOTIFY playbackStateChanged)
     Q_PROPERTY(bool pictureModeAvailable READ pictureModeAvailable NOTIFY playbackStateChanged)
     Q_PROPERTY(QString playbackMethod READ playbackMethod NOTIFY playbackStateChanged)
     Q_PROPERTY(QString conversionExplanation READ conversionExplanation NOTIFY playbackStateChanged)
@@ -121,6 +124,10 @@ public:
     bool hdrPlayback() const;
     QString mediaKind() const;
     bool paused() const;
+    bool pauseRequested() const
+    {
+        return mpvPauseRequestPending() ? m_pauseCommandTarget : m_paused;
+    }
     QString title() const;
     const QString& playbackItemId() const
     {
@@ -270,7 +277,8 @@ public:
     // Tell the transport that the host is fetching other network data.
     void setBackgroundNetwork(bool active);
 
-    Q_INVOKABLE void play(const Spool::PlaybackSession& session, bool startPaused = false, bool restartActive = false);
+    Q_INVOKABLE void play(
+        const Spool::PlaybackSession& session, bool startPaused = false, bool restart = false, bool parkedSeek = false);
     void playLocalFiles(const QList<QUrl>& urls, qint64 startTicks = 0, bool muted = false);
     bool appendLocalFiles(const QList<QUrl>& urls);
     // Where the player gets files another app lent. They are opened already,
@@ -351,6 +359,7 @@ public:
         return m_pictureMode;
     }
     bool pictureModeAvailable() const;
+    double videoAspect() const;
     Q_INVOKABLE void setPictureMode(const QString& mode);
     QString playbackMethod() const;
     QString conversionExplanation() const;
@@ -463,6 +472,8 @@ public:
     void setSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
     void previewSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
     Q_INVOKABLE void setSubtitleBottomClearance(int clearancePx);
+    // What the video leaves free of the window beside or above an open panel.
+    Q_INVOKABLE void setVideoInsets(int top, int right, int bottom);
     void setDemuxerBudget(StreamingCacheTarget target);
     void setForwardCacheSizeMiB(int sizeMiB);
     void setThreadedStreaming(bool enabled);
@@ -567,8 +578,8 @@ private:
         LentFile lent;
     };
     QList<LocalFile> localFiles(const QList<QUrl>& urls) const;
-    void playSession(
-        const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, bool restartActive);
+    void playSession(const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, bool restart,
+        bool parkedSeek);
     void finishPlaySession(
         const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, quint64 generation);
     void completePlaySessionLoad(
@@ -740,6 +751,8 @@ private:
     // changes, so neither is acted on until the pair is complete.
     int m_videoWidth = 0;
     int m_videoHeight = 0;
+    int m_videoRotation = 0;
+    QMargins m_videoInsets;
     NativeAppWindow *m_window = nullptr;
     PlaybackSource *m_api = nullptr;
     TrickplayService *m_trickplay = nullptr;

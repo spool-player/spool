@@ -22,6 +22,7 @@ Surface {
     property Item sheetHost: null
     // For an owner whose layer the sheet must not leave.
     property Item host: null
+    property color scrimColor: "#99000000"
     // How much of the screen the sheet takes before it is pulled up by its top.
     property real sheetShare: sheetLimit
     readonly property real sheetLimit: 0.85
@@ -110,7 +111,7 @@ Surface {
         anchors.fill: parent
         z: 69
         visible: root.sheetShown
-        color: "#99000000"
+        color: root.scrimColor
         opacity: root.height > 0 ? Math.max(0, 1 - root.sheetOffset / root.height) : 0
 
         // Both, as in PopupShield, and each answers for its own device: the

@@ -492,13 +492,17 @@ void datedPlays()
     server.pastPlays = [&](const QJsonArray& plays) {
         batches.append(plays);
         QJsonArray results;
-        if (batches.size() == 2)
+        if (batches.size() == 2) {
+            server.refuses["pastPlays"] = 403; // from the next call on, whoever causes it
             return QJsonArray { "applied", "superseded", "rejected" }; // last answer lost
+        }
         for (qsizetype i = 0; i < plays.size(); ++i)
             results.append("applied");
         return results;
     };
     Run run(directory, server);
+    // The app reads its libraries as it starts, and each such read sends what waits.
+    waitUntil([&] { return !run.hub->inFlightRequests(); }, "the app has started");
     MovieGridModel page(run.hub->itemStates());
     page.setMovies(QCoro::waitFor(run.hub->fetchItemsByIds({ run.id("51") })));
     server.items["51"] = { 40 * kSecond };
@@ -519,7 +523,6 @@ void datedPlays()
     }
     waitUntil(
         [&] { return page.movies().front().resumeTicks == 40 * kSecond; }, "superseded shows the server position");
-    server.refuses["pastPlays"] = 403;
     run.outbox().send();
     waitUntil([&] { return batches.size() == 3 && !run.hub->inFlightRequests(); }, "the next call failed");
     require(run.waiting() == QStringList { "53" } && server.writes.empty(), "even a permanent error is not a verdict");
@@ -931,6 +934,23 @@ void editsMeanwhile()
     waitUntil([&] { return server.writes.contains("position:m3"); }, "the next round starts");
     SpoolTests::waitForEvent([] { return false; }, 100);
     require(run.waiting().contains("m3"), "a write that was dropped keeps its play");
+
+    // Another device plays on before the source is back.
+    const auto comesBack = [&](const QString& item) {
+        server.items[item] = { 45 * kSecond, false, now() + 5000 };
+        server.writes.clear();
+        emit run.hub->sourceAvailable(run.account);
+        waitUntil([&] { return run.waiting().isEmpty() && !run.app->itemState()->writesPending(); },
+            "what waits is looked at at once, not only with the timer");
+        require(!server.writes.contains("position:" + item), "and the other device's position stays");
+    };
+    comesBack("m3");
+    once("item:m5", [&] { run.app->itemState()->holdAccount(run.account); });
+    run.outbox().add(run.at("m5", 30, now()));
+    run.outbox().send();
+    SpoolTests::waitForEvent([] { return false; }, 200);
+    require(run.waiting() == QStringList { "m5" }, "an answer that comes while it is away is too old to act on");
+    comesBack("m5");
 }
 
 // The mark of a film that ended is refused, and so is the edit made meanwhile.

@@ -234,7 +234,7 @@ OverlayDialog {
         }
     }
 
-    function focusEntry() {
+    function focusInitial() {
         if (!inputActive)
             return
         if (destinationExpanded && folderControls) {
@@ -253,7 +253,7 @@ OverlayDialog {
 
     function focusAfterRemoval() {
         if (!confirming)
-            focusEntry()
+            focusInitial()
     }
 
     function focusJobAction() {
@@ -374,10 +374,10 @@ OverlayDialog {
             return true
         } else if (choosingAgain) {
             choosingAgain = false
-            Qt.callLater(focusEntry)
+            Qt.callLater(focusInitial)
         } else if (editingDestination) {
             destinationExpanded = false
-            Qt.callLater(focusEntry)
+            Qt.callLater(focusInitial)
         } else {
             root.downloads.close()
         }
@@ -394,18 +394,18 @@ OverlayDialog {
 
     onDismissed: back()
     onInputActiveChanged: if (inputActive)
-                              Qt.callLater(focusEntry)
+                              Qt.callLater(focusInitial)
     onRowsChanged: Qt.callLater(syncRows)
     // A season's versions show once its episodes are counted.
     readonly property bool answerable: selecting && options.length > 0
     onAnswerableChanged: if (answerable)
                              Qt.callLater(function () {
                                  syncRows()
-                                 focusEntry()
+                                 focusInitial()
                              })
     onSelectingChanged: Qt.callLater(function () {
         syncRows()
-        focusEntry()
+        focusInitial()
     })
     onSelectedStateChanged: {
         const current = root.Window.window ? root.Window.window.activeFocusItem : null
@@ -415,7 +415,7 @@ OverlayDialog {
     }
     Component.onCompleted: {
         syncRows()
-        Qt.callLater(focusEntry)
+        Qt.callLater(focusInitial)
     }
 
     RowLayout {
@@ -782,7 +782,7 @@ OverlayDialog {
             onClicked: {
                 if (root.editingDestination) {
                     root.destinationExpanded = false
-                    Qt.callLater(root.focusEntry)
+                    Qt.callLater(root.focusInitial)
                 } else {
                     root.downloads.close()
                 }
@@ -831,10 +831,10 @@ OverlayDialog {
         target: folderDialog.item
         function onFolderSelected(folder) {
             root.downloads.setDestination(folder)
-            root.focusEntry()
+            root.focusInitial()
         }
         function onDismissed() {
-            root.focusEntry()
+            root.focusInitial()
         }
     }
 
@@ -889,7 +889,7 @@ OverlayDialog {
                     root.downloads.cancel(id)
                 else
                     root.downloads.remove(id)
-                Qt.callLater(root.focusEntry)
+                Qt.callLater(root.focusInitial)
             }
             onDismissed: root.back()
         }
