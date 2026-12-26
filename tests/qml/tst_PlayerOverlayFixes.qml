@@ -195,7 +195,9 @@ TestCase {
         function setSubtitleSideClearance(panelWidth, backButton) {
             subtitleSideClearance = [panelWidth, backButton]
         }
-        function setSubtitleBottomClearance(clearancePx) {
+        property bool subtitleUnderMenu: false
+        function setSubtitleBottomClearance(clearancePx, underMenu) {
+            subtitleUnderMenu = underMenu
             subtitleBottomClearance = clearancePx
         }
         property bool embeddedVideoOutput: false
@@ -2952,6 +2954,12 @@ TestCase {
     function test_televisionTextClearOfPanel_data() {
         return [
                     {
+                        tag: "settings at 150",
+                        open: "openMenu",
+                        surface: "playerOptionMenu",
+                        zoom: 150
+                    },
+                    {
                         tag: "queue",
                         open: "openQueuePanel",
                         surface: "queuePanelSurface"
@@ -2973,7 +2981,7 @@ TestCase {
         const wasTv = Platform.isTV
         try {
             Platform.isTV = true
-            timeProfile(1920, 1080, 100)
+            timeProfile(1920, 1080, data.zoom ?? 100)
             const page = createTemporaryObject(routedPlayer, testCase).activeTarget
             const overlay = page.requireOverlay()
             overlay.controlsVisible = true
@@ -2984,8 +2992,10 @@ TestCase {
             const bottom = page.height - player.subtitleBottomClearance
             if (data.open === "openMenu") {
                 compare(side, 0)
+                verify(player.subtitleUnderMenu, "a hard limit")
                 verify(bottom <= panel.y && bottom > page.height / 5, "above the settings: " + bottom + " of " + panel)
             } else {
+                verify(!player.subtitleUnderMenu, "beside a panel the controls are the limit")
                 verify(side >= page.width - panel.x && side < page.width * 0.4, "beside the panel: " + side)
                 verify(bottom <= rectIn(findChild(overlay, "playerHud"), page).y, "and above the controls")
             }

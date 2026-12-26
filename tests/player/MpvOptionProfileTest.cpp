@@ -251,10 +251,67 @@ void subtitlesKeepClearOfEdges()
     };
     for (const Window& window : windows)
         for (const double aspect : { 16.0 / 9, 1.85, 2.0, 2.35, 4.0 / 3, 9.0 / 16 })
-            for (const int scale : { 75, 100, 150 })
+            for (const int scale : { 50, 75, 100, 150, 200 })
                 for (const bool controls : { false, true })
                     for (const bool allowed : { true, false })
                         check(window, aspect, scale, controls, allowed);
+
+    // A bar that holds two lines has two of the upper text, with the controls as without them.
+    for (const QSize& window : { QSize(1280, 800), QSize(1470, 956), QSize(1440, 900) }) {
+        for (const double aspect : { 2.35, 2.39, 2.55 }) {
+            const double edge = 50 * (1 - window.width() / aspect / window.height());
+            const auto layout = [&](int controls, QSize back) {
+                return MpvOptionProfile::subtitleOptions(
+                    {}, true, false, true, { window.width(), window.height(), controls, aspect, 0, back });
+            };
+            const auto hidden = layout(0, {});
+            const auto shown = layout(170, { 110, 100 });
+            for (const auto& options : { hidden, shown }) {
+                const double line = valueFor(options, "sub-font-size").toDouble() / 7.2;
+                const double bottom = valueFor(options, "secondary-sub-pos").toDouble();
+                const QByteArray name = QByteArray::number(window.width()) + " film " + QByteArray::number(aspect);
+                require(valueFor(options, "sub-use-margins") == "yes" && bottom <= edge + 0.1 && bottom >= 1.95 * line,
+                    ("two lines do not stand in the upper bar: " + name).constData());
+                // A third starts at the window's top.
+                require(edge >= 2.88 * line || std::abs(edge - 2 * line) <= 0.13 * line,
+                    ("the picture's edge cuts the third line: " + name).constData());
+            }
+            for (const char *option : { "secondary-sub-pos", "sub-font-size" })
+                require(valueFor(hidden, option) == valueFor(shown, option), "the controls move the upper text");
+        }
+    }
+
+    // A menu's top is a hard limit for one subtitle and for two, and those never meet.
+    for (const int menu : { 186, 243, 270, 339, 360 }) {
+        for (const double aspect : { 4.0 / 3, 16.0 / 9, 1.85, 2.0, 2.35, 2.76 }) {
+            for (const int scale : { 50, 100, 200 }) {
+                for (const bool dual : { false, true }) {
+                    SubtitlePreferences prefs;
+                    prefs.scalePercent = scale;
+                    const auto options = MpvOptionProfile::subtitleOptions(
+                        prefs, true, false, dual, { 1920, 1080, 1080 - menu, aspect, 0, QSize(140, 130), true });
+                    const double edge = std::max(0.0, (1080 - 1920 / aspect) / 2);
+                    const double origin = valueFor(options, "sub-use-margins") == "yes" ? 0 : edge;
+                    const double line = valueFor(options, "sub-font-size").toDouble() * scale / 100 * 1.5;
+                    const auto bottomOf = [&](const char *option) {
+                        return std::max(origin + 3 * line,
+                            origin + valueFor(options, option).toDouble() / 100 * (1080 - 2 * origin));
+                    };
+                    const QByteArray name = " above " + QByteArray::number(menu) + " film " + QByteArray::number(aspect)
+                        + " size " + QByteArray::number(scale) + (dual ? " with two" : "");
+                    const double bottom = bottomOf("sub-pos");
+                    require(bottom <= menu + 0.5, ("the menu covers the subtitle" + name).constData());
+                    require(!dual || bottomOf("secondary-sub-pos") <= bottom - 3 * line + 1,
+                        ("the subtitles meet" + name).constData());
+                    for (int row = 0; row < 3; ++row) {
+                        const double low = bottom - (row + 0.12) * line;
+                        require(edge < 1 || low <= edge || low - 0.76 * line >= edge,
+                            ("the edge cuts a line" + name).constData());
+                    }
+                }
+            }
+        }
+    }
 
     // What is styled for the picture stays on it, also where plain text finds room below.
     const auto styled = MpvOptionProfile::subtitleOptions({}, true, false, false, { 412, 915, 250, 16.0 / 9 });
@@ -270,6 +327,16 @@ void subtitlesKeepClearOfEdges()
     };
     require(std::abs(place(60) - 60) < 1 && std::abs(place(20) - 20) < 1,
         "a place the viewer chose further up stays, on the picture and above it");
+
+    // The first small bar moves nothing, and a window of one row is no division by zero.
+    prefs.verticalPosition = 100;
+    require(valueFor(MpvOptionProfile::subtitleOptions(prefs, true, false, false, { 1920, 1080, 0, 1.79 }), "sub-pos")
+            == "100",
+        "the lowest place stays the lowest");
+    require(
+        valueFor(MpvOptionProfile::subtitleOptions(prefs, true, false, false, { 3840, 1, 0, 9.0 / 16 }), "sub-margin-x")
+            == "19",
+        "nothing is left of the picture, and no margin");
 
     // A television's panel lies over the picture; the text keeps out from under it.
     prefs = {};

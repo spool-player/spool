@@ -852,7 +852,8 @@ bool MpvOptionProfile::choosesMarkedSubtitles(const SubtitlePreferences& prefere
 }
 
 SubtitleViewport::SubtitleViewport(
-    int width, int height, int bottomClearance, double aspect, int panelWidth, QSize backButton)
+    int width, int height, int bottomClearance, double aspect, int panelWidth, QSize backButton, bool underMenu)
+    : menu(underMenu && 2 * bottomClearance > height)
 {
     if (width <= 0 || height <= 0)
         return;
@@ -860,7 +861,7 @@ SubtitleViewport::SubtitleViewport(
     const double tallest = qMax(width * 9.0 / 16.0, 18.0 * 720.0 / SubtitleTextStyle::fontSize);
     textScale = qMin(100, qRound(100.0 * tallest / height));
     if (bottomClearance > 0)
-        lowestPosition = qMax(25, 100 * (height - bottomClearance) / height);
+        lowestPosition = qMax(menu ? 5 : 25, 100 * (height - bottomClearance) / height);
     if (aspect > 0) {
         bar = qMax(0, qFloor(500 * (1 - width / aspect / height) + 0.1)) / 10.0;
         pillar = qMax(0, qFloor(500 * (1 - height * aspect / width) + 0.1)) / 10.0;
@@ -872,19 +873,10 @@ SubtitleViewport::SubtitleViewport(
     back = { qCeil(100.0 * qMax(0, backButton.width()) / width), qCeil(100.0 * qMax(0, backButton.height()) / height) };
 }
 
-std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferences& preferences, bool subtitlesEnabled,
-    bool hdrPlayback, bool dual, SubtitleViewport viewport)
+std::vector<MpvOption> MpvOptionProfile::subtitleLayout(
+    const SubtitlePreferences& prefs, bool hdrPlayback, const SubtitleViewport& viewport)
 {
-    const SubtitlePreferences& prefs = preferences;
-    const QString subtitleMode = prefs.mode.isEmpty() ? QStringLiteral("Default") : prefs.mode;
-    const bool noSubtitles = subtitleMode == QStringLiteral("None");
-    const bool onlyForced = subtitleMode == QStringLiteral("OnlyForced");
-    const bool alwaysPlay = subtitleMode == QStringLiteral("Always");
-    const bool smart = subtitleMode == QStringLiteral("Smart");
-    const bool byMarks = choosesMarkedSubtitles(prefs);
-    const QString audioLanguage
-        = prefs.audioLanguage.trimmed().isEmpty() ? prefs.language.trimmed() : prefs.audioLanguage.trimmed();
-    const bool smartAudio = prefs.audioMode == QStringLiteral("Smart") && !audioLanguage.isEmpty();
+    const bool dual = viewport.dual;
     const bool overrideGeometry = prefs.alwaysOverridePositionAndSize;
     QByteArray assOverride = "no";
     if (prefs.styling == QLatin1String("Strip"))
@@ -894,61 +886,113 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferenc
     else if (prefs.styling == QLatin1String("Scale") || overrideGeometry)
         assOverride = "scale";
     const auto style = subtitleTextStyle(prefs, hdrPlayback);
+    const int chosen = dual ? qMax(75, style.verticalPosition) : style.verticalPosition;
+    const int lowest = dual && !viewport.menu ? qMax(31, viewport.lowestPosition) : viewport.lowestPosition;
+    const int usual = SubtitlePreferences().verticalPosition;
+    const double bar = viewport.bar;
+    const double room = lowest - bar;
+    const double full = 100 - style.textMargin * style.scalePercent / 720.0;
+    const double largest = SubtitleTextStyle::fontSize * style.scalePercent / 720.0;
+    double line = largest * viewport.textScale / 100;
+    bool useBars = prefs.allowSubtitlesInBlackBars;
+    // Each of two in its own bar, if that holds two lines.
+    const bool apart = dual && useBars && !viewport.menu && bar >= 2.08 * line;
+    if (viewport.menu) {
+        // Three lines of each above it, and the picture's edge between two lines.
+        line = qMin(line, (useBars ? lowest : qMax(1.0, room)) / (dual ? 6.1 : 3.1));
+        if (useBars && room > 0)
+            line = qMin(line, room / qCeil(room / line - 0.1));
+    } else if (apart) {
+        // mpv pushes three lines down from the window's top. The bar holds them
+        // whole or ends after the second, whichever changes the size less.
+        line = qMin(line, qMax(3.0, room / 3.1));
+        if (bar < 3.08 * line)
+            line = bar / (bar < 2.5 * line ? 2.08 : 3.08);
+    } else if (dual) {
+        // Three lines of one and two of the other above the controls.
+        line = qMin(line, qMax(3.0, (qMin(double(lowest), 100 - bar) - bar) / 5.3));
+    }
+    const double size = qFloor(1000 * line / largest + 0.001) / 10.0;
+    line = largest * size / 100;
+    // Scale libass text geometry rather than sub-scale so PGS image subtitles
+    // keep their picture-relative size while viewer scale still multiplies text.
+    const auto scaled = [&](double value) { return QByteArray::number(value * size / 100); };
+    const auto onPicture = [&](double at) { return 100 * (full * at / 100 - bar) / qMax(1.0, full - 2 * bar); };
+    const double end = viewport.menu && !useBars ? onPicture(lowest) : lowest;
+    double verticalPosition = qMin(double(chosen), end);
+    double secondaryPosition = apart ? 100 * (bar - 0.1 * line) / full : 15;
+    if (viewport.menu)
+        secondaryPosition = end - 305 * line / qMax(1.0, full - (useBars ? 0 : 2 * bar));
+    if (bar > 0 && !viewport.menu) {
+        // Three lines stand whole in the bar, or else two, right at the picture,
+        // or all whole on it. All in percent of the height, as sub-pos is.
+        const auto below = [&](int count) { return 100 - bar + count * line; };
+        const auto inBar = [&](int count) { return qCeil(1000 * below(count) / full) / 10.0; };
+        const int lines = bar >= 3.05 * line && lowest >= below(3) && chosen >= qMin(inBar(3), double(usual)) ? 3 : 2;
+        // What the viewer moved further up stays there, in the bar above too.
+        const bool moved = chosen < qMin(inBar(lines), double(usual));
+        if ((dual ? apart : useBars && bar >= 2.2 * line) && (moved ? chosen <= bar : lowest >= below(lines))) {
+            verticalPosition = moved ? verticalPosition : inBar(lines);
+        } else {
+            const int rest = useBars ? qBound(0, qFloor(onPicture(chosen)), qMax(usual, chosen)) : chosen;
+            verticalPosition = qMin(rest, qBound(25, qFloor(onPicture(lowest)), 100));
+            if (apart)
+                verticalPosition = 100 * bar / full + verticalPosition * (1 - 2 * bar / full);
+            useBars = apart;
+        }
+    }
+    // Where three lines of the second one would meet Back, they stay beside it.
+    const double top = useBars ? 0 : bar;
+    const double second = qMax(top, top + secondaryPosition * (full - 2 * top) / 100 - 3 * line);
+    const double clear = qMax(viewport.panel, dual && viewport.back.height() > second ? viewport.back.width() : 0);
+    const double margin = 100 * (clear - (useBars ? 0 : viewport.pillar)) / qMax(1.0, 100 - 2 * viewport.pillar);
+
+    const auto tenths = [](double at) { return QByteArray::number(qFloor(qMax(0.0, 10 * at) + 0.001) / 10.0); };
+    std::vector<MpvOption> options {
+        // With two languages, authored ASS positioning and image signs can occupy
+        // the opposite edge. Reserve the top for the translation until it is off.
+        { "sub-ass-override", dual ? QByteArrayLiteral("strip") : assOverride },
+        { "sub-use-margins", mpvBool(useBars) },
+        // Styled dialogue knows only the window's end, far below the picture.
+        { "sub-ass-force-margins", mpvBool(useBars && bar <= 0) },
+        { "sub-font-size", scaled(SubtitleTextStyle::fontSize) },
+        // mpv sizes styled ASS by the window or by the picture, nothing between.
+        // Near 16:9 the window is the closer of the two.
+        { "sub-ass-scale-with-window", mpvBool(viewport.textScale >= 80 || viewport.panel > 0) },
+        { "sub-pos", tenths(verticalPosition) },
+        // Counted in 960ths of the picture's width; 19 is mpv's own.
+        { "sub-margin-x", QByteArray::number(qMax(19, qCeil(9.6 * margin))) },
+        { "sub-outline-size", scaled(style.outlineSize) },
+        { "sub-shadow-offset", scaled(style.shadowOffset) },
+        { "sub-image-position",
+            dual || overrideGeometry ? QByteArrayLiteral("all") : QByteArrayLiteral("bottom-block") },
+    };
+    if (dual) {
+        options.push_back({ "secondary-sub-ass-override", "strip" });
+        options.push_back({ "secondary-sub-pos", tenths(secondaryPosition) });
+        options.push_back({ "secondary-sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) });
+    }
+    return options;
+}
+
+std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
+    const SubtitlePreferences& prefs, bool subtitlesEnabled, bool hdrPlayback, bool dual, SubtitleViewport viewport)
+{
+    viewport.dual = dual;
+    const QString subtitleMode = prefs.mode.isEmpty() ? QStringLiteral("Default") : prefs.mode;
+    const bool noSubtitles = subtitleMode == QStringLiteral("None");
+    const bool onlyForced = subtitleMode == QStringLiteral("OnlyForced");
+    const bool alwaysPlay = subtitleMode == QStringLiteral("Always");
+    const bool smart = subtitleMode == QStringLiteral("Smart");
+    const bool byMarks = choosesMarkedSubtitles(prefs);
+    const QString audioLanguage
+        = prefs.audioLanguage.trimmed().isEmpty() ? prefs.language.trimmed() : prefs.audioLanguage.trimmed();
+    const bool smartAudio = prefs.audioMode == QStringLiteral("Smart") && !audioLanguage.isEmpty();
+    const auto style = subtitleTextStyle(prefs, hdrPlayback);
     const int bitmapSharpness = qBound(0, prefs.bitmapSharpnessPercent, 100);
     const QByteArray bitmapSoftness = QByteArray::number(1.4 - bitmapSharpness * 0.0065, 'f', 2);
     const bool recolorImages = prefs.recolorImageSubtitles;
     const QByteArray disabledColor = QByteArrayLiteral("#00000000");
-    // Scale libass text geometry rather than sub-scale so PGS image subtitles
-    // keep their picture-relative size while viewer scale still multiplies text.
-    const auto scaled = [&](auto value) {
-        return viewport.textScale < 100 ? QByteArray::number(value * viewport.textScale / 100.0, 'f', 2)
-                                        : QByteArray::number(value);
-    };
-    const int chosen = dual ? qMax(75, style.verticalPosition) : style.verticalPosition;
-    const int lowest = dual ? qMax(31, viewport.lowestPosition) : viewport.lowestPosition;
-    double verticalPosition = qMin(chosen, lowest);
-    double secondaryPosition = 15;
-    // Two share the room above the controls: three lines of one, two of the other.
-    if (dual)
-        viewport.textScale = qMin(viewport.textScale,
-            qFloor(qMax(
-                40.0, 100 * (lowest - viewport.bar) * 720 / (5.2 * SubtitleTextStyle::fontSize * style.scalePercent))));
-    bool useBars = prefs.allowSubtitlesInBlackBars;
-    if (viewport.bar > 0) {
-        // Three lines stand whole in the bar, or else two, right at the picture,
-        // or all whole on it. Of any more, the picture's edge passes between two
-        // and cuts none. All in percent of the height, as sub-pos is.
-        const double unit = style.scalePercent / 720.0;
-        const double line = SubtitleTextStyle::fontSize * viewport.textScale / 100.0 * unit;
-        const double full = 100 - style.textMargin * unit;
-        const int usual = SubtitlePreferences().verticalPosition;
-        const auto below = [&](int count) { return 100 - viewport.bar + count * line; };
-        const auto inBar = [&](int count) { return qCeil(1000 * below(count) / full) / 10.0; };
-        const bool tall = viewport.bar >= 3.2 * line;
-        const int lines = tall && lowest >= below(3) && chosen >= qMin(inBar(3), double(usual)) ? 3 : 2;
-        const bool holds = viewport.bar >= 2.2 * line;
-        // What the viewer moved further up stays there, in the bar above too.
-        const bool moved = chosen < qMin(inBar(lines), double(usual));
-        const auto onPicture = [&](double position) {
-            return qFloor(100 * (full * position / 100 - viewport.bar) / qMax(1.0, full - 2 * viewport.bar));
-        };
-        if (useBars && holds && (moved ? chosen <= viewport.bar : lowest >= below(lines))) {
-            verticalPosition = moved ? verticalPosition : inBar(lines);
-            // mpv pushes the second ones down where they meet the window's edge,
-            // so they need room for a third line there, and for Back.
-            const bool above = viewport.bar - 3.1 * line >= viewport.back.height();
-            secondaryPosition = qFloor(1000 * (viewport.bar + (above ? -0.1 : tall ? 3 : 2) * line) / full) / 10.0;
-        } else {
-            const int rest = useBars ? qBound(0, onPicture(chosen), usual) : chosen;
-            verticalPosition = qMin(rest, qBound(25, onPicture(lowest), 100));
-            useBars = false;
-        }
-    }
-    // On the picture the second ones have Back beside them, not above.
-    const double clear
-        = qMax(viewport.panel, dual && viewport.back.height() > viewport.bar ? viewport.back.width() : 0);
-    const double margin = 100 * (clear - (useBars ? 0 : viewport.pillar)) / (100 - 2 * viewport.pillar);
-
     std::vector<MpvOption> options {
         { "sid", !subtitlesEnabled || noSubtitles ? QByteArrayLiteral("no") : QByteArrayLiteral("auto") },
         // mpv would also show an unmarked track in this language. Spool picks among the marked ones itself.
@@ -962,21 +1006,11 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferenc
         { "subs-fallback", byMarks ? QByteArrayLiteral("default") : mpvBool(alwaysPlay) },
         { "subs-fallback-forced", "yes" },
         { "sub-ass", "yes" },
-        // With two languages, authored ASS positioning and image signs can occupy
-        // the opposite edge. Reserve the top for the translation until it is off.
-        { "sub-ass-override", dual ? QByteArrayLiteral("strip") : assOverride },
         { "sub-ass-override-colors", mpvBool(prefs.overrideTextColor) },
-        { "sub-scale-signs", mpvBool(overrideGeometry) },
-        { "sub-use-margins", mpvBool(useBars) },
-        // Styled dialogue knows only the window's end, far below the picture.
-        { "sub-ass-force-margins", mpvBool(useBars && viewport.bar <= 0) },
+        { "sub-scale-signs", mpvBool(prefs.alwaysOverridePositionAndSize) },
         { "sub-font", style.fontFamily },
-        { "sub-font-size", scaled(SubtitleTextStyle::fontSize) },
         { "sub-scale-by-window", "yes" },
         { "sub-scale-with-window", "yes" },
-        // mpv sizes styled ASS by the window or by the picture, nothing between.
-        // Near 16:9 the window is the closer of the two.
-        { "sub-ass-scale-with-window", mpvBool(viewport.textScale >= 80 || viewport.panel > 0) },
         { "sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) },
         { "sub-gauss", "0.0" },
         { "sub-sdf-softness", bitmapSoftness },
@@ -995,29 +1029,18 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferenc
         { "sub-sdf-shadow-dither", mpvBool(prefs.bitmapShadowDither) },
         { "sub-bold", mpvBool(prefs.textWeight == QStringLiteral("bold")) },
         { "sub-italic", mpvBool(prefs.textItalic) },
-        { "sub-pos", QByteArray::number(verticalPosition) },
-        // Counted in 960ths of the picture's width; 19 is mpv's own.
-        { "sub-margin-x", QByteArray::number(qMax(19, qCeil(9.6 * margin))) },
         // A zero default aligns the text baseline with the bitmap ink box.
         { "sub-margin-y", QByteArray::number(style.textMargin) },
         { "sub-color", style.textColor },
-        { "sub-outline-size", scaled(style.outlineSize) },
         { "sub-outline-color", style.outlineColor },
         { "sub-border-style", style.backgroundBox ? "background-box" : "outline-and-shadow" },
-        { "sub-shadow-offset", scaled(style.shadowOffset) },
         { "sub-back-color", style.backColor },
         { "sub-image-color", recolorImages ? style.textColor : disabledColor },
         { "sub-image-color-mode", "replace" },
         { "sub-image-outline-color", recolorImages ? QByteArrayLiteral("#FF000000") : disabledColor },
-        { "sub-image-position",
-            dual || overrideGeometry ? QByteArrayLiteral("all") : QByteArrayLiteral("bottom-block") },
     };
-    if (dual) {
-        options.push_back({ "secondary-sub-ass-override", "strip" });
-        // Keep the translation below the back button and title while controls are visible.
-        options.push_back({ "secondary-sub-pos", QByteArray::number(secondaryPosition) });
-        options.push_back({ "secondary-sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) });
-    }
+    const auto layout = subtitleLayout(prefs, hdrPlayback, viewport);
+    options.insert(options.end(), layout.begin(), layout.end());
     return options;
 }
 

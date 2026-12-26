@@ -19,18 +19,15 @@ Item {
     readonly property real backButtonRight: backButton.x + backButton.width
     readonly property real backButtonTop: backButton.y
     readonly property real backButtonBottom: backButton.y + backButton.height
-    // What the open menu leaves free, or nothing where it is a short popup. A
-    // television's, in the middle, leaves what is above it.
-    readonly property rect menuRoom: menuPanel.sheetShown ? Qt.rect(0, y, overlay.width, overlay.height - y
-                                                                    - menuPanel.height) : menuDialog.visible
-                                                            && menuDialog.docked ? Qt.rect(0, 0, overlay.width
-                                                                                           - menuPanel.dockedWidth,
-                                                                                           overlay.height) :
-                                                                                   menuDialog.visible
-                                                                                   && root.overlay.smartTvPlatform
-                                                                                   ? Qt.rect(0, 0, overlay.width, y
-                                                                                             + menuPanel.y) : Qt.rect(0,
-                                                                                                                      0, 0, 0)
+    // What the open menu leaves free, on a television above it. Nothing where it is a short popup.
+    readonly property rect menuRoom: {
+        if (menuPanel.sheetShown)
+            return Qt.rect(0, y, overlay.width, overlay.height - y - menuPanel.height)
+        if (menuDialog.visible && menuDialog.docked)
+            return Qt.rect(0, 0, overlay.width - menuPanel.dockedWidth, overlay.height)
+        const above = menuDialog.visible && overlay.smartTvPlatform
+        return above ? Qt.rect(0, 0, overlay.width, y + menuPanel.y) : Qt.rect(0, 0, 0, 0)
+    }
     property alias upNext: upNextCard
     property int lastPointerX: -1
     property int lastPointerY: -1

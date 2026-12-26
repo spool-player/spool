@@ -150,7 +150,6 @@ FocusScope {
                                                                                               0
     // Whether the picture makes room for a panel, rather than lying under it.
     readonly property bool fitsVideo: !smartTvPlatform && !audioOnly && hasPlayer && player.embeddedVideoOutput
-    // What an open panel leaves free.
     readonly property rect panelRoom: browsePanelVisible && browsePanel ? browsePanel.room : queuePanelVisible
                                                                           ? queuePanel.room : chaptersPanelVisible
                                                                             ? chaptersPanel.room : chrome.menuRoom
@@ -351,19 +350,18 @@ FocusScope {
     readonly property int subtitleBottomClearance: {
         if (!visible || subtitleSettingsVisible || audioOnly)
             return 0
-        const controls = controlsVisible && (!smartTvPlatform || fitsText) ? hudReservedHeight + (touchscreenControls ? SafeArea.margins.bottom :
-                                                                                                                        0) : 0
+        const margin = touchscreenControls ? SafeArea.margins.bottom : 0
+        const controls = controlsVisible && (!smartTvPlatform || fitsText) ? hudReservedHeight + margin : 0
         return Math.round(Math.max(controls, fitsText ? height - panelRoom.y - panelRoom.height : 0))
     }
-    onSubtitleBottomClearanceChanged: player.setSubtitleBottomClearance(subtitleBottomClearance)
+    onSubtitleBottomClearanceChanged: player.setSubtitleBottomClearance(subtitleBottomClearance, fitsText
+                                                                        && panelRoom.width === width)
     // The panel's width, and how far the Back button reaches from its corner.
     readonly property rect subtitleSideClearance: {
-        const shown = visible && !audioOnly
-        const back = shown && controlsVisible
-        return Qt.rect(shown && fitsText ? width - panelRoom.x - panelRoom.width : 0, 0, back ? chrome.x
-                                                                                                + chrome.backButtonRight
-                                                                                                + dp(8) : 0, back
-                       ? chrome.y + chrome.backButtonBottom : 0)
+        const panel = visible && !audioOnly && fitsText ? width - panelRoom.x - panelRoom.width : 0
+        if (!visible || audioOnly || !controlsVisible)
+            return Qt.rect(panel, 0, 0, 0)
+        return Qt.rect(panel, 0, chrome.x + chrome.backButtonRight + dp(8), chrome.y + chrome.backButtonBottom)
     }
     onSubtitleSideClearanceChanged: player.setSubtitleSideClearance(subtitleSideClearance.x, Qt.size(
                                                                         subtitleSideClearance.width,

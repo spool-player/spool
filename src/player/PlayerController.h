@@ -471,8 +471,7 @@ public:
     void clearSyncPlaybackSpeed();
     void setSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
     void previewSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
-    Q_INVOKABLE void setSubtitleBottomClearance(int clearancePx);
-    // What a panel covers at the right, and how far the Back button reaches.
+    Q_INVOKABLE void setSubtitleBottomClearance(int clearancePx, bool underMenu = false);
     Q_INVOKABLE void setSubtitleSideClearance(int panelWidth, const QSize& backButton);
     // What the video leaves free of the window beside or above an open panel.
     Q_INVOKABLE void setVideoInsets(int top, int right, int bottom);
@@ -723,7 +722,7 @@ private:
     void resetRenderStrain();
     bool applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionApplyMode mode, mpv_handle *handle);
     bool applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_handle *handle, bool preserveTrackSelection = false,
-        const SubtitlePreferences *previousPreferences = nullptr, const SubtitleViewport *previousViewport = nullptr);
+        const SubtitlePreferences *previousPreferences = nullptr);
     bool applyMpvRuntimeOptions(MpvOptionApplyMode mode, mpv_handle *handle);
     void discardPreparedMpvForOptionChange(const char *reason);
     void discardPreparedMpvForRuntimeOptionChange(const char *reason);
@@ -986,6 +985,8 @@ private:
     int m_subtitlePanelWidth = 0;
     QSize m_subtitleBackButton;
     bool m_imageSubtitle = false;
+    bool m_anyImageSubtitle = false;
+    bool m_subtitleUnderMenu = false;
     SubtitleViewport m_appliedSubtitleViewport;
     bool m_hdrPlayback = false;
     bool m_hdrInput = false;

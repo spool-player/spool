@@ -17,6 +17,7 @@ namespace Spool {
 struct MpvOption {
     QByteArray name;
     QByteArray value;
+    bool operator==(const MpvOption&) const = default;
 };
 
 struct SubtitleTextStyle {
@@ -37,10 +38,8 @@ struct SubtitleTextStyle {
 // not send mpv new options for every pixel.
 struct SubtitleViewport {
     SubtitleViewport() = default;
-    // A panel over the right of the picture and the Back button in its corner
-    // are given by the pixels they take.
-    SubtitleViewport(
-        int width, int height, int bottomClearance, double aspect = 0, int panelWidth = 0, QSize backButton = {});
+    SubtitleViewport(int width, int height, int bottomClearance, double aspect = 0, int panelWidth = 0,
+        QSize backButton = {}, bool underMenu = false);
 
     int textScale = 100;
     int lowestPosition = 100; // the sub-pos just above the controls
@@ -48,6 +47,8 @@ struct SubtitleViewport {
     double pillar = 0; // left and right of it
     int panel = 0;
     QSize back;
+    bool menu = false; // over more than half of the window, and never over the text
+    bool dual = false;
 
     bool operator==(const SubtitleViewport&) const = default;
 };
@@ -130,6 +131,9 @@ public:
     static SubtitleTextStyle subtitleTextStyle(const SubtitlePreferences& preferences, bool hdrPlayback = false);
     // The setting that goes by what the file marks.
     static bool choosesMarkedSubtitles(const SubtitlePreferences& preferences);
+    // What depends on the window and on a second subtitle.
+    static std::vector<MpvOption> subtitleLayout(
+        const SubtitlePreferences& preferences, bool hdrPlayback, const SubtitleViewport& viewport);
     static std::vector<MpvOption> subtitleOptions(const SubtitlePreferences& preferences, bool subtitlesEnabled,
         bool hdrPlayback = false, bool dual = false, SubtitleViewport viewport = {});
 };
