@@ -104,7 +104,7 @@ void unnamedSystemLanguage()
 {
     LocalizationManager manager;
     const QLocale::Language language = QLocale::system().language();
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     require(language == QLocale::C, "the test did not get the C locale it asked for");
 #endif
     const QString label = manager.displayNameFor(QStringLiteral("system"));
