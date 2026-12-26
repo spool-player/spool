@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
@@ -25,10 +26,10 @@ def test_profile_seeding_and_servers() -> None:
         assert len(servers) == 2
         with urllib.request.urlopen(f"{servers[0][3]}/Items/m-000/Images/Primary?tag=p-m-000", timeout=5) as resp:
             assert resp.status == 200 and resp.read().startswith(b"\x89PNG\r\n\x1a\n")
-        with tempfile.TemporaryDirectory(prefix="sp-test-", dir="/tmp") as tmp:
+        with tempfile.TemporaryDirectory(prefix="sp-test-") as tmp:
             data_dir, cred_dir = Path(tmp) / "d", Path(tmp) / "c"
             PROFILE.seed_cards_profile(data_dir, cred_dir, servers)
-            with sqlite3.connect(data_dir / "state.sqlite") as conn:
+            with closing(sqlite3.connect(data_dir / "state.sqlite")) as conn:
                 assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
                 envelope = json.loads(
                     conn.execute("SELECT value FROM kv WHERE key = 'providers/accounts/2'").fetchone()[0])
@@ -99,7 +100,7 @@ def test_load_guard_and_paired_summary() -> None:
         raise AssertionError("expected too-busy error when load >= limit")
 
     res = subprocess.run([sys.executable, str(SCRIPT), "--app", sys.executable, "--compare-app", sys.executable,
-                          "--repeats", "3", "--output", "/tmp/sp-never-created"],
+                          "--repeats", "3", "--output", "sp-never-created"],
                          capture_output=True, text=True, check=False)
     assert res.returncode == 2 and "even" in res.stderr
 
