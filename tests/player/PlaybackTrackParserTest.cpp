@@ -141,7 +141,8 @@ SPOOL_TEST_MAIN("playback-track-parser")
     require(tracks.subtitleLabels == QStringList({ QStringLiteral("Off"), QStringLiteral("English (Forced) - PGS") }),
         "subtitle labels were not normalized");
     subtitleValues[4] = stringNode("subrip");
-    require(!PlaybackTrackParser::parseTracks(&tracksNode).imageSubtitle, "SRT is not an image");
+    const auto text = PlaybackTrackParser::parseTracks(&tracksNode);
+    require(!text.imageSubtitle && !text.anyImageSubtitle, "SRT is not an image");
     subtitleValues[4] = stringNode("hdmv_pgs_subtitle");
     require(tracks.selectedSubtitleIndex == 1, "selected subtitle was not preserved");
     require(tracks.audioIds == QList<int>({ 7 }), "audio ids were not parsed");
@@ -186,12 +187,17 @@ SPOOL_TEST_MAIN("playback-track-parser")
     require(state.selectedSubtitleIndex() == 1 && state.subtitlesEnabled(),
         "state reflects the forced track that mpv actually selected");
     char *secondKeys[] = { const_cast<char *>("type"), const_cast<char *>("id"), const_cast<char *>("selected"),
-        const_cast<char *>("main-selection") };
-    mpv_node secondValues[] = { stringNode("sub"), intNode(19), flagNode(true), intNode(1) };
-    mpv_node_list secondMap { 4, secondValues, secondKeys };
+        const_cast<char *>("main-selection"), const_cast<char *>("codec") };
+    mpv_node secondValues[]
+        = { stringNode("sub"), intNode(19), flagNode(true), intNode(1), stringNode("hdmv_pgs_subtitle") };
+    mpv_node_list secondMap { 5, secondValues, secondKeys };
     mpv_node dualValues[] = { trackValues[0], listNode(MPV_FORMAT_NODE_MAP, &secondMap) };
     mpv_node_list dualList { 2, dualValues, nullptr };
     const auto dualNode = listNode(MPV_FORMAT_NODE_ARRAY, &dualList);
+    subtitleValues[4] = stringNode("subrip");
+    const auto mixed = PlaybackTrackParser::parseTracks(&dualNode);
+    require(!mixed.imageSubtitle && mixed.anyImageSubtitle, "a PGS translation beside SRT is an image too");
+    subtitleValues[4] = stringNode("hdmv_pgs_subtitle");
     state.applyParsedTracks(PlaybackTrackParser::parseTracks(&dualNode));
     require(state.selectedSubtitleIndex() == 1 && state.secondarySubtitleIndex() == 2,
         "the second selected track must not replace the primary PGS track");

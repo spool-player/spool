@@ -396,6 +396,7 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
                     forcedSubtitles.push_back(result.subtitleIds.size() - 1);
             }
             if (nodeFlag(mapValue(track, "selected"))) {
+                result.anyImageSubtitle |= isImageSubtitle(codec);
                 // Both tracks are selected. Their order in the file is unrelated to their role.
                 if (nodeInt(mapValue(track, "main-selection")) == 1) {
                     result.secondarySubtitleIndex = result.subtitleIds.size() - 1;

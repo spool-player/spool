@@ -42,6 +42,7 @@ TestCase {
 
         property var player: playerDouble
         property bool hasPlayer: true
+        property real chosenSpeed: 1
         property bool audioOnly: false
         property real uiScale: 1
         property bool controlsVisible: true

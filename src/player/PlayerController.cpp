@@ -974,7 +974,8 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     const bool volumeApplied = !preparation->userConfig;
     const bool muteApplied = !preparation->userConfig;
 
-    const SubtitleViewport viewport = subtitleViewport();
+    SubtitleViewport viewport = subtitleViewport();
+    viewport.dual = false;
     preparation->metadata = PreparedMpvMetadata {
         .demuxerTarget = cacheTarget,
         .volume = volume,
@@ -1782,7 +1783,7 @@ void PlayerController::discardPreparedMpvForRuntimeOptionChange(const char *reas
 }
 
 bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_handle *handle, bool preserveTrackSelection,
-    const SubtitlePreferences *previousPreferences, const SubtitleViewport *previousViewport)
+    const SubtitlePreferences *previousPreferences)
 {
     if (!handle)
         return false;
@@ -1797,18 +1798,15 @@ bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_hand
     const auto& preferences = mode == MpvOptionApplyMode::Runtime && m_previewSubtitlePreferences
         ? *m_previewSubtitlePreferences
         : m_subtitlePreferences;
-    const bool dual = secondarySubtitleIndex() > 0;
     const SubtitleViewport viewport = subtitleViewport();
-    const auto options
-        = MpvOptionProfile::subtitleOptions(preferences, m_tracks.subtitlesEnabled(), m_hdrPlayback, dual, viewport);
-    const auto previousOptions = previousPreferences || previousViewport
-        ? MpvOptionProfile::subtitleOptions(previousPreferences ? *previousPreferences : preferences,
-              m_tracks.subtitlesEnabled(), m_hdrPlayback, dual, previousViewport ? *previousViewport : viewport)
-        : std::vector<MpvOption> {};
+    const auto profile = [&](const SubtitlePreferences& prefs) {
+        return MpvOptionProfile::subtitleOptions(
+            prefs, m_tracks.subtitlesEnabled(), m_hdrPlayback, viewport.dual, viewport);
+    };
+    const auto options = profile(preferences);
+    const auto previousOptions = previousPreferences ? profile(*previousPreferences) : std::vector<MpvOption> {};
     for (const MpvOption& option : options) {
-        const auto previous = std::find_if(previousOptions.begin(), previousOptions.end(),
-            [&option](const MpvOption& candidate) { return candidate.name == option.name; });
-        if (previous != previousOptions.end() && previous->value == option.value)
+        if (std::ranges::find(previousOptions, option) != previousOptions.end())
             continue;
         const bool selectsTrack = option.name == QByteArrayLiteral("sid") || option.name == QByteArrayLiteral("slang")
             || option.name == QByteArrayLiteral("alang") || option.name == QByteArrayLiteral("sub-auto")
@@ -3203,42 +3201,11 @@ void PlayerController::selectSecondarySubtitle(int index)
     const auto command = m_tracks.secondarySubtitleCommand(index);
     if (!command || !mpvCommand(*command, kTrackSetReply | ++m_trackSetSerial))
         return;
-    const bool wasDual = secondarySubtitleIndex() > 0;
     m_tracks.applySecondarySubtitleSelection(index, m_trackSetSerial);
-    auto *handle = m_mpvLifecycle.handle();
-    if (wasDual != (index > 0)) {
-        // Only change layout. Reapplying the entire profile here would overwrite
-        // unrelated settings from a personal mpv.conf.
-        const auto& prefs = m_previewSubtitlePreferences ? *m_previewSubtitlePreferences : m_subtitlePreferences;
-        // Asked once: a later answer could already hold what was set here.
-        const bool ask = usesUserMpvConfig() && m_subtitleLayoutReads == 0;
-        if (index == 0 && usesUserMpvConfig()) {
-            restoreSubtitleLayout();
-        } else {
-            const auto viewport = subtitleViewport();
-            for (const auto& option :
-                MpvOptionProfile::subtitleOptions(prefs, true, m_hdrPlayback, index > 0, viewport)) {
-                const bool primary = option.name == "sub-ass-override" || option.name == "sub-image-position"
-                    || option.name == "sub-pos";
-                // Answered with the value from before the change queued below.
-                const char *name = option.name.constData();
-                if (primary && ask
-                    && mpv_get_property_async(handle, kSubtitleLayoutReply, name, MPV_FORMAT_STRING) >= 0)
-                    ++m_subtitleLayoutReads;
-                const bool bars = !usesUserMpvConfig() && option.name.endsWith("-margins");
-                if (primary || bars || option.name.startsWith("secondary-sub-"))
-                    setAsyncMpvProperty(handle, option.name.constData(), option.value.constData());
-            }
-        }
-        // mpv's forced-event filter covers both subtitles. Left on, it would hide
-        // every ordinary line of a translation the viewer has just chosen.
-        if (prefs.mode == QLatin1String("OnlyForced") && !m_tracks.explicitlySelected(TrackKind::Subtitle))
-            setAsyncMpvProperty(handle, "sub-forced-events-only",
-                index > 0 || m_tracks.isForcedSubtitle(selectedSubtitleIndex()) ? "no" : "yes");
-    }
+    updateSubtitleViewport();
     if (index > 0) {
-        setAsyncMpvProperty(handle, "secondary-sub-visibility", "yes");
-        setAsyncMpvDoubleProperty(handle, "secondary-sub-delay", subtitleDelayMs() / 1000.0);
+        setAsyncMpvProperty(m_mpvLifecycle.handle(), "secondary-sub-visibility", "yes");
+        setAsyncMpvDoubleProperty(m_mpvLifecycle.handle(), "secondary-sub-delay", subtitleDelayMs() / 1000.0);
     }
     emit tracksChanged();
 }
@@ -3400,6 +3367,7 @@ void PlayerController::applyParsedTracks(ParsedPlaybackTracks tracks)
     m_tracks.applyParsedTracks(tracks);
     m_replayGain = tracks.replayGain;
     m_imageSubtitle = tracks.imageSubtitle;
+    m_anyImageSubtitle = tracks.anyImageSubtitle;
     if (selectedSubtitleIndex() <= 0 && secondarySubtitleIndex() > 0)
         selectSecondarySubtitle(0);
     updateSubtitleViewport();
@@ -4189,15 +4157,20 @@ void PlayerController::previewSubtitlePreferences(const SubtitlePreferences& pre
 
 SubtitleViewport PlayerController::subtitleViewport() const
 {
+    SubtitleViewport viewport;
     // A personal mpv.conf keeps its own size and place.
-    if (!m_window || usesUserMpvConfig())
-        return {};
-    // They belong to the video item, and a direct output does not know them.
-    const QMargins insets = m_embeddedVideoOutput ? m_videoInsets : QMargins();
-    const QSize size = m_window->size().shrunkBy(insets);
-    // Image subtitles stay where the film has them, also behind the controls.
-    return { size.width(), size.height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance - insets.bottom(),
-        insets.isNull() ? 0 : videoAspect() };
+    if (m_window && !usesUserMpvConfig()) {
+        // They belong to the video item, and a direct output does not know them.
+        const QMargins insets = m_embeddedVideoOutput ? m_videoInsets : QMargins();
+        const QSize size = m_window->size().shrunkBy(insets);
+        // Image subtitles stay where the film has them, also behind the controls.
+        // mpv misplaces them in a letter box, on the picture more than in its bars.
+        viewport = { size.width(), size.height(), m_imageSubtitle ? 0 : m_subtitleBottomClearance - insets.bottom(),
+            m_anyImageSubtitle && insets.isNull() ? 0 : videoAspect(), m_subtitlePanelWidth,
+            m_subtitleBackButton - QSize(0, insets.top()), m_subtitleUnderMenu && !m_anyImageSubtitle };
+    }
+    viewport.dual = secondarySubtitleIndex() > 0;
+    return viewport;
 }
 
 void PlayerController::setVideoInsets(int top, int right, int bottom)
@@ -4206,12 +4179,17 @@ void PlayerController::setVideoInsets(int top, int right, int bottom)
     updateSubtitleViewport();
 }
 
-void PlayerController::setSubtitleBottomClearance(int clearancePx)
+void PlayerController::setSubtitleBottomClearance(int clearancePx, bool underMenu)
 {
-    const int clamped = qMax(0, clearancePx);
-    if (m_subtitleBottomClearance == clamped)
-        return;
-    m_subtitleBottomClearance = clamped;
+    m_subtitleBottomClearance = qMax(0, clearancePx);
+    m_subtitleUnderMenu = underMenu;
+    updateSubtitleViewport();
+}
+
+void PlayerController::setSubtitleSideClearance(int panelWidth, const QSize& backButton)
+{
+    m_subtitlePanelWidth = panelWidth;
+    m_subtitleBackButton = backButton;
     updateSubtitleViewport();
 }
 
@@ -4219,10 +4197,39 @@ void PlayerController::updateSubtitleViewport()
 {
     auto *handle = m_mpvLifecycle.handle();
     const auto next = subtitleViewport();
-    if (!handle || usesUserMpvConfig() || next == m_appliedSubtitleViewport)
+    if (!handle || next == m_appliedSubtitleViewport)
         return;
-    const auto previous = m_appliedSubtitleViewport;
-    applyMpvSubtitleOptions(MpvOptionApplyMode::Runtime, handle, true, nullptr, &previous);
+    const auto previous = std::exchange(m_appliedSubtitleViewport, next);
+    const auto& prefs = m_previewSubtitlePreferences ? *m_previewSubtitlePreferences : m_subtitlePreferences;
+    // Of a personal mpv.conf only what a second subtitle needs is changed, and put back.
+    const bool personal = usesUserMpvConfig();
+    if (personal && !next.dual) {
+        restoreSubtitleLayout();
+    } else {
+        // Asked once: a later answer could already hold what was set here.
+        const bool ask = personal && m_subtitleLayoutReads == 0;
+        const auto applied = MpvOptionProfile::subtitleLayout(prefs, m_hdrPlayback, previous);
+        for (const auto& option : MpvOptionProfile::subtitleLayout(prefs, m_hdrPlayback, next)) {
+            const char *name = option.name.constData();
+            if (personal && !option.name.startsWith("secondary-sub-")) {
+                if (option.name != "sub-ass-override" && option.name != "sub-image-position"
+                    && option.name != "sub-pos")
+                    continue;
+                // Answered with the value from before the change queued below.
+                if (ask && mpv_get_property_async(handle, kSubtitleLayoutReply, name, MPV_FORMAT_STRING) >= 0)
+                    ++m_subtitleLayoutReads;
+            } else if (std::ranges::find(applied, option) != applied.end()) {
+                continue;
+            }
+            setAsyncMpvProperty(handle, name, option.value.constData());
+        }
+    }
+    // mpv's forced-event filter covers both subtitles. Left on, it would hide
+    // every ordinary line of a translation the viewer has just chosen.
+    if (next.dual != previous.dual && prefs.mode == QLatin1String("OnlyForced")
+        && !m_tracks.explicitlySelected(TrackKind::Subtitle))
+        setAsyncMpvProperty(handle, "sub-forced-events-only",
+            next.dual || m_tracks.isForcedSubtitle(selectedSubtitleIndex()) ? "no" : "yes");
 }
 
 void PlayerController::setDemuxerBudget(StreamingCacheTarget target)
