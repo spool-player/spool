@@ -7,6 +7,7 @@ extern "C" {
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QDebug>
+#include <QThread>
 #include <QThreadPool>
 #include <QTimer>
 
@@ -87,24 +88,25 @@ std::shared_future<void> MpvCore::releaseVideo(std::function<void()> released)
         m_unloaded.then(std::move(released));
         return m_unloaded.future();
     }
-    // Without a track mpv closes the video output, and opens none again.
-    auto done = std::make_shared<Unloaded>();
-    done->then(std::move(released));
-    threads().start([core = shared_from_this(), done] {
-        if (char *wanted = mpv_get_property_string(core->m_handle, "options/vid")) {
-            core->m_wantedVideo = wanted;
-            mpv_free(wanted);
-        }
+    m_videoTaken = true;
+    auto done = std::make_shared<std::promise<void>>();
+    threads().start([core = shared_from_this(), done, released = std::move(released)] {
+        // Without a track mpv closes the video output, and opens none again.
+        // Between two files, or for a filter graph, it keeps the open one.
         mpv_set_property_string(core->m_handle, "vid", "no");
-        done->set();
+        while (core->has("current-vo"))
+            QThread::msleep(10);
+        done->set_value();
+        released();
     });
-    return done->future();
+    return done->get_future().share();
 }
 
-void MpvCore::videoReleased()
+bool MpvCore::has(const char *name) const
 {
-    if (const char *wanted = m_wantedVideo.c_str(); !m_wantedVideo.empty())
-        mpv_set_property_async(m_handle, 0, "options/vid", MPV_FORMAT_STRING, &wanted);
+    char *value = mpv_get_property_string(m_handle, name);
+    mpv_free(value);
+    return value != nullptr;
 }
 
 std::shared_future<void> MpvCore::retire(std::shared_ptr<MpvCore> core)
@@ -139,11 +141,6 @@ std::shared_future<void> MpvCore::retire(std::shared_ptr<MpvCore> core)
 bool MpvCore::unloading()
 {
     constexpr uint64_t StopReply = std::numeric_limits<uint64_t>::max();
-    const auto has = [this](const char *name) {
-        char *value = mpv_get_property_string(m_handle, name);
-        mpv_free(value);
-        return value != nullptr;
-    };
     // Through the queue, behind a load that may still be in it. A client that
     // left too many events unread is refused until it has read them.
     const char *stop[] = { "stop", nullptr };

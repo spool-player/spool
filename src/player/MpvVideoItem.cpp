@@ -248,7 +248,6 @@ namespace {
                 if (!ready(released))
                     return false;
                 mpv_render_context_free(released.context);
-                released.core->videoReleased();
                 return true;
             });
         }

@@ -72,6 +72,9 @@ extern "C" {
 
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
 #include "LentFiles.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace Spool {
@@ -149,7 +152,7 @@ struct PlayerControllerTestAccess {
                 end.reason = MPV_END_FILE_REASON_ERROR;
                 end.error = MPV_ERROR_VO_INIT_FAILED;
                 mpv_event event { MPV_EVENT_END_FILE, 0, 0, &end };
-                player.handleMpvEvent(&event, generation, player.m_mpvLifecycle.handle());
+                player.handleMpvEvent(&event, generation, player.m_mpvLifecycle.handle(), {});
                 delivered = true;
             },
             Qt::QueuedConnection);
@@ -326,14 +329,14 @@ struct PlayerControllerTestAccess {
 
         const auto generation = player.m_mpvEventGeneration;
         mpv_event restart { MPV_EVENT_PLAYBACK_RESTART, 0, 0, nullptr };
-        player.handleMpvEvent(&restart, generation, nullptr);
+        player.handleMpvEvent(&restart, generation, nullptr, {});
         player.setPositionSeconds(39.0, true);
         player.reportForBackground();
         require(player.sampledPositionSeconds() == 39.0, "mpv reported the landed target once");
         mpv_event_end_file end {};
         end.reason = MPV_END_FILE_REASON_EOF;
         mpv_event eof { MPV_EVENT_END_FILE, 0, 0, &end };
-        player.handleMpvEvent(&eof, generation, nullptr);
+        player.handleMpvEvent(&eof, generation, nullptr, {});
         require(retry == 390'000'000, "an interruption retries the jump");
         require(saved == 60'000'000, "an interrupted jump preserves the last played position");
 
@@ -348,7 +351,7 @@ struct PlayerControllerTestAccess {
             player.setPositionSeconds(39.0);
             player.reportForBackground();
             saved = retry = -1;
-            player.handleMpvEvent(&eof, player.m_mpvEventGeneration, nullptr);
+            player.handleMpvEvent(&eof, player.m_mpvEventGeneration, nullptr, {});
             require(retry == 390'000'000 && saved == 60'000'000, "a retry that breaks again preserves both positions");
         }
     }
@@ -373,7 +376,7 @@ struct PlayerControllerTestAccess {
             clock.seekQueued(clock.issuedSeeks());
             clock.seekStarted();
             mpv_event restart { MPV_EVENT_PLAYBACK_RESTART, 0, 0, nullptr };
-            player.handleMpvEvent(&restart, player.m_mpvEventGeneration, nullptr);
+            player.handleMpvEvent(&restart, player.m_mpvEventGeneration, nullptr, {});
             player.setPositionSeconds(39);
             qint64 saved = -1;
             QObject::connect(&player, &PlayerController::playbackStopped, &player,
@@ -401,13 +404,157 @@ struct PlayerControllerTestAccess {
         for (int tick = 0; tick < 100; ++tick)
             player.checkMpvAnswers();
         require(player.m_sessionActive, "a full event queue does not end the film");
-        player.m_sessionActive = false;
+        // Nor does a filter that mpv would not take count as set.
+        player.setAudioFilterChain({ QStringLiteral("anull"), {} });
+        player.m_mpvOptionPlatform = MpvOptionProfile::Platform::WebOS;
+        player.refreshAudioFilters();
+        require(player.m_appliedAudioFilter.isEmpty(), "a filter that mpv refused is not set");
         reading.release(100000);
+        SpoolTests::waitUntil(
+            [&] {
+                player.refreshAudioFilters();
+                return !player.m_appliedAudioFilter.isEmpty();
+            },
+            "it is set once mpv takes it");
+        player.m_sessionActive = false;
 
         // Its late end would take the picture from the next film.
         player.m_mpvOptionPlatform = MpvOptionProfile::Platform::WebOS;
         player.teardownMpv();
         require(player.m_retiringLimit.isForever(), "on a TV the next film waits for the last core to let go");
+    }
+
+    // What counts against a core that owes an answer, and what does not.
+    static void runAliveContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        using WindowSystem = QWindowSystemInterface;
+        PlayerController player(&window, nullptr, nullptr, {});
+        auto *handle = mpv_create();
+        require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0,
+            "an idle core starts");
+        QSemaphore reading;
+        require(player.m_mpvLifecycle.adopt(MpvCore::own(handle),
+                    [&, generation = player.m_mpvEventGeneration](mpv_event *event) {
+                        reading.acquire();
+                        // The answers themselves are left out.
+                        if (event->event_id == MPV_EVENT_COMMAND_REPLY)
+                            player.handleMpvEvent(event, generation, handle, {});
+                    }),
+            "the player takes the core");
+        const auto check = [&](int times) {
+            for (int tick = 0; tick < times; ++tick)
+                player.checkMpvAnswers();
+            return player.m_sessionActive;
+        };
+        const auto restore = qScopeGuard([] {
+            WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+        });
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+        player.m_sessionActive = true;
+        require(check(14), "a core may owe an answer for a while");
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationHidden);
+        require(check(100), "nothing counts while nobody sees the app");
+        WindowSystem::handleApplicationStateChanged<WindowSystem::SynchronousDelivery>(Qt::ApplicationActive);
+        require(check(14), "it begins anew once the app is back");
+        // As after a computer that slept, or a process that was stopped.
+        QThread::msleep(4500);
+        require(check(14), "it begins anew after a sleep");
+        const char *nothing[] = { "ignore", nullptr };
+        mpv_command_async(handle, 0, nothing);
+        reading.release(100000);
+        SpoolTests::waitUntil([&] { return player.m_aliveMisses == 0; }, "whatever mpv does next begins it anew");
+        player.m_sessionActive = false;
+        player.teardownMpv();
+    }
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    // First the last core takes its time, then the settings of the next do.
+    static void runSlowStartContract(NativeAppWindow& window, const QString& film)
+    {
+        using SpoolTests::require;
+        QTemporaryDir directory;
+        const QByteArray config = QFile::encodeName(directory.filePath(QStringLiteral("mpv.conf")));
+        require(::mkfifo(config.constData(), 0600) == 0, "the settings are on a disk that does not answer");
+        std::promise<void> unloaded;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
+        player.m_retiringMpv = unloaded.get_future().share();
+        player.m_retiringLimit = QDeadlineTimer(QDeadlineTimer::Forever);
+        PlaybackSession session;
+        session.itemId = QStringLiteral("slow-start");
+        session.itemType = QStringLiteral("Audio");
+        session.url = QUrl::fromLocalFile(film).toString();
+        player.play(session);
+        const auto check = [&](int times) {
+            for (int tick = 0; tick < times; ++tick)
+                player.checkMpvAnswers();
+            return player.m_sessionActive;
+        };
+        require(check(14), "the last core may take its time");
+        unloaded.set_value();
+        int settings = -1;
+        SpoolTests::waitUntil(
+            [&] { return settings >= 0 || (settings = ::open(config.constData(), O_WRONLY | O_NONBLOCK)) >= 0; },
+            "the next core reads its settings");
+        require(check(14), "each step of a start has its own time");
+        require(!check(4), "one that never ends is still given up");
+        ::close(settings);
+        player.teardownMpv();
+    }
+#endif
+
+    // The next channel while the player still prepares for the last one.
+    static void runReleasedChannelContract(NativeAppWindow& window, const QString& film)
+    {
+        using SpoolTests::require;
+        std::promise<void> unloaded;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_retiringMpv = unloaded.get_future().share();
+        player.m_retiringLimit = QDeadlineTimer(QDeadlineTimer::Forever);
+        PlaybackSession session;
+        session.itemId = QStringLiteral("channel");
+        session.itemType = QStringLiteral("Audio");
+        session.url = QUrl::fromLocalFile(film).toString();
+        session.live = true;
+        player.play(session);
+        require(player.m_mpvPreparation && !player.m_mpvLifecycle.handle(), "the channel waits for its core");
+        player.releaseLiveStream();
+        unloaded.set_value();
+        SpoolTests::waitUntil([&] { return !player.m_mpvPreparation; }, "the core is ready");
+        QCoreApplication::processEvents();
+        require(!player.m_mpvLifecycle.handle(), "a channel that was let go does not start after all");
+        player.stop();
+        player.teardownMpv();
+    }
+
+    // A start that fails has mpv's last words read on the way.
+    static void runLastWordsContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        auto *handle = mpv_create();
+        require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0,
+            "an idle core starts");
+        player.setMpvLogLevel(QStringLiteral("info"));
+        mpv_request_log_messages(handle, "info");
+        const char *say[] = { "print-text", "GET with X-Sign-In: made-up-secret, and more", nullptr };
+        require(mpv_command(handle, say) >= 0, "mpv logs what it sends");
+        static QString said;
+        const auto earlier = qInstallMessageHandler(
+            [](QtMsgType, const QMessageLogContext&, const QString& message) { said += message + u'\n'; });
+        mpv_event_end_file nothing {};
+        nothing.reason = MPV_END_FILE_REASON_ERROR;
+        nothing.error = MPV_ERROR_NOTHING_TO_PLAY;
+        mpv_event end {};
+        end.event_id = MPV_EVENT_END_FILE;
+        end.data = &nothing;
+        player.handleMpvEvent(&end, player.m_mpvEventGeneration, handle, "X-Sign-In: made-up-secret");
+        QCoreApplication::processEvents();
+        qInstallMessageHandler(earlier);
+        MpvCore::own(handle);
+        require(said.contains(QLatin1String("and more")), "the last words are in the log");
+        require(!said.contains(QLatin1String("made-up-secret")), "without what signs the viewer in");
     }
 
     // Back right after a jump: the restart has come, mpv's clock has not.
@@ -467,7 +614,7 @@ struct PlayerControllerTestAccess {
         const quint64 generation = player.m_mpvEventGeneration;
         require(player.m_mpvLifecycle.adopt(MpvCore::own(handle),
                     [&player, &positionReply, generation, handle](mpv_event *event) {
-                        player.handleMpvEvent(event, generation, handle);
+                        player.handleMpvEvent(event, generation, handle, {});
                         if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY) {
                             require(event->error == MPV_ERROR_PROPERTY_UNAVAILABLE,
                                 "the idle core has no playback position");
@@ -482,7 +629,7 @@ struct PlayerControllerTestAccess {
         mpv_event_end_file endFile {};
         endFile.reason = MPV_END_FILE_REASON_EOF;
         mpv_event eof { MPV_EVENT_END_FILE, 0, 0, &endFile };
-        player.handleMpvEvent(&eof, generation, handle);
+        player.handleMpvEvent(&eof, generation, handle, {});
         require(completedWithoutAdvance, "an unavailable time-pos reply preserves a clean EOF during a scrub");
     }
 
@@ -527,12 +674,12 @@ struct PlayerControllerTestAccess {
             const quint64 generation = player.m_mpvEventGeneration;
             require(player.m_mpvLifecycle.adopt(MpvCore::own(handle),
                         [&player, generation, handle](
-                            mpv_event *event) { player.handleMpvEvent(event, generation, handle); }),
+                            mpv_event *event) { player.handleMpvEvent(event, generation, handle, {}); }),
                 "live EOF fixture adopts the idle core");
             mpv_event_end_file endFile {};
             endFile.reason = MPV_END_FILE_REASON_EOF;
             mpv_event eof { MPV_EVENT_END_FILE, 0, 0, &endFile };
-            player.handleMpvEvent(&eof, generation, handle);
+            player.handleMpvEvent(&eof, generation, handle, {});
             QCoreApplication::sendPostedEvents(&player);
 
             require(stopped, "an EOF ends the session");
@@ -682,7 +829,7 @@ struct PlayerControllerTestAccess {
         require(player.m_mpvLifecycle.adopt(MpvCore::own(handle),
                     [&player, generation, handle](mpv_event *event) {
                         if (event->event_id != MPV_EVENT_FILE_LOADED && event->event_id != MPV_EVENT_PLAYBACK_RESTART)
-                            player.handleMpvEvent(event, generation, handle);
+                            player.handleMpvEvent(event, generation, handle, {});
                     }),
             "unconfirmed start fixture adopts the core");
         const QByteArray file = path.toUtf8();
@@ -699,7 +846,7 @@ struct PlayerControllerTestAccess {
         double zero = 0.0;
         mpv_event_property timePos { "time-pos", MPV_FORMAT_DOUBLE, &zero };
         mpv_event change { MPV_EVENT_PROPERTY_CHANGE, 0, 0, &timePos };
-        player.handleMpvEvent(&change, generation, handle);
+        player.handleMpvEvent(&change, generation, handle, {});
         QCoreApplication::sendPostedEvents(&player);
         require(player.positionSeconds() == 18.25 && !player.sampledPositionSeconds(),
             "mpv's clock before the start seek does not replace the requested start");
@@ -1853,23 +2000,22 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
                     && player.networkMetrics().value(QStringLiteral("retry-attempts")).toLongLong() >= 2;
             },
             "case A runs dry after breaking off again and again");
-        PlayerControllerTestAccess::setAliveMisses(player, 2);
-        for (int s = 0; s < 70; ++s) {
-            clockMs += 1000;
-            PlayerControllerTestAccess::tickBrokenStream(player);
-        }
-        require(failedMessage.isEmpty() && player.sessionActive(), "a core that owes an answer is not a broken stream");
-        PlayerControllerTestAccess::setAliveMisses(player, 0);
         PlayerControllerTestAccess::tickBrokenStream(player);
         for (int s = 0; s < 40; ++s) {
             clockMs += 1000;
             PlayerControllerTestAccess::tickBrokenStream(player);
         }
         require(failedMessage.isEmpty() && player.sessionActive(), "case A does not fire at 40 s");
-        for (int s = 0; s < 20; ++s) {
+        // Its core answers late, again and again. That does not stop the clock,
+        // but while it owes an answer it is not the stream that is judged.
+        for (int s = 0; s < 40; ++s) {
             clockMs += 1000;
+            PlayerControllerTestAccess::setAliveMisses(player, s < 19 ? s % 3 : 2);
             PlayerControllerTestAccess::tickBrokenStream(player);
         }
+        require(failedMessage.isEmpty() && player.sessionActive(), "a core that owes an answer is not a broken stream");
+        PlayerControllerTestAccess::setAliveMisses(player, 0);
+        PlayerControllerTestAccess::tickBrokenStream(player);
         require(failedMessage == QLatin1String(PlaybackFailurePolicy::kBrokenStreamMessage) && !player.sessionActive(),
             "case A fails with the broken-stream word at 60 s");
         require(!watched && !reachedEnd && savedTicks > 0, "case A keeps place and does not mark watched");
@@ -3184,8 +3330,9 @@ void Spool::PlayerControllerTestAccess::runAudioLayoutContract(NativeAppWindow& 
         "initialize a silent mpv output limited to stereo");
     player.observeMpvProperties(handle);
     const quint64 generation = player.m_mpvEventGeneration;
-    require(player.m_mpvLifecycle.adopt(MpvCore::own(handle),
-                [&player, generation, handle](mpv_event *event) { player.handleMpvEvent(event, generation, handle); }),
+    require(
+        player.m_mpvLifecycle.adopt(MpvCore::own(handle),
+            [&player, generation, handle](mpv_event *event) { player.handleMpvEvent(event, generation, handle, {}); }),
         "connect real mpv output events to the player");
     player.m_sessionActive = true;
     auto profile = AudioFilters::defaults();
@@ -3451,8 +3598,9 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
     mpv_request_log_messages(handle, "warn");
     player.observeMpvProperties(handle);
     const quint64 generation = player.m_mpvEventGeneration;
-    require(player.m_mpvLifecycle.adopt(MpvCore::own(handle),
-                [&player, generation, handle](mpv_event *event) { player.handleMpvEvent(event, generation, handle); }),
+    require(
+        player.m_mpvLifecycle.adopt(MpvCore::own(handle),
+            [&player, generation, handle](mpv_event *event) { player.handleMpvEvent(event, generation, handle, {}); }),
         "adopt mpv handle for audio filter fallback test");
     player.m_sessionActive = true;
 
@@ -3551,7 +3699,7 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
                     [&quietPlayer, quietGeneration, quietHandle, &starts](mpv_event *event) {
                         if (event->event_id == MPV_EVENT_START_FILE)
                             ++starts;
-                        quietPlayer.handleMpvEvent(event, quietGeneration, quietHandle);
+                        quietPlayer.handleMpvEvent(event, quietGeneration, quietHandle, {});
                     }),
             "adopt quiet-log mpv handle");
         quietPlayer.m_sessionActive = true;
@@ -4058,7 +4206,7 @@ void Spool::PlayerControllerTestAccess::runConvertedTrackContract(NativeAppWindo
     player.m_tracks.applySubtitleSelection(1, ++player.m_trackSetSerial);
     mpv_event refusal { MPV_EVENT_COMMAND_REPLY, MPV_ERROR_COMMAND, 0x7473000000000000ULL | player.m_trackSetSerial,
         nullptr };
-    player.handleMpvEvent(&refusal, player.m_mpvEventGeneration, player.m_mpvLifecycle.handle());
+    player.handleMpvEvent(&refusal, player.m_mpvEventGeneration, player.m_mpvLifecycle.handle(), {});
     waitUntil([&] { return player.selectedSubtitleIndex() == 0; }, "a refused choice does not stay ticked");
     player.selectSubtitle(1);
     require(player.m_session.subtitleStreamIndex == 4 && wanted.empty(),
@@ -4122,7 +4270,7 @@ void Spool::PlayerControllerTestAccess::runAudioOutputObservationContract(
                         const std::lock_guard lock(observersMutex);
                         observers.insert(event->reply_userdata);
                     }
-                    player.handleMpvEvent(event, generation, handle);
+                    player.handleMpvEvent(event, generation, handle, {});
                 }),
         "connect the driver fixture's events to the player");
     player.m_sessionActive = true;
@@ -4776,6 +4924,13 @@ SPOOL_TEST_MAIN("player-controller")
         "retry, progress and stop tell the server the last played position");
     PlayerControllerTestAccess::runParkedSeekContract(window);
     PlayerControllerTestAccess::runRefusedQuestionContract(window);
+    PlayerControllerTestAccess::runAliveContract(window);
+    PlayerControllerTestAccess::runLastWordsContract(window);
+    const auto silence = QUrl(audioSession(directory.path(), QStringLiteral("starts"), 20).url).toLocalFile();
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    PlayerControllerTestAccess::runSlowStartContract(window, silence);
+#endif
+    PlayerControllerTestAccess::runReleasedChannelContract(window, silence);
     PlayerControllerTestAccess::runLandingContract(
         window, QUrl(audioSession(directory.path(), QStringLiteral("landing"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runSavedLevels(window);

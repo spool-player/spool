@@ -369,14 +369,7 @@ namespace {
     {
         bool ok = true;
         for (const MpvOption& option : options) {
-            const char *raw = option.value.constData();
-            const int error
-                = mpv_set_property_async(handle, kQueuedSetReply, option.name.constData(), MPV_FORMAT_STRING, &raw);
-            if (error < 0 && error != MPV_ERROR_OPTION_NOT_FOUND) {
-                qWarning() << "player: failed to queue mpv option" << option.name << "=" << option.value
-                           << mpv_error_string(error);
-                ok = false;
-            }
+            ok = setAsyncMpvProperty(handle, option.name.constData(), option.value) && ok;
         }
         return ok;
     }
@@ -606,6 +599,8 @@ struct PlayerController::MpvPreparation {
     QDeadlineTimer retiringLimit;
     // Nobody wants its core any more.
     std::atomic<bool> dropped = false;
+    // One more part of it is done.
+    std::atomic<bool> stepped = false;
     mpv_handle *handle = nullptr;
     qint64 elapsedMs = 0;
 
@@ -1047,6 +1042,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
             }
             if (preparation->dropped)
                 return;
+            preparation->stepped = true;
             preparation->handle = mpv_create();
             if (preparation->handle && !configureAndInitializeMpv(preparation->handle, *preparation)) {
                 mpv_terminate_destroy(std::exchange(preparation->handle, nullptr));
@@ -1974,7 +1970,9 @@ void PlayerController::checkPicture()
 void PlayerController::judgePicture(const QByteArray& answer)
 {
     const QByteArrayList parts = answer.split(' ');
-    if (parts.size() != 5 || parts[0] == "no")
+    // Whether it is gone because its renderer is, not because the viewer said so.
+    const bool taken = m_mpvLifecycle.core() && m_mpvLifecycle.core()->videoTaken();
+    if (parts.size() != 5 || (parts[0] == "no" && !taken))
         return;
     // Without a surface a film goes to mpv's null output. Whatever happens to
     // it there is looked at once the surface is back.
@@ -1984,7 +1982,7 @@ void PlayerController::judgePicture(const QByteArray& answer)
     if (parts[2] != "no") {
         if (parts[4] == "yes" && !(away && m_picture == Picture::Retried))
             m_picture = Picture::Shown;
-    } else if (parts[1] == "no" && !away && m_picture != Picture::None) {
+    } else if (parts[1] == "no" && !away && (taken || m_picture != Picture::None)) {
         losePicture();
     }
 }
@@ -2510,12 +2508,20 @@ void PlayerController::failLoad(const QString& message)
 
 // A film whose core no longer answers, or never gets ready, ends like any other
 // that cannot play. The limit is longer than a sleeping disk needs, and counts
-// only while mpv owes an answer: a question it refused is asked again.
+// only while mpv owes an answer: a question it refused is asked again. It begins
+// anew with whatever mpv does, and once the app or the computer has been away.
 void PlayerController::checkMpvAnswers()
 {
     auto *handle = m_mpvLifecycle.handle();
     if (!m_sessionActive || (!handle && !m_mpvPreparationContinuation))
         return m_aliveTimer.stop();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const bool hidden = QGuiApplication::applicationState() <= Qt::ApplicationHidden;
+    if (std::abs(now - std::exchange(m_aliveCheckedMs, now)) > 2 * kAliveMs || hidden
+        || (m_mpvPreparation && m_mpvPreparation->stepped.exchange(false)))
+        m_aliveMisses = 0;
+    if (hidden)
+        return;
     if (m_aliveMisses > 0 || !handle || mpv_get_property_async(handle, kAliveReply, "pause", MPV_FORMAT_FLAG) >= 0)
         ++m_aliveMisses;
     if (m_aliveMisses <= kAliveMisses)
@@ -3007,11 +3013,6 @@ namespace {
                                            "${?frame-drop-count:   ${frame-drop-count} output}";
 
 } // namespace
-
-double PlayerController::seekAnchorSeconds()
-{
-    return seekAnchorPosition();
-}
 
 void PlayerController::requestMpvStatsPage()
 {
@@ -3549,6 +3550,8 @@ quint64 PlayerController::releaseLiveStream()
     m_networkTimer.stop();
     const quint64 reportId = m_reporter.stop(
         playbackPositionTicks(m_positionTracker.confirmedPosition()), false, effectivePlaybackSpeed());
+    // It may still wait for its core.
+    m_mpvPreparationContinuation = {};
     // The old core's events retire with it, so its end of file is not read
     // as the channel dropping.
     if (m_mpvLifecycle.handle())
@@ -3711,13 +3714,14 @@ void PlayerController::refreshAudioFilters()
     if (!filter.isEmpty() && filter == m_rejectedAudioFilter)
         filter.clear();
     if (filter != m_appliedAudioFilter) {
-        // Taken for applied until mpv refuses it: see audioFilterRefused().
-        m_appliedAudioFilter = filter;
-        if (!filter.isEmpty())
-            setRejectedAudioFilter({});
-        mpvCommand({ "af", filter.isEmpty() ? "remove" : "add",
-                       filter.isEmpty() ? QByteArray(MpvOptionProfile::audioFilterLabel) : filter },
-            kAudioFilterReply | ++m_audioFilterSerial);
+        if (mpvCommand({ "af", filter.isEmpty() ? "remove" : "add",
+                           filter.isEmpty() ? QByteArray(MpvOptionProfile::audioFilterLabel) : filter },
+                kAudioFilterReply | ++m_audioFilterSerial)) {
+            // Taken for applied until mpv refuses it: see audioFilterRefused().
+            m_appliedAudioFilter = filter;
+            if (!filter.isEmpty())
+                setRejectedAudioFilter({});
+        }
     }
     if (passthroughChanged)
         emit audioPassthroughEnabledChanged();
@@ -4320,12 +4324,13 @@ void PlayerController::checkBrokenStream()
     // FFmpeg, which reads without it, tells nothing then, and gives up on a
     // silent server by itself, after its own retries.
     const bool told = m_demuxedUntilSeconds > 0 || m_networkMetrics.value(QStringLiteral("active-streams")).toInt() > 0;
-    // checkMpvAnswers() judges a core that owes an answer.
-    const bool watched = m_aliveMisses <= 1 && !m_session.live && isHttpUrl(m_session.url) && !m_scrubbing && told
+    const bool watched = !m_session.live && isHttpUrl(m_session.url) && !m_scrubbing && told
         && QGuiApplication::applicationState() > Qt::ApplicationHidden;
     if (!m_streamStall.update(m_stallClock ? m_stallClock() : QDeadlineTimer::current().deadline(), watched && waiting,
             m_positionTracker.confirmedPosition(), m_demuxedUntilSeconds,
-            m_networkMetrics.value(QStringLiteral("copy-in-bytes")).toLongLong()))
+            m_networkMetrics.value(QStringLiteral("copy-in-bytes")).toLongLong())
+        // checkMpvAnswers() judges a core that owes an answer.
+        || m_aliveMisses > 1)
         return;
     qWarning() << "player: stream stopped coming through pos=" << m_positionTracker.confirmedPosition()
                << "fileLoaded=" << m_fileLoaded << "demuxedUntil=" << m_demuxedUntilSeconds;
@@ -4696,7 +4701,7 @@ bool PlayerController::beginRelativeSeekCommand(double deltaSeconds)
     if (m_sessionActive)
         emit seekRequested();
 
-    const double optimisticTarget = clampedPosition(seekAnchorPosition() + deltaSeconds);
+    const double optimisticTarget = clampedPosition(seekAnchorSeconds() + deltaSeconds);
     qInfo() << "player: relative keyframe seek" << deltaSeconds << "absoluteTarget=" << optimisticTarget;
     return beginSeekCommand(optimisticTarget, QByteArrayLiteral("absolute+keyframes"));
 }
@@ -4727,6 +4732,9 @@ void PlayerController::handleMpvEvent(
 {
     if (!event)
         return;
+    // Its log does not count: threads that still run write there, too.
+    if (event->event_id != MPV_EVENT_LOG_MESSAGE)
+        m_aliveMisses = 0;
 
     const auto continuePlaylist = [this, generation](quint64 id) {
         const auto& core = m_mpvLifecycle.core();
@@ -4990,10 +4998,6 @@ void PlayerController::handleMpvEvent(
         break;
     }
     case MPV_EVENT_GET_PROPERTY_REPLY: {
-        if (event->reply_userdata == kAliveReply) {
-            postMpvEvent(generation, [this] { m_aliveMisses = 0; });
-            break;
-        }
         if (event->reply_userdata == kAudioTrackReply) {
             const auto *property = static_cast<mpv_event_property *>(event->data);
             if (event->error < 0 || !property || !property->data || *static_cast<int64_t *>(property->data) <= 0)
@@ -5508,7 +5512,7 @@ void PlayerController::handleMpvEvent(
                 if (pending->event_id == MPV_EVENT_HOOK)
                     playlistHook = static_cast<mpv_event_hook *>(pending->data)->id;
                 else
-                    handleMpvEvent(pending, generation, handle);
+                    handleMpvEvent(pending, generation, handle, headers);
             }
         }
         // The hook may have been drained above or may arrive on a later wait.
@@ -5702,7 +5706,7 @@ double PlayerController::reachablePosition(double seconds) const
         target, qMax(m_positionTracker.position(), duration - kEndMarginSeconds * qMax(1.0, effectivePlaybackSpeed())));
 }
 
-double PlayerController::seekAnchorPosition()
+double PlayerController::seekAnchorSeconds()
 {
     // While a seek is in flight the tracker already reads as its target, so a
     // gesture chained onto one compounds instead of starting again from the

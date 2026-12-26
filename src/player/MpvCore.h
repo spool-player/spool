@@ -6,7 +6,6 @@
 #include <future>
 #include <memory>
 #include <mutex>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -41,10 +40,13 @@ public:
     static std::shared_future<void> retire(std::shared_ptr<MpvCore> core);
 
     // For the renderer: mpv frees a render context only once the core has let
-    // go of it, however long that takes. Ready, and told, once it has. A film
-    // that plays on may look for a video output again after the context is freed.
+    // go of it, however long that takes. Ready, and told, once it has.
     std::shared_future<void> releaseVideo(std::function<void()> released);
-    void videoReleased();
+    // A film that plays on then has no picture until it gets another core.
+    bool videoTaken() const
+    {
+        return m_videoTaken;
+    }
 
     MpvCore(const MpvCore&) = delete;
     MpvCore& operator=(const MpvCore&) = delete;
@@ -72,21 +74,22 @@ private:
         }
         void set()
         {
-            std::vector<std::function<void()>> waiting;
+            std::function<void()> told;
             {
                 const std::lock_guard lock(m_lock);
                 if (std::exchange(m_set, true))
                     return;
                 m_promise.set_value();
-                waiting.swap(m_waiting);
+                told.swap(m_told);
             }
-            for (const auto& told : waiting)
+            if (told)
                 told();
         }
+        // One at a time: a core has one render context.
         void then(std::function<void()> told)
         {
             if (const std::lock_guard lock(m_lock); !m_set)
-                return m_waiting.push_back(std::move(told));
+                return m_told.swap(told);
             told();
         }
         std::shared_future<void> future() const
@@ -99,17 +102,18 @@ private:
         const std::shared_future<void> m_future { m_promise.get_future().share() };
         std::mutex m_lock;
         bool m_set = false;
-        std::vector<std::function<void()>> m_waiting;
+        std::function<void()> m_told;
     };
 
     explicit MpvCore(mpv_handle *handle);
     ~MpvCore();
     bool unloading();
+    bool has(const char *name) const;
 
     mpv_handle *const m_handle;
     std::atomic<uint64_t> m_hook { 0 };
     std::atomic_bool m_retired { false };
-    std::string m_wantedVideo;
+    std::atomic_bool m_videoTaken { false };
     bool m_stopSent = false;
     bool m_stopped = false;
     // The order matters: first mpv goes, then what it borrowed, then the word.

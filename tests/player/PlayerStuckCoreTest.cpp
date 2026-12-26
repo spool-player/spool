@@ -50,9 +50,10 @@ using SpoolTests::waitUntil;
 
 namespace {
 
-// What happens right before mpv is asked to free a render context, and the core
-// that was given the last one.
+// What happens right before mpv is asked to free a render context, on the thread
+// that draws, how long that then took, and the core that was given the last one.
 std::function<void()> beforeFreeing;
+std::atomic<qint64> freedAfter { -1 };
 std::atomic<mpv_handle *> drawing = nullptr;
 
 // The interface has to answer within this however long a core takes.
@@ -452,7 +453,8 @@ void answersWhileTheFilmHangs()
     // Nobody presses a key: the film ends like one that broke.
     QString problem;
     problemOf(stage, problem);
-    waitForNotice([&] { return !problem.isEmpty(); }, "a film whose core hangs ends");
+    waitForNotice(
+        [&] { return problem.contains(QLatin1String("stopped responding")); }, "a film whose core hangs ends");
     interface.answers("the end of the film");
     require(interface.answered(), "the interface answers while a core hangs");
 }
@@ -509,23 +511,110 @@ void freesTheRendererOfACoreThatBlocks()
     stage.player->play(Stage::film(kFilm, QStringLiteral("no-window")));
     waitUntil([&] { return stage.player->playbackReady() && stage.player->positionSeconds() > 0; }, "the film plays");
     Interface interface(stage.sound);
-    QElapsedTimer freeing;
-    std::atomic<qint64> freed { -1 };
+    freedAfter = -1;
     beforeFreeing = [&] {
         stage.sound->hang();
         // The core itself stands still once it waits for that output.
         const char *silence[] = { "set", "aid", "no", nullptr };
         mpv_command_async(drawing, 0, silence);
         QThread::msleep(300);
-        freeing.start();
     };
     stage.video.reset();
     stage.window->update();
-    waitUntil([&] { return !beforeFreeing; }, "the renderer frees its context");
-    freed = freeing.elapsed();
-    std::fprintf(stderr, "interface: the context was freed in %lld ms\n", static_cast<long long>(freed));
-    require(freed < 3000, "a renderer does not wait for a core that blocks");
+    waitUntil([&] { return freedAfter >= 0; }, "the renderer frees its context");
+    std::fprintf(stderr, "interface: the context was freed in %lld ms\n", static_cast<long long>(freedAfter));
+    require(freedAfter < 3000, "a renderer does not wait for a core that blocks");
     stage.sound->play();
+}
+
+QByteArray mpvSays(const char *name)
+{
+    char *value = mpv_get_property_string(drawing, name);
+    const QByteArray copy(value);
+    mpv_free(value);
+    return copy;
+}
+
+// Everything Qt draws with goes along with the window, as after a graphics
+// driver was reset, and comes back with it.
+void losesWhatItDrawsWith(Stage& stage)
+{
+    stage.window->setPersistentGraphics(false);
+    stage.window->setPersistentSceneGraph(false);
+    stage.window->hide();
+}
+
+void getsItsPictureBack(bool slow)
+{
+    Stage stage;
+    // Without its picture a film would race through a sound that is only written.
+    stage.configure("ao=null");
+    if (slow) {
+        stage.openSound();
+        stage.sound->play();
+    }
+    const auto film = Stage::film(kFilm, QStringLiteral("picture"));
+    int again = 0;
+    QObject::connect(stage.player.get(), &Spool::PlayerController::playbackInterrupted, stage.player.get(),
+        [&](const QString&, qint64 ticks) {
+            ++again;
+            auto rest = film;
+            rest.startTimeTicks = ticks;
+            require(ticks > 0, "it goes on where it was");
+            stage.player->play(rest, false, true);
+        });
+    stage.player->play(film);
+    waitUntil([&] { return stage.player->playbackReady() && stage.player->positionSeconds() > 1; }, "the film plays");
+    auto *const first = drawing.load();
+    if (slow) {
+        stage.sound->hang();
+        const char *another[] = { "set", "ao", "null", nullptr };
+        mpv_command_async(first, 0, another);
+        pump(300);
+    }
+    QElapsedTimer away;
+    away.start();
+    losesWhatItDrawsWith(stage);
+    std::fprintf(stderr, "interface: the renderer is gone after %lld ms\n", static_cast<long long>(away.elapsed()));
+    require(away.elapsed() < 4000, "the end of a renderer waits only so long");
+    stage.configure("ao=null");
+    stage.window->show();
+    if (slow)
+        stage.sound->play();
+    waitUntil([&] { return again == 1 && drawing != first && stage.player->playbackReady(); }, "the film begins anew");
+    waitUntil([] { return mpvSays("current-vo") == "libmpv" && mpvSays("current-tracks/video/id") == "1"; },
+        "and has its picture again");
+    pump(1000);
+    require(again == 1 && stage.player->sessionActive(), "once is enough");
+}
+
+// Between two files of a list mpv keeps its video output, but no track.
+void losesTheRendererBetweenFiles()
+{
+    Stage stage;
+    QFile config(stage.directory.filePath(QStringLiteral("mpv.conf")));
+    require(config.open(QIODevice::WriteOnly) && config.write("ao=null\nhwdec=no\n") > 0, "the configuration writes");
+    config.close();
+    QString problem;
+    QObject::connect(stage.player.get(), &Spool::PlayerController::pictureFailed, stage.player.get(),
+        [&](const QString& message) { problem = message; });
+    QByteArray output;
+    bool between = false;
+    QObject::connect(stage.player.get(), &Spool::PlayerController::localEntryEnded, stage.player.get(), [&] {
+        if (std::exchange(between, true))
+            return;
+        beforeFreeing = [&] { output = mpvSays("current-vo"); };
+        losesWhatItDrawsWith(stage);
+        beforeFreeing = nullptr;
+        stage.window->show();
+    });
+    const auto file = QUrl::fromLocalFile(SpoolTests::fixturePath(kFilm));
+    stage.player->playLocalFiles({ file, file });
+    waitUntil([&] { return stage.player->playbackReady() && stage.player->positionSeconds() > 0; }, "the list plays");
+    stage.player->seek(stage.player->durationSeconds() - 1);
+    waitUntil([&] { return between; }, "the first file ends");
+    require(output.isEmpty(), "a context is not freed while mpv may still draw with it");
+    waitUntil([&] { return !problem.isEmpty(); }, "the viewer hears that the picture is gone");
 }
 
 // In a process of its own: from the middle of a film whose core hangs, or hung
@@ -566,10 +655,14 @@ extern "C" __attribute__((visibility("default"))) int mpv_render_context_create(
 extern "C" __attribute__((visibility("default"))) void mpv_render_context_free(mpv_render_context *context)
 {
     static const auto real = reinterpret_cast<void (*)(mpv_render_context *)>(::dlsym(RTLD_NEXT, __func__));
-    if (beforeFreeing)
-        beforeFreeing();
+    const auto before = std::exchange(beforeFreeing, nullptr);
+    if (before)
+        before();
+    QElapsedTimer freeing;
+    freeing.start();
     real(context);
-    beforeFreeing = nullptr;
+    if (before)
+        freedAfter = freeing.elapsed();
 }
 
 SPOOL_TEST_MAIN("player-stuck-core")
@@ -611,6 +704,9 @@ SPOOL_TEST_MAIN("player-stuck-core")
     answersWhileTheFilmHangs();
     givesUpOnlyWhatHangs();
     freesTheRendererOfACoreThatBlocks();
+    getsItsPictureBack(false);
+    getsItsPictureBack(true);
+    losesTheRendererBetweenFiles();
     quits(argv[0], "--quit", Spool::MpvCore::kHungExitCode);
     quits(argv[0], "--quit-slow", EXIT_SUCCESS);
     return EXIT_SUCCESS;

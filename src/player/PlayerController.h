@@ -691,7 +691,7 @@ private:
     void audioFilterRefused(quint64 serial);
     void noteAudioOutput(const QByteArray& option, const QString& driver, const QVariantMap& devices);
     void scheduleMpvTeardown();
-    void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle, const QByteArray& headers = {});
+    void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle, const QByteArray& headers);
     bool mpvPauseRequestPending() const;
     void sendMpvPauseRequest();
     void applyMpvPauseState(bool paused);
@@ -731,7 +731,6 @@ private:
     bool requestMpvPositionRefresh(const char *reason);
     double clampedPosition(double seconds) const;
     bool playedSinceSeek() const;
-    double seekAnchorPosition();
     void resetPlaybackUiState();
     void restoreSessionMute();
     void applyVolume(int volume);
@@ -851,7 +850,8 @@ private:
     QTimer m_mpvTeardownTimer;
     void checkMpvAnswers();
     QTimer m_aliveTimer;
-    int m_aliveMisses = 0;
+    std::atomic<int> m_aliveMisses { 0 };
+    qint64 m_aliveCheckedMs = 0;
     // For catchUp(), from the thread that reads mpv's events.
     std::atomic<uint64_t> m_catchUpSerial { 0 };
     std::atomic<double> m_mpvSeconds { 0 };
