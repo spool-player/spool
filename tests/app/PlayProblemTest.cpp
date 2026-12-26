@@ -1758,12 +1758,16 @@ void aRetryTakesWhatTheGroupHasNow()
         const auto joined = f.told(f.den, "join");
         f.configure(f.den, "refuseJoin", { { QStringLiteral("refused"), answer == Answer::Refused } });
         int answers = 0;
+        bool closed = false;
         QObject::connect(f.app.get(), &AppController::playProblemChanged, f.app.get(), [&] {
-            if (!f.problem().isEmpty())
+            if (f.problem().isEmpty())
+                closed = true;
+            else
                 ++answers;
         });
         f.app->retryPlay();
-        require(f.problem().isEmpty(), "Try again closes the dialog");
+        // A refusal can be there before the call returns, and opens it again.
+        require(closed, "Try again closes the dialog");
         if (answer != Answer::Refused)
             waitUntil([&] { return f.told(f.den, "join") == joined + 1; }, "the group is asked");
         if (answer == Answer::Moved) {
