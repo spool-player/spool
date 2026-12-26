@@ -3149,7 +3149,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.activate(byLabel("Downloads", "shellRouteStack"), true);
         // The Downloads action row: its summary says what it opens.
         journey.activate({ {}, {}, "downloads · Play saved files offline", "shellRouteStack", true }, true);
-        journey.expect(byLabel("Journey Film", "downloadsList"));
+        journey.expect(byLabel("Journey Film (2026)", "downloadsList"));
         journey.expect({ {}, {}, "Downloaded", "downloadsList", true });
         QString savedItemId;
         journey.await(
@@ -3214,11 +3214,9 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         const int authenticatedBeforeOffline = fixture.authenticatedRequests;
         const int negotiationsBeforeOffline = fixture.playbackNegotiations;
         const int remoteRequests = fixture.mediaRequests;
-        // Select the actual completed row, which focuses its Play offline action;
-        // activate that focused button through the normal keyboard/remote path.
-        journey.activate(byLabel("Journey Film", "downloadsList"));
-        journey.await([&] { return journey.state()["focus"].toObject()["named"] == "downloadsPlayOffline"; },
-            "the completed download did not focus its Play offline button");
+        // OK on the finished download's row plays it.
+        journey.await([&] { return journey.state()["focus"].toObject()["named"] == "downloadsList"; },
+            "the downloads list did not take the focus");
         const auto offlineInput = journey.command({ "key", "ok" });
         require(offlineInput["busy"].toBool() && !offlineInput["playback"].toObject()["active"].toBool(),
             "offline activation must acknowledge the key before starting playback");

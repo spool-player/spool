@@ -490,6 +490,7 @@ FocusScope {
             showSubtitle: !libraryCard || Boolean(badge && badge.detail)
             badgeIcon: badge ? badge.iconUrl : ""
             badgeText: badge ? String(badge.text || "") : ""
+            downloadMark: shell && shell.downloadMark ? shell.downloadMark(item.movieId) : ""
             emphasizedTitle: libraryCard
             imageOverride: libraryCard ? Art.url(cardItem, "landscape") : personCard ? Art.url(cardItem, "poster") : ""
             fallbackIcon: libraryCard ? Theme.libraryIcon(role("collectionType")) : personCard ? "person" : ""

@@ -12,6 +12,9 @@ struct DownloadRequest {
     qint64 maxBitrate = 0;
     int maxHeight = 0;
     QString variantId;
+    // One of many asked for at once: a source that would ask which of several
+    // files to save takes its first instead.
+    bool firstVariant = false;
 };
 
 // A finite complete media file. Providers must not negotiate a live stream,
