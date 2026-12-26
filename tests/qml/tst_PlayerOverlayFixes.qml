@@ -683,8 +683,7 @@ TestCase {
         try {
             const overlay = createTemporaryObject(overlayComponent, testCase)
             const sign = findChild(overlay, "playbackBusyBadge")
-            wait(600)
-            verify(sign.visible)
+            tryVerify(() => sign.visible)
             compare(sign.message, "Buffering…")
             player.seeking = false
             compare(sign.message, "Waiting for the group")
