@@ -1802,6 +1802,13 @@ SPOOL_TEST_MAIN("provider-store")
             require(info(store, cadence).value("changes").toStringList()
                     == QStringList { QStringLiteral("Can now connect to api.example.com") },
                 "the official update says what it added after installing");
+            store.acknowledgeChanges(cadence, QStringLiteral("1.3.5"));
+            require(!info(store, cadence).value("changes").toStringList().isEmpty(),
+                "closing an older version does not acknowledge a new update");
+            store.acknowledgeChanges(cadence, version(cadence));
+            require(info(store, cadence).value("changes").toStringList().isEmpty()
+                    && !info(store, gate).value("changes").toStringList().isEmpty(),
+                "leaving the page clears only that installed update's notice");
             require(reviews.isEmpty(), "a background hold asks nobody");
             store.updateAll();
             store.update(gate);
