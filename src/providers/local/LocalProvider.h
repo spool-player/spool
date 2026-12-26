@@ -74,6 +74,7 @@ public:
     // Blocking convenience for noninteractive callers; disk work still runs on a worker.
     void scan();
     Q_INVOKABLE void rescan();
+    void setDownloadedFiles(QVariantList files);
 
     // Catalog, SearchSource, UserItemStateSink
     bool signedIn() const override

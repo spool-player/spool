@@ -338,6 +338,12 @@ void LocalProvider::rescan()
     startScan(true);
 }
 
+void LocalProvider::setDownloadedFiles(QVariantList files)
+{
+    m_downloadedFiles = std::move(files);
+    rescan();
+}
+
 void LocalProvider::startScan(bool announce)
 {
     if (m_shutdown)

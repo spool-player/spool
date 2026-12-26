@@ -1238,18 +1238,13 @@ int main(int argc, char **argv)
 #endif
     Spool::SourceHub hub(&providers);
     Spool::DownloadManager downloads(&hub, Spool::persistentDataRoot(), &tlsTrust);
-    std::unique_ptr<Spool::LocalProvider> offlineLibrary;
     const QString offlineAccountId = QStringLiteral("spool-downloads");
-    const auto refreshOfflineLibrary = [&] {
-        hub.replaceSource(offlineAccountId, [&]() -> Spool::Provider * {
-            offlineLibrary.reset();
-            offlineLibrary = std::make_unique<Spool::LocalProvider>(offlineAccountId, QStringList {}, nullptr,
-                downloads.libraryFiles(), QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("offline-state")));
-            return offlineLibrary.get();
-        });
-    };
-    QObject::connect(&downloads, &Spool::DownloadManager::libraryChanged, &app, refreshOfflineLibrary);
-    refreshOfflineLibrary();
+    // A playing download reports to this source until its last position.
+    Spool::LocalProvider offlineLibrary(offlineAccountId, {}, nullptr, downloads.libraryFiles(),
+        QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("offline-state")));
+    hub.addSource(&offlineLibrary);
+    QObject::connect(&downloads, &Spool::DownloadManager::libraryChanged, &offlineLibrary,
+        [&] { offlineLibrary.setDownloadedFiles(downloads.libraryFiles()); });
     Spool::CollectionEditingController collectionEditing(&hub);
     Spool::ProviderCapabilities providerCapabilities;
     QObject::connect(&hub, &Spool::Provider::capabilitiesChanged, &providerCapabilities,
