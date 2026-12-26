@@ -477,13 +477,14 @@ TestCase {
                         type: "AudioBook"
                     },
                     {
-                        tag: "group",
+                        tag: "group button dispatch",
                         type: "Audio",
                         tracks: true,
                         group: true
                     },
                     {
                         tag: "remote",
+                        type: "Audio",
                         remote: true,
                         tracks: true
                     },
@@ -493,7 +494,27 @@ TestCase {
                         type: "AudioBook"
                     },
                     {
+                        tag: "remote first",
+                        type: "Audio",
+                        tracks: true,
+                        missing: "previous",
+                        remote: true
+                    },
+                    {
+                        tag: "remote last",
+                        type: "Audio",
+                        tracks: true,
+                        missing: "next",
+                        remote: true
+                    },
+                    {
                         tag: "remote seek",
+                        type: "Audio",
+                        missing: "both",
+                        remote: true
+                    },
+                    {
+                        tag: "remote unknown type",
                         remote: true
                     }
                 ]
@@ -510,8 +531,8 @@ TestCase {
         const bar = fixture.bar
         const steps = []
         if (data.remote) {
-            selectRemote("playing", data.tracks || data.type ? ["previous", "next", "seek", "pause"] : ["previous",
-                                                                                                        "seek", "pause"])
+            selectRemote("playing", data.missing === "both" ? ["seek", "pause"] : ["previous", "next", "seek", "pause"].filter(
+                                                                  c => c !== data.missing))
             if (data.type)
                 remote.state = Object.assign({
                                                  item: {
@@ -539,6 +560,8 @@ TestCase {
         waitForRendering(bar)
         const back = findChild(bar, "miniPlayerBack")
         const next = findChild(bar, "miniPlayerForward")
+        compare(back.enabled, data.missing !== "previous")
+        compare(next.enabled, data.missing !== "next")
         compare(back.iconName, data.tracks ? "skip_previous" : "fast_rewind")
         compare(next.iconName, data.tracks ? "skip_next" : "fast_forward")
         verify(!findChild(bar, "miniPlayerStop").visible)
@@ -552,9 +575,52 @@ TestCase {
         mouseClick(next)
         compare(fixture.localSkip, 0)
         if (data.remote)
-            compare(remote.sent, data.tracks ? ["previous", "next"] : [-10000, 10000])
+            compare(remote.sent, data.tracks ? ["previous", "next"].filter(c => c !== data.missing) : [-10000, 10000])
         else
             compare(steps, data.group ? ["previous", "next"] : data.tracks ? [-1, 1] : [])
+    }
+
+    function test_liveAudio() {
+        const bar = createFixture().bar
+        startLocal()
+        player.live = true
+        verify(bar.minimizeLocal())
+        verify(bar.visible)
+        bar.isTV = true
+        verify(!bar.canMinimize && bar.playerExpanded)
+    }
+
+    function test_connecting() {
+        const bar = createFixture().bar
+        bar.isTV = true
+        remote.busy = true
+        selectRemote("")
+        verify(bar.visible)
+        compare(bar.subtitle, "Connecting…")
+        selectRemote("playing")
+        compare(bar.subtitle, longTarget)
+    }
+
+    function test_tvSizeAndCue() {
+        Metrics.viewportWidth = 1280
+        const bar = createFixture().bar
+        bar.isTV = true
+        startLocal()
+        verify(bar.minimizeLocal())
+        waitForRendering(bar)
+        const title = findChild(bar, "miniPlayerTitle")
+        const toggle = findChild(bar, "miniPlayerToggle")
+        const progress = findChild(bar, "miniPlayerProgress")
+        const expand = findChild(bar, "miniPlayerExpand")
+        verify(title.font.pixelSize >= 18 && toggle.width >= 47)
+        verify(toggle.contentItem.children[0].iconSize >= 36)
+        verify(progress.height >= 4 && expand.background.mapToItem(bar, 0, 0).y > progress.height)
+        bar.focusTitle()
+        tryCompare(expand, "activeFocus", true)
+        const cue = findChild(bar, "miniPlayerCue")
+        verify(cue && cue.visible)
+        keyClick(Qt.Key_Right)
+        tryCompare(cue, "visible", false)
     }
 
     function test_hiddenStates() {

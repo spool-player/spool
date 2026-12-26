@@ -33,9 +33,8 @@ FocusScope {
     signal contentRequested
 
     // Between two tracks there is no player to ask, only the next in the queue.
-    readonly property bool localAudio: player.visible ? player.mediaKind === "audio" && !player.live :
-                                                        playbackTransition && ["Audio", "AudioBook"].includes(
-                                                            localItem.itemType)
+    readonly property bool localAudio: player.visible ? player.mediaKind === "audio" && !(isTV && player.live) : playbackTransition
+                                                        && ["Audio", "AudioBook"].includes(localItem.itemType)
     readonly property bool canMinimize: browsing && localAudio
     readonly property bool playerExpanded: player.visible && !(localMinimized && localAudio)
     readonly property var snapshot: remote.state
@@ -59,11 +58,8 @@ FocusScope {
     readonly property bool trackButtons: {
         if (localMinimized)
             return localItem.itemType === "Audio" && Boolean(queue?.hasMultipleMusicTracks)
-        // The target need not publish its queue or even the item type.
-        const type = snapshot.item?.type
-        return remotePlaying && (!type || type === "Audio") && commands.includes("previous") && commands.includes(
-                    "next")
-
+        return remotePlaying && snapshot.item?.type === "Audio" && (commands.includes("previous") || commands.includes(
+                                                                        "next"))
     }
     readonly property bool showSkip: trackButtons || canSeek
     readonly property real progress: {
@@ -71,7 +67,7 @@ FocusScope {
         const position = Number(localMinimized ? player.positionSeconds : remote.positionTicks)
         return duration > 0 && position > 0 ? Math.min(1, position / duration) : 0
     }
-    readonly property int buttonSize: Math.max(Metrics.touchTargetPx, Metrics.scaled(44))
+    readonly property int buttonSize: Math.max(Metrics.touchTargetPx, Metrics.scaled(isTV ? 55 : 44))
     // Leave room for the title even at large text scales. The expanded
     // player always offers Stop, and errors always keep their dismiss button.
     readonly property bool roomForStop: width >= 4 * buttonSize + Math.max(196, Metrics.scaled(196))
@@ -80,6 +76,8 @@ FocusScope {
     readonly property string title: localMinimized ? (player.title || localItem.title || qsTr("Audio playback")) : (
                                                          problem || snapshot.title || qsTr("Remote playback"))
     readonly property string subtitle: {
+        if (targetSelected && !localMinimized && remote.busy && !snapshot.state)
+            return qsTr("Connecting…")
         if (!localMinimized)
             return snapshot.state === "buffering" ? [targetName, qsTr("Buffering…")].filter(Boolean).join(" · ") :
                                                     targetName
@@ -94,7 +92,7 @@ FocusScope {
     anchors.bottomMargin: bottomInset
     visible: browsing && !keyboardVisible && !playerExpanded && (localMinimized || remoteShown)
     height: visible ? implicitHeight : 0
-    implicitHeight: Math.max(Metrics.scaled(62), Metrics.touchTargetPx + Metrics.scaled(8))
+    implicitHeight: Math.max(Metrics.scaled(isTV ? 82 : 62), Metrics.touchTargetPx + Metrics.scaled(8))
 
     function minimizeLocal() {
         if (!canMinimize)
@@ -228,7 +226,7 @@ FocusScope {
                 const index = buttons.findIndex(button => button.activeFocus)
                 const step = key === Qt.Key_Right ? 1 : -1
                 InputKeys.focus(buttons[Math.max(0, Math.min(buttons.length - 1, index + step))])
-            } else {
+            } else if (!repeat) {
                 moveFocusRequested(key)
             }
         }
@@ -243,7 +241,7 @@ FocusScope {
     Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
-        height: Metrics.scaled(3)
+        height: Metrics.scaled(root.isTV ? 5 : 3)
         color: Theme.border
         Rectangle {
             objectName: "miniPlayerProgress"
@@ -255,6 +253,7 @@ FocusScope {
 
     RowLayout {
         anchors.fill: parent
+        anchors.topMargin: root.isTV ? Metrics.scaled(6) : 0
         anchors.leftMargin: Metrics.scaled(8)
         anchors.rightMargin: Metrics.scaled(8)
         spacing: Metrics.scaled(4)
@@ -264,7 +263,7 @@ FocusScope {
             objectName: "miniPlayerExpand"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            padding: Metrics.scaled(4)
+            padding: Metrics.scaled(root.isTV ? 10 : 4)
             focusPolicy: Metrics.keyboardFocusActive ? Qt.TabFocus : Qt.NoFocus
             hoverEnabled: Metrics.pointerActive
             Accessible.name: qsTr("Open player: %1").arg(root.title)
@@ -309,7 +308,7 @@ FocusScope {
                         Layout.fillWidth: true
                         text: root.title
                         elide: Text.ElideRight
-                        font.pixelSize: Metrics.bodySizePx
+                        font.pixelSize: root.isTV ? Metrics.scaled(22) : Metrics.bodySizePx
                         font.weight: Font.DemiBold
                         Accessible.ignored: true
                     }
@@ -340,58 +339,65 @@ FocusScope {
                         }
                     }
                 }
+
+                MaterialIcon {
+                    objectName: "miniPlayerCue"
+                    visible: root.isTV && expandButton.activeFocus
+                    name: "expand_less"
+                    iconSize: Metrics.iconSizePx
+                    Accessible.ignored: true
+                }
             }
         }
 
-        IconButton {
+        TransportButton {
             id: backButton
             objectName: "miniPlayerBack"
-            Layout.preferredWidth: root.buttonSize
-            Layout.preferredHeight: root.buttonSize
             visible: root.showSkip
-            enabled: !root.trackButtons || (root.localMinimized ? Boolean(root.group) || root.queue.canGoPrevious :
-                                                                  root.remoteReady)
+            enabled: !root.trackButtons || (root.localMinimized ? Boolean(root.group) || root.queue.canGoPrevious : root.remoteReady
+                                                                  && root.commands.includes("previous"))
 
             iconName: root.trackButtons ? "skip_previous" : "fast_rewind"
             accessibleName: root.trackButtons ? qsTr("Previous track") : qsTr("Back 10 seconds")
             onClicked: root.skip(-1)
         }
 
-        IconButton {
+        TransportButton {
             id: toggleButton
             objectName: "miniPlayerToggle"
-            Layout.preferredWidth: root.buttonSize
-            Layout.preferredHeight: Layout.preferredWidth
             enabled: root.canToggle
             iconName: root.paused ? "play_arrow" : "pause"
             accessibleName: root.paused ? qsTr("Resume playback") : qsTr("Pause playback")
             onClicked: root.toggle()
         }
 
-        IconButton {
+        TransportButton {
             id: forwardButton
             objectName: "miniPlayerForward"
-            Layout.preferredWidth: root.buttonSize
-            Layout.preferredHeight: root.buttonSize
             visible: root.showSkip
-            enabled: !root.trackButtons || (root.localMinimized ? Boolean(root.group) || root.queue.canGoNext :
-                                                                  root.remoteReady)
+            enabled: !root.trackButtons || (root.localMinimized ? Boolean(root.group) || root.queue.canGoNext : root.remoteReady
+                                                                  && root.commands.includes("next"))
 
             iconName: root.trackButtons ? "skip_next" : "fast_forward"
             accessibleName: root.trackButtons ? qsTr("Next track") : qsTr("Forward 10 seconds")
             onClicked: root.skip(1)
         }
 
-        IconButton {
+        TransportButton {
             id: stopButton
             visible: !root.showSkip || root.roomForStop
             objectName: "miniPlayerStop"
-            Layout.preferredWidth: root.buttonSize
-            Layout.preferredHeight: Layout.preferredWidth
             enabled: root.canStop || root.dismissProblem
             iconName: root.dismissProblem ? "close" : "stop"
             accessibleName: root.dismissProblem ? qsTr("Dismiss playback error") : qsTr("Stop playback")
             onClicked: root.stopOrClose()
         }
+    }
+
+    component TransportButton: IconButton {
+        Layout.preferredWidth: root.buttonSize
+        Layout.preferredHeight: root.buttonSize
+        // The transport glyphs fill just over half their font square.
+        iconRatio: root.isTV ? 1 : 0.5
     }
 }
