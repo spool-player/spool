@@ -141,6 +141,8 @@ TestCase {
 
     function cleanup() {
         Screenshots.resetMetrics(Metrics, testCase)
+        testCase.width = 1920
+        testCase.height = 1080
     }
 
     function info(fields) {
@@ -469,6 +471,9 @@ TestCase {
 
     function test_policyPickerByTouch() {
         Screenshots.applySize(Metrics, Screenshots.sizes[0], testCase)
+        // The sheet lies on the bottom edge, which has to be on the screen.
+        testCase.width = 412
+        testCase.height = 720
         setInfo({})
         const page = createPage()
         const row = findChild(page, "updatePolicy")
