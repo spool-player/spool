@@ -596,7 +596,7 @@ TestCase {
                   name: "Movie",
                   populated: false
               }, page)
-        verify(waitForRendering(page))
+        verify(waitForPolish(page.Window.window))
         compare(page.focusZones(), ["actions"])
         const menu = page.orderedActions().find(action => action.label === "More")
         verify(menu)
@@ -630,7 +630,7 @@ TestCase {
                   name: data.tag,
                   populated: true
               }, page)
-        verify(waitForRendering(page))
+        verify(waitForPolish(page.Window.window))
         if (data.tag === "search") {
             keyClick(Qt.Key_Down)
             tryVerify(() => page.results && page.results.activeFocus)
@@ -718,15 +718,21 @@ TestCase {
                             },
                             loaded: true
                         })
-        verify(waitForRendering(grid))
+        verify(waitForPolish(grid.Window.window))
+        // The resize queues ensureCurrentVisible after layout. Let it position
+        // the selected card before the pointer scrolls away from it.
+        let positioned = false
+        Qt.callLater(() => positioned = true)
+        tryVerify(() => positioned)
         shell.activePage.beginPointerNavigation(null)
         grid.contentY = grid.originY + grid.cellHeight * 4
-        verify(waitForRendering(grid))
+        verify(waitForPolish(grid.Window.window))
         const before = grid.contentY
-        verify(grid.activeFocus && before > grid.originY)
+        verify(grid.activeFocus && before > grid.originY, "focus " + grid.activeFocus + ", scroll " + (before
+                                                                                                       - grid.originY))
         Player.visible = false
         tryCompare(bar, "visible", false)
-        verify(waitForRendering(grid))
+        verify(waitForPolish(grid.Window.window))
         compare(grid.contentY, before)
     }
 
@@ -753,7 +759,7 @@ TestCase {
             shell.setUiScale(data.scale)
             tryCompare(Metrics, "zoomPercent", data.scale)
             tryCompare(shell.activePage, "width", data.w)
-            verify(waitForRendering(shell.activePage))
+            verify(waitForPolish(shell.activePage.Window.window))
             const title = Utils.text(shell.activePage, browse.title)
             const count = Utils.text(shell.activePage, shell.activePage.headerDetail())
             verify(title && count)
@@ -836,7 +842,7 @@ TestCase {
         Player.sessionActive = Player.visible = true
         tryVerify(() => shell.playbackTarget?.overlay)
         shell.showToastAction("Subtitle appearance reset", "Undo", function () {})
-        verify(waitForRendering(shell))
+        verify(waitForPolish(shell.Window.window))
         return shell.playbackTarget.overlay
     }
 
@@ -846,7 +852,7 @@ TestCase {
         const top = () => notice.mapToItem(host.item, 0, 0).y
         verify(notice.visible && top() < height / 4)
         overlay.openQueuePanel()
-        verify(waitForRendering(overlay))
+        verify(waitForPolish(overlay.Window.window))
         verify(notice.visible && top() > height / 2)
         overlay.closeQueuePanel()
         verify(top() < height / 4)
@@ -896,7 +902,7 @@ TestCase {
         const page = shell.activePage
         Search.search("Pilot")
         tryVerify(() => !Search.busy && Search.movieResults.count === 3 && Search.episodeResults.count === 80)
-        verify(waitForRendering(page))
+        verify(waitForPolish(page.Window.window))
         keyClick(Qt.Key_Down)
         tryVerify(() => page.results && page.results.activeFocus)
         keyClick(Qt.Key_Down)
