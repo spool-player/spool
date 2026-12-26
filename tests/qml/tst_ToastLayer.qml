@@ -70,7 +70,7 @@ TestCase {
             const surface = findChild(toast, "toastSurface")
             const label = findChild(toast, "toastMessage")
             toast.show("Ben joined")
-            waitForRendering(toast)
+            verify(waitForPolish(toast.Window.window))
             compare(label.lineCount, 1, "label " + label.width + " natural " + label.implicitWidth)
             verify(surface.y > height / 2)
             toast.pageCovered = true
@@ -79,7 +79,7 @@ TestCase {
             verify(surface.y < height / 4)
             toast.showNext()
             toast.show("The connection to the server was lost. ".repeat(6))
-            waitForRendering(toast)
+            verify(waitForPolish(toast.Window.window))
             verify(label.lineCount > 1 && !label.truncated)
             verify(label.contentWidth <= label.width && label.contentHeight <= surface.height)
             verify(surface.width <= width && surface.height <= height)
