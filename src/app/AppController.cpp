@@ -775,7 +775,9 @@ AppController::AppController(
     // The mini bar leaves the page and Stop usable until the attempt ends.
     m_playbackTransitionTimer.setSingleShot(true);
     connect(&m_playbackTransitionTimer, &QTimer::timeout, this, [this] {
-        if (!m_playerMinimized || !playbackStarting())
+        if (m_playerMinimized && playbackStarting())
+            m_playbackTransitionTimer.start(); // looks again
+        else
             setPlaybackTransition(false);
     });
     connect(m_player, &PlayerController::visibleChanged, this, [this]() {
