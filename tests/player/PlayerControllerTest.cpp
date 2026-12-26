@@ -3091,8 +3091,12 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     player.applyParsedTracks({});
     require(player.m_appliedSubtitleViewport.lowestPosition == 50, "a text subtitle is lifted again");
     // The old position is also 50. Wait for both queued writes (95, then 50)
-    // before testing the next change back to 95.
-    mpv_wait_async_requests(player.m_mpvLifecycle.handle());
+    // before testing the next change back to 95. A client of its own waits: the
+    // thread that reads the player's events could take the wakeup of that one.
+    auto *client = mpv_create_client(player.m_mpvLifecycle.handle(), nullptr);
+    mpv_get_property_async(client, 0, "pause", MPV_FORMAT_FLAG);
+    mpv_wait_async_requests(client);
+    mpv_destroy(client);
     standsAt(50, "and mpv has it above the controls");
 
     player.setSubtitleBottomClearance(0);
