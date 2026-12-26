@@ -568,15 +568,15 @@ void getsItsPictureBack(bool slow)
             auto rest = film;
             rest.startTimeTicks = ticks;
             require(ticks > 0, "it goes on where it was");
+            drawing = nullptr;
             stage.player->play(rest, false, true);
         });
     stage.player->play(film);
     waitUntil([&] { return stage.player->playbackReady() && stage.player->positionSeconds() > 1; }, "the film plays");
-    auto *const first = drawing.load();
     if (slow) {
         stage.sound->hang();
         const char *another[] = { "set", "ao", "null", nullptr };
-        mpv_command_async(first, 0, another);
+        mpv_command_async(drawing, 0, another);
         pump(300);
     }
     QElapsedTimer away;
@@ -588,7 +588,7 @@ void getsItsPictureBack(bool slow)
     stage.window->show();
     if (slow)
         stage.sound->play();
-    waitUntil([&] { return again == 1 && drawing != first && stage.player->playbackReady(); }, "the film begins anew");
+    waitUntil([&] { return again == 1 && drawing && stage.player->playbackReady(); }, "the film begins anew");
     waitUntil([] { return mpvSays("current-vo") == "libmpv" && mpvSays("current-tracks/video/id") == "1"; },
         "and has its picture again");
     pump(1000);
