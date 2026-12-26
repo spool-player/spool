@@ -55,21 +55,19 @@ bool save(const QString& profileId, const QString& accessToken)
     return status == errSecSuccess;
 }
 
-void remove(const QString& profileId)
+bool remove(const QString& profileId)
 {
-    if (FileBackend::enabled()) {
-        FileBackend::remove(profileId);
-        return;
-    }
+    if (FileBackend::enabled())
+        return FileBackend::remove(profileId);
     const QByteArray account = profileId.toUtf8();
     SecKeychainItemRef item = nullptr;
-    if (SecKeychainFindGenericPassword(nullptr, sizeof(kService) - 1, kService, static_cast<UInt32>(account.size()),
-            account.constData(), nullptr, nullptr, &item)
-        == errSecSuccess) {
-        SecKeychainItemDelete(item);
-    }
+    OSStatus status = SecKeychainFindGenericPassword(nullptr, sizeof(kService) - 1, kService,
+        static_cast<UInt32>(account.size()), account.constData(), nullptr, nullptr, &item);
+    if (status == errSecSuccess)
+        status = SecKeychainItemDelete(item);
     if (item)
         CFRelease(item);
+    return status == errSecSuccess || status == errSecItemNotFound;
 }
 
 void clear()

@@ -45,10 +45,12 @@ bool save(const QString& profileId, const QString& accessToken)
     }
     return status == errSecSuccess;
 }
-void remove(const QString& profileId)
+bool remove(const QString& profileId)
 {
-    if (!profileId.isEmpty())
-        SecItemDelete((__bridge CFDictionaryRef)query(profileId));
+    if (profileId.isEmpty())
+        return true;
+    const OSStatus status = SecItemDelete((__bridge CFDictionaryRef)query(profileId));
+    return status == errSecSuccess || status == errSecItemNotFound;
 }
 void clear()
 {

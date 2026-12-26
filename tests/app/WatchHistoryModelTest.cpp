@@ -119,11 +119,15 @@ void filtersAndAccounts(const QString& path)
     require(history.rowCount() == 3, "switching back restores the profile history");
     history.setAccounts({ b }, { a, b });
     history.record(a, x, 40 * second, 50 * second, false, first.addSecs(5));
-    require(history.rowCount() == 1, "prune removed accounts and ignore their in-flight final checkpoints");
+    require(history.rowCount() == 1, "hide accounts that are not kept and ignore their in-flight final checkpoints");
+    WatchHistoryModel another(path);
+    another.setAccounts({ a, b }, { a, b });
+    require(another.rowCount() == 3, "an account missing here can be another window's, so its history stays saved");
+    require(history.clearAccount(a), "a removed account's history is cleared");
     WatchHistoryModel reread(path);
     reread.setAccounts({ a, b }, { a, b });
     require(reread.rowCount() == 1 && role(reread, 0, WatchHistoryModel::AccountIdRole) == b,
-        "account pruning is persistent");
+        "clearing a removed account is persistent");
     history.record(b, x, 40 * second, 50 * second, false, first.addSecs(5));
     const auto c = u"account:c"_s;
     history.setAccounts({ b, c }, { b, c });

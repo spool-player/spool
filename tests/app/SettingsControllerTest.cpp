@@ -429,11 +429,11 @@ SPOOL_TEST_MAIN("settings-controller")
         require(!settings.hasServerOverride(QStringLiteral("playback/manualStreamingBitrate"), first)
                 && !settings.hasServerOverride(QStringLiteral("playback/maxStreamingBitrateMbps"), first),
             "Use default must reset the entire manual bitrate override");
-        settings.retainServerOverrides({ second });
+        settings.resetServerValue(http, first);
         require(!settings.hasServerOverride(http, first)
                 && settings.effectiveValue(http, second).toString() == QLatin1String("tcp"),
-            "removing an account must delete only that account's playback overrides");
-        settings.removeServerOverrides(second);
+            "resetting an account must delete only that account's playback overrides");
+        settings.resetServerValue(http, second);
         require(settings.serverOverrides().isEmpty()
                 && settings.serverPlaybackSummary(first) == QLatin1String("Using your defaults"),
             "an account without overrides must return to following defaults");

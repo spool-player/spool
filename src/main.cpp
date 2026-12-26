@@ -1330,10 +1330,11 @@ int main(int argc, char **argv)
                 if (account.enabled && providers.sourceRunning(account.id))
                     visible.insert(account.id);
             }
-            history->setAccounts(retained, visible, providers.accountListSaved());
+            history->setAccounts(retained, visible);
         });
     Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
-        Spool::persistentDataRoot(), QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+        *controller->watchHistory(), Spool::persistentDataRoot(),
+        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
@@ -1396,11 +1397,6 @@ int main(int argc, char **argv)
     });
     QObject::connect(controller->settings(), &Spool::SettingsController::serverOverridesChanged, &hub,
         &Spool::SourceHub::refreshPlaybackPreferences);
-    QObject::connect(&providers, &Spool::ProviderRegistry::accountsChanged, controller->settings(),
-        [&providers, settings = controller->settings()] {
-            if (providers.restored() && !providers.accountListUnreadable())
-                settings->retainServerOverrides(providers.keptAccountIds().values());
-        });
     QObject::connect(
         &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showAccountProblem);
     player->setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });

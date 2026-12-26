@@ -925,12 +925,12 @@ SPOOL_TEST_MAIN("database-manager")
             && QCoro::waitFor(upgraded.loadSeriesTrackPreferences(unrelated)).audio == english
             && QCoro::waitFor(upgraded.loadSeriesTrackPreferences(b)).subtitle == off,
         "series preferences survive database restart and disposable cache resets");
-    upgraded.finishAccountRemoval(a.accountId, true);
+    upgraded.finishAccountRemoval(a.accountId, true, true);
     require(!QCoro::waitFor(upgraded.loadSeriesTrackPreferences(a)).subtitle
             && !QCoro::waitFor(upgraded.loadSeriesTrackPreferences(unrelated)).audio
             && QCoro::waitFor(upgraded.loadSeriesTrackPreferences(b)).subtitle == off,
         "account removal must erase all of that account's series and only that account's series");
-    upgraded.finishAccountRemoval(b.accountId, true);
+    upgraded.finishAccountRemoval(b.accountId, true, true);
     require(!QCoro::waitFor(upgraded.loadSeriesTrackPreferences(b)).subtitle,
         "removing the last account clears its selection");
     upgraded.shutdown();
