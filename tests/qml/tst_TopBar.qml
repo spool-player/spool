@@ -439,8 +439,23 @@ TestCase {
         bar.openGroupMenu()
         compare(groupMenu.entries.length, 2)
         compare(groupMenu.entries[0].label, "Anna's group")
-        compare(groupMenu.entries[0].sub, "2 people · Cinema")
+        compare(groupMenu.entries[0].sub, "Anna, Ben")
         compare(groupMenu.entries[1].groupName, "Cinema's group")
+        providers.accounts = providers.accounts.concat([Object.assign({}, providers.accounts[0], {
+                                                                          id: "c",
+                                                                          label: "Home"
+                                                                      })])
+        group.groups = group.groups.slice()
+        compare(groupMenu.entries[0].sub, "Anna, Ben · via Cinema")
+        group.groups = [
+                    {
+                        id: "g",
+                        name: "Group",
+                        participants: ["", ""],
+                        accountLabel: "Cinema"
+                    }
+                ]
+        compare(groupMenu.entries[0].sub, "2 people · via Cinema")
         verify(bar.back())
         compare(bar.groupMenuOpen, false)
     }

@@ -98,13 +98,20 @@ FocusScope {
                      })
             return out
         }
+        const accounts = Providers.accounts.filter(source => source.running && source.enabled
+                                                             && source.capabilities.groupPlayback)
+
         const groups = Group.groups || []
         for (const group of groups) {
+            const participants = group.participants || []
+            const names = participants.filter(name => name.trim()).join(", ")
             out.push({
                          kind: "join",
                          groupId: group.id,
                          label: group.name || "Group",
-                         sub: people((group.participants || []).length) + " · " + group.accountLabel,
+                         sub: (names || people(participants.length)) + (accounts.length > 1 ? qsTr(" · via %1").arg(
+                                                                                                  group.accountLabel) :
+                                                                                              ""),
                          icon: "login"
                      })
         }
@@ -115,9 +122,7 @@ FocusScope {
                          sub: "",
                          icon: Group.loadingGroups ? "hourglass_empty" : "block"
                      })
-        for (const source of Providers.accounts) {
-            if (!source.running || !source.enabled || !source.capabilities.groupPlayback)
-                continue
+        for (const source of accounts) {
             out.push({
                          kind: "create",
                          accountId: source.id,
