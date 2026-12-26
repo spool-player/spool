@@ -220,12 +220,10 @@ namespace {
         return UserErrorFormatter::classify(QString::fromUtf8(error.what())) == UserErrorFormatter::Family::SignIn;
     }
 
-    bool connectionFailure(const std::exception& error, bool read = true)
+    bool connectionFailure(const std::exception& error)
     {
         const std::string_view code(error.what());
-        if (code.starts_with("http_5"))
-            return read;
-        return code == "operation_timeout"
+        return code == "operation_timeout" || code.starts_with("http_5")
             || UserErrorFormatter::classify(QString::fromUtf8(code)) == UserErrorFormatter::Family::Unreachable;
     }
 
@@ -2403,12 +2401,16 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
                     reportProblem(QStringLiteral("Sign in to %1 again").arg(entry->label), true, sourceId);
                 emit accountsChanged();
                 transition(sourceId);
-            } else if (connectionFailure(error, kind == CallKind::Read) && !m_failedAccounts.contains(sourceId)) {
-                // One endpoint can be broken. A second 5xx without a good answer
-                // in between also catches a proxy whose upstream is down.
-                if (std::string_view(error.what()).starts_with("http_5")
-                    && !std::exchange(m_running[sourceId].readRefused, true))
-                    throw;
+            } else if (connectionFailure(error) && !m_failedAccounts.contains(sourceId)) {
+                // A single endpoint can be broken. Only a read confirms that
+                // the server still refuses requests, even after a failed save.
+                if (std::string_view(error.what()).starts_with("http_5")) {
+                    if (kind == CallKind::Local)
+                        throw;
+                    const bool repeated = std::exchange(m_running[sourceId].serverRefused, true);
+                    if (!repeated || kind == CallKind::Write)
+                        throw;
+                }
                 m_failedAccounts.insert(sourceId);
                 const QString message = activationError(error);
                 m_accountErrors.insert(sourceId, message);
@@ -2427,7 +2429,7 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
             || !sourceHasCapability(sourceId, capability)))
         throw std::runtime_error("unsupported_capability");
     if (kind != CallKind::Local)
-        m_running[sourceId].readRefused = false;
+        m_running[sourceId].serverRefused = false;
     if (kind != CallKind::Local && !m_expired.contains(sourceId) && m_failedAccounts.remove(sourceId)) {
         m_accountErrors.remove(sourceId);
         emit accountsChanged();
