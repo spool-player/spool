@@ -40,6 +40,10 @@ TestCase {
         function requestSourceChoices() {
             return 0
         }
+        property var versions: []
+        function downloadOptions() {
+            return versions
+        }
         function collectionEditingAvailable() {
             return false
         }
@@ -47,6 +51,19 @@ TestCase {
             return -1
         }
         function cancelItemActions() {
+        }
+    }
+
+    QtObject {
+        id: downloads
+        property bool supported: true
+        property bool enabled: true
+        property var jobs: []
+        function statusFor(itemId, covered) {
+            return jobs.find(job => job.itemId === itemId || covered.includes(job.itemId)) || ({})
+        }
+        function start(itemId, option) {
+            testCase.plays.push(["download", itemId, option.label])
         }
     }
 
@@ -203,6 +220,9 @@ TestCase {
                 "personImageTag": String(person && person.imageTag || "")
             }
         }
+        function openDownloads(itemId) {
+            testCase.plays.push(["openDownloads", itemId])
+        }
         function openItemMenu(item, anchor, context) {
             testCase.menus.push(context)
             return true
@@ -258,6 +278,7 @@ TestCase {
 
     function initTestCase() {
         SurfaceFixture.install("Sources", sources)
+        SurfaceFixture.install("Downloads", downloads)
         SurfaceFixture.install("App", app)
         SurfaceFixture.install("Content", content)
         SurfaceFixture.install("Browse", browse)
@@ -280,6 +301,9 @@ TestCase {
         testCase.width = 1440
         testCase.height = 900
         plays = []
+        sources.versions = []
+        downloads.jobs = []
+        downloads.enabled = true
         seriesOpens = []
         personOpens = []
         detailOpens = []
@@ -747,6 +771,206 @@ TestCase {
         compare(page.metadataLine(), "2024 / Collection")
         const boxPlayed = findChild(page, "detailPlayedAction")
         verify(boxPlayed !== null && boxPlayed.visible)
+    }
+
+    function downloadFilm() {
+        return {
+            "movieId": "01234567:detail-film",
+            "itemType": "Movie",
+            "title": "Fallen Garden",
+            "playable": true
+        }
+    }
+
+    function test_downloadButton() {
+        openDetails(downloadFilm())
+        const button = findChild(page, "detailDownloadAction")
+        verify(!button.visible, "a source without downloads offers none")
+
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        tryVerify(() => button.visible)
+        compare(button.accessibleName, "Download")
+        const actions = page.orderedActions()
+        compare(actions.indexOf(button), actions.length - 2, "the next stop after favourite, before More")
+        page.focusActionIndex(actions.indexOf(button))
+        page.activate()
+        compare(plays, [["download", "01234567:detail-film", "Original"]], "one version starts at once")
+
+        plays = []
+        sources.versions = [
+                    {
+                        label: "Original"
+                    },
+                    {
+                        label: "Converted"
+                    }
+                ]
+        waitForRendering(page)
+        mouseClick(button)
+        compare(plays, [["openDownloads", "01234567:detail-film"]], "several versions are asked about")
+
+        downloads.enabled = false
+        verify(!button.visible, "downloads turned off")
+    }
+
+    // The page of a series becomes the page of its season.
+    function test_downloadKeepsItsPlaceWhenThePageChangesTitle() {
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        openDetails({
+                        "movieId": "01234567:show",
+                        "itemType": "Series",
+                        "title": "Orbital Watch",
+                        "playable": false
+                    }, 412, 915)
+        waitForRendering(page)
+        const season = {
+            "movieId": "01234567:season",
+            "itemType": "Season",
+            "title": "Season 1",
+            "seriesId": "01234567:show",
+            "seriesName": "Orbital Watch",
+            "playable": false
+        }
+        content.detailItem = season
+        shellFixture.routeArgs = {
+            "itemId": season.movieId,
+            "itemType": season.itemType,
+            "title": season.title,
+            "seriesId": season.seriesId,
+            "seriesName": season.seriesName,
+            "seasonId": "",
+            "snapshot": season
+        }
+        const button = findChild(page, "detailDownloadAction")
+        tryVerify(() => button.visible)
+        waitForRendering(page)
+        const heading = findChild(page, "detailTitle")
+        compare(heading.text, "Season 1")
+        verify(heading.visible && !heading.truncated && heading.contentWidth > 40 && heading.width <= page.width,
+               "the season's name is there to read")
+        const actions = page.orderedActions()
+        for (let index = 1; index < actions.length; ++index)
+            verify(actions[index].x > actions[index - 1].x || actions[index].y > actions[index - 1].y,
+                   "every action has a place of its own")
+    }
+
+    function test_downloadSeasonAndSeries() {
+        sources.versions = [
+                    {
+                        label: "Original"
+                    }
+                ]
+        openDetails({
+                        "movieId": "01234567:season",
+                        "itemType": "Season",
+                        "title": "Season 1",
+                        "seriesId": "01234567:show",
+                        "playable": false
+                    })
+        const button = findChild(page, "detailDownloadAction")
+        verify(button.visible)
+        compare(button.accessibleName, "Download season")
+        mouseClick(button)
+        compare(plays, [["openDownloads", "01234567:season"]], "a season is counted before it starts")
+
+        plays = []
+        page.destroy()
+        openDetails({
+                        "movieId": "01234567:show",
+                        "itemType": "Series",
+                        "title": "Orbital Watch",
+                        "playable": false
+                    })
+        verify(!findChild(page, "detailDownloadAction").visible)
+        page.toggleOverflow()
+        const all = findChild(page, "detailDownloadAllAction")
+        verify(all.visible)
+        page.focusOverflow(page.overflowOptions().indexOf(all))
+        page.activate()
+        compare(plays, [["openDownloads", "01234567:show"]])
+        verify(!page.overflowOpen)
+    }
+
+    function test_downloadButtonStates_data() {
+        return [
+                    {
+                        tag: "queued",
+                        icon: "downloading",
+                        name: "Waiting to download"
+                    },
+                    {
+                        tag: "no connection",
+                        state: "queued",
+                        waiting: "network",
+                        icon: "downloading",
+                        name: "Waiting for a connection"
+                    },
+                    {
+                        tag: "mobile data",
+                        state: "queued",
+                        waiting: "wifi",
+                        icon: "downloading",
+                        name: "Waiting for Wi-Fi without a data limit"
+                    },
+                    {
+                        tag: "preparing",
+                        icon: "downloading",
+                        name: "Preparing download"
+                    },
+                    {
+                        tag: "downloading",
+                        icon: "downloading",
+                        name: "Downloading, 42%"
+                    },
+                    {
+                        tag: "paused",
+                        icon: "pause_circle",
+                        name: "Download paused"
+                    },
+                    {
+                        tag: "failed",
+                        icon: "error",
+                        name: "Download failed",
+                        color: ThemeModule.Theme.errorText
+                    },
+                    {
+                        tag: "complete",
+                        icon: "download_done",
+                        name: "Downloaded",
+                        color: ThemeModule.Theme.accent
+                    }
+                ]
+    }
+    function test_downloadButtonStates(data) {
+        // A finished file stays reachable with downloads turned off.
+        downloads.enabled = false
+        downloads.jobs = [
+                    {
+                        id: "job",
+                        itemId: "01234567:detail-film",
+                        state: data.state || data.tag,
+                        waiting: data.waiting || "",
+                        received: 42,
+                        total: 100
+                    }
+                ]
+        openDetails(downloadFilm())
+        const button = findChild(page, "detailDownloadAction")
+        verify(button.visible)
+        compare(button.iconName, data.icon)
+        compare(button.accessibleName, data.name)
+        if (data.color)
+            compare(button.iconColor, data.color)
+        page.activateDownload()
+        compare(plays, [["openDownloads", "01234567:detail-film"]])
     }
 
     // The backdrop of a source that sends its token as a header has no
@@ -1558,5 +1782,85 @@ TestCase {
 
         row.suppressDefaultSubtitle = true
         compare(row.subtitleText(), "")
+    }
+
+    function test_seasonDetailsShowsWrappedHeadingAndPickerLink() {
+        seasonOptionsModel.append({
+                                      "movieId": "01234567:detail-s1",
+                                      "itemType": "Season",
+                                      "title": "Season 1: The Northern Coastal Spur Beyond the Strait"
+                                  })
+        seasonOptionsModel.append({
+                                      "movieId": "01234567:detail-s2",
+                                      "itemType": "Season",
+                                      "title": "Season 2"
+                                  })
+        const season = {
+            "movieId": "01234567:detail-s1",
+            "itemType": "Season",
+            "title": "Season 1: The Northern Coastal Spur Beyond the Strait",
+            "seriesId": "01234567:detail-series",
+            "seriesName": "Harbor Line: An Unusually Long Multi-Part Documentary Series",
+            "seasonNumber": 1,
+            "year": 2023,
+            "overview": "Season 1 overview.",
+            "posterTag": "poster",
+            "playable": true
+        }
+        openDetails(season, 400, 920, 100)
+
+        for (const vp of [[400, 920], [850, 760], [1920, 1080]]) {
+            setViewport(vp[0], vp[1], 100)
+            waitForRendering(page)
+            const seriesLink = findChild(page, "detailSeriesLink")
+            const seasonLink = findChild(page, "detailSeasonLink")
+            verify(seriesLink !== null && seriesLink.visible, "series link visible at " + vp[0] + "x" + vp[1])
+            verify(seasonLink !== null && seasonLink.visible, "season heading link visible at " + vp[0] + "x" + vp[1])
+            verify(seasonLink.width > 40 && seasonLink.width <= page.copyWidth + 40,
+                   "season link width must stay bounded at " + vp[0] + "x" + vp[1] + " (got " + seasonLink.width + ")")
+            compare(seasonLink.dropdown, true)
+
+            const heroTexts = visibleTexts(findChild(page, "detailHeroCopy"))
+            const heading = heroTexts.find(t => t.text === season.title)
+            verify(heading !== undefined && heading.width > 40, "season heading text must render at " + vp[0] + "x"
+                   + vp[1])
+            verify(heading.font.pixelSize >= page.detailTitlePx - 1, "season heading uses title font size")
+            compare(heading.maximumLineCount, 2, "season heading wraps up to two lines")
+            if (vp[0] === 400)
+                compare(heading.lineCount, 2, "long season title wraps to two lines on narrow screen")
+
+            const seriesBottom = seriesLink.mapToItem(page, 0, seriesLink.height).y
+            const seasonTop = seasonLink.mapToItem(page, 0, 0).y
+            const seasonBottom = seasonLink.mapToItem(page, 0, seasonLink.height).y
+            const metaText = heroTexts.find(t => t.text.indexOf("2023") >= 0)
+            verify(metaText !== undefined, "metadata line visible")
+            const metaTop = metaText.mapToItem(page, 0, 0).y
+            verify(seasonTop >= seriesBottom - 4, "season heading sits below series breadcrumb at " + vp[0] + "x"
+                   + vp[1] + " (seriesBottom=" + seriesBottom + ", seasonTop=" + seasonTop + ")")
+            verify(metaTop >= seasonBottom - 2 && metaTop - seasonBottom <= 32, "no empty gap above metadata line (gap="
+                   + (metaTop - seasonBottom) + ")")
+        }
+
+        // Activating the multi-season heading opens the season picker.
+        const seasonLink = findChild(page, "detailSeasonLink")
+        page.focusDefaultAction()
+        press(page, Qt.Key_Up)
+        verify(seasonLink.activeFocus, "Up from actions reaches season heading link")
+        page.activate()
+        tryCompare(page, "seasonPickerOpen", true)
+        page.closeSeasonPicker()
+        tryCompare(page, "seasonPickerOpen", false)
+
+        // Single-season series shows the heading text without a picker link.
+        seasonOptionsModel.clear()
+        seasonOptionsModel.append({
+                                      "movieId": "01234567:detail-s1",
+                                      "itemType": "Season",
+                                      "title": "Season 1: The Northern Coastal Spur Beyond the Strait"
+                                  })
+        tryCompare(seasonLink, "visible", false)
+        const titleItem = findChild(page, "detailTitle")
+        verify(titleItem !== null && titleItem.visible, "single-season page shows plain heading")
+        compare(titleItem.maximumLineCount, 2)
     }
 }

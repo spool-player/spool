@@ -126,6 +126,13 @@ TestCase {
     }
 
     QtObject {
+        id: downloads
+        readonly property bool supported: false
+        readonly property bool enabled: false
+        readonly property var jobs: []
+    }
+
+    QtObject {
         id: providers
         property var accounts: []
         function retryAccount(accountId) {
@@ -254,6 +261,7 @@ TestCase {
         testCase.grabToImage(() => rendered = true)
         tryVerify(() => rendered, 60000, "the test window is exposed and renders")
         SurfaceFixture.install("Sources", sources)
+        SurfaceFixture.install("Downloads", downloads)
         SurfaceFixture.install("App", app)
         SurfaceFixture.install("Providers", providers)
         SurfaceFixture.install("Content", content)

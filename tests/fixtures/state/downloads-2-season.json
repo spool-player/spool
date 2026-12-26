@@ -1,0 +1,56 @@
+{
+  "version": 2,
+  "destination": "/example/downloads",
+  "jobs": [
+    {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "itemId": "0123abcd:episode-3",
+      "title": "Harbour",
+      "option": { "label": "Original", "mode": "original" },
+      "destination": "/example/downloads",
+      "etag": "",
+      "lastModified": "",
+      "path": "",
+      "temporary": "",
+      "metadata": {
+        "title": "Harbour",
+        "type": "Episode",
+        "seriesName": "Example Show",
+        "seasonNumber": 1,
+        "episodeNumber": 3,
+        "coveredItemIds": ["0123abcd:episode-3"]
+      },
+      "batch": "55555555-5555-4555-8555-555555555555",
+      "anyNetwork": true,
+      "state": "queued",
+      "error": "",
+      "received": "0",
+      "total": "-1"
+    },
+    {
+      "id": "66666666-6666-4666-8666-666666666666",
+      "itemId": "0123abcd:episode-4",
+      "title": "Lantern",
+      "option": { "label": "Original", "mode": "original" },
+      "destination": "/example/downloads",
+      "etag": "",
+      "lastModified": "",
+      "path": "",
+      "temporary": "",
+      "metadata": {
+        "title": "Lantern",
+        "type": "Episode",
+        "seriesName": "Example Show",
+        "seasonNumber": 1,
+        "episodeNumber": 4,
+        "coveredItemIds": ["0123abcd:episode-4"]
+      },
+      "batch": "55555555-5555-4555-8555-555555555555",
+      "anyNetwork": false,
+      "state": "paused",
+      "error": "",
+      "received": "0",
+      "total": "-1"
+    }
+  ]
+}
