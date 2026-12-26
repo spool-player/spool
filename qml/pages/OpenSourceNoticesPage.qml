@@ -13,7 +13,7 @@ FocusScope {
     readonly property int contentMargin: Metrics.pageMarginPx
     readonly property var components: [
         {
-            "name": "This application",
+            "name": qsTr("This application"),
             "license": "MPL-2.0",
             "source": "github.com/spool-player/spool"
         },

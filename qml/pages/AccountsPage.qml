@@ -96,7 +96,7 @@ FocusScope {
                     return
                 }
                 if (root.startupMode && Providers.startupChoicePending) {
-                    root.notice = "Now choose who's watching on the next server."
+                    root.notice = qsTr("Now choose who’s watching on the next server.")
                     return
                 }
                 root.shell.goHome()
@@ -178,7 +178,7 @@ FocusScope {
         if (context)
             shell.openProviderScreen(context)
         else
-            notice = "This account's settings aren't available until it's open."
+            notice = qsTr("This account’s settings aren’t available until it’s open.")
     }
 
     function addTo(source) {
@@ -501,7 +501,7 @@ FocusScope {
         if (cancelPending())
             return true
         if (startupMode && Providers.startupChoicePending) {
-            notice = "Choose a profile before opening Home."
+            notice = qsTr("Choose a profile before opening Home.")
             focusInitial()
             return true
         }
@@ -565,7 +565,7 @@ FocusScope {
         const account = onboardingPerson ? onboardingPerson.accounts.find(row => row.running && row.enabled) : null
         if (mode.length > 0 && (!account || !Providers.setStartupChoice(account.id, mode))) {
             onboardingAsked = false
-            notice = "Choose an available profile before setting its startup preference."
+            notice = qsTr("Choose an available profile before setting its startup preference.")
             return
         }
         Providers.finishOnboarding(onboardingId)

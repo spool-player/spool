@@ -798,4 +798,11 @@
         <translation>Provider inspection canceled</translation>
     </message>
 </context>
+<context>
+    <name>ProviderActionPicker</name>
+    <message>
+        <source>Cancelling keeps your current account active.</source>
+        <translation>Canceling keeps your current account active.</translation>
+    </message>
+</context>
 </TS>

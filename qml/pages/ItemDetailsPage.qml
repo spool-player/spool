@@ -38,12 +38,12 @@ FocusScope {
     readonly property string detailsReturnRoute: routeContext.returnRoute
     readonly property bool routeActive: Boolean(shell && shell.route === "itemDetails")
     readonly property string typeText: item.itemType || "Media"
-    readonly property string typeLabel: ItemTypes.label(item.itemType || "") || "Media"
+    readonly property string typeLabel: ItemTypes.label(item.itemType || "") || qsTr("Media")
     readonly property bool canMarkWatched: ItemTypes.supportsWatchedState(typeText)
     readonly property string titleText: typeText === "Episode" && item.title ? item.title : (item.displayTitle
                                                                                              || item.title
-                                                                                             || item.seriesName
-                                                                                             || "Selected item")
+                                                                                             || item.seriesName || qsTr(
+                                                                                                 "Selected item"))
     // The route's copy can know the series before the full details do; a
     // line that is on screen must not vanish while they load.
     readonly property string seriesTitle: item.seriesName || routeItem.seriesName || (typeText === "Series" ? titleText :
@@ -331,7 +331,7 @@ FocusScope {
                                                                                                                          item.movieId
                                                                                                                          || ""))
         providerActions = []
-        providerActionsStatus = "Loading provider actions…"
+        providerActionsStatus = qsTr("Loading provider actions…")
         providerActionsRequest = Sources.requestItemActions(String(item.movieId || ""), typeText, actionContainer(),
                                                             actionEntryId)
     }

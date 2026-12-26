@@ -563,11 +563,11 @@ namespace {
         switch (error) {
         case MPV_ERROR_UNKNOWN_FORMAT:
         case MPV_ERROR_NOTHING_TO_PLAY:
-            return PlayerController::tr("This isn't a video or audio file that Spool can play.");
+            return PlayerController::tr("This isn’t a video or audio file that Spool can play.");
         case MPV_ERROR_LOADING_FAILED:
             return url.startsWith(QLatin1String("http"), Qt::CaseInsensitive)
-                ? PlayerController::tr("Spool couldn't open that link. Check the address and your connection.")
-                : PlayerController::tr("Spool couldn't read that file.");
+                ? PlayerController::tr("Spool couldn’t open that link. Check the address and your connection.")
+                : PlayerController::tr("Spool couldn’t read that file.");
         default:
             return PlayerController::tr("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(error)));
         }
@@ -2155,7 +2155,7 @@ void PlayerController::playSession(
         if (generation != m_playGeneration)
             return;
         if (!prepared) {
-            m_errorText = QStringLiteral("Failed to prepare the native playback surface.");
+            m_errorText = tr("Failed to prepare the native playback surface.");
             qWarning() << "player: prepareForPlaybackSurface failed after" << playbackSurfaceTimer.elapsed() << "ms";
             emit playbackStateChanged();
             return;

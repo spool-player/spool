@@ -70,7 +70,8 @@ std::optional<QVariantMap> decodeIssue(const QVariant& value)
         // The words may not be shown, but what helps is still offered.
         if (summary.isEmpty() || action.isEmpty())
             return std::nullopt;
-        summary = action == QLatin1String("signIn") ? QStringLiteral("This account needs you to sign in again.")
+        summary = action == QLatin1String("signIn")
+            ? QCoreApplication::translate("ProviderIssue", "This account needs you to sign in again.")
             : action == QLatin1String("settings")
             ? QCoreApplication::translate("ProviderIssue", "This account’s settings need a look.")
             : QCoreApplication::translate("ProviderIssue", "That did not work this time. Try again.");

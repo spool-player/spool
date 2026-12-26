@@ -172,7 +172,7 @@ FocusScope {
         if (context)
             shell.openProviderScreen(context)
         else
-            notice = "This account's settings aren't available until it's open."
+            notice = qsTr("This account’s settings aren’t available until it’s open.")
     }
     function reconnect(entry) {
         const context = Providers.beginSetup(moduleId, entry.accounts[0].id, "reconnect")
@@ -228,7 +228,7 @@ FocusScope {
         if (!source)
             return ""
         if (source.startupMode === "ask")
-            return qsTr("Ask who's watching")
+            return qsTr("Ask who’s watching")
         const pinned = source.people.find(entry => entry.accounts.some(row => row.startupDefault))
         if (source.startupMode === "always" && pinned)
             return qsTr("Always %1").arg(pinned.label)

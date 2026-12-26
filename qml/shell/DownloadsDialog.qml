@@ -440,7 +440,7 @@ OverlayDialog {
             text: root.editingDestination ? qsTr("Download folder") : !root.selecting ? qsTr("Downloads") : root.severalEpisodes
                                                                                         ? qsTr("Download %1").arg(
                                                                                               root.selectionTitle) :
-                                                                                          "Download"
+                                                                                          qsTr("Download")
             wrapMode: Text.WordWrap
             font.pixelSize: Metrics.titleSizePx
             font.weight: Font.DemiBold
@@ -461,7 +461,7 @@ OverlayDialog {
         Layout.fillWidth: true
         visible: text.length > 0
         text: root.editingDestination ? Platform.isWebOS ? qsTr(
-                                                               "Choose a folder on a USB drive, such as /media/usb/Spool. Avoid the TV's own storage and check free space. Changes apply only to new downloads.") :
+                                                               "Choose a folder on a USB drive, such as /media/usb/Spool. Avoid the TV’s own storage and check free space. Changes apply only to new downloads.") :
                                                            qsTr("Folder changes apply only to new downloads. Existing files stay where they are.") :
                                                            !root.downloads.enabled ? qsTr(
                                                                                          "Downloads are off. Enable Allow downloads in Settings → Downloads to save new files. Existing files remain available offline.") :

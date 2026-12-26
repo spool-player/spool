@@ -216,7 +216,7 @@ KeyRouter {
         exitsAtRoot: root.backExitsAtRoot
         onHomeRequested: root.goHome()
         onPopRequested: fallback => root.popRoute(fallback)
-        onExitHinted: toast.show("Press back again to exit", toast.briefDurationMs)
+        onExitHinted: toast.show(qsTr("Press back again to exit"), toast.briefDurationMs)
     }
     readonly property bool diagnosticsVisible: Boolean(Settings.values["shell/diagnostics"])
     property bool mediaInfoVisible: false
@@ -721,7 +721,8 @@ KeyRouter {
             if (itemId.length <= 0) {
                 Router.reset("home")
             } else {
-                Content.prepareLinkedItem(itemId, String(args.title || "Selected item"), String(args.itemType || "Video"),
+                Content.prepareLinkedItem(itemId, String(args.title || qsTr("Selected item")), String(args.itemType
+                                                                                                      || "Video"),
                                           String(args.seriesId || ""), String(args.title || ""), String(args.seasonId
                                                                                                         || ""))
 
@@ -1091,7 +1092,7 @@ KeyRouter {
             if (context)
                 openProviderScreen(context)
             else
-                App.showErrorToast("This account's settings aren't available until it's open.")
+                App.showErrorToast(qsTr("This account’s settings aren’t available until it’s open."))
         } else if (action === "signIn") {
             const account = (Providers.accounts || []).find(entry => entry.id === accountId)
             const context = account ? Providers.beginSetup(account.moduleId, accountId, "reconnect") : null
@@ -1309,7 +1310,7 @@ KeyRouter {
         function onAnnounced(message) {
             // The open list says it itself.
             if (!Downloads.opened)
-                toast.showAction(message, "View", root.viewDownloads, toast.actionDurationMs, true)
+                toast.showAction(message, qsTr("View"), root.viewDownloads, toast.actionDurationMs, true)
         }
         function onOpenedChanged() {
             if (Downloads.opened) {

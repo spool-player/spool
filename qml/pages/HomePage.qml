@@ -27,7 +27,7 @@ FocusScope {
         return account.enabled && (account.needsSignIn || (!pendingContent && account.connectionState === "failed" &&
                                                            !homeRows.retryAccounts.has(account.id)))
     }).map(account => {
-        const problem = account.errorText || (account.needsSignIn ? "Sign in again to use this profile." : qsTr(
+        const problem = account.errorText || (account.needsSignIn ? qsTr("Sign in again to use this profile.") : qsTr(
                                                                         "Couldn’t reach this server."))
         return String(account.detail || account.providerName) + ": " + problem
     }).join("\n")
@@ -52,7 +52,7 @@ FocusScope {
             "contextMenu": (library, anchor, context) => root.shell ? root.shell.openLibraryMenu(library, anchor,
                                                                                                  context) : false,
             "reserveWhenEmpty": hasHiddenLibraries,
-            "headerActionText": "Show hidden libraries",
+            "headerActionText": qsTr("Show hidden libraries"),
             "headerAction": hasHiddenLibraries ? (() => root.shell ? root.shell.openLibraryMenu(null, null, {
                                                                                                     "showHidden": true
                                                                                                 }) : false) : null,

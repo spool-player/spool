@@ -114,7 +114,10 @@ void catalogsCountAndSpell()
                 && QCoreApplication::translate("ItemContextMenu", "Add favourite")
                     == QLatin1String(us ? "Add favorite" : "Add favourite")
                 && QCoreApplication::translate("Spool::ProviderStore", "Provider inspection cancelled")
-                    == QLatin1String(us ? "Provider inspection canceled" : "Provider inspection cancelled"),
+                    == QLatin1String(us ? "Provider inspection canceled" : "Provider inspection cancelled")
+                && QCoreApplication::translate("ProviderActionPicker", "Cancelling keeps your current account active.")
+                    == QLatin1String(us ? "Canceling keeps your current account active."
+                                        : "Cancelling keeps your current account active."),
             "a build mixes British and American spelling");
         for (const auto& spec : Spool::settingSpecs()) {
             const QString title = Spool::settingText(spec.title);

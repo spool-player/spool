@@ -41,7 +41,7 @@ function personStateLabel(state) {
     case "signIn":
         return qsTr("Sign in needed")
     case "failed":
-        return qsTr("Can't connect")
+        return qsTr("Can’t connect")
     case "watching":
         return qsTr("Watching")
     case "hidden":
@@ -201,7 +201,7 @@ function statusOf(source) {
         }
     case "failed":
         return {
-            text: qsTr("Can't connect"),
+            text: qsTr("Can’t connect"),
             tone: "error",
             busy: false
         }

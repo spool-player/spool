@@ -165,7 +165,7 @@ FocusScope {
             Component.onCompleted: root.load()
             onLoaded: InputKeys.focus(item)
             onStatusChanged: if (status === Loader.Error && root.context) {
-                                 App.showErrorToast("This provider's screen could not be opened")
+                                 App.showErrorToast(qsTr("This provider’s screen could not be opened"))
                                  root.context.close()
                              }
         }

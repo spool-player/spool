@@ -22,7 +22,7 @@ FocusScope {
     property bool remember: false
     property var choices: []
     property bool retryVisible: true
-    property string backText: "Back"
+    property string backText: qsTr("Back")
     // Where the code is entered, such as https://plex.tv/link. A desktop
     // opens it once a code is ready; a phone offers it as a link.
     property string linkUrl: ""

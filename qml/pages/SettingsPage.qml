@@ -370,6 +370,7 @@ FocusScope {
             "key": "action/settingsSync",
             "categoryId": "sources",
             "group": "Accounts",
+            "groupLabel": qsTr("Accounts"),
             "title": qsTr("Settings sync"),
             "description": "",
             "type": "action",
@@ -425,6 +426,7 @@ FocusScope {
                     "description": row.title,
                     "categoryId": row.categoryId,
                     "group": row.group,
+                    "groupLabel": row.groupLabel || row.group,
                     "level": row.level,
                     "type": "action"
                 }

@@ -12,8 +12,8 @@ FocusScope {
     property string textCommand: ""
     property string messageCommand: ""
     property string mirrorCommand: ""
-    property string instructions:
-        "These commands act on the selected device, not on this screen. Only commands advertised by that device are shown."
+    property string instructions: qsTr(
+                                      "These commands act on the selected device, not on this screen. Only commands advertised by that device are shown.")
     property var errorMessages: ({})
     property var controls: []
     property var capabilities: ({})
@@ -25,7 +25,7 @@ FocusScope {
     readonly property bool messageAvailable: capabilities.message === true
     function message(reason) {
         const code = String(reason && (reason.code || reason.message) || reason)
-        return errorMessages[code] || qsTr("Couldn't control this device. Check the connection and refresh.")
+        return errorMessages[code] || qsTr("Couldn’t control this device. Check the connection and refresh.")
     }
     function refresh() {
         if (busy)

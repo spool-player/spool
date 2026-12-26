@@ -329,7 +329,7 @@ ColumnLayout {
                                             56)
 
             focused: activeFocus && Metrics.keyboardFocusActive
-            username: "Add a profile"
+            username: qsTr("Add a profile")
             onActiveFocusChanged: if (activeFocus)
                                       root.stopFocused(addTile)
             onAccepted: {

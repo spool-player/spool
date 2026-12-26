@@ -241,7 +241,7 @@ FocusScope {
         provider.allowLanDiscovery().then(() => next(null)).catch(() => {
             if (stamp === discoveryGeneration) {
                 cancelLocalSearch()
-                error = "Local search did not finish. Enter a server address or try again."
+                error = qsTr("Local search did not finish. Enter a server address or try again.")
             }
         })
     }
@@ -557,10 +557,9 @@ FocusScope {
             AppText {
                 Layout.fillWidth: true
                 Layout.bottomMargin: Metrics.scaled(10)
-                text: root.step === "server" ? qsTr("Pick a %1 server found on your network, or enter its address.").arg(
-                                                   root.serviceName || qsTr("media")) : qsTr(
-                                                   "Sign in with your %1 account.").arg(root.serviceName || qsTr(
-                                                                                            "server"))
+                text: root.step === "server" ? qsTr("Choose a server found on your network, or enter its address.") :
+                                               qsTr("Sign in with your %1 account.").arg(root.serviceName || qsTr(
+                                                                                             "server"))
                 color: Theme.textSecondary
                 font.pixelSize: Metrics.scaled(20)
                 wrapMode: Text.WordWrap

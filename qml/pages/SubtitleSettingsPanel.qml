@@ -143,7 +143,7 @@ FocusScope {
         if (spec.key === "subtitles/mode") {
             const options = settingsController.subtitleLanguageOptions
             const index = settingsController.subtitleLanguageIndex
-            const word = index > 0 && index < options.length ? String(options[index]) : "your language"
+            const word = index > 0 && index < options.length ? String(options[index]) : qsTr("your language")
             const result = []
             for (let i = 0; i < spec.choiceLabels.length; ++i)
                 result.push(String(spec.choiceLabels[i]).replace("%1", word))
@@ -268,8 +268,9 @@ FocusScope {
     function rowDescription(spec, selected) {
         const description = spec ? String(spec.description || "") : ""
         if (spec && spec.key === "subtitles/font" && String(specValue(spec)).startsWith("system:"))
-            return description + (description ? " " : "")
-                    + "System fonts stay on this device unless explicitly included in sync."
+            return description ? qsTr("%1 System fonts stay on this device unless explicitly included in sync.").arg(
+                                     description) : qsTr(
+                                     "System fonts stay on this device unless explicitly included in sync.")
         return description
     }
 
@@ -321,7 +322,7 @@ FocusScope {
         InputKeys.focus(list)
         if (shell && shell.showToastAction) {
             const controller = settingsController
-            shell.showToastAction("Subtitle appearance reset", "Undo", function () {
+            shell.showToastAction(qsTr("Subtitle appearance reset"), qsTr("Undo"), function () {
                 controller.restoreSubtitleAppearance(snapshot)
             })
         }

@@ -51,7 +51,7 @@ FocusScope {
             return
         actionIndex = -1
         pendingIndex = -1
-        CollectionEditing.open(String(Router.args.containerId || ""), String(Router.args.title || "Collection"))
+        CollectionEditing.open(String(Router.args.containerId || ""), String(Router.args.title || qsTr("Collection")))
         InputKeys.focus(root)
     }
     Component.onCompleted: {
