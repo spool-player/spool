@@ -111,11 +111,27 @@ SPOOL_TEST_MAIN("source-hub")
     }
     {
         SpoolTests::SearchFixture fixture;
+        const auto id = fixture.add(
+            "Jo", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() }, { "searchItemTypes", true } });
+        auto *opening = fixture.hub.source(id);
+        fixture.hub.removeSource(id);
+        const auto offline = fixture.add("Pat", "Kitchen", { { "failureCode", "offline" } });
+        fixture.run("Pilot");
+        require(fixture.search.canRetry() && fixture.search.warning().contains("Study"), "retry while Study opens");
+        fixture.hub.addSource(opening);
+        fixture.fail(offline, {});
+        fixture.run({});
+        require(fixture.search.episodeResults()->count() == 80 && fixture.search.movieResults()->count() == 4
+                && fixture.search.warning().isEmpty(),
+            "retry asks a newly opened server for both episodes and films");
+    }
+    {
+        SpoolTests::SearchFixture fixture;
         fixture.add("Jo", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
         fixture.run("Pilot");
         require(fixture.search.episodeResults()->count() == 80 && fixture.search.movieResults()->count() == 0
-                && fixture.search.limitNotice().isEmpty() && fixture.search.clipped().contains("episodes"),
-            "a mixed source only offers more in the kind it returned");
+                && fixture.search.limitNotice().contains("Study") && fixture.search.clipped().contains("episodes"),
+            "a mixed source may also have hidden other kinds");
     }
     {
         SpoolTests::SearchFixture fixture;
@@ -182,8 +198,9 @@ SPOOL_TEST_MAIN("source-hub")
             { { "searchItems", SpoolTests::SearchFixture::crowded().mid(0, 80) }, { "searchItemTypes", true } });
         mixed.run("Pilot");
         require(mixed.search.seriesResults()->count() == 1 && mixed.search.episodeResults()->count() == 80
-                && mixed.search.clipped() == QStringList { "movies" } && mixed.search.limitNotice().isEmpty(),
-            "only the unfinished movies get See all, even with exactly 80 episodes elsewhere");
+                && mixed.search.clipped() == QStringList { "movies", "series" }
+                && mixed.search.limitNotice() == "Other kinds of results from Study may be missing.",
+            "a full mixed answer offers both rows and warns about hidden kinds, leaving exactly 80 episodes alone");
         BrowseSessionController grid(&mixed.ledger, nullptr);
         grid.enterSearch(&mixed.hub, "Pilot", "movies", "Movies");
         waitUntil([&] { return !grid.loadingMore(); }, "all films settle");
@@ -202,8 +219,8 @@ SPOOL_TEST_MAIN("source-hub")
                 && fixture.search.episodeResults()->count() == 0 && fixture.search.warning().contains("Study"),
             "a failed episodes bucket still publishes the films and warns");
 
-        require(!fixture.search.warning().contains("other sources") && fixture.search.warning().contains("episodes"),
-            "partial answer names the missing half of this source");
+        require(fixture.search.warning() == "No answer from Study",
+            "a partial answer names the server without promising other sources");
         fixture.run({});
         const auto calls = QCoro::waitFor(fixture.hub.call(account, "searchCalls", {}));
         require(fixture.search.warning().isEmpty() && fixture.search.episodeResults()->count() == 80

@@ -748,10 +748,9 @@ a bounded top-N query with progressive account delivery; offering `searchItemTyp
 says `search` honours both `includeItemTypes` and `excludeItemTypes` using
 `Item.type` names. Apply exclusions after inclusions, before the limit. Omitted
 inclusions allow every type. Spool requests up to 301 matches, including one
-extra match to tell whether the viewer has seen the entire result. When known,
-return `moreItemTypes` with the type names that may have further results beyond
-this answer. An empty list means all types are complete. Without this hint a
-full mixed answer can leave any returned type incomplete.
+extra match to tell whether the viewer has seen the entire result. When several kinds
+match, give each a place before one fills the answer. A full mixed answer
+can leave any kind incomplete.
 
 `itemActions` fetches permission-aware actions when a menu opens.
 `collectionEditing` edits container-local occurrence IDs, preserving

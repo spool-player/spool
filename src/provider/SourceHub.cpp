@@ -180,7 +180,8 @@ struct SourceHub::SearchRun final : ItemStateFollower {
     SearchUpdate update;
     QSet<QString> unanswered;
     QSet<size_t> unansweredSlots;
-    QMap<QString, QMap<QString, int>> atLimit;
+    QMap<QString, int> atLimit;
+    bool moreEpisodes = false;
     QSet<size_t> answeredSlots;
     QString rowKind;
     bool answered = false;
@@ -2456,12 +2457,12 @@ QCoro::Task<void> SourceHub::runSearch(std::shared_ptr<SearchRun> run, QString s
     // Every account is asked before any answer is awaited, and each answer
     // is shown as it lands rather than when the slowest server is done.
     std::vector<QCoro::Task<void>> pending;
-    const auto retry = run->unansweredSlots;
     for (size_t index = 0; guard && index < run->plan.size(); ++index) {
         auto *p = source(run->plan[index].accountId);
         const bool typed = p && p->capabilities().testFlag(Provider::SearchItemTypes);
         auto ask = [&](size_t slot, SearchTypes types) {
-            if (retry.isEmpty() || retry.contains(slot))
+            // A server that was still opening may now accept both questions.
+            if (!run->answeredSlots.contains(slot))
                 pending.push_back(searchOne(run, slot, searchTerm, std::move(types)));
         };
         SearchTypes types;
@@ -2501,26 +2502,20 @@ QCoro::Task<void> SourceHub::searchOne(
     if (provider && provider->search()) {
         try {
             const int limit = run->providerLimit;
-            std::optional<QStringList> more;
-            types.more = &more;
             items = co_await provider->search()->searchItemsInScope(
                 searchTerm, limit + (run->serial && limit > 0), run->scope, types);
             std::erase_if(*items, [&](const auto& item) { return !types.accepts(item.itemType); });
-            QSet<QString> clipped;
-            if (more)
-                for (const auto& type : *more)
-                    if (types.accepts(type))
-                        clipped.insert(searchKindOf(type));
-            if (limit > 0 && int(items->size()) > limit) {
-                // A mixed source without hints cannot say which other rows continue.
-                for (size_t i = more ? size_t(limit) : 0; i < items->size(); ++i)
-                    clipped.insert(searchKindOf(items->at(i).itemType));
+            const bool full = limit > 0 && int(items->size()) > limit;
+            if (full)
                 items->resize(size_t(limit));
-            }
             if (!run->rowKind.isEmpty())
                 std::erase_if(*items, [&](const auto& item) { return searchKindOf(item.itemType) != run->rowKind; });
-            for (const auto& kind : std::as_const(clipped))
-                run->atLimit[kind].insert(accountId, int(items->size()));
+            if (full) {
+                if (slot % 2 == 0)
+                    run->atLimit.insert(accountId, int(items->size()));
+                if (types.exclude.isEmpty() && run->rowKind.isEmpty())
+                    run->moreEpisodes = true;
+            }
         } catch (const std::exception& error) {
             if (!run->serial && run->plan.size() == 1)
                 throw;
@@ -2564,12 +2559,10 @@ QCoro::Task<void> SourceHub::searchOne(
                 if (!source(id))
                     stopped.insert(id);
         }
-        QMap<QString, QString> missingHalf;
-        for (size_t failed : run->unansweredSlots)
-            if (run->answeredSlots.contains(failed ^ 1))
-                missingHalf.insert(run->plan[failed / 2].accountId, failed % 2 ? "episodes" : "non-episode results");
+        const bool partial = std::any_of(run->unansweredSlots.cbegin(), run->unansweredSlots.cend(),
+            [&](size_t slot) { return run->answeredSlots.contains(slot ^ 1); });
         run->update({ std::move(merged), run->unanswered, std::move(signIn), run->answered, run->atLimit,
-            std::move(stopped), std::move(missingHalf) });
+            std::move(stopped), run->moreEpisodes, partial });
     }
 }
 

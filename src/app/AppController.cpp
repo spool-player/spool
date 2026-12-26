@@ -2907,6 +2907,8 @@ void AppController::beginBrowse(BrowseLoad mode)
 
 void AppController::refreshBrowse()
 {
+    if (auto *search = m_browse->gridSearch())
+        return search->submit();
     const QString libraryId = m_browse->libraryId();
     const QString containerId = m_browse->containerId();
     // Rows stay up while their replacements load, unless what they came from is gone.

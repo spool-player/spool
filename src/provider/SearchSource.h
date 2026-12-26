@@ -10,7 +10,6 @@
 #include <QStringList>
 
 #include <functional>
-#include <optional>
 #include <utility>
 #include <vector>
 
@@ -34,7 +33,6 @@ inline QString searchKindOf(const QString& type)
 
 struct SearchTypes {
     QStringList include, exclude;
-    std::optional<QStringList> *more = nullptr;
     bool accepts(const QString& type) const
     {
         return (include.isEmpty() || include.contains(type)) && !exclude.contains(type);
@@ -67,9 +65,10 @@ public:
         QSet<QString> unanswered;
         QSet<QString> signIn;
         bool answered = false;
-        QMap<QString, QMap<QString, int>> atLimit; // row kind -> account -> matches returned
+        QMap<QString, int> atLimit; // account -> matches kept from a full mixed or grid answer
         QSet<QString> stopped;
-        QMap<QString, QString> missingHalf;
+        bool moreEpisodes = false;
+        bool partial = false;
     };
     using SearchUpdate = std::function<void(Results)>;
     virtual QString searchSourceName(const QString&) const

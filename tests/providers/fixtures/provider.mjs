@@ -137,10 +137,7 @@ export function createSource(config, sourceHost) {
                         (!types || types.includes(row.type)) && !(args.excludeItemTypes || []).includes(row.type));
                     if (config.matchQuery && args.query !== 'Pilot')
                         return {items: [item('new')], exhausted: true};
-                    if (!config.searchItemTypes)
-                        return {items: pool.slice(0, args.limit), cursor: null, exhausted: true};
-                    const more = Array.from(new Set(pool.slice(args.limit).map(row => row.type)));
-                    return {items: pool.slice(0, args.limit), moreItemTypes: more, exhausted: true};
+                    return {items: pool.slice(0, args.limit), cursor: null, exhausted: true};
                 }
                 const rows = (config.libraries || ['lib']).map(function(id) {
                     return {id: id + '-1', title: 'Film in ' + id, type: 'Movie', year: 2020};

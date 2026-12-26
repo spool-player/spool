@@ -530,8 +530,7 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     items?: Operation<PageArgs & { ids: string[] }, Page>;
     /** With searchItemTypes, restrict to includeItemTypes then omit excludeItemTypes.
      *  Use Item.type names. A search can request up to 301 matches including one overflow check. */
-    search?: Operation<PageArgs & { query: string; includeItemTypes?: string[]; excludeItemTypes?: string[] },
-        Page & { moreItemTypes?: string[] }>;
+    search?: Operation<PageArgs & { query: string; includeItemTypes?: string[]; excludeItemTypes?: string[] }, Page>;
     /** Omit preview-only metadata fields/prefetch when videoPreviews is false. */
     details?: Operation<{ itemId: string; videoPreviews: boolean }, { item: Item }>;
     seasons?: Operation<PageArgs & { seriesId: string }, Page>;

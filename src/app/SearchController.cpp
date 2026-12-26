@@ -120,11 +120,7 @@ void SearchController::start(bool retry)
             auto name = m_api->searchSourceName(account);
             if (name.isEmpty())
                 name = QStringLiteral("a source");
-            if (results.missingHalf.contains(account) && !results.signIn.contains(account))
-                messages.append(
-                    QStringLiteral("No answer for %1 from %2").arg(results.missingHalf.value(account), name));
-            else
-                (results.signIn.contains(account) ? expired : missing).append(name);
+            (results.signIn.contains(account) ? expired : missing).append(name);
         }
         missing.sort();
         expired.sort();
@@ -132,7 +128,7 @@ void SearchController::start(bool retry)
             messages.append(QStringLiteral("No answer from %1").arg(missing.join(QStringLiteral(", "))));
         if (!expired.isEmpty())
             messages.append(QStringLiteral("Sign in again to %1").arg(expired.join(QStringLiteral(", "))));
-        if (!messages.isEmpty() && results.missingHalf.isEmpty() && (m_grid ? m_grid->count() : resultCount()))
+        if (!messages.isEmpty() && !results.partial && (m_grid ? m_grid->count() : resultCount()))
             messages.append(QStringLiteral("Showing results from your other sources."));
         m_warning = messages.join(QStringLiteral(". "));
         m_needsSignIn = !expired.isEmpty();
@@ -262,7 +258,8 @@ void SearchController::setResults(SearchSource::Results& results)
         rows[searchKindOf(item.itemType)].push_back(std::move(item));
     auto publish = [&](const QString& kind, MovieGridModel& model) {
         auto& row = rows[kind];
-        if (!m_grid && !row.empty() && (row.size() > kRowLimit || results.atLimit.contains(kind))) {
+        const bool more = kind == "episodes" ? results.moreEpisodes : !results.atLimit.isEmpty();
+        if (!m_grid && !row.empty() && (row.size() > kRowLimit || more)) {
             m_clipped.append(kind);
             row.resize(std::min(row.size(), size_t(kRowLimit)));
         }
@@ -280,20 +277,16 @@ void SearchController::setResults(SearchSource::Results& results)
         publish("music", m_musicResults);
         publish("other", m_otherResults);
     }
-    QStringList notices;
-    for (auto it = results.atLimit.cbegin(); it != results.atLimit.cend(); ++it) {
-        if (m_clipped.contains(it.key()) || (m_grid && it.key() != m_kind))
-            continue;
-        QStringList capped, missing;
-        for (auto [account, count] : it.value().asKeyValueRange())
-            (m_grid && count == kGridLimit ? capped : missing).append(m_api->searchSourceName(account));
-        const auto kind = it.key() == "other" || it.key() == "music" ? it.key() + " results" : it.key();
-        if (!capped.isEmpty())
-            notices.append(
-                QStringLiteral("Showing the first %1 %2 from %3.").arg(kGridLimit).arg(kind, capped.join(", ")));
-        if (!missing.isEmpty())
-            notices.append(QStringLiteral("Some %1 from %2 may be missing.").arg(kind, missing.join(", ")));
-    }
+    QStringList notices, capped, missing;
+    for (auto [account, count] : results.atLimit.asKeyValueRange())
+        (m_grid && count == kGridLimit ? capped : missing).append(m_api->searchSourceName(account));
+    const auto kind = m_kind == "other" || m_kind == "music" ? m_kind + " results" : m_kind;
+    if (!capped.isEmpty())
+        notices.append(QStringLiteral("Showing the first %1 %2 from %3.").arg(kGridLimit).arg(kind, capped.join(", ")));
+    if (!missing.isEmpty())
+        notices.append(m_grid
+                ? QStringLiteral("Some %1 from %2 may be missing.").arg(kind, missing.join(", "))
+                : QStringLiteral("Other kinds of results from %1 may be missing.").arg(missing.join(", ")));
     m_limitNotice = notices.join(' ');
 }
 

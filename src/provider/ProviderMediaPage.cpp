@@ -358,9 +358,6 @@ ProviderMediaPage readProviderMediaPage(const QJSValue& value, int maximumItems)
     Reader reader;
     ProviderMediaPage result;
     result.exhausted = exhausted.toBool();
-    const auto more = value.property(QStringLiteral("moreItemTypes"));
-    if (!absent(more))
-        result.moreItemTypes = reader.strings(more);
     const QJSValue cursor = value.property(QStringLiteral("cursor"));
     if (!absent(cursor)) {
         result.cursor = reader.text(cursor, 4096);

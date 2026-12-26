@@ -663,11 +663,11 @@ QCoro::Task<ProviderMediaPage> PortableProvider::listPage(QString operation, QVa
     }
     if (unsupported)
         *unsupported = true;
-    co_return ProviderMediaPage { {}, {}, {}, true, false, {} };
+    co_return ProviderMediaPage { {}, {}, {}, true, false };
 }
 
-QCoro::Task<std::vector<MovieItem>> PortableProvider::list(QString operation, QVariantMap arguments,
-    std::optional<int> limit, QString scope, bool *unsupported, std::optional<QStringList> *more)
+QCoro::Task<std::vector<MovieItem>> PortableProvider::list(
+    QString operation, QVariantMap arguments, std::optional<int> limit, QString scope, bool *unsupported)
 {
     std::vector<MovieItem> items;
     const QPointer<PortableProvider> guard(this);
@@ -693,8 +693,6 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::list(QString operation, QV
             = co_await listPage(operation, arguments, std::min(remaining, pageSize), cursor, scope, unsupported);
         if (cancelled)
             throw std::runtime_error("action_cancelled");
-        if (more)
-            *more = std::move(page.moreItemTypes);
         if (!page.exhausted) {
             if (!page.cursor || page.cursor->isEmpty() || seen.contains(*page.cursor))
                 throw std::runtime_error("invalid_pagination");
@@ -1077,7 +1075,7 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::searchItemsInScope(
         args.insert(QStringLiteral("includeItemTypes"), types.include);
     if (!types.exclude.isEmpty())
         args.insert(QStringLiteral("excludeItemTypes"), types.exclude);
-    return list(QStringLiteral("search"), std::move(args), limit, std::move(scope), nullptr, types.more);
+    return list(QStringLiteral("search"), std::move(args), limit, std::move(scope));
 }
 
 QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSearchSuggestions(int limit)

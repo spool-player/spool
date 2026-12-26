@@ -236,7 +236,7 @@ TestCase {
         SurfaceFixture.useSearchHub("limit")
         Search.search("Pilot")
         tryVerify(() => !Search.busy)
-        compare(Search.limitNotice, "")
+        compare(Search.limitNotice, "Other kinds of results from Study may be missing.")
     }
 
     function test_editRemovesSeeAllBeforeDebounce() {

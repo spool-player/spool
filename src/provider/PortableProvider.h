@@ -142,7 +142,7 @@ private:
     QCoro::Task<ProviderMediaPage> listPage(QString operation, QVariantMap arguments, int limit,
         std::optional<QString> cursor, QString scope = {}, bool *unsupported = nullptr);
     QCoro::Task<std::vector<MovieItem>> list(QString operation, QVariantMap arguments, std::optional<int> limit,
-        QString scope = {}, bool *unsupported = nullptr, std::optional<QStringList> *more = nullptr);
+        QString scope = {}, bool *unsupported = nullptr);
 
     ProviderRegistry *m_registry;
     QString m_accountId;
