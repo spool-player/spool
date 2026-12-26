@@ -131,6 +131,11 @@ namespace {
         {
             m_pending.core.reset();
             m_pending.dirty = false;
+            // During normal playback detaching is enough. On close, Qt will
+            // block the GUI thread joining the renderer. Free the context in
+            // a frame while the window can still service native messages.
+            if (m_pending.releaseCompleted && m_link->closing && !m_released.empty())
+                return;
             if (m_pending.releaseCompleted || m_pending.attachCompleted) {
                 m_link->post([released = std::move(m_pending.releaseCompleted),
                                  attached = std::move(m_pending.attachCompleted)](MpvVideoItem *item) {

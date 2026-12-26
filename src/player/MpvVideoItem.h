@@ -72,6 +72,13 @@ public:
     bool waitForRenderContext(int timeoutMs = 5000);
     void whenRenderContextReady(QObject *context, int timeoutMs, std::function<void(bool)> callback);
 
+    // At window close, keep dispatching events until the renderer has freed
+    // the context, within the same handoff deadline.
+    void prepareForShutdown()
+    {
+        m_renderLink->closing = true;
+    }
+
     // Release the render context on Qt's render thread and wait for that short
     // handoff. False when it did not happen: the window shows nothing, so it
     // draws no frame to do it in, or the time ran out. The renderer then holds
@@ -113,6 +120,7 @@ public:
         // Created and freed by the renderer alone, with its graphics context
         // current.
         std::atomic<mpv_render_context *> context { nullptr };
+        std::atomic_bool closing { false };
 
         // Runs `call` with the item on the item's thread, if it still exists.
         template <typename Call> void post(Call&& call)
