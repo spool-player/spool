@@ -33,6 +33,7 @@ TestCase {
     QtObject {
         id: app
         property bool busy: false
+        property var playProblem: ({})
         property bool playbackTransition: false
         property bool playbackStarting: false
         property bool playbackRetrying: false
@@ -145,6 +146,9 @@ TestCase {
         id: group
         property bool enabled: false
         property bool waitingForPlayback: false
+        property bool followsGroup: true
+        property string groupState: ""
+        property string groupStateReason: ""
         property string repeatMode: "RepeatNone"
         property bool shuffled: false
         property bool ignoreWait: false
@@ -210,6 +214,7 @@ TestCase {
             positionSeconds += 10
         }
         property bool paused: false
+        property bool buffering: false
         property bool bufferingShown: false
         property bool seeking: false
         property bool backAllowed: true
@@ -669,6 +674,203 @@ TestCase {
         app.busyText = ""
         player.bufferingShown = false
         verify(!sign.visible)
+    }
+
+    function test_groupSeekShowsWhoIsSlow() {
+        capabilities.groupPlayback = group.enabled = player.paused = player.seeking = true
+        group.groupState = "Waiting"
+        group.groupStateReason = "Seek"
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            const sign = findChild(overlay, "playbackBusyBadge")
+            wait(600)
+            verify(sign.visible)
+            compare(sign.message, "Buffering…")
+            player.seeking = false
+            compare(sign.message, "Waiting for the group")
+            player.buffering = true
+            group.groupStateReason = "Buffer"
+            compare(sign.message, "Buffering…")
+            player.buffering = false
+            group.waitingForPlayback = true
+            compare(sign.message, "Waiting for the group")
+        } finally {
+            player.paused = player.buffering = player.seeking = group.waitingForPlayback = false
+            group.groupState = group.groupStateReason = ""
+        }
+    }
+
+    function test_groupWaitSharesThePlaybackSign() {
+        capabilities.groupPlayback = group.enabled = group.waitingForPlayback = player.paused = true
+        group.groupState = "Waiting"
+        group.groupStateReason = "Buffer"
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            const sign = findChild(overlay, "playbackBusyBadge")
+            verify(!sign.visible && !overlay.syncPlayWaiting)
+            wait(250)
+            verify(!sign.visible, "brief seeks stay quiet")
+            tryVerify(() => sign.visible && sign.waiting)
+            compare(sign.message, "Waiting for the group")
+            player.bufferingShown = true
+            verify(!sign.waiting)
+            compare(sign.message, "Buffering…")
+            app.playProblem = {
+                itemId: "mov-01"
+            }
+            verify(!sign.visible)
+            app.playProblem = {}
+            player.bufferingShown = group.waitingForPlayback = false
+            group.groupStateReason = "Seek"
+            verify(sign.visible && sign.waiting, "a group seek waits for every member to arrive")
+            compare(sign.message, "Waiting for the group")
+            group.groupState = "Paused"
+            group.groupStateReason = "Pause"
+            tryVerify(() => sign.visible)
+            compare(sign.message, "Group paused")
+            group.groupStateReason = "Ready"
+            compare(sign.message, "Group paused")
+            group.groupStateReason = ""
+            compare(sign.message, "Group paused")
+            group.followsGroup = false
+            verify(!sign.visible)
+            group.groupState = "Waiting"
+            group.groupStateReason = "Seek"
+            wait(600)
+            verify(!overlay.syncPlayWaiting && !sign.visible, "another film is playing here")
+        } finally {
+            player.paused = player.bufferingShown = group.waitingForPlayback = false
+            app.playProblem = {}
+            group.followsGroup = true
+            group.groupState = group.groupStateReason = ""
+        }
+    }
+
+    function test_seekWhileGroupPaused() {
+        capabilities.groupPlayback = group.enabled = player.paused = true
+        group.groupState = "Paused"
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            const sign = findChild(overlay, "playbackBusyBadge")
+            tryVerify(() => sign.visible)
+            compare(sign.message, "Group paused")
+            group.groupStateReason = "Seek"
+            group.groupState = "Waiting"
+            verify(!sign.visible && !overlay.syncPlayWaiting)
+            player.seeking = true
+            wait(250)
+            verify(!sign.visible)
+            tryVerify(() => sign.visible)
+            compare(sign.message, "Buffering…")
+            player.seeking = false
+            group.groupState = "Paused"
+            verify(!sign.visible)
+            tryVerify(() => sign.visible)
+            compare(sign.message, "Group paused")
+        } finally {
+            player.paused = player.seeking = false
+            group.groupState = group.groupStateReason = ""
+        }
+    }
+
+    function test_groupPauseFades_data() {
+        return [
+                    {
+                        tag: "video"
+                    },
+                    {
+                        tag: "audio"
+                    }
+                ]
+    }
+
+    function test_groupPauseFades(data) {
+        capabilities.groupPlayback = group.enabled = player.paused = true
+        player.mediaKind = data.tag
+        group.groupState = "Waiting"
+        group.groupStateReason = "Pause"
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            compare(overlay.audioOnly, data.tag === "audio")
+            overlay.controlsVisible = overlay.audioOnly
+            const sign = findChild(overlay, "playbackBusyBadge")
+            wait(200)
+            verify(!sign.visible)
+            tryVerify(() => sign.visible)
+            compare(sign.message, "Group paused")
+            group.groupState = "Paused"
+            group.groupStateReason = "Ready"
+            wait(2000)
+            verify(sign.visible)
+            tryVerify(() => !sign.visible, 3000)
+            if (overlay.audioOnly) {
+                verify(overlay.controlsVisible)
+                return
+            }
+            overlay.controlsVisible = true
+            verify(sign.visible)
+            overlay.controlsVisible = false
+            verify(!sign.visible)
+        } finally {
+            player.mediaKind = "video"
+            player.paused = false
+            group.groupState = group.groupStateReason = ""
+        }
+    }
+
+    function test_groupWaitFits() {
+        const before = [Platform.isTV, Platform.touchscreen, Platform.hasDesktopPointer]
+        capabilities.groupPlayback = group.enabled = group.waitingForPlayback = player.paused = true
+        try {
+            for (const [name, w, h] of [["phone", 412, 915], ["landscape", 915, 412], ["tablet", 1024, 768], ["fold", 768,
+                                                                                                              884], ["desktop",
+                                                                                                                     1280, 800],
+                                        ["tv", 1920, 1080]]) {
+                Platform.isTV = name === "tv"
+                Platform.hasDesktopPointer = name === "desktop"
+                Platform.touchscreen = !Platform.isTV && !Platform.hasDesktopPointer
+                for (const zoom of [100, 150]) {
+                    timeProfile(w, h, zoom)
+                    const frame = createTemporaryObject(framedOverlayComponent, testCase, {
+                                                            width: w,
+                                                            height: h
+                                                        })
+                    frame.overlay.controlsVisible = true
+                    const ground = findChild(frame, "playbackBusyGround")
+                    tryVerify(() => ground.visible)
+                    const label = Utils.find(ground, it => it.text === "Waiting for the group")
+                    if (Platform.isTV)
+                        verify(label.font.pixelSize >= 24)
+                    const hud = findChild(frame, "playerHud")
+                    waitForRendering(frame)
+                    verify(ground.visible && hud.visible && !label.truncated && label.lineCount === 1, name + zoom)
+                    const bottom = ground.mapToItem(frame, 0, ground.height).y
+                    verify(bottom <= h * 0.63 && bottom <= findChild(frame, "playerHudColumn").mapToItem(frame, 0, 0).y,
+                           name + zoom + " at " + bottom)
+                    screenshot.save(testCase, frame, "group-" + name + "-" + zoom)
+                    const back = findChild(frame, "playerBackButton")
+                    verify(frame.overlay.noticeLeft >= back.mapToItem(frame, back.width, 0).x)
+                    const notice = Qt.rect(w - 180, frame.overlay.noticeTop + PlayerTheme.Metrics.pageMarginPx, 160,
+                                           PlayerTheme.Metrics.controlHeightPx)
+                    frame.overlay.notice = notice
+                    waitForRendering(frame)
+                    const right = ground.mapToItem(frame, ground.width, 0)
+                    verify(ground.visible && (right.y >= notice.y + notice.height || right.x <= notice.x), name + zoom)
+                    group.followsGroup = false
+                    const metadata = Utils.find(frame, it => it.text === frame.overlay.overlayMetadataText)
+                    verify(metadata.visible, "metadata survives a short window when playing alone")
+                    group.followsGroup = true
+                    frame.destroy()
+                }
+            }
+        } finally {
+            player.paused = group.waitingForPlayback = false
+            Platform.isTV = before[0]
+            Platform.touchscreen = before[1]
+            Platform.hasDesktopPointer = before[2]
+            timeProfile(1440, 900, 100)
+            PlayerTheme.Metrics.keyboardFocusActive = true
+        }
     }
 
     function test_busyTextHasItsOwnGround_data() {
@@ -1647,7 +1849,7 @@ TestCase {
         group.pauseRequests = []
         try {
             const overlay = createTemporaryObject(overlayComponent, testCase)
-            verify(overlay.syncPlayWaiting)
+            tryVerify(() => overlay.syncPlayWaiting)
             overlay.openMenu("debug")
             overlay.activateMenuItem(overlay.menuOptions.findIndex(o => o.action === "beginning"))
             compare(group.seeks, [0])

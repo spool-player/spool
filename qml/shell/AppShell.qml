@@ -1698,6 +1698,7 @@ KeyRouter {
         id: videoSurface
         anchors.fill: parent
         active: root.playerExpanded
+        notice: toast.playerNotice
         canMinimize: miniPlayer.canMinimize
         shellFocused: root.activeFocus
         dialogOpen: root.overlayInputOwned || root.shortcutsHelpOpen || providerInstallDialog.visible || Boolean(
@@ -1904,8 +1905,8 @@ KeyRouter {
             z: 60
             active: root.remoteGroupConfirmationPending
             sourceComponent: ConfirmationDialog {
-                title: "Leave watch together?"
-                message: "Controlling another device leaves your current watch-together group. Selecting the device does not transfer or start playback."
+                title: "Leave Watch together?"
+                message: "Controlling another device takes you out of your group. Selecting the device does not transfer or start playback."
                 confirmText: "Leave and select device"
                 onAccepted: {
                     RemoteTargets.confirmLeaveGroup(true)
@@ -2061,6 +2062,10 @@ KeyRouter {
             retryInPlayer: root.playerExpanded && root.player.errorText.length > 0
             page: root.activePage
             pageCovered: root.playerExpanded
+            atTop: pageCovered && !videoSurface.modalInputActive
+            anchors.topMargin: atTop && videoSurface.overlay ? videoSurface.overlay.noticeTop : 0
+            anchors.leftMargin: atTop && videoSurface.overlay ? videoSurface.overlay.noticeLeft : 0
+            anchors.rightMargin: atTop && videoSurface.overlay ? videoSurface.overlay.noticeRight : 0
             fallbackTarget: root.playerExpanded ? videoSurface : root.navigationTarget
             actionFocused: root.inputTarget === toast
             anchors.fill: parent

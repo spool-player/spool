@@ -407,6 +407,8 @@ AppController::AppController(
         });
     }
     m_group = new GroupPlaybackController(provider, player, m_playQueue, this);
+    connect(
+        m_group, &GroupPlaybackController::membershipNotice, this, [this](const QString& text) { showToast(text); });
     connect(m_player, &PlayerController::positionChanged, this, &AppController::scheduleUpNextUpdate);
     connect(m_player, &PlayerController::playbackStateChanged, this, &AppController::scheduleUpNextUpdate);
     connect(m_player, &PlayerController::segmentsChanged, this, &AppController::scheduleUpNextUpdate);
@@ -615,15 +617,15 @@ AppController::AppController(
 
     connect(m_player, &PlayerController::stopRequested, this, [this](const QString& reason) {
         m_upNextPolicy = {};
+        // A group switch retires only the old session. A newer channel
+        // press may already be gathering while the first one opens.
+        if (reason == QStringLiteral("syncplay-group-switch"))
+            return;
         // A channel that would not open closes the one before it; its own
         // start is what says so, unless the viewer has stepped on already.
         const bool channelFailed = reason == QStringLiteral("live channel failed");
         if (!channelFailed || !m_liveTv->stepping())
             m_liveTv->cancelPending();
-        // The group-switch callback already retired the old App request and
-        // owns the new handoff. Other Stops must retire every pending lookup.
-        if (reason == QStringLiteral("syncplay-group-switch"))
-            return;
         cancelSleepTimer();
         if (!channelFailed)
             cancelPendingPlaybackRequests(true);
@@ -807,7 +809,7 @@ AppController::AppController(
                 setPlaybackRetrying(false);
                 m_group->leaveGroup();
                 showErrorToast(
-                    QStringLiteral("This stream is not directly compatible. Leaving SyncPlay; start it again to "
+                    QStringLiteral("This stream needs conversion. You left Watch together. Start it again to "
                                    "use server transcoding."));
                 return;
             }
@@ -1100,7 +1102,7 @@ void AppController::playFromHistory(const QString& accountId, const QString& ite
         return;
     }
     if (inGroup()) {
-        showErrorToast(tr("Leave the playback group before playing from local history."));
+        showErrorToast(tr("Leave Watch together before playing from local history."));
         return;
     }
     // Local history never relays a position or play request to a remote device.
@@ -1413,7 +1415,7 @@ bool AppController::playExternalFiles(
     }
     // Explicit local play never routes through a selected remote target or inherits provider authorization.
     if (inGroup()) {
-        showErrorToast(QStringLiteral("Leave the playback group before opening local files."));
+        showErrorToast(QStringLiteral("Leave Watch together before opening local files."));
         return false;
     }
     cancelPendingPlaybackRequests();
@@ -1911,7 +1913,7 @@ void AppController::playQueuedItems(const std::vector<MovieItem>& items, int sta
         return;
     if (m_attempt->fromHistory() && inGroup()) {
         endAttempt();
-        showErrorToast(tr("Leave the playback group before playing from local history."));
+        showErrorToast(tr("Leave Watch together before playing from local history."));
         return;
     }
     if (!m_playQueue->playNow(items, startIndex)) {
