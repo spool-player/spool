@@ -194,6 +194,7 @@ private:
     static QCoro::Task<void> release(SourceHub *sources, DownloadPlan plan);
     void transfer(const std::shared_ptr<Job>& job, DownloadPlan plan);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
+    void startOver(const std::shared_ptr<Job>& job);
     void consume(const std::shared_ptr<Job>& job);
     void finish(
         const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false, int pausedForSpace = 0);
@@ -224,6 +225,8 @@ private:
     // Runs until this window owns the transfers and its last change is saved.
     QTimer *m_tryAgain;
     QJsonObject m_saved;
+    // The last save has to wait for another window.
+    bool m_busy = false;
     QString m_destination;
     QString m_problem;
     // Locked: the saved list stays as it is. Nothing is written and no download

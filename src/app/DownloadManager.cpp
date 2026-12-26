@@ -10,6 +10,7 @@
 #include "../provider/SourceHub.h"
 #include <QByteArrayView>
 #include <QCryptographicHash>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -183,7 +184,8 @@ DownloadManager::~DownloadManager()
     if (m_sources)
         disconnect(m_sources, nullptr, this, nullptr);
     stopAll();
-    persist(200);
+    if (list() != m_saved && (!persist(FileLock::Closing) || m_busy))
+        qWarning() << "downloads: the last changes to the list are lost";
     // An observer of changed() may destroy this manager from inside a reply's
     // own readyRead/finished emission. ~QNetworkAccessManager deletes its
     // replies outright, which would free the reply whose signal is still on
@@ -974,6 +976,10 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
         }
         job->received = 0;
     }
+    if (job->received == 0) {
+        job->etag.clear();
+        job->lastModified.clear();
+    }
     job->resumeOffset = job->received;
     job->checkpoint = job->received;
     job->checked = false;
@@ -1015,10 +1021,6 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
         request.setRawHeader("If-Range", job->etag.isEmpty() ? job->lastModified : job->etag);
     }
     job->state = QStringLiteral("downloading");
-    if (!persist()) {
-        finish(job, m_problem, true);
-        return;
-    }
     const QPointer<DownloadManager> guard(this);
     const int generation = job->generation;
     notifyChanged();
@@ -1030,6 +1032,19 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
 {
     const QPointer<DownloadManager> guard(this);
     const int generation = job->generation;
+    // Until the list on disk names the part, and no version of the file unless
+    // the part is of that one, Spool could end and lose or mix what arrives.
+    if (!persist()) {
+        finish(job, m_problem, true);
+        return;
+    }
+    if (m_busy) {
+        QTimer::singleShot(200, this, [this, job, generation, request] {
+            if (!job->stopped && job->generation == generation)
+                requestTransfer(job, request);
+        });
+        return;
+    }
     const QPointer<QNetworkReply> reply = m_network->get(request);
     if (!guard || job->stopped || job->generation != generation) {
         if (reply) {
@@ -1056,23 +1071,12 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
         if (status == 416 && job->resumeOffset > 0) {
             // An unsatisfied range may be stale, even for a complete-looking part.
             // Retry from zero before publishing any bytes.
-            disconnect(reply, nullptr, this, nullptr);
-            reply->deleteLater();
-            job->reply.clear();
-            if (!job->file.resize(0)) {
-                finish(job, tr("Could not restart the partial download."));
-                return;
-            }
-            job->file.close();
-            job->etag.clear();
-            job->lastModified.clear();
-            job->received = 0;
-            transfer(job, std::move(job->plan));
+            startOver(job);
             return;
         }
         if ((status == 200 || status == 206) && reply->isOpen() && reply->bytesAvailable() > 0)
             consume(job);
-        if (!guard || !reply || job->stopped || job->generation != generation)
+        if (!guard || !reply || job->reply != reply || job->stopped || job->generation != generation)
             return;
         // Only replay requests with no stored payload. Resumes renegotiate and validate the range.
         if (const auto retry = job->received == 0 ? Http::retryDelay(reply, job->attempts) : std::nullopt) {
@@ -1117,12 +1121,29 @@ void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNe
             finish(job);
     });
 }
+void DownloadManager::startOver(const std::shared_ptr<Job>& job)
+{
+    if (const auto reply = job->reply) {
+        job->reply.clear();
+        disconnect(reply, nullptr, this, nullptr);
+        if (!reply->isFinished())
+            reply->abort();
+        reply->deleteLater();
+    }
+    if (!job->file.resize(0)) {
+        finish(job, tr("Could not restart the partial download."));
+        return;
+    }
+    job->file.close();
+    transfer(job, std::move(job->plan));
+}
 void DownloadManager::consume(const std::shared_ptr<Job>& job)
 {
     if (job->stopped || !job->reply)
         return;
     if (!job->headersChecked) {
         const int status = Http::status(job->reply);
+        bool otherVersion = false;
         const auto mime = job->reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
         const auto encoding = job->reply->rawHeader("Content-Encoding").toLower();
         if ((!encoding.isEmpty() && encoding != "identity") || mime.contains(QStringLiteral("mpegurl"))
@@ -1152,6 +1173,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
             job->total = total;
             job->responseEnd = end;
         } else {
+            otherVersion = job->resumeOffset > 0;
             // If-Range mismatch or ignored Range: discard the old representation
             // before consuming a single byte of the new response.
             if (!job->file.resize(0) || !job->file.seek(0)) {
@@ -1177,6 +1199,11 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
             return;
         if (!persist()) {
             finish(job, m_problem, true);
+            return;
+        }
+        // The list on disk still names the version that was dropped.
+        if (m_busy && otherVersion) {
+            startOver(job);
             return;
         }
     }
@@ -1719,7 +1746,8 @@ bool DownloadManager::persist(int waitMs)
     if (lockedNotice().isEmpty())
         saved = openList(waitMs);
     // Another window saves at this moment. That is no failure: this comes next.
-    if (saved.busy) {
+    m_busy = saved.busy;
+    if (m_busy) {
         m_tryAgain->start(200);
         return true;
     }
