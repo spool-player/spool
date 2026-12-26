@@ -4236,7 +4236,7 @@ void PlayerController::checkBrokenStream()
 {
     if (!m_sessionActive)
         return;
-    const bool paused = m_paused || (mpvPauseRequestPending() && m_pauseCommandTarget);
+    const bool paused = pauseRequested();
     // What the group calls not ready, and holds everybody for.
     const bool holdsTheGroup = (!m_fileLoaded || m_buffering || m_seeking) && m_groupHold && m_groupHold();
     const bool waiting = paused
