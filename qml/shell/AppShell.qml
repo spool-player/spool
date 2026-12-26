@@ -328,7 +328,7 @@ KeyRouter {
     }
     globalHandler: function (key, phase, repeat, modifiers) {
         if (phase === "press" && !repeat) {
-            hiddenFocusMoved = false
+            lastLostFocus = null
             restoreInputFocus()
         }
         return root.globalShortcut(key, phase, repeat, modifiers)
@@ -427,58 +427,124 @@ KeyRouter {
         }
     }
 
-    // Keys arrive here only from an item inside the shell. A closed dialog can
-    // leave the focus above it, and a menu can hand it back to a page that has
-    // since left the screen.
-    function inputFocusLost() {
-        const item = root.Window.window ? root.Window.window.activeFocusItem : null
-        if (!item || !item.visible)
-            return true
-        for (let above = root.parent; above; above = above.parent) {
-            if (above === item)
-                return true
-        }
-        return false
+    function usableFocus(item) {
+        if (!item || !item.visible || !item.enabled || item.width <= 0 || item.height <= 0)
+            return false
+        return !(item instanceof Loader) || !!item.item
     }
 
-    property bool hiddenFocusMoved: false
+    readonly property bool navigationInput: inputTarget === routeStack || inputTarget === navBar || inputTarget
+                                            === miniPlayer
+
+    // A focused control can disappear without the window changing its focus
+    // item. Watch the control too, including empty lists and unfilled loaders.
+    readonly property Item lostInputFocus: {
+        const item = root.Window.window ? root.Window.window.activeFocusItem : null
+        if (!item)
+            return root
+        // A popup can leave focus above the shell when it closes. While open,
+        // its own controls (including Qt's file picker) are none of ours.
+        if (!activeFocus) {
+            for (let above = root.parent; above; above = above.parent) {
+                if (above === item)
+                    return item
+            }
+            return null
+        }
+        if (!usableFocus(item))
+            return item
+        if (routeStack.activeFocus && activePage && !activePage.activeFocus)
+            return item
+        // A page with its own start can recover from a disabled child or an
+        // empty list. Other pages keep their grid focused while it fills.
+        if (activePage?.activeFocus && activePage.focusInitial && (item === activePage || item.count === 0))
+            return item
+        return item === inputTarget && !navigationInput ? item : null
+    }
+    // A page being swapped out drops focus for the rest of the turn.
+    onLostInputFocusChanged: if (lostInputFocus)
+                                 Qt.callLater(restoreInputFocus)
+    property Item lastLostFocus: null
 
     // Coming back from the background can leave the scene with nothing
     // focused as well: the window has the remote's keys again, but no item
     // takes them. Put focus back where the shell already says input belongs.
     function restoreInputFocus() {
         const window = root.Window.window
-        if (!window || !inputFocusLost())
+        if (!window || !lostInputFocus)
             return
         // Without the window's own focus nobody has any. An on-screen keyboard
         // may only be borrowing it, and a file dialog keeps its place.
         if (!window.activeFocusItem && (Qt.inputMethod.visible || !root.parent.focus))
             return
+        // A layout may still owe a row its width, or a view may not yet
+        // have published the count that makes it visible.
+        if (lostInputFocus.width <= 0 || lostInputFocus.height <= 0)
+            lostInputFocus.parent?.ensurePolished()
+        lostInputFocus?.ensurePolished()
+        if (!lostInputFocus)
+            return
         // Something hidden still passes its keys on to the shell. Once per key
         // is enough there, should it insist on having the focus.
         if (activeFocus) {
-            if (hiddenFocusMoved)
+            if (lastLostFocus === lostInputFocus)
                 return
-            hiddenFocusMoved = true
+            lastLostFocus = lostInputFocus
         }
-        // activeTarget is already the shell's answer to where input belongs,
-        // dialog or player or page, so it is the right thing to hand back to.
-        // The stack itself may still remember the page it showed before.
-        const target = activeTarget || navigationTarget
-        InputKeys.focus(target === routeStack && routeStack.activeItem || target)
-        // Whatever that came to, Back and the shortcuts need only the shell.
+        // A focus scope remembers its last child, even a list that has since
+        // emptied and disappeared. Check where focus actually landed.
+        const owner = inputTarget
+        const target = owner === routeStack ? activePage : owner
+        if (usableFocus(target))
+            InputKeys.focus(target)
+        // Touch leaves the route selected. Back and shortcuts need only the shell.
         if (!activeFocus)
             root.forceActiveFocus()
+        if (!Metrics.keyboardFocusActive || !lostInputFocus)
+            return
+        if (!navigationInput) {
+            if (usableFocus(owner))
+                focusFirstControl(owner)
+            return
+        }
+        if (navBar.menuOpen || pageInputOwned || routeStack.pendingLoader)
+            return
+        if (usableFocus(activePage)) {
+            if (activePage.focusInitial)
+                activePage.focusInitial()
+            else if (target !== activePage)
+                InputKeys.focus(activePage)
+        }
+        if (lostInputFocus && navBar.enabled)
+            focusNavBar()
+    }
+
+    // The tab chain can leave a dialog. Only take a stop inside it.
+    function focusFirstControl(dialog) {
+        if (dialog.focusInitial) {
+            dialog.focusInitial()
+            return
+        }
+        const first = dialog.nextItemInFocusChain()
+        let item = first
+        do {
+            let up = item.parent
+            while (up && up !== dialog)
+                up = up.parent
+            if (!up)
+                return
+            if (usableFocus(item)) {
+                InputKeys.focus(item)
+                return
+            }
+            item = item.nextItemInFocusChain()
+        } while (item !== first)
     }
 
     Connections {
         target: root.Window.window
         function onActiveFocusItemChanged() {
             root.refreshKeyboardAvoidance()
-            // Deferred, because a page being swapped out drops focus for the
-            // rest of the turn before whatever replaces it takes focus back.
-            if (root.inputFocusLost())
-                Qt.callLater(root.restoreInputFocus)
         }
     }
 
@@ -1314,7 +1380,8 @@ KeyRouter {
         if (page && page.revealHeader)
             page.revealHeader()
         navigationTarget = navBar
-        InputKeys.focus(navBar)
+        // Focus the button directly. Focusing the bar first can restore Open
+        // just as leaving a text field is re-enabling it.
         navBar.focusCurrent()
     }
 

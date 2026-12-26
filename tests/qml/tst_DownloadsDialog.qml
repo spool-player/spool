@@ -398,7 +398,7 @@ TestCase {
         verify(list.itemAtIndex(0).section)
         compare(list.itemAtIndex(0).Accessible.name, "Orbital Watch, 1 of 2 downloaded")
         compare(dialog.selectedJobId, "one", "a heading is never the selected row")
-        dialog.focusEntry()
+        dialog.focusInitial()
         dialog.routeKey(Qt.Key_Down, "press", false)
         dialog.routeKey(Qt.Key_Down, "press", false)
         compare(dialog.selectedJobId, "film")
