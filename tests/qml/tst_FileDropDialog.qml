@@ -162,4 +162,31 @@ TestCase {
                                      }, "")
         verify(dialog.packageDescription().includes("download from packages.invalid, through a link on feed.invalid —"))
     }
+
+    function test_whatAPackageSaysStaysInItsLine() {
+        dialog.submitUrls(["https://store.invalid/x.szo"], true)
+        store.answer(["https://store.invalid/x.szo"], [])
+        store.fileInspectionFinished("inspect-1", {
+                                         "token": "approve-me",
+                                         "name": "%0 %2",
+                                         "id": "%1",
+                                         "publisher": "%3",
+                                         "host": "store.invalid",
+                                         "version": "2",
+                                         "installedVersion": "1",
+                                         "isUpdate": true,
+                                         "summary": "%1 %14",
+                                         "capabilities": ["search"],
+                                         "sha256": "abc"
+                                     }, "")
+        compare(dialog.packageDescription().split("\n").slice(0, 11), ["Provider: %0 %2", "ID: %1",
+                                                                       "Publisher (not verified): %3",
+                                                                       "Source: download from store.invalid — unverified executable provider code",
+                                                                       "Installed source: Not installed",
+                                                                       "Version: 1 → 2", "", "%1 %14", "",
+                                                                       "Capabilities:", "• search"])
+        verify(dialog.packageDescription().includes(
+                   "\nSHA-256 (byte integrity only, not publisher authentication):\nabc\n"))
+        dialog.back()
+    }
 }

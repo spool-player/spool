@@ -73,6 +73,9 @@ compatibility shims for older provider/host builds.
   cannot be read is set aside, never overwritten. A JSON file gets all of this
   from `src/common/StateFile.h`, opened again before each write. The play queue
   is a deliberate exception.
+- What windows share is locked with `src/common/FileLock.h`, never a `QLockFile`:
+  that leaves a file behind which can lock a sole window out for good. Where a
+  folder cannot lock, Spool saves all the same.
 - A format change adds a sample to `tests/fixtures/state/` and keeps loading the
   old ones (`tests/app/StateFilesTest.cpp`). Never edit a sample. Samples hold
   invented IDs and hosts only.

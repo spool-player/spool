@@ -83,9 +83,6 @@ namespace {
         explicit DirectView(MpvCore& core)
             : m_core(core.weak_from_this())
         {
-            char *output = mpv_get_property_string(core.handle(), "vo");
-            m_output = output;
-            mpv_free(output);
             // One at a time, in the order in which Android takes and gives.
             m_switches.setMaxThreadCount(1);
 
@@ -155,9 +152,16 @@ namespace {
         // mpv answers when it gets to it, so the Android UI thread cannot ask.
         void switchOutput(std::function<void(mpv_handle *)> change)
         {
-            m_switches.start([core = m_core, change = std::move(change)] {
-                if (const auto alive = core.lock())
-                    change(alive->handle());
+            m_switches.start([this, core = m_core, change = std::move(change)] {
+                const auto alive = core.lock();
+                if (!alive)
+                    return;
+                if (m_output.isEmpty()) {
+                    char *output = mpv_get_property_string(alive->handle(), "vo");
+                    m_output = output;
+                    mpv_free(output);
+                }
+                change(alive->handle());
             });
         }
 
@@ -266,7 +270,8 @@ bool configurePlatformMpvSurface(
         return true;
 
     if (!activity().isValid()) {
-        errorMessage = QStringLiteral("The video surface is unavailable. Return to the library and try again.");
+        errorMessage = QCoreApplication::translate(
+            "PlaybackSurface", "The video surface is unavailable. Return to the library and try again.");
         return false;
     }
     core.keep(std::make_shared<DirectView>(core));
@@ -274,7 +279,8 @@ bool configurePlatformMpvSurface(
     QMutexLocker locker(&state.mutex);
     if (!state.waitFor(AndroidDirectOutput::State::Open, kSurfaceWaitMs)) {
         qCritical() << "playback surface: android video surface did not arrive";
-        errorMessage = QStringLiteral("The video surface did not become ready. Return to the library and try again.");
+        errorMessage = QCoreApplication::translate(
+            "PlaybackSurface", "The video surface did not become ready. Return to the library and try again.");
         return false;
     }
     locker.unlock();
@@ -287,8 +293,8 @@ bool configurePlatformMpvSurface(
     const qreal ratio = window.devicePixelRatio() > 0 ? window.devicePixelRatio() : 1.0;
     const auto windowWidth = QByteArray::number(qRound(window.width() * ratio));
     const auto windowHeight = QByteArray::number(qRound(window.height() * ratio));
-    mpv_set_property_string(handle, "vo-mediacodec-embed-window-width", windowWidth.constData());
-    mpv_set_property_string(handle, "vo-mediacodec-embed-window-height", windowHeight.constData());
+    MpvOptionProfile::queueProperty(handle, "vo-mediacodec-embed-window-width", windowWidth);
+    MpvOptionProfile::queueProperty(handle, "vo-mediacodec-embed-window-height", windowHeight);
 
     // Nothing Qt paints may hide the video plane underneath it.
     window.setVideoUnderlayActive(true);
@@ -322,7 +328,8 @@ bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVi
     auto *videoItem = MpvVideoItem::instance();
     if (!videoItem) {
         qCritical() << "playback surface: MpvVideoItem instance is missing";
-        errorMessage = QStringLiteral("The video surface is unavailable. Return to the library and try again.");
+        errorMessage = QCoreApplication::translate(
+            "PlaybackSurface", "The video surface is unavailable. Return to the library and try again.");
         return false;
     }
     QObject::disconnect(g_renderErrorConnection);
@@ -342,8 +349,8 @@ void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QOb
         return;
     }
     auto *videoItem = MpvVideoItem::instance();
-    const QString unavailable
-        = QStringLiteral("The video renderer did not become ready. Return to the library and try again.");
+    const QString unavailable = QCoreApplication::translate(
+        "PlaybackSurface", "The video renderer did not become ready. Return to the library and try again.");
     if (!videoItem) {
         callback(false, unavailable);
         return;

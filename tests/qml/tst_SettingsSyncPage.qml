@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../qml/pages" as Pages
+import "../../qml/theme" as ThemeModule
 
 TestCase {
     id: testCase
@@ -81,6 +82,42 @@ TestCase {
         }
     }
 
+    function test_wideFormColumn() {
+        const metrics = ThemeModule.Metrics
+        const before = [metrics.viewportWidth, metrics.viewportHeight]
+        metrics.viewportWidth = 1440
+        metrics.viewportHeight = 900
+        sync.audioLibraryChoicePending = false
+        sync.audioLibraryNotice = "Some chains did not fit. ".repeat(16)
+        const page = createTemporaryObject(pageComponent, testCase, {
+                                               width: 1440,
+                                               height: 900
+                                           })
+        const list = findChild(page, "syncSettingsList")
+        compare(list.width, metrics.formColumnWidth(1440))
+        fuzzyCompare(list.mapToItem(page, list.width / 2, 0).x, 720, 1)
+        const index = list.model.indexOf("libraryNotice")
+        verify(index >= 0)
+        tryVerify(() => list.itemAtIndex(index) !== null)
+        const description = findChild(list.itemAtIndex(index), "settingDescription")
+        verify(description.lineCount > 1)
+        verify(!description.truncated)
+        // The way back is a control on the page, reached above the first row.
+        page.forceActiveFocus()
+        const back = findChild(page, "pageBack")
+        for (let i = 0; i < 12 && !back.activeFocus; ++i)
+            page.routeKey(Qt.Key_Up, "press", false)
+        verify(back.activeFocus)
+        // Closing the list goes back to the row that opened it, notice or not.
+        page.activateRow(list.model.indexOf("preset"))
+        verify(page.advancedExpanded)
+        verify(page.back())
+        compare(list.model[list.currentIndex], "preset")
+        sync.audioLibraryNotice = ""
+        metrics.viewportWidth = before[0]
+        metrics.viewportHeight = before[1]
+    }
+
     function test_choicesThatRemoveChainsAskFirst() {
         sync.resolved = []
         sync.audioLibraryChoicePending = true
@@ -89,7 +126,7 @@ TestCase {
         tryVerify(() => picker.item)
         tryCompare(picker.item, "placementReady", true)
         verify(picker.item.options[0].indexOf("5") >= 0, picker.item.options[0])
-        compare(picker.item.options[1], "Replace them with this device's chains")
+        compare(picker.item.options[1], "Replace them with this device’s chains")
         compare(picker.item.currentIndex, 2)
 
         picker.item.selected(0)

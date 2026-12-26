@@ -80,7 +80,7 @@ Loader {
                 }
                 ActionButton {
                     visible: root.resetVisible
-                    text: "Reset"
+                    text: qsTr("Reset")
                     enabled: root.resetEnabled
                     onClicked: root.reset()
                 }

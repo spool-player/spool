@@ -17,7 +17,8 @@ PopupMenuPanel {
     property string offered: ""
     readonly property var entries: offered.split(",").filter(Boolean).map(name => Object.assign({
                                                                                                     "name": name
-                                                                                                }, DownloadStatus.actions[name]))
+                                                                                                }, DownloadStatus.actionInfo(
+                                                                                                    name)))
     signal chosen(string action)
 
     function routeKey(key, phase, repeat) {

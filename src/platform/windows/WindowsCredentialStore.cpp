@@ -181,15 +181,15 @@ bool save(const QString& profileId, const QString& accessToken)
     return true;
 }
 
-void remove(const QString& profileId)
+bool remove(const QString& profileId)
 {
-    if (FileBackend::enabled()) {
-        FileBackend::remove(profileId);
-        return;
-    }
+    if (FileBackend::enabled())
+        return FileBackend::remove(profileId);
     const QString name = target(profileId);
-    CredDeleteW(reinterpret_cast<LPCWSTR>(name.utf16()), CRED_TYPE_GENERIC, 0);
+    const bool gone = CredDeleteW(reinterpret_cast<LPCWSTR>(name.utf16()), CRED_TYPE_GENERIC, 0)
+        || GetLastError() == ERROR_NOT_FOUND;
     deleteTrailingChunks(profileId, 1);
+    return gone;
 }
 
 void clear()

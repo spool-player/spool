@@ -207,7 +207,7 @@ fi
 # so both land in the app's own directories rather than loose in the parents.
 # Only Linux is checked: macOS finds Library from the account, not from $HOME.
 [[ "$use_host_session" == "1" || "$(uname -s)" != Linux ]] && exit 0
-expected=("$XDG_DATA_HOME/spool/Spool/logs/spool.log")
+expected=("${SPOOL_DATA_HOME:-$XDG_DATA_HOME/spool/Spool}/logs/spool.log")
 [[ -z "${SPOOL_BENCH:-}" ]] && expected+=("$XDG_CACHE_HOME/spool/Spool/launch-test-result.json")
 for path in "${expected[@]}"; do
   if [[ ! -f "$path" ]]; then

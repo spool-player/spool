@@ -61,6 +61,7 @@ Item {
             title: qsTr("Open")
             options: [qsTr("Files…"), qsTr("Link…")]
             currentIndex: -1
+            activatesOnRelease: true
             anchorItem: root.anchorItem
             onSelected: index => {
                 if (index === 1) {

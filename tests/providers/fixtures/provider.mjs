@@ -5,6 +5,7 @@ const started = [];
 
 export function createSource(config, sourceHost) {
     let calls = 0;
+    const searchCalls = { episodes: 0, other: 0 };
     const batches = [];
     let activeBatches = 0;
     let maximumBatches = 0;
@@ -94,8 +95,9 @@ export function createSource(config, sourceHost) {
             if (config.describeDelay)
                 return sourceHost.delay(config.describeDelay).then(function() { return {}; });
             const description = {artwork: 'https://img.invalid/{itemId}/{type}?w={width}',
-                capabilities: {search: true, reporting: true, groupPlayback: true,
-                    suggestions: !!config.catalogueCapabilities, playbackQueueReporting: !!config.catalogueCapabilities}};
+                capabilities: {search: true, searchItemTypes: !!config.searchItemTypes, reporting: true,
+                    groupPlayback: true, suggestions: !!config.catalogueCapabilities,
+                    playbackQueueReporting: !!config.catalogueCapabilities}};
             // The line under the account's name, any type, as a provider might answer it.
             if ('describeDetail' in config)
                 description.detail = config.describeDetail;
@@ -119,20 +121,38 @@ export function createSource(config, sourceHost) {
             })};
         },
         // One film per library the account sees, and one exact title on request.
+        searchCalls: function() { return searchCalls; },
         search: function(args, host) {
             failing();
-            if (config.delayedReads)
-                return host.delay(20).then(function() {
-                    return {items: [item('delayed')], exhausted: true};
+            const isEpisodes = Array.isArray(args.includeItemTypes) && args.includeItemTypes.length === 1
+                && args.includeItemTypes[0] === 'Episode';
+            const bucket = isEpisodes ? 'episodes' : 'other';
+            if (++searchCalls[bucket] === 1 && config.searchFailures && config.searchFailures[bucket])
+                throw new Error(config.searchFailures[bucket]);
+            const answer = function() {
+                if (config.searchItems) {
+                    const types = config.searchItemTypes && Array.isArray(args.includeItemTypes)
+                        ? args.includeItemTypes : null;
+                    const pool = config.searchItems.filter(row =>
+                        (!types || types.includes(row.type)) && !(args.excludeItemTypes || []).includes(row.type));
+                    if (config.matchQuery && args.query !== 'Pilot')
+                        return {items: [item('new')], exhausted: true};
+                    return {items: pool.slice(0, args.limit), cursor: null, exhausted: true};
+                }
+                const rows = (config.libraries || ['lib']).map(function(id) {
+                    return {id: id + '-1', title: 'Film in ' + id, type: 'Movie', year: 2020};
                 });
-            if (config.searchItems)
-                return {items: config.searchItems.slice(0, args.limit), cursor: null, exhausted: true};
-            const rows = (config.libraries || ['lib']).map(function(id) {
-                return {id: id + '-1', title: 'Film in ' + id, type: 'Movie', year: 2020};
-            });
-            if (config.exact)
-                rows.push({id: 'exact', title: 'The Film', type: 'Movie'});
-            return {items: rows, cursor: null, exhausted: true};
+                if (config.exact)
+                    rows.push({id: 'exact', title: 'The Film', type: 'Movie'});
+                return {items: rows, cursor: null, exhausted: true};
+            };
+            const delay = config.searchDelays && config.searchDelays[bucket] ? config.searchDelays[bucket]
+                : (config.delayedReads ? 20 : 0);
+            if (delay)
+                return host.delay(delay).then(function() {
+                    return config.searchItems ? answer() : {items: [item('delayed')], exhausted: true};
+                });
+            return answer();
         },
         latest: function(args) {
             ++homeFeeds.latest;

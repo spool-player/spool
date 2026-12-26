@@ -27,6 +27,7 @@ namespace {
     const QString DocumentId = QStringLiteral("278fca80-aaf9-4d32-8458-388836790234");
     const QString Scope = QStringLiteral("settings-sync");
     const QString AudioFilterKey = QString::fromLatin1(AudioFilters::ProfileKey);
+    const QString OverridesKey = QStringLiteral("settingsSync/overrides");
     const QString RecoveryStateKey = QStringLiteral("settingsSync/audioFilterRecovery");
     QString stateKey(const QString& account)
     {
@@ -148,7 +149,7 @@ QCoro::Task<void> SettingsSyncController::loadLocalAsync()
             guard->m_loading = false;
     });
     const auto controls = co_await m_database->loadValuesAsync({ QStringLiteral("settingsSync/enabled"),
-        QStringLiteral("settingsSync/accountId"), QStringLiteral("settingsSync/overrides"), RecoveryStateKey });
+        QStringLiteral("settingsSync/accountId"), OverridesKey, RecoveryStateKey });
     if (!guard)
         co_return;
     if (controls.isEmpty()) {
@@ -171,8 +172,11 @@ QCoro::Task<void> SettingsSyncController::loadLocalAsync()
         != QStringLiteral("false");
     m_accountId = accountId;
     try {
-        m_overrides = parseMap(controls.value(QStringLiteral("settingsSync/overrides")).toString(), 64 * 1024);
+        m_overrides = parseMap(controls.value(OverridesKey).toString(), 64 * 1024);
         m_audioFilterRecovery = parseMap(controls.value(RecoveryStateKey).toString(), 64 * 1024);
+        m_savedOverrides.read(QJsonObject::fromVariantMap(m_overrides));
+        m_savedRecovery.read(QJsonObject::fromVariantMap(m_audioFilterRecovery));
+        m_savedControls = controlValues();
         if (!m_accountId.isEmpty())
             restoreLedger(stored.first().toString());
     } catch (const std::exception&) {
@@ -217,13 +221,15 @@ QVariantList SettingsSyncController::accounts() const
     return result;
 }
 
-bool SettingsSyncController::accountActive() const
+bool SettingsSyncController::accountActive(bool allowRetry) const
 {
     for (const auto& item : m_registry->accounts()) {
         const auto row = item.toMap();
         if (row.value(QStringLiteral("id")).toString() == m_accountId)
             return row.value(QStringLiteral("enabled")).toBool()
-                && row.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active");
+                && (row.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active")
+                    || (allowRetry && row.value(QStringLiteral("running")).toBool()
+                        && m_registry->phase(m_accountId) == AccountPhase::Failed));
     }
     return false;
 }
@@ -338,9 +344,9 @@ QVariantMap SettingsSyncController::states() const
         else
             status = QStringLiteral("synced");
         if (channel == QStringLiteral("native"))
-            help = tr("Changes the service's own preference.");
+            help = tr("Changes the provider’s own preference.");
         else if (channel == QStringLiteral("spool") || library)
-            help = tr("Spool-specific sync. Does not change the service's settings.");
+            help = tr("Spool-specific sync. Does not change the provider’s settings.");
         else
             help = tr("This account does not support synchronizing this setting.");
         if (!label.isEmpty())
@@ -349,7 +355,7 @@ QVariantMap SettingsSyncController::states() const
         if (library && !m_libraryNotice.isEmpty())
             help += QLatin1Char(' ') + m_libraryNotice;
         if (library && m_libraryChoicePending)
-            help += QLatin1Char(' ') + tr("Choose how to combine this device's audio chains with the account's.");
+            help += QLatin1Char(' ') + tr("Choose how to combine this device’s audio chains with the account’s.");
         if (!channelProblem.isEmpty())
             help += QLatin1Char(' ') + channelProblem;
         if (!m_problem.isEmpty())
@@ -425,7 +431,7 @@ QString SettingsSyncController::summary() const
     if (state == QStringLiteral("removed"))
         return tr("Your sync account was removed. Choose another account.");
     if (state == QStringLiteral("unloaded"))
-        return tr("The source of your sync account did not load. Sync resumes when it is installed again.");
+        return tr("The provider for your sync account did not load. Sync resumes when it is installed again.");
     if (state == QStringLiteral("signedOut"))
         return tr("Sign in to your sync account again to resume.");
     if (state == QStringLiteral("starting"))
@@ -439,7 +445,7 @@ QString SettingsSyncController::summary() const
     if (state == QStringLiteral("offline"))
         return tr("Changes are kept on this device until you are back online.");
     if (state == QStringLiteral("saveFailed"))
-        return tr("Could not save settings on this device. Retry to recover.");
+        return tr("Could not save settings on this device. Try again to recover.");
     if (state == QStringLiteral("error"))
         return tr("Could not sync settings. Your local settings are kept.");
     if (state == QStringLiteral("syncing"))
@@ -468,7 +474,7 @@ bool SettingsSyncController::customized() const
 QString SettingsSyncController::accountChangeWarning() const
 {
     return tr("Changing the settings sync account discards unsent changes for the previous account. "
-              "The selected account's saved settings will be loaded first. Continue?");
+              "The selected account’s saved settings will be loaded first. Continue?");
 }
 
 quint64 SettingsSyncController::keyGeneration(const QString& key) const
@@ -509,12 +515,25 @@ QVariantMap SettingsSyncController::serializedLedger() const
     return { { stateKey(m_accountId), serialized } };
 }
 
-QVariantMap SettingsSyncController::serializedControls() const
+QVariantMap SettingsSyncController::controlValues() const
 {
     return { { QStringLiteral("settingsSync/enabled"), m_enabled ? QStringLiteral("true") : QStringLiteral("false") },
-        { QStringLiteral("settingsSync/accountId"), m_accountId },
-        { QStringLiteral("settingsSync/overrides"), json(m_overrides) },
-        { RecoveryStateKey, json(m_audioFilterRecovery) } };
+        { QStringLiteral("settingsSync/accountId"), m_accountId } };
+}
+
+// Only what this window changed: another one may have turned sync off.
+QVariantMap SettingsSyncController::serializedControls()
+{
+    auto changed = controlValues();
+    const auto before = std::exchange(m_savedControls, changed);
+    changed.removeIf([&](const auto& entry) { return before.value(entry.key()) == entry.value(); });
+    return changed;
+}
+
+SettingChanges SettingsSyncController::controlChanges() const
+{
+    return { { OverridesKey, m_savedOverrides.save(QJsonObject::fromVariantMap(m_overrides)) },
+        { RecoveryStateKey, m_savedRecovery.save(QJsonObject::fromVariantMap(m_audioFilterRecovery)) } };
 }
 
 void SettingsSyncController::restoreLedger(const QString& serialized)
@@ -759,13 +778,12 @@ QVariantMap SettingsSyncController::settingConflicts() const
             }
             for (qsizetype i = 0; i < spec.choiceCount; ++i)
                 if (text == QLatin1String(spec.choices[i].value))
-                    return QString::fromUtf8(spec.choices[i].label)
-                        .replace(QStringLiteral("%1"), tr("preferred language"));
+                    return settingText(spec.choices[i].label).replace(QStringLiteral("%1"), tr("preferred language"));
             return text.isEmpty() ? tr("Default") : text + QString::fromUtf8(spec.unit);
         };
         const auto intent = m_keys.value(it.key()).toMap().value(QStringLiteral("intent")).toMap();
         choices.insert(it.key(),
-            QVariantMap { { QStringLiteral("title"), QString::fromUtf8(spec.title) },
+            QVariantMap { { QStringLiteral("title"), settingText(spec.title) },
                 { QStringLiteral("device"), label(intent.value(QStringLiteral("value"))) },
                 { QStringLiteral("account"), label(it->value) } });
     }
@@ -877,7 +895,7 @@ void SettingsSyncController::loadFailed()
     m_loaded = false;
     m_loadFailed = true;
     m_persistenceFailed = true;
-    m_problem = tr("Saved settings sync state could not be read. Sync is paused; Retry, or restart Spool.");
+    m_problem = tr("Saved settings sync state could not be read. Sync is paused; try again, or restart Spool.");
     emit changed();
 }
 
@@ -890,7 +908,7 @@ void SettingsSyncController::persistControls(QVariantMap extra)
         serialized.insert(it.key(), it.value());
     ++m_controlWrites;
     Async::runScoped(
-        this, m_database->saveSettings(serialized),
+        this, m_database->saveSettings(serialized, controlChanges()),
         [this] {
             --m_controlWrites;
             schedule();
@@ -1006,14 +1024,14 @@ void SettingsSyncController::reconcileAccounts()
 
 bool SettingsSyncController::current(Token token) const
 {
-    return m_generation.isCurrent(token) && m_enabled && m_foreground && accountActive();
+    return m_generation.isCurrent(token) && m_enabled && m_foreground && accountActive(true);
 }
 
 void SettingsSyncController::schedule(int delay, bool manual)
 {
     m_requested = true;
     m_manualRequested = m_manualRequested || manual;
-    if (!m_loaded || (!m_enabled && !deviceDocumentDeletionPending()) || !m_foreground || !accountActive()
+    if (!m_loaded || (!m_enabled && !deviceDocumentDeletionPending()) || !m_foreground || !accountActive(true)
         || m_persistenceFailed || m_controlWrites || m_pendingLocalCommits || m_busy)
         return;
     if (!m_manualRequested)
@@ -1023,7 +1041,8 @@ void SettingsSyncController::schedule(int delay, bool manual)
 
 void SettingsSyncController::refresh()
 {
-    if (m_clock.elapsed() - m_lastAttempt >= 60000)
+    // The first timer tick can fall just short of a minute after startup.
+    if (m_lastConnectionState == QStringLiteral("failed") || m_clock.elapsed() - m_lastAttempt >= 60000)
         schedule();
 }
 
@@ -1076,7 +1095,7 @@ void SettingsSyncController::setForeground(bool foreground)
 
 void SettingsSyncController::startCycle()
 {
-    if (m_busy || !m_loaded || (!m_enabled && !deviceDocumentDeletionPending()) || !m_foreground || !accountActive()
+    if (m_busy || !m_loaded || (!m_enabled && !deviceDocumentDeletionPending()) || !m_foreground || !accountActive(true)
         || m_controlWrites || m_pendingLocalCommits || m_persistenceFailed)
         return;
     m_requested = false;
@@ -1101,7 +1120,7 @@ void SettingsSyncController::finishCycle(Token token, bool success)
     m_busy = false;
     if (m_generation.isCurrent(token)) {
         if (!success)
-            m_problem = tr("Settings could not be synchronized. Retry.");
+            m_problem = tr("Settings could not be synchronized. Try again.");
         const bool failed = !m_problem.isEmpty() || !m_nativeProblem.isEmpty() || !m_storageProblem.isEmpty();
         m_lastFailure = failed ? m_clock.elapsed() : NoFailure;
     }
@@ -1182,7 +1201,7 @@ void SettingsSyncController::persistenceFailed()
 {
     m_persistenceFailed = true;
     invalidate();
-    m_problem = tr("Settings could not be saved locally. Sync is paused; Retry after storage is available.");
+    m_problem = tr("Settings could not be saved locally. Sync is paused; try again after storage is available.");
     emit changed();
 }
 
@@ -1253,7 +1272,7 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
         } catch (const std::exception&) {
             if (!guard || !m_generation.isCurrent(token))
                 co_return;
-            m_problem = tr("Could not remove this device's audio filter backup. Retry to remove it.");
+            m_problem = tr("Could not remove this device’s audio filter backup. Try again to remove it.");
         }
         if (!guard || !m_generation.isCurrent(token))
             co_return;
@@ -1277,7 +1296,7 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
                 m_nativeKnown = true;
                 m_nativeWritable.clear();
             }
-            m_nativeProblem = tr("Service preferences are unavailable. Retry.");
+            m_nativeProblem = tr("Provider preferences are unavailable. Try again.");
         }
         if (!guard || !current(token))
             co_return;
@@ -1292,7 +1311,7 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
             if (!guard || !current(token))
                 co_return;
             m_storageOffline = offlineProblem(QString::fromUtf8(error.what()));
-            m_storageProblem = tr("Spool-specific sync is unavailable. Retry.");
+            m_storageProblem = tr("Spool-specific sync is unavailable. Try again.");
             co_return;
         }
         if (!guard || !current(token))
@@ -1308,12 +1327,13 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
             const auto code = QString::fromUtf8(error.what());
             m_storageOffline = offlineProblem(code);
             if (code == QStringLiteral("unsupported_library"))
-                m_libraryProblem = tr("Update Spool to read this account's audio chains.");
+                m_libraryProblem = tr("Update Spool to read this account’s audio chains.");
             else if (code == QStringLiteral("malformed_library"))
-                m_libraryProblem = tr("The account's audio chains are damaged. They have not been overwritten.");
+                m_libraryProblem = tr("The account’s audio chains are damaged. They have not been overwritten.");
             else
-                m_libraryProblem = m_storageOffline ? tr("Spool-specific sync is unavailable. Retry.")
-                                                    : tr("The audio chain library could not be synchronized. Retry.");
+                m_libraryProblem = m_storageOffline
+                    ? tr("Spool-specific sync is unavailable. Try again.")
+                    : tr("The audio chain library could not be synchronized. Try again.");
         }
     }
 }
@@ -1555,7 +1575,7 @@ QCoro::Task<void> SettingsSyncController::deleteDeviceDocument(Token token)
     m_library.device.clear();
     if (!m_enabled)
         m_refreshTimer.stop();
-    co_await m_database->saveSettings(serializedControls());
+    co_await m_database->saveSettings(serializedControls(), controlChanges());
 }
 
 QCoro::Task<QString> SettingsSyncController::deviceDocumentKey(QString salt, Token token)
@@ -1597,7 +1617,7 @@ QCoro::Task<QString> SettingsSyncController::deviceDocumentKey(QString salt, Tok
     // Keep the key locally before sending it so revocation can remove
     // the document even after an interrupted write or a restart.
     try {
-        co_await m_database->saveSettings(serializedControls());
+        co_await m_database->saveSettings(serializedControls(), controlChanges());
     } catch (const std::exception&) {
         if (guard && current(token))
             persistenceFailed();
@@ -1625,7 +1645,7 @@ void SettingsSyncController::publishComposition(const AudioLibrarySync::Composit
     }
     if (!composition.leftOutNames.isEmpty())
         lines.append(
-            tr("Left out to fit Spool's limits: %1.").arg(composition.leftOutNames.join(QStringLiteral(", "))));
+            tr("Left out to fit Spool’s limits: %1.").arg(composition.leftOutNames.join(QStringLiteral(", "))));
     m_settings->setAudioFilterSyncNotes(notes);
     m_libraryNotice = lines.join(QLatin1Char(' '));
 }
@@ -1822,10 +1842,10 @@ QCoro::Task<void> SettingsSyncController::libraryCycle(Token token)
             const auto code = QString::fromUtf8(failure.what());
             m_deviceDocumentProblem = code.contains(QStringLiteral("full")) || code.contains(QStringLiteral("limit"))
                     || code.contains(QStringLiteral("quota"))
-                ? tr("This account has no room for another device's output stacks (it keeps %n documents). "
+                ? tr("This account has no room for another device’s output chains (it keeps %n documents). "
                      "They stay on this device.",
                       nullptr, static_cast<int>(m_storageDocuments))
-                : tr("This device's output stacks could not be synced. They stay on this device.");
+                : tr("This device’s output chains could not be synced. They stay on this device.");
         }
     } else {
         m_deviceDocumentProblem.clear();
@@ -2028,7 +2048,7 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
     // meanwhile. The round that change asked for sends it.
     if (accountAgrees && m_requested)
         co_return;
-    throw std::runtime_error("Settings changed concurrently. Pending changes are retained; Retry to converge.");
+    throw std::runtime_error("Settings changed concurrently. Pending changes are retained; try again to converge.");
 }
 
 } // namespace Spool

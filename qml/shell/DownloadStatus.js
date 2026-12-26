@@ -38,17 +38,19 @@ function percent(job) {
 
 // What a queued download waits for, when it is not only its turn.
 function waiting(job) {
+    if (job.elsewhere)
+        return qsTr("In your other Spool window")
     // Also true on a hotspot, which is Wi-Fi with somebody's data limit.
-    return job.waiting === "wifi" ? "Waiting for Wi-Fi without a data limit" : job.waiting === "network" ? "Waiting for a connection" : ""
+    return job.waiting === "wifi" ? qsTr("Waiting for Wi-Fi without a data limit") : job.waiting === "network" ? qsTr("Waiting for a connection") : ""
 }
 
 // "Wait", "run" and "pause" all still have something to fetch.
 function unfinished(job) {
-    return ["queued", "preparing", "downloading", "paused"].indexOf(String(job.state)) >= 0
+    return !job.elsewhere && ["queued", "preparing", "downloading", "paused"].indexOf(String(job.state)) >= 0
 }
 
 function ended(job) {
-    return job.state === "failed" || job.state === "cancelled"
+    return !job.elsewhere && (job.state === "failed" || job.state === "cancelled")
 }
 
 // Bytes of an unfinished file, which are gone when the title is.
@@ -57,20 +59,27 @@ function partial(job) {
 }
 
 const actions = {
-    "now": { "label": "Download now", "icon": "download" },
-    "pause": { "label": "Pause", "icon": "pause" },
-    "resume": { "label": "Resume", "icon": "play_arrow" },
-    "retry": { "label": "Retry", "icon": "refresh" },
-    "play": { "label": "Play offline", "icon": "play_arrow" },
-    "cancel": { "label": "Cancel download", "icon": "close" },
-    "delete": { "label": "Delete downloaded file", "icon": "delete" },
-    "remove": { "label": "Remove", "icon": "delete" }
+    "now": { "label": QT_TR_NOOP("Download now"), "icon": "download" },
+    "pause": { "label": QT_TR_NOOP("Pause"), "icon": "pause" },
+    "resume": { "label": QT_TR_NOOP("Resume"), "icon": "play_arrow" },
+    "retry": { "label": QT_TR_NOOP("Try again"), "icon": "refresh" },
+    "play": { "label": QT_TR_NOOP("Play offline"), "icon": "play_arrow" },
+    "cancel": { "label": QT_TR_NOOP("Cancel download"), "icon": "close" },
+    "delete": { "label": QT_TR_NOOP("Delete downloaded file"), "icon": "delete" },
+    "remove": { "label": QT_TR_NOOP("Remove"), "icon": "delete" }
+}
+
+function actionInfo(name) {
+    const entry = actions[name]
+    if (!entry)
+        return { "label": "", "icon": "" }
+    return { "label": qsTr(entry.label), "icon": entry.icon }
 }
 
 // The names of the actions one title has now, what ends it last.
 function offers(job, enabled) {
     const state = String(job.state || "")
-    if (!state)
+    if (!state || job.elsewhere)
         return []
     const here = state === "complete" && job.missing !== "file"
     return [
@@ -102,8 +111,8 @@ function grouped(jobs) {
                           "id": "series:" + job.series,
                           "section": true,
                           "series": job.series,
-                          "title": job.series + " \u00B7 " + done + " of " + series.length,
-                          "spoken": job.series + ", " + done + " of " + series.length + " downloaded"
+                          "title": qsTr("%1 · %2 of %3").arg(job.series).arg(done).arg(series.length),
+                          "spoken": qsTr("%1, %2 of %3 downloaded").arg(job.series).arg(done).arg(series.length)
                       })
             rows.push(...series)
         }
@@ -128,20 +137,22 @@ function icon(job) {
 }
 
 function label(job) {
+    if (job && job.elsewhere)
+        return waiting(job)
     switch (phase(job)) {
     case "":
-        return "Download"
+        return qsTr("Download")
     case "queued":
-        return waiting(job) || "Waiting to download"
+        return waiting(job) || qsTr("Waiting to download")
     case "preparing":
-        return "Preparing download"
+        return qsTr("Preparing download")
     case "downloading":
-        return percent(job) >= 0 ? "Downloading, " + percent(job) + "%" : "Downloading"
+        return percent(job) >= 0 ? qsTr("Downloading, %1%").arg(percent(job)) : qsTr("Downloading")
     case "paused":
-        return "Download paused"
+        return qsTr("Download paused")
     case "done":
-        return "Downloaded"
+        return qsTr("Downloaded")
     default:
-        return "Download failed"
+        return qsTr("Download failed")
     }
 }

@@ -225,6 +225,27 @@ TestCase {
         compare(libraryRow.currentIndex, 0)
     }
 
+    function test_retryKeepsFocusAndSpace() {
+        libraryRow.model = []
+        libraryRow.reserveWhenEmpty = true
+        libraryRow.loading = true
+        libraryRow.headerAction = () => ++testCase.headerActivations
+        libraryRow.headerActionText = "Could not load. Try again"
+        verify(waitForPolish(libraryRow.Window.window))
+        const height = libraryRow.height
+        verify(libraryRow.focusList())
+        libraryRow.activate()
+        compare(headerActivations, 1)
+        libraryRow.model = initialModel
+        libraryRow.headerAction = null
+        libraryRow.loading = false
+        verify(waitForPolish(libraryRow.Window.window))
+        compare(libraryRow.height, height)
+        verify(libraryRow.activeFocus && libraryRow.Window.window.activeFocusItem.visible)
+        libraryRow.activate()
+        compare(headerActivations, 1)
+    }
+
     function test_emptyRowKeepsHiddenManagementAccessible() {
         const original = libraryRow.model
         libraryRow.headerAction = () => {

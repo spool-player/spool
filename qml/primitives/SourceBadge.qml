@@ -49,6 +49,7 @@ OverlayPill {
             id: label
             anchors.verticalCenter: parent.verticalCenter
             visible: root.labelFits
+            Accessible.ignored: !root.visible || !visible
             width: Math.min(Math.ceil(implicitWidth), root.labelMaxWidth)
             text: root.text
             color: Theme.textPrimary

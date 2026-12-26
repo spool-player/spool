@@ -614,7 +614,7 @@ public:
     {
         return true;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool, bool, StreamChoice) override
     {
         co_return PlaybackSession {};
     }
@@ -743,7 +743,13 @@ SPOOL_TEST_MAIN("play-queue-controller")
         second.id = "two";
         second.episodeNumber = 2;
         require(album.playNow(first) && !album.albumInOrder(), "one song uses track gain");
+        require(!album.hasMultipleMusicTracks(), "one song keeps seek controls");
+        auto book = second;
+        book.itemType = "AudioBook";
+        require(
+            album.playNow({ first, book }, 0) && !album.hasMultipleMusicTracks(), "a book is not a second music track");
         require(album.playNow({ first, second }, 0) && album.albumInOrder(), "one ordered album");
+        require(album.hasMultipleMusicTracks(), "two songs get track controls");
         album.setShuffled(true);
         require(!album.albumInOrder(), "shuffled album uses track gain");
         album.setShuffled(false);

@@ -22,6 +22,7 @@ struct PlayAttempt {
     enum class Asker {
         Viewer, // a press of Play, on a page they are looking at
         Queue, // the queue moved on, or a stream that broke is started again
+        Channel, // a step to another channel; the next press steps on
         Device, // another device's command, or a launch
         Group, // the group moved to another title
     };
@@ -30,6 +31,7 @@ struct PlayAttempt {
         Grouping, // the group has been given the title and starts it for all
         Starting, // the server is asked for the stream
         Opening, // the player has it, and shows its own progress
+        Playing, // first picture arrived; kept so a broken stream explains itself
         SigningIn, // refused; goes on once its account is signed in again
     };
     // nullopt never leaves this device. A viewer's start keeps even the local
@@ -53,6 +55,7 @@ struct PlayAttempt {
     bool container = false;
     bool fromStart = false;
     bool local = false; // never sent to a selected device
+    bool remoteList = false; // a new list, not a step sent by the same device
     bool muted = false;
     bool autoAdvance = false; // nobody opened this item; the queue went on to it
     bool afterEnd = false; // and by itself, as the one before it was over
@@ -61,18 +64,24 @@ struct PlayAttempt {
     std::optional<SeriesTrackPreferences> tracks = {}; // picked on another copy
     SeriesTrackScope series = {}; // whose remembered tracks count otherwise
     std::vector<Refusal> refusals = {}; // the copies that refused so far
-    std::function<void()> run = {}; // the first step; asks for exactly this again
+    std::function<void()> run = {}; // the first step; asks for exactly this again, if anything can
 
     // Set as it goes.
     Stage stage = Stage::LookingUp;
     bool grouped = false; // the group has it, or will; over with the group
+    bool rejoining = false; // it had played, and is on its way back
     Destination destination = {};
     QString playedId = {}; // the item that plays for it, usually the same
     std::optional<qint64> startTicks = {}; // `position` within that item
 
     bool starting() const
     {
-        return stage != Stage::SigningIn;
+        return stage != Stage::SigningIn && stage != Stage::Playing;
+    }
+    // Asked for on this screen, and nothing seen of it yet.
+    bool justPressed() const
+    {
+        return asker == Asker::Viewer && stage != Stage::Playing && !rejoining;
     }
     // What plays now is not yet the item asked for.
     bool lookingUp() const

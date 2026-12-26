@@ -351,10 +351,10 @@ namespace CredentialStore {
         ensureCredentialRoot();
         return FileBackend::save(profileId, accessToken);
     }
-    void remove(const QString& profileId)
+    bool remove(const QString& profileId)
     {
         ensureCredentialRoot();
-        FileBackend::remove(profileId);
+        return FileBackend::remove(profileId);
     }
     void clear()
     {

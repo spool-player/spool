@@ -131,6 +131,8 @@ public:
         return !id.isEmpty() && id == scoped(accountId, rawId(id));
     }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
+    // Whose remembered tracks an episode uses; invalid for anything else.
+    SeriesTrackScope seriesTrackScope(const MovieItem& item) const;
     // accountOf(), and the saved account while its source is away. Empty when
     // two of those share the digits an ID starts with.
     QString ownerOf(const QString& scopedId) const;
@@ -310,7 +312,7 @@ public:
     QCoro::Task<std::vector<MovieItem>> searchItems(QString searchTerm, int limit = 80) override;
     QCoro::Task<std::vector<MovieItem>> searchForControl(QString searchTerm, int limit, QString kind, QString sourceId);
     QCoro::Task<void> searchProgressively(
-        QString searchTerm, int limit, SearchUpdate update, bool retry = false) override;
+        QString searchTerm, int limit, SearchUpdate update, bool retry = false, QString rowKind = {}) override;
     QString searchSourceName(const QString& accountId) const override;
     QCoro::Task<std::vector<MovieItem>> fetchSearchSuggestions(int limit = 20) override;
 
@@ -354,6 +356,7 @@ signals:
     void accountChanged(const Spool::AccountTransition& change);
     void accountRemoved(const QString& accountId);
     void sourceAvailable(const QString& accountId);
+    void catalogueRead(const QString& accountId);
     void sourceStopped(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
@@ -409,7 +412,7 @@ private:
     std::vector<RankedSource> rankChoices(const QStringList& ids) const;
     QVariantList choiceRows(const QStringList& ids) const;
     QCoro::Task<void> runSearch(std::shared_ptr<SearchRun> run, QString searchTerm);
-    QCoro::Task<void> searchOne(std::shared_ptr<SearchRun> run, size_t index, QString searchTerm);
+    QCoro::Task<void> searchOne(std::shared_ptr<SearchRun> run, size_t slot, QString searchTerm, SearchTypes types);
     Provider *owner(const QString& scopedId) const;
     QVariantList baselineItemActions(const QString& itemId, const QString& itemType) const;
     QCoro::Task<QVariantList> fetchItemActions(
@@ -468,8 +471,9 @@ private:
 
     QSet<QString> m_bufferingItems;
     int m_sourceChoicesRequest = 0;
-    quint64 m_searchSerial = 0;
-    std::shared_ptr<SearchRun> m_retrySearch;
+    // The grid can open while the preview is still receiving answers.
+    quint64 m_searchSerial[2] {};
+    std::shared_ptr<SearchRun> m_retrySearch[2];
     quint64 m_controlSearchSerial = 0;
     int m_itemActionsRequest = 0;
     QString m_itemActionsAccount;

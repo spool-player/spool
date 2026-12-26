@@ -172,7 +172,7 @@ FocusScope {
         if (context)
             shell.openProviderScreen(context)
         else
-            notice = "This account's settings aren't available until it's open."
+            notice = qsTr("This account’s settings aren’t available until it’s open.")
     }
     function reconnect(entry) {
         const context = Providers.beginSetup(moduleId, entry.accounts[0].id, "reconnect")
@@ -200,9 +200,9 @@ FocusScope {
     }
     function personDescription(entry) {
         if (entry.state === "locked")
-            return "PIN needed. Open this profile to change its settings."
+            return qsTr("PIN needed. Open this profile to change its settings.")
         if (entry.state === "watching" && source.current === entry)
-            return "Watching"
+            return qsTr("Watching")
         return SourceActions.personStateLabel(entry.state)
     }
 
@@ -213,12 +213,12 @@ FocusScope {
         const options = []
         if (watching)
             options.push({
-                             label: "Always " + watching.label,
+                             label: qsTr("Always %1").arg(watching.label),
                              mode: "always",
                              account: watching.accounts.find(row => row.running).id
                          })
         options.push({
-                         label: "Ask who's watching",
+                         label: qsTr("Ask who’s watching"),
                          mode: "ask",
                          account: source.people[0].accounts[0].id
                      })
@@ -228,11 +228,11 @@ FocusScope {
         if (!source)
             return ""
         if (source.startupMode === "ask")
-            return "Ask who's watching"
+            return qsTr("Ask who’s watching")
         const pinned = source.people.find(entry => entry.accounts.some(row => row.startupDefault))
         if (source.startupMode === "always" && pinned)
-            return "Always " + pinned.label
-        return "Whoever watched last"
+            return qsTr("Always %1").arg(pinned.label)
+        return qsTr("Whoever watched last")
     }
 
     Component.onCompleted: {
@@ -274,7 +274,7 @@ FocusScope {
                     readonly property string focusKey: "back"
                     Layout.alignment: Qt.AlignTop
                     iconName: "arrow_back"
-                    accessibleName: "Back to Accounts"
+                    accessibleName: qsTr("Back to Accounts")
                     onClicked: {
                         root.focusControl(backButton)
                         Router.pop("accounts")
@@ -295,8 +295,8 @@ FocusScope {
                     AppText {
                         objectName: "detailsTitle"
                         Layout.fillWidth: true
-                        text: root.source ? root.source.title : root.installedModule ? root.installedModule.name :
-                                                                                       "Provider no longer installed"
+                        text: root.source ? root.source.title : root.installedModule ? root.installedModule.name : qsTr(
+                                                                                           "Provider no longer installed")
 
                         font.pixelSize: Metrics.titleSizePx
                         font.weight: Font.DemiBold
@@ -335,7 +335,7 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(14)
                 visible: Boolean(root.source && root.source.issues.length > 0)
-                title: "Status"
+                title: qsTr("Status")
             }
             Repeater {
                 id: issueRepeater
@@ -373,7 +373,7 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(14)
                 visible: root.showPeople
-                title: "Who's watching"
+                title: qsTr("Who’s watching")
             }
             Repeater {
                 id: personRepeater
@@ -420,7 +420,7 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(14)
                 visible: !root.source && Boolean(root.installedModule && root.installedModule.needsAccount)
-                title: "Add an account"
+                title: qsTr("Add an account")
                 valueText: "›"
                 onClicked: {
                     root.focusControl(addAccountRow)
@@ -436,7 +436,7 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(14)
                 visible: Boolean(root.source)
-                title: "Settings"
+                title: qsTr("Settings")
             }
             SettingRow {
                 id: accountSettingsRow
@@ -445,8 +445,8 @@ FocusScope {
                 Layout.fillWidth: true
                 visible: Boolean(root.account && root.account.hasSettings)
                 enabled: Boolean(root.account && root.account.running && !root.account.pending)
-                title: "Account settings"
-                description: enabled ? "" : "Open this account first"
+                title: qsTr("Account settings")
+                description: enabled ? "" : qsTr("Open this account first")
                 valueText: "›"
                 onClicked: {
                     root.focusControl(accountSettingsRow)
@@ -459,10 +459,11 @@ FocusScope {
                 readonly property string focusKey: "playback"
                 Layout.fillWidth: true
                 visible: Boolean(root.account)
-                title: "Playback settings"
+                title: qsTr("Playback settings")
                 description: {
                     const overrides = Settings.serverOverrides
-                    return root.account ? Settings.serverPlaybackSummary(root.account.id) || "Using your defaults" : ""
+                    return root.account ? Settings.serverPlaybackSummary(root.account.id) || qsTr(
+                                              "Using your defaults") : ""
                 }
                 valueText: "›"
                 onClicked: {
@@ -478,7 +479,7 @@ FocusScope {
                 readonly property string focusKey: "home"
                 Layout.fillWidth: true
                 visible: Boolean(root.account && root.account.running)
-                title: "Show on Home"
+                title: qsTr("Show on Home")
                 checked: Boolean(root.account && root.account.enabled)
                 onToggled: value => {
                     root.focusControl(homeRow)
@@ -492,7 +493,7 @@ FocusScope {
                 readonly property string focusKey: "startup"
                 Layout.fillWidth: true
                 visible: root.showStartup
-                title: "When Spool starts"
+                title: qsTr("When Spool starts")
                 valueText: root.startupText
                 onClicked: {
                     root.focusControl(startupRow)
@@ -504,6 +505,7 @@ FocusScope {
             ProviderUpdateSection {
                 id: updateSection
                 objectName: "updateSection"
+                viewport: flick
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(14)
                 moduleId: root.moduleId
@@ -516,7 +518,7 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(28)
                 visible: removeProviderRow.visible || removePersonRepeater.count > 0
-                title: "Remove"
+                title: qsTr("Remove")
             }
             Repeater {
                 id: removePersonRepeater
@@ -528,7 +530,7 @@ FocusScope {
                     readonly property string focusKey: "remove:" + modelData.key
                     Layout.fillWidth: true
                     enabled: modelData.state !== "removing" && modelData.state !== "opening"
-                    title: "Remove " + SourceActions.personName(root.source, modelData) + " from this device…"
+                    title: qsTr("Remove %1 from this device…").arg(SourceActions.personName(root.source, modelData))
                     valueTextVisible: false
                     onClicked: {
                         root.focusControl(removePersonRow)
@@ -543,7 +545,7 @@ FocusScope {
                 Layout.fillWidth: true
                 visible: Boolean(root.installedModule && root.installedModule.removable)
                 enabled: !Store.busy[root.moduleId]
-                title: "Remove " + root.providerName + " from Spool…"
+                title: qsTr("Remove %1 from Spool…").arg(root.providerName)
                 valueTextVisible: false
                 onClicked: {
                     root.focusControl(removeProviderRow)
@@ -576,7 +578,7 @@ FocusScope {
             readonly property var choices: root.startupOptions
             visible: true
             anchorItem: startupRow
-            title: "When Spool starts"
+            title: qsTr("When Spool starts")
             options: choices.map(choice => choice.label)
             currentIndex: Math.max(0, choices.findIndex(choice => choice.mode === (root.source.startupMode
                                                                                    || "always")))
@@ -603,14 +605,18 @@ FocusScope {
             readonly property bool syncAccount: typeof SettingsSync !== "undefined" && root.removingPerson
                                                 && root.removingPerson.accounts.some(account => account.id
                                                                                                 === SettingsSync.accountId)
-            title: "Remove from this device?"
-            message: root.removingModule ? SourceActions.removeProviderMessage(root.providerName, root.moduleAccounts) :
-                                           root.removingPerson ? SourceActions.removePersonMessage(root.source,
-                                                                                                   root.removingPerson)
-                                                                 + (syncAccount
-                                                                    ? " This is your settings sync account. Sync will pause until you choose another account." :
-                                                                      "") : ""
-            confirmText: "Remove"
+            title: qsTr("Remove from this device?")
+            message: {
+                if (root.removingModule)
+                    return SourceActions.removeProviderMessage(root.providerName, root.moduleAccounts)
+                if (!root.removingPerson)
+                    return ""
+                const base = SourceActions.removePersonMessage(root.source, root.removingPerson)
+                return syncAccount ? qsTr(
+                                         "%1 This is your settings sync account. Sync will pause until you choose another account.").arg(
+                                         base) : base
+            }
+            confirmText: qsTr("Remove")
             destructive: true
             onAccepted: {
                 if (root.removingModule) {

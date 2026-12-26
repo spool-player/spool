@@ -61,6 +61,7 @@ class HomeModelController final : public QObject {
     Q_PROPERTY(Spool::MovieGridModel *nextUpItems READ nextUpItems CONSTANT)
     Q_PROPERTY(Spool::HomeLibraryModel *libraries READ libraries CONSTANT)
     Q_PROPERTY(QVariantList latestLibraryRows READ latestLibraryRows NOTIFY latestLibraryRowsChanged)
+    Q_PROPERTY(QVariantMap failedRows READ failedRows NOTIFY latestLibraryRowsChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     // The providers someone turned off for Home, and whether Home is honouring
     // that right now: it shows everything when nothing that is left on can.
@@ -86,6 +87,10 @@ public:
         return &m_libraries;
     }
     QVariantList latestLibraryRows() const;
+    QVariantMap failedRows() const
+    {
+        return m_failedRows;
+    }
     bool loading() const
     {
         return m_refreshInFlight || m_librariesLoading;
@@ -190,6 +195,7 @@ private:
     bool m_librariesLoading = false;
     // Accounts missing from the last library listing; unset while one runs.
     std::optional<QSet<QString>> m_unansweredLibraryAccounts = QSet<QString> {};
+    QVariantMap m_failedRows;
     bool m_latestComplete = false;
     bool m_loaded = false;
     bool m_networkResultsPublished = false;

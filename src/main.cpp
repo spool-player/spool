@@ -1177,7 +1177,9 @@ int main(int argc, char **argv)
         const QString databasePath = Spool::persistentDataRoot() + QStringLiteral("/cache.sqlite");
         if (!database.initialize(databasePath)) {
             databaseInitFailed = true;
-            databaseInitError = QStringLiteral("Could not open the application database");
+            databaseInitError = QCoreApplication::translate("AppController",
+                "Spool couldn’t open its storage. Restart Spool; if it keeps failing, check free space and folder "
+                "permissions.");
         }
     }
 
@@ -1211,12 +1213,13 @@ int main(int argc, char **argv)
     if (providerSources != Spool::ProviderSources::Bundled)
         providers.setInstallDirectory(QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("providers")));
     providers.loadModules();
+    auto localization = std::make_unique<Spool::LocalizationManager>();
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     {
         Spool::ProviderManifest folder;
         folder.id = QStringLiteral("spool.local");
-        folder.name = QStringLiteral("This computer");
-        folder.summary = QStringLiteral("Combine selected video and music folders into a library");
+        folder.name = QCoreApplication::translate("Main", "This computer");
+        folder.summary = QCoreApplication::translate("Main", "Combine selected video and music folders into a library");
         folder.publisher = QStringLiteral("Spool");
         folder.version = QString::fromLatin1(kAppVersion);
         folder.capabilities = { QStringLiteral("search"), QStringLiteral("userState"), QStringLiteral("reporting") };
@@ -1330,10 +1333,11 @@ int main(int argc, char **argv)
                 if (account.enabled && providers.sourceRunning(account.id))
                     visible.insert(account.id);
             }
-            history->setAccounts(retained, visible, providers.accountListSaved());
+            history->setAccounts(retained, visible);
         });
     Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
-        Spool::persistentDataRoot(), QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+        *controller->watchHistory(), Spool::persistentDataRoot(),
+        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
@@ -1396,11 +1400,6 @@ int main(int argc, char **argv)
     });
     QObject::connect(controller->settings(), &Spool::SettingsController::serverOverridesChanged, &hub,
         &Spool::SourceHub::refreshPlaybackPreferences);
-    QObject::connect(&providers, &Spool::ProviderRegistry::accountsChanged, controller->settings(),
-        [&providers, settings = controller->settings()] {
-            if (providers.restored() && !providers.accountListUnreadable())
-                settings->retainServerOverrides(providers.keptAccountIds().values());
-        });
     QObject::connect(
         &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showAccountProblem);
     player->setLentFiles([&store](const QUrl& url) { return store.takeLentFile(url); });
@@ -1541,7 +1540,6 @@ int main(int argc, char **argv)
     QObject::connect(window.engine(), &QQmlEngine::warnings, &logQmlWarnings);
     QObject::connect(&window, &QQuickView::statusChanged,
         [](QQuickView::Status status) { logLine("view status changed: %d", static_cast<int>(status)); });
-    auto localization = std::make_unique<Spool::LocalizationManager>();
     localization->attachToEngine(window.engine());
     controller->settings()->attachLocalization(localization.get());
     // Start provider restoration as soon as the device identity is known,
@@ -1748,6 +1746,14 @@ int main(int argc, char **argv)
     };
     benchmarkHooks.forceColdCaches
         = [controller = controller.get()] { controller->onMemoryPressure(QStringLiteral("critical")); };
+    benchmarkHooks.setSearchQuery
+        = [controller = controller.get()](const QString& query) { controller->search()->search(query); };
+    benchmarkHooks.cardsDataReady = [controller = controller.get()] {
+        return !controller->home()->loading() && controller->home()->latestLibraryRows().size() >= 2
+            && controller->home()->resumeItems()->rowCount() > 0 && controller->browse()->items()->rowCount() >= 300
+            && !controller->browse()->loadingMore() && !controller->search()->busy()
+            && controller->search()->resultCount() > 0;
+    };
     if (auto *benchmark = Spool::RenderBenchmark::createIfRequested(
             std::move(benchmarkHooks), router.get(), &inputLatencyMonitor, &window, &app)) {
         // The shell picks its first route once accounts are restored; a walk

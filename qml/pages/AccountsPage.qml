@@ -96,7 +96,7 @@ FocusScope {
                     return
                 }
                 if (root.startupMode && Providers.startupChoicePending) {
-                    root.notice = "Now choose who's watching on the next server."
+                    root.notice = qsTr("Now choose who’s watching on the next server.")
                     return
                 }
                 root.shell.goHome()
@@ -106,7 +106,8 @@ FocusScope {
             if (entry && root.errorOf(entry).length === 0) {
                 const source = root.sourceByKey(entry.set)
                 const active = source ? source.people.find(person => person.state === "watching") : null
-                root.notice = active ? "Nothing changed. " + active.label + " is still watching." : "Nothing changed."
+                root.notice = active ? qsTr("Nothing changed. %1 is still watching.").arg(active.label) : qsTr(
+                                           "Nothing changed.")
             }
         }
     }
@@ -177,7 +178,7 @@ FocusScope {
         if (context)
             shell.openProviderScreen(context)
         else
-            notice = "This account's settings aren't available until it's open."
+            notice = qsTr("This account’s settings aren’t available until it’s open.")
     }
 
     function addTo(source) {
@@ -500,7 +501,7 @@ FocusScope {
         if (cancelPending())
             return true
         if (startupMode && Providers.startupChoicePending) {
-            notice = "Choose a profile before opening Home."
+            notice = qsTr("Choose a profile before opening Home.")
             focusInitial()
             return true
         }
@@ -564,7 +565,7 @@ FocusScope {
         const account = onboardingPerson ? onboardingPerson.accounts.find(row => row.running && row.enabled) : null
         if (mode.length > 0 && (!account || !Providers.setStartupChoice(account.id, mode))) {
             onboardingAsked = false
-            notice = "Choose an available profile before setting its startup preference."
+            notice = qsTr("Choose an available profile before setting its startup preference.")
             return
         }
         Providers.finishOnboarding(onboardingId)
@@ -601,7 +602,8 @@ FocusScope {
                 objectName: "accountsTitle"
                 Layout.fillWidth: true
                 Layout.topMargin: Metrics.scaled(8)
-                text: root.onboardingId.length > 0 ? "Signing in…" : root.startupMode ? "Who's watching?" : "Accounts"
+                text: root.onboardingId.length > 0 ? qsTr("Signing in…") : root.startupMode ? qsTr("Who’s watching?") :
+                                                                                              qsTr("Accounts")
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
                 horizontalAlignment: Text.AlignHCenter
@@ -612,10 +614,10 @@ FocusScope {
             AppText {
                 Layout.fillWidth: true
                 visible: text.length > 0
-                text: root.onboardingId.length > 0 ? "Your library opens as soon as the server answers." :
-                                                     root.startupMode
-                                                     ? "Choose a profile for each server that asks. Other servers are already open." :
-                                                       ""
+                text: root.onboardingId.length > 0 ? qsTr("Your library opens as soon as the server answers.") :
+                                                     root.startupMode ? qsTr(
+                                                                            "Choose a profile for each server that asks. Other servers are already open.") :
+                                                                        ""
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 color: Theme.textSecondary
@@ -641,7 +643,7 @@ FocusScope {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.maximumWidth: content.width
                     kind: "secondary"
-                    text: "Remove " + modelData.label + "…"
+                    text: qsTr("Remove %1…").arg(modelData.label)
                     onActiveFocusChanged: if (activeFocus)
                                               root.lastFocus = focusKey
                     onClicked: root.removingPerson = {
@@ -696,7 +698,7 @@ FocusScope {
                 Layout.topMargin: Metrics.scaled(6)
                 kind: "secondary"
                 iconName: "add"
-                text: "Add an account"
+                text: qsTr("Add an account")
                 onClicked: root.shell.pushRoute("addProvider")
             }
         }
@@ -752,13 +754,16 @@ FocusScope {
         z: 210
         sourceComponent: ConfirmationDialog {
             readonly property var source: root.sourceByKey(root.onboardingPerson.set)
-            title: "When Spool starts"
-            message: "Use " + root.onboardingPerson.label + (source && source.title !== root.onboardingPerson.label
-                                                             ? " on " + source.title : "")
-                     + " every time, or choose a profile at startup? You can change this here later."
-            cancelText: "Not now"
-            alternativeText: "Choose a profile at startup"
-            confirmText: "Always use " + root.onboardingPerson.label
+            title: qsTr("When Spool starts")
+            message: source && source.title !== root.onboardingPerson.label ? qsTr(
+                                                                                  "Use %1 on %2 every time, or choose a profile at startup? You can change this here later.").arg(
+                                                                                  root.onboardingPerson.label).arg(
+                                                                                  source.title) : qsTr(
+                                                                                  "Use %1 every time, or choose a profile at startup? You can change this here later.").arg(
+                                                                                  root.onboardingPerson.label)
+            cancelText: qsTr("Not now")
+            alternativeText: qsTr("Choose a profile at startup")
+            confirmText: qsTr("Always use %1").arg(root.onboardingPerson.label)
             focusConfirm: true
             onAccepted: root.answerOnboarding("always")
             onAlternativeChosen: root.answerOnboarding("ask")
@@ -777,15 +782,17 @@ FocusScope {
                                                               ? root.removingPerson.accounts : []
             readonly property bool syncAccount: typeof SettingsSync !== "undefined" && rows.some(account => account.id
                                                                                                             === SettingsSync.accountId)
-            title: "Remove from this device?"
-            message: (root.removingSource ? SourceActions.removeSourceMessage(root.removingSource) :
-                                            root.removingPerson ? SourceActions.removePersonMessage(root.sourceByKey(
-                                                                                                        root.removingPerson.set),
-                                                                                                    root.removingPerson) :
-                                                                  "") + (syncAccount
-                                                                         ? " This is your settings sync account. Sync will pause until you choose another account." :
-                                                                           "")
-            confirmText: "Remove"
+            title: qsTr("Remove from this device?")
+            message: {
+                const base = root.removingSource ? SourceActions.removeSourceMessage(root.removingSource) :
+                                                   root.removingPerson ? SourceActions.removePersonMessage(
+                                                                             root.sourceByKey(root.removingPerson.set),
+                                                                             root.removingPerson) : ""
+                return syncAccount ? qsTr(
+                                         "%1 This is your settings sync account. Sync will pause until you choose another account.").arg(
+                                         base) : base
+            }
+            confirmText: qsTr("Remove")
             destructive: true
             onAccepted: {
                 for (const account of rows)

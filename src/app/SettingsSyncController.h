@@ -1,6 +1,8 @@
 #pragma once
 
+#include "../cache/DatabaseManager.h"
 #include "../common/RequestGeneration.h"
+#include "../common/SavedChanges.h"
 #include "AudioLibrarySync.h"
 #include "SettingsSyncDocument.h"
 
@@ -151,14 +153,16 @@ private:
         quint64 generation = 0;
     };
     bool current(Token token) const;
-    bool accountActive() const;
+    bool accountActive(bool allowRetry = false) const;
     bool keyEnabled(const QString& key, const QVariant& value) const;
     bool valueSupported(const QString& key, const QVariant& value) const;
     static bool retainDocumentKey(const QString& key);
     QString backend(const QString& key) const;
     quint64 keyGeneration(const QString& key) const;
     QVariantMap serializedLedger() const;
-    QVariantMap serializedControls() const;
+    QVariantMap controlValues() const;
+    QVariantMap serializedControls();
+    SettingChanges controlChanges() const;
     void restoreLedger(const QString& serialized);
     void resetKey(const QString& key);
     void invalidate();
@@ -245,6 +249,10 @@ private:
     QString m_nativeProblem;
     QString m_storageProblem;
     QVariantMap m_overrides;
+    // As read or last saved here.
+    QVariantMap m_savedControls;
+    SavedChanges::Object m_savedOverrides;
+    SavedChanges::Object m_savedRecovery;
     QVariantMap m_keys;
     // Only observed account entries belong here. Pending local stamps live
     // with their intents so a pause cannot hide the last account clock.

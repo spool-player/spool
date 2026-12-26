@@ -28,7 +28,7 @@ export type SetupContext = {
  * the manifest's `optionalCapabilities` may be newer than the running host:
  * offer only names present in `host.capabilities`.
  */
-export type Capability = 'search' | 'userState' | 'reporting' | 'segments' | 'groupPlayback'
+export type Capability = 'search' | 'searchItemTypes' | 'userState' | 'reporting' | 'segments' | 'groupPlayback'
     | 'remoteControl' | 'streamQuality' | 'trickplay' | 'speedTest' | 'downloads' | 'downloadTranscode'
     | 'discovery' | 'artworkOwners' | 'suggestions' | 'playbackPreferences' | 'settingsStorage'
     | 'itemActions' | 'collectionEditing' | 'playbackQueueReporting' | 'remoteTargets' | 'httpMetadata'
@@ -151,7 +151,11 @@ export interface OperationHost extends ProviderHost {
  */
 export type CreateSource = (configuration: Record<string, Value>, host: SourceHost) => Source;
 
-/** Throw `new Error('code')` with a short snake_case code; Spool shows no provider text. `http_401` marks the account as needing sign-in. */
+/** Throw `new Error('code')` with a short snake_case code; Spool shows no provider text.
+ * Reserved codes: `auth_required`, `forbidden`, `not_found`, `conflict`, `rate_limited`,
+ * `unavailable`, `timeout`, `unsupported`, `invalid_request`, `cancelled`, and `http_NNN`.
+ * Any other snake_case code is legal and classified as `Other`.
+ */
 export type Operation<A, R> = (args: A, host: OperationHost) => R | Promise<R>;
 
 export interface Page { items: Item[]; cursor: string | null; total?: number | null; exhausted: boolean;
@@ -310,6 +314,10 @@ export interface PlaybackContext {
 export interface Resolved {
     url: string; headers?: Record<string, string>; variantId: string; playSessionId?: string;
     playMethod?: 'DirectPlay' | 'DirectStream' | 'Transcode'; container?: string;
+    /** Why DirectStream or Transcode was chosen, most important first. Omit when unknown.
+     *  videoCodec, audioCodec, container, bitrateLimit, resolution, subtitlesBurnedIn,
+     *  audioChannels, hdrFormat or other. Never include server text or URLs. */
+    conversionReasons?: string[];
     /** Music gains in dB to reach the server reference (default -18 LUFS).
      * Peaks are linear, 1.0 is full scale. Omit unknown values. Spool uses
      * these for audio items when volume levelling is enabled. */
@@ -328,7 +336,12 @@ export interface Resolved {
     /** The representation actually resolved (not a quality ceiling). DirectPlay may repeat source;
      * remux/transcode must not assume the original's size. Omit what is unknown; bitrate 0 is unknown. */
     delivery?: { bitrate?: number; sizeBytes?: number | string; runtimeTicks?: number | string };
+    /** The source's tracks, also when a converted stream carries only some of them: Spool offers the others and
+     *  resolves again when one is chosen. A subtitle the server would draw into the picture is not `external`. */
     streams?: Stream[]; segments?: Segment[];
+    /** What the server says it put in a converted stream: its audio track, and the subtitle it carries or draws into
+     *  the picture (-1: none). Absent: the server does not say, so Spool claims nothing. */
+    audioStreamIndex?: number; subtitleStreamIndex?: number;
     /** An unending live stream: Spool shows no duration, keeps no resume point or watched state,
      *  and seeks only within what the stream itself allows. Close server sessions on `report` stop. */
     live?: boolean;
@@ -515,7 +528,9 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     browse?: Operation<PageArgs & { parentId?: string; collectionType?: string; recursive?: boolean; genre?: string;
         studio?: string; sortBy?: SortBy; sortOrder?: 'Ascending' | 'Descending'; filters?: BrowseFilters }, Page>;
     items?: Operation<PageArgs & { ids: string[] }, Page>;
-    search?: Operation<PageArgs & { query: string }, Page>;
+    /** With searchItemTypes, restrict to includeItemTypes then omit excludeItemTypes.
+     *  Use Item.type names. A search can request up to 301 matches including one overflow check. */
+    search?: Operation<PageArgs & { query: string; includeItemTypes?: string[]; excludeItemTypes?: string[] }, Page>;
     /** Omit preview-only metadata fields/prefetch when videoPreviews is false. */
     details?: Operation<{ itemId: string; videoPreviews: boolean }, { item: Item }>;
     seasons?: Operation<PageArgs & { seriesId: string }, Page>;
@@ -545,7 +560,10 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
         { genres?: string[]; years?: number[]; officialRatings?: string[]; tags?: string[]; supported?: string[] }>;
 
     /** itemType is the item's own type, such as TvChannel. */
-    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean }, Resolved | PickRequest | Unavailable>;
+    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean;
+        /** The tracks the viewer wants, numbered like `Stream.index` and `report`; -1 is subtitles Off. Absent: no
+         *  choice yet. A provider whose server builds the stream asks it for these. See "Chosen tracks" in README.md. */
+        audioStreamIndex?: number; subtitleStreamIndex?: number }, Resolved | PickRequest | Unavailable>;
     /** Capability downloads; downloadTranscode additionally allows mode=transcoded.
      * Negotiate only; native code streams the finite file without buffering it.
      * A PickRequest repeats this call with picker answers merged into the arguments.
@@ -594,9 +612,10 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     progress?: Operation<{ itemId: string; positionTicks: string }, {}>;
     /** Capability `userState`. Plays the server did not see: oldest first, at most 50. Give one result per
      *  play, in order. 'superseded': the server holds something newer for the item, which must stay.
-     *  'rejected': it will never take this one. Throw when it may work later. After a throw or a lost answer
-     *  the same plays come again: one with an `itemId` and `deviceAt` you have recorded must not count twice. */
-    pastPlays?: Operation<{ plays: PastPlay[] }, { results: ('applied' | 'superseded' | 'rejected')[] }>;
+     *  'rejected': it will never take this one. 'later': try this play again. The other results still count.
+     *  If you throw or time out, Spool keeps this batch and offers the next one. Even after a lost answer,
+     *  a play whose `itemId` and `deviceAt` you have recorded must not count twice. */
+    pastPlays?: Operation<{ plays: PastPlay[] }, { results: ('applied' | 'superseded' | 'rejected' | 'later')[] }>;
 
     /** Manifest `actions` are run here; `pick` shows the picker, then runs again with its result merged in. */
     runItemAction?: Operation<{ action: string; itemId: string; itemType: string; [choice: string]: Value },

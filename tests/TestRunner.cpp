@@ -2,6 +2,7 @@
 #include "TestMain.h"
 #if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
 #include "common/OpenSslProviderPin.h"
+#include <QSqlDatabase>
 #endif
 
 #include <QCoreApplication>
@@ -613,6 +614,17 @@ int runBatch(const char *program, const QString& selectors, const QString& direc
 #ifndef SPOOL_MOBILE_TEST_BUNDLE
 int supervise(QCoreApplication& app)
 {
+#ifndef SPOOL_DEVICE_JOURNEY_ONLY
+    // Check the actual plugin before scheduling children. A plugin can
+    // advertise QSQLITE yet fail to load against the shell's Qt.
+    const auto probe = QStringLiteral("sqlite-probe");
+    const bool available = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), probe).isValid();
+    QSqlDatabase::removeDatabase(probe);
+    if (!available) {
+        std::cerr << "Qt cannot load its SQLite driver (QSQLITE), so Spool tests cannot run.\n";
+        return 2;
+    }
+#endif
     const QStringList arguments = app.arguments();
     const auto option = [&arguments](const QString& name, const QString& fallback) {
         const int index = arguments.indexOf(name);

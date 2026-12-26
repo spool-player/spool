@@ -3,6 +3,9 @@
 #include "../common/ByteSize.h"
 #include "StreamQualityControl.h"
 
+#include <QCoreApplication>
+
+#include <QCoreApplication>
 #include <algorithm>
 #include <cmath>
 #include <tuple>
@@ -122,15 +125,16 @@ QString problem(const SourceCandidate& candidate)
 {
     switch (severity(candidate)) {
     case 5:
-        return QStringLiteral("Nothing to play from here");
+        return QCoreApplication::translate("SourceRanking", "Nothing to play from here");
     case 4:
         return QStringLiteral("Offline");
     case 3:
-        return QStringLiteral("This device can't play %1").arg(codecName(candidate.videoCodec));
+        return QCoreApplication::translate("SourceRanking", "This device can’t play %1")
+            .arg(codecName(candidate.videoCodec));
     case 2:
-        return QStringLiteral("Buffered a lot just now");
+        return QCoreApplication::translate("SourceRanking", "Buffered a lot just now");
     case 1:
-        return QStringLiteral("May buffer: %1, link ~%2")
+        return QCoreApplication::translate("SourceRanking", "May buffer: %1, link ~%2")
             .arg(StreamQualityControl::formatBitrate(candidate.bitrate),
                 StreamQualityControl::formatBitrate(candidate.linkBitrate));
     default:

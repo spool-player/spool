@@ -257,6 +257,8 @@ TestCase {
         const empty = findChild(page, "liveTvEmpty")
         verify(placeholder && retry && empty)
         verify(placeholder.visible)
+        verify(page.loadErrorText.length > 0)
+        compare(placeholder.detail, page.loadErrorText)
         verify(!empty.visible)
         tryVerify(() => retry.activeFocus)
         const before = liveTv.refreshCalls
@@ -737,7 +739,7 @@ TestCase {
         tryVerify(() => status.visible)
         compare(status.text, title.text)
         source.guide.setProperty(0, "failed", true)
-        tryCompare(title, "text", "Couldn't load guide", 1000)
+        tryCompare(title, "text", "Couldn’t load guide", 1000)
         source.guide.set(0, {
                              loaded: true,
                              failed: false
@@ -820,5 +822,87 @@ TestCase {
             page.destroy()
             wait(0)
         }
+    }
+
+    function test_selectedProgrammeProgressClearsTimeText() {
+        for (const size of [
+                 {
+                     width: 400,
+                     height: 920,
+                     touch: false
+                 },
+                 {
+                     width: 850,
+                     height: 760,
+                     touch: false
+                 },
+                 {
+                     width: 1280,
+                     height: 800,
+                     touch: false
+                 },
+                 {
+                     width: 1920,
+                     height: 1080,
+                     touch: false
+                 }
+             ]) {
+            openGuide(size)
+            ThemeModule.Metrics.keyboardFocusActive = true
+            page.focusEntry()
+            verify(waitForPolish(page.Window.window))
+            const bars = findAllByObjectName(page, "programmeElapsed", [])
+            const focusedBar = bars.find(bar => bar.visible && bar.parent && bar.color === ThemeModule.Theme.accentText)
+            verify(focusedBar, "focused on-now programme bar visible at " + size.width + "x" + size.height)
+            const cell = focusedBar.parent
+            const copy = findChild(cell, "guideCellCopy")
+            verify(copy && copy.visible && copy.children.length >= 2)
+            const timeLabel = copy.children[1]
+            const copyBottom = copy.mapToItem(cell, 0, copy.height).y
+            const timeBottom = timeLabel.mapToItem(cell, 0, timeLabel.height).y
+            verify(copyBottom <= focusedBar.y, "programme copy box overlaps progress bar at " + size.width + "x"
+                   + size.height + " (copyBottom=" + copyBottom + ", barTop=" + focusedBar.y + ")")
+            verify(timeBottom <= focusedBar.y, "time text overlaps progress bar at " + size.width + "x" + size.height
+                   + " (timeBottom=" + timeBottom + ", barTop=" + focusedBar.y + ")")
+            verify(copy.implicitHeight <= copy.height + 1, "programme copy clipped at " + size.width + "x"
+                   + size.height + " (implicitHeight=" + copy.implicitHeight + ", height=" + copy.height + ")")
+            page.destroy()
+            wait(0)
+        }
+    }
+
+    function test_openPhoneShowsTwoColumnsOfChannels() {
+        const size = {
+            width: 850,
+            height: 760,
+            touch: false
+        }
+        openGuide(size)
+        const list = findChild(page, "liveTvChannelList")
+        page.tab = "channels"
+        const second = () => list.itemAtIndex(1)
+        tryVerify(() => second() && second().x === 0 && second().y > 0, 5000, "a desktop keeps one column")
+        size.touch = true
+        Screens.applySize(ThemeModule.Metrics, size)
+        tryVerify(() => second() && second().x > page.width / 3 && second().y === list.itemAtIndex(0).y)
+        const edge = second().mapToItem(page, second().width, 0).x
+        verify(Math.abs(edge - (page.width - ThemeModule.Metrics.pageMarginPx)) <= 2,
+               "the right column ends with the page")
+
+        ThemeModule.Metrics.keyboardFocusActive = true
+        page.focusEntry()
+        compare(list.currentIndex, 0)
+        press(Qt.Key_Right)
+        press(Qt.Key_Right)
+        compare(list.currentIndex, 1, "Right stays in its row")
+        press(Qt.Key_Down)
+        compare(list.currentIndex, 3)
+        press(Qt.Key_Left)
+        press(Qt.Key_Left)
+        compare(list.currentIndex, 2, "Left stays in its row")
+        press(Qt.Key_Right)
+        press(Qt.Key_Up)
+        press(Qt.Key_Up)
+        verify(findChild(page, "liveTvChannelsTab").activeFocus)
     }
 }

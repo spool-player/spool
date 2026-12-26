@@ -97,6 +97,15 @@ closes the server's live stream on stop. A host that does not know `liveTv`
 refuses a package declaring it (store update or sideload) while validating,
 before anything is written, and keeps the installed or bundled version.
 
+`resolvePlayback` carries a `StreamChoice`: the tracks the viewer chose, or that the
+series remembers, or else the subtitle the film marks. mpv can only select what is in the stream, so for a converted
+one (`PlaybackSession::converted()`) `PlaybackTrackParser::addSourceStreams` lists
+the source's tracks and marks those the server left out. A choice that needs
+another stream, or comes before the film has loaded, waits in one place,
+`PlayerController::awaitedTracks`. `AppController::resolveWithTracks` compares every
+answer with it before playing, and `settleAwaitedTrack` ends it once the new
+stream's tracks are known. Only then does the series remember it.
+
 `DownloadSource` negotiates original or finite server-transcoded media independently
 of playback `resolve` and reporting. Manifest `downloads` and `downloadTranscode`
 capabilities gate choices per owning account; the latter is not inferred from
@@ -810,7 +819,8 @@ confirmation; destructive provider action pickers also start on Cancel.
 “Allow remote control” preference. The chooser lists This device first and
 loads enabled accounts progressively. Selecting a peer never starts or transfers
 media. Transfer is explicit; failed remote starts leave the local queue intact.
-Incoming commands, SyncPlay, automatic local advancement and CLI `--play` stay local.
+Incoming commands, Watch together, automatic local advancement and CLI
+`--play` stay local.
 
 Only the selected peer is polled: one second while controls are visible, three
 seconds while attached but hidden, never while suspended. Queue pages are read

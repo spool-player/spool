@@ -135,7 +135,7 @@ FocusScope {
 
                 AppText {
                     Layout.fillWidth: true
-                    text: root.person.name || "Person"
+                    text: root.person.name || qsTr("Person")
                     font.pixelSize: Math.min(Metrics.scaled(46), Metrics.titleSizePx + Metrics.scaled(8))
                     font.weight: Font.DemiBold
                     maximumLineCount: 2
@@ -155,8 +155,8 @@ FocusScope {
             width: rows.width
             height: rows.height
             visible: root.sections.length === 0 && !Content.personItemsBusy
-            title: "No items"
-            detail: "No matching credits in your libraries."
+            title: qsTr("No items")
+            detail: qsTr("Nothing from this person in your libraries.")
         }
     }
 }

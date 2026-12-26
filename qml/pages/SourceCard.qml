@@ -75,8 +75,10 @@ ColumnLayout {
         Accessible.role: Accessible.Button
         Accessible.name: [root.source.title, root.status.text, root.primary.label].join(", ")
         Accessible.description: [root.source.subtitle].concat(root.issues.map(issue => issue.summary)).concat(
-            [Metrics.coarsePointer ? "Hold for more" : "Press Menu or hold for more"]).filter(part => part.length
-                                                                                                      > 0).join(". ")
+            [Metrics.coarsePointer ? qsTr("Hold for more") : qsTr("Press Menu or hold for more")]).filter(part
+                                                                                                          => part.length
+                                                                                                             > 0).join(
+            ". ")
         Accessible.focusable: true
         Accessible.focused: activeFocus
         Accessible.onPressAction: root.primaryRequested()
@@ -143,7 +145,7 @@ ColumnLayout {
                         // Ends against the primary button's fixed slot, so every
                         // card's status ends at the same x.
                         StatusLabel {
-                            visible: !root.compact
+                            visible: !root.compact && !Metrics.mobileLayout
                             status: root.status
                             textName: visible ? "sourceStatus:" + root.source.key : ""
                             Layout.fillWidth: false
@@ -160,8 +162,9 @@ ColumnLayout {
                         maximumLineCount: 1
                         Accessible.ignored: true
                     }
+                    // Beside the title it would sit on the fold of an open phone.
                     StatusLabel {
-                        visible: root.compact
+                        visible: root.compact || Metrics.mobileLayout
                         status: root.status
                         textName: visible ? "sourceStatus:" + root.source.key : ""
                         Layout.fillWidth: true
@@ -200,7 +203,7 @@ ColumnLayout {
                     readonly property string focusKey: "more:" + root.source.key
                     Layout.alignment: root.compact ? Qt.AlignTop : Qt.AlignVCenter
                     iconName: "more_vert"
-                    accessibleName: "More for " + root.source.title
+                    accessibleName: qsTr("More for %1").arg(root.source.title)
                     onActiveFocusChanged: if (activeFocus)
                                               root.stopFocused(moreButton)
                     onClicked: root.moreRequested(moreButton)
@@ -283,7 +286,7 @@ ColumnLayout {
                 providerId: root.source.moduleId
                 providerName: root.source.providerName
                 providerIcon: root.source.iconUrl
-                detail: modelData.state === "watching" && root.source.current === modelData ? "Watching" :
+                detail: modelData.state === "watching" && root.source.current === modelData ? qsTr("Watching") :
                                                                                               SourceActions.personStateLabel(
                                                                                                   modelData.state)
                 detailColor: modelData.state === "failed" || modelData.state === "signIn" ? Theme.errorText :
@@ -326,7 +329,7 @@ ColumnLayout {
                                             56)
 
             focused: activeFocus && Metrics.keyboardFocusActive
-            username: "Add a profile"
+            username: qsTr("Add a profile")
             onActiveFocusChanged: if (activeFocus)
                                       root.stopFocused(addTile)
             onAccepted: {

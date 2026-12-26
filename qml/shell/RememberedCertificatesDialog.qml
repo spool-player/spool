@@ -73,14 +73,14 @@ FocusScope {
 
             AppText {
                 Layout.fillWidth: true
-                text: "Remembered Certificates"
+                text: qsTr("Remembered certificates")
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
             }
 
             AppText {
                 Layout.fillWidth: true
-                text: "These fingerprints are trusted only for the exact server and port shown."
+                text: qsTr("These fingerprints are trusted only for the exact server and port shown.")
                 color: Theme.textSecondary
                 wrapMode: Text.Wrap
             }
@@ -128,7 +128,7 @@ FocusScope {
                         }
                         AppText {
                             Layout.fillWidth: true
-                            text: "Issuer: " + String(modelData.issuer || "Not provided")
+                            text: qsTr("Issuer: %1").arg(String(modelData.issuer || qsTr("Not provided")))
                             color: Theme.textSecondary
                             wrapMode: Text.Wrap
                         }
@@ -138,7 +138,7 @@ FocusScope {
                 AppText {
                     anchors.centerIn: parent
                     visible: certificates.count === 0
-                    text: "No certificates are remembered."
+                    text: qsTr("No certificates are remembered.")
                     color: Theme.textSecondary
                 }
 
@@ -155,12 +155,12 @@ FocusScope {
                 }
                 ActionButton {
                     id: closeButton
-                    text: "Close"
+                    text: qsTr("Close")
                     onClicked: root.dismissed()
                 }
                 ActionButton {
                     id: forgetButton
-                    text: "Forget Selected"
+                    text: qsTr("Forget selected")
                     kind: "danger"
                     enabled: certificates.count > 0
                     onClicked: {

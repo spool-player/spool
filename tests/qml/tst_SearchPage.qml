@@ -16,6 +16,7 @@ TestCase {
     property var field
     QtObject {
         id: sources
+        property bool multipleSources: true
         property var origins: ({})
         property var alternates: ({})
         function originOf(itemId) {
@@ -98,7 +99,43 @@ TestCase {
         compare(requestSpy.count, 0)
         verify(!Search.busy)
         compare(Search.resultCount, 0)
-        verify(Utils.text(page, "Type a title or a name. One character needs Search on the keyboard."))
+        verify(Utils.text(page, "Type at least 2 characters, or press Enter"))
+        keyClick("b")
+        verify(!Utils.text(page, "Type at least 2 characters, or press Enter"))
+    }
+
+    function test_clearButton_data() {
+        return [
+                    {
+                        tag: "keyboard",
+                        entersField: true
+                    },
+                    {
+                        tag: "remote",
+                        entersField: false
+                    }
+                ]
+    }
+    function test_clearButton(data) {
+        const button = findChild(field, "fieldTrailingButton")
+        verify(!button.visible)
+        typeQuery("ab")
+        verify(button.visible)
+        ThemeModule.Theme.textEntryFollowsFocus = data.entersField
+        if (!data.entersField)
+            field.focusRow()
+        keyClick(Qt.Key_Right)
+        tryCompare(button, "activeFocus", true)
+        keyClick(Qt.Key_Left)
+        tryVerify(() => data.entersField ? field.editing : field.activeFocus)
+        keyClick(Qt.Key_Right)
+        tryCompare(button, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+        compare(field.text, "")
+        compare(Search.query, "")
+        verify(!button.visible)
+        compare(field.editing, data.entersField)
+        verify(field.activeFocus || field.editing)
     }
 
     function test_oneCharacterEnter() {
@@ -117,10 +154,10 @@ TestCase {
         compare(requestSpy.signalArguments[0][0], "matrix")
         verify(Search.busy)
         verify(Utils.find(page, item => item.running === true && item.visible))
-        verify(!Utils.text(page, "No Results"))
+        verify(!Utils.text(page, "No matches. Try fewer words or another spelling."))
         verify(SurfaceFixture.finishSearch("matrix", "empty"))
         tryVerify(() => !Search.busy)
-        tryVerify(() => Utils.text(page, "No Results") !== null)
+        tryVerify(() => Utils.text(page, "No matches. Try fewer words or another spelling.") !== null)
     }
 
     function test_enterSubmitsBeforeDebounce() {
@@ -133,7 +170,7 @@ TestCase {
         tryCompare(Search, "resultCount", 4)
         tryVerify(() => !Search.busy)
         compare(requestSpy.count, 1)
-        verify(!Utils.text(page, "No Results"))
+        verify(!Utils.text(page, "No matches. Try fewer words or another spelling."))
         tryVerify(() => Utils.text(page, "film Movie") !== null)
         verify(Utils.text(page, "Movies"))
         compare(Search.movieResults.get(0).title, "film Movie")
@@ -145,13 +182,13 @@ TestCase {
     function test_partialFailureRemote() {
         start("partial")
         verify(SurfaceFixture.finishSearch("partial"))
-        tryVerify(() => Utils.text(page, "No answer from Living Room. Showing results from your other sources.")
+        tryVerify(() => Utils.text(page, "No answer from Living Room. Showing results from your other accounts.")
                         !== null)
         tryVerify(() => Utils.text(page, "partial Movie") !== null)
         verify(page.routeKey(Qt.Key_Down, "press", false))
         verify(page.retryButton.activeFocus)
         compare(page.retryButton.Accessible.description,
-                "No answer from Living Room. Showing results from your other sources.")
+                "No answer from Living Room. Showing results from your other accounts.")
         verify(page.routeKey(Qt.Key_Down, "press", false))
         tryVerify(() => page.results.activeFocus)
         verify(page.routeKey(Qt.Key_Up, "press", false))
@@ -175,7 +212,7 @@ TestCase {
         ThemeModule.Theme.textEntryFollowsFocus = false
         start("expired")
         verify(SurfaceFixture.finishSearch("expired"))
-        tryVerify(() => Utils.text(page, "Sign in again to Living Room. Showing results from your other sources.")
+        tryVerify(() => Utils.text(page, "Sign in again to Living Room. Showing results from your other accounts.")
                         !== null)
         verify(page.routeKey(Qt.Key_Down, "press", false))
         verify(page.routeKey(Qt.Key_Right, "press", false))
@@ -195,28 +232,43 @@ TestCase {
         SurfaceFixture.useSearchHub("clipped")
         Search.search("Pilot")
         tryVerify(() => !Search.busy)
-        const badge = page.rowBadge("episodes", Search.episodeResults)
-        verify(badge)
-        compare(badge.iconUrl, "")
-        compare(badge.text, "Showing the first 80")
+        tryVerify(() => !!Utils.text(page, "Showing the first 80"))
         SurfaceFixture.useSearchHub("limit")
         Search.search("Pilot")
         tryVerify(() => !Search.busy)
-        tryVerify(() => Utils.text(page, "Some films, series or people from Study may be missing.") !== null)
+        compare(Search.limitNotice, "Other kinds of results from Study may be missing.")
+    }
+
+    function test_editRemovesSeeAllBeforeDebounce() {
+        SurfaceFixture.useSearchHub("seeAll")
+        Search.search("Pilot")
+        tryVerify(() => !Search.busy && !!findChild(page, "mediaRowSeeAllCard"))
+        keyClick("s")
+        compare(Search.query, "Pilots")
+        compare(Search.clipped.length, 0)
+        tryVerify(() => !findChild(page, "mediaRowSeeAllCard"))
     }
 
     function test_pictures() {
         if (!testScreenshotDirectory)
             return
-        for (const size of [Screenshots.sizes[0], Screenshots.sizes[2]]) {
+        for (const size of [Screenshots.sizes[0], Screenshots.sizes[1], Screenshots.sizes[2]]) {
             Screenshots.applySize(ThemeModule.Metrics, size, testCase)
             page.width = size.width
             page.height = size.height
-            for (const state of ["broken", "partial", "limit"]) {
+            for (const state of ["broken", "partial", "limit", "seeAll"]) {
                 SurfaceFixture.useSearchHub(state)
-                Search.search(state === "limit" ? "Pilot" : "Film")
+                Search.search(state === "limit" || state === "seeAll" ? "Pilot" : "Film")
                 tryVerify(() => !Search.busy)
-                wait(100)
+                if (state === "seeAll") {
+                    tryVerify(() => page.results && Search.episodeResults.count === 80)
+                    page.results.focusPreferred("episodes")
+                    tryVerify(() => page.results.currentRow() && page.results.currentRow().title === "Episodes")
+                    const row = page.results.currentRow()
+                    row.currentIndex = 80
+                    row.syncViewCurrentIndex()
+                }
+                wait(120)
                 Screenshots.save(testCase, page, state + "-" + size.name)
             }
         }
@@ -227,8 +279,8 @@ TestCase {
         start("broken")
         verify(SurfaceFixture.finishSearch("broken", "error"))
         tryVerify(() => page.showSearchFailure)
-        verify(Utils.text(page, "Couldn't search"))
-        verify(!Utils.text(page, "No Results"))
+        verify(Utils.text(page, "Couldn’t search"))
+        verify(!Utils.text(page, "No matches. Try fewer words or another spelling."))
         verify(page.routeKey(Qt.Key_Down, "press", false))
         const retry = Utils.find(page, item => item.text === "Try again" && item.clicked !== undefined)
         verify(retry && retry.activeFocus)
@@ -242,7 +294,7 @@ TestCase {
         verify(!page.showSearchFailure)
         verify(SurfaceFixture.finishSearch("broken", "empty"))
         tryVerify(() => !Search.busy)
-        tryVerify(() => Utils.text(page, "No Results") !== null)
+        tryVerify(() => Utils.text(page, "No matches. Try fewer words or another spelling.") !== null)
     }
 
     function test_resultFocusAndBackNavigation() {
@@ -314,6 +366,7 @@ TestCase {
     }
 
     function test_mergedTitleHasNoSourceBadge() {
+        sources.multipleSources = true
         sources.origins = {
             "a:1": {
                 "serverName": "Den",
@@ -333,7 +386,95 @@ TestCase {
         compare(page.sourceBadge({
                                      "movieId": "a:2"
                                  }), null)
+        sources.multipleSources = false
+        compare(page.sourceBadge({
+                                     "movieId": "a:1"
+                                 }), null)
+        sources.multipleSources = true
         sources.origins = {}
         sources.alternates = {}
+    }
+
+    function test_resultCardsShowSourceBadgeWhenMultipleSources() {
+        sources.multipleSources = true
+        sources.origins = {
+            "badgeMovie": {
+                "serverName": "Den",
+                "iconUrl": ""
+            },
+            "badgeSeries": {
+                "serverName": "Attic",
+                "iconUrl": ""
+            }
+        }
+        sources.alternates = {
+            "badgeSeries": ["badgeSeries", "other:series"]
+        }
+        try {
+            start("badge")
+            verify(SurfaceFixture.finishSearch("badge"))
+            tryCompare(Search, "resultCount", 4)
+            tryVerify(() => Utils.text(page, "badge Movie") !== null)
+            tryVerify(() => Utils.text(page, "badge Series") !== null)
+
+            const movieCard = Utils.find(page, item => item.item && item.item.movieId === "badgeMovie" && item.badgeText
+                                                       !== undefined)
+            const seriesCard = Utils.find(page, item => item.item && item.item.movieId === "badgeSeries"
+                                                        && item.badgeText !== undefined)
+            verify(movieCard !== null, "movie result card exists")
+            verify(seriesCard !== null, "series result card exists")
+            compare(movieCard.badgeText, "Den")
+            const movieBadge = Utils.find(movieCard, item => item.objectName === "mediaCardSourceBadge")
+            verify(movieBadge !== null && movieBadge.visible, "unmerged search card renders source badge")
+            compare(movieBadge.text, "Den")
+
+            compare(seriesCard.badgeText, "")
+            const seriesBadge = Utils.find(seriesCard, item => item.objectName === "mediaCardSourceBadge")
+            verify(!seriesBadge || !seriesBadge.visible, "merged search card hides source badge")
+
+            sources.multipleSources = false
+            tryCompare(movieCard, "badgeText", "")
+        } finally {
+            sources.multipleSources = true
+            sources.origins = {}
+            sources.alternates = {}
+        }
+    }
+
+    function test_sameServerAccountsDisambiguateByUserName() {
+        sources.multipleSources = true
+        sources.origins = {
+            "dupMovie": {
+                "serverName": "Den",
+                "userName": "Alice",
+                "duplicateServer": true,
+                "iconUrl": ""
+            },
+            "dupSeries": {
+                "serverName": "Den",
+                "userName": "Bob",
+                "duplicateServer": true,
+                "iconUrl": ""
+            }
+        }
+        try {
+            start("dup")
+            verify(SurfaceFixture.finishSearch("dup"))
+            tryCompare(Search, "resultCount", 4)
+            tryVerify(() => Utils.text(page, "dup Movie") !== null)
+            tryVerify(() => Utils.text(page, "dup Series") !== null)
+
+            const aliceCard = Utils.find(page, item => item.item && item.item.movieId === "dupMovie" && item.badgeText
+                                                       !== undefined)
+            const bobCard = Utils.find(page, item => item.item && item.item.movieId === "dupSeries" && item.badgeText
+                                                     !== undefined)
+            verify(aliceCard !== null && bobCard !== null)
+            compare(aliceCard.badgeText, "Den (Alice)")
+            compare(bobCard.badgeText, "Den (Bob)")
+        } finally {
+            sources.multipleSources = true
+            sources.origins = {}
+            sources.alternates = {}
+        }
     }
 }

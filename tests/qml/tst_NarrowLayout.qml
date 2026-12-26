@@ -53,6 +53,10 @@ TestCase {
         property string errorText: ""
         property bool debugOsdVisible: false
         property bool trickplayAvailable: false
+        function setSubtitleSideClearance() {
+        }
+        function setSubtitleBottomClearance() {
+        }
         property string activeSegmentType: ""
         property double activeSegmentEndSeconds: 0
         property bool hasChapters: true
@@ -114,6 +118,9 @@ TestCase {
         }
         function selectSubtitle(idx) {
             selectedSubtitleIndex = idx
+        }
+        function canBeSecondSubtitle(index) {
+            return true
         }
         function selectSecondarySubtitle(idx) {
             secondarySubtitleIndex = idx
@@ -275,6 +282,9 @@ TestCase {
                 id: "acct-1",
                 label: "Demo",
                 providerName: "Jellyfin",
+                capabilities: {
+                    groupPlayback: true
+                },
                 running: true,
                 enabled: true,
                 needsSignIn: false,

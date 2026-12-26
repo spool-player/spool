@@ -262,11 +262,13 @@ SPOOL_TEST_MAIN("remote-targets")
     const auto busyObserver
         = QObject::connect(&remote, &RemoteTargetsController::busyChanged, [&] { released = !remote.busy(); });
     remote.send({ { "action", "pause" } });
+    remote.send({ { "action", "pause" } });
     remote.seekRelativeMs(10000);
     Access::revokeSeek(remote);
     settledCommand();
     QObject::disconnect(busyObserver);
     require(released, "a refused queued seek releases controls");
+    require(stats().value("commands").toList().size() == 1, "a second pause while the first runs is refused");
     waitUntil([&] { return !stats().value("stateReads").toList().isEmpty() && remote.positionTicks() == "10000000"; },
         "a refused queued seek refreshes the actual position immediately", 1000);
 

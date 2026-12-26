@@ -14,6 +14,14 @@ Item {
     property bool playbackNotice: false
     property bool retryInPlayer: false
     property var fallbackTarget: null
+    // The page on screen, and whether the player hides it.
+    property var page: null
+    property bool pageCovered: false
+    property bool atTop: false
+    readonly property rect playerNotice: atTop && toastSurface.visible ? Qt.rect(x + toastSurface.x, y + toastSurface.y,
+                                                                                 toastSurface.width,
+                                                                                 toastSurface.height) : Qt.rect(0, 0, 0,
+                                                                                                                0)
     property bool actionFocused: retryActionVisible
     readonly property bool retryActionVisible: playbackNotice && actionText.length > 0
     property var app: typeof App !== "undefined" ? App : null
@@ -116,7 +124,7 @@ Item {
         } else if (app.playbackRetrying && !retryInPlayer) {
             clearAction()
             playbackNotice = true
-            display(app.busyText || qsTr("Trying again..."), actionDurationMs, false, false, false)
+            display(app.busyText || qsTr("Trying again…"), actionDurationMs, false, false, false)
             timer.stop()
         } else if (playbackNotice) {
             timer.stop()
@@ -162,8 +170,16 @@ Item {
     }
 
     function dismissPageErrors() {
-        pending = pending.filter(entry => !entry.pageScoped)
-        if (message.length > 0 && pageScoped) {
+        dismissErrors(entry => entry.pageScoped)
+    }
+
+    function dismissErrors(superseded) {
+        pending = pending.filter(entry => !superseded(entry))
+        if (message.length > 0 && !actionText && superseded({
+                                                                "text": message,
+                                                                "isError": isError,
+                                                                "pageScoped": pageScoped
+                                                            })) {
             timer.stop()
             message = ""
             isError = false
@@ -184,6 +200,17 @@ Item {
         }
         function onPageErrorToast(message) {
             root.show(message, 0, true, true)
+        }
+    }
+
+    // A source reports a failure just before the page shows it: that toast goes
+    // as the page's message comes up. Coming back to the page is no new failure.
+    Connections {
+        target: root.page
+        ignoreUnknownSignals: true
+        function onLoadErrorTextChanged() {
+            if (!root.pageCovered)
+                root.dismissErrors(entry => entry.isError && entry.text === root.page.loadErrorText)
         }
     }
 
@@ -225,10 +252,11 @@ Item {
     Surface {
         id: toastSurface
         objectName: "toastSurface"
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: root.bottomInset > 0 ? root.bottomInset : Metrics.scaled(34)
-        width: Math.min(parent.width - Metrics.pageMarginPx * 2, toastContent.implicitWidth + Metrics.scaled(42))
+        x: root.atTop ? parent.width - Metrics.pageMarginPx - width : Math.round((parent.width - width) / 2)
+        y: root.atTop ? Metrics.pageMarginPx : parent.height - height - (root.bottomInset || Metrics.scaled(34))
+        // Round each inset once. Scaling their sum can leave the last word one pixel short.
+        readonly property int inset: Metrics.scaled(21)
+        width: Math.min(parent.width - Metrics.pageMarginPx * 2, toastContent.implicitWidth + 2 * inset)
         height: Math.max(Metrics.controlHeightPx, toastContent.implicitHeight + Metrics.scaled(24))
         visible: root.message.length > 0
         baseColor: root.isError ? Theme.errorPanel : Theme.bgPanel
@@ -241,8 +269,8 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: Metrics.scaled(21)
-            anchors.rightMargin: Metrics.scaled(21)
+            anchors.leftMargin: toastSurface.inset
+            anchors.rightMargin: toastSurface.inset
             columns: root.actionText.length > 0 && toastSurface.width < Metrics.scaled(380) ? 1 : 2
             columnSpacing: Metrics.scaled(16)
             rowSpacing: Metrics.scaled(8)

@@ -232,7 +232,8 @@ public:
         return true;
     }
 
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode, bool autoAdvance) override
+    QCoro::Task<PlaybackSession> resolvePlayback(
+        MovieItem item, bool forceTranscode, bool autoAdvance, StreamChoice streams) override
     {
         const QPointer<Playback> guard(this);
         const quint64 generation = ++m_resolveGeneration;
@@ -246,6 +247,10 @@ public:
         args.insert(QStringLiteral("forceTranscode"), forceTranscode);
         if (autoAdvance)
             args.insert(QStringLiteral("autoAdvance"), true);
+        if (streams.audio)
+            args.insert(QStringLiteral("audioStreamIndex"), *streams.audio);
+        if (streams.subtitle)
+            args.insert(QStringLiteral("subtitleStreamIndex"), *streams.subtitle);
         QVariantMap result = co_await m_owner->call(QStringLiteral("resolve"), args);
         // A provider that offers a choice (releases, files, mirrors, origin
         // consent) hands the viewer its own picker and resolves again with
@@ -278,6 +283,14 @@ public:
         session.itemId = item.id;
         session.title = item.title;
         session.itemType = item.itemType;
+        session.requestedStreams = streams;
+        const auto delivered = [&result](const QString& name) {
+            bool known = false;
+            const int index = result.value(name).toInt(&known);
+            return known ? std::optional(index) : std::nullopt;
+        };
+        session.deliveredStreams
+            = { delivered(QStringLiteral("audioStreamIndex")), delivered(QStringLiteral("subtitleStreamIndex")) };
         session.url = result.value(QStringLiteral("url")).toString();
         if (session.url.isEmpty()) {
             logUnplayable(m_owner->m_registry, m_owner->m_accountId, "resolve",
@@ -287,6 +300,13 @@ public:
         session.mediaSourceId = result.value(QStringLiteral("variantId")).toString();
         session.playSessionId = result.value(QStringLiteral("playSessionId")).toString();
         session.playMethod = result.value(QStringLiteral("playMethod"), QStringLiteral("DirectPlay")).toString();
+        if (session.converted()) {
+            for (const QVariant& value : result.value(QStringLiteral("conversionReasons")).toList()) {
+                if (value.typeId() == QMetaType::QString && !value.toString().isEmpty())
+                    session.conversionReasons.append(value.toString());
+            }
+            session.conversionReasons.removeDuplicates();
+        }
         session.loudness = resolvedLoudness(result.value(QStringLiteral("loudness")).toMap());
         session.container = result.value(QStringLiteral("container")).toString();
         session.startTimeTicks = item.resumeTicks;
@@ -643,7 +663,7 @@ QCoro::Task<ProviderMediaPage> PortableProvider::listPage(QString operation, QVa
     }
     if (unsupported)
         *unsupported = true;
-    co_return ProviderMediaPage { {}, {}, {}, true };
+    co_return ProviderMediaPage { {}, {}, {}, true, false };
 }
 
 QCoro::Task<std::vector<MovieItem>> PortableProvider::list(
@@ -664,12 +684,13 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::list(
     const auto disconnectCancellation = qScopeGuard([cancellation] { QObject::disconnect(cancellation); });
     std::optional<QString> cursor;
     QSet<QString> seen;
+    const int pageSize = operation == "search" && m_capabilities.testFlag(SearchItemTypes) ? 301 : 100;
     for (int pages = 0; pages < 256; ++pages) {
         if (!guard)
             throw std::runtime_error("source_unavailable");
         const int remaining = limit ? *limit - static_cast<int>(items.size()) : 10000 - static_cast<int>(items.size());
         ProviderMediaPage page
-            = co_await listPage(operation, arguments, std::min(remaining, 100), cursor, scope, unsupported);
+            = co_await listPage(operation, arguments, std::min(remaining, pageSize), cursor, scope, unsupported);
         if (cancelled)
             throw std::runtime_error("action_cancelled");
         if (!page.exhausted) {
@@ -1046,9 +1067,15 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::searchItems(QString search
     return searchItemsInScope(std::move(searchTerm), limit, QStringLiteral("search"));
 }
 
-QCoro::Task<std::vector<MovieItem>> PortableProvider::searchItemsInScope(QString searchTerm, int limit, QString scope)
+QCoro::Task<std::vector<MovieItem>> PortableProvider::searchItemsInScope(
+    QString searchTerm, int limit, QString scope, SearchTypes types)
 {
-    return list(QStringLiteral("search"), { { QStringLiteral("query"), searchTerm } }, limit, std::move(scope));
+    QVariantMap args { { QStringLiteral("query"), searchTerm } };
+    if (!types.include.isEmpty())
+        args.insert(QStringLiteral("includeItemTypes"), types.include);
+    if (!types.exclude.isEmpty())
+        args.insert(QStringLiteral("excludeItemTypes"), types.exclude);
+    return list(QStringLiteral("search"), std::move(args), limit, std::move(scope));
 }
 
 QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSearchSuggestions(int limit)

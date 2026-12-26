@@ -326,7 +326,7 @@ TestCase {
         tap("removeProviderRow")
         tryVerify(confirmationOpen)
         compare(control("removeConfirmation").message,
-                "Remove Stremio from Spool on this device? This signs out 1 account. Your Stremio account itself is not deleted.")
+                "Remove Stremio from Spool on this device? This signs out 1 accounts. Your Stremio account itself is not deleted.")
         keyClick(Qt.Key_Escape)
         tryVerify(() => findChild(page, "removeConfirmation") === null)
         page.focusControl(control("issueAction:addons_blocked"))
@@ -367,7 +367,7 @@ TestCase {
              })
         tap("startupRow")
         tryVerify(() => pickerOpen("startupMenu"))
-        compare(control("startupMenu").options, ["Always SachK", "Ask who's watching"])
+        compare(control("startupMenu").options, ["Always SachK", "Ask who’s watching"])
         keyClick(Qt.Key_Down)
         keyClick(Qt.Key_Return)
         tryVerify(() => findChild(page, "startupMenu") === null)

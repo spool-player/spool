@@ -220,12 +220,12 @@ FocusScope {
         return first >= 0 && focusSection(first)
     }
 
-    function moveSection(direction) {
+    function moveSection(direction, repeat) {
         const next = nextPopulated(currentSection + direction, direction)
         if (next < 0) {
             if (direction < 0)
                 root.edgeUp()
-            else
+            else if (!repeat)
                 root.edgeDown()
             return true
         }
@@ -344,7 +344,7 @@ FocusScope {
             }
         }
         if (key === Qt.Key_Up || key === Qt.Key_Down)
-            return moveSection(key === Qt.Key_Down ? 1 : -1)
+            return moveSection(key === Qt.Key_Down ? 1 : -1, repeat)
         return row.routeKey(key, phase, repeat)
     }
 
@@ -365,8 +365,14 @@ FocusScope {
             recoveryGesture.key = 0
         if (activeFocus && Metrics.keyboardFocusActive) {
             navigationFocusVisible = true
-            Qt.callLater(focusCurrentSection)
+            Qt.callLater(settleFocus)
         }
+    }
+
+    // Focus may have moved on by the time this runs.
+    function settleFocus() {
+        if (activeFocus)
+            focusCurrentSection()
     }
 
     ListView {
@@ -445,6 +451,7 @@ FocusScope {
                 headerAction: section.headerAction || null
                 headerActionText: String(section.headerActionText || "")
                 headerActionIcon: String(section.headerActionIcon || "visibility")
+                trailingAction: section.trailingAction || null
                 itemContextActions: section.itemContextActions || null
                 onCountChanged: Qt.callLater(root.repair)
                 onHasHeaderActionChanged: Qt.callLater(root.repair)

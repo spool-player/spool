@@ -2,6 +2,7 @@
 // sample of every saved format. Changing a format adds a sample, it never edits
 // one. Newer and damaged files are never overwritten.
 #include "../providers/ProviderFixture.h"
+#include "TestLock.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
@@ -11,10 +12,12 @@
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
 #include "cache/DatabaseManager.h"
+#include "common/FileLock.h"
 #include "common/StateFile.h"
 #include "media/MediaTypes.h"
 #include "models/WatchHistoryModel.h"
 #include "platform/CredentialStore.h"
+#include "player/AudioFilters.h"
 #include "player/PlayQueueController.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderStore.h"
@@ -29,6 +32,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QProcess>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -39,6 +43,13 @@
 #include <algorithm>
 #include <optional>
 #include <qcoro/qcorotask.h>
+
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <poll.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 using namespace Qt::StringLiterals;
 using namespace Spool;
@@ -107,6 +118,8 @@ void historyRules(const QString& directory)
         play(history);
         require(history.resumePosition(account, film().id) == 0, "this session still remembers what it played");
         history.setAccounts({}, {});
+        require(
+            !history.clearAccount(account), "what a newer version saved for a removed viewer is still to be cleared");
         history.clearAll();
         require(notices.size() == 1 && notices.front().contains(u"newer version"_s) && failures == 0,
             "the viewer is told once that the history was left unchanged");
@@ -126,6 +139,19 @@ void historyRules(const QString& directory)
     require(read(path) == newer, "what a newer Spool saves while this one runs is left untouched");
 
     // A folder in its place stands for a file that cannot be read for a moment.
+    QFile::remove(path);
+    require(QDir().mkpath(path), "block the watch history");
+    {
+        WatchHistoryModel history(path);
+        play(history);
+        require(QDir().rmdir(path) && !QFile::exists(path), "the way is free");
+        auto another = film();
+        another.id = u"0123abcd:another"_s;
+        history.record(account, another, 100, 200, false);
+        WatchHistoryModel reread(path);
+        reread.setAccounts({ account }, { account });
+        require(reread.rowCount() == 2, "a history that could not be read at the start is saved later");
+    }
     QFile::remove(path);
     {
         WatchHistoryModel history(path);
@@ -160,6 +186,16 @@ void historyRules(const QString& directory)
     require(setAside(directory, name).size() == StateFile::MaxSetAside, "older damaged copies are removed");
 }
 
+// Mobile rejects arbitrary local paths. Change the app storage root so resetting
+// the folder really changes the list, even when it was empty.
+void changeDownloadFolder(DownloadManager& downloads, const QString& directory)
+{
+    const auto previous = qgetenv("SPOOL_DATA_HOME");
+    qputenv("SPOOL_DATA_HOME", directory.toUtf8());
+    downloads.resetDestination();
+    qputenv("SPOOL_DATA_HOME", previous);
+}
+
 void downloadRules(SourceHub& hub, const QString& directory)
 {
     const QString name = u"downloads.json"_s;
@@ -168,7 +204,8 @@ void downloadRules(SourceHub& hub, const QString& directory)
     write(path, newer);
     {
         DownloadManager downloads(&hub, directory);
-        require(downloads.problem().contains(u"newer version"_s), "a newer download list is reported");
+        require(downloads.problem().contains(u"newer version"_s) && !downloads.lostNotice().isEmpty(),
+            "a newer download list is reported");
         const QString destination = downloads.destination();
         downloads.setEnabled(false);
         downloads.setEnabled(true);
@@ -201,6 +238,13 @@ void downloadRules(SourceHub& hub, const QString& directory)
     {
         DownloadManager downloads(&hub, directory);
         require(downloads.problem().isEmpty(), "a damaged download list does not block downloads");
+        require(downloads.lostNotice().contains(downloads.destination()), "the empty list says where the files are");
+    }
+    {
+        DownloadManager downloads(&hub, directory);
+        require(!downloads.lostNotice().isEmpty(), "and says so again at the next start");
+        changeDownloadFolder(downloads, directory);
+        require(downloads.lostNotice().isEmpty(), "until a new list is saved");
     }
     const QStringList copies = setAside(directory, name);
     require(copies.size() == 1 && read(QDir(directory).filePath(copies.front())) == damaged,
@@ -240,6 +284,13 @@ void jsonSamples(SourceHub& hub, const QString& directory)
         require(downloads.statusFor(u"0123abcd:episode-1"_s).value(u"waiting"_s) == u"wifi"_s,
             "an interrupted download does not go on over mobile data");
     }
+
+    // Many downloads with long descriptions: large, not damaged.
+    auto large = QJsonDocument::fromJson(sample("downloads-2.json")).object();
+    large.insert("note", QString(20 * 1024 * 1024, u'x'));
+    write(list, QJsonDocument(large).toJson());
+    require(DownloadManager(&hub, directory).jobs().size() == 2 && setAside(directory, u"downloads.json"_s).isEmpty(),
+        "a large download list loads");
 
     write(list, sample("downloads-2-season.json"));
     {
@@ -410,10 +461,11 @@ void removalClearsStores(const QString& directory)
     const auto bundle = writeTrustBundle(directory, trust.rememberedCertificatePems());
     require(trust.isTrusted(origin, cert) && read(bundle).contains(cert.toPem()), "playback trusts the saved endpoint");
     ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+    WatchHistoryModel history(QDir(directory).filePath("watch-history.json"));
     const auto picture = QDir(directory).filePath("pictures/title");
     require(QDir(directory).mkpath("pictures"), "a picture folder exists");
     write(picture, "art");
-    connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+    connectAccountCleanup(registry, libraries, trust, artwork, history, directory, directory);
     QCoro::waitFor(registry.restore());
     const auto owned = localStateDirectory(directory, account);
     const auto sibling = localStateDirectory(directory, "second");
@@ -595,58 +647,98 @@ void addNativeSource(ProviderRegistry& registry, const QString& directory, const
     });
 }
 
-struct Window {
-    ProviderRegistry registry;
+struct Connection {
+    DatabaseManager database;
+
+    explicit Connection(const QString& directory)
+    {
+        require(database.initialize(QDir(directory).filePath("cache.sqlite")), "the shared database opens");
+    }
+};
+
+// One running Spool. Each has a connection of its own, as two processes do.
+struct Window : Connection {
+    ProviderRegistry registry { &database };
     SourceHub hub { &registry };
     LibraryListModel libraries;
     TlsTrustController trust;
     ArtworkService artwork;
-    PlayOutbox outbox;
+    PlayOutbox outbox { &database, &hub, nullptr };
+    WatchHistoryModel history;
+    SettingsController settings { &database, nullptr, nullptr };
 
-    Window(DatabaseManager& database, const QString& directory)
-        : registry(&database)
+    explicit Window(const QString& directory)
+        : Connection(directory)
         , artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust)
-        , outbox(&database, &hub, nullptr)
+        , history(QDir(directory).filePath("watch-history.json"))
     {
         outbox.setHeld(true);
         addNativeSource(registry, directory);
-        connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+        connectAccountCleanup(registry, libraries, trust, artwork, history, directory, directory);
+        QCoro::waitFor(settings.loadLocalAsync());
         QCoro::waitFor(registry.restore());
+    }
+
+    QString signIn(const QString& name)
+    {
+        return registry.finishSetup({},
+            { { "module", "fixture.native" }, { "account", name }, { "label", name },
+                { "configuration", QVariantMap {} } });
     }
 
     QString addFolder(const QString& name)
     {
-        const auto id = registry.finishSetup({},
-            { { "module", "fixture.native" }, { "account", name }, { "label", name },
-                { "configuration", QVariantMap {} } });
+        const auto id = signIn(name);
         SpoolTests::waitUntil([&] { return registry.accountSaved(id); }, "the folder is saved");
         return id;
     }
+
+    void remove(const QString& id)
+    {
+        registry.removeAccount(id);
+        SpoolTests::waitUntil([&] { return !registry.keptAccountIds().contains(id); }, "the removal commits");
+    }
+
+    // After everything this window has saved so far.
+    QString saved(const QString& key)
+    {
+        return QCoro::waitFor(database.loadSettingAsync(key));
+    }
+
+    QStringList listed()
+    {
+        QStringList ids;
+        const auto list = QJsonDocument::fromJson(saved(QString(ProviderAccountsKey)).toUtf8()).object();
+        for (const auto& row : list.value("accounts").toArray())
+            ids.append(row.toObject().value("id").toString());
+        return ids;
+    }
 };
 
-void queuePlay(PlayOutbox& outbox, const QString& id)
+void queuePlay(PlayOutbox& outbox, const QString& id, const QString& item = "film")
 {
     PastPlay play;
-    play.itemId = SourceHub::scoped(id, "film");
+    play.itemId = SourceHub::scoped(id, item);
     play.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     play.played = true;
     outbox.add(play);
 }
+
+const auto httpVersion = u"playback/streamingHttpVersion"_s;
 
 enum class OlderList { Removal, Save, Recovery };
 
 void newerViewerSurvives(const QString& directory, OlderList scenario)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
-    const auto path = QDir(directory).filePath("cache.sqlite");
     const auto state = QDir(directory).filePath("state.sqlite");
     QString old;
     {
-        DatabaseManager database;
-        require(database.initialize(path), "the original database opens");
-        Window initial(database, directory);
+        Window initial(directory);
         old = initial.addFolder("first");
         queuePlay(initial.outbox, old);
+        initial.settings.setServerValue(httpVersion, "tcp", old);
+        initial.history.record(old, film(), 100, 200, false);
     }
     if (scenario == OlderList::Recovery)
         require(QFile::copy(state, state + ".corrupt-20261220T000000000Z"), "a readable older copy exists");
@@ -654,13 +746,11 @@ void newerViewerSurvives(const QString& directory, OlderList scenario)
     QSettings settings;
     const auto oldLibrary = SourceHub::scoped(old, "library");
     settings.setValue("home/hiddenLibraries", QStringList { oldLibrary });
-    QString library, view, progress;
+    QString added, library, view, progress;
     {
-        DatabaseManager database;
-        require(database.initialize(path), "the shared database opens");
-        Window first(database, directory);
-        Window second(database, directory);
-        const auto added = second.addFolder("second");
+        Window first(directory);
+        Window second(directory);
+        added = second.addFolder("second");
         library = SourceHub::scoped(added, "library");
         view = libraryViewSettingsKey(added, library);
         progress = localStateDirectory(directory, added);
@@ -668,48 +758,854 @@ void newerViewerSurvives(const QString& directory, OlderList scenario)
         settings.setValue(view, "saved");
         settings.setValue("home/libraryOrder", QStringList { library });
         require(QDir().mkpath(progress), "the newer viewer has progress");
-        database.saveSeriesTrackPreference(
+        second.database.saveSeriesTrackPreference(
             { added, "series" }, TrackKind::Audio, SeriesTrackPreference { "lang:en", 1, false });
         queuePlay(second.outbox, added);
-        const auto saved = [&](const QString& key) { return QCoro::waitFor(database.loadSettingAsync(key)); };
-        require(saved(PlayOutboxKey).contains(added), "a play is waiting for the new viewer");
+        second.history.record(added, film(), 100, 200, false);
+        second.settings.setServerValue(httpVersion, "http1", added);
+        require(second.saved(PlayOutboxKey).contains(added), "a play is waiting for the new viewer");
         if (scenario != OlderList::Recovery) {
             if (scenario == OlderList::Removal) {
-                first.registry.removeAccount(old);
-                SpoolTests::waitUntil([&] { return !first.registry.accountSaved(old); }, "another account was removed");
+                first.remove(old);
+                require(first.registry.retainedAccountIds() == QSet<QString> { added },
+                    "the window that removed one viewer knows that the other's data is still theirs");
             } else {
                 first.registry.setAccountEnabled(old, false);
+                first.settings.setServerValue(httpVersion, "auto", old);
             }
-            require(!saved(QString(ProviderAccountsKey)).contains(added), "the older window saved its own list");
-            Window third(database, directory);
+            require(first.listed().contains(added), "an older window's save keeps the newer viewer");
+            Window third(directory);
+            require(third.registry.keptAccountIds().contains(added), "and the next start shows them");
+            third.history.setAccounts({ added }, { added });
+            require(third.history.rowCount() == 1 && third.settings.serverOverrides().contains(added),
+                "with their watch history and playback settings");
             second.registry.setAccountEnabled(added, false);
-            require(saved(QString(ProviderAccountsKey)).contains(added), "the second window saves its viewer again");
-            require(QCoro::waitFor(database.loadSeriesTrackPreferences({ added, "series" })).audio.has_value(),
+            require(second.listed().contains(added), "the second window can still change its viewer");
+            require(QCoro::waitFor(second.database.loadSeriesTrackPreferences({ added, "series" })).audio.has_value(),
                 "an older list cannot erase another window's series choices");
-            require(saved(PlayOutboxKey).contains(added), "an older window cannot overwrite a newer waiting play");
+            require(
+                second.saved(PlayOutboxKey).contains(added), "an older window cannot overwrite a newer waiting play");
         }
     }
     if (scenario == OlderList::Recovery) {
         write(state, "not a database");
-        DatabaseManager database;
-        require(database.initialize(path), "a damaged database can be recovered");
-        Window recovered(database, directory);
+        Window recovered(directory);
         require(recovered.registry.keptAccountIds() == QSet<QString> { old }, "only the older viewer was recovered");
     }
+    WatchHistoryModel history(QDir(directory).filePath("watch-history.json"));
+    history.setAccounts({ added }, { added });
+    require(history.rowCount() == 1, "an older list cannot retire the newer viewer's watch history");
     require(settings.contains(view) && settings.value("home/libraryOrder").toStringList().contains(library)
             && settings.value("home/hiddenLibraries").toStringList().contains(library) && QDir(progress).exists(),
         "an older list cannot retire the newer viewer's views, library slots or progress");
 }
 
+// Two first starts at the same moment create the same files.
+void createdTogether(const QString& directory)
+{
+    for (int i = 0; i < 30; ++i) {
+        const QString folder = QDir(directory).filePath(QString::number(i));
+        require(QDir().mkpath(folder), "a new folder");
+        Connection first(folder), second(folder);
+        first.database.flush();
+        second.database.flush();
+        require(first.database.unsavedReason().isEmpty() && second.database.unsavedReason().isEmpty(),
+            "both windows save what they are told");
+    }
+}
+
+void twoWindows(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    const QString key(ProviderAccountsKey);
+    QString old, a, b;
+    {
+        Window initial(directory);
+        old = initial.addFolder("first");
+    }
+    {
+        Window first(directory);
+        Window second(directory);
+        a = first.addFolder("a");
+        b = second.addFolder("b");
+        require(second.listed() == QStringList { old, a, b }, "accounts added in two windows are both saved");
+        first.remove(old);
+        require(first.listed() == QStringList { a, b }, "a removal takes only its own account from the list");
+
+        // The second window still shows the removed viewer, and saves again
+        // with and without credentials.
+        second.registry.setAccountEnabled(old, false);
+        second.registry.restartAccount(old, { { "note", "late" } });
+        second.registry.setAccountEnabled(b, false);
+        require(second.listed() == QStringList { a, b }, "an older window cannot bring a removed viewer back");
+        const auto rows = QJsonDocument::fromJson(second.saved(key).toUtf8()).object().value("accounts").toArray();
+        require(rows[0].toObject().value("enabled").toBool() && !rows[1].toObject().value("enabled").toBool(),
+            "and its own change is saved beside the other window's");
+    }
+    require(!CredentialStore::load(old).contains("late") && !CredentialStore::load(a).isEmpty()
+            && !CredentialStore::load(b).isEmpty(),
+        "nor their sign-in, while both new ones are stored");
+
+    // As a slow keyring would, just after the removal.
+    require(CredentialStore::save(old, "{}"), "the other window's last sign-in save lands late");
+    Window first(directory);
+    SpoolTests::waitUntil([&] { return CredentialStore::load(old).isEmpty(); }, "the next start removes it");
+    Window second(directory);
+    first.remove(a);
+    require(second.signIn("a") == a, "the other window still knows the viewer who signs in again");
+    SpoolTests::waitUntil([&] { return second.listed() == QStringList { b, a }; }, "that sign-in is saved");
+
+    const auto newer = uR"({"format":3,"accounts":{"shape":"unknown"}})"_s;
+    second.database.saveSetting(key, newer);
+    second.registry.setAccountEnabled(a, false);
+    require(second.saved(key) == newer && second.database.unsavedReason().isEmpty(),
+        "a list from a newer version is left alone");
+}
+
+// Every list a window reads at its start and saves later: what the other
+// window saved in between stays, and what it removed does not come back.
+void windowsShareLists(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    QStringList lost;
+    const auto expect = [&lost](bool kept, const char *what) {
+        if (!kept)
+            lost.append(QString::fromLatin1(what));
+    };
+    const auto object = [](const QString& text) { return QJsonDocument::fromJson(text.toUtf8()).object(); };
+    const auto installs = QDir(directory).filePath(u"providers"_s);
+    const auto mediaPath = QDir(directory).filePath("film.mkv");
+    write(mediaPath, "film");
+    const auto states = QDir(directory).filePath("states");
+    QString viewer;
+    {
+        Window initial(directory);
+        viewer = initial.addFolder("viewer");
+        initial.saved(QString(ProviderAccountsKey));
+        initial.database.saveSetting(u"settingsSync/accountId"_s, viewer);
+    }
+    {
+        Window first(directory);
+        Window second(directory);
+
+        const auto package = [](const QString& id) {
+            return ProviderFixture::withManifest(
+                ProviderFixture::package(id), { { "optionalCapabilities", QJsonArray { "settingsStorage" } } });
+        };
+        first.registry.setInstallDirectory(installs);
+        second.registry.setInstallDirectory(installs);
+        QCoro::waitFor(first.registry.install(package("fixture.a"), {}, {}, 0, ProviderApproval::Viewer));
+        QCoro::waitFor(second.registry.install(package("fixture.b"), {}, {}, 0, ProviderApproval::Viewer));
+        expect(object(second.saved(u"providers/approvals/1"_s)).keys() == QStringList { "fixture.a", "fixture.b" },
+            "what the viewer allowed a source");
+
+        const auto origins = QString(ProviderOriginsKey);
+        const auto origin = [](const QString& feed) { return QJsonObject { { "channel", "url" }, { "feed", feed } }; };
+        const QJsonObject before { { "fixture.a", origin("https://a.example/") },
+            { "fixture.b", origin("https://b.example/") } };
+        first.database.saveSetting(origins, QString::fromUtf8(QJsonDocument(before).toJson()));
+        first.database.flush();
+        QNetworkAccessManager network;
+        ProviderStore store(&second.registry, &second.database, &network, QUrl(u"https://store.example/"_s));
+        SpoolTests::waitUntil([&] { return !store.installedProviders().isEmpty(); }, "installed sources load");
+        second.database.flush();
+        QCoreApplication::processEvents();
+        auto after = before;
+        after.insert("fixture.c", origin("https://c.example/"));
+        first.database.saveSetting(origins, QString::fromUtf8(QJsonDocument(after).toJson()));
+        first.database.flush();
+        store.uninstall("fixture.b");
+        SpoolTests::waitUntil(
+            [&] { return !object(second.saved(origins)).contains("fixture.b"); }, "the removed source is forgotten");
+        expect(object(second.saved(origins)).keys() == QStringList { "fixture.a", "fixture.c" },
+            "where a source came from");
+
+        const auto hidden = u"home/hiddenProviderIds"_s;
+        first.settings.setValue(hidden, u"one"_s);
+        SpoolTests::waitUntil([&] { return first.saved(hidden) == u"one"_s; }, "the first hidden source is saved");
+        second.settings.setValue(hidden, u"two"_s);
+        SpoolTests::waitUntil([&] { return second.saved(hidden).contains(u"two"_s); }, "the second one too");
+        expect(second.saved(hidden).split(u',').size() == 2, "sources hidden from Home");
+
+        auto chain = AudioFilters::defaults().filters.front().definition().toVariantMap();
+        chain.insert("name", "First");
+        auto another = chain;
+        another.insert("name", "Second");
+        const auto chains = QString::fromLatin1(AudioFilters::ProfileKey);
+        require(first.settings.saveAudioFilter({}, chain).isEmpty(), "a chain is saved in the first window");
+        SpoolTests::waitUntil([&] { return first.saved(chains).contains("First"); }, "the first chain is saved");
+        require(second.settings.saveAudioFilter({}, another).isEmpty(), "and one in the second window");
+        SpoolTests::waitUntil([&] { return second.saved(chains).contains("Second"); }, "the second chain is saved");
+        expect(second.saved(chains).contains("First"), "saved audio chains");
+
+        first.settings.setServerValue(u"playback/unlimitedLocalBitrate"_s, true, viewer);
+        first.database.flush();
+        second.settings.setServerValue(u"playback/preferRemux"_s, true, viewer);
+        expect(object(second.saved(QString(ServerOverridesKey))).value(viewer).toObject().size() == 2,
+            "playback settings of one account");
+
+        SettingsSyncController firstSync(&first.settings, &first.database, &first.registry, nullptr, QByteArray("one"));
+        SettingsSyncController secondSync(
+            &second.settings, &second.database, &second.registry, nullptr, QByteArray("two"));
+        QCoro::waitFor(firstSync.loadLocalAsync());
+        QCoro::waitFor(secondSync.loadLocalAsync());
+        const auto exclusions = u"settingsSync/overrides"_s;
+        firstSync.setSettingEnabled(u"theme/accent"_s, false);
+        SpoolTests::waitUntil([&] { return first.saved(exclusions).contains("theme/accent"); }, "exclusion is saved");
+        secondSync.setSettingEnabled(u"i18n/locale"_s, false);
+        SpoolTests::waitUntil([&] { return second.saved(exclusions).contains("i18n/locale"); }, "the other one too");
+        expect(second.saved(exclusions).contains("theme/accent"), "settings kept out of sync");
+
+        std::vector<LibraryItem> shown(2);
+        shown[0].id = "library-1";
+        shown[1].id = "library-2";
+        first.libraries.setLibraries(shown);
+        second.libraries.setLibraries(shown);
+        first.libraries.hideLibrary("library-1");
+        second.libraries.hideLibrary("library-2");
+        LibraryListModel next;
+        next.setLibraries(shown);
+        expect(next.rowCount() == 0, "hidden libraries");
+
+        // The older sign-in of a window that never saw the newer one.
+        first.registry.restartAccount(viewer, { { "token", "newer" } });
+        SpoolTests::waitUntil([&] { return CredentialStore::load(viewer).contains("newer"); }, "a sign-in is renewed");
+        second.signIn("someone");
+        const auto someone = second.registry.accountList().back().id;
+        SpoolTests::waitUntil([&] { return !CredentialStore::load(someone).isEmpty(); }, "another sign-in is stored");
+        QCoreApplication::processEvents();
+        second.registry.setAccountEnabled(someone, false);
+        second.database.flush();
+        expect(CredentialStore::load(viewer).contains("newer"), "a renewed sign-in");
+    }
+    {
+        LocalProvider first(viewer, { directory }, nullptr, {}, states);
+        LocalProvider second(viewer, { directory }, nullptr, {}, states);
+        first.scan();
+        second.scan();
+        const auto id = QCoro::waitFor(first.searchItems(u"film"_s, 1)).front().id;
+        QCoro::waitFor(first.setItemFavorite(id, true));
+        first.shutdown();
+        QCoro::waitFor(second.setItemPlaybackPosition(id, 1234));
+        second.shutdown();
+        const auto saved = QJsonDocument::fromJson(read(QDir(states).filePath(id + u".json"_s))).object();
+        require(saved.value("resumeTicks").toString() == u"1234"_s, "the second window's own change is saved");
+        expect(saved.value("favorite").toBool(), "a favourite among files on this device");
+    }
+    {
+        const auto list = QDir(directory).filePath("downloads.json");
+        const auto rows = [&] {
+            QStringList items;
+            for (const auto& row : QJsonDocument::fromJson(read(list)).object().value("jobs").toArray())
+                items.append(
+                    row.toObject().value("itemId").toString() + u' ' + row.toObject().value("state").toString());
+            return items;
+        };
+        const auto job = [&](const QString& item, const QString& state) {
+            return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
+                { "path", QDir(directory).filePath(item) }, { "state", state } };
+        };
+        QJsonArray jobs { job("kept", "complete"), job("gone", "failed"), job("done", "downloading") };
+        const auto save
+            = [&] { write(list, QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()); };
+        save();
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        SourceHub hub(&registry);
+        {
+            DownloadManager second(&hub, directory);
+            {
+                DownloadManager third(&hub, directory);
+                third.remove(third.statusFor("gone").value("id").toString());
+            }
+            auto finished = jobs[2].toObject();
+            finished.insert("state", "complete");
+            jobs = { jobs[0], finished, job("added", "complete") };
+            save();
+            changeDownloadFolder(second, directory);
+        }
+        require(
+            QJsonDocument::fromJson(read(list)).object().value("destination") == QDir(directory).filePath("downloads"),
+            "its own change is saved");
+        expect(rows() == QStringList { "kept complete", "done complete", "added complete" }, "the list of downloads");
+    }
+    require(lost.isEmpty(), qPrintable(u"another window's save is kept, but lost: "_s + lost.join(u"; "_s)));
+}
+
+// One window acts between another's look at a list and its save, or while the
+// other holds it: nothing removed comes back, and nothing newer is undone.
+void windowsTakeTurns(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    QStringList lost;
+    const auto expect = [&lost](bool kept, const char *what) {
+        if (!kept)
+            lost.append(QString::fromLatin1(what));
+    };
+    const auto object = [](const QString& text) { return QJsonDocument::fromJson(text.toUtf8()).object(); };
+    const auto settled = [] { SpoolTests::waitForEvent([] { return false; }, 300); };
+    const auto chains = QString::fromLatin1(AudioFilters::ProfileKey);
+    const auto overrides = QString(ServerOverridesKey);
+    const auto remux = u"playback/preferRemux"_s, bitrate = u"playback/unlimitedLocalBitrate"_s;
+    QString viewer, gone, chain;
+    {
+        Window initial(directory);
+        viewer = initial.addFolder("viewer");
+        gone = initial.addFolder("gone");
+        initial.settings.setServerValue(bitrate, true, viewer);
+        auto definition = AudioFilters::defaults().filters.front().definition().toVariantMap();
+        definition.insert("name", "Mine");
+        require(initial.settings.saveAudioFilter({}, definition).isEmpty(), "a chain is saved");
+        for (const auto& row : initial.settings.audioFilters())
+            if (row.toMap().value("name") == "Mine")
+                chain = row.toMap().value("id").toString();
+        require(initial.settings.setAudioFilterEnabled(chain, true).isEmpty(), "and used");
+        SpoolTests::waitUntil([&] { return initial.saved(chains).contains("Mine"); }, "the chain is stored");
+    }
+    {
+        Window first(directory);
+        Window second(directory);
+        first.registry.restartAccount(viewer, { { "token", "newer" } });
+        SpoolTests::waitUntil([&] { return CredentialStore::load(viewer).contains("newer"); }, "a sign-in is renewed");
+        second.registry.restartAccount(viewer, { { "option", true } });
+        SpoolTests::waitUntil([&] { return CredentialStore::load(viewer).contains("option"); }, "an option is saved");
+        expect(CredentialStore::load(viewer).contains("newer"), "2: a sign-in renewed before an option changed");
+
+        // The store holds the newer sign-in, but this window cannot read it.
+        const auto credential = QDir(directory).filePath(
+            "credentials/" + QCryptographicHash::hash(viewer.toUtf8(), QCryptographicHash::Sha256).toHex());
+        const auto stored = read(credential);
+        write(credential, "?");
+        second.registry.restartAccount(viewer, { { "option", false } });
+        settled();
+        expect(read(credential) == "?", "2: an unreadable sign-in is not replaced by an old one");
+        write(credential, stored);
+
+        // Nor can it read who is on the list.
+        const auto database = QDir(directory).filePath("state.sqlite");
+        alter(database, u"ALTER TABLE kv RENAME TO away"_s);
+        second.registry.restartAccount(viewer, { { "option", "unlisted" } });
+        settled();
+        expect(!read(credential).contains("unlisted"), "1: without the list of accounts no sign-in is saved");
+        alter(database, u"ALTER TABLE away RENAME TO kv"_s);
+        second.registry.restartAccount(viewer, { { "option", "listed" } });
+        SpoolTests::waitForEvent([&] { return read(credential).contains("listed"); }, 3000);
+        expect(read(credential).contains("listed") && read(credential).contains("newer"),
+            "1: it is saved once the list can be read, with the newer sign-in");
+
+        first.settings.resetServerValue(bitrate, viewer);
+        first.database.flush();
+        second.settings.setServerValue(remux, true, viewer);
+        expect(object(second.saved(overrides)).value(viewer).toObject().keys() == QStringList { remux },
+            "9: an account's last setting stays reset");
+
+        require(first.settings.removeAudioFilter(chain).isEmpty(), "the chain is removed");
+        SpoolTests::waitUntil([&] { return !first.saved(chains).contains("Mine"); }, "its removal is saved");
+        const auto other = AudioFilters::defaults().filters.last().id;
+        require(second.settings.setAudioFilterEnabled(other, true).isEmpty(), "another chain is used");
+        SpoolTests::waitUntil(
+            [&] {
+                QString error;
+                const auto profile = AudioFilters::decodeProfile(second.saved(chains), error);
+                return profile && std::ranges::any_of(profile->defaultStack.entries, [&](const auto& entry) {
+                    return entry.id == other && entry.enabled;
+                });
+            },
+            "that is saved");
+        expect(!second.saved(chains).contains("Mine"), "10: a removed audio chain stays removed");
+
+        std::vector<LibraryItem> shown(3);
+        shown[0].id = "shelf-1";
+        shown[1].id = "shelf-2";
+        shown[2].id = "shelf-3";
+        first.libraries.setLibraries(shown);
+        second.libraries.setLibraries(shown);
+        first.libraries.moveLibrary(2, 0);
+        second.libraries.hideLibrary("shelf-2");
+        LibraryListModel next;
+        next.setLibraries(shown);
+        expect(next.rowCount() == 2 && next.libraryAt(0).id == u"shelf-3"_s, "11: the order of libraries");
+
+        // The second window cannot save its list any more, and still shows
+        // the viewer whom the first one removes.
+        first.remove(gone);
+        SpoolTests::waitUntil([&] { return CredentialStore::load(gone).isEmpty(); }, "the sign-in is removed");
+        alter(QDir(directory).filePath("state.sqlite"),
+            u"CREATE TRIGGER refuse BEFORE UPDATE ON kv BEGIN SELECT RAISE(ABORT, 'refused'); END"_s);
+        second.registry.setAccountEnabled(viewer, false);
+        second.registry.restartAccount(gone, { { "token", "late" } });
+        settled();
+        expect(CredentialStore::load(gone).isEmpty(), "1: a removed sign-in stays removed");
+        alter(QDir(directory).filePath("state.sqlite"), u"DROP TRIGGER refuse"_s);
+    }
+    {
+        const auto path = QDir(directory).filePath("watch-history.json");
+        WatchHistoryModel history(path);
+        history.setAccounts({ account }, { account });
+        history.record(account, film(), 100, 200, false);
+        const auto before = read(path);
+        auto another = film();
+        another.id = "0123abcd:another";
+        another.title = "Another Film";
+        {
+            FileLock other(path + ".lock");
+            require(other.take() == FileLock::State::Mine, "another window is about to save the history");
+            history.clearAll();
+            history.record(account, another, 100, 200, false);
+            history.setCompleted(account, another.id, true);
+            expect(read(path) == before, "5: a history is not cleared under another window's save");
+            expect(history.rowCount() == 1, "5: but here it shows at once");
+        }
+        SpoolTests::waitForEvent([&] { return !read(path).contains("Example Film"); }, 3000);
+        WatchHistoryModel reread(path);
+        reread.setAccounts({ account }, { account });
+        expect(reread.rowCount() == 1 && field(reread, 0, WatchHistoryModel::TitleRole) == "Another Film"
+                && field(reread, 0, WatchHistoryModel::CompletedRole).toBool(),
+            "5: what waited is saved by itself, in order");
+        SpoolTests::whileBusy(path, [&] {
+            WatchHistoryModel closing(path);
+            closing.setAccounts({ account }, { account });
+            closing.setCompleted(account, another.id, false);
+        });
+        expect(read(path).contains("\"completed\":false"), "a change just before closing is saved");
+        {
+            FileLock other(path + ".lock");
+            require(other.take() == FileLock::State::Mine, "another window keeps the history");
+            FileLock::closingLeftMs = 100;
+            WatchHistoryModel(path).clearAll();
+            expect(FileLock::closingLeftMs <= 0, "closing waits only so long");
+            WatchHistoryModel(path).clearAll();
+            FileLock::closingLeftMs = 1000;
+        }
+    }
+    const auto list = QDir(directory).filePath("downloads.json");
+    DatabaseManager database;
+    ProviderRegistry registry(&database);
+    SourceHub hub(&registry);
+    {
+        write(list, "{\"version\":2,");
+        FileLock other(list + ".lock");
+        require(other.take() == FileLock::State::Mine, "another window repairs a damaged list");
+        DownloadManager downloads(&hub, directory);
+        expect(setAside(directory, "downloads.json").isEmpty(), "7: only the window with the lock sets a list aside");
+    }
+    const QString part = QDir(directory).filePath("film.mkv.part");
+    const auto rows = [&] {
+        QStringList states;
+        for (const auto& row : object(QString::fromUtf8(read(list))).value("jobs").toArray())
+            states.append(row.toObject().value("state").toString());
+        return states;
+    };
+    const auto job = [&](const QString& item, const QString& state) {
+        return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
+            { "path", QDir(directory).filePath(item) }, { "temporary", state == "complete" ? QString() : part },
+            { "state", state } };
+    };
+    write(part, "part");
+    write(QDir(directory).filePath("watched"), "film");
+    write(list,
+        QJsonDocument(
+            QJsonObject { { "version", 2 },
+                { "jobs",
+                    QJsonArray { job("paused", "paused"), job("failed", "failed"), job("watched", "complete") } } })
+            .toJson());
+    {
+        std::optional<DownloadManager> first(std::in_place, &hub, directory);
+        DownloadManager second(&hub, directory);
+        const auto row
+            = [](const DownloadManager& downloads, const QString& item) { return downloads.statusFor(item); };
+        {
+            FileLock other(list + ".lock");
+            require(other.take() == FileLock::State::Mine, "another window saves the list");
+            second.remove(row(second, "watched").value("id").toString());
+            expect(rows().size() == 3, "6: no save without the lock");
+        }
+        SpoolTests::waitForEvent([&] { return rows().size() == 2; }, 8000);
+        expect(rows() == QStringList { "paused", "failed" }, "6: and the change is saved later by itself");
+        const auto paused = row(second, "paused").value("id").toString();
+        second.resume(paused);
+        expect(row(second, "paused").value("state") == "paused", "3: a paused download goes on in one window only");
+        second.cancel(paused);
+        second.retry(row(second, "failed").value("id").toString());
+        second.remove(row(second, "failed").value("id").toString());
+        second.cancelAll();
+        second.clearFinished();
+        expect(QFile::exists(part) && rows() == QStringList { "paused", "failed" },
+            "4: the other window's partial file and rows stay");
+        first->cancel(paused);
+        first.reset();
+        SpoolTests::waitForEvent([&] { return row(second, "paused").value("state") == "cancelled"; }, 8000);
+        expect(row(second, "paused").value("state") == "cancelled" && row(second, "failed").contains("elsewhere")
+                && !row(second, "failed").value("elsewhere").toBool(),
+            "12: the window that is left takes over");
+    }
+    require(lost.isEmpty(), qPrintable(u"windows undo each other: "_s + lost.join(u"; "_s)));
+}
+
+// The system drops a lock with its process, and a file left behind means nothing.
+void lockRules(const QString& directory)
+{
+    using State = FileLock::State;
+    const auto path = QDir(directory).filePath("some.lock");
+    write(path, "4711\nspool\nanother-host\n\n\n");
+    {
+        std::optional<FileLock> first(path);
+        require(first->take() == State::Mine && first->take() == State::Mine, "an old file is no lock");
+        require(FileLock(path).take(50) == State::Busy, "a lock is held once");
+#ifdef Q_OS_UNIX
+        QProcess helper;
+        helper.start("sleep", { "60" });
+        require(helper.waitForStarted(), "a helper program starts");
+        first.reset();
+        FileLock second(path);
+        require(second.take() == State::Mine, "a program that Spool started does not keep it");
+        helper.kill();
+        helper.waitForFinished();
+#endif
+    }
+#ifdef Q_OS_UNIX
+    int ready[2];
+    require(pipe(ready) == 0, "a pipe");
+    const pid_t child = fork();
+    if (child == 0) {
+        close(ready[0]);
+        FileLock held(path);
+        const char mine = held.take() == State::Mine ? 'y' : 'n';
+        [[maybe_unused]] const auto told = ::write(ready[1], &mine, 1);
+        for (;;)
+            pause();
+    }
+    close(ready[1]); // Or a child that dies early is never noticed.
+    char mine = 0;
+    pollfd answer { ready[0], POLLIN, 0 };
+    require(child > 0 && poll(&answer, 1, 30000) == 1 && ::read(ready[0], &mine, 1) == 1 && mine == 'y',
+        "another process takes the lock");
+    require(FileLock(path).take() == State::Busy, "and holds it");
+    require(kill(child, SIGKILL) == 0 && waitpid(child, nullptr, 0) == child, "it is killed");
+    close(ready[0]);
+#endif
+    require(FileLock(path).take() == State::Mine, "the lock is free again");
+}
+
+// One window among lock files that an earlier Spool left on a computer of
+// another name, or empty, or in a folder that cannot lock at all.
+void aloneWithLocks(const QString& directory, bool impossible)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    const QDir data(directory);
+    const QStringList names { "watch-history.json.lock", "downloads.json.lock", "transfers.lock", "credentials.lock" };
+    for (const auto& name : names)
+        if (impossible)
+            require(data.mkdir(name), "nothing can be locked");
+        else
+            write(data.filePath(name), name.startsWith('t') ? "" : "4711\nspool\nanother-host\n\n\n");
+    const auto list = data.filePath("downloads.json"), part = data.filePath("film.mkv.part");
+    write(part, "part");
+    // The other one was renamed, and Spool ended before it could say so.
+    write(data.filePath("done.mkv"), "whole");
+    const auto job = [&](const QString& name, const QString& state) {
+        return QJsonObject { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", name },
+            { "path", data.filePath(name + ".mkv") }, { "temporary", data.filePath(name + ".mkv.part") },
+            { "state", state } };
+    };
+    write(list,
+        QJsonDocument(QJsonObject { { "version", 2 },
+                          { "jobs", QJsonArray { job("film", "paused"), job("done", "downloading") } } })
+            .toJson());
+    Window window(directory);
+    const auto viewer = window.addFolder("viewer");
+    SpoolTests::waitForEvent([&] { return !CredentialStore::load(viewer).isEmpty(); }, 3000);
+    require(!CredentialStore::load(viewer).isEmpty(), "the only window saves a sign-in");
+    window.history.setAccounts({ account }, { account });
+    window.history.record(account, film(), 100, 200, false);
+    require(read(data.filePath("watch-history.json")).contains("Example Film"), "and what was watched");
+
+    SourceHub hub(&window.registry);
+    DownloadManager downloads(&hub, directory);
+    const auto done = downloads.statusFor("done");
+    require(done.value("state") == "complete" && done.value("received").toLongLong() == 5
+            && !read(list).contains("downloading"),
+        "a film that was finished before the list was saved is there");
+    const auto mine = [&] { return !downloads.statusFor("film").value("elsewhere").toBool(); };
+    require(mine(), "and it goes on with its downloads");
+    if (impossible) {
+        for (const auto& name : names)
+            require(data.rmdir(name), "locking works again");
+        FileLock other(data.filePath("transfers.lock"));
+        require(other.take() == FileLock::State::Mine, "another window comes first");
+        SpoolTests::waitUntil([&] { return !mine(); }, "then the downloads are left to that one");
+    }
+    SpoolTests::waitUntil(
+        [&] {
+            downloads.cancel(downloads.statusFor("film").value("id").toString());
+            return !QFile::exists(part);
+        },
+        "it can cancel its download");
+}
+
+void oneWindowDownloads(const QString& directory)
+{
+    write(QDir(directory).filePath(u"downloads.json"_s), sample("downloads-2.json"));
+    Window window(directory);
+    SourceHub hub(&window.registry);
+    DownloadManager first(&hub, directory);
+    DownloadManager second(&hub, directory);
+    // With its account gone, a download that goes on ends there and then.
+    emit hub.browseSourcesChanged();
+    const auto state = [](const DownloadManager& downloads) {
+        return downloads.statusFor(u"0123abcd:episode-1"_s).value("state").toString();
+    };
+    require(state(first) == u"failed"_s && state(second) == u"queued"_s,
+        "a second window leaves the file the first one is writing alone");
+}
+
+// The list is read under the writer's lock, so a save that waited for another
+// process builds on what that one wrote.
+void waitsForAnotherProcess(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    Window window(directory);
+    const auto id = window.addFolder("first");
+    const QString key(ProviderAccountsKey);
+    auto list = QJsonDocument::fromJson(window.saved(key).toUtf8()).object();
+    auto rows = list.value("accounts").toArray();
+    rows.append(QJsonObject { { "id", account }, { "module", "fixture.absent" } });
+    list.insert("accounts", rows);
+    {
+        auto other = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"other-process"_s);
+        other.setDatabaseName(QDir(directory).filePath("state.sqlite"));
+        require(other.open(), "another process opens the state database");
+        QSqlQuery query(other);
+        require(query.exec(u"BEGIN IMMEDIATE"_s) && query.prepare(u"UPDATE kv SET value = ? WHERE key = ?"_s),
+            "it holds the writer lock");
+        query.addBindValue(QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact)));
+        query.addBindValue(key);
+        require(query.exec(), "it changes the list");
+        window.registry.setAccountEnabled(id, false);
+        bool released = false;
+        QTimer::singleShot(100, [&] { released = QSqlQuery(other).exec(u"COMMIT"_s); });
+        SpoolTests::waitUntil([&] { return released; }, "it lets go of the lock");
+    }
+    QSqlDatabase::removeDatabase(u"other-process"_s);
+    require(window.listed() == QStringList { id, account } && window.database.unsavedReason().isEmpty(),
+        "a save that had to wait keeps what the other process added");
+}
+
+// The other window writes for a removed viewer until it closes, and a folder
+// may refuse to go. The next start that can finishes both.
+void cleanupIsRepeated(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    const auto progress = [&](const QString& id) { return localStateDirectory(directory, id); };
+    QString gone, kept;
+    {
+        Window initial(directory);
+        gone = initial.addFolder("first");
+        kept = initial.addFolder("second");
+    }
+    const auto marker = u"providers/removed/1/"_s + gone;
+    const auto use = [&](Window& window, const QString& id, const QString& version = "http1") {
+        window.history.record(id, film(), 100, 200, false);
+        window.settings.setServerValue(httpVersion, version, id);
+        window.database.saveSeriesTrackPreference(
+            { id, "series" }, TrackKind::Audio, SeriesTrackPreference { "lang:en", 1, false });
+        window.database.saveSetting("settingsSync/state/" + id, "ledger");
+        queuePlay(window.outbox, id);
+        QSettings().setValue(libraryViewSettingsKey(id, "library"), "saved");
+        require(QDir().mkpath(progress(id)), "local progress exists");
+        write(QDir(progress(id)).filePath("position.json"), "{}");
+    };
+    const auto traces = [&](Window& window, const QString& id) {
+        WatchHistoryModel history(QDir(directory).filePath("watch-history.json"));
+        history.setAccounts({ id }, { id });
+        return QList<bool> { history.rowCount() > 0, window.saved(QString(ServerOverridesKey)).contains(id),
+            QCoro::waitFor(window.database.loadSeriesTrackPreferences({ id, "series" })).audio.has_value(),
+            window.saved(PlayOutboxKey).contains(id), !window.saved("settingsSync/state/" + id).isEmpty(),
+            QSettings().contains(libraryViewSettingsKey(id, "library")) };
+    };
+    {
+        Window first(directory);
+        use(first, gone);
+        use(first, kept);
+        Window second(directory);
+        first.remove(gone);
+        require(!traces(first, gone).contains(true) && !QDir(progress(gone)).exists(),
+            "a removal clears the viewer's data at once");
+        require(!traces(first, kept).contains(false), "and leaves the other viewer's");
+        use(second, gone, "tcp");
+        require(!traces(second, gone).contains(false), "the other window still writes for the removed viewer");
+    }
+    QFile::setPermissions(progress(gone), QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    const bool locked = !QFileInfo(progress(gone)).isWritable();
+    {
+        Window start(directory);
+        require(!traces(start, gone).contains(true), "the next start clears what came late");
+        require(!traces(start, kept).contains(false) && QDir(progress(kept)).exists("position.json"),
+            "and leaves the other viewer's data again");
+        require(QDir(progress(gone)).exists() == locked && start.saved(marker).isEmpty() == !locked,
+            "a folder that could not be deleted keeps the removal open");
+    }
+    QFile::setPermissions(progress(gone), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    Connection connection(directory);
+    connection.database.saveSetting(marker, "1");
+    const auto credential = QDir(directory).filePath(
+        "credentials/" + QCryptographicHash::hash(gone.toUtf8(), QCryptographicHash::Sha256).toHex());
+    require(QDir().mkpath(credential + "/in-the-way"), "the sign-in cannot be deleted");
+    {
+        Window start(directory);
+        // Credentials are deleted and saved in turn, so this comes after.
+        const auto added = start.addFolder("third");
+        SpoolTests::waitUntil([&] { return !CredentialStore::load(added).isEmpty(); }, "a later sign-in is stored");
+        QCoreApplication::processEvents();
+        require(!QDir(progress(gone)).exists() && !start.saved(marker).isEmpty(),
+            "a sign-in that could not be deleted keeps the removal open");
+    }
+    require(QDir(credential).removeRecursively() && CredentialStore::save(gone, "{}"), "the sign-in can be deleted");
+    Window start(directory);
+    SpoolTests::waitUntil([&] { return start.saved(marker).isEmpty(); }, "a later start finishes it");
+    require(CredentialStore::load(gone).isEmpty(), "and the sign-in is gone");
+}
+
+// A sign-in that has to wait for a removal brings its viewer back all the same.
+// What the credential store refused for a while is made good in the same session.
+void refusedSignIns(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    const auto pathOf = [&](const QString& id) {
+        return QDir(directory).filePath(
+            "credentials/" + QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex());
+    };
+    const auto refuse = [&](const QString& id) {
+        require(QFile::remove(pathOf(id)) && QDir().mkpath(pathOf(id) + "/in-the-way"), "the store refuses a sign-in");
+    };
+    const auto allow = [&](const QString& id, const QString& secret) {
+        require(QDir(pathOf(id)).removeRecursively() && CredentialStore::save(id, secret), "it can be reached again");
+    };
+    const auto renew = [](Window& window, const QString& id, const QString& token) {
+        window.registry.restartAccount(id, { { "token", token } });
+    };
+    std::optional<Window> window(std::in_place, directory);
+    const auto add = [&](const QString& name) {
+        const auto id = window->addFolder(name);
+        SpoolTests::waitUntil([&] { return !CredentialStore::load(id).isEmpty(); }, "a sign-in is stored");
+        QCoreApplication::processEvents();
+        return id;
+    };
+    const auto gone = add("first"), kept = add("second");
+    refuse(gone);
+    window->remove(gone);
+    const auto later = add("third"); // Stored in turn, so this comes after.
+    allow(gone, "{}");
+    const auto timers = window->registry.findChildren<QTimer *>(Qt::FindDirectChildrenOnly);
+    require(std::ranges::any_of(timers, &QTimer::isActive), "a removed sign-in that is still there is not forgotten");
+    for (auto *timer : timers)
+        QMetaObject::invokeMethod(timer, "timeout");
+    SpoolTests::waitUntil([&] { return CredentialStore::load(gone).isEmpty(); }, "it goes without a new start");
+
+    const auto before = CredentialStore::load(kept);
+    refuse(kept);
+    renew(*window, kept, "renewed");
+    renew(*window, later, "renewed");
+    // No event is handled here, so this window has not heard of the failure.
+    for (int i = 0; i < 1000 && !CredentialStore::load(later).contains("renewed"); ++i)
+        QThread::msleep(10);
+    const auto lock = QDir(directory).filePath("credentials.lock");
+    require(CredentialStore::load(later).contains("renewed") && FileLock(lock).take(10000) == FileLock::State::Mine,
+        "the store has answered");
+    allow(kept, before);
+    window.reset();
+    require(CredentialStore::load(kept).contains("renewed"), "a renewed sign-in is saved as Spool closes");
+
+    window.emplace(directory);
+    FileLock other(lock);
+    SpoolTests::waitUntil([&] { return other.take() == FileLock::State::Mine; }, "another window uses the store");
+    renew(*window, kept, "late");
+    FileLock::closingLeftMs = 100;
+    window.reset();
+    require(FileLock::closingLeftMs <= 0 && CredentialStore::load(kept).contains("renewed"),
+        "closing does not wait for that window to finish");
+    FileLock::closingLeftMs = 1000;
+}
+
+void signInDuringRemoval(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    QString returning, leaving;
+    {
+        Window initial(directory);
+        returning = initial.addFolder("returning");
+        leaving = initial.addFolder("leaving");
+    }
+    {
+        std::optional<Window> first(std::in_place, directory);
+        Window second(directory);
+        first->remove(returning);
+        first.reset(); // with its last write to the credential store
+        {
+            auto other = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"other-process"_s);
+            other.setDatabaseName(QDir(directory).filePath("state.sqlite"));
+            require(other.open() && QSqlQuery(other).exec(u"BEGIN IMMEDIATE"_s), "another process holds the lock");
+            bool started = false;
+            QObject::connect(&second.registry, &ProviderRegistry::sourceStarted, [&] { started = true; });
+            second.registry.removeAccount(leaving);
+            require(second.signIn("returning") == returning, "the viewer signs in again");
+            SpoolTests::waitUntil([&] { return started; }, "their source starts");
+            require(second.registry.removingAccount(leaving), "while the other removal waits");
+            require(QSqlQuery(other).exec(u"COMMIT"_s), "it lets go of the lock");
+        }
+        QSqlDatabase::removeDatabase(u"other-process"_s);
+        SpoolTests::waitUntil([&] { return !second.registry.removingAccount(leaving); }, "the removal commits");
+        require(second.listed() == QStringList { returning }, "the sign-in is saved after it");
+        SpoolTests::waitUntil([&] { return !CredentialStore::load(returning).isEmpty(); }, "with its credential");
+        Window start(directory);
+        require(start.registry.accountSaved(returning), "and the next start has the viewer");
+        start.remove(returning);
+        second.registry.setAccountEnabled(returning, false);
+        require(second.listed().isEmpty(), "whom a later removal takes for good");
+    }
+}
+
+// Another window removes a viewer just as this one reads the list.
+void removedWhileStarting(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    QString id;
+    {
+        Window initial(directory);
+        id = initial.addFolder("first");
+    }
+    const auto marker = u"providers/removed/1/"_s + id;
+    Connection other(directory);
+    {
+        Connection starting(directory);
+        QCoro::waitFor(starting.database.loadSettingAsync("ready"));
+        ProviderRegistry registry(&starting.database);
+        addNativeSource(registry, directory);
+        auto restoring = registry.restore();
+        starting.database.flush(); // its first read is done
+        require(other.database
+                    .updateSetting(
+                        QString(ProviderAccountsKey), [](const QString&) { return uR"({"format":2,"accounts":[]})"_s; },
+                        std::make_shared<AccountRemoval>(QStringList { id }))
+                    .result(),
+            "the removal commits between two reads");
+        QCoro::waitFor(std::move(restoring));
+    }
+    require(!QCoro::waitFor(other.database.loadSettingAsync(marker)).isEmpty(), "an older list does not call it off");
+    Window start(directory);
+    SpoolTests::waitUntil([&] { return start.saved(marker).isEmpty(); }, "the next start finishes it");
+    require(CredentialStore::load(id).isEmpty(), "with the sign-in");
+}
+
 void viewerReturns(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
-    DatabaseManager database;
-    require(database.initialize(QDir(directory).filePath("cache.sqlite")), "database opens");
+    Connection connection(directory);
+    DatabaseManager& database = connection.database;
     const QString key(ProviderAccountsKey);
     QString id, original;
     {
-        Window first(database, directory);
+        Window first(directory);
         id = first.addFolder("first");
         original = QCoro::waitFor(database.loadSettingAsync(key));
         first.registry.removeAccount(id);
@@ -722,7 +1618,8 @@ void viewerReturns(const QString& directory)
         { id, "series" }, TrackKind::Audio, SeriesTrackPreference { "lang:en", 1, false });
     for (const auto& list : { original, removed }) {
         database.saveSetting(key, list);
-        Window start(database, directory);
+        database.flush();
+        Window start(directory);
         require(QDir(progress).exists() && QCoro::waitFor(database.loadSeriesTrackPreferences({ id, "series" })).audio,
             "the restored viewer cancels the pending cleanup, even across a later stale save");
     }
@@ -760,7 +1657,8 @@ void certificateRemoval(const QString& directory)
         LibraryListModel libraries;
         TlsTrustController trust;
         ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
-        connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+        WatchHistoryModel history(QDir(directory).filePath("watch-history.json"));
+        connectAccountCleanup(registry, libraries, trust, artwork, history, directory, directory);
         QCoro::waitFor(registry.restore());
         require(trust.isTrusted(other, cert), "two starts leave an exception with no account alone");
         require(trust.isTrusted(edge, cert), "another viewer's domain grant covers the shared host");
@@ -817,7 +1715,8 @@ void quitDuringRemoval(const QString& directory)
         LibraryListModel libraries;
         TlsTrustController trust;
         ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
-        connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+        WatchHistoryModel history(QDir(directory).filePath("watch-history.json"));
+        connectAccountCleanup(registry, libraries, trust, artwork, history, directory, directory);
         QCoro::waitFor(registry.restore());
         for (const auto& origin : { removed, kept, shared, unloadedOrigin, backupOrigin, declared })
             trust.rememberCertificate(origin, cert);
@@ -829,7 +1728,8 @@ void quitDuringRemoval(const QString& directory)
         }
         queuePlay(outbox, account);
         registry.removeAccount(account);
-        queuePlay(outbox, off); // a late save still includes the play of the removed viewer
+        queuePlay(outbox, account, "late"); // saved after the removal
+        queuePlay(outbox, off);
         // Quit before the event loop delivers the result of the removal.
     }
     const auto traces = [&](const QString& id) {
@@ -837,7 +1737,9 @@ void quitDuringRemoval(const QString& directory)
             settings.contains(view(id)), QDir(localStateDirectory(directory, id)).exists() };
     };
     const auto plays = [&] { return QCoro::waitFor(database.loadSettingAsync(PlayOutboxKey)); };
-    require(plays().contains(account) && plays().contains(off), "the late outbox save reached disk");
+    require(
+        plays().contains(account) && plays().contains("late") && plays().contains(off), "the late play reached disk");
+    require(plays().count("\"film\"") == 1, "a late save does not bring back what the removal cleared");
     require(!traces(account).contains(false), "the removal did not get its cleanup turn");
     database.saveSetting(QString(ProviderAccountsKey) + "/invalid/copy",
         QString::fromUtf8(QJsonDocument(QJsonArray { row(backup, backupOrigin) }).toJson()));
@@ -865,7 +1767,8 @@ void quitDuringRemoval(const QString& directory)
         LibraryListModel libraries;
         TlsTrustController trust;
         ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
-        connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+        WatchHistoryModel history(QDir(directory).filePath("watch-history.json"));
+        connectAccountCleanup(registry, libraries, trust, artwork, history, directory, directory);
         QCoro::waitFor(registry.restore());
         require(read(QDir(media).filePath("film.mp4")) == "media", "cleanup leaves media files alone");
 #ifdef Q_OS_UNIX
@@ -909,11 +1812,12 @@ void missingDatabase(const QString& directory)
     require(registry.restored() && registry.accounts().isEmpty() && !registry.accountListSaved(),
         "a session without saved accounts knows that it has no list");
     WatchHistoryModel history(file);
-    history.setAccounts(registry.keptAccountIds(), {}, registry.accountListSaved());
+    history.setAccounts(registry.keptAccountIds(), {});
     require(read(file) == before, "history survives a session that could not read the accounts");
     require(!history.hasHistory(), "and is not shown to anyone meanwhile");
-    history.setAccounts({}, {});
-    require(read(file) != before, "history of an account the viewer removed still goes");
+    const auto owner = QJsonDocument::fromJson(before).object().value("entries").toArray()[0].toObject();
+    require(history.clearAccount(owner.value("accountId").toString()) && read(file) != before,
+        "history of an account the viewer removed still goes");
 }
 
 // The earlier sign-in in the partial copy either has a scope of its own or
@@ -1001,7 +1905,8 @@ void damagedAccountList(const QString& directory, const QString& prior)
     LibraryListModel libraries;
     TlsTrustController trust;
     ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
-    connectAccountCleanup(reopened, libraries, trust, artwork, directory, directory);
+    WatchHistoryModel history(QDir(directory).filePath("watch-history.json"));
+    connectAccountCleanup(reopened, libraries, trust, artwork, history, directory, directory);
     const auto traces = [&](const QString& owner) {
         const auto library = SourceHub::scoped(owner, "library");
         return QList<bool> { views.contains(libraryViewSettingsKey(owner, library)),
@@ -1145,7 +2050,8 @@ void sharedScopeRemovals(const QString& directory)
     LibraryListModel libraries;
     TlsTrustController trust;
     ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
-    connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+    WatchHistoryModel history(QDir(directory).filePath("watch-history.json"));
+    connectAccountCleanup(registry, libraries, trust, artwork, history, directory, directory);
     const auto remove = [&](const QString& id) {
         const auto view = libraryViewSettingsKey(id, library);
         settings.setValue(view, "saved");
@@ -1280,6 +2186,19 @@ SPOOL_TEST_MAIN("state-files")
     certificateRemoval(directory(u"certificate-removal"_s));
     quitDuringRemoval(directory(u"quit-during-removal"_s));
     viewerReturns(directory("returned"));
+    createdTogether(directory("created-together"));
+    twoWindows(directory("two-windows"));
+    windowsShareLists(directory("shared-lists"));
+    lockRules(directory("locks"));
+    aloneWithLocks(directory("old-locks"), false);
+    aloneWithLocks(directory("no-locks"), true);
+    oneWindowDownloads(directory("one-window-downloads"));
+    windowsTakeTurns(directory("take-turns"));
+    waitsForAnotherProcess(directory("another-process"));
+    signInDuringRemoval(directory("sign-in-during-removal"));
+    removedWhileStarting(directory("removed-while-starting"));
+    cleanupIsRepeated(directory("repeated-cleanup"));
+    refusedSignIns(directory("refused-sign-ins"));
 
     DatabaseManager database;
     require(database.initialize(QDir(directory(u"empty"_s)).filePath(u"cache.sqlite"_s)), "empty database opens");

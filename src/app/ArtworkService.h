@@ -20,6 +20,7 @@
 #include <QUrl>
 #include <QVariant>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -168,7 +169,8 @@ private:
     mutable QMutex m_decodeTotalsMutex;
     DecodeTotals m_decodeTotals;
     QThreadPool m_decodePool;
-    QThreadPool m_thumbnailPool;
+    std::unique_ptr<QThreadPool> m_thumbnailPool = std::make_unique<QThreadPool>();
+    const std::shared_ptr<std::atomic_bool> m_closing = std::make_shared<std::atomic_bool>(false);
     QThread m_workerThread;
     ArtworkFetchWorker *m_worker = nullptr;
     QHash<int, QPointer<ArtworkImageResponse>> m_responses;

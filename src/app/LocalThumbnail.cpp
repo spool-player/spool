@@ -1,5 +1,7 @@
 #include "LocalThumbnail.h"
 
+#include "player/MpvCore.h"
+
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -52,17 +54,20 @@ QByteArray localThumbnail(const QUrl& url, const QString& directory, QString& er
     if (QFile cached(destination); !destination.isEmpty() && cached.open(QIODevice::ReadOnly))
         return cached.readAll();
 
-    std::unique_ptr<mpv_handle, decltype(&mpv_terminate_destroy)> decoder(mpv_create(), &mpv_terminate_destroy);
+    mpv_handle *decoder = mpv_create();
     if (!decoder) {
         error = QStringLiteral("Could not create the thumbnail decoder");
         return {};
     }
+    // It ends on a thread of its own: a folder that no longer answers must not
+    // hold up the thumbnails after it, nor the app's end.
+    const auto core = MpvCore::own(decoder);
     const auto option
-        = [&](const char *name, const char *value) { return mpv_set_option_string(decoder.get(), name, value) >= 0; };
+        = [&](const char *name, const char *value) { return mpv_set_option_string(decoder, name, value) >= 0; };
     if (!option("config", "no") || !option("terminal", "no") || !option("load-scripts", "no") || !option("audio", "no")
         || !option("sub", "no") || !option("sub-font-provider", "none") || !option("osd-font-provider", "none")
         || !option("hwdec", "no") || !option("vd-lavc-threads", "1") || !option("vo", "libmpv")
-        || !option("pause", "yes") || !option("start", "10%") || mpv_initialize(decoder.get()) < 0) {
+        || !option("pause", "yes") || !option("start", "10%") || mpv_initialize(decoder) < 0) {
         error = QStringLiteral("Could not initialize the thumbnail decoder");
         return {};
     }
@@ -72,7 +77,7 @@ QByteArray localThumbnail(const QUrl& url, const QString& directory, QString& er
     mpv_render_param creation[] = { { MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_SW) },
         { MPV_RENDER_PARAM_INVALID, nullptr } };
     mpv_render_context *rawContext = nullptr;
-    if (mpv_render_context_create(&rawContext, decoder.get(), creation) < 0) {
+    if (mpv_render_context_create(&rawContext, decoder, creation) < 0) {
         error = QStringLiteral("Could not create the software thumbnail renderer");
         return {};
     }
@@ -80,7 +85,7 @@ QByteArray localThumbnail(const QUrl& url, const QString& directory, QString& er
         rawContext, &mpv_render_context_free);
     const QByteArray path = source.absoluteFilePath().toUtf8();
     const char *command[] = { "loadfile", path.constData(), nullptr };
-    if (mpv_command(decoder.get(), command) < 0) {
+    if (mpv_command(decoder, command) < 0) {
         error = QStringLiteral("Could not open media for a thumbnail");
         return {};
     }
@@ -88,7 +93,7 @@ QByteArray localThumbnail(const QUrl& url, const QString& directory, QString& er
     QElapsedTimer deadline;
     deadline.start();
     while (deadline.elapsed() < 10000) {
-        const mpv_event *event = mpv_wait_event(decoder.get(), 0.01);
+        const mpv_event *event = mpv_wait_event(decoder, 0.01);
         if (event->event_id == MPV_EVENT_END_FILE || event->event_id == MPV_EVENT_SHUTDOWN)
             break;
         if (!(mpv_render_context_update(renderer.get()) & MPV_RENDER_UPDATE_FRAME))
@@ -96,8 +101,8 @@ QByteArray localThumbnail(const QUrl& url, const QString& directory, QString& er
         mpv_render_frame_info frame {};
         mpv_render_context_get_info(renderer.get(), { MPV_RENDER_PARAM_NEXT_FRAME_INFO, &frame });
         int64_t width = 0, height = 0;
-        if (mpv_get_property(decoder.get(), "dwidth", MPV_FORMAT_INT64, &width) < 0
-            || mpv_get_property(decoder.get(), "dheight", MPV_FORMAT_INT64, &height) < 0 || width <= 0 || height <= 0
+        if (mpv_get_property(decoder, "dwidth", MPV_FORMAT_INT64, &width) < 0
+            || mpv_get_property(decoder, "dheight", MPV_FORMAT_INT64, &height) < 0 || width <= 0 || height <= 0
             || width > 32768 || height > 32768)
             continue;
         const QSize size

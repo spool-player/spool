@@ -50,6 +50,9 @@ int main(int argc, char **argv)
     const QString fixture = app.arguments()[1];
 #endif
     QJSEngine engine;
+    // As in Spool: Qt's collector leaves dead entries in these and the next lookup crashes.
+    for (const char *name : { "WeakSet", "WeakMap", "WeakRef", "FinalizationRegistry" })
+        engine.globalObject().deleteProperty(QLatin1String(name));
     ContractResult result;
     QJSEngine::setObjectOwnership(&result, QJSEngine::CppOwnership);
     QTimer::singleShot(0, &app, [&] {

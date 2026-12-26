@@ -21,6 +21,8 @@ class PlaybackReporter final : public QObject {
 public:
     explicit PlaybackReporter(PlaybackSource *api, QObject *parent = nullptr);
 
+    // A live session owns a tuner even before its first frame.
+    void hold(const PlaybackSession& session);
     void start(const PlaybackSession& session, double playbackRate, int volume, bool muted);
     bool setStreamIndexes(int audioStreamIndex, int subtitleStreamIndex);
     // `reason` is one of the contract's report reasons. A reason other than
@@ -81,6 +83,7 @@ private:
         // Where the play last moved to, and when. No time until it moves.
         qint64 movedToTicks = 0;
         qint64 movedAtMs = 0;
+        qint64 pausedAtMs = 0;
         qint64 reachedAtMs = 0;
         double stopPlaybackRate = 1.0;
         bool active = true;

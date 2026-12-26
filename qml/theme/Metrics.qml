@@ -165,6 +165,11 @@ QtObject {
     function pageMargin(width) {
         return Math.max(1, Math.min(scaled(30), Math.round(width * 0.06)))
     }
+    // Settings and forms are read as lines of text, so they stop at a
+    // comfortable width and sit in the middle of whatever is left.
+    function formColumnWidth(width) {
+        return Math.max(0, Math.min(width - pageMarginPx * 2, scaled(1280)))
+    }
     function detailRowPosterWidth() {
         return cardScaled(176)
     }

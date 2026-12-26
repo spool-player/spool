@@ -50,11 +50,13 @@ FocusScope {
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.Button
     Accessible.name: detail.length > 0 ? username + ", " + detail : username
-    Accessible.description: addTile ? "" : [providerName.length > 0 ? providerName + (providerVersion.length > 0
-                                                                                      ? ", installed provider version "
-                                                                                        + providerVersion : "") : "",
-                                            errorText, Metrics.coarsePointer ? "Hold for options" :
-                                                                               "Press Menu or hold for options"].filter(
+    Accessible.description: addTile ? "" : [providerName.length > 0 ? (providerVersion.length > 0 ? [providerName, qsTr(
+                                                                                                         "installed provider version %1").arg(
+                                                                                                         providerVersion)].join(
+                                                                                                        ", ") : providerName) :
+                                                                      "", errorText, Metrics.coarsePointer ? qsTr(
+                                                                                                                 "Hold for options") :
+                                                                                                             qsTr("Press Menu or hold for options")].filter(
                                           part => part.length > 0).join(". ")
     Accessible.onPressAction: root.accepted()
 

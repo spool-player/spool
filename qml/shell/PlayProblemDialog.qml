@@ -4,7 +4,7 @@ import "../theme"
 import "../primitives"
 import "../pages"
 
-// Why a Play the viewer asked for could not start: the source, the reason
+// Why what the viewer plays could not start or go on: the source, the reason
 // and the fix, in one column of buttons. Modal: presses behind it do nothing,
 // so further taps on Play cannot stack answers.
 FocusScope {
@@ -32,8 +32,8 @@ FocusScope {
     }
     property bool opened: false
     // Someone who only wants to watch comes first: another copy, then the fix.
-    readonly property var buttons: [otherButton, actionButton, retryButton, closeButton].filter(button
-                                                                                                => button.visible)
+    readonly property var buttons: [otherButton, actionButton, retryButton, nextButton, closeButton].filter(button
+                                                                                                            => button.visible)
     // A press of Play already on its way, or a tap that lands as the dialog
     // appears, must not answer it unread: for a moment after it opens OK and
     // its buttons do nothing. Back closes at once. The key router activates
@@ -140,8 +140,9 @@ FocusScope {
                 objectName: "playProblemTitle"
                 Layout.fillWidth: true
                 // No source is named once every copy has been asked.
-                text: String(root.problem.sourceName || "").length > 0 ? "Can’t play from " + root.problem.sourceName :
-                                                                         "Can’t play this title"
+                text: String(root.problem.sourceName || "").length > 0 ? qsTr("Can’t play from %1").arg(
+                                                                             root.problem.sourceName) : qsTr(
+                                                                             "Can’t play this item")
 
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
@@ -168,7 +169,7 @@ FocusScope {
                     Layout.fillWidth: true
                     visible: root.otherId.length > 0
                     kind: "primary"
-                    text: "Play from " + String(root.otherSource.name || "")
+                    text: qsTr("Play from %1").arg(String(root.otherSource.name || ""))
                     onClicked: root.press(() => App.playOtherSource())
                 }
                 ActionButton {
@@ -185,14 +186,22 @@ FocusScope {
                     objectName: "playProblemRetry"
                     Layout.fillWidth: true
                     visible: Boolean(root.problem.retry) && root.action !== "retry"
-                    text: "Try again"
+                    text: qsTr("Try again")
                     onClicked: root.press(() => App.retryPlay())
+                }
+                ActionButton {
+                    id: nextButton
+                    objectName: "playProblemNext"
+                    Layout.fillWidth: true
+                    visible: Boolean(root.problem.next)
+                    text: qsTr("Skip to next")
+                    onClicked: root.press(() => App.playQueueNext())
                 }
                 ActionButton {
                     id: closeButton
                     objectName: "playProblemClose"
                     Layout.fillWidth: true
-                    text: "Close"
+                    text: qsTr("Close")
                     onClicked: root.press(root.close)
                 }
             }

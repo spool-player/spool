@@ -80,7 +80,7 @@ public:
                 if (resultCode == 0) // Activity.RESULT_CANCELED
                     return;
                 if (resultCode != -1 || !intent.isValid()) { // Activity.RESULT_OK
-                    emit owner->problem(QStringLiteral("The download folder could not be selected."));
+                    emit owner->problem(tr("The download folder could not be selected."));
                     return;
                 }
                 const QJniObject uri = intent.callObjectMethod("getData", "()Landroid/net/Uri;");
@@ -89,8 +89,7 @@ public:
                 const QJniObject resolver = contentResolver();
                 if (!AndroidDownloadStorage::isTree(tree) || grants != readWriteGrant || !resolver.isValid()
                     || !persistGrant(resolver, uri, grants)) {
-                    emit owner->problem(
-                        QStringLiteral("The selected folder did not provide persistent read and write access."));
+                    emit owner->problem(tr("The selected folder did not provide persistent read and write access."));
                     return;
                 }
                 emit owner->folderSelected(tree);
@@ -147,13 +146,13 @@ void AndroidDownloadStorage::chooseFolder()
                     if (!owner)
                         return;
                     owner->m_pickerOpen = false;
-                    emit owner->problem(QStringLiteral("The system download folder picker is unavailable."));
+                    emit owner->problem(tr("The system download folder picker is unavailable."));
                 },
                 Qt::QueuedConnection);
         }
     });
 #else
-    emit problem(QStringLiteral("The Android download folder picker is not supported on this platform."));
+    emit problem(tr("The Android download folder picker is not supported on this platform."));
 #endif
 }
 

@@ -3,6 +3,7 @@
 
 #include <zstd.h>
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -116,6 +117,19 @@ namespace {
             || data.startsWith("\xce\xfa\xed\xfe") || data.startsWith("\xcf\xfa\xed\xfe");
     }
 
+    // A page's WorkerScript runs in an engine of its own, out of reach of
+    // removeWeakCollections(). Only an object that begins a line counts: a
+    // comment or a string about one must not stop an installation.
+    bool startsWorker(const QString& name, const QByteArray& data)
+    {
+        static const QRegularExpression comment(
+            QStringLiteral(R"(/\*.*?(?:\*/|\z))"), QRegularExpression::DotMatchesEverythingOption);
+        static const QRegularExpression worker(
+            QStringLiteral(R"(^[ \t]*WorkerScript\s*\{)"), QRegularExpression::MultilineOption);
+        return name.endsWith(QStringLiteral(".qml"), Qt::CaseInsensitive) && data.contains("WorkerScript")
+            && worker.match(QString::fromUtf8(data).remove(comment)).hasMatch();
+    }
+
     std::optional<qint64> octal(const char *field, int length)
     {
         qint64 value = 0;
@@ -145,35 +159,39 @@ namespace {
             if (std::all_of(header, header + 512, zero))
                 return (tar.size() - offset >= 1024 && tar.size() % 512 == 0
                            && std::all_of(header, tar.constEnd(), zero))
-                    || fail(error, QStringLiteral("Invalid archive terminator"));
+                    || fail(error, QCoreApplication::translate("ProviderPackage", "Invalid archive terminator"));
             if (++entries > kMaxTarEntries)
-                return fail(error, QStringLiteral("Package has too many archive entries"));
+                return fail(
+                    error, QCoreApplication::translate("ProviderPackage", "Package has too many archive entries"));
             if (QByteArrayView(header + 257, 8) != QByteArrayView("ustar\00000", 8)
                 && QByteArrayView(header + 257, 8) != QByteArrayView("ustar  \0", 8))
-                return fail(error, QStringLiteral("Package must contain a ustar archive"));
+                return fail(
+                    error, QCoreApplication::translate("ProviderPackage", "Package must contain a ustar archive"));
             qint64 checksum = 0;
             for (int i = 0; i < 512; ++i)
                 checksum += (i >= 148 && i < 156) ? ' ' : static_cast<unsigned char>(header[i]);
             const auto stored = octal(header + 148, 8);
             const auto size = octal(header + 124, 12);
             if (!stored || *stored != checksum || !size || *size < 0)
-                return fail(error, QStringLiteral("Corrupt archive header"));
+                return fail(error, QCoreApplication::translate("ProviderPackage", "Corrupt archive header"));
             const QString prefix = decoder(QByteArrayView(header + 345, qstrnlen(header + 345, 155)));
             QString name = decoder(QByteArrayView(header, qstrnlen(header, 100)));
             if (decoder.hasError())
-                return fail(error, QStringLiteral("Invalid UTF-8 in package path"));
+                return fail(error, QCoreApplication::translate("ProviderPackage", "Invalid UTF-8 in package path"));
             if (!prefix.isEmpty())
                 name = prefix + QLatin1Char('/') + name;
             const char type = header[156];
             const bool directory = type == '5';
             if (!directory && type != '0' && type != '\0')
-                return fail(error, QStringLiteral("Links and special files are not allowed"));
+                return fail(
+                    error, QCoreApplication::translate("ProviderPackage", "Links and special files are not allowed"));
             offset += 512;
             if (directory && *size != 0)
-                return fail(error, QStringLiteral("Corrupt directory entry"));
+                return fail(error, QCoreApplication::translate("ProviderPackage", "Corrupt directory entry"));
             if (directory && name == QStringLiteral("./")) {
                 if (std::exchange(rootEntry, true))
-                    return fail(error, QStringLiteral("Duplicate root directory in package"));
+                    return fail(
+                        error, QCoreApplication::translate("ProviderPackage", "Duplicate root directory in package"));
                 continue;
             }
             if (name.startsWith(QStringLiteral("./")))
@@ -181,22 +199,26 @@ namespace {
             if (directory && name.endsWith(QLatin1Char('/')))
                 name.chop(1);
             if (!validPath(name, directory))
-                return fail(error, QStringLiteral("Forbidden path in package"));
+                return fail(error, QCoreApplication::translate("ProviderPackage", "Forbidden path in package"));
             if (!paths.insert(name, directory))
-                return fail(error, QStringLiteral("Duplicate path or conflicting directory in package"));
+                return fail(error,
+                    QCoreApplication::translate(
+                        "ProviderPackage", "Duplicate path or conflicting directory in package"));
             if (directory)
                 continue;
             if (*size > kMaxFileBytes || (expanded += *size) > kMaxExpandedBytes || files.size() >= kMaxFiles)
-                return fail(error, QStringLiteral("Package is too large"));
+                return fail(error, QCoreApplication::translate("ProviderPackage", "Package is too large"));
             if (offset + *size > tar.size())
-                return fail(error, QStringLiteral("Truncated archive"));
+                return fail(error, QCoreApplication::translate("ProviderPackage", "Truncated archive"));
             QByteArray data = tar.mid(offset, *size);
             if (nativeBinary(data))
-                return fail(error, QStringLiteral("Native binaries are not allowed"));
+                return fail(error, QCoreApplication::translate("ProviderPackage", "Native binaries are not allowed"));
+            if (startsWorker(name, data))
+                return fail(error, QCoreApplication::translate("ProviderPackage", "Worker scripts are not allowed"));
             files.insert(name, std::move(data));
             offset += (*size + 511) / 512 * 512;
         }
-        return fail(error, QStringLiteral("Truncated archive"));
+        return fail(error, QCoreApplication::translate("ProviderPackage", "Truncated archive"));
     }
 
     bool webUrl(const QUrl& url)
@@ -282,7 +304,8 @@ std::optional<ProviderManifest> ProviderManifest::parse(const QByteArray& json, 
     }
     if (!root.value(QStringLiteral("format")).isDouble() || root.value(QStringLiteral("format")).toDouble() != 3
         || root.contains(QStringLiteral("api")) || root.contains(QStringLiteral("extensions"))) {
-        fail(error, QStringLiteral("This provider was built for a different version of Spool"));
+        fail(error,
+            QCoreApplication::translate("ProviderPackage", "This provider was built for a different version of Spool"));
         return std::nullopt;
     }
     ProviderManifest manifest;
@@ -291,7 +314,7 @@ std::optional<ProviderManifest> ProviderManifest::parse(const QByteArray& json, 
              { "icon", &manifest.icon }, { "entry", &manifest.entry }, { "homepage", &manifest.homepage } }) {
         const QJsonValue value = root.value(QLatin1String(key));
         if (!value.isUndefined() && !value.isString()) {
-            fail(error, QStringLiteral("manifest.json has an invalid text field"));
+            fail(error, QCoreApplication::translate("ProviderPackage", "manifest.json has an invalid text field"));
             return std::nullopt;
         }
         *target = value.toString();
@@ -421,7 +444,7 @@ namespace ProviderPackage {
     std::optional<ProviderPackageContents> read(const QByteArray& archive, QString *error)
     {
         if (archive.isEmpty() || archive.size() > maxArchiveBytes) {
-            fail(error, QStringLiteral("Package is empty or too large"));
+            fail(error, QCoreApplication::translate("ProviderPackage", "Package is empty or too large"));
             return std::nullopt;
         }
         // The expanded tar holds every file plus a header per file and padding.
@@ -430,14 +453,18 @@ namespace ProviderPackage {
         const size_t frameSize = ZSTD_findFrameCompressedSize(archive.constData(), archive.size());
         if (declared == ZSTD_CONTENTSIZE_ERROR || ZSTD_isError(frameSize) || frameSize != size_t(archive.size())
             || (declared != ZSTD_CONTENTSIZE_UNKNOWN && declared > ceiling)) {
-            fail(error, QStringLiteral("Package is not a valid zstd-compressed provider archive"));
+            fail(error,
+                QCoreApplication::translate(
+                    "ProviderPackage", "Package is not a valid zstd-compressed provider archive"));
             return std::nullopt;
         }
         const size_t capacity = declared == ZSTD_CONTENTSIZE_UNKNOWN ? ceiling : static_cast<size_t>(declared);
         QByteArray tar(static_cast<qsizetype>(capacity), Qt::Uninitialized);
         const size_t written = ZSTD_decompress(tar.data(), capacity, archive.constData(), archive.size());
         if (ZSTD_isError(written)) {
-            fail(error, QStringLiteral("Package is not a valid zstd-compressed provider archive"));
+            fail(error,
+                QCoreApplication::translate(
+                    "ProviderPackage", "Package is not a valid zstd-compressed provider archive"));
             return std::nullopt;
         }
         tar.truncate(static_cast<qsizetype>(written));
@@ -469,32 +496,34 @@ namespace ProviderPackage {
         if (!manifest)
             return {};
         if (*manifest != package.manifest)
-            return abandon(QStringLiteral("Package manifest does not match its files"));
+            return abandon(QCoreApplication::translate("ProviderPackage", "Package manifest does not match its files"));
         if (package.files.size() > kMaxFiles)
-            return abandon(QStringLiteral("Package is too large"));
+            return abandon(QCoreApplication::translate("ProviderPackage", "Package is too large"));
         PackagePaths paths;
         qint64 total = 0;
         for (auto it = package.files.cbegin(); it != package.files.cend(); ++it) {
             if (!validPath(it.key()) || !paths.insert(it.key(), false) || nativeBinary(it.value()))
-                return abandon(QStringLiteral("Package contains an invalid file"));
+                return abandon(QCoreApplication::translate("ProviderPackage", "Package contains an invalid file"));
             if (it.value().size() > kMaxFileBytes || (total += it.value().size()) > kMaxExpandedBytes)
-                return abandon(QStringLiteral("Package is too large"));
+                return abandon(QCoreApplication::translate("ProviderPackage", "Package is too large"));
         }
 
         if (root.isEmpty() || !QDir().mkpath(root))
-            return abandon(QStringLiteral("Could not create the provider installation directory"));
+            return abandon(
+                QCoreApplication::translate("ProviderPackage", "Could not create the provider installation directory"));
         const QFileInfo rootInfo(root);
         if (rootInfo.isSymLink() || rootInfo.isJunction() || rootInfo.canonicalFilePath().isEmpty())
-            return abandon(QStringLiteral("Invalid provider installation directory"));
+            return abandon(QCoreApplication::translate("ProviderPackage", "Invalid provider installation directory"));
         const QDir installDir(rootInfo.canonicalFilePath());
         const QDir providerDir(installDir.filePath(manifest->id));
         installDir.mkdir(manifest->id);
         if (!realDirectory(providerDir.path()))
-            return abandon(QStringLiteral("Invalid provider directory"));
+            return abandon(QCoreApplication::translate("ProviderPackage", "Invalid provider directory"));
         const QString target = providerDir.filePath(manifest->version);
         QTemporaryDir temporary(providerDir.filePath(QStringLiteral(".staging-XXXXXX")));
         if (!temporary.isValid() || !realDirectory(temporary.path()))
-            return abandon(QStringLiteral("Could not create a private staging directory"));
+            return abandon(
+                QCoreApplication::translate("ProviderPackage", "Could not create a private staging directory"));
         auto staged = std::shared_ptr<StagedPackage>(new StagedPackage(temporary.path(), target, manifest->version));
         temporary.setAutoRemove(false);
 
@@ -503,10 +532,11 @@ namespace ProviderPackage {
             progress(0, total);
         for (auto it = package.files.cbegin(); it != package.files.cend(); ++it) {
             if (!createPackageDirectories(staged->m_path, it.key()))
-                return abandon(QStringLiteral("Could not create a package file directory"));
+                return abandon(
+                    QCoreApplication::translate("ProviderPackage", "Could not create a package file directory"));
             QSaveFile file(QDir(staged->m_path).filePath(it.key()));
             if (!file.open(QIODevice::WriteOnly) || file.write(it.value()) != it.value().size() || !file.commit())
-                return abandon(QStringLiteral("Could not write a package file"));
+                return abandon(QCoreApplication::translate("ProviderPackage", "Could not write a package file"));
             if (progress)
                 progress(written += it.value().size(), total);
         }
@@ -516,7 +546,7 @@ namespace ProviderPackage {
     std::optional<QString> activate(StagedPackage& staged, QString *error)
     {
         if (staged.m_path.isEmpty() || !realDirectory(staged.m_path)) {
-            fail(error, QStringLiteral("Package staging is unavailable"));
+            fail(error, QCoreApplication::translate("ProviderPackage", "Package staging is unavailable"));
             return std::nullopt;
         }
         const QDir providerDir(QFileInfo(staged.m_target).path());
@@ -525,18 +555,18 @@ namespace ProviderPackage {
         const QFileInfo destination(staged.m_target);
         if (destination.isSymLink() || destination.isJunction()
             || (destination.exists() && !realDirectory(staged.m_target))) {
-            fail(error, QStringLiteral("Invalid installed package directory"));
+            fail(error, QCoreApplication::translate("ProviderPackage", "Invalid installed package directory"));
             return std::nullopt;
         }
         const bool replacing = destination.exists();
         if (replacing && !QDir().rename(staged.m_target, backup)) {
-            fail(error, QStringLiteral("Could not preserve the installed package"));
+            fail(error, QCoreApplication::translate("ProviderPackage", "Could not preserve the installed package"));
             return std::nullopt;
         }
         if (!QDir().rename(staged.m_path, staged.m_target)) {
             if (replacing)
                 QDir().rename(backup, staged.m_target);
-            fail(error, QStringLiteral("Could not activate the staged package"));
+            fail(error, QCoreApplication::translate("ProviderPackage", "Could not activate the staged package"));
             return std::nullopt;
         }
         staged.m_path.clear();

@@ -10,6 +10,7 @@
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "models/MovieGridModel.h"
+#include "platform/CredentialStore.h"
 #include "platform/NativeAppWindow.h"
 #include "player/PlayerController.h"
 #include "provider/ProviderRegistry.h"
@@ -29,6 +30,23 @@
 #include <optional>
 
 using namespace Spool;
+
+namespace Spool {
+struct PlayOutboxTestAccess {
+    static void clock(PlayOutbox& box, qint64& ms)
+    {
+        box.m_now = [&ms] { return ms; };
+    }
+    static bool sending(const PlayOutbox& box)
+    {
+        return box.m_sending;
+    }
+    static QTimer& retry(PlayOutbox& box)
+    {
+        return box.m_retry;
+    }
+};
+}
 
 namespace {
 using SpoolTests::require;
@@ -59,6 +77,8 @@ public:
     };
     QTcpServer listener;
     QMap<QString, Item> items;
+    std::function<QJsonArray(const QJsonArray&)> pastPlays;
+    QString batchError;
     QStringList writes; // "played:m1", "position:m1", "stop:m1"
     bool away = false;
     qint64 clockMs = 0; // ahead of this device
@@ -101,7 +121,11 @@ private:
         const int status = refuses.value(what, 200);
         if (const auto act = onRequest)
             act(what + ':' + id);
-        if (what == "item") {
+        if (what == "pastPlays") {
+            const auto plays = QJsonDocument::fromJson(id.toUtf8()).array();
+            body = QJsonDocument(QJsonObject { { "results", pastPlays(plays) }, { "error", batchError } })
+                       .toJson(QJsonDocument::Compact);
+        } else if (what == "item") {
             const Item item = items.value(id);
             QJsonObject row { { "id", id }, { "title", "Film " + id }, { "type", "Movie" },
                 { "runtimeTicks", QString::number(runtime) }, { "played", item.played },
@@ -187,6 +211,12 @@ export function createSource(config) {
     };
 }
 )JS";
+        if (server.pastPlays)
+            package.files["logic/provider.mjs"].replace("describe()",
+                "pastPlays(args, host) { return ask(host, 'pastPlays', {id: JSON.stringify(args.plays)}).then(reply => "
+                "{"
+                "if (reply.error) throw new Error(reply.error); return {results: reply.results}; }); }, "
+                "describe()");
         const QString installs = directory.filePath("providers");
         require(ProviderPackage::install(package, installs).has_value(), "the provider installs");
         registry = std::make_unique<ProviderRegistry>(&database);
@@ -227,11 +257,17 @@ export function createSource(config) {
         hub->removeSource("spool-downloads");
     }
 
-    QString signIn(const Server& server)
+    QString signIn(const Server& server, const QString& name = "a")
     {
         return registry->finishSetup({},
-            { { "module", "fixture.outbox" }, { "account", "a" }, { "group", "a" }, { "label", "a" },
+            { { "module", "fixture.outbox" }, { "account", name }, { "group", name }, { "label", name },
                 { "configuration", QVariantMap { { "origin", server.origin() } } } });
+    }
+
+    void waitForSavedSignIn() const
+    {
+        // The account list commits before the background credential write.
+        waitUntil([&] { return !CredentialStore::load(account).isEmpty(); }, "the first window saves the sign-in");
     }
 
     PlayOutbox& outbox()
@@ -455,6 +491,401 @@ void plane()
     require(server.writes.isEmpty() && server.items["m1"].position == 24 * kSecond, "by the TV, which came later");
 }
 
+void datedPlays()
+{
+    QTemporaryDir directory;
+    Server server;
+    QList<QJsonArray> batches;
+    server.pastPlays = [&](const QJsonArray& plays) {
+        batches.append(plays);
+        QJsonArray results;
+        if (batches.size() == 2) {
+            server.refuses["pastPlays"] = 403; // from the next call on, whoever causes it
+            return QJsonArray { "applied", "superseded", "rejected" }; // last answer lost
+        }
+        for (qsizetype i = 0; i < plays.size(); ++i)
+            results.append("applied");
+        return results;
+    };
+    Run run(directory, server);
+    // The app reads its libraries as it starts, and each such read sends what waits.
+    waitUntil([&] { return !run.hub->inFlightRequests(); }, "the app has started");
+    MovieGridModel page(run.hub->itemStates());
+    page.setMovies(QCoro::waitFor(run.hub->fetchItemsByIds({ run.id("51") })));
+    server.items["51"] = { 40 * kSecond };
+    const qint64 start = now() - kMinuteMs;
+    for (int i = 53; i >= 0; --i)
+        run.outbox().add(run.at(QString::number(i), i == 50 ? 59 : 30, start + i, i == 50));
+    run.outbox().send();
+    waitUntil([&] { return !batches.empty() || !server.writes.empty(); }, "the source is asked");
+    require(server.writes.empty(), "a source with pastPlays gets no undated write");
+    waitUntil([&] { return run.waiting() == QStringList { "53" }; }, "only the play without an answer waits");
+    require(batches.size() == 2 && batches.first().size() == 50 && batches.last().size() == 4, "at most 50 per call");
+    for (int i = 0; i < 54; ++i) {
+        const auto play = batches[i / 50][i % 50].toObject();
+        require(play["itemId"] == QString::number(i) && play["deviceAt"].toInteger() == start + i
+                && play["positionTicks"] == QString::number((i == 50 ? 59 : 30) * kSecond)
+                && play["runtimeTicks"] == QString::number(60 * kSecond) && play["played"].toBool() == (i == 50),
+            "raw ids, original dates, ticks as strings and watched marks, oldest first");
+    }
+    waitUntil(
+        [&] { return page.movies().front().resumeTicks == 40 * kSecond; }, "superseded shows the server position");
+    run.outbox().send();
+    waitUntil([&] { return batches.size() == 3 && !run.hub->inFlightRequests(); }, "the next call failed");
+    require(run.waiting() == QStringList { "53" } && server.writes.empty(), "even a permanent error is not a verdict");
+    server.refuses.clear();
+    server.onRequest = [&](const QString& what) {
+        if (what.startsWith("pastPlays:")) {
+            require(!run.app->itemState()->mayWritePlay(run.id("53")), "the batch holds the item's write queue");
+            run.app->itemState()->setPlayed(run.id("53"), true);
+        }
+    };
+    run.outbox().send();
+    waitUntil([&] { return run.waiting().isEmpty() && !run.app->itemState()->writesPending(); },
+        "the next attempt and the edit following it succeed");
+    require(server.writes == QStringList { "played:53" }, "the edit made during the write follows it once");
+    require(batches.size() == 4 && batches[2] == QJsonArray { batches[1].last() } && batches[3] == batches[2],
+        "only the unanswered play is retried, with exactly the same identity");
+}
+
+// The source answers, but takes no writes: nothing tells when it does again.
+void refusedWrites(bool dated)
+{
+    QTemporaryDir directory;
+    Server server;
+    qint64 ms = 0;
+    QList<qint64> calls;
+    if (dated) {
+        server.pastPlays = [&](const QJsonArray& plays) {
+            QJsonArray results;
+            for (qsizetype i = 0; i < plays.size(); ++i)
+                results.append("applied");
+            return results;
+        };
+    }
+    server.onRequest = [&](const QString& request) {
+        // One write is a few requests: a 503 is tried again at once.
+        if (request.startsWith(dated ? "pastPlays" : "position") && !calls.contains(ms))
+            calls.append(ms);
+    };
+    const auto refuse = [&](bool refused) {
+        server.batchError = refused ? "http_503" : "";
+        server.refuses = { { "position", refused ? 503 : 200 } };
+    };
+    refuse(true);
+    Run run(directory, server);
+    auto& box = run.outbox();
+    PlayOutboxTestAccess::clock(box, ms);
+    auto& timer = PlayOutboxTestAccess::retry(box);
+    const auto idle = [&] { waitUntil([&] { return !PlayOutboxTestAccess::sending(box); }, "the send finishes"); };
+    const auto tick = [&](qint64 at) {
+        idle(); // A library read may just have started another pass.
+        ms = at;
+        require(QMetaObject::invokeMethod(&timer, "timeout"), "the retry timer fires");
+        idle();
+    };
+    const auto read = [&] {
+        idle();
+        QCoro::waitFor(run.hub->call(run.account, "libraries"));
+        QCoreApplication::processEvents();
+        idle();
+    };
+    // Home is read meanwhile, which says nothing about writes. Then too early
+    // by a moment, then in time.
+    const auto due = [&](qint64 at) {
+        read();
+        tick(at - 1);
+        tick(at);
+    };
+    for (const auto& item : { "a", "b", "c" })
+        box.add(run.at(item, 30, now()));
+    box.send();
+    idle();
+    for (const qint64 at : { 10'000, 30'000, 70'000 })
+        due(at);
+    server.writes.removeDuplicates();
+    require(calls == QList<qint64> { 0, 10'000, 30'000, 70'000 } && run.waiting().size() == 3
+            && server.writes.size() == (dated ? 0 : 1),
+        "one write at a time finds out whether they are taken again, after 10, 20 and 40 seconds");
+    refuse(false);
+    due(150'000);
+    require(calls.last() == 150'000 && run.waiting().isEmpty(), "then all of them go");
+    refuse(true);
+    calls.clear();
+    box.add(run.at("d", 30, now()));
+    box.send();
+    idle();
+    due(160'000);
+    due(180'000);
+    require(
+        calls == QList<qint64> { 150'000, 160'000, 180'000 }, "after a success the pause starts again at 10 seconds");
+    emit run.hub->sourceAvailable(run.account);
+    due(190'000);
+    require(calls.last() == 190'000 && !calls.contains(189'999), "and also when the source comes back");
+    if (dated) {
+        run.app->itemState()->holdPlayWrite(run.id("d"), true);
+        due(200'000);
+        run.app->itemState()->holdPlayWrite(run.id("d"), false);
+        box.send();
+        idle();
+        require(calls.last() == 200'000, "it is told as soon as it may be");
+        read();
+        tick(210'000);
+        due(220'000);
+        require(calls.last() == 220'000 && !calls.contains(210'000) && !calls.contains(219'999),
+            "a try with nothing to tell is no success");
+    } else {
+        due(200'000);
+        due(220'000);
+    }
+    require(run.registry->accounts().front().toMap()["connectionState"] == "active",
+        "a source that only refuses writes is not shown as out of reach");
+    // Reads that fail too are a lost connection. Its end is worth a try, 40 seconds or not.
+    ms = 225'000;
+    server.refuses["libraries"] = 503;
+    try {
+        read();
+        require(false, "the source is out of reach");
+    } catch (const std::exception&) {
+    }
+    refuse(false);
+    due(235'000);
+    require(calls.last() == 235'000 && !calls.contains(234'999) && run.waiting().isEmpty(),
+        "back from a lost connection the plays go within 10 seconds");
+}
+
+void cannotCreateLock()
+{
+    QTemporaryDir directory;
+    Server server;
+    Run run(directory, server);
+    // No file can be created here, even when the test runs as root.
+    require(QDir(directory.path()).mkdir("play-outbox.lock"), "the lock path is unavailable");
+    run.outbox().add(run.at("film", 30, now()));
+    run.outbox().send();
+    require(SpoolTests::waitForEvent([&] { return !server.writes.empty(); }, 3000),
+        "a lock file that cannot be made does not stop delivery");
+    waitUntil([&] { return run.waiting().isEmpty(); }, "the play was settled");
+}
+
+void batchRetry(bool throws)
+{
+    QTemporaryDir directory;
+    Server server;
+    QList<qsizetype> sizes;
+    if (throws)
+        server.refuses["pastPlays"] = 403;
+    server.pastPlays = [&](const QJsonArray& plays) {
+        sizes.append(plays.size());
+        server.refuses.clear();
+        QJsonArray results;
+        for (const auto& play : plays)
+            results.append(play.toObject()["itemId"] == "7" ? "later" : "applied");
+        return results;
+    };
+    Run run(directory, server);
+    const auto start = now() - kMinuteMs;
+    QStringList first;
+    for (int i = 0; i < 60; ++i) {
+        run.outbox().add(run.at(QString::number(i), 30, start + i));
+        if (i < 50)
+            first.append(QString::number(i));
+    }
+    run.outbox().send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "the send finishes");
+    if (throws)
+        require(sizes == QList<qsizetype> { 50, 10 } && run.waiting() == first,
+            "a failed batch does not prevent offering the next one");
+    else
+        require(sizes == QList<qsizetype> { 50 } && run.waiting().size() == 11 && run.waiting().front() == "7",
+            "after one later the rest of the plays wait with it");
+}
+
+void silentAccount()
+{
+    QTemporaryDir directory;
+    Server server;
+    int timeouts = 0;
+    server.pastPlays = [&](const QJsonArray& plays) {
+        if (plays.first().toObject()["itemId"] == "other") {
+            server.batchError.clear();
+            return QJsonArray { "applied" };
+        }
+        ++timeouts;
+        server.batchError = "operation_timeout";
+        return QJsonArray {};
+    };
+    Run run(directory, server);
+    const QString second = run.signIn(server, "b");
+    run.registry->useAccount(second);
+    waitUntil([&] { return run.hub->source(second) && run.hub->accountEnabled(second); }, "both accounts start");
+    const auto start = now() - kMinuteMs;
+    for (int i = 0; i < 200; ++i)
+        run.outbox().add(run.at(QString::number(i), 30, start + i));
+    run.outbox().add({ SourceHub::scoped(second, "other"), now(), 30 * kSecond, 60 * kSecond });
+    run.outbox().send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "both accounts have had their turn");
+    require(timeouts == 1 && run.waiting().size() == 200 && !run.waiting().contains("other"),
+        "the other account's play goes after one timeout, even with 200 plays ahead");
+}
+
+void serverRetry(bool recovers)
+{
+    QTemporaryDir directory;
+    Server server;
+    qint64 ms = 0;
+    QList<qint64> calls;
+    server.pastPlays = [&](const QJsonArray&) {
+        calls.append(ms);
+        return QJsonArray { "applied" };
+    };
+    // A local catalogue can answer even when no request reaches the server.
+    server.batchError = recovers ? "timeout" : "http_503";
+    Run run(directory, server);
+    PlayOutboxTestAccess::clock(run.outbox(), ms);
+    const auto start = now() - kMinuteMs;
+    for (int i = 0; i < (recovers ? 1 : 300); ++i)
+        run.outbox().add(run.at(QString::number(i), 30, start + i));
+    const auto read = [&] {
+        QCoro::waitFor(run.hub->call(run.account, "libraries"));
+        QCoreApplication::processEvents();
+        waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "the library read and send finish");
+    };
+    read();
+    require(!calls.empty(), "the initial read tries the waiting plays");
+    if (recovers) {
+        server.batchError.clear();
+        for (ms = 5000; ms <= 15000 && !run.waiting().isEmpty(); ms += 5000)
+            read();
+        require(run.waiting().isEmpty() && calls.size() == 2 && calls.last() >= 10000 && calls.last() <= 15000,
+            "after five seconds offline the play goes within fifteen seconds");
+    } else {
+        for (ms = 2000; ms <= 20000; ms += 2000)
+            read();
+        require(calls.size() >= 2 && calls.size() <= 3 && calls[1] >= 10000 && run.waiting().size() == 300,
+            "ten reads in twenty seconds cannot keep retrying 300 plays against a 503");
+    }
+}
+
+enum class RetryCase { StaysAway, Timeout, Later };
+
+void retryTimer(RetryCase reason)
+{
+    QTemporaryDir directory;
+    Server server;
+    qint64 ms = 0;
+    QList<qint64> calls;
+    server.pastPlays = [&](const QJsonArray&) {
+        calls.append(ms);
+        return QJsonArray { reason == RetryCase::Later && ms == 0 ? "later" : "applied" };
+    };
+    if (reason != RetryCase::Later)
+        server.batchError = "timeout";
+    Run run(directory, server);
+    auto& box = run.outbox();
+    PlayOutboxTestAccess::clock(box, ms);
+    auto& timer = PlayOutboxTestAccess::retry(box);
+    const auto idle = [&] { waitUntil([&] { return !PlayOutboxTestAccess::sending(box); }, "the send finishes"); };
+    const auto tick = [&] {
+        idle(); // A library read may just have started another pass.
+        require(timer.isActive(), "a retry is scheduled");
+        ms += timer.interval();
+        require(QMetaObject::invokeMethod(&timer, "timeout"), "the retry timer fires");
+        idle();
+    };
+    box.add(run.at("film", 30, now()));
+    box.send();
+    idle();
+    require(calls == QList<qint64> { 0 } && run.waiting() == QStringList { "film" }, "the first attempt waits");
+    if (reason == RetryCase::StaysAway) {
+        for (int i = 0; i < 9; ++i)
+            tick();
+        require(calls
+                    == QList<qint64> { 0, 10'000, 30'000, 70'000, 150'000, 310'000, 630'000, 1'270'000, 2'170'000,
+                        3'070'000 }
+                && !run.waiting().isEmpty(),
+            "an account that stays away is asked ever less often, down to every 15 minutes");
+        return;
+    }
+    ms = 5000;
+    server.batchError.clear();
+    emit run.hub->sourceAvailable(run.account);
+    idle();
+    require(calls.size() == 1 && timer.interval() == 5000, "a single early request plans the remaining five seconds");
+    tick();
+    require(calls == QList<qint64> { 0, 10000 } && run.waiting().isEmpty() && timer.interval() == 15 * kMinuteMs,
+        "the play goes without another read and the usual timer resumes");
+}
+
+void catalogueRetry(bool recovering)
+{
+    QTemporaryDir directory;
+    Server server;
+    int calls = 0;
+    server.pastPlays = [&](const QJsonArray&) {
+        ++calls;
+        return QJsonArray { "later" };
+    };
+    Run run(directory, server);
+    if (recovering) {
+        // A successful library read also announces that a failed account is available again.
+        server.refuses["libraries"] = 500;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            try {
+                QCoro::waitFor(run.hub->call(run.account, "libraries"));
+                require(false, "the library request should fail");
+            } catch (const std::exception& error) {
+                require(QByteArray(error.what()) == "http_500", "the account went away");
+            }
+        }
+        require(run.registry->phase(run.account) == AccountPhase::Failed, "the next read will recover the account");
+        server.refuses.clear();
+    }
+    run.outbox().add(run.at("film", 30, now()));
+    QCoro::waitFor(run.hub->call(run.account, "libraries"));
+    require(SpoolTests::waitForEvent([&] { return calls == 1; }, 3000), "a library read starts a send for its account");
+    waitUntil([&] { return !run.hub->inFlightRequests(); }, "the first send finishes");
+    QCoro::waitFor(run.hub->call(run.account, "libraries"));
+    require(!SpoolTests::waitForEvent([&] { return calls > 1; }, 250), "another read does not retry immediately");
+}
+
+void sharedPlay()
+{
+    QTemporaryDir directory;
+    Server server;
+    QStringList sent;
+    server.pastPlays = [&](const QJsonArray& plays) {
+        QJsonArray results;
+        for (const auto& play : plays) {
+            sent.append(play.toObject()["itemId"].toString());
+            results.append("applied");
+        }
+        return results;
+    };
+    Run first(directory, server);
+    first.waitForSavedSignIn();
+    QStringList settled;
+    QObject::connect(&first.outbox(), &PlayOutbox::settled, [&](const QString& id) { settled.append(id); });
+    first.outbox().add(first.at("shared", 30, now()));
+    require(first.waiting() == QStringList { "shared" }, "the play is saved before the second window opens");
+    server.onRequest = [&](const QString& what) {
+        if (what.startsWith("pastPlays:")) {
+            server.onRequest = {};
+            first.outbox().add(first.at("next", 40, now()));
+            first.outbox().send();
+        }
+    };
+    Run second(directory, server);
+    waitUntil([&] { return !second.waiting().contains("shared"); }, "the second window settles the play");
+    require(SpoolTests::waitForEvent([&] { return sent.contains("next"); }, 7000),
+        "the first window retries its own play within seconds without another trigger");
+    waitUntil([&] { return first.waiting().isEmpty(); }, "the first window can still send a new play");
+    require(sent == QStringList { "shared", "next" } && server.writes.empty(),
+        "the other window sends it neither during the call nor afterwards");
+    require(settled == QStringList { first.id("shared"), first.id("next") },
+        "the first window releases both plays for a library refresh");
+}
+
 void newerStays()
 {
     QTemporaryDir directory;
@@ -516,13 +947,16 @@ void errorKinds()
 {
     QTemporaryDir directory;
     Server server;
+    qint64 ms = 0;
     Run run(directory, server);
+    PlayOutboxTestAccess::clock(run.outbox(), ms);
     for (const int status : { 403, 404, 410 }) {
         server.refuses = { { "item", status } };
         run.outbox().add(run.at("gone", 30, now() - kMinuteMs));
         run.backUntil([&] { return run.waiting().isEmpty(); }, "a refusal for good ends it");
     }
     for (const int status : { 500, 503, 429 }) {
+        ms += kMinuteMs;
         server.refuses = { { "position", status } };
         const auto before = server.writes.size();
         run.outbox().add(run.at("m1", 30, now() - kMinuteMs));
@@ -531,6 +965,7 @@ void errorKinds()
         require(run.waiting() == QStringList { "m1" }, "what may pass is kept");
     }
     server.refuses = {};
+    ms += kMinuteMs;
     run.backUntil([&] { return run.waiting().isEmpty(); }, "and is told later");
     require(server.items["m1"].position == 30 * kSecond && !run.errorToasts, "without a notice in between");
 }
@@ -596,6 +1031,8 @@ void editsMeanwhile()
             }
         };
     };
+    const auto idle
+        = [&] { waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "the pass is over"); };
     once("item:m1", [&] { run.app->itemState()->setPlayed(run.id("m1"), true); });
     run.outbox().add(run.at("m1", 30, now()));
     run.outbox().send();
@@ -613,14 +1050,14 @@ void editsMeanwhile()
     run.outbox().add(run.at("m3", 30, now()));
     run.outbox().add(run.at("m4", 30, now()));
     run.outbox().send();
-    SpoolTests::waitForEvent([] { return false; }, 200);
+    idle();
     require(
         server.writes.isEmpty() && run.waiting() == QStringList { "m3", "m4" }, "a play that starts ends the round");
     // The account goes as the write is out: nobody knows whether it arrived.
     once("position:m3", [&] { run.app->itemState()->holdAccount(run.account); });
     run.outbox().setHeld(false);
     waitUntil([&] { return server.writes.contains("position:m3"); }, "the next round starts");
-    SpoolTests::waitForEvent([] { return false; }, 100);
+    idle();
     require(run.waiting().contains("m3"), "a write that was dropped keeps its play");
 
     // Another device plays on before the source is back.
@@ -636,7 +1073,7 @@ void editsMeanwhile()
     once("item:m5", [&] { run.app->itemState()->holdAccount(run.account); });
     run.outbox().add(run.at("m5", 30, now()));
     run.outbox().send();
-    SpoolTests::waitForEvent([] { return false; }, 200);
+    idle();
     require(run.waiting() == QStringList { "m5" }, "an answer that comes while it is away is too old to act on");
     comesBack("m5");
 }
@@ -796,6 +1233,65 @@ void unknownAccount()
     require(left.size() == 2 && left.contains("theirs") && left.contains("m3"), "only that one takes its plays along");
 }
 
+// Two open windows over one folder, each with plays of its own.
+void twoWindows()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.away = true;
+    const qint64 start = now() - kMinuteMs;
+    {
+        Run first(directory, server);
+        first.outbox().add(first.at("known", 30, start));
+        first.outbox().add(first.at("again", 10, start));
+        first.waitForSavedSignIn();
+        Run second(directory, server);
+        second.outbox().setHeld(true);
+        first.outbox().add(first.at("m1", 30, start));
+        second.outbox().add(second.at("m2", 30, start));
+        const auto waiting = [&] {
+            second.database.flush();
+            QStringList ids = first.waiting();
+            ids.sort(); // each window saves in its own time
+            return ids;
+        };
+        require(waiting() == QStringList { "again", "known", "m1", "m2" }, "both windows' plays are saved");
+
+        const auto savedAt = [&](const QString& raw) {
+            second.database.flush();
+            const auto saved = QCoro::waitFor(first.database.loadSettingAsync(PlayOutboxKey));
+            for (const auto& row : QJsonDocument::fromJson(saved.toUtf8()).object().value(first.account).toArray()) {
+                if (row.toObject().value("itemId") == raw)
+                    return row.toObject().value("deviceAt").toInteger();
+            }
+            return qint64(0);
+        };
+        first.outbox().add(first.at("both", 40, start + 2));
+        second.outbox().add(second.at("both", 20, start + 1));
+        require(savedAt("both") == start + 2, "the newer play of a film stays, though the older is saved later");
+        first.outbox().add(first.at("again", 20, start + 1));
+        second.outbox().remove(second.id("again"));
+        require(savedAt("again") == start + 1, "a window that is done with an older play leaves the newer one");
+
+        server.onRequest = [&](const QString& what) {
+            if (what == "position:known")
+                second.outbox().add(second.at("m3", 30, start));
+        };
+        server.away = false;
+        first.backUntil([&] { return server.items.contains("m1") && server.items.contains("again"); }, "one sends");
+        waitUntil([&] { return waiting() == QStringList { "m2", "m3" }; },
+            "what it sent goes, and what the other saved meanwhile stays");
+        second.outbox().add(second.at("m4", 30, start));
+        require(waiting() == QStringList { "m2", "m3", "m4" }, "nor does the other bring back what was sent");
+        server.onRequest = {};
+    }
+    Run run(directory, server);
+    waitUntil([&] { return run.waiting().isEmpty(); }, "the next start sends the rest");
+    require(server.items["m2"].position == 30 * kSecond && server.items["m3"].position == 30 * kSecond
+            && server.items["m4"].position == 30 * kSecond && server.items["both"].position == 40 * kSecond,
+        "and the server holds each");
+}
+
 void marksByHand()
 {
     QTemporaryDir directory;
@@ -889,6 +1385,21 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    retryTimer(RetryCase::StaysAway);
+    retryTimer(RetryCase::Timeout);
+    retryTimer(RetryCase::Later);
+    refusedWrites(true);
+    refusedWrites(false);
+    silentAccount();
+    serverRetry(false);
+    serverRetry(true);
+    cannotCreateLock();
+    batchRetry(false);
+    batchRetry(true);
+    catalogueRetry(false);
+    catalogueRetry(true);
+    datedPlays();
+    sharedPlay();
     newerStays();
     wrongClocks();
     errorKinds();
@@ -900,6 +1411,7 @@ SPOOL_TEST_MAIN("play-outbox")
     bounds();
     accountLeaves();
     unknownAccount();
+    twoWindows();
     marksByHand();
     quitting(application);
     plane();

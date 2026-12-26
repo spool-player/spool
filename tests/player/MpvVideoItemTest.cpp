@@ -336,6 +336,7 @@ SPOOL_TEST_MAIN("mpv-video-item")
     window.show();
 #endif
     app.processEvents();
+    const QString capturePath = QDir::current().absoluteFilePath(QStringLiteral("mpv-video-item-failure.png"));
     const auto captureItem = [&] {
         const QImage image = window.grabWindow();
 #if defined(SPOOL_APPLE_MOBILE) || defined(Q_OS_ANDROID)
@@ -438,7 +439,7 @@ SPOOL_TEST_MAIN("mpv-video-item")
             std::fprintf(stderr, "render context was not ready before media load\n");
             const QImage frame = captureItem();
             if (!frame.isNull())
-                frame.save(QDir::tempPath() + QStringLiteral("/mpv-video-item-failure.png"));
+                frame.save(capturePath);
             videoItem.releaseMpvHandle();
             return 1;
         }
@@ -534,7 +535,6 @@ SPOOL_TEST_MAIN("mpv-video-item")
                     }
                 }
             }
-            const QString capturePath = QDir::tempPath() + QStringLiteral("/mpv-video-item-failure.png");
             const QImage frame = !rendered || !upright ? beforeOsd : captureItem();
             if (frame.save(capturePath))
                 std::fprintf(stderr, "native failure frame: %s\n", qPrintable(capturePath));

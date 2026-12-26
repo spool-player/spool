@@ -1308,10 +1308,18 @@ public:
             device = std::make_unique<DeviceSession>(deviceKind, QFileInfo(screenshotPath).absolutePath(), environment);
             device->start(origin, instance, ocr);
         }
+        QElapsedTimer waitingForWindow;
         await(
             [&] {
                 const auto reply = command({ "status" }, {}, false);
-                return reply["initialized"].toBool() && reply["window"].toObject()["exposed"].toBool();
+                if (!reply["initialized"].toBool())
+                    return false;
+                if (reply["window"].toObject()["exposed"].toBool())
+                    return true;
+                if (!waitingForWindow.isValid())
+                    waitingForWindow.start();
+                require(waitingForWindow.elapsed() < 15000, "the window was never shown");
+                return false;
             },
             "Spool did not initialize an exposed GPU window", 60000);
     }
@@ -3152,7 +3160,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.awaitRoute("settings", "Back from settings sync did not return to settings");
         journey.activate(byLabel("Downloads", "shellRouteStack"), true);
         // The Downloads action row: its summary says what it opens.
-        journey.activate({ {}, {}, "downloads · Play saved files offline", "shellRouteStack", true }, true);
+        journey.activate({ {}, {}, "· Play downloads offline", "shellRouteStack", true }, true);
         journey.expect(byLabel("Journey Film (2026)", "downloadsList"));
         journey.expect({ {}, {}, "Downloaded", "downloadsList", true });
         QString savedItemId;

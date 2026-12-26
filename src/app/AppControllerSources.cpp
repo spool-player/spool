@@ -117,7 +117,7 @@ void AppController::switchPlaybackSource(const QString& itemId)
     if (itemId.isEmpty() || itemId == current)
         return;
     if (inGroup()) {
-        showErrorToast(tr("Leave the playback group to switch source."));
+        showErrorToast(tr("Leave Watch together to play this from another account."));
         return;
     }
     if (!m_player->sessionActive() || !playbackAlternates().contains(itemId))
@@ -131,7 +131,7 @@ void AppController::switchPlaybackSource(const QString& itemId)
         return;
     // The copy that plays now is not let go before the other one is known.
     m_attempt->playedId = current;
-    const auto generation = lookUp(tr("Switching source…"));
+    const auto generation = lookUp(tr("Looking on the other account…"));
     setStage(PlayAttempt::Stage::Starting);
     Async::runLatest(
         this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
@@ -152,7 +152,7 @@ void AppController::switchPlaybackSource(const QString& itemId)
             m_attempt->playedId = next.id;
             m_upNextPolicy = {};
             Async::runScoped(
-                this, startPlayback(next, paused, false, -2, -2, false, {}, tracks), []() {},
+                this, startPlayback(next, paused, false, PlayStart::Fresh, {}, tracks), []() {},
                 [this, previous, next, queued](const std::exception_ptr& error) {
                     // The copy that was playing still is: everything goes back to it.
                     if (m_player->sessionActive() && m_activePlaybackItem.id == next.id) {

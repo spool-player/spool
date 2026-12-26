@@ -60,21 +60,22 @@ FocusScope {
         const list = entries.map(entry => String(entry.name || entry.id))
         if (list.length <= 1)
             return list.join("")
-        return list.slice(0, -1).join(", ") + " and " + list[list.length - 1]
+        return qsTr("%1 and %2").arg(list.slice(0, -1).join(", ")).arg(list[list.length - 1])
     }
 
     function title() {
         if (review)
-            return names([review]) + " update needs your OK"
-        return (offered.length > 1 ? "Updates for " : "Update for ") + names(offered)
+            return qsTr("%1 update needs your OK").arg(names([review]))
+        return offered.length > 1 ? qsTr("Updates for %1").arg(names(offered)) : qsTr("Update for %1").arg(names(
+                                                                                                               offered))
     }
 
     function detail() {
         if (review)
-            return "Version " + review.version + " can do more than before."
+            return qsTr("Version %1 can do more than before.").arg(review.version)
         if (offered.length === 1)
-            return offered[0].notes ? "Version " + offered[0].version + ". What's new: " + offered[0].notes :
-                                      "Version " + offered[0].version
+            return offered[0].notes ? qsTr("Version %1. What’s new: %2").arg(offered[0].version).arg(offered[0].notes) :
+                                      qsTr("Version %1").arg(offered[0].version)
         return ""
     }
 
@@ -195,7 +196,7 @@ FocusScope {
                     minimumWidth: card.narrow ? 0 : Metrics.scaled(132)
                     Layout.fillWidth: card.narrow
                     Layout.minimumWidth: 0
-                    text: "Not now"
+                    text: qsTr("Not now")
                     kind: "flat"
                     onClicked: root.dismiss()
                 }
@@ -205,7 +206,7 @@ FocusScope {
                     minimumWidth: card.narrow ? 0 : Metrics.scaled(132)
                     Layout.fillWidth: card.narrow
                     Layout.minimumWidth: 0
-                    text: root.review ? "Review" : "Update"
+                    text: root.review ? qsTr("Review") : qsTr("Update")
                     kind: "primary"
                     onClicked: root.accept()
                 }

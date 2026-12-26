@@ -21,10 +21,12 @@ FocusScope {
     // Compute the vertical budget for column sizing without depending on
     // focus-driven chrome (mediaInfoBar), filter chips, or transient keyboard
     // height so moving focus or toggling chips never re-flows the grid.
+    // No poster is selected under a finger, so the line would describe the first one for ever.
+    readonly property bool pinnedMediaInfo: Theme.technicalMetadataMode === "Always" && (listMode ||
+                                                                                         !Metrics.mobileLayout)
     readonly property real computedGridHeight: {
         const topChrome = contentTopMargin + toolbarHeight + 12 + Metrics.scaled(6)
-        const bottomChrome = Theme.technicalMetadataMode === "Always" ? (mediaInfoBar.implicitHeight + Metrics.scaled(
-                                                                             10)) : 0
+        const bottomChrome = root.pinnedMediaInfo ? (mediaInfoBar.implicitHeight + Metrics.scaled(10)) : 0
         return Math.max(0, height - topChrome - bottomChrome)
     }
     property real stableGridHeight: 0
@@ -123,14 +125,16 @@ FocusScope {
     readonly property var libraryQuery: Browse.query
     readonly property var filterOptions: Browse.filterOptions
     readonly property int activeFilterCount: Browse.filterActiveCount
+    readonly property var search: Browse.viewKind === "search" ? Browse.gridSearch : null
     readonly property bool browseLoading: Browse.loadingMore
     readonly property bool browseLoadFailed: Boolean(Browse.loadFailed)
     readonly property bool showingLoadError: grid.count === 0 && !browseLoading && browseLoadFailed
+    readonly property string loadErrorText: showingLoadError ? String(Browse.loadError || "") : ""
     readonly property string browseIdentity: String(Browse.viewKind || "") + "|" + String(Browse.libraryId || "") + "|"
                                              + String(Browse.containerId || "") + "|" + String(Browse.title || "")
     // Fixed descriptor-backed pages reuse this grid but have no library
     // switcher, sort, or filter controls.
-    readonly property bool isFixedBrowseView: ["genre", "studio", "playlist", "boxset", "folder", "artist"].indexOf(
+    readonly property bool isFixedBrowseView: ["genre", "studio", "playlist", "boxset", "folder", "artist", "search"].indexOf(
         Browse.viewKind) >= 0
     onIsFixedBrowseViewChanged: if (isFixedBrowseView)
                                     closeMenus()
@@ -354,9 +358,9 @@ FocusScope {
         const count = Browse.items ? Browse.items.count : 0
         const parts = []
         if (count > 0)
-            parts.push(count + (total > count ? " of " + total : "") + " items")
+            parts.push(total > count ? qsTr("%1 of %2 items").arg(count).arg(total) : qsTr("%n items", "", count))
         if (activeFilterCount > 0)
-            parts.push(activeFilterCount + " filter" + (activeFilterCount === 1 ? "" : "s"))
+            parts.push(qsTr("%n filters", "", activeFilterCount))
         return parts.join(" · ")
     }
 
@@ -425,67 +429,67 @@ FocusScope {
         for (let i = 0; i < sortEntries.length; ++i)
             if (sortEntries[i].value === by)
                 return sortEntries[i].label
-        return "Sort"
+        return qsTr("Sort")
     }
 
     function buildSortEntries() {
         const entries = [
                   {
-                      label: "Name",
+                      label: qsTr("Name"),
                       value: "SortName"
                   },
                   {
-                      label: "Random",
+                      label: qsTr("Random"),
                       value: "Random"
                   },
                   {
-                      label: "Community rating",
+                      label: qsTr("Community rating"),
                       value: "CommunityRating"
                   },
                   {
-                      label: "Date added",
+                      label: qsTr("Date added"),
                       value: "DateCreated"
                   },
                   {
-                      label: "Date played",
+                      label: qsTr("Date watched"),
                       value: isSeriesLibrary() ? "SeriesDatePlayed" : "DatePlayed"
                   },
                   {
-                      label: "Parental rating",
+                      label: qsTr("Parental rating"),
                       value: "OfficialRating"
                   },
                   {
-                      label: "Release date",
+                      label: qsTr("Release date"),
                       value: "PremiereDate"
                   }
               ]
         if (isSeriesLibrary())
             entries.splice(4, 0, {
-                               label: "Date episode added",
+                               label: qsTr("Date episode added"),
                                value: "DateLastContentAdded"
                            })
         else
             entries.splice(3, 0, {
-                               label: "Critic rating",
+                               label: qsTr("Critic rating"),
                                value: "CriticRating"
                            })
         entries.push({
-                         label: "Play count",
+                         label: qsTr("Play count"),
                          value: "PlayCount"
                      })
         entries.push({
-                         label: "Runtime",
+                         label: qsTr("Runtime"),
                          value: "Runtime"
                      })
         return [
                     {
-                        label: currentSortOrder(),
+                        label: currentSortOrder() === "Ascending" ? qsTr("Ascending") : qsTr("Descending"),
                         iconName: currentSortOrder() === "Ascending" ? "arrow_upward" : "arrow_downward",
                         value: currentSortOrder() === "Ascending" ? "order:Descending" : "order:Ascending"
                     },
                     {
                         section: true,
-                        label: "Sort by"
+                        label: qsTr("Sort by")
                     }
                 ].concat(entries)
     }
@@ -557,70 +561,79 @@ FocusScope {
 
     function buildFilterChoices() {
         const entries = LibraryFilters.richChoices(libraryQuery || {}, dynamicList("genres"), dynamicList("years"))
-        addSection(entries, "Status")
-        addListFilter(entries, "Status", "Favorite", "filters", "IsFavorite")
+        const statusSection = qsTr("Status")
+        addSection(entries, statusSection)
+        addListFilter(entries, statusSection, qsTr("Favourite"), "filters", "IsFavorite")
 
         const itemTypes = dynamicList("itemTypes")
         if (itemTypes.length > 0) {
-            addSection(entries, "Media type")
+            const mediaTypeSection = qsTr("Media type")
+            addSection(entries, mediaTypeSection)
             for (let i = 0; i < itemTypes.length; ++i)
-                addListFilter(entries, "Media type", itemTypes[i].label, "includeItemTypes", itemTypes[i].value)
+                addListFilter(entries, mediaTypeSection, itemTypes[i].label, "includeItemTypes", itemTypes[i].value)
         }
 
         if (collectionType === "movies")
-            addListFilter(entries, "Status", "Collections", "includeItemTypes", "BoxSet")
+            addListFilter(entries, statusSection, qsTr("Collections"), "includeItemTypes", "BoxSet")
         if (isMovieLikeLibrary()) {
-            addSection(entries, "Video")
-            addNullableBoolFilter(entries, "Video", "HD", "isHd", true)
-            addNullableBoolFilter(entries, "Video", "SD", "isHd", false)
-            addBoolFilter(entries, "Video", "4K", "is4K")
-            addBoolFilter(entries, "Video", "HDR", "isHdr")
-            addBoolFilter(entries, "Video", "3D", "is3D")
-            addListFilter(entries, "Video", "DVD", "videoTypes", "Dvd")
-            addListFilter(entries, "Video", "Blu-ray", "videoTypes", "BluRay")
-            addListFilter(entries, "Video", "ISO", "videoTypes", "Iso")
+            const videoSection = qsTr("Video")
+            addSection(entries, videoSection)
+            addNullableBoolFilter(entries, videoSection, "HD", "isHd", true)
+            addNullableBoolFilter(entries, videoSection, "SD", "isHd", false)
+            addBoolFilter(entries, videoSection, "4K", "is4K")
+            addBoolFilter(entries, videoSection, "HDR", "isHdr")
+            addBoolFilter(entries, videoSection, "3D", "is3D")
+            addListFilter(entries, videoSection, "DVD", "videoTypes", "Dvd")
+            addListFilter(entries, videoSection, "Blu-ray", "videoTypes", "BluRay")
+            addListFilter(entries, videoSection, "ISO", "videoTypes", "Iso")
         }
 
-        addSection(entries, "Features")
-        addBoolFilter(entries, "Features", "Subtitles", "hasSubtitles")
-        addBoolFilter(entries, "Features", "Trailers", "hasTrailer")
-        addBoolFilter(entries, "Features", "Extras", "hasSpecialFeature")
-        addBoolFilter(entries, "Features", "Theme songs", "hasThemeSong")
-        addBoolFilter(entries, "Features", "Theme videos", "hasThemeVideo")
+        const featuresSection = qsTr("Features")
+        addSection(entries, featuresSection)
+        addBoolFilter(entries, featuresSection, qsTr("Subtitles"), "hasSubtitles")
+        addBoolFilter(entries, featuresSection, qsTr("Trailers"), "hasTrailer")
+        addBoolFilter(entries, featuresSection, qsTr("Extras"), "hasSpecialFeature")
+        addBoolFilter(entries, featuresSection, qsTr("Theme songs"), "hasThemeSong")
+        addBoolFilter(entries, featuresSection, qsTr("Theme videos"), "hasThemeVideo")
 
         if (isSeriesLibrary()) {
-            addSection(entries, "Series status")
-            addListFilter(entries, "Series status", "Continuing", "seriesStatus", "Continuing")
-            addListFilter(entries, "Series status", "Ended", "seriesStatus", "Ended")
-            addListFilter(entries, "Series status", "Unreleased", "seriesStatus", "Unreleased")
+            const seriesStatusSection = qsTr("Series status")
+            addSection(entries, seriesStatusSection)
+            addListFilter(entries, seriesStatusSection, qsTr("Continuing"), "seriesStatus", "Continuing")
+            addListFilter(entries, seriesStatusSection, qsTr("Ended"), "seriesStatus", "Ended")
+            addListFilter(entries, seriesStatusSection, qsTr("Unreleased"), "seriesStatus", "Unreleased")
         }
 
         const ratings = dynamicList("officialRatings")
         if (ratings.length > 0) {
-            addSection(entries, "Parental ratings")
+            const ratingsSection = qsTr("Parental ratings")
+            addSection(entries, ratingsSection)
             for (let i = 0; i < ratings.length; ++i)
-                addListFilter(entries, "Parental ratings", String(ratings[i]), "officialRatings", String(ratings[i]))
+                addListFilter(entries, ratingsSection, String(ratings[i]), "officialRatings", String(ratings[i]))
         }
 
         const tags = dynamicList("tags")
         if (tags.length > 0) {
-            addSection(entries, "Tags")
+            const tagsSection = qsTr("Tags")
+            addSection(entries, tagsSection)
             for (let i = 0; i < tags.length; ++i)
-                addListFilter(entries, "Tags", String(tags[i]), "tags", String(tags[i]))
+                addListFilter(entries, tagsSection, String(tags[i]), "tags", String(tags[i]))
         }
 
         const years = dynamicList("years")
         if (years.length > 0) {
-            addSection(entries, "Years")
+            const yearsSection = qsTr("Years")
+            addSection(entries, yearsSection)
             for (let i = 0; i < years.length; ++i)
-                addListFilter(entries, "Years", String(years[i]), "years", String(years[i]))
+                addListFilter(entries, yearsSection, String(years[i]), "years", String(years[i]))
         }
 
         const studios = dynamicList("studios")
         if (studios.length > 0) {
-            addSection(entries, "Studios")
+            const studiosSection = qsTr("Studios")
+            addSection(entries, studiosSection)
             for (let i = 0; i < studios.length; ++i)
-                addListFilter(entries, "Studios", studios[i].name || "", "studioIds", studios[i].id || "")
+                addListFilter(entries, studiosSection, studios[i].name || "", "studioIds", studios[i].id || "")
         }
         return entries
     }
@@ -651,7 +664,7 @@ FocusScope {
                                                                                                                "check"
             grouped.push({
                              label: sectionName,
-                             detail: selected > 0 ? selected + " selected" : "",
+                             detail: selected > 0 ? qsTr("%n selected", "", selected) : "",
                              sectionName: sectionName,
                              kind: "category",
                              selectionStyle: groupStyle,
@@ -948,16 +961,25 @@ FocusScope {
     }
 
     function focusToolbar() {
-        InputKeys.focus(filterChips.visible ? filterChips : libraryButton)
+        InputKeys.focus(retrySearch.visible ? retrySearch : searchAccounts.visible ? searchAccounts :
+                                                                                     filterChips.visible ? filterChips :
+                                                                                                           libraryButton)
     }
 
     function toolbarButtons() {
-        return [libraryButton, viewButton, sortButton, filterButton, clearFiltersButton].filter(function (button) {
-            return button.visible
-        })
+        return [libraryButton, retrySearch, searchAccounts, viewButton, sortButton, filterButton,
+                clearFiltersButton].filter(function (button) {
+                    return button.visible
+                })
     }
 
     function toggleViewMode() {
+        // The rows move the moment the mode changes. Note what is in view
+        // first: a finger or a wheel scrolls without moving the selection,
+        // and rows it left behind are not what the viewer is looking at.
+        grid.viewSwitched = true
+        grid.revealSelection = grid.selectionInView()
+        grid.scheduleGeometryRelayout()
         listMode = !listMode
     }
 
@@ -985,11 +1007,9 @@ FocusScope {
 
     onListModeChanged: {
         touchPreviewItemId = ""
-        Qt.callLater(function () {
-            grid.forceLayout()
-            grid.ensureCurrentVisible()
-            grid.requestMoreIfNeeded()
-        })
+        if (!grid.viewSwitched)
+            grid.viewSwitched = grid.revealSelection = true
+        grid.scheduleGeometryRelayout()
     }
 
     // Kodi-style media info for the focused item, formatted natively in one
@@ -1113,7 +1133,7 @@ FocusScope {
             InputKeys.consumeRecoveryGesture(recoveryGesture, key, phase, repeat, false)
             return grid.routeKey(key, phase, repeat)
         }
-        if (InputKeys.isDirection(key) && grid.activeFocus) {
+        if (InputKeys.isDirection(key) && grid.activeFocus && grid.count > 0) {
             if (InputKeys.consumeRecoveryGesture(recoveryGesture, key, phase, repeat, false))
                 return true
             // A hold the grid is driving moves the selection between frames,
@@ -1171,6 +1191,9 @@ FocusScope {
             focusToolbar()
             return true
         }
+        if (key === Qt.Key_Down && grid.activeFocus && grid.currentIndex >= 0 && Math.floor(grid.currentIndex / columns)
+                === Math.floor((grid.count - 1) / columns) && !Browse.hasMore && shell?.focusMiniPlayer?.(repeat))
+            return true
         return grid.count > 0 && grid.routeKey(key, phase, repeat)
     }
 
@@ -1225,6 +1248,8 @@ FocusScope {
             filterList.activate()
         else if (libraryButton.activeFocus)
             openLibraryMenu()
+        else if (retrySearch.activeFocus || searchAccounts.activeFocus)
+            (retrySearch.activeFocus ? retrySearch : searchAccounts).activated()
         else if (viewButton.activeFocus)
             toggleViewMode()
         else if (sortButton.activeFocus)
@@ -1277,6 +1302,7 @@ FocusScope {
         return false
     }
     ColumnLayout {
+        id: libraryLayout
         anchors.fill: parent
         anchors.leftMargin: Metrics.pageMarginPx
         anchors.rightMargin: Metrics.pageMarginPx
@@ -1313,6 +1339,20 @@ FocusScope {
                     border.color: Theme.accent
                 }
 
+                // Measure the full strings independently of the two elided widths.
+                TextMetrics {
+                    id: titleMetrics
+                    text: titleText.text
+                    font: titleText.font
+                    renderType: titleText.renderType
+                }
+                TextMetrics {
+                    id: detailMetrics
+                    text: headerDetailText.text
+                    font: headerDetailText.font
+                    renderType: headerDetailText.renderType
+                }
+
                 Row {
                     id: titleRow
                     anchors.left: parent.left
@@ -1320,14 +1360,14 @@ FocusScope {
                     anchors.leftMargin: 4
                     anchors.rightMargin: 8
                     spacing: 6
-                    width: Math.min(titleText.implicitWidth + 30, Math.max(160, parent.width - headerDetailText.width
-                                                                           - 32))
+                    width: Math.min(Math.ceil(titleMetrics.advanceWidth) + 30, Math.max(0, parent.width
+                                                                                        - headerDetailText.width - 12))
 
                     AppText {
                         id: titleText
                         anchors.verticalCenter: parent.verticalCenter
                         width: Math.max(0, titleRow.width - 30)
-                        text: Browse.title.length > 0 ? Browse.title : "Library"
+                        text: Browse.title.length > 0 ? Browse.title : qsTr("Library")
                         font.pixelSize: Metrics.bodySizePx + 4
                         font.weight: Font.DemiBold
                         maximumLineCount: 1
@@ -1364,15 +1404,23 @@ FocusScope {
                     font.pixelSize: Metrics.metaSizePx
                     maximumLineCount: 1
                     elide: Text.ElideRight
-                    width: Math.min(520, Math.max(0, parent.width * 0.52))
+                    // Leave space for the library name before the chevron, even at large text sizes.
+                    width: {
+                        if (parent.width < Metrics.scaled(120))
+                            return 0
+                        const free = parent.width - titleMetrics.advanceWidth - 42
+                        return Math.min(520, parent.width * 0.52, Math.max(Math.ceil(detailMetrics.advanceWidth) + 1,
+                                                                           free))
+                    }
                 }
 
                 BusySpinner {
+                    objectName: "libraryHeaderSpinner"
                     anchors.right: headerDetailText.left
                     anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 28
-                    height: 28
+                    width: Metrics.scaled(28)
+                    height: width
                     running: root.browseLoading
                     visible: running
                 }
@@ -1384,17 +1432,36 @@ FocusScope {
             }
 
             ToolbarButton {
+                id: retrySearch
+                visible: !!root.search && !root.search.busy && root.search.canRetry
+                label: qsTr("Try again")
+                iconName: "refresh"
+                onActivated: {
+                    InputKeys.focus(grid)
+                    root.search.retry()
+                }
+            }
+            ToolbarButton {
+                id: searchAccounts
+                visible: !!root.search && !root.search.busy && root.search.needsAccounts
+                label: qsTr("Accounts")
+                iconName: "person"
+                onActivated: root.shell.pushRoute("accounts")
+            }
+            ToolbarButton {
                 id: viewButton
                 objectName: "libraryViewButton"
                 iconName: root.listMode ? "view_list" : "grid_view"
-                label: root.listMode ? "List" : "Posters"
+                label: root.listMode ? qsTr("List") : qsTr("Posters")
                 onActivated: root.toggleViewMode()
             }
 
             ToolbarButton {
                 id: sortButton
                 objectName: "librarySortButton"
-                accessibleLabel: qsTr("Sort by %1, %2").arg(label).arg(root.currentSortOrder())
+                accessibleLabel: qsTr("Sort by %1, %2").arg(label).arg(root.currentSortOrder() === "Ascending" ? qsTr(
+                                                                                                                     "Ascending") :
+                                                                                                                 qsTr("Descending"))
                 visible: !root.isFixedBrowseView
                 iconName: root.currentSortOrder() === "Descending" ? "south" : "north"
                 label: root.currentSortLabel()
@@ -1408,7 +1475,7 @@ FocusScope {
                 accessibleLabel: qsTr("Filters (%1 active)").arg(root.activeFilterCount)
                 visible: !root.isFixedBrowseView
                 iconName: "filter_list"
-                label: "Filter"
+                label: qsTr("Filter")
                 checked: root.filtersOpen
                 badge: root.activeFilterCount > 0
                 onActivated: root.filtersOpen ? root.closeMenus() : root.openFilterMenu()
@@ -1428,6 +1495,14 @@ FocusScope {
                                       InputKeys.focus(filterButton)
                 onActivated: root.clearFilters()
             }
+        }
+
+        SecondaryText {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: root.search && !root.search.busy ? [root.search.warning, root.search.limitNotice].filter(Boolean).join(
+                                                         " ") : ""
+            wrapMode: Text.Wrap
         }
 
         LibraryFilterChips {
@@ -1558,6 +1633,8 @@ FocusScope {
                                                                          12
                 readonly property int focusPadding: Math.max(2, Metrics.scaled(2))
                 property int geometryAnchorIndex: -1
+                property bool viewSwitched: false
+                property bool revealSelection: false
                 holdTraversalSeconds: root.listMode && count > 200 ? 3.5 : 5
                 holdSpeedMultiplier: root.listMode ? 1 : 0.5
                 Layout.fillWidth: true
@@ -1586,6 +1663,8 @@ FocusScope {
                     requestMoreIfNeeded()
                     gridReveal.reset()
                 }
+                onHeightChanged: if (activeFocus && !root.pointerNavigationPending)
+                                     Qt.callLater(ensureCurrentVisible)
                 onCellWidthChanged: scheduleGeometryRelayout()
                 onCellHeightChanged: scheduleGeometryRelayout()
                 onCountChanged: {
@@ -1685,7 +1764,19 @@ FocusScope {
                 }
 
                 function applyGeometryRelayout() {
-                    restoreShapeAnchor(geometryAnchorIndex)
+                    const anchor = geometryAnchorIndex
+                    if (viewSwitched) {
+                        // The preview column changes the grid width at polish.
+                        // Finish that resize before placing anything.
+                        libraryLayout.ensurePolished()
+                        geometryRelayout.stop()
+                    }
+                    if (revealSelection) {
+                        forceLayout()
+                        ensureCurrentVisible()
+                    } else
+                        restoreShapeAnchor(anchor)
+                    viewSwitched = revealSelection = false
                     geometryAnchorIndex = -1
                     requestMoreIfNeeded()
                 }
@@ -1694,6 +1785,11 @@ FocusScope {
                     id: geometryRelayout
                     interval: 0
                     onTriggered: grid.applyGeometryRelayout()
+                }
+
+                function selectionInView() {
+                    const card = currentItem
+                    return Boolean(card) && card.y + card.height > contentY && card.y < contentY + height
                 }
 
                 function ensureCurrentVisible() {
@@ -1787,7 +1883,7 @@ FocusScope {
                                                                               ""
                         shell: root.shell
                         kind: root.squareArtwork ? "square" : "poster"
-                        preferEpisodeTitle: false
+                        preferEpisodeTitle: Browse.viewKind === "search"
                         useSeriesPoster: true
                         focused: Metrics.keyboardFocusActive && root.navigationFocusVisible && grid.activeFocus &&
                                  !root.barActive && gridDelegate.GridView.isCurrentItem
@@ -1989,7 +2085,7 @@ FocusScope {
             SecondaryText {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: root.typeAheadMissed
-                text: Platform.isTV ? "OK to search" : "Enter to search"
+                text: Platform.isTV ? qsTr("OK to search") : qsTr("Enter to search")
                 font.pixelSize: Metrics.metaSizePx
             }
         }
@@ -2009,8 +2105,8 @@ FocusScope {
         width: Math.min(parent.width - 2 * Metrics.pageMarginPx, Metrics.scaled(480))
         visible: root.showingLoadError
         error: true
-        title: qsTr("Couldn't load this library")
-        detail: String(Browse.loadError || "")
+        title: qsTr("Couldn’t load this library")
+        detail: root.loadErrorText
         actionText: qsTr("Try again")
         actionObjectName: "libraryRetryButton"
         onActionTriggered: Browse.retry()
@@ -2023,7 +2119,8 @@ FocusScope {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         visible: grid.count === 0 && !root.browseLoading && !root.browseLoadFailed
-        text: root.activeFilterCount > 0 ? qsTr("No items match these filters.") : qsTr("This library is empty.")
+        text: root.search ? (root.search.failed ? qsTr("Couldn’t search") : qsTr("No matches")) : root.activeFilterCount
+                            > 0 ? qsTr("No items match these filters.") : qsTr("This library is empty.")
     }
 
     Timer {
@@ -2040,7 +2137,7 @@ FocusScope {
     TechnicalDetailsBar {
         id: mediaInfoBar
         objectName: "libraryMediaInfoBar"
-        visible: root.mediaInfo !== null && Theme.technicalMetadataMode === "Always" && hasContent
+        visible: root.mediaInfo !== null && root.pinnedMediaInfo && hasContent
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 0
         anchors.right: parent.right
@@ -2124,7 +2221,7 @@ FocusScope {
         model: root.filterEntries
         currentIndex: root.filterIndex
         edgeEscapeItem: filterButton
-        title: root.activeFilterCount > 0 ? "Filters · " + root.activeFilterCount + " on" : "Filters"
+        title: root.activeFilterCount > 0 ? qsTr("Filters · %n on", "", root.activeFilterCount) : qsTr("Filters")
         selectionStyle: "check"
         onMoved: index => root.filterIndex = index
         onDismissed: root.closeMenus()

@@ -22,6 +22,9 @@ FocusScope {
     readonly property bool compact: Metrics.lane(width) === "compact"
     readonly property bool separateArrows: channelColumnWidth < dayButton.implicitWidth + Metrics.controlHeightPx * 2
                                            + Metrics.scaled(8)
+    // A narrow screen under a finger: a sideways drag moves the time, so the
+    // arrows and the line they stand on give their room to the channels.
+    readonly property bool handheld: compact && Metrics.mobileLayout && !Metrics.keyboardFocusActive
     readonly property int nameSize: Metrics.scaled(wide ? 24 : 19)
     readonly property int timeSize: Metrics.scaled(wide ? 20 : 16)
 
@@ -140,7 +143,7 @@ FocusScope {
 
     function guideStatus(row) {
         if (row && row.failed)
-            return qsTr("Couldn't load guide")
+            return qsTr("Couldn’t load guide")
         return row && row.loaded ? qsTr("No guide data") : qsTr("Loading guide…")
     }
 
@@ -316,7 +319,7 @@ FocusScope {
         // What is focused, in words, for the screen and for a screen reader.
         ColumnLayout {
             Layout.fillWidth: true
-            visible: Metrics.keyboardFocusActive || root.separateArrows
+            visible: Metrics.keyboardFocusActive || (root.separateArrows && !root.handheld)
             Layout.preferredHeight: visible ? Math.max(Metrics.controlHeightPx, Metrics.scaled(root.wide ? 66 : 56)) : 0
             Layout.rightMargin: root.separateArrows ? Metrics.controlHeightPx * 2 : 0
             spacing: Metrics.scaled(2)
@@ -370,6 +373,7 @@ FocusScope {
             }
 
             Row {
+                visible: !root.handheld
                 x: root.separateArrows ? parent.width - width : dayButton.width
                 y: root.separateArrows ? -height - Metrics.scaled(12) : 0
                 IconButton {
@@ -481,14 +485,20 @@ FocusScope {
                         radius: Metrics.scaled(6)
                         color: guideRow.focusedRow ? Theme.focusedFill : Theme.bgRaised
 
-                        RowLayout {
-                            anchors.fill: parent
+                        GridLayout {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
                             anchors.leftMargin: Metrics.scaled(10)
                             anchors.rightMargin: Metrics.scaled(10)
-                            spacing: Metrics.scaled(8)
+                            // Too narrow for a number and a name side by side.
+                            columns: root.handheld ? 1 : 3
+                            columnSpacing: Metrics.scaled(8)
+                            rowSpacing: 0
                             AppText {
                                 text: String(guideRow.channel.channelNumber || "")
-                                font.pixelSize: root.nameSize
+                                visible: text.length > 0 || !root.handheld
+                                font.pixelSize: root.handheld ? root.timeSize : root.nameSize
                                 font.weight: Font.DemiBold
                             }
                             ImageCard {
@@ -504,9 +514,10 @@ FocusScope {
                                 objectName: "liveTvGuideChannelName"
                                 Layout.fillWidth: true
                                 text: String(guideRow.channel.title || "")
-                                font.pixelSize: root.wide ? root.nameSize : root.compact ? root.timeSize :
-                                                                                           Metrics.metaSizePx
-
+                                font.pixelSize: root.wide ? root.nameSize : root.compact && !root.handheld ? root.timeSize :
+                                                                                                             Metrics.metaSizePx
+                                wrapMode: root.handheld ? Text.Wrap : Text.NoWrap
+                                maximumLineCount: root.handheld ? 2 : 1
                                 elide: Text.ElideRight
                             }
                         }
@@ -581,12 +592,13 @@ FocusScope {
                                 border.color: Theme.accent
 
                                 Rectangle {
+                                    id: programmeElapsed
                                     objectName: "programmeElapsed"
                                     visible: cell.onNow
                                     anchors.bottom: parent.bottom
                                     // Dark at the very edge, it would look like a bite out of the focused cell.
-                                    anchors.bottomMargin: cell.focused ? Metrics.scaled(5) : 0
-                                    height: Metrics.scaled(4)
+                                    anchors.bottomMargin: cell.focused ? Metrics.scaled(3) : 0
+                                    height: Metrics.scaled(3)
                                     width: Math.max(0, Math.min(cell.width, (root.nowMs - cell.startMs) * root.pxPerMs))
                                     color: cell.focused ? Theme.accentText : Theme.accent
                                 }
@@ -594,11 +606,14 @@ FocusScope {
                                 ColumnLayout {
                                     objectName: "guideCellCopy"
                                     visible: cell.width >= Metrics.scaled(40)
-                                    anchors.fill: parent
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.bottom: cell.onNow ? programmeElapsed.top : parent.bottom
                                     anchors.leftMargin: Metrics.scaled(8)
                                     anchors.rightMargin: Metrics.scaled(6)
-                                    anchors.topMargin: Metrics.scaled(6)
-                                    anchors.bottomMargin: Metrics.scaled(6)
+                                    anchors.topMargin: Metrics.scaled(4)
+                                    anchors.bottomMargin: cell.onNow ? Metrics.scaled(3) : Metrics.scaled(6)
                                     spacing: 0
                                     AppText {
                                         Layout.fillWidth: true

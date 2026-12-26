@@ -18,16 +18,19 @@ FocusScope {
                                                           && account.connectionState === "starting")
     readonly property bool hasHomeContent: Home.libraries.count > 0 || Home.resumeItems.count > 0 || Home.nextUpItems.count
                                            > 0 || latestRows.some(row => row.model && row.model.count > 0)
-    readonly property bool initialLoading: pendingContent && !hasHomeContent
-    readonly property string connectionWarning: (Providers.accounts || []).filter(account => account.enabled && (
-                                                                                                 account.needsSignIn
-                                                                                                 || account.connectionState
-                                                                                                 === "failed")).map(
-                                                    account => String(account.detail || account.providerName) + ": "
-                                                               + String(account.errorText || (account.needsSignIn
-                                                                                              ? "Sign in again to use this profile." :
-                                                                                                "Couldn't reach this server."))).join(
-                                                    "\n")
+    readonly property bool initialLoading: pendingContent && !hasHomeContent && !hasRetry
+    readonly property var homeRows: buildSections()
+    readonly property bool hasRetry: homeRows.retryAccounts.size > 0
+    readonly property bool noLibraries: Providers.hasAccounts && !pendingContent && !hasHomeContent &&
+                                        !hasHiddenLibraries && !hasRetry && !LiveTv.onNow.count
+    readonly property string connectionWarning: (Providers.accounts || []).filter(account => {
+        return account.enabled && (account.needsSignIn || (!pendingContent && account.connectionState === "failed" &&
+                                                           !homeRows.retryAccounts.has(account.id)))
+    }).map(account => {
+        const problem = account.errorText || (account.needsSignIn ? qsTr("Sign in again to use this profile.") : qsTr(
+                                                                        "Couldn’t reach this server."))
+        return String(account.detail || account.providerName) + ": " + problem
+    }).join("\n")
     // An all-hidden library row has management controls instead of cards.
     readonly property bool contentReady: initialLoading || rows.firstRowReady || !Providers.hasAccounts || (
                                              Home.libraries.count === 0 && !pendingContent)
@@ -42,14 +45,14 @@ FocusScope {
             Providers.accounts
         return {
             "key": "libraries",
-            "title": "Libraries",
+            "title": qsTr("Libraries"),
             "model": Home.libraries,
             "kind": "library",
             "moveItem": (from, to) => Home.libraries.moveLibrary(from, to),
             "contextMenu": (library, anchor, context) => root.shell ? root.shell.openLibraryMenu(library, anchor,
                                                                                                  context) : false,
             "reserveWhenEmpty": hasHiddenLibraries,
-            "headerActionText": "Show hidden libraries",
+            "headerActionText": qsTr("Show hidden libraries"),
             "headerAction": hasHiddenLibraries ? (() => root.shell ? root.shell.openLibraryMenu(null, null, {
                                                                                                     "showHidden": true
                                                                                                 }) : false) : null,
@@ -58,14 +61,14 @@ FocusScope {
     }
     readonly property var resumeSection: ({
                                               "key": "resumeItems",
-                                              "title": "Continue Watching",
+                                              "title": qsTr("Continue watching"),
                                               "model": Home.resumeItems,
                                               "kind": "landscape",
                                               "reserveWhileLoading": true
                                           })
     readonly property var nextUpSection: ({
                                               "key": "nextUpItems",
-                                              "title": "Next Up",
+                                              "title": qsTr("Next Up"),
                                               "model": Home.nextUpItems,
                                               "kind": "landscape",
                                               "reserveWhileLoading": latestRows.some(row => row.collectionType
@@ -75,7 +78,7 @@ FocusScope {
     // What is airing now across every account with Live TV.
     readonly property var onNowSection: ({
                                              "key": "onNow",
-                                             "title": qsTr("On Now"),
+                                             "title": qsTr("On now"),
                                              "model": LiveTv.onNow,
                                              "kind": "landscape",
                                              "enabled": ProviderCapabilities.liveTv
@@ -102,7 +105,7 @@ FocusScope {
         for (const row of latestRows) {
             sections.push({
                               "key": "latestLibrary:" + String(row.libraryId),
-                              "title": row && row.title ? row.title : "Recently Added",
+                              "title": row && row.title ? row.title : qsTr("Recently added"),
                               "model": row && row.model ? row.model : null,
                               "kind": row && row.kind ? row.kind : "poster",
                               "enabled": !hiddenLibraryIds.has(row.libraryId),
@@ -121,7 +124,31 @@ FocusScope {
                               "contextSource": "latestLibrary:" + row.rowIndex
                           })
         }
-        return sections
+        const retryAccounts = new Set()
+        const failed = Home.failedRows
+        const eligible = new Set((Providers.accounts || []).filter(a => a.enabled && !a.needsSignIn).map(a => a.id))
+        sections.forEach((section, index) => {
+            if (!failed[section.key] || section.enabled === false || section.model.count || section.reserveWhenEmpty)
+                return
+            const ids = failed[section.key].filter(id => eligible.has(id))
+            if (!ids.length)
+                return
+            ids.forEach(id => retryAccounts.add(id))
+            sections[index] = Object.assign({}, section, {
+                                                reserveWhenEmpty: true,
+                                                loading: true,
+                                                headerActionText: qsTr("Could not load. Try again"),
+                                                headerActionIcon: "refresh",
+                                                headerAction: () => {
+                                                    if (!Home.loading)
+                                                        App.refreshHome()
+                                                }
+                                            })
+        })
+        return {
+            sections,
+            retryAccounts
+        }
     }
 
     function homeOnlyRowActions(row) {
@@ -173,19 +200,25 @@ FocusScope {
                             }, App, shell, section ? section.model : null, index)
     }
 
+    readonly property Item headerAction: accountsButton.visible ? accountsButton : allProvidersButton.visible
+                                                                  ? allProvidersButton : null
+
+    function focusInitial() {
+        if (initialLoading || !rows.focusPreferred("libraries"))
+            InputKeys.focus(headerAction || (initialLoading ? loading : null))
+    }
+
     // Controls above the rows remain reachable even while the first load is pending.
     function edgeUp() {
-        if (accountsButton.visible)
-            InputKeys.focus(accountsButton)
-        else if (allProvidersButton.visible)
-            InputKeys.focus(allProvidersButton)
+        if (headerAction)
+            InputKeys.focus(headerAction)
         else if (root.shell)
             root.shell.focusNavBar()
     }
 
     // The update prompt sits below the last row.
-    function edgeDown() {
-        return Boolean(root.shell && root.shell.focusUpdatePrompt && root.shell.focusUpdatePrompt())
+    function edgeDown(repeat) {
+        return repeat || Boolean(root.shell && root.shell.focusUpdatePrompt && root.shell.focusUpdatePrompt())
     }
 
     function routeKey(key, phase, repeat) {
@@ -201,7 +234,7 @@ FocusScope {
                 return true
             }
             if (phase === "press" && key === Qt.Key_Down)
-                return (!initialLoading && rows.focusPreferred("libraries")) || edgeDown() || initialLoading
+                return (!initialLoading && rows.focusPreferred("libraries")) || edgeDown(repeat) || initialLoading
             if (phase === "press" && key === Qt.Key_Up) {
                 if (root.shell)
                     root.shell.focusNavBar()
@@ -213,15 +246,14 @@ FocusScope {
             if (phase === "press") {
                 if (key === Qt.Key_Up && root.shell)
                     root.shell.focusNavBar()
-                else if (key === Qt.Key_Down && !edgeDown())
+                else if (key === Qt.Key_Down && !edgeDown(repeat))
                     edgeUp()
             }
             return true
         }
-        const empty = Home.libraries.count === 0 && Home.resumeItems.count === 0 && Home.nextUpItems.count === 0
-              && latestRows.length === 0
+        const empty = !hasRetry && !hasHomeContent && !hasHiddenLibraries && !LiveTv.onNow.count
         if (phase === "press" && InputKeys.isDirection(key) && (!rows.activeFocus || empty)) {
-            if (key !== Qt.Key_Down || !empty || !edgeDown())
+            if (key !== Qt.Key_Down || !empty || !edgeDown(repeat))
                 edgeUp()
             return true
         }
@@ -293,7 +325,7 @@ FocusScope {
         RowLayout {
             Layout.fillWidth: true
             AppText {
-                text: "Home"
+                text: qsTr("Home")
                 font.pixelSize: Metrics.titleSizePx
                 Layout.fillWidth: true
             }
@@ -307,7 +339,7 @@ FocusScope {
                     color: Theme.textMuted
                 }
                 SecondaryText {
-                    text: "Loading more…"
+                    text: qsTr("Loading more…")
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
                 }
@@ -315,7 +347,7 @@ FocusScope {
             ActionButton {
                 id: allProvidersButton
                 visible: Home.providerScopeMessage.length > 0
-                text: "Show all"
+                text: qsTr("See all")
                 onClicked: Home.showAllProviders()
             }
         }
@@ -330,17 +362,19 @@ FocusScope {
         }
         RowLayout {
             Layout.fillWidth: true
-            visible: root.connectionWarning.length > 0
+            visible: root.connectionWarning.length > 0 || root.noLibraries
             spacing: Metrics.gapPx
             SecondaryText {
                 Layout.fillWidth: true
-                text: root.connectionWarning
-                color: Theme.errorText
+                text: root.connectionWarning || qsTr(
+                          "No libraries available. Check library access on your server or add a source in Accounts.")
+                font.pixelSize: Metrics.bodySizePx
+                color: root.connectionWarning ? Theme.errorText : Theme.textSecondary
                 wrapMode: Text.WordWrap
             }
             ActionButton {
                 id: accountsButton
-                text: "Accounts"
+                text: qsTr("Accounts")
                 onClicked: if (root.shell)
                                root.shell.pushRoute("accounts")
             }
@@ -348,6 +382,7 @@ FocusScope {
     }
 
     Column {
+        id: loading
         anchors.centerIn: parent
         visible: root.initialLoading
         spacing: Metrics.scaled(16)
@@ -359,7 +394,7 @@ FocusScope {
             color: Theme.textMuted
         }
         SecondaryText {
-            text: "Loading your libraries…"
+            text: qsTr("Loading your libraries…")
             color: Theme.textMuted
             font.pixelSize: Metrics.bodySizePx
         }
@@ -377,7 +412,7 @@ FocusScope {
         anchors.rightMargin: Metrics.pageMarginPx
         anchors.topMargin: Metrics.scaled(8)
         shell: root.shell
-        sections: root.buildSections()
+        sections: root.homeRows.sections
         loading: Home.loading
         refreshable: true
         onRefreshRequested: App.refreshHome()

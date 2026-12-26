@@ -48,7 +48,7 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
         endAttempt();
     if (startIndex < 0 || startIndex >= static_cast<int>(items.size()) || items[size_t(startIndex)].id.isEmpty()
         || !isPlayableItem(items[size_t(startIndex)])) {
-        showErrorToast(QStringLiteral("This item cannot be queued."));
+        showErrorToast(tr("This item cannot be queued."));
         return true;
     }
     QStringList ids;
@@ -141,7 +141,7 @@ bool AppController::enqueueForGroup(const MovieItem& item, bool queueNext)
     if (!inGroup())
         return false;
     if (item.id.isEmpty() || !item.isPlayable()) {
-        setErrorText(QStringLiteral("This item cannot be queued."));
+        setErrorText(tr("This item cannot be queued."));
         return true;
     }
     m_group->requestQueueItems({ item.id }, queueNext);
@@ -188,9 +188,9 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
     } else if (name == QStringLiteral("fastForward")) {
         inGroup() ? m_group->requestRelativeSeek(10.0) : m_player->seekForward();
     } else if (name == QStringLiteral("next")) {
-        playLocalQueueNext(true);
+        playLocalQueueNext(true, PlayAttempt::Asker::Device);
     } else if (name == QStringLiteral("previous")) {
-        playLocalQueuePrevious(true);
+        playLocalQueuePrevious(true, PlayAttempt::Asker::Device);
     } else if (name == QStringLiteral("volume")) {
         m_player->setVolume(command.value(QStringLiteral("value"), m_player->volume()).toInt());
     } else if (name == QStringLiteral("volumeStep")) {
@@ -200,9 +200,9 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
     } else if (name == QStringLiteral("toggleMute")) {
         m_player->toggleMuted();
     } else if (name == QStringLiteral("audioTrack")) {
-        m_player->selectAudioStreamIndex(command.value(QStringLiteral("index"), -1).toInt());
+        awaitOrSelectTrack(TrackKind::Audio, command.value(QStringLiteral("index"), -1).toInt());
     } else if (name == QStringLiteral("subtitleTrack")) {
-        m_player->selectSubtitleStreamIndex(command.value(QStringLiteral("index"), -1).toInt());
+        awaitOrSelectTrack(TrackKind::Subtitle, command.value(QStringLiteral("index"), -1).toInt());
     } else if (name == QStringLiteral("repeat")) {
         const QString mode = command.value(QStringLiteral("mode")).toString();
         if (mode == QStringLiteral("RepeatNone") || mode == QStringLiteral("RepeatAll")
@@ -324,8 +324,9 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
         .itemId = itemIds.value(requestedIndex, itemIds.constFirst()),
         .fromStart = startTicks <= 0,
         .local = true,
+        .remoteList = true,
         .run = [this, itemIds, requestedIndex, startTicks, shuffled = mode == QStringLiteral("shuffle")] {
-            const auto generation = lookUp(QStringLiteral("Starting playback…"));
+            const auto generation = lookUp(tr("Starting playback…"));
             Async::runLatest(
                 this, m_catalog->fetchItemsByIds(itemIds), m_playbackLoadGeneration, generation,
                 [this, itemIds, requestedIndex, startTicks, shuffled,
@@ -340,7 +341,7 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
                         index = randomPlayableIndex(ordered);
                     if (index < 0) {
                         endAttempt();
-                        showErrorToast(QStringLiteral("That item isn't available here."));
+                        showErrorToast(tr("That item isn’t available here."));
                         return;
                     }
                     ordered[size_t(index)].resumeTicks = startTicks;
@@ -367,9 +368,9 @@ void AppController::queueRemoteItems(const QStringList& itemIds, bool next)
             const std::vector<MovieItem>& items) {
             const std::vector<MovieItem> ordered = inRequestedOrder(itemIds, items);
             if (ordered.empty())
-                showErrorToast(QStringLiteral("That item isn't available here."));
+                showErrorToast(tr("That item isn’t available here."));
             else if (!enqueueItems(ordered, next))
-                showErrorToast(QStringLiteral("This item cannot be queued."));
+                showErrorToast(tr("This item cannot be queued."));
         },
         [this](const std::exception_ptr& error) { showFailure(exceptionMessage(error)); }, "remote queue");
 }

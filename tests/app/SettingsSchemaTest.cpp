@@ -418,7 +418,11 @@ void syncPolicyRejectsUnsafeAndUnsupportedValues()
         QStringLiteral("installed font values must require explicit consent"));
     require(settingSyncPolicy(font, QStringLiteral("interface")) == SettingSyncPolicy::PortableDefault,
         QStringLiteral("bundled font values should be portable"));
-    for (const QString& key : { QStringLiteral("appearance/uiScalePercent"), QStringLiteral("remote/acceptCommands"),
+    for (const QString& key : { QStringLiteral("playback/volume"), QStringLiteral("playback/muted") })
+        require(requiredSpec(key).platform == SettingPlatform::Desktop,
+            QStringLiteral("only computers remember %1").arg(key));
+    for (const QString& key : { QStringLiteral("playback/volume"), QStringLiteral("playback/muted"),
+             QStringLiteral("appearance/uiScalePercent"), QStringLiteral("remote/acceptCommands"),
              QStringLiteral("playback/mpvConfigMode"), QStringLiteral("playback/mpvConfigDirectory"),
              QStringLiteral("appearance/systemFileDialogs"), QStringLiteral("appearance/macOSNavigateMenu"),
              QStringLiteral("appearance/appleMediaControls"), QStringLiteral("action/accounts") }) {
@@ -593,10 +597,12 @@ void subtitlePresetsUseValidatedSettings()
 void systemLanguageLabelNamesResolvedLanguage()
 {
     LocalizationManager localization;
-    const QString expectedLanguage = QLocale::languageToString(QLocale::system().language());
-    require(
-        localization.displayNameFor(QStringLiteral("system")) == QStringLiteral("System (%1)").arg(expectedLanguage),
-        QStringLiteral("system language choice should name the resolved language"));
+    const QLocale::Language language = QLocale::system().language();
+    const QString expected = language == QLocale::C || language == QLocale::AnyLanguage
+        ? QStringLiteral("System default")
+        : QStringLiteral("System (%1)").arg(QLocale::languageToString(language));
+    require(localization.displayNameFor(QStringLiteral("system")) == expected,
+        QStringLiteral("system language choice should name the resolved language, if it has one"));
 }
 
 void buttonChoicesAndLabelsExposePlayerActions()

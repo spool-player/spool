@@ -4,6 +4,7 @@
 #include "player/MpvCore.h"
 #include "player/MpvVideoItem.h"
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <QMetaObject>
 #include <QObject>
@@ -13,15 +14,6 @@
 namespace Spool {
 namespace {
     QMetaObject::Connection g_renderErrorConnection;
-
-    bool setRequiredProperty(mpv_handle *handle, const char *name, const QByteArray& value)
-    {
-        const int result = mpv_set_property_string(handle, name, value.constData());
-        if (result >= 0)
-            return true;
-        qCritical() << "playback surface: failed to set required property" << name << mpv_error_string(result);
-        return false;
-    }
 }
 
 bool platformIdleMpvPreparationEnabled()
@@ -55,12 +47,12 @@ bool configurePlatformMpvSurface(
     if (!needsVideoSurface || embeddedVideo)
         return true;
     mpv_handle *handle = core.handle();
-    if (setRequiredProperty(handle, "vo-starfish-window-id", window.windowId().toUtf8())
-        && setRequiredProperty(handle, "vo-starfish-window-width", QByteArray::number(window.width()))
-        && setRequiredProperty(handle, "vo-starfish-window-height", QByteArray::number(window.height()))) {
+    if (MpvOptionProfile::queueProperty(handle, "vo-starfish-window-id", window.windowId().toUtf8())
+        && MpvOptionProfile::queueProperty(handle, "vo-starfish-window-width", QByteArray::number(window.width()))
+        && MpvOptionProfile::queueProperty(handle, "vo-starfish-window-height", QByteArray::number(window.height()))) {
         return true;
     }
-    errorMessage = QStringLiteral("Failed to configure the native video surface.");
+    errorMessage = QCoreApplication::translate("PlaybackSurface", "Failed to configure the native video surface.");
     return false;
 }
 
@@ -72,8 +64,8 @@ bool attachPlatformMpvSurface(const std::shared_ptr<MpvCore>& core, bool needsVi
     auto *videoItem = MpvVideoItem::instance();
     if (!videoItem) {
         qCritical() << "playback surface: MpvVideoItem instance is missing";
-        errorMessage
-            = QStringLiteral("The software video surface is unavailable. Return to the library and try again.");
+        errorMessage = QCoreApplication::translate(
+            "PlaybackSurface", "The software video surface is unavailable. Return to the library and try again.");
         return false;
     }
     QObject::disconnect(g_renderErrorConnection);
@@ -93,8 +85,8 @@ void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool embeddedVideo, QOb
         return;
     }
     auto *videoItem = MpvVideoItem::instance();
-    const QString unavailable
-        = QStringLiteral("The software video renderer did not become ready. Return to the library and try again.");
+    const QString unavailable = QCoreApplication::translate(
+        "PlaybackSurface", "The software video renderer did not become ready. Return to the library and try again.");
     if (!videoItem) {
         callback(false, unavailable);
         return;
@@ -121,7 +113,7 @@ bool applyPlatformSubtitlePreload(
     mpv_handle *handle, const PlaybackSession& session, const QString& preferredLanguage, QString& errorMessage)
 {
     const QByteArray streams = MpvOptionProfile::preloadedSubtitleStreams(session, preferredLanguage);
-    if (mpv_set_property_string(handle, "demuxer-preload-subtitle-streams", streams.constData()) < 0) {
+    if (!MpvOptionProfile::queueProperty(handle, "demuxer-preload-subtitle-streams", streams)) {
         errorMessage = QStringLiteral("libmpv rejected the subtitle preload request.");
         return false;
     }

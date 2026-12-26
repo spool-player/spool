@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QCoreApplication>
 #include <QHash>
 #include <QString>
 
@@ -7,6 +8,7 @@ namespace Spool {
 
 // Pure boundary policy: no network, QObject, clock, or logging side effects.
 class UserErrorFormatter final {
+    Q_DECLARE_TR_FUNCTIONS(UserErrorFormatter)
 public:
     enum class Context { General, Playback, Update, Download };
     // What kind of failure a code or message describes, whatever words the
@@ -18,8 +20,12 @@ public:
         Certificate,
         Timeout,
         Unreachable,
+        RateLimited,
         BadRequest,
+        Conflict,
         NotFound,
+        Unsupported,
+        Track,
         Media,
         UpdateCheck,
         Update,
@@ -32,8 +38,9 @@ public:
     // fall back on the context: Media, Update or Other.
     static Family classify(const QString& detail, Context context = Context::General);
     // Whether the same request may still succeed later: the server was away, busy
-    // or asks for a new sign-in, rather than lacking the item or refusing it.
-    static bool mayPass(const QString& detail);
+    // or asks for a new sign-in, rather than lacking the item or refusing it. A
+    // conflict passes, and an update can bring what is not supported today.
+    static bool mayPass(Family family);
     // Stable names, as diagnostics count the families in a report.
     static QString familyName(Family family);
     // A short sentence a person can read as it stands, safe to show.

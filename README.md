@@ -518,7 +518,7 @@ Precedence, from lowest to highest:
    `keep-open=no`, `input-vo-keyboard=no`, `input-cursor=no`, `terminal=no` and
    `osc=no`. These are enforced before mpv initializes input, scripts or output.
    Spool also owns the initial window/fullscreen state, authenticated media
-   requests, TLS verification, resume position, SyncPlay and explicit track
+   requests, TLS verification, resume position, Watch together and explicit track
    restoration.
 
 Desktop playback shares Qt's graphics device with libmpv: Vulkan on Linux,

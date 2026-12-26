@@ -60,7 +60,10 @@ public:
     // do so after a direct stream failed to decode; a source that cannot
     // ignores it. `autoAdvance` says Spool moved to this item by itself or by
     // "next", so a source may reuse the viewer's last choice, not ask again.
-    virtual QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode, bool autoAdvance = false)
+    // `streams` are the tracks to play, for a source whose server builds the
+    // stream; they belong to the item's first media source.
+    virtual QCoro::Task<PlaybackSession> resolvePlayback(
+        MovieItem item, bool forceTranscode, bool autoAdvance = false, StreamChoice streams = {})
         = 0;
     // Intro and credit markers; empty for a source without them.
     virtual QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString itemId) = 0;

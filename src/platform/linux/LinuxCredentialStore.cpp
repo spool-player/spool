@@ -65,15 +65,16 @@ bool save(const QString& profileId, const QString& accessToken)
         .success;
 }
 
-void remove(const QString& profileId)
+bool remove(const QString& profileId)
 {
     if (profileId.isEmpty())
-        return;
-    if (FileBackend::enabled()) {
-        FileBackend::remove(profileId);
-        return;
-    }
+        return true;
+    if (FileBackend::enabled())
+        return FileBackend::remove(profileId);
     runSecretTool(QStringList { QStringLiteral("clear") } + attributes(profileId));
+    // A locked keyring clears nothing, and answers as if nothing were stored.
+    const SecretResult left = runSecretTool(QStringList { QStringLiteral("search") } + attributes(profileId));
+    return left.success && left.output.isEmpty();
 }
 
 void clear()

@@ -321,7 +321,7 @@ TestCase {
         open()
         const tile = control("personTile:a1b")
         const label = findChild(tile, "profileError")
-        compare(tile.detail, "Can't connect")
+        compare(tile.detail, "Can’t connect")
         verify(label.visible)
         compare(label.text, reason)
         verify(tile.Accessible.description.includes(reason))
@@ -335,7 +335,7 @@ TestCase {
                                        running: false
                                    })
         fixture.providers.accounts = current
-        tryVerify(() => control("personTile:a1").detail === "Can't connect")
+        tryVerify(() => control("personTile:a1").detail === "Can’t connect")
         verify(control("sourceCard:set-a1").Accessible.description.includes(reason))
         verify(!findChild(control("personTile:a1"), "profileError").visible)
     }
@@ -395,7 +395,7 @@ TestCase {
                             running: false,
                             connectionState: "failed"
                         },
-                        status: "Can't connect",
+                        status: "Can’t connect",
                         label: "Try again"
                     },
                     {
@@ -653,7 +653,7 @@ TestCase {
         open({
                  startup: true
              })
-        compare(control("accountsTitle").text, "Who's watching?")
+        compare(control("accountsTitle").text, "Who’s watching?")
         compare(focusedKey(), "person:a2")
         screenshot.save(testCase, page, "startup-tv")
         verify(control("sourceCard:set-a2").mapToItem(page, 0, 0).y < control("sourceCard:set-a1").mapToItem(page, 0,
@@ -705,6 +705,75 @@ TestCase {
             verify(stop.width >= target, stop.focusKey + " is " + stop.width + " wide")
             verify(stop.height >= target, stop.focusKey + " is " + stop.height + " high")
         }
+    }
+
+    // Six services, the longest description among them, and the link line.
+    function openWelcome() {
+        const names = ["Emby", "Jellyfin", "Plex", "Stremio", "Open Movies", "This computer"]
+        fixture.store.linksAllowed = true
+        fixture.store.official = names.map((name, index) => ({
+            id: "example.service" + index,
+            name: name,
+            summary: index === 3 ? "Your account: add-ons, library and progress, with your own streaming server" :
+                                   "Your " + name + " server",
+            compatible: true,
+            installed: true
+        }))
+        page = createTemporaryObject(addComponent, host)
+        verify(page)
+        const grid = control("addProviderGrid")
+        tryCompare(grid, "count", 6)
+        tryVerify(() => grid.itemAtIndex(5) !== null)
+        return grid
+    }
+
+    function test_welcomeFitsAPhone() {
+        useProfile("phone")
+        const grid = openWelcome()
+        compare(grid.columns, 1)
+        const link = control("addProviderLink")
+        tryVerify(() => link.visible && link.height >= ThemeModule.Metrics.touchTargetPx)
+        tryVerify(() => link.mapToItem(host, 0, link.height).y <= host.height, 5000, "the link line is on the page")
+        for (let i = 0; i < 6; ++i) {
+            const row = grid.itemAtIndex(i)
+            verify(row.height >= ThemeModule.Metrics.touchTargetPx)
+            verify(!findChild(row, "providerDetail").truncated)
+        }
+        // Folding the phone out turns the rows into cards, and back.
+        useProfile("fold")
+        tryVerify(() => grid.columns > 1)
+        const detail = findChild(grid.itemAtIndex(3), "providerDetail")
+        tryCompare(detail, "lineCount", 2)
+        useProfile("phone")
+        tryCompare(grid, "columns", 1)
+    }
+
+    function test_welcomeOnAShortPage() {
+        useProfile("phone")
+        host.width = 915
+        host.height = 412
+        ThemeModule.Metrics.viewportWidth = 915
+        ThemeModule.Metrics.viewportHeight = 412
+        const grid = openWelcome()
+        compare(grid.columns, 2)
+        // The link comes into view with the focus, however short the page.
+        host.height = 260
+        grid.forceActiveFocus()
+        grid.currentIndex = 5
+        page.routeKey(Qt.Key_Down, "press", false)
+        const link = control("addProviderLink")
+        verify(link.activeFocus)
+        const top = link.mapToItem(host, 0, 0).y
+        verify(top >= 0 && top + link.height <= host.height, String(top))
+    }
+
+    function test_welcomeScreenshots_data() {
+        return test_screenshots_data()
+    }
+    function test_welcomeScreenshots(data) {
+        useProfile(data.profile)
+        openWelcome()
+        screenshot.save(testCase, host, "welcome-" + data.tag)
     }
 
     function test_screenshots_data() {

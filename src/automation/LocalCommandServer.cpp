@@ -67,7 +67,8 @@ namespace {
         const QLatin1String key(spec.key);
         if (key == QLatin1String("playback/mpvConfigDirectory") || key == QLatin1String("playback/mpvConfigMode"))
             return false;
-        return settingSupportedOnPlatform(spec)
+        return settingSupportedOnPlatform(spec) && key != QLatin1String("playback/volume")
+            && key != QLatin1String("playback/muted")
             && (spec.persisted || QLatin1String(spec.key) == QLatin1String("action/subtitleAppearancePreset"));
     }
 
@@ -223,7 +224,9 @@ bool LocalCommandServer::startInternal(const QString& requestedInstance, int tcp
     }
     m_lock = std::make_unique<QLockFile>(QDir(directory).filePath(m_instance + QStringLiteral(".lock")));
     if (!m_lock->tryLock(0)) {
-        *error = QStringLiteral("Instance identifier is already in use");
+        *error = m_lock->error() == QLockFile::LockFailedError
+            ? QStringLiteral("Instance identifier is already in use")
+            : QStringLiteral("The control lock file could not be written");
         return false;
     }
     QString endpoint
@@ -980,6 +983,10 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             bool found = false;
             for (const QVariant& value : m_downloads->jobs()) {
                 if (value.toMap().value(QStringLiteral("id")).toString() == jobId) {
+                    if (value.toMap().value(QStringLiteral("elsewhere")).toBool()) {
+                        invalid(QStringLiteral("This download is in the other Spool window"));
+                        return;
+                    }
                     found = true;
                     break;
                 }
@@ -1464,7 +1471,7 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
         if (!m_app->handleLocalControl({ { QStringLiteral("command"), command }, { QStringLiteral("itemId"), itemId },
                 { QStringLiteral("fromStart"), fromStart.toBool() }, { QStringLiteral("muted"), muted.toBool() } })) {
             invalid(
-                QStringLiteral("Select an account-qualified item ID and leave group playback before using --muted"));
+                QStringLiteral("Select an account-qualified item ID and leave Watch together before using --muted"));
             return;
         }
         done({ { QStringLiteral("accepted"), true }, { QStringLiteral("id"), itemId },

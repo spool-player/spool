@@ -412,7 +412,7 @@ bool UserItemStateController::unsaved(const QString& itemId, quint64 acceptedSto
 
 bool UserItemStateController::writing(const QString& itemId) const
 {
-    return m_pendingWrites.contains(itemId) || m_lostStops.contains(itemId)
+    return m_datedWrites.contains(itemId) || m_pendingWrites.contains(itemId) || m_lostStops.contains(itemId)
         || std::any_of(m_pendingPlaybackWatched.cbegin(), m_pendingPlaybackWatched.cend(),
             [&itemId](const PendingPlaybackWatched& pending) { return pending.coveredIds.contains(itemId); });
 }
@@ -634,8 +634,18 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
         startNextWrite(itemId);
 }
 
+void UserItemStateController::holdPlayWrite(const QString& itemId, bool hold)
+{
+    if (hold)
+        m_datedWrites.insert(itemId);
+    else if (m_datedWrites.remove(itemId))
+        startNextWrite(itemId);
+}
+
 void UserItemStateController::startNextWrite(const QString& itemId)
 {
+    if (m_datedWrites.contains(itemId))
+        return;
     auto pending = m_pendingWrites.find(itemId);
     if (pending == m_pendingWrites.end() || pending->requests.isEmpty() || m_awayAccounts.contains(pending->account))
         return;
@@ -679,7 +689,7 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
             write.told->setException(error);
         write.told->finish();
     } else if (error && write.reportId && revisionCurrent && !edited
-        && UserErrorFormatter::mayPass(exceptionMessage(error))) {
+        && UserErrorFormatter::mayPass(UserErrorFormatter::classify(exceptionMessage(error)))) {
         // The play is kept, to be told later.
         m_unacceptedStops.insert(itemId, write.reportId);
     } else if (error) {

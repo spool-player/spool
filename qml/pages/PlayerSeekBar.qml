@@ -45,7 +45,7 @@ Item {
     function speedBadgeText() {
         if (!hasPlayer)
             return ""
-        const speed = Number(overlay.player.effectivePlaybackSpeed || 1)
+        const speed = overlay.chosenSpeed
         if (!Number.isFinite(speed) || Math.abs(speed - 1) < 0.005)
             return ""
         const rounded = Math.round(speed * 100) / 100
@@ -57,7 +57,7 @@ Item {
         if (!hasPlayer || liveMode || overlay.audioOnly || overlay.player.durationSeconds <= 0)
             return ""
         const remainingSeconds = Math.max(0, overlay.player.durationSeconds - overlay.positionSeconds())
-        const playbackSpeed = Math.max(0.01, Number(overlay.player.effectivePlaybackSpeed))
+        const playbackSpeed = Math.max(0.01, overlay.chosenSpeed)
         const endTime = new Date(Date.now() + remainingSeconds / playbackSpeed * 1000)
         return qsTr("Ends at %1").arg(endTime.toLocaleTimeString(Qt.locale(), Locale.ShortFormat))
     }
@@ -171,6 +171,31 @@ Item {
         // reads as part of the fill and blurs where playback actually sits.
         radius: Math.max(1, root.dp(2))
         color: Theme.borderStrong
+
+        Rectangle {
+            id: buffered
+            objectName: "bufferedRange"
+            property double fromPosition: 0
+            property double until: 0
+            x: track.width * root.ratio
+            width: root.duration > 0 ? Math.max(0, track.width * Math.min(1, until / root.duration) - x) : 0
+            height: parent.height
+            visible: width > 0 && sample.running && Math.abs(root.position - fromPosition) <= 5
+            color: Theme.textSecondary
+            opacity: 0.62
+
+            Timer {
+                id: sample
+                running: track.visible && !root.liveMode && root.hasPlayer && root.overlay.controlsVisible
+                interval: 1000
+                triggeredOnStart: true
+                repeat: true
+                onTriggered: {
+                    buffered.fromPosition = root.overlay.player.positionSeconds
+                    buffered.until = root.overlay.player.bufferedUntil?.() || 0
+                }
+            }
+        }
 
         Rectangle {
             anchors.left: parent.left

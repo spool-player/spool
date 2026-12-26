@@ -41,7 +41,7 @@ OverlayDialog {
 
     AppText {
         Layout.fillWidth: true
-        text: root.overlay.syncTarget === "subtitle" ? "Subtitle sync" : "Audio sync"
+        text: root.overlay.syncTarget === "subtitle" ? qsTr("Subtitle sync") : qsTr("Audio sync")
         color: Theme.textPrimary
         font.pixelSize: Metrics.titleSizePx
         font.weight: Font.DemiBold
@@ -55,7 +55,7 @@ OverlayDialog {
 
         SyncButton {
             Layout.fillWidth: true
-            text: "This file"
+            text: qsTr("This file")
             kind: root.overlay.syncTarget === "audioFile" ? "primary" : "secondary"
             syncFocused: root.overlay.audioSyncRow === "target" && root.overlay.syncTarget === "audioFile"
             focusRingObjectName: "audioSyncFocusRing_audioFile"
@@ -119,8 +119,8 @@ OverlayDialog {
                 }
                 AppText {
                     Layout.fillWidth: true
-                    text: root.overlay.syncTarget === "subtitle" ? "Negative values show subtitles earlier" :
-                                                                   "Negative values advance audio; positive values delay it"
+                    text: root.overlay.syncTarget === "subtitle" ? qsTr("Negative values show subtitles earlier") : qsTr(
+                                                                       "Negative values advance audio; positive values delay it")
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
                     horizontalAlignment: Text.AlignHCenter
@@ -128,8 +128,9 @@ OverlayDialog {
                 AppText {
                     Layout.fillWidth: true
                     visible: root.overlay.syncTarget !== "subtitle"
-                    text: "Effective A/V correction: " + root.overlay.formatAudioDelay(
-                              root.overlay.player.effectiveAudioDelayMs - Settings.displayLatencyMs)
+                    text: qsTr("Effective A/V correction: %1").arg(root.overlay.formatAudioDelay(
+                                                                       root.overlay.player.effectiveAudioDelayMs
+                                                                       - Settings.displayLatencyMs))
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
                     horizontalAlignment: Text.AlignHCenter
@@ -150,7 +151,7 @@ OverlayDialog {
 
     AppText {
         Layout.fillWidth: true
-        text: "Step size"
+        text: qsTr("Step size")
         color: root.overlay.audioSyncRow === "step" ? Theme.textPrimary : Theme.textSecondary
         font.pixelSize: Metrics.bodySizePx
         font.weight: Font.DemiBold
@@ -185,7 +186,7 @@ OverlayDialog {
         elide: Text.ElideRight
         text: root.overlay.player.audioPassthroughEnabled ? qsTr("Audio filters bypassed during passthrough") : Boolean(
                                                                 root.overlay.player.audioFilterBypassed) ? qsTr(
-                                                                                                               "Audio filters bypassed after playback error") :
+                                                                                                               "Spool skipped your audio chains after a playback error. Restart playback to try them again.") :
                                                                                                            Settings.activeAudioFilterNames.length
                                                                                                            > 0 ? Settings.activeAudioFilterNames.join(
                                                                                                                      " → ") : qsTr(

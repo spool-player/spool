@@ -4,6 +4,7 @@
 
 #include "LanProbe.h"
 #include "ScriptBridge.h"
+#include "WeakCollections.h"
 
 #include <QAbstractEventDispatcher>
 #include <QCoroFuture>
@@ -380,7 +381,9 @@ public:
             return fail(promise, "source_initialization_failed");
         }
         m_sources.insert(id, { object, bridge, jsCapabilities, host, {}, generation });
-        promise->addResult(QVariantMap { { QStringLiteral("sourceId"), id } });
+        const QString pastPlays = QStringLiteral("pastPlays");
+        promise->addResult(QVariantMap { { QStringLiteral("sourceId"), id },
+            { pastPlays, object.hasOwnProperty(pastPlays) && object.property(pastPlays).isCallable() } });
         promise->finish();
     }
 
@@ -668,6 +671,7 @@ private:
         // before the watchdog exists to bill it.
         QSslConfiguration::defaultConfiguration();
         m_engine = std::make_unique<QJSEngine>();
+        removeWeakCollections(m_engine.get());
         m_watchdog = std::make_unique<ScriptWatchdog>(m_engine.get());
         m_network = std::make_unique<QNetworkAccessManager>();
         if (m_hooks.network)

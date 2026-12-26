@@ -23,6 +23,15 @@ sys.path.insert(0, str(ROOT / "tools"))
 from apple import simulator
 
 
+def setUpModule():
+    # Each fixture drives its own fresh suite, even inside a resumed CTest run.
+    environment = patch.dict(os.environ)
+    environment.start()
+    unittest.addModuleCleanup(environment.stop)
+    os.environ.pop("SPOOL_TEST_RESUME", None)
+    os.environ.pop("SPOOL_TEST_RETRY_FAILED", None)
+
+
 class TestPhaseDriver(unittest.TestCase):
     def test_failure_never_short_circuits_or_overlaps_phases(self):
         with tempfile.TemporaryDirectory(prefix="spool-phase-contract-") as directory:
@@ -31,9 +40,14 @@ class TestPhaseDriver(unittest.TestCase):
             build = root / "build"
             source.mkdir()
             workload = source / "workload.py"
-            workload.write_text('''import pathlib, sys, time
+            workload.write_text('''import os, pathlib, sys, time
 root = pathlib.Path(sys.argv[1])
 case = sys.argv[2]
+if os.name == "posix":
+    runtime = pathlib.Path(os.environ["XDG_RUNTIME_DIR"])
+    assert runtime == pathlib.Path(os.environ["TMPDIR"])
+    assert runtime.is_dir() and not runtime.stat().st_mode & 0o077
+    assert len(bytes(runtime)) < 60
 if case == "slow":
     (root / "slow-started").write_text("started")
     time.sleep(0.3)
@@ -65,8 +79,11 @@ sys.exit(2)
             # This is a scheduler fixture, not a graphical workload; device
             # suites likewise own their graphics instead of a host Weston session.
             (build / "spool-device-tests.json").write_text('{"format":1}\n', encoding="utf-8")
+            inherited = root / ("long-runtime-" * 8)
+            inherited.mkdir()
             result = subprocess.run([sys.executable, str(ROOT / "tools/run-tests.py"),
                                      "--build-dir", str(build), "--workers", "2", "--config", "Release"],
+                                    env=dict(os.environ, TMPDIR=str(inherited), XDG_RUNTIME_DIR=str(inherited)),
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertTrue((root / "e2e-finished").is_file(), result.stdout)
@@ -963,6 +980,11 @@ class TestBatchedSelectors(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         (self.root / "tmp").mkdir()
+
+    def test_hidden_window_diagnostic_is_retained(self):
+        with redirect_stdout(io.StringIO()) as output:
+            self.adapter["diagnostic"]("private output\nhidden window: attached=1 released=0")
+        self.assertEqual(output.getvalue(), "hidden window: attached=1 released=0\n")
 
     def device(self, script, console="com.sachk.spool.tests: 4242\n"):
         """A TvOS whose simulator launch writes receipts as `script(directory, nonce, names)` says."""

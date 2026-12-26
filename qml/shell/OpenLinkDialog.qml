@@ -30,7 +30,7 @@ OverlayDialog {
             return ""
         if ((scheme !== "https" && scheme !== "http") || !parts[2])
             return qsTr("Use a link that starts with https:// or http://.")
-        return parts[2].includes("@") ? qsTr("Links that contain a user name or password can't be opened.") : ""
+        return parts[2].includes("@") ? qsTr("Links that contain a user name or password can’t be opened.") : ""
     }
 
     function submit() {

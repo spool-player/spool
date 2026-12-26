@@ -30,9 +30,9 @@ QtObject {
             return true
         }
         if (route === "libraryGrid") {
-            // A genre or studio opened from a title goes back to the title.
+            // A genre, studio or search kind opened from another page goes back to it.
             const below = Router.stack[Router.stack.length - 1]
-            if (below && below.route === "itemDetails")
+            if (below && (below.route === "itemDetails" || below.route === "search"))
                 popRequested("home")
             else
                 homeRequested()
@@ -44,7 +44,10 @@ QtObject {
             popRequested(route === "personDetails" ? "itemDetails" : "home")
             return true
         }
-        return false
+        // Nothing came before this page: Accounts begins anew when the last
+        // viewer leaves. Home comes before leaving Spool.
+        homeRequested()
+        return true
     }
 
     function backAtRoot() {

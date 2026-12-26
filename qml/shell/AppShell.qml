@@ -173,11 +173,18 @@ KeyRouter {
     // Routes that stand outside browsing: no rail, no now-playing chrome.
     readonly property bool setupRoute: chromeRoute === "addProvider" || chromeRoute === "providerScreen"
     readonly property bool signedIn: Providers.hasAccounts || Downloads.jobs.some(job => job.state === "complete")
-    onRouteChanged: pageBack.exitArmedAt = 0
+    onRouteChanged: {
+        pageBack.exitArmedAt = 0
+        if (itemMenuOpen)
+            itemContextMenuLoader.item.closeMenu()
+    }
     // One title's page after another is the same route. A Play still on its
     // way, or why it failed, belongs to the page it was pressed on.
     readonly property string pageKey: [route, routeArgs.itemId || "", routeArgs.personId || ""].join(" ")
-    onPageKeyChanged: App.leavePage()
+    onPageKeyChanged: if (!closingPlayer)
+                          App.leavePage()
+    // The page behind the player changes to what played last. Nobody leaves it.
+    property bool closingPlayer: false
 
     // Back is how an Android app is left, and at the top of the stack there is
     // nowhere further to go. Nothing here ever exited, so the press did
@@ -209,7 +216,7 @@ KeyRouter {
         exitsAtRoot: root.backExitsAtRoot
         onHomeRequested: root.goHome()
         onPopRequested: fallback => root.popRoute(fallback)
-        onExitHinted: toast.show("Press back again to exit", toast.briefDurationMs)
+        onExitHinted: toast.show(qsTr("Press back again to exit"), toast.briefDurationMs)
     }
     readonly property bool diagnosticsVisible: Boolean(Settings.values["shell/diagnostics"])
     property bool mediaInfoVisible: false
@@ -226,6 +233,10 @@ KeyRouter {
     readonly property bool startupFailurePending: App.startupError.length > 0
     readonly property bool overlayInputOwned: otherOverlayInputOwned || conflictPrompt.active
     readonly property bool otherOverlayInputOwned: navBar.menuOpen || layerInputOwned
+    // A source installed again can bring its viewers back: ask as at a start.
+    readonly property bool choicePending: Providers.startupChoicePending
+    onChoicePendingChanged: if (choicePending && App.initialized && Providers.restored)
+                                goHome()
     readonly property bool layerInputOwned: startupFailurePending || Providers.startupChoicePending
                                             || startupSplash.visible || updateDialog.open || tlsTrustPending
                                             || networkConsentPending || remoteGroupConfirmationPending
@@ -240,15 +251,18 @@ KeyRouter {
     readonly property bool unrelatedFileInputOwned: overlayInputOwned || formInputOwned
     readonly property bool fileInputBlocked: unrelatedFileInputOwned || installInputOwned
     // On a narrow screen Open is a row of the bar's More menu, which cannot be
-    // what keeps it away.
-    readonly property bool openEntryBlocked: layerInputOwned || conflictPrompt.active || formInputOwned
+    // what keeps it away. Typing in Search does not either: no form is lost.
+    readonly property bool openEntryBlocked: layerInputOwned || conflictPrompt.active || (formInputOwned && (
+                                                                                              shortcutsHelpOpen
+                                                                                              || chromeRoute
+                                                                                              !== "search"))
                                              || installInputOwned || (navBar.menuOpen && !navBar.moreMenuOpen)
     readonly property bool itemMenuOpen: itemContextMenuLoader.item ? itemContextMenuLoader.item.opened : false
     readonly property bool tlsTrustPending: TlsTrust.pending
     readonly property var networkConsent: Providers.networkConsent || ({})
     readonly property bool networkConsentPending: Boolean(networkConsent.id)
     readonly property bool remoteGroupConfirmationPending: RemoteTargets.groupLeaveConfirmationPending
-    // A Play the viewer asked for could not start.
+    // What the viewer plays could not start or go on.
     readonly property bool playProblemPending: Boolean(App.playProblem && App.playProblem.itemId)
     shortcutsHelp: shortcutsHelpDialog
     shortcutsHelpAvailable: desktopFilesAvailable && !Platform.isMobile && !overlayInputOwned &&
@@ -259,8 +273,7 @@ KeyRouter {
                               pressedShortcutKeys = ({})
 
     readonly property bool remoteControlsVisible: contentLayer.visible && (chromeRoute === "remoteControl"
-                                                                           || navBar.remoteMenuOpen
-                                                                           || tvRemoteMini.visible || (
+                                                                           || navBar.remoteMenuOpen || (
                                                                                miniPlayer.visible
                                                                                && miniPlayer.remoteShown))
     onRemoteControlsVisibleChanged: RemoteTargets.setControlsVisible(remoteControlsVisible)
@@ -273,8 +286,13 @@ KeyRouter {
     textInputActive: Qt.inputMethod.visible || InputKeys.isTextInputItem(root.Window.window
                                                                          ? root.Window.window.activeFocusItem : null)
     property var navigationTarget: routeStack
-    readonly property var playbackTarget: toast.retryActionVisible && !conflictPrompt.active && !textInputActive &&
-                                          !providerReviewLoader.item ? toast : playerExpanded ? videoSurface : null
+    readonly property var playbackTarget: {
+        if (busyOverlayLoader.item?.cancellable)
+            return busyOverlayLoader.item
+        if (toast.retryActionVisible && !conflictPrompt.active && !textInputActive && !providerReviewLoader.item)
+            return toast
+        return playerExpanded ? videoSurface : null
+    }
     activeTarget: startupFailurePending ? startupFailureLoader.item : updateDialog.open ? updateDialog :
                                                                                           tlsTrustPending
                                                                                           ? tlsTrustDialog :
@@ -303,7 +321,25 @@ KeyRouter {
                                                                                                                 || providerReviewLoader.item
                                                                                                                 || conflictPrompt.item
                                                                                                                 || navigationTarget
+    // Back can start on the page or the busy panel and repeat over the
+    // first picture. Only that burst belongs to the cancelled start.
+    readonly property Timer startBack: Timer {
+        interval: 300
+    }
+
+    function repeatedStartBack(target) {
+        if (!Platform.isTV || (!App.playbackStarting && !startBack.running))
+            return false
+        if (target !== videoSurface && target !== busyOverlayLoader.item && target !== navigationTarget)
+            return false
+        const repeated = startBack.running
+        startBack.restart()
+        return repeated
+    }
+
     backFirst: function (target) {
+        if (repeatedStartBack(target))
+            return true
         return target === navigationTarget && !textInputActive && !navBar.menuOpen && (App.callOffPlay()
                                                                                        || root.callOffNextItem())
     }
@@ -311,6 +347,10 @@ KeyRouter {
         return root.back(asked === routeStack)
     }
     globalHandler: function (key, phase, repeat, modifiers) {
+        if (phase === "press" && !repeat) {
+            lastLostFocus = null
+            restoreInputFocus()
+        }
         return root.globalShortcut(key, phase, repeat, modifiers)
     }
     readonly property var player: Player
@@ -323,6 +363,13 @@ KeyRouter {
     readonly property bool playerHoldsScreen: playerExpanded || (App.playbackTransition && !miniPlayer.localMinimized)
     readonly property string errorTextValue: App.errorText
     readonly property bool busyValue: App.busy
+    readonly property bool startPanelVisible: Boolean(busyOverlayLoader.item)
+    // Let a second quick OK land on the original action, never on Cancel.
+    Timer {
+        id: startGrace
+        running: App.playbackStarting
+        interval: 1000
+    }
     readonly property string busyTextValue: App.busyText
     property real keyboardAvoidance: 0
 
@@ -389,7 +436,8 @@ KeyRouter {
     Connections {
         target: NativeWindow
         function onPointerBackRequested() {
-            root.back()
+            if (!root.repeatedStartBack(root.inputTarget))
+                root.back()
         }
         function onPointerForwardRequested() {
             root.forward()
@@ -400,34 +448,137 @@ KeyRouter {
         }
     }
 
+    function usableFocus(item) {
+        if (!item || !item.visible || !item.enabled || item.width <= 0 || item.height <= 0)
+            return false
+        return !(item instanceof Loader) || !!item.item
+    }
+
+    readonly property bool navigationInput: inputTarget === routeStack || inputTarget === navBar || inputTarget
+                                            === miniPlayer
+
+    // A focused control can disappear without the window changing its focus
+    // item. Watch the control too, including empty lists and unfilled loaders.
+    readonly property Item lostInputFocus: {
+        const item = root.Window.window ? root.Window.window.activeFocusItem : null
+        if (!item)
+            return root
+        // A popup can leave focus above the shell when it closes. While open,
+        // its own controls (including Qt's file picker) are none of ours.
+        if (!activeFocus) {
+            for (let above = root.parent; above; above = above.parent) {
+                if (above === item)
+                    return item
+            }
+            return null
+        }
+        if (!usableFocus(item) || item === miniPlayer)
+            return item
+        if (routeStack.activeFocus && activePage && !activePage.activeFocus)
+            return item
+        // A page with its own start can recover from a disabled child or an
+        // empty list. Other pages keep their grid focused while it fills.
+        if (activePage?.activeFocus && activePage.focusInitial && (item === activePage || item.count === 0))
+            return item
+        return item === inputTarget && !navigationInput ? item : null
+    }
+    // A page being swapped out drops focus for the rest of the turn.
+    onLostInputFocusChanged: if (lostInputFocus)
+                                 Qt.callLater(restoreInputFocus)
+    property Item lastLostFocus: null
+
     // Coming back from the background can leave the scene with nothing
-    // focused: the window is handed the remote's keys again, but the key
-    // router they are meant for no longer has active focus, so every press
-    // goes nowhere until something else happens to take it. Put focus back
-    // where the shell already says input belongs.
+    // focused as well: the window has the remote's keys again, but no item
+    // takes them. Put focus back where the shell already says input belongs.
     function restoreInputFocus() {
         const window = root.Window.window
-        if (textInputActive || (window && window.activeFocusItem))
+        if (!window || !lostInputFocus)
             return
-        // activeTarget is already the shell's answer to where input belongs,
-        // dialog or player or page, so it is the right thing to hand back to.
-        InputKeys.focus(activeTarget || navigationTarget)
+        // Without the window's own focus nobody has any. An on-screen keyboard
+        // may only be borrowing it, and a file dialog keeps its place.
+        if (!window.activeFocusItem && (Qt.inputMethod.visible || !root.parent.focus))
+            return
+        // A layout may still owe a row its width, or a view may not yet
+        // have published the count that makes it visible.
+        if (lostInputFocus.width <= 0 || lostInputFocus.height <= 0)
+            lostInputFocus.parent?.ensurePolished()
+        lostInputFocus?.ensurePolished()
+        if (!lostInputFocus)
+            return
+        // Something hidden still passes its keys on to the shell. Once per key
+        // is enough there, should it insist on having the focus.
+        if (activeFocus) {
+            if (lastLostFocus === lostInputFocus)
+                return
+            lastLostFocus = lostInputFocus
+        }
+        // A focus scope remembers its last child, even a list that has since
+        // emptied and disappeared. Check where focus actually landed.
+        const owner = inputTarget
+        // A queue step can disable the button just pressed.
+        if (owner === miniPlayer && miniPlayer.visible) {
+            miniPlayer.focusTitle()
+            return
+        }
+        const target = owner === routeStack ? activePage : owner
+        if (usableFocus(target))
+            InputKeys.focus(target)
+        // Touch leaves the route selected. Back and shortcuts need only the shell.
+        if (!activeFocus)
+            root.forceActiveFocus()
+        if (!Metrics.keyboardFocusActive || !lostInputFocus)
+            return
+        if (!navigationInput) {
+            if (usableFocus(owner))
+                focusFirstControl(owner)
+            return
+        }
+        if (navBar.menuOpen || pageInputOwned || routeStack.pendingLoader)
+            return
+        if (usableFocus(activePage)) {
+            if (activePage.focusInitial)
+                activePage.focusInitial()
+            else if (target !== activePage)
+                InputKeys.focus(activePage)
+        }
+        if (lostInputFocus && navBar.enabled)
+            focusNavBar()
+    }
+
+    // The tab chain can leave a dialog. Only take a stop inside it.
+    function focusFirstControl(dialog) {
+        if (dialog.focusInitial) {
+            dialog.focusInitial()
+            return
+        }
+        const first = dialog.nextItemInFocusChain()
+        let item = first
+        do {
+            let up = item.parent
+            while (up && up !== dialog)
+                up = up.parent
+            if (!up)
+                return
+            if (usableFocus(item)) {
+                InputKeys.focus(item)
+                return
+            }
+            item = item.nextItemInFocusChain()
+        } while (item !== first)
     }
 
     Connections {
         target: root.Window.window
         function onActiveFocusItemChanged() {
             root.refreshKeyboardAvoidance()
-            // Deferred, because a page being swapped out drops focus for the
-            // rest of the turn before whatever replaces it takes focus back.
-            // restoreInputFocus stands down if that happened.
-            if (!root.Window.window.activeFocusItem)
-                Qt.callLater(root.restoreInputFocus)
         }
     }
 
     Connections {
         target: App
+        function onExpandPlayerRequested() {
+            miniPlayer.localMinimized = false
+        }
         function onInitializedChanged() {
             if (App.initialized)
                 root.applyInitializedRoute()
@@ -439,6 +590,12 @@ KeyRouter {
         }
         function onToastMessage(message, isError) {
             toast.show(message, 0, isError)
+        }
+        function onStorageNotice(message, shown) {
+            if (shown)
+                toast.show(message, toast.actionDurationMs)
+            else
+                toast.dismissErrors(entry => entry.text === message)
         }
         function onRemoteUiActionRequested(action) {
             root.handleRemoteUiAction(action)
@@ -453,7 +610,7 @@ KeyRouter {
             root.pushRoute("itemDetails", {
                                "itemId": itemId,
                                "itemType": itemType || "Video",
-                               "title": title || "Selected item",
+                               "title": title || qsTr("Selected item"),
                                "returnRoute": root.route
                            })
         }
@@ -495,7 +652,7 @@ KeyRouter {
             // A sign-in asked for by a Play that failed goes on with it.
             App.playAfterSignIn(accountId, true)
             if (account)
-                toast.show("Signed in" + (account.detail ? " to " + account.detail : ""))
+                toast.show(account.detail ? qsTr("Signed in to %1").arg(account.detail) : qsTr("Signed in"))
         }
         function onComponentRequested(context) {
             root.providerOverlay = context
@@ -511,7 +668,7 @@ KeyRouter {
             root.providerReviewId = id
         }
         function onUpdateWaiting(id, name) {
-            toast.show(name + " will update when playback ends.")
+            toast.show(qsTr("%1 will update when playback ends.").arg(name))
         }
     }
 
@@ -583,7 +740,8 @@ KeyRouter {
             if (itemId.length <= 0) {
                 Router.reset("home")
             } else {
-                Content.prepareLinkedItem(itemId, String(args.title || "Selected item"), String(args.itemType || "Video"),
+                Content.prepareLinkedItem(itemId, String(args.title || qsTr("Selected item")), String(args.itemType
+                                                                                                      || "Video"),
                                           String(args.seriesId || ""), String(args.title || ""), String(args.seasonId
                                                                                                         || ""))
 
@@ -668,22 +826,25 @@ KeyRouter {
         }
     }
 
-    Connections {
-        target: root.player
-        function onVisibleChanged() {
-            if (root.player.visible) {
-                if (miniPlayer.localMinimized && root.player.mediaKind === "audio")
-                    return
-                root.preparePlaybackBackNavigation(PlayQueue.currentEntry)
-                root.focusPlayerInput()
-            } else if (!miniPlayer.localMinimized && !App.playbackTransition) {
-                root.playerClosed()
-            }
+    Binding {
+        target: App
+        property: "playerMinimized"
+        value: miniPlayer.localMinimized
+    }
+
+    onPlayerExpandedChanged: {
+        if (playerExpanded) {
+            preparePlaybackBackNavigation(PlayQueue.currentEntry)
+            focusPlayerInput()
+        } else if (!player.visible && !miniPlayer.localMinimized && !App.playbackTransition) {
+            playerClosed()
         }
     }
 
     function playerClosed() {
+        closingPlayer = true
         finishPlaybackBackNavigation()
+        closingPlayer = false
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
     }
@@ -712,9 +873,15 @@ KeyRouter {
         videoSurface.focusInput()
     }
 
+    property bool miniPlayerHintShown: false
+
     function minimizeAudioPlayback() {
         if (!miniPlayer.minimizeLocal())
             return
+        if (Platform.isTV && !miniPlayerHintShown) {
+            miniPlayerHintShown = true
+            toast.show(qsTr("Still playing. Press Up past the menu for the controls."))
+        }
         pendingPlaybackBackItem = ({})
         focusContent()
     }
@@ -944,7 +1111,7 @@ KeyRouter {
             if (context)
                 openProviderScreen(context)
             else
-                App.showErrorToast("This account's settings aren't available until it's open.")
+                App.showErrorToast(qsTr("This account’s settings aren’t available until it’s open."))
         } else if (action === "signIn") {
             const account = (Providers.accounts || []).find(entry => entry.id === accountId)
             const context = account ? Providers.beginSetup(account.moduleId, accountId, "reconnect") : null
@@ -1103,7 +1270,7 @@ KeyRouter {
                 root.minimizeAudioPlayback()
                 return true
             }
-            if (root.player.backAllowed || Platform.touchscreen || (Platform.isTV && App.playbackStarting)) {
+            if (root.player.backAllowed || Platform.touchscreen || Platform.isTV) {
                 root.preparePlaybackBackNavigation(PlayQueue.currentIndex >= 0 ? PlayQueue.get(PlayQueue.currentIndex) :
                                                                                  ({}))
                 root.player.stopWithReason("shell-back-fallback", true)
@@ -1162,7 +1329,7 @@ KeyRouter {
         function onAnnounced(message) {
             // The open list says it itself.
             if (!Downloads.opened)
-                toast.showAction(message, "View", root.viewDownloads, toast.actionDurationMs, true)
+                toast.showAction(message, qsTr("View"), root.viewDownloads, toast.actionDurationMs, true)
         }
         function onOpenedChanged() {
             if (Downloads.opened) {
@@ -1252,14 +1419,23 @@ KeyRouter {
         if (page && page.revealHeader)
             page.revealHeader()
         navigationTarget = navBar
-        InputKeys.focus(navBar)
+        // Focus the button directly. Focusing the bar first can restore Open
+        // just as leaving a text field is re-enabling it.
         navBar.focusCurrent()
+    }
+
+    // Up past navigation or Down past the last row on a TV.
+    function focusMiniPlayer(repeat = false) {
+        if (repeat || !Platform.isTV || !miniPlayer.visible)
+            return false
+        miniPlayer.focusTitle()
+        return true
     }
 
     // Down from the end of Home: the way back to a prompt left with Up.
     function focusUpdatePrompt() {
         if (!updatePrompt.visibleNow)
-            return false
+            return focusMiniPlayer()
         navigationTarget = updatePrompt
         InputKeys.focus(updatePrompt)
         return true
@@ -1276,18 +1452,33 @@ KeyRouter {
         Settings.setUiScalePercent(Math.max(50, Math.min(180, Math.round(Number(percent || 100) / 5) * 5)))
     }
 
+    property int lastVerticalKey: 0
+    property double lastVerticalAt: 0
+
     function globalShortcut(key, phase, repeat, modifiers) {
+        // webOS can send a held direction as separate clicks across a focus change.
+        if (phase === "press" && (key === Qt.Key_Up || key === Qt.Key_Down)) {
+            const now = Date.now()
+            const held = key === lastVerticalKey && now - lastVerticalAt <= releaseGrace
+            lastVerticalKey = key
+            lastVerticalAt = now
+            if (held && inputTarget === miniPlayer)
+                return true
+            repeat = repeat || held && key === Qt.Key_Up && inputTarget === navBar
+        }
         if (pressedShortcutKeys[key]) {
             if (phase === "release" && !repeat)
                 delete pressedShortcutKeys[key]
             return true
         }
-        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active || playProblemPending)
+        if (repeat || networkConsentPending || shortcutsHelpOpen || conflictPrompt.active || playProblemPending
+                || busyOverlayLoader.item?.cancellable)
             return false
         const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)
         if (phase === "press") {
             const handled = pressGlobalShortcut(action, key, modifiers)
-            if (handled && action !== Shortcuts.ContextMenu)
+            // What the key opened may have the keyboard now, and its release.
+            if (handled && action !== Shortcuts.ContextMenu && activeFocus)
                 pressedShortcutKeys[key] = true
             return handled
         }
@@ -1323,6 +1514,10 @@ KeyRouter {
     }
 
     function pressGlobalShortcut(action, key, modifiers) {
+        if (miniPlayer.mediaKey(key))
+            return true
+        if (key === Qt.Key_Up && activeTarget === navBar && !navBar.menuOpen && focusMiniPlayer())
+            return true
         switch (action) {
         case Shortcuts.Search:
             if (chromeRoute === "settings" && activePage && activePage.visible && Shortcuts.action(Shortcuts.InSettings,
@@ -1444,8 +1639,11 @@ KeyRouter {
                     else
                         root.pushRoute(r)
                 }
-                onOpenFilesRequested: if (navBar.openFilesEnabled)
+                onOpenFilesRequested: if (navBar.openFilesEnabled) {
+                                          // A search field would hold back what is picked.
+                                          navBar.forceActiveFocus()
                                           openMenu.open()
+                                      }
                 onContentRequested: root.focusContent()
             }
 
@@ -1456,8 +1654,7 @@ KeyRouter {
                 anchors.right: parent.right
                 anchors.leftMargin: root.navBarAtSide ? navBar.width : 0
                 y: root.navBarAtBottom || root.navBarAtSide ? 0 : navBar.height
-                height: Math.max(0, parent.height - (root.navBarAtSide ? 0 : navBar.height) - miniPlayer.height
-                                 - tvRemoteMini.height)
+                height: Math.max(0, parent.height - (root.navBarAtSide ? 0 : navBar.height) - miniPlayer.height)
                 route: root.route
                 shell: root
                 startupReady: App.initialized
@@ -1475,23 +1672,20 @@ KeyRouter {
                 bottomInset: root.navBarAtBottom ? navBar.height : 0
                 player: root.player
                 remote: RemoteTargets
+                queue: PlayQueue
+                group: ProviderCapabilities.groupPlayback && Group.enabled ? Group : null
                 localItem: PlayQueue.currentEntry
                 isTV: Platform.isTV
                 browsing: !root.setupRoute && !Providers.startupChoicePending
                 keyboardVisible: Qt.inputMethod.visible
                 playbackTransition: App.playbackTransition
                 remoteControlsOpen: root.chromeRoute === "remoteControl" || navBar.remoteMenuOpen
-                onExpandLocalRequested: {
-                    if (root.player.visible) {
-                        root.preparePlaybackBackNavigation(PlayQueue.currentEntry)
-                        root.focusPlayerInput()
-                    }
-                }
                 onExpandRemoteRequested: root.pushRoute("remoteControl")
                 onToggleLocalRequested: videoSurface.togglePlayback()
+                onStepLocalRequested: direction => App.stepLocalPlaybackQueue(direction)
                 onSkipLocalRequested: seconds => {
-                    if (ProviderCapabilities.groupPlayback && Group.enabled)
-                        Group.requestRelativeSeek(seconds)
+                    if (group)
+                        group.requestRelativeSeek(seconds)
                     else if (seconds < 0)
                         root.player.seekBack()
                     else
@@ -1515,25 +1709,6 @@ KeyRouter {
                     }
                 }
             }
-
-            Loader {
-                id: tvRemoteMini
-                anchors.left: parent.left
-                anchors.right: parent.right
-                y: routeStack.y + routeStack.height
-                active: Platform.isTV
-                height: visible && item ? item.implicitHeight : 0
-                visible: active && (RemoteTargets.selectedTargetId.length > 0 || RemoteTargets.problem.length > 0)
-                         && root.chromeRoute !== "remoteControl" && !root.setupRoute
-                sourceComponent: RemoteNowPlaying {
-                    id: tvRemoteNowPlaying
-                    objectName: "shellRemoteNowPlaying"
-                    shell: root
-                    onOpenControls: root.pushRoute("remoteControl")
-                    onActiveFocusChanged: if (activeFocus)
-                                              root.navigationTarget = tvRemoteNowPlaying
-                }
-            }
         }
     }
 
@@ -1548,7 +1723,9 @@ KeyRouter {
         id: videoSurface
         anchors.fill: parent
         active: root.playerExpanded
+        notice: toast.playerNotice
         canMinimize: miniPlayer.canMinimize
+        shellFocused: root.activeFocus
         dialogOpen: root.overlayInputOwned || root.shortcutsHelpOpen || providerInstallDialog.visible || Boolean(
                         root.fileDropDialog && root.fileDropDialog.visible)
         mediaInfoVisible: root.mediaInfoVisible
@@ -1678,7 +1855,7 @@ KeyRouter {
                 ActionButton {
                     id: switchServerButton
                     Layout.alignment: Qt.AlignHCenter
-                    text: "Accounts"
+                    text: qsTr("Accounts")
                     kind: "secondary"
                     onClicked: {
                         startupSplash.dismissed = true
@@ -1697,15 +1874,19 @@ KeyRouter {
             // show over the player: the surface is being held deliberately and
             // would otherwise be a frozen last frame with no sign of progress.
             // The mini player has its own word for it and leaves the page alone.
-            active: App.playbackTransition ? root.playerHoldsScreen : root.busyValue && !root.playerHoldsScreen
-            asynchronous: true
-            source: active ? "BusyOverlay.qml" : ""
+            active: !startGrace.running && (App.playbackTransition ? root.playerHoldsScreen : root.busyValue &&
+                                                                     !root.playerHoldsScreen)
 
-            Binding {
-                target: busyOverlayLoader.item
-                property: "text"
-                value: App.playbackTransition ? "Loading next item…" : root.busyTextValue
-                when: busyOverlayLoader.item
+            asynchronous: true
+            sourceComponent: BusyOverlay {
+                text: App.playbackTransition ? qsTr("Loading next item…") : root.busyTextValue
+                // Between songs Back minimizes playback, leaving the queue running.
+                cancellable: App.playbackStarting && !(App.playbackTransition && miniPlayer.canMinimize)
+                onCancelled: {
+                    if (!root.callOffNextItem())
+                        App.cancelPendingPlayback()
+                    InputKeys.focus(root.activeTarget)
+                }
             }
         }
 
@@ -1749,9 +1930,10 @@ KeyRouter {
             z: 60
             active: root.remoteGroupConfirmationPending
             sourceComponent: ConfirmationDialog {
-                title: "Leave watch together?"
-                message: "Controlling another device leaves your current watch-together group. Selecting the device does not transfer or start playback."
-                confirmText: "Leave and select device"
+                title: qsTr("Leave Watch together?")
+                message: qsTr(
+                             "Controlling another device takes you out of your group. Selecting the device does not transfer or start playback.")
+                confirmText: qsTr("Leave and select device")
                 onAccepted: {
                     RemoteTargets.confirmLeaveGroup(true)
                     root.focusContent()
@@ -1904,6 +2086,12 @@ KeyRouter {
             id: toast
             app: App
             retryInPlayer: root.playerExpanded && root.player.errorText.length > 0
+            page: root.activePage
+            pageCovered: root.playerExpanded
+            atTop: pageCovered && !videoSurface.modalInputActive
+            anchors.topMargin: atTop && videoSurface.overlay ? videoSurface.overlay.noticeTop : 0
+            anchors.leftMargin: atTop && videoSurface.overlay ? videoSurface.overlay.noticeLeft : 0
+            anchors.rightMargin: atTop && videoSurface.overlay ? videoSurface.overlay.noticeRight : 0
             fallbackTarget: root.playerExpanded ? videoSurface : root.navigationTarget
             actionFocused: root.inputTarget === toast
             anchors.fill: parent
@@ -2011,29 +2199,29 @@ KeyRouter {
                 title: {
                     const kind = root.networkConsent.kind
                     if (kind === "lan")
-                        return "Search local network?"
+                        return qsTr("Search local network?")
                     if (kind === "domain")
-                        return "Allow " + String(root.networkConsent.domain || "") + " and its servers?"
-                    return "Allow provider connection?"
+                        return qsTr("Allow %1 and its servers?").arg(String(root.networkConsent.domain || ""))
+                    return qsTr("Allow provider connection?")
                 }
                 message: {
                     const consent = root.networkConsent
                     const owner = String(consent.provider || "") + (consent.account ? " — " + consent.account : "")
                     if (consent.kind === "lan")
-                        return owner + " wants to search nearby private networks for servers.\n\n"
-                                + "This sends bounded, unauthenticated HTTP requests. It does not sign in "
-                                + "or allow authenticated connections to discovered servers."
+                        return qsTr(
+                                    "%1 wants to search nearby private networks for servers.\n\nThis sends bounded, unauthenticated HTTP requests. It does not sign in or allow authenticated connections to discovered servers.").arg(
+                                    owner)
                     if (consent.kind === "domain")
-                        return owner + " wants permission to connect to " + String(consent.domain || "")
-                                + " and every server under it, over HTTPS, for this account.\n\n"
-                                + "Allow only if you trust this destination."
-                    return owner + " wants permission to connect to this exact origin:\n\n" + String(consent.origin
-                                                                                                     || "") + "\n\n" + (
-                                consent.unencrypted
-                                ? "This connection is unencrypted. Other people on the network may be able to read or change its traffic.\n\n" :
-                                  "") + "Allow only if you trust this destination."
+                        return qsTr(
+                                    "%1 wants permission to connect to %2 and every server under it, over HTTPS, for this account.\n\nAllow only if you trust this destination.").arg(
+                                    owner).arg(String(consent.domain || ""))
+                    return consent.unencrypted ? qsTr(
+                                                     "%1 wants permission to connect to this exact origin:\n\n%2\n\nThis connection is unencrypted. Other people on the network may be able to read or change its traffic.\n\nAllow only if you trust this destination.").arg(
+                                                     owner).arg(String(consent.origin || "")) : qsTr(
+                                                     "%1 wants permission to connect to this exact origin:\n\n%2\n\nAllow only if you trust this destination.").arg(
+                                                     owner).arg(String(consent.origin || ""))
                 }
-                confirmText: root.networkConsent.kind === "lan" ? "Search" : "Allow"
+                confirmText: root.networkConsent.kind === "lan" ? qsTr("Search") : qsTr("Allow")
                 onAccepted: root.resolveNetworkConsent(true)
                 onDismissed: root.resolveNetworkConsent(false)
             }
@@ -2044,9 +2232,9 @@ KeyRouter {
             z: 300
             active: root.startupFailurePending
             sourceComponent: ConfirmationDialog {
-                title: "Unable to start Spool"
+                title: qsTr("Unable to start Spool")
                 message: App.startupError
-                confirmText: "Quit"
+                confirmText: qsTr("Quit")
                 cancelText: ""
                 focusConfirm: true
                 onAccepted: App.quitWithFailure()

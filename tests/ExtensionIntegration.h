@@ -41,6 +41,24 @@ public:
     Q_INVOKABLE void setImmersive(bool) { }
     Q_INVOKABLE void setScreenBrightness(qreal) { }
     Q_INVOKABLE void goHome() { }
+    Q_INVOKABLE void stepLocalPlaybackQueue(int step)
+    {
+        insert("lastStep", step);
+    }
+    Q_INVOKABLE void togglePause()
+    {
+        insert("paused", !value("paused").toBool());
+    }
+    Q_INVOKABLE void stopWithReason(const QString&, bool)
+    {
+        insert("visible", false);
+    }
+    Q_INVOKABLE QVariantMap browsePlace() const
+    {
+        return {};
+    }
+    Q_INVOKABLE void refresh(bool) { }
+    Q_INVOKABLE void setMenuItem(const QVariant&) { }
     // Closing the dialog, as AppController does; the test opens it.
     Q_INVOKABLE void dismissPlayProblem()
     {
@@ -74,15 +92,20 @@ public:
                 << (signedIn ? accountId : accountId + QStringLiteral(" failed")));
     }
 signals:
+    void openSearchKind(QString query, QString kind, QString title);
     void pointerBackRequested();
     void pointerForwardRequested();
     void platformSurfaceExposed(bool);
     void aggressiveMemoryPressure();
+    void expandPlayerRequested();
     void toastMessage(QString, bool);
     void remoteUiActionRequested(QString);
     void remoteMessageRequested(QString);
     void remoteContentRequested(QString, QString, QString);
     void updated(QString, QString, QString, bool);
+    void installed(QString);
+    void setupReady(QString);
+    void problem(QString);
     void reviewRequested(QString);
     void updateWaiting(QString, QString);
     void filesClassified(QString, QStringList, QStringList, QString);
@@ -203,9 +226,22 @@ public:
         context->setContextProperty("Home", home.get());
         context->setContextProperty("Libraries", &libraries);
         auto *placeholders = new ShellServices(this);
+        placeholders->insert("watchHistory", QVariant::fromValue<QObject *>(nullptr));
+        placeholders->insert("official", registry->modules());
+        placeholders->insert("storeAvailable", false);
+        placeholders->insert("loading", false);
+        placeholders->insert("error", QString());
         placeholders->insert("enabled", false);
         placeholders->insert("hdrPlayback", false);
         placeholders->insert("sessionActive", false);
+        placeholders->insert("mediaKind", QStringLiteral("none"));
+        placeholders->insert("fileLoaded", false);
+        placeholders->insert("backAllowed", false);
+        placeholders->insert("paused", false);
+        placeholders->insert("lastStep", 0);
+        placeholders->insert("title", QStringLiteral("Song"));
+        placeholders->insert("seekable", true);
+        placeholders->insert("live", false);
         placeholders->insert("speedTest", false);
         placeholders->insert("updates", QVariantList {});
         placeholders->insert("transfers", QVariantList {});
@@ -218,6 +254,7 @@ public:
         placeholders->insert("playbackStarting", false);
         placeholders->insert("playProblem", QVariantMap {});
         placeholders->insert("pagesLeft", 0);
+        placeholders->insert("menuItem", QVariantMap {});
         placeholders->insert("startingPlayItemId", QString());
         placeholders->insert("signIns", QStringList {});
         placeholders->insert("visible", false);
@@ -236,8 +273,23 @@ public:
         context->setContextProperty("ProviderCapabilities", new Spool::ProviderCapabilities(this));
         context->setContextProperty("Router", new Spool::RouterController(QStringLiteral("settingsSync"), this));
         for (const auto *name :
-            { "Player", "Store", "App", "Group", "NativeWindow", "PlayQueue", "Browse", "TlsTrust" })
+            { "Player", "Store", "App", "Group", "NativeWindow", "PlayQueue", "Browse", "TlsTrust", "ItemState" })
             context->setContextProperty(name, placeholders);
+    }
+    Q_INVOKABLE void beginLibraries()
+    {
+        libraries.clear();
+        home->setLibrariesLoading(true);
+    }
+    Q_INVOKABLE void finishLibraries(bool populated)
+    {
+        if (populated) {
+            Spool::LibraryItem library;
+            library.id = Spool::SourceHub::scoped(first, QStringLiteral("movies"));
+            library.name = QStringLiteral("Movies");
+            libraries.setLibraries({ library });
+        }
+        home->setLibrariesLoading(false);
     }
     Q_INVOKABLE QVariantMap stats(QString identity) const
     {

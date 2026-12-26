@@ -5,6 +5,7 @@
 #include "../platform/PlatformCapabilities.h"
 #include "../platform/PlatformSettingsPolicy.h"
 
+#include <QCoreApplication>
 #include <QLocale>
 #include <QSet>
 #include <QVariantMap>
@@ -91,7 +92,7 @@ namespace {
         = { { "Always", "Always" }, { "On details only", "Details page only" }, { "Hidden", "Never" } };
     // "%1" is replaced with the user's preferred-language name when shown.
     constexpr SettingChoice kAudioTrackModeChoices[]
-        = { { "Default", "Default (the file's own default)" }, { "Smart", "Smart (%1 when available)" } };
+        = { { "Default", "Default (the file’s own default)" }, { "Smart", "Smart (%1 when available)" } };
     constexpr SettingChoice kSubtitleModeChoices[] = { { "Default", "Default (whatever the file marks)" },
         { "Smart", "Smart (%1 when the audio is another language)" }, { "OnlyForced", "Only forced" },
         { "Always", "Always (%1 when available)" }, { "None", "Off" } };
@@ -119,17 +120,17 @@ namespace {
     constexpr SettingChoice kSubtitlePresetChoices[] = { { "classic", "Classic" }, { "cinema", "Cinema" },
         { "high-contrast", "High Contrast" }, { "minimal", "Minimal" } };
     constexpr SettingChoice kSubtitleStylingChoices[]
-        = { { "Auto", "Automatic" }, { "Native", "Keep the subtitle's own style" }, { "Scale", "Scale authored text" },
+        = { { "Auto", "Automatic" }, { "Native", "Keep the subtitle’s own style" }, { "Scale", "Scale authored text" },
               { "Custom", "Apply my style to dialogue" }, { "Strip", "Remove all authored formatting" } };
     constexpr SettingChoice kSubtitleTextWeightChoices[] = { { "normal", "Normal" }, { "bold", "Bold" } };
     constexpr SettingChoice kSubtitleFontChoices[]
         = { { "", "Atkinson Hyperlegible" }, { "interface", "IBM Plex Sans" } };
     constexpr SettingChoice kSubtitleTextColorChoices[]
-        = { { "#ffffff", "White" }, { "#d3d3d3", "Light gray" }, { "#808080", "Gray" }, { "#ffff00", "Yellow" },
+        = { { "#ffffff", "White" }, { "#d3d3d3", "Light grey" }, { "#808080", "Grey" }, { "#ffff00", "Yellow" },
               { "#008000", "Green" }, { "#00ffff", "Cyan" }, { "#0000ff", "Blue" }, { "#ff00ff", "Magenta" },
               { "#ff0000", "Red" }, { "#000000", "Black" }, { "#fff1d6", "Warm white" } };
     constexpr SettingChoice kSubtitleEdgeColorChoices[] = { { "#000000", "Black" }, { "#202020", "Charcoal" },
-        { "#172439", "Midnight blue" }, { "#4a2338", "Plum" }, { "#808080", "Gray" }, { "#ffffff", "White" } };
+        { "#172439", "Midnight blue" }, { "#4a2338", "Plum" }, { "#808080", "Grey" }, { "#ffffff", "White" } };
     constexpr SettingChoice kSubtitleDropShadowChoices[] = { { "none", "None" }, { "raised", "Raised" },
         { "depressed", "Depressed" }, { "uniform", "Uniform outline" }, { "", "Drop shadow" } };
     constexpr SettingChoice kSubtitleBackgroundChoices[] = { { "transparent", "None" },
@@ -441,6 +442,7 @@ namespace {
             QStringLiteral("playback/logStreamingPerformance"),
             // mpv config paths name this filesystem.
             QStringLiteral("playback/mpvConfigDirectory"), QStringLiteral("playback/mpvConfigMode"),
+            QStringLiteral("playback/volume"), QStringLiteral("playback/muted"),
             // Security: accepting remote commands must never be switched on remotely.
             QStringLiteral("remote/acceptCommands")
         };
@@ -466,7 +468,7 @@ const QVector<SettingSpec>& settingSpecs()
             selectSpec("theme/accent", "Appearance", "Accent colour", "", "0", kAccentChoices, SettingTarget::External),
             toggleSpec("theme/reducedMotion", "Appearance", "Reduced motion", "", false, SettingTarget::External),
             toggleSpec("appearance/systemFileDialogs", "Appearance", "macOS file and folder dialogs",
-                "Turn off to use Spool's file and folder dialogs", true, SettingTarget::External)
+                "Turn off to use Spool’s file and folder dialogs", true, SettingTarget::External)
                 .onMacOS(),
             toggleSpec("appearance/macOSNavigateMenu", "Appearance", "macOS Navigate menu",
                 "Add Open Files, Search, and Settings to the system menu bar", false, SettingTarget::External)
@@ -510,7 +512,7 @@ const QVector<SettingSpec>& settingSpecs()
             toggleSpec("playback/rememberSeriesAudioTrack", "Playback", "Remember audio track per series", "", true,
                 SettingTarget::RememberSeriesAudioTrack),
             toggleSpec(kAutoAdvanceEpisodesKey, "Playback", "Auto-play next episode",
-                "Show Up Next near the end of an episode", true, SettingTarget::External),
+                "Show Next Up near the end of an episode", true, SettingTarget::External),
             toggleSpec("playback/autoSkipIntro", "Playback", "Automatically skip intros",
                 "With this turned off, show a Skip intro button", false, SettingTarget::AutoSkipIntro),
             toggleSpec("playback/autoSkipCredits", "Playback", "Automatically skip credits",
@@ -521,10 +523,13 @@ const QVector<SettingSpec>& settingSpecs()
                 "Manage playback and resume points on this device", SettingType::Action),
             sliderSpec("playback/watchedThresholdPercent", "Playback", "Mark watched at",
                 "Spool marks watched when playback stops at this percentage. Your server may mark it sooner. "
-                "Applies only on this device; does not change the server's resume policy",
+                "Applies only on this device; does not change the server’s resume policy",
                 "90", 50, 100, 1, "%", SettingTarget::External),
             sliderSpec("settings/audioDelayMs", "Playback", "Audio sync", "", "0", -2000, 2000, 10, "ms",
                 SettingTarget::AudioDelay),
+            sliderSpec("playback/volume", "Playback", "App volume", "", "100", 0, 100, 1, "%", SettingTarget::External)
+                .onDesktop(),
+            toggleSpec("playback/muted", "Playback", "Mute", "", false, SettingTarget::External).onDesktop(),
             toggleSpec("playback/showVolumeSlider", "Playback", "Volume slider in the player", "", true,
                 SettingTarget::PlayerVolumeSlider)
                 .onDesktop(),
@@ -537,7 +542,7 @@ const QVector<SettingSpec>& settingSpecs()
                 .advanced()
                 .whenSetTo("playback/seekPreviews", "true"),
             sliderSpec("playback/trickplayPreviewScalePercent", "Playback", "Seek preview size",
-                "Relative to the interface scale, independent of the server's thumbnail resolution", "100", 25, 200, 5,
+                "Relative to the interface scale, independent of the server’s thumbnail resolution", "100", 25, 200, 5,
                 "%", SettingTarget::External)
                 .advanced()
                 .whenSetTo("playback/seekPreviews", "true"),
@@ -845,13 +850,13 @@ const QVector<SettingSpec>& settingSpecs()
 #endif
 
             toggleSpec("downloads/enabled", "Downloads", "Allow downloads",
-                "For a USB drive plugged into this TV. Off by default because the TV's own storage is small", false,
+                "For a USB drive plugged into this TV. Off by default because the TV’s own storage is small", false,
                 SettingTarget::External)
                 .onWebOS(),
             toggleSpec("downloads/onMobileData", "Downloads", "Download on mobile data",
                 "Also on a hotspot or other Wi-Fi with a data limit. When off, downloads wait", false,
                 SettingTarget::External),
-            pageSpec("action/downloads", "Downloads", "Downloads", "Manage downloads and play saved files offline",
+            pageSpec("action/downloads", "Downloads", "Downloads", "Manage downloads and play them offline",
                 SettingType::Action),
             pageSpec("action/downloadDestination", "Downloads", "Download folder", "Applies only to new downloads",
                 SettingType::Action),
@@ -1188,6 +1193,11 @@ bool settingAcceptsRemoteValue(const SettingSpec& spec, const QVariant& value)
         && settingAcceptsValue(spec, value);
 }
 
+QString settingText(const char *source)
+{
+    return QCoreApplication::translate("SettingsSchema", source);
+}
+
 QVariantList settingSchemaModel()
 {
     QVariantList model;
@@ -1196,12 +1206,13 @@ QVariantList settingSchemaModel()
         QVariantMap row { { QStringLiteral("key"), QLatin1String(spec.key) },
             { QStringLiteral("source"), spec.persisted ? QStringLiteral("settings") : QStringLiteral("page") },
             { QStringLiteral("group"), QLatin1String(spec.group) },
+            { QStringLiteral("groupLabel"), settingText(spec.group) },
             { QStringLiteral("categoryId"), QLatin1String(spec.categoryId) },
             { QStringLiteral("searchKeywords"), QLatin1String(spec.searchKeywords) },
             { QStringLiteral("destinationKey"), QLatin1String(spec.destinationKey) },
             { QStringLiteral("destination"), QLatin1String(spec.destination) },
-            { QStringLiteral("title"), QLatin1String(spec.title) },
-            { QStringLiteral("description"), QLatin1String(spec.description) },
+            { QStringLiteral("title"), settingText(spec.title) },
+            { QStringLiteral("description"), settingText(spec.description) },
             { QStringLiteral("type"), typeName(spec.type) },
             { QStringLiteral("defaultValue"), settingDefaultValue(spec) },
             { QStringLiteral("level"), static_cast<int>(spec.level) },
@@ -1223,7 +1234,7 @@ QVariantList settingSchemaModel()
         labels.reserve(spec.choiceCount);
         for (qsizetype i = 0; i < spec.choiceCount; ++i) {
             values.push_back(QLatin1String(spec.choices[i].value));
-            labels.push_back(QLatin1String(spec.choices[i].label));
+            labels.push_back(settingText(spec.choices[i].label));
         }
         row.insert(QStringLiteral("choiceValues"), values);
         row.insert(QStringLiteral("choiceLabels"), labels);

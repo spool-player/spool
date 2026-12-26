@@ -36,15 +36,15 @@ ColumnLayout {
     readonly property var policies: [
         {
             "key": "auto",
-            "label": "Automatic"
+            "label": qsTr("Automatic")
         },
         {
             "key": "ask",
-            "label": "Ask first"
+            "label": qsTr("Ask first")
         },
         {
             "key": "manual",
-            "label": "Only when I check"
+            "label": qsTr("Only when I check")
         }
     ]
     // Why the latest check of this provider failed. An update on offer says
@@ -80,14 +80,14 @@ ColumnLayout {
     function ago(milliseconds) {
         const minutes = Math.max(0, Math.floor((now - milliseconds) / 60000))
         if (minutes < 1)
-            return "just now"
+            return qsTr("just now")
         if (minutes < 60)
-            return minutes + " min ago"
+            return qsTr("%n min ago", "", minutes)
         const hours = Math.floor(minutes / 60)
         if (hours < 24)
-            return hours + " h ago"
+            return qsTr("%n h ago", "", hours)
         const days = Math.floor(hours / 24)
-        return days === 1 ? "yesterday" : days + " days ago"
+        return days === 1 ? qsTr("yesterday") : qsTr("%n days ago", "", days)
     }
 
     function updatedText(milliseconds) {
@@ -98,10 +98,10 @@ ColumnLayout {
         day.setHours(0, 0, 0, 0)
         const days = Math.round((today - day) / 86400000)
         if (days <= 0)
-            return "Updated today"
+            return qsTr("Updated today")
         if (days === 1)
-            return "Updated yesterday"
-        return "Updated on " + then.toLocaleDateString(Qt.locale(), "d MMM")
+            return qsTr("Updated yesterday")
+        return qsTr("Updated on %1").arg(then.toLocaleDateString(Qt.locale(), "d MMM"))
     }
 
     // The line under the version: what is happening, in order of urgency.
@@ -109,24 +109,24 @@ ColumnLayout {
         if (!updatable)
             return ""
         if (updateState === "installing")
-            return "Installing…"
+            return qsTr("Installing…")
         if (updateState === "review")
-            return "Update to " + offered + " needs your OK"
+            return qsTr("Update to %1 needs your OK").arg(offered)
         if (updateState === "waiting")
-            return "Update to " + offered + " · Waiting for playback to finish"
+            return qsTr("Update to %1 · Waiting for playback to finish").arg(offered)
         if (updateState === "failed")
-            return "Couldn't install " + offered
+            return qsTr("Couldn’t install %1").arg(offered)
         if (store.checking)
-            return "Checking…"
+            return qsTr("Checking…")
         if (updateState === "available")
-            return "Update to " + offered + " available"
+            return qsTr("Update to %1 available").arg(offered)
         if (checkFailed)
             return checkError
         const parts = []
         if (info && Number(info.installedAt) > 0 && info.previousVersion)
             parts.push(updatedText(Number(info.installedAt)))
         if (info && Number(info.checkedAt) > 0)
-            parts.push("Up to date, checked " + ago(Number(info.checkedAt)))
+            parts.push(qsTr("Up to date, checked %1").arg(ago(Number(info.checkedAt))))
         return parts.join(" · ")
     }
 
@@ -156,7 +156,18 @@ ColumnLayout {
             InputKeys.focus(target)
     }
 
+    property Flickable viewport
+    property string seenVersion: ""
+    function leave() {
+        if (seenVersion && store) {
+            store.acknowledgeChanges(moduleId, seenVersion)
+            seenVersion = ""
+        }
+    }
+    onVisibleChanged: if (!visible)
+                          leave()
     Component.onDestruction: {
+        leave()
         if (pickerDialog)
             pickerDialog.destroy()
     }
@@ -171,13 +182,13 @@ ColumnLayout {
     GroupHeader {
         objectName: "updateSectionHeader"
         Layout.fillWidth: true
-        title: (root.module ? root.module.name : "Provider") + " provider"
+        title: qsTr("%1 provider").arg(root.module ? root.module.name : qsTr("Provider"))
     }
 
     AppText {
         objectName: "updateVersion"
         Layout.fillWidth: true
-        text: root.module ? "Version " + root.module.version : "Not installed"
+        text: root.module ? qsTr("Version %1").arg(root.module.version) : qsTr("Not installed")
         font.pixelSize: Metrics.bodySizePx
         font.weight: Font.Medium
         wrapMode: Text.Wrap
@@ -209,7 +220,7 @@ ColumnLayout {
         objectName: "updateNotes"
         Layout.fillWidth: true
         visible: root.updatable && text.length > 0
-        text: root.info && root.info.notes ? "What's new: " + root.info.notes : ""
+        text: root.info && root.info.notes ? qsTr("What’s new: %1").arg(root.info.notes) : ""
         wrapMode: Text.Wrap
     }
 
@@ -218,6 +229,22 @@ ColumnLayout {
         delegate: SecondaryText {
             required property string modelData
             objectName: "updateChange"
+            required property int index
+            readonly property bool seen: {
+                const view = root.viewport
+                if (!visible || root.updateState !== "current" || index !== root.info.changes.length - 1)
+                    return false
+                if (!view)
+                    return true
+                const top = root.parent.mapToItem(view.contentItem, 0, root.y + y).y - view.contentY
+                return height > 0 && top >= 0 && top + height <= view.height
+            }
+            onSeenChanged: if (seen)
+                               Qt.callLater(remember)
+            function remember() {
+                if (seen)
+                    root.seenVersion = root.info.installedVersion
+            }
             Layout.fillWidth: true
             text: "• " + modelData
             wrapMode: Text.Wrap
@@ -237,8 +264,10 @@ ColumnLayout {
             visible: root.updatable && ["available", "review", "failed"].indexOf(root.updateState) >= 0
             kind: "primary"
             iconName: "system_update"
-            text: root.updateState === "review" ? "Review update" : root.updateState === "failed" ? "Try again" : "Update to "
-                                                                                                    + root.offered
+            text: root.updateState === "review" ? qsTr("Review update") : root.updateState === "failed" ? qsTr(
+                                                                                                              "Try again") :
+                                                                                                          qsTr("Update to %1").arg(
+                                                                                                              root.offered)
             // A release that waits for review makes the store ask for it;
             // the shell opens the review dialog.
             onClicked: root.store.update(root.moduleId)
@@ -248,7 +277,7 @@ ColumnLayout {
             objectName: "updateCheck"
             readonly property string focusKey: "update:check"
             visible: root.updatable
-            text: root.checkError && !root.store.checking ? "Check again" : "Check for updates"
+            text: root.checkError && !root.store.checking ? qsTr("Check again") : qsTr("Check for updates")
             onClicked: root.store.checkNow()
         }
     }
@@ -261,8 +290,8 @@ ColumnLayout {
         implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(68), implicitContentHeight + Metrics.scaled(28))
         visible: root.updatable
         focusPolicy: Metrics.keyboardFocusActive ? Qt.StrongFocus : Qt.NoFocus
-        title: "Updates"
-        description: "For every provider"
+        title: qsTr("Updates")
+        description: qsTr("For every provider")
         valueText: (root.policies.find(entry => entry.key === root.policy) || root.policies[0]).label
         onClicked: root.openPicker()
     }
@@ -271,17 +300,19 @@ ColumnLayout {
         objectName: "updateProvenance"
         Layout.fillWidth: true
         visible: Boolean(root.module)
-        text: root.module ? [({
-                                  "native": "Built into Spool",
-                                  "bundled": "Bundled with Spool",
-                                  "official": "Spool provider store",
-                                  "community": "Community provider store",
-                                  "url": "Installed from a provider link",
-                                  "file": "Installed from a local file (unverified publisher)"
-                              })[root.provenance] || "Installation source not recorded", root.module.publisher ? "by "
-                                                                                                                 + root.module.publisher :
-                                                                                                                 ""].filter(
-                                part => part.length > 0).join(" · ") : ""
+        text: {
+            if (!root.module)
+                return ""
+            const sourceLabel = ({
+                                     "native": qsTr("Built into Spool"),
+                                     "bundled": qsTr("Bundled with Spool"),
+                                     "official": qsTr("Spool provider store"),
+                                     "community": qsTr("Community provider store"),
+                                     "url": qsTr("Installed from a provider link"),
+                                     "file": qsTr("Installed from a local file (unverified publisher)")
+                                 })[root.provenance] || qsTr("Installation source not recorded")
+            return root.module.publisher ? qsTr("%1 · by %2").arg(sourceLabel).arg(root.module.publisher) : sourceLabel
+        }
         color: Theme.textMuted
         font.pixelSize: Metrics.metaSizePx
         wrapMode: Text.Wrap
@@ -292,7 +323,7 @@ ColumnLayout {
         objectName: "unknownCapabilities"
         Layout.fillWidth: true
         visible: names.length > 0
-        text: "Asks for features this version of Spool does not have: " + names.join(", ")
+        text: qsTr("Asks for features this version of Spool does not have: %1").arg(names.join(", "))
         color: Theme.textMuted
         font.pixelSize: Metrics.metaSizePx
         wrapMode: Text.Wrap
@@ -301,7 +332,7 @@ ColumnLayout {
     Component {
         id: pickerComponent
         OptionPickerDialog {
-            title: "Provider updates"
+            title: qsTr("Provider updates")
             options: root.policies.map(entry => entry.label)
             onDismissed: root.closePicker()
             onSelected: index => {

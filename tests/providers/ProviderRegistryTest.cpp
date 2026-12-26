@@ -141,8 +141,7 @@ void credentialRecordRestore()
         for (auto& record : unavailable)
             record.id = signIn(registry, record.key, record.key);
     }
-    const auto emptyDocument = QJsonDocument::fromJson(CredentialStore::load(empty).toUtf8());
-    require(emptyDocument.isObject() && emptyDocument.object().isEmpty(),
+    require(CredentialStore::load(empty) == QStringLiteral(R"({"spool.credentialVersion":1})"),
         "a login with empty configuration persists a JSON object, not an absent credential");
     for (auto& record : unavailable) {
         record.original = CredentialStore::load(record.id);
@@ -186,6 +185,9 @@ void credentialRecordRestore()
                 && libraries.front().toMap().value(QStringLiteral("title")) == QStringLiteral("Shelf")
                 && libraries.front().toMap().value(QStringLiteral("collectionType")) == QStringLiteral("movies"),
             "the restored empty configuration serves the fixture's actual public library");
+        for (const auto& account : registry.accountList())
+            require(account.id != empty || account.configuration.isEmpty(),
+                "the version stored with a credential is not part of its configuration");
         verifyUnavailable(registry);
         for (const auto& record : unavailable)
             require(failure(registry.callSource(record.id, QStringLiteral("libraries")))
@@ -267,7 +269,7 @@ void credentialSaveFailureSurfacesError()
     int accountsChangedCount = 0;
     QObject::connect(&registry, &ProviderRegistry::accountsChanged, &registry, [&] { ++accountsChangedCount; });
     const QString alice = signIn(registry, QStringLiteral("alice"), QStringLiteral("server-1"));
-    const QString expectedError = QStringLiteral("Spool couldn't save this sign-in to the system credential store.");
+    const QString expectedError = QStringLiteral("Spool couldn’t save this sign-in to the system credential store.");
     waitUntil([&] { return row(registry, alice).value(QStringLiteral("errorText")).toString() == expectedError; },
         "a failing credential save surfaces an account error");
     require(registry.sourceRunning(alice) && accountsChangedCount > 0 && CredentialStore::load(alice).isEmpty(),
@@ -513,7 +515,23 @@ void profileStartupChoices()
         QCoro::waitFor(registry.restore());
         require(registry.startupChoicePending() && registry.accountList().size() == 3,
             "the choice to ask persists, and removed profiles stay removed");
+        registry.useAccount(alice);
+        waitUntil([&] { return registry.sourceRunning(alice); }, "someone else than the pinned viewer was last");
+        registry.useAccount(carol);
+        waitUntil([&] { return registry.sourceRunning(carol); }, "and someone was chosen where Spool asks");
     }
+    require(QDir(installs).removeRecursively(), "the source goes missing");
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(installs);
+    registry.loadModules();
+    SourceHub hub(&registry);
+    QCoro::waitFor(registry.restore());
+    require(registry.accountList().empty() && !registry.startupChoicePending(), "its accounts wait without a question");
+    QCoro::waitFor(registry.install(ProviderFixture::package()));
+    waitUntil([&] { return registry.sourceRunning(bob); }, "installing it again opens the pinned viewer");
+    require(!registry.sourceRunning(alice) && !registry.sourceRunning(carol) && registry.startupChoicePending()
+            && row(registry, carol).value(QStringLiteral("connectionState")) == QStringLiteral("choose"),
+        "and asks who is watching where the viewer wants to be asked");
 }
 
 // webOS learns the set's own name after startup, and again on a rename.
@@ -688,9 +706,9 @@ export function createSource(config, sourceHost) {
     require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), {}, 10)).isEmpty(), "latest fails");
     QVariantMap failing = issueOf(registry, bob, QStringLiteral("libraries_failing"));
     require(failing.value(QStringLiteral("severity")) == QStringLiteral("warning")
-            && failing.value(QStringLiteral("summary")) == QStringLiteral("Some of this library isn't loading.")
+            && failing.value(QStringLiteral("summary")) == QStringLiteral("Some of this library isn’t loading.")
             && failing.value(QStringLiteral("details")).toStringList()
-                == QStringList { QStringLiteral("Libraries: the server couldn't find it."),
+                == QStringList { QStringLiteral("Libraries: the server couldn’t find it."),
                     QStringLiteral("Recently added: the server took too long.") }
             && failing.value(QStringLiteral("action")) == QStringLiteral("retry"),
         "each failing operation is named in plain words");
@@ -751,6 +769,29 @@ export function createSource(config, sourceHost) {
     require(issueOf(registry, bob, QStringLiteral("libraries_failing")).value(QStringLiteral("details")).toStringList()
             == QStringList { QStringLiteral("Libraries: the provider reported an error.") },
         "a limit Spool does not know is not called unreadable");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("libraries")));
+
+    QCoro::waitFor(
+        registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("forbidden") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries forbidden");
+    require(issueOf(registry, bob, QStringLiteral("libraries_failing")).value(QStringLiteral("details")).toStringList()
+            == QStringList { QStringLiteral("Libraries: this profile isn’t allowed to see it.") },
+        "forbidden uses the shared permission classification in library health");
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("too_many_requests") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries rate limited");
+    require(issueOf(registry, bob, QStringLiteral("libraries_failing")).value(QStringLiteral("details")).toStringList()
+            == QStringList { QStringLiteral("Libraries: the server asked Spool to slow down.") },
+        "too_many_requests uses the shared rate-limited classification in library health");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("libraries")));
+
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("unavailable") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries unavailable");
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("connection_failed") },
+        "unavailable raises the connection failure issue");
     QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
     QCoro::waitFor(registry.callSource(bob, QStringLiteral("libraries")));
 
@@ -2004,13 +2045,15 @@ export function createSource() {
     const QString anywhere = registry.finishSetup({},
         { { QStringLiteral("module"), QStringLiteral("fixture.wildcard") },
             { QStringLiteral("account"), QStringLiteral("default") },
-            { QStringLiteral("label"), QStringLiteral("Any\n\nwhere\u202e") } });
+            { QStringLiteral("label"), QStringLiteral("Any\u200D\n\nwhere\u200C\u00ad\ufeff\u202e") } });
     waitUntil([&] { return registry.sourceRunning(anywhere); }, "the any-origin account starts");
-    require(find(registry, "Any where"), "a provider's account label loses line breaks and direction overrides");
+    const QString cleanAnywhere = QStringLiteral("Any\u200D where\u200C");
+    require(find(registry, cleanAnywhere),
+        "a provider's account label drops line breaks, format and bidi controls while keeping joiners");
     const auto cdn = play(anywhere, QStringLiteral("https://cdn.example.invalid/film.mp4"));
     require(cdn->settled && cdn->error.isEmpty() && cdn->url == "https://cdn.example.invalid/film.mp4"
             && registry.networkConsent().isEmpty()
-            && !find(registry, "Any where")->origins.contains(QUrl("https://cdn.example.invalid")),
+            && !find(registry, cleanAnywhere)->origins.contains(QUrl("https://cdn.example.invalid")),
         "a public HTTPS host plays under `*` without asking or granting");
     for (const QString& refused :
         { QStringLiteral("http://cdn.example.invalid/film.mp4"), QStringLiteral("https://192.168.1.20/film.mp4"),
@@ -2021,7 +2064,7 @@ export function createSource() {
             "`*` does not cover plain HTTP or the local network, including CGNAT and NAT64 forms");
     }
     registry.removeAccount(anywhere);
-    waitUntil([&] { return !find(registry, QStringLiteral("Any where")); }, "the any-origin account is removed");
+    waitUntil([&] { return !find(registry, cleanAnywhere); }, "the any-origin account is removed");
     QCoro::waitFor(registry.uninstall(QStringLiteral("fixture.wildcard")));
 
     auto *lanDraft = qobject_cast<ProviderUiContext *>(registry.beginSetup("fixture.test"));

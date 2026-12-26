@@ -10,6 +10,7 @@ namespace Spool::ProviderCapabilityContract {
 namespace {
     constexpr const char *kCapabilities[] = {
         "search",
+        "searchItemTypes",
         "userState",
         "reporting",
         "segments",

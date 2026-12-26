@@ -22,7 +22,7 @@ function lookupLine(sourceName) {
     return {
         "code": "lookup_only",
         "severity": "info",
-        "summary": (sourceName || "This source") + " lists this title but has nothing to play for it.",
+        "summary": qsTr("%1 lists this title but has nothing to play for it.").arg(sourceName || qsTr("This source")),
         "details": [],
         "action": "",
         "actionLabel": ""

@@ -19,6 +19,8 @@ FocusScope {
     readonly property bool canSeek: !liveStream || player.seekable
     readonly property bool chaptersAvailable: hasPlayer && canSeek && player.hasChapters
     readonly property string defaultZone: canSeek ? "timeline" : "actions"
+    onLiveStreamChanged: if (liveStream && menuKind === "goTo")
+                             closeMenu()
     onCanSeekChanged: {
         if (!canSeek && focusZone === "timeline") {
             input.reset()
@@ -49,6 +51,8 @@ FocusScope {
                                                           !subtitleSettingsVisible && !browsePanelVisible &&
                                                           !queuePanelVisible && !chaptersPanelVisible
     readonly property bool playbackSpeedLocked: syncPlayActive
+    // A group plays at normal speed. What it does to catch up nobody chose.
+    readonly property real chosenSpeed: hasPlayer && !syncPlayActive ? Number(player.effectivePlaybackSpeed || 1) : 1
     readonly property int controlAutohideMs: Number(Settings.values["playback/controlFadeDelaySeconds"] || 4) * 1000
     signal playbackBackRequested(var item)
     signal minimizeRequested
@@ -61,13 +65,44 @@ FocusScope {
     property string focusZone: "timeline"
     property int actionIndex: 1
     property string menuKind: ""
+    onMenuKindChanged: if (menuKind.length === 0)
+                           menuOrigin = noMenuOrigin
+    property var jumpTime: [0, 0, 0]
+    property int firstDigit: -1
+    readonly property int timeRows: jumpTime.length
+    readonly property var timeAction: ({
+                                           action: "seekTime"
+                                       })
+    readonly property string jumpLabel: qsTr("Go to %1").arg(formatClock(clampSeconds(jumpSeconds)))
+    readonly property int jumpSeconds: jumpTime.reduce((sum, part) => 60 * sum + part, 0)
+
+    function editTime(index, value, digit = -1) {
+        const next = jumpTime.slice()
+        const limit = index === 0 && timeRows === 3 ? 99 : 59
+        if (digit >= 0)
+            value = Math.max(0, firstDigit) * 10 + digit
+        next[index] = Math.max(0, Math.min(limit, value))
+        jumpTime = next
+        const advance = digit >= 0 && (firstDigit >= 0 || digit * 10 > limit)
+        firstDigit = advance ? -1 : digit
+        if (advance)
+            chrome.selectTimeRow(index + 1)
+    }
+
     property bool audioSyncVisible: false
     property bool subtitleSettingsVisible: false
     property bool subtitleSettingsLoaded: false
     readonly property var subtitleSettings: subtitleSettingsLoader.item
     property bool queuePanelVisible: false
     property bool chaptersPanelVisible: false
-    property int chapterMenuRow: -1
+    // What Back returns to from the open menu: the settings row it came from,
+    // by its action, and the chapter chosen in the list the settings covered.
+    // It ends with the menu.
+    readonly property var noMenuOrigin: ({
+                                             "action": "",
+                                             "chapter": -1
+                                         })
+    property var menuOrigin: noMenuOrigin
     // Reconnecting can end the session before the replacement stream starts.
     // Only restore focus for that item, never for the next queue entry.
     property string retryChapterItem: ""
@@ -113,8 +148,50 @@ FocusScope {
                                                                                             chaptersPanelVisible
                                                                                             ? chaptersPanel.occupiedWidth :
                                                                                               0
+    // Whether the picture makes room for a panel, rather than lying under it.
+    readonly property bool fitsVideo: !smartTvPlatform && !audioOnly && hasPlayer && player.embeddedVideoOutput
+    readonly property rect panelRoom: browsePanelVisible && browsePanel ? browsePanel.room : queuePanelVisible
+                                                                          ? queuePanel.room : chaptersPanelVisible
+                                                                            ? chaptersPanel.room : chrome.menuRoom
+    // Where the picture stays under a panel, its text alone moves clear.
+    readonly property bool fitsText: !fitsVideo && panelRoom.width > 0
+    // Where the picture belongs, in shares of this page, and whether nothing of
+    // the controls lies on it there.
+    readonly property var videoPlace: {
+        const room = panelRoom
+        // A panel as wide as the window leaves nothing worth moving to. Judged
+        // with the gutters, or one of two like panels would lose the picture.
+        if (!fitsVideo || room.width + 2 * room.x < width * 0.4)
+            return {
+                area: Qt.rect(0, 0, 1, 1),
+                clear: false
+            }
+        const aspect = player.videoAspect
+        const shown = place => aspect > 0 ? Math.min(place.height, place.width / aspect) : place.height
+        const sheet = room.width === width
+        const under = chrome.y + chrome.backButtonBottom + dp(8)
+        const left = (room.width - shown(room) * aspect) / 2
+        const meetsButton = room.y + (room.height - shown(room)) / 2 < under && (aspect <= 0 || left < chrome.x
+                                                                                 + chrome.backButtonRight)
+        const top = sheet && meetsButton ? under : room.y
+        const bottom = sheet ? room.y + room.height : Math.min(room.y + room.height, height - subtitleBottomClearance)
+        // Clear of the controls, unless that would make it much smaller.
+        const inner = Qt.rect(room.x, top, room.width, bottom - top)
+        const clear = shown(inner) >= shown(room) * 2 / 3
+        const area = clear ? inner : room
+        return {
+            area: Qt.rect(area.x / width, area.y / height, area.width / width, area.height / height),
+            clear: clear || sheet
+        }
+    }
     readonly property bool modalOpen: isMenuOpen() || audioSyncVisible || subtitleSettingsVisible || queuePanelVisible
                                       || browsePanelVisible || chaptersPanelVisible
+    // Player notices share the top edge with Back, the live banner and speed feedback.
+    property rect notice
+    readonly property real noticeLeft: chrome.x + (controlsVisible ? chrome.backButtonRight : 0)
+    readonly property real noticeRight: overlay.width - chrome.x - chrome.width
+    readonly property real noticeTop: Math.max(chrome.y, liveBanner.visible ? liveBanner.y + liveBanner.height : 0, speedFeedback.visible
+                                               ? speedFeedback.y + speedFeedback.height : 0)
     readonly property string liveProgrammeTitle: liveBanner.programmeTitle
     readonly property string liveProgrammeStart: liveBanner.hasProgramme ? liveBanner.clockTime(liveBanner.startMs) : ""
     readonly property string liveUntil: liveBanner.untilText
@@ -174,7 +251,36 @@ FocusScope {
     // bar take it from here rather than reaching for it themselves.
     readonly property var syncPlay: ProviderCapabilities.groupPlayback ? Group : null
     readonly property bool syncPlayActive: syncPlay ? syncPlay.enabled : false
-    readonly property bool syncPlayWaiting: syncPlayActive && syncPlay.waitingForPlayback
+    // A seek passes briefly through Waiting and Paused. Give it time to finish
+    // before showing a sign or replacing the play button with a clock.
+    readonly property bool followsGroup: syncPlayActive && syncPlay.followsGroup && hasPlayer
+    readonly property bool groupWaiting: followsGroup && syncPlay.groupState === "Waiting"
+    readonly property bool groupStalled: groupWaiting && (player.buffering || player.seeking)
+    readonly property bool groupPaused: followsGroup && player.paused && (syncPlay.groupState === "Paused" || (
+                                                                              groupWaiting && syncPlay.groupStateReason
+                                                                              === "Pause"))
+    readonly property bool waitingForPeers: followsGroup && !groupPaused && (syncPlay.waitingForPlayback || (
+                                                                                 groupWaiting && player.paused
+                                                                                 && syncPlay.groupStateReason
+                                                                                 === "Seek"))
+    readonly property bool syncPlayWaiting: waitingForPeers && !groupStalled && !signDelay.running
+    readonly property bool showGroupStall: groupStalled && !signDelay.running
+    readonly property bool showGroupPause: groupPaused && !signDelay.running && (pauseStart.running || (controlsVisible &&
+                                                                                                        !audioOnly))
+    readonly property bool groupSign: groupWaiting || groupPaused || waitingForPeers
+    // A seek while paused keeps groupSign true in both directions.
+    onGroupPausedChanged: if (groupSign)
+                              signDelay.restart()
+    Timer {
+        id: signDelay
+        interval: 500
+        running: overlay.groupSign
+    }
+    Timer {
+        id: pauseStart
+        interval: 4000
+        running: overlay.groupPaused
+    }
     // In a group, repeat is the group's policy.
     readonly property string repeatMode: syncPlayActive ? syncPlay.repeatMode : playQueue.repeatMode
     readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive)
@@ -199,7 +305,7 @@ FocusScope {
             parts.push(String(year))
         const director = String(currentQueueItem.director || "").trim()
         if (director.length > 0)
-            parts.push("Directed by " + director)
+            parts.push(qsTr("Directed by %1").arg(director))
         return parts.join(" · ")
     }
     readonly property bool showEpisodeTitle: episodeQueue && !Boolean(currentQueueItem.genericEpisodeTitle) && String(
@@ -241,6 +347,25 @@ FocusScope {
     }
     readonly property var overflowUtilityActions: chrome ? chrome.overflowUtilityActions : []
     readonly property real hudReservedHeight: chrome ? chrome.hudReservedHeight : 0
+    readonly property int subtitleBottomClearance: {
+        if (!visible || subtitleSettingsVisible || audioOnly)
+            return 0
+        const margin = touchscreenControls ? SafeArea.margins.bottom : 0
+        const controls = controlsVisible && (!smartTvPlatform || fitsText) ? hudReservedHeight + margin : 0
+        return Math.round(Math.max(controls, fitsText ? height - panelRoom.y - panelRoom.height : 0))
+    }
+    onSubtitleBottomClearanceChanged: player.setSubtitleBottomClearance(subtitleBottomClearance, fitsText
+                                                                        && panelRoom.width === width)
+    // The panel's width, and how far the Back button reaches from its corner.
+    readonly property rect subtitleSideClearance: {
+        const panel = visible && !audioOnly && fitsText ? width - panelRoom.x - panelRoom.width : 0
+        if (!visible || audioOnly || !controlsVisible)
+            return Qt.rect(panel, 0, 0, 0)
+        return Qt.rect(panel, 0, chrome.x + chrome.backButtonRight + dp(8), chrome.y + chrome.backButtonBottom)
+    }
+    onSubtitleSideClearanceChanged: player.setSubtitleSideClearance(subtitleSideClearance.x, Qt.size(
+                                                                        subtitleSideClearance.width,
+                                                                        subtitleSideClearance.height))
     readonly property var barUtilityActions: utilityActions.filter(action => overflowUtilityActions.indexOf(action) < 0)
     readonly property var overflowTransportActions: chrome ? chrome.overflowTransportActions : []
     readonly property var barTransportActions: transportActions.filter(action => overflowTransportActions.indexOf(
@@ -324,8 +449,16 @@ FocusScope {
                         })
         values.push({
                         "action": "speed",
-                        "label": "Playback speed"
+                        "label": qsTr("Playback speed")
                     })
+        if (canSeek && !liveStream)
+            values.push({
+                            "action": "goTo",
+                            "label": qsTr("Go to…")
+                        }, {
+                            "action": "beginning",
+                            "label": qsTr("Play from the beginning")
+                        })
         if (appVolumeAvailable) {
             values.push({
                             "action": "volume",
@@ -338,16 +471,16 @@ FocusScope {
         if (ProviderCapabilities.streamQuality)
             values.push({
                             "action": "quality",
-                            "label": "Quality"
+                            "label": qsTr("Quality")
                         })
         if (App.playbackAlternates.length > 1)
             values.push({
                             "action": "source",
-                            "label": "Source"
+                            "label": qsTr("Account")
                         })
         values.push({
                         "action": "repeat",
-                        "label": "Repeat"
+                        "label": qsTr("Repeat")
                     })
         if (shuffleAvailable) {
             values.push({
@@ -357,7 +490,7 @@ FocusScope {
         }
         values.push({
                         "action": "sleep",
-                        "label": "Sleep timer",
+                        "label": qsTr("Sleep timer"),
                         "enabled": !syncPlayActive
                     })
         if (!audioOnly && hasPlayer && player.pictureModeAvailable)
@@ -365,7 +498,7 @@ FocusScope {
                             "action": "picture",
                             "label": qsTr("Picture size")
                         })
-        if (!audioOnly && hasPlayer && player.selectedSubtitleIndex > 0 && player.subtitleTracks.length > 2)
+        if (!audioOnly && hasPlayer && player.selectedSubtitleIndex > 0 && secondSubtitleChoices.length > 1)
             values.push({
                             "action": "secondary",
                             "label": qsTr("Second subtitle")
@@ -373,26 +506,38 @@ FocusScope {
         if (!audioOnly)
             values.push({
                             "action": "subtitleSettings",
-                            "label": "Subtitle settings"
+                            "label": qsTr("Subtitle settings")
                         }, {
                             "action": "subtitleSync",
-                            "label": "Subtitle sync"
+                            "label": qsTr("Subtitle sync")
                         })
         values.push({
                         "action": "audioSync",
-                        "label": "Audio sync"
+                        "label": qsTr("Audio sync")
                     })
         if (!audioOnly && Settings.nightModeAvailable)
             values.push({
                             "action": "nightMode",
-                            "label": nightModeEnabled ? "Disable night mode" : "Enable night mode"
+                            "label": nightModeEnabled ? qsTr("Disable night mode") : qsTr("Enable night mode")
                         })
         values.push({
                         "action": "stats",
-                        "label": hasPlayer && player.debugOsdVisible ? "Hide performance stats" :
-                                                                       "Show performance stats"
+                        "label": hasPlayer && player.debugOsdVisible ? qsTr("Hide performance stats") : qsTr(
+                                                                           "Show performance stats")
                     })
         return values
+    }
+    readonly property var secondSubtitleChoices: {
+        const choices = []
+        const tracks = hasPlayer ? player.subtitleTracks : []
+        for (let track = 0; track < tracks.length; ++track) {
+            if (track !== player.selectedSubtitleIndex && player.canBeSecondSubtitle(track))
+                choices.push({
+                                 "label": tracks[track],
+                                 "track": track
+                             })
+        }
+        return choices
     }
     property var qualityOptions: []
     property var sourceOptions: []
@@ -404,19 +549,12 @@ FocusScope {
     }
     property int sourceOptionsRequest: 0
     readonly property var menuOptions: {
+        if (menuKind === "goTo")
+            return [qsTr("Hours"), qsTr("Minutes"), qsTr("Seconds"), timeAction].slice(3 - timeRows)
         if (menuKind === "picture")
             return pictureOptions
-        if (menuKind === "secondary") {
-            const choices = []
-            for (let track = 0; track < player.subtitleTracks.length; ++track) {
-                if (track !== player.selectedSubtitleIndex)
-                    choices.push({
-                                     "label": player.subtitleTracks[track],
-                                     "track": track
-                                 })
-            }
-            return choices
-        }
+        if (menuKind === "secondary")
+            return secondSubtitleChoices
         if (menuKind === "subtitles")
             return hasPlayer ? player.subtitleTracks : []
         if (menuKind === "audio")
@@ -430,15 +568,15 @@ FocusScope {
         if (menuKind === "repeat")
             return [
                         {
-                            "label": "Off",
+                            "label": qsTr("Off"),
                             "mode": "RepeatNone"
                         },
                         {
-                            "label": "Repeat queue",
+                            "label": qsTr("Repeat queue"),
                             "mode": "RepeatAll"
                         },
                         {
-                            "label": "Repeat current item",
+                            "label": qsTr("Repeat current item"),
                             "mode": "RepeatOne"
                         }
                     ]
@@ -514,36 +652,37 @@ FocusScope {
 
     function actionTooltip(action) {
         if (action === "prevQueue")
-            return audioOnly ? "Previous track" : playlistQueue ? "Play previous item" : "Play previous episode"
+            return audioOnly ? qsTr("Previous track") : playlistQueue ? qsTr("Play previous item") : qsTr(
+                                                                            "Play previous episode")
         if (action === "nextQueue")
-            return audioOnly ? "Next track" : playlistQueue ? "Play next item" : "Play next episode"
+            return audioOnly ? qsTr("Next track") : playlistQueue ? qsTr("Play next item") : qsTr("Play next episode")
         if (action === "back")
-            return "Back 10 seconds"
+            return qsTr("Back 10 seconds")
         if (action === "forward")
-            return "Forward 10 seconds"
+            return qsTr("Forward 10 seconds")
         if (action === "pause" && syncPlayWaiting)
-            return "Waiting for group playback"
+            return qsTr("Waiting for the group")
         if (action === "pause")
-            return hasPlayer && player.paused ? "Resume" : "Pause"
+            return hasPlayer && player.paused ? qsTr("Resume") : qsTr("Pause")
         if (action === "prevChapter")
-            return "Previous chapter"
+            return qsTr("Previous chapter")
         if (action === "nextChapter")
-            return "Next chapter"
+            return qsTr("Next chapter")
         if (action === "guide")
             return qsTr("Guide")
         if (action === "subtitles")
-            return "Subtitles"
+            return qsTr("Subtitles")
         if (action === "audio")
-            return "Audio track"
+            return qsTr("Audio track")
         if (action === "queue")
-            return "Play queue"
+            return qsTr("Play queue")
         if (action === "chapters")
-            return "Chapters"
+            return qsTr("Chapters")
         if (action === "syncplay")
-            return syncPlayActive ? "SyncPlay group" : "Join or create a SyncPlay group"
+            return qsTr("Watch together")
         if (action === "fullscreen")
-            return NativeWindow.fullScreen ? "Exit fullscreen" : "Fullscreen"
-        return "Playback settings"
+            return NativeWindow.fullScreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
+        return qsTr("Playback settings")
     }
 
     function clampSeconds(seconds) {
@@ -747,31 +886,36 @@ FocusScope {
     }
 
     function menuTitle() {
+        if (menuKind === "goTo")
+            return qsTr("Go to…")
         if (menuKind === "picture")
             return qsTr("Picture size")
         if (menuKind === "secondary")
             return qsTr("Second subtitle")
         if (menuKind === "subtitles")
-            return "Subtitles"
+            return qsTr("Subtitles")
         if (menuKind === "audio")
-            return "Audio"
+            return qsTr("Audio")
         if (menuKind === "quality")
-            return "Quality"
+            return qsTr("Quality")
         if (menuKind === "source")
-            return "Source"
+            return qsTr("Account")
         if (menuKind === "repeat")
-            return "Repeat"
+            return qsTr("Repeat")
         if (menuKind === "sleep")
-            return "Sleep timer"
-        return "Playback settings"
+            return qsTr("Sleep timer")
+        return qsTr("Playback settings")
     }
 
     function menuPlaceholder() {
-        return menuKind === "subtitles" ? "No subtitles available" : menuKind === "audio" ? "No audio tracks available" :
-                                                                                            "No items available"
+        return menuKind === "subtitles" ? qsTr("No subtitles available") : menuKind === "audio" ? qsTr(
+                                                                                                      "No audio tracks available") :
+                                                                                                  qsTr("No items available")
     }
 
     function menuLabel(item) {
+        if (menuKind === "goTo" && item.action === "seekTime")
+            return jumpLabel
         if (menuKind === "picture" || menuKind === "secondary")
             return item.label
         if (menuKind === "source")
@@ -792,7 +936,12 @@ FocusScope {
             return SourceChoices.detail(sourceOptions[index])
         }
         const action = debugAction(index)
-        if (action === "stats")
+        if (action === "quality") {
+            const chosen = qualityOptions.find(option => option.selected)?.label || ""
+            const reason = player.conversionExplanation || ""
+            return chosen && reason ? qsTr("%1 · %2").arg(chosen).arg(reason) : chosen || reason
+        }
+        if (action === "stats" && !ProviderCapabilities.streamQuality)
             return player.playbackMethod || ""
         if (action === "secondary")
             return player.subtitleTracks[player.secondarySubtitleIndex] || ""
@@ -805,23 +954,24 @@ FocusScope {
         // Playback speed is the one row a SyncPlay group takes away; repeat
         // there sets the group's own repeat mode.
         if (action === "speed" && syncPlayActive)
-            return "Disabled by SyncPlay"
+            return qsTr("Unavailable in Watch together")
         if (action === "volume")
             return qsTr("App volume")
         if (action === "mute")
             return hasPlayer && player.muted ? qsTr("On") : qsTr("Off")
         if (action === "repeat")
-            return repeatMode === "RepeatAll" ? "Queue" : repeatMode === "RepeatOne" ? "Current item" : "Off"
+            return repeatMode === "RepeatAll" ? qsTr("Queue") : repeatMode === "RepeatOne" ? qsTr("Current item") : qsTr(
+                                                                                                 "Off")
         if (action === "shuffle")
             return playQueue && playQueue.shuffled ? qsTr("On") : qsTr("Off")
         if (action === "sleep" || (menuKind === "sleep" && index === 0 && App.sleepTimerMode !== "off")) {
             if (syncPlayActive)
-                return "Unavailable in SyncPlay"
+                return qsTr("Unavailable in Watch together")
             if (App.sleepTimerMode === "afterCurrent")
                 return qsTr("End of this item")
             if (App.sleepTimerMode === "timed")
-                return formatClock(App.sleepTimerRemainingSeconds) + " remaining"
-            return "Off"
+                return qsTr("%1 remaining").arg(formatClock(App.sleepTimerRemainingSeconds))
+            return qsTr("Off")
         }
         return ""
     }
@@ -850,23 +1000,29 @@ FocusScope {
         return false
     }
 
-    function openMenu(kind) {
+    function openMenu(kind, origin) {
+        // Settings can be opened beside Chapters.
+        const covered = chaptersPanelVisible && (kind === "debug" || kind === "quality") ? chaptersPanel.currentRow : -1
         if (syncPlayMenuOpen)
             chrome.closeSyncPlayMenu()
-        if (kind === "quality")
+        if (kind === "quality" || (kind === "debug" && ProviderCapabilities.streamQuality))
             qualityOptions = App.streamingQualityOptions()
         if (kind === "source") {
             // Names at once; quality and ranking follow from each copy's details.
             sourceOptions = Sources.sourceNames(App.playingItemId)
             sourceOptionsRequest = Sources.requestSourceChoices(App.playingItemId)
         }
-        // Settings can be opened beside Chapters. Keep the viewer's row
-        // through its quality submenu as well as the subsequent reload.
-        if (chaptersPanelVisible && (kind === "debug" || kind === "quality"))
-            chapterMenuRow = chaptersPanel.currentRow
-        else if (kind !== "quality")
-            chapterMenuRow = -1
+        if (kind === "goTo") {
+            const at = Math.floor(positionSeconds())
+            jumpTime = [Math.floor(at / 3600), Math.floor(at / 60) % 60, at % 60].slice(player.durationSeconds >= 3600
+                                                                                        ? 0 : 1)
+            firstDigit = -1
+        }
         menuKind = kind
+        menuOrigin = origin || {
+            "action": "",
+            "chapter": covered
+        }
         queuePanel.cancelReorder(true)
         queuePanelVisible = false
         browsePanelVisible = false
@@ -913,18 +1069,40 @@ FocusScope {
             showControls(focusZone)
             return
         }
+        const chapter = menuOrigin.chapter
         menuKind = ""
-        if (chapterMenuRow >= 0 && chaptersAvailable) {
-            openChaptersPanel(chapterMenuRow)
-            chapterMenuRow = -1
+        if (chapter >= 0 && chaptersAvailable) {
+            openChaptersPanel(chapter)
             return
         }
         showControls(focusZone)
     }
 
+    // One level back: from a menu the settings opened to the row that opened it.
+    function leaveMenu() {
+        const origin = menuOrigin
+        if (origin.action.length === 0) {
+            closeMenu()
+            return
+        }
+        openMenu("debug", {
+                     "action": "",
+                     "chapter": origin.chapter
+                 })
+        chrome.resetMenu(Math.max(0, debugOptions.findIndex(option => option.action === origin.action)))
+    }
+
     function activateMenuItem(index) {
         const kind = menuKind
-        if (kind === "picture" && menuOptions[index])
+        if (kind === "goTo") {
+            if (index < timeRows) {
+                firstDigit = -1
+                chrome.selectTimeRow(index + 1)
+                return
+            }
+            if (canSeek)
+                seekTo(jumpSeconds)
+        } else if (kind === "picture" && menuOptions[index])
             player.setPictureMode(menuOptions[index].mode)
         else if (kind === "secondary" && menuOptions[index])
             player.selectSecondarySubtitle(menuOptions[index].track)
@@ -970,7 +1148,24 @@ FocusScope {
                     playQueue.shuffled = !playQueue.shuffled
                 return
             }
+            const origin = {
+                "action": action,
+                "chapter": menuOrigin.chapter
+            }
             menuKind = ""
+            if (action === "goTo" && canSeek && !liveStream) {
+                openMenu(action, origin)
+                return
+            }
+            if (action === "beginning" && canSeek && !liveStream) {
+                seekTo(0)
+                if (syncPlayActive)
+                    syncPlay.requestPause(false)
+                else if (player.paused)
+                    player.togglePause()
+                showControls("timeline")
+                return
+            }
             if (action === "queue") {
                 openQueuePanel()
                 return
@@ -984,11 +1179,11 @@ FocusScope {
                 return
             }
             if (action === "quality" || action === "source" || action === "picture" || action === "secondary") {
-                openMenu(action)
+                openMenu(action, origin)
                 return
             }
             if (action === "repeat" || (action === "sleep" && !syncPlayActive)) {
-                openMenu(action)
+                openMenu(action, origin)
                 return
             }
             if (action === "sleep")
@@ -1172,7 +1367,11 @@ FocusScope {
     }
 
     function closeChaptersPanel() {
-        chapterMenuRow = -1
+        // The film may have lost its chapters under an open menu.
+        menuOrigin = {
+            "action": menuOrigin.action,
+            "chapter": -1
+        }
         if (!chaptersPanelVisible)
             return
         chaptersPanelVisible = false
@@ -1217,7 +1416,7 @@ FocusScope {
         if (!hasPlayer)
             return
         if (playbackSpeedLocked) {
-            showSpeedFeedback(qsTr("Playback speed is controlled by SyncPlay"))
+            showSpeedFeedback(qsTr("Watch together controls playback speed"))
             return
         }
         const speed = player.stepPlaybackSpeed(direction)
@@ -1442,10 +1641,8 @@ FocusScope {
         }
     }
 
-    // A play still on its way is called off at once. After its first picture a
-    // television holds a second Back off for a moment.
-    readonly property bool backStops: hasPlayer && (player.backAllowed || touchscreenControls || (Platform.isTV
-                                                                                                  && App.playbackStarting))
+    // The shell filters repeats of a television's Back across the first picture.
+    readonly property bool backStops: hasPlayer && (player.backAllowed || touchscreenControls || Platform.isTV)
 
     function stopPlayback(reason) {
         if (backStops) {
@@ -1494,7 +1691,7 @@ FocusScope {
             return true
         }
         if (isMenuOpen()) {
-            closeMenu()
+            leaveMenu()
             return true
         }
         if (input.segmentFocused && dismissActiveSegment())
@@ -1510,10 +1707,12 @@ FocusScope {
             toggleFullScreen()
             return true
         }
-        if (touchscreenControls || desktopControlsAvailable)
+        if (canMinimize || touchscreenControls || desktopControlsAvailable)
             return leavePlayback()
 
-        if (controlsVisible && !App.playbackStarting)
+        // The controls a film opens with are not in the way of leaving it.
+        // Ones the viewer has used or raised need a Back of their own.
+        if (controlsVisible && controlsReason !== "opening" && !App.playbackStarting)
             return hideControls()
         return stopPlayback("overlay-back")
     }
@@ -1536,6 +1735,12 @@ FocusScope {
             return queuePanel.routeKey(key, phase, repeat)
         if (syncPlayMenuOpen && InputKeys.isDirection(key))
             return phase === "press" ? chrome.routeSyncPlayMenuKey(key, repeat) : true
+        if (menuKind === "goTo" && key >= Qt.Key_0 && key <= Qt.Key_9) {
+            const row = chrome.menuCurrentIndex()
+            if (!repeat && phase === "press" && row >= 0 && row < timeRows)
+                editTime(row, 0, key - Qt.Key_0)
+            return true
+        }
         if (menuKind.length > 0 && InputKeys.isDirection(key))
             return phase === "press" ? chrome.routeMenuKey(key, repeat) : true
         if (audioSyncVisible && InputKeys.isDirection(key))
@@ -1632,7 +1837,7 @@ FocusScope {
         scrubbing = false
         remoteScrubbing = false
         timelineHovering = false
-        controlsReason = visible ? "local" : ""
+        controlsReason = visible ? "opening" : ""
         menuKind = ""
         chrome.closeSyncPlayMenu()
         audioSyncVisible = false
@@ -1642,7 +1847,6 @@ FocusScope {
         queuePanelVisible = false
         browsePanelLoaded = false
         focusZone = visible && retryButtonVisible ? "errorRetry" : defaultZone
-        chapterMenuRow = -1
         chaptersPanelVisible = false
         actionIndex = pauseActionIndex
         controlsVisible = visible
@@ -1779,6 +1983,7 @@ FocusScope {
     }
 
     Rectangle {
+        id: speedFeedback
         objectName: "playerSpeedFeedback"
         anchors.top: parent.top
         anchors.topMargin: overlay.controlsVisible && x < chrome.backButtonRight + overlay.dp(8) ? chrome.backButtonBottom

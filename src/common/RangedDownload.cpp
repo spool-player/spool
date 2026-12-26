@@ -25,7 +25,7 @@ RangedDownload::RangedDownload(QNetworkAccessManager *network, QNetworkRequest r
     , m_file(std::move(path))
 {
     connect(
-        network, &QObject::destroyed, this, [this] { fail(QStringLiteral("The download connection closed.")); },
+        network, &QObject::destroyed, this, [this] { fail(tr("The download connection closed.")); },
         Qt::QueuedConnection);
 }
 
@@ -71,18 +71,18 @@ void RangedDownload::start()
     m_running = true;
     ++m_generation;
     if (!m_network) {
-        fail(QStringLiteral("The download connection closed."));
+        fail(tr("The download connection closed."));
         return;
     }
     m_ranged = true;
     m_received = 0;
     m_total = -1;
     if (!Http::validUrl(m_request.url())) {
-        fail(QStringLiteral("Invalid download URL."));
+        fail(tr("Invalid download URL."));
         return;
     }
     if (!m_file.open(QIODevice::ReadWrite | QIODevice::Truncate)) {
-        fail(QStringLiteral("The download could not be written."));
+        fail(tr("The download could not be written."));
         return;
     }
     if (m_expected == 0) {
@@ -156,7 +156,7 @@ bool RangedDownload::check(Lane *lane)
     const int status = Http::status(reply);
     const QByteArray encoding = reply->rawHeader("Content-Encoding");
     if (!encoding.isEmpty() && encoding.compare("identity", Qt::CaseInsensitive) != 0) {
-        fail(QStringLiteral("The server compressed the download."));
+        fail(tr("The server compressed the download."));
         return false;
     }
     if (m_ranged && status == 206) {
@@ -170,7 +170,7 @@ bool RangedDownload::check(Lane *lane)
         const qint64 total = range.mid(slash + 1).toLongLong(&totalValid);
         if (!range.startsWith("bytes ") || dash < 0 || slash < dash || !firstValid || !totalValid || first != lane->next
             || total <= first) {
-            fail(QStringLiteral("The server sent the wrong part of the file."));
+            fail(tr("The server sent the wrong part of the file."));
             return false;
         }
         if (m_total < 0) {
@@ -182,14 +182,14 @@ bool RangedDownload::check(Lane *lane)
             return true;
         }
         if (total != m_total) {
-            fail(QStringLiteral("The file changed size during the download."));
+            fail(tr("The file changed size during the download."));
             return false;
         }
         lane->checked = true;
         return true;
     }
     if (status != 200) {
-        fail(QStringLiteral("HTTP %1").arg(status));
+        fail(tr("HTTP %1").arg(status));
         return false;
     }
     // The server ignored the range and is sending the whole file. That will
@@ -205,7 +205,7 @@ bool RangedDownload::check(Lane *lane)
         if (m_total < 0 && !setTotal(length.toLongLong()))
             return false;
         if (length.toLongLong() != m_total) {
-            fail(QStringLiteral("The server's file is not the expected size."));
+            fail(tr("The server’s file is not the expected size."));
             return false;
         }
     }
@@ -232,13 +232,13 @@ bool RangedDownload::drain(Lane *lane)
             // Past a split point belongs to the lane that took it over; past
             // the end of a plain download is a server sending too much.
             if (!m_ranged) {
-                fail(QStringLiteral("The server sent more than the file."));
+                fail(tr("The server sent more than the file."));
                 return false;
             }
             length = lane->end - lane->next;
         }
         if (!m_file.seek(lane->next) || m_file.write(bytes.constData(), length) != length) {
-            fail(QStringLiteral("The download could not be written."));
+            fail(tr("The download could not be written."));
             return false;
         }
         lane->next += length;
@@ -269,7 +269,7 @@ void RangedDownload::laneFinished(Lane *lane)
         return;
     const bool clean = valid && reply->error() == QNetworkReply::NoError;
     const auto delay = Http::retryDelay(reply, lane->retries);
-    const QString message = clean ? QStringLiteral("The download ended early.") : Http::failure(reply);
+    const QString message = clean ? tr("The download ended early.") : Http::failure(reply);
     disconnect(reply, nullptr, this, nullptr);
     reply->deleteLater();
     lane->reply = nullptr;
@@ -290,7 +290,7 @@ void RangedDownload::laneFinished(Lane *lane)
         if (!m_ranged) {
             // Without ranges there is no safe offset at which to resume.
             if (!m_file.resize(std::max<qint64>(0, m_total))) {
-                fail(QStringLiteral("The download could not be written."));
+                fail(tr("The download could not be written."));
                 return;
             }
             lane->next = 0;
@@ -364,12 +364,12 @@ void RangedDownload::restartWhole()
 bool RangedDownload::setTotal(qint64 total)
 {
     if (m_expected >= 0 && total != m_expected) {
-        fail(QStringLiteral("The server's file is not the expected size."));
+        fail(tr("The server’s file is not the expected size."));
         return false;
     }
     m_total = total;
     if (!m_file.resize(total)) {
-        fail(QStringLiteral("The download could not be written."));
+        fail(tr("The download could not be written."));
         return false;
     }
     return true;

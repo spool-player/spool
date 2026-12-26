@@ -12,8 +12,8 @@ FocusScope {
     property string textCommand: ""
     property string messageCommand: ""
     property string mirrorCommand: ""
-    property string instructions:
-        "These commands act on the selected device, not on this screen. Only commands advertised by that device are shown."
+    property string instructions: qsTr(
+                                      "These commands act on the selected device, not on this screen. Only commands advertised by that device are shown.")
     property var errorMessages: ({})
     property var controls: []
     property var capabilities: ({})
@@ -25,7 +25,7 @@ FocusScope {
     readonly property bool messageAvailable: capabilities.message === true
     function message(reason) {
         const code = String(reason && (reason.code || reason.message) || reason)
-        return errorMessages[code] || "Couldn't control this device. Check the connection and refresh."
+        return errorMessages[code] || qsTr("Couldn’t control this device. Check the connection and refresh.")
     }
     function refresh() {
         if (busy)
@@ -124,7 +124,7 @@ FocusScope {
             Layout.fillWidth: true
             visible: root.textAvailable || root.messageAvailable
             enabled: !root.busy
-            label: "Text for the device"
+            label: qsTr("Text for the device")
             KeyNavigation.up: list
             onAccepted: {
                 if (text.length <= 4096)
@@ -133,25 +133,25 @@ FocusScope {
         }
         ActionButton {
             visible: root.textAvailable
-            text: "Send text"
+            text: qsTr("Send text")
             enabled: !root.busy && field.text.length <= 4096
             onClicked: root.send(root.textCommand, field.text)
         }
         ActionButton {
             visible: root.messageAvailable
-            text: "Show message"
+            text: qsTr("Show message")
             enabled: !root.busy && field.text.length > 0 && field.text.length <= 4096
             onClicked: root.send(root.messageCommand, field.text)
         }
         ActionButton {
             visible: root.capabilities.mirror === true
-            text: "Show current item details on player"
+            text: qsTr("Show current item details on player")
             enabled: !root.busy
             onClicked: root.send(root.mirrorCommand)
         }
         ActionButton {
             id: refreshButton
-            text: root.busy ? "Working…" : "Refresh device controls"
+            text: root.busy ? qsTr("Working…") : qsTr("Refresh device controls")
             enabled: !root.busy
             onClicked: root.refresh()
         }

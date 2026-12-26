@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import "../theme"
 import "../primitives"
+import "../pages"
 
 FocusScope {
     id: root
@@ -183,30 +184,39 @@ FocusScope {
         button.clicked()
     }
     function describeList(label, values) {
-        return label + ":\n" + (values && values.length ? values.map(v => "• " + String(v)).join("\n") :
-                                                          "None declared") + "\n\n"
+        return label + ":\n" + (values && values.length ? values.map(v => "• " + String(v)).join("\n") : qsTr(
+                                                              "None declared")) + "\n\n"
     }
     function packageDescription() {
         const p = preview
-        const source = p.host ? "download from " + String(p.host) + (p.linkHost && p.linkHost !== p.host
-                                                                     ? ", through a link on " + String(p.linkHost) :
-                                                                       "") : "local file"
-        return "Provider: " + String(p.name || "") + "\nID: " + String(p.id || "") + "\nPublisher (not verified): " + String(
-                    p.publisher || "Not supplied") + "\nSource: " + source + " — unverified executable provider code"
-                + "\nInstalled source: " + String(p.installedProvenance || "Not installed") + "\nVersion: " + (
-                    p.isUpdate ? String(p.installedVersion) + " → " : "") + String(p.version || "") + "\n\n" + String(
-                    p.summary || "") + "\n\n" + describeList("Capabilities", p.capabilities) + describeList("Network origins",
-                                                                                                            p.origins)
-                + (p.unknownCapabilities && p.unknownCapabilities.length ? describeList(
-                                                                               "Asks for features this version of Spool does not have",
-                                                                               p.unknownCapabilities) : "")
-                + describeList("Added capabilities", p.addedCapabilities) + describeList("Removed capabilities",
-                                                                                         p.removedCapabilities)
-                + describeList("Added origins", p.addedOrigins) + describeList("Removed origins", p.removedOrigins)
-                + "SHA-256 (byte integrity only, not publisher authentication):\n" + String(p.sha256 || "") + "\n\n"
-                + String(p.warning
-                         || "Installing a provider runs code that may access accounts and credentials you approve. Active accounts may restart. Install only if you trust this exact file.")
-                + "\n\nInstallation approval does not approve sign-in, PIN access or network destinations."
+        const source = p.host ? (p.linkHost && p.linkHost !== p.host ? qsTr(
+                                                                           "download from %1, through a link on %2").arg(
+                                                                           String(p.host)).arg(String(p.linkHost)) :
+                                                                       qsTr("download from %1").arg(String(p.host))) :
+                                qsTr("local file")
+        const version = String(p.version || "")
+        // A text for each line: nothing the package says about itself may end up in the placeholder of another line.
+        return [qsTr("Provider: %1").arg(String(p.name || "")), qsTr("ID: %1").arg(String(p.id || "")), qsTr(
+                    "Publisher (not verified): %1").arg(String(p.publisher || qsTr("Not supplied"))), qsTr(
+                    "Source: %1 — unverified executable provider code").arg(source), qsTr("Installed source: %1").arg(
+                    String(p.installedProvenance || qsTr("Not installed"))), qsTr("Version: %1").arg(p.isUpdate ? String(
+                                                                                                                      p.installedVersion)
+                                                                                                                  + " → " + version :
+                                                                                                                  version), "",
+                String(p.summary || ""), "", ""].join("\n") + describeList(qsTr("Capabilities"), p.capabilities)
+                + describeList(qsTr("Network origins"), p.origins) + (p.unknownCapabilities
+                                                                      && p.unknownCapabilities.length ? describeList(
+                                                                                                            qsTr("Asks for features this version of Spool does not have"),
+                                                                                                            p.unknownCapabilities) :
+                                                                                                        "") + describeList(
+                    qsTr("Added capabilities"), p.addedCapabilities) + describeList(qsTr("Removed capabilities"),
+                                                                                    p.removedCapabilities)
+                + describeList(qsTr("Added origins"), p.addedOrigins) + describeList(qsTr("Removed origins"),
+                                                                                     p.removedOrigins) + qsTr(
+                    "SHA-256 (byte integrity only, not publisher authentication):") + "\n" + String(p.sha256 || "")
+                + "\n\n" + String(p.warning || qsTr(
+                                      "Installing a provider runs code that may access accounts and credentials you approve. Active accounts may restart. Install only if you trust this exact file."))
+                + "\n\n" + qsTr("Installation approval does not approve sign-in, PIN access or network destinations.")
     }
     onBlockedChanged: {
         if (!blocked) {
@@ -263,10 +273,10 @@ FocusScope {
     Loader {
         id: filePicker
         active: false
-        sourceComponent: FileDialog {
-            title: "Open files or Spool provider packages (.szo)"
+        sourceComponent: DesktopFileDialog {
+            title: qsTr("Open files or Spool provider packages (.szo)")
             fileMode: FileDialog.OpenFiles
-            nameFilters: ["All files (*)"]
+            nameFilters: [qsTr("All files (*)")]
             onAccepted: root.submitUrls(selectedFiles)
             onVisibleChanged: if (!visible)
                                   Qt.callLater(root.drain)
@@ -292,19 +302,19 @@ FocusScope {
             spacing: Metrics.scaled(12)
             AppText {
                 Layout.fillWidth: true
-                text: root.phase === "consent" ? (root.preview.isUpdate ? "Update provider?" : "Install provider?") :
-                                                 root.phase === "mixed" ? "Providers and media were dropped together" :
-                                                                          root.phase === "media" ? "Open local media" :
-                                                                                                   root.phase
-                                                                                                   === "error"
-                                                                                                   ? "Could not install provider" :
-                                                                                                     root.phase
-                                                                                                     === "installing"
-                                                                                                     ? "Installing provider…" :
-                                                                                                       root.phase
-                                                                                                       === "classifying"
-                                                                                                       ? "Checking files…" :
-                                                                                                         "Inspecting provider…"
+                text: root.phase === "consent" ? (root.preview.isUpdate ? qsTr("Update provider?") : qsTr(
+                                                                              "Install provider?")) : root.phase
+                                                 === "mixed" ? qsTr("Providers and media were dropped together") :
+                                                               root.phase === "media" ? qsTr("Open local media") :
+                                                                                        root.phase === "error" ? qsTr(
+                                                                                                                     "Could not install provider") :
+                                                                                                                 root.phase
+                                                                                                                 === "installing"
+                                                                                                                 ? qsTr("Installing provider…") :
+                                                                                                                   root.phase
+                                                                                                                   === "classifying"
+                                                                                                                   ? qsTr("Checking files…") :
+                                                                                                                     qsTr("Inspecting provider…")
                 textFormat: Text.PlainText
                 font.pixelSize: Metrics.titleSizePx
                 wrapMode: Text.Wrap
@@ -320,19 +330,26 @@ FocusScope {
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                     text: root.phase === "consent" ? root.packageDescription() : root.phase === "error"
-                                                     ? root.errorMessage : root.phase === "mixed"
-                                                       ? root.packages.length + " provider package(s), "
-                                                         + root.media.length
-                                                         + " media file(s). Choose one operation; nothing has been installed or played. Each provider is inspected and approved separately." :
-                                                         root.phase === "media" ? "Play " + root.media.length
-                                                                                  + " file(s) in their supplied order, or add them to the current local queue. Play now replaces the current playback. Playlist formats are handled by mpv. Mounted shares and UNC paths are preserved; availability and network protocol support depend on mpv."
-                                                                                  + (Player.localPlaylist ? "" :
-                                                                                                            "\n\nAdd to queue is available for local file sessions, not provider or group sessions.") :
-                                                                                  root.phase === "inspecting"
-                                                                                  ? "Reading the package without executing its JavaScript or QML. Cancel is the default." :
-                                                                                    root.phase === "classifying"
-                                                                                    ? "Checking package contents away from the interface thread. Nothing is installed or played until classification finishes." :
-                                                                                      "Installing the exact approved package. See installation progress."
+                                                     ? root.errorMessage : root.phase === "mixed" ? qsTr(
+                                                                                                        "%1, %2. Choose one operation; nothing has been installed or played. Each provider is inspected and approved separately.").arg(
+                                                                                                        qsTr("%n provider packages",
+                                                                                                             "", root.packages.length)).arg(
+                                                                                                        qsTr("%n media files",
+                                                                                                             "", root.media.length)) :
+                                                                                                    root.phase
+                                                                                                    === "media" ? qsTr(
+                                                                                                                      "Play %n files in their supplied order, or add them to the current local queue. Play now replaces the current playback. Playlist formats are handled by mpv. Mounted shares and UNC paths are preserved; availability and network protocol support depend on mpv.",
+                                                                                                                      "", root.media.length)
+                                                                                                                  + (Player.localPlaylist
+                                                                                                                     ? "" : "\n\n"
+                                                                                                                       + qsTr("Add to queue is available for local file sessions, not provider or group sessions.")) :
+                                                                                                                  root.phase
+                                                                                                                  === "inspecting"
+                                                                                                                  ? qsTr("Reading the package without executing its JavaScript or QML. Cancel is the default.") :
+                                                                                                                    root.phase
+                                                                                                                    === "classifying"
+                                                                                                                    ? qsTr("Checking package contents away from the interface thread. Nothing is installed or played until classification finishes.") :
+                                                                                                                      qsTr("Installing the exact approved package. See installation progress.")
                     font.pixelSize: Metrics.bodySizePx
                 }
             }
@@ -342,38 +359,38 @@ FocusScope {
                 spacing: Metrics.scaled(8)
                 ActionButton {
                     id: cancelButton
-                    text: "Cancel"
+                    text: qsTr("Cancel")
                     enabled: root.phase !== "installing"
                     onClicked: root.finish()
                 }
                 ActionButton {
                     id: inspectButton
-                    text: "Inspect providers"
+                    text: qsTr("Inspect providers")
                     visible: root.phase === "mixed"
                     onClicked: root.inspectNext()
                 }
                 ActionButton {
                     id: playButton
-                    text: "Play now"
+                    text: qsTr("Play now")
                     visible: root.phase === "mixed" || root.phase === "media"
                     onClicked: root.playFiles(false)
                 }
                 ActionButton {
                     id: appendButton
-                    text: "Add to queue"
+                    text: qsTr("Add to queue")
                     visible: root.phase === "mixed" || root.phase === "media"
                     enabled: Player.localPlaylist
                     onClicked: root.playFiles(true)
                 }
                 ActionButton {
                     id: installButton
-                    text: root.preview.isUpdate ? "Trust and update" : "Trust and install"
+                    text: root.preview.isUpdate ? qsTr("Trust and update") : qsTr("Trust and install")
                     visible: root.phase === "consent"
                     onClicked: root.install()
                 }
                 ActionButton {
                     id: nextButton
-                    text: "Skip this package"
+                    text: qsTr("Skip this package")
                     visible: root.phase === "error" && root.packages.length > 1
                     onClicked: {
                         root.packages = root.packages.slice(1)

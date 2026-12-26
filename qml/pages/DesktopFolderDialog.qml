@@ -1,9 +1,10 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Dialogs
 
 Item {
     id: root
-    property string title: "Choose custom mpv directory"
+    property string title: qsTr("Choose custom mpv directory")
     property bool useSystemDialog: Qt.platform.os !== "osx" || Settings.values["appearance/systemFileDialogs"] !== false
 
     signal folderSelected(url folder)
@@ -29,8 +30,17 @@ Item {
         active: false
         sourceComponent: FolderDialog {
             title: root.title
+            // As in DesktopFileDialog.
+            popupType: Popup.Item
             onAccepted: root.folderSelected(selectedFolder)
             onRejected: root.dismissed()
         }
+    }
+
+    Shortcut {
+        sequences: ["Back"]
+        context: Qt.ApplicationShortcut
+        enabled: Boolean(picker.item && picker.item.visible)
+        onActivated: picker.item.reject()
     }
 }

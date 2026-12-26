@@ -26,7 +26,7 @@ FocusScope {
     property bool enabledRow: true
     property bool reserveWhenEmpty: false
     property bool loading: false
-    property string emptyText: "Loading..."
+    property string emptyText: qsTr("Loading…")
     property bool atomicPopulate: false
     property string itemContextSource: ""
     property string itemContextReturnRoute: ""
@@ -40,7 +40,10 @@ FocusScope {
     property var headerAction: null
     property string headerActionText: ""
     property string headerActionIcon: "visibility"
+    readonly property bool retrying: loading && count === 0 && hasHeaderAction
     readonly property bool hasHeaderAction: typeof headerAction === "function"
+    property var trailingAction: null
+    readonly property bool hasTrailingAction: typeof trailingAction === "function"
     // Extra entries for each card's item menu: [{ icon, label, run }].
     property var itemContextActions: null
     property var contextMenu: null
@@ -59,12 +62,14 @@ FocusScope {
     readonly property bool delegatesPresented: presentation.delegatesReady
 
     readonly property int count: modelCount()
+    readonly property int maxIndex: count > 0 ? count - 1 + (hasTrailingAction ? 1 : 0) : -1
+    readonly property bool trailingFocused: hasTrailingAction && count > 0 && currentIndex === count
     readonly property bool rowVisible: enabledRow && (count > 0 || reserveWhenEmpty)
     readonly property bool posterCard: cardKind === "poster" || cardKind === "person"
     readonly property bool squareCard: cardKind === "square"
     readonly property real cardAspect: squareCard ? 1 : posterCard ? 1.5 : 9 / 16
-    readonly property int headerHeight: Math.max(moveMode || hasHeaderAction ? Metrics.touchTargetPx : 0, Metrics.scaled(
-                                                     44))
+    readonly property int headerHeight: Math.max(moveMode || (hasHeaderAction && !retrying) ? Metrics.touchTargetPx : 0,
+                                                 Metrics.scaled(44))
     readonly property int cardHeight: Math.round(cardWidth * cardAspect + Metrics.scaled(60))
     readonly property int focusPadding: Math.max(2, Metrics.scaled(2))
     readonly property int pageStep: Math.max(1, Math.floor((listView.width + cardGap) / (cardWidth + cardGap)))
@@ -131,8 +136,10 @@ FocusScope {
             Qt.callLater(resetPresentation)
     }
     onCountChanged: {
+        if (count > 0 && headerButton.activeFocus)
+            focusList()
         if (!publishingMove) {
-            currentIndex = count > 0 ? Math.max(0, Math.min(currentIndex, count - 1)) : -1
+            currentIndex = count > 0 ? Math.max(0, Math.min(currentIndex, maxIndex)) : -1
             if (moveMode || dragActive)
                 finishMove()
         }
@@ -141,6 +148,10 @@ FocusScope {
         Qt.callLater(syncViewCurrentIndex)
         if (!publishingMove)
             Qt.callLater(resetPresentation)
+    }
+    onHasTrailingActionChanged: {
+        currentIndex = count > 0 ? Math.max(0, Math.min(currentIndex, maxIndex)) : -1
+        Qt.callLater(syncViewCurrentIndex)
     }
     onCurrentIndexChanged: syncViewCurrentIndex()
     onReorderEnabledChanged: if (!reorderEnabled && (moveMode || dragActive))
@@ -152,6 +163,11 @@ FocusScope {
     // the next property change. One-way imperative sync, re-asserted at every
     // interaction point, keeps the highlight truthful.
     function syncViewCurrentIndex() {
+        if (trailingFocused) {
+            listView.currentIndex = -1
+            listView.positionViewAtEnd()
+            return
+        }
         const target = count > 0 ? Math.max(0, Math.min(currentIndex, count - 1)) : -1
         if (listView.currentIndex !== target)
             listView.currentIndex = target
@@ -170,7 +186,7 @@ FocusScope {
             listView.model = root.model
             if (!root.publishingMove) {
                 root.finishMove()
-                root.currentIndex = root.count > 0 ? Math.max(0, Math.min(root.currentIndex, root.count - 1)) : -1
+                root.currentIndex = root.count > 0 ? Math.max(0, Math.min(root.currentIndex, root.maxIndex)) : -1
             }
             Qt.callLater(root.syncViewCurrentIndex)
         }
@@ -190,7 +206,7 @@ FocusScope {
                 InputKeys.focus(headerButton)
             return hasHeaderAction
         }
-        currentIndex = Math.max(0, Math.min(currentIndex, count - 1))
+        currentIndex = Math.max(0, Math.min(currentIndex, maxIndex))
         syncViewCurrentIndex()
         InputKeys.focus(listView)
         return true
@@ -207,7 +223,7 @@ FocusScope {
         for (let index = 0; index < carouselButtons.children.length; ++index)
             if (carouselButtons.children[index].activeFocus)
                 return true
-        return InputKeys.selectionVisiblyUsable(listView, outerViewport)
+        return InputKeys.selectionVisiblyUsable(listView, outerViewport, trailingFocused ? listView.footerItem : null)
     }
 
     function focusIndexWithoutScrolling(index) {
@@ -228,13 +244,13 @@ FocusScope {
     }
 
     function currentCard() {
-        return listView.currentItem
+        return trailingFocused ? listView.footerItem : listView.currentItem
     }
 
     function moveBy(delta) {
         if (count <= 0)
             return false
-        currentIndex = Math.max(0, Math.min(count - 1, currentIndex + delta))
+        currentIndex = Math.max(0, Math.min(maxIndex, currentIndex + delta))
         // Covers the clamped no-op case too (already at an edge): the view
         // may still be showing a stale highlight that needs re-asserting.
         syncViewCurrentIndex()
@@ -277,6 +293,11 @@ FocusScope {
         }
         if (moveMode) {
             finishMove()
+            return
+        }
+        if (hasTrailingAction && index === count) {
+            currentIndex = index
+            trailingAction()
             return
         }
         if (index < 0 || index >= count)
@@ -468,7 +489,8 @@ FocusScope {
             }
             readonly property bool libraryCard: root.cardKind === "library"
             readonly property bool personCard: root.cardKind === "person"
-            readonly property var badge: root.cardBadge ? root.cardBadge(cardData || ({})) : null
+            readonly property var badge: root.cardBadge ? root.cardBadge(libraryCard ? (cardData || ({})) : (cardItem || (
+                                                                                                                 {}))) : null
 
             // The same ordering hazard as cardItem: a binding below can run
             // before cardData's does, while it is still null. Reading a role
@@ -513,13 +535,15 @@ FocusScope {
     SectionHeader {
         id: rowHeader
         anchors.left: parent.left
-        anchors.right: moveButtons.visible ? moveButtons.left : headerButton.visible ? headerButton.left : carouselButtons.visible
-                                                                                       ? carouselButtons.left :
-                                                                                         parent.right
+        anchors.right: moveButtons.visible ? moveButtons.left : headerButton.visible && !root.retrying ? headerButton.left :
+                                                                                                         carouselButtons.visible
+                                                                                                         ? carouselButtons.left :
+                                                                                                           parent.right
 
         anchors.top: parent.top
         height: root.headerHeight
-        title: root.moveMode ? Metrics.coarsePointer ? "Move" : "Move · Left/Right · OK or Back to finish" : root.title
+        title: root.moveMode ? Metrics.coarsePointer ? qsTr("Move") : qsTr("Move · Left/Right · OK or Back to finish") :
+                                                       root.title
         badgeIcon: root.headerBadge ? root.headerBadge.iconUrl : ""
         badgeText: root.headerBadge ? String(root.headerBadge.text || "") : ""
     }
@@ -527,9 +551,11 @@ FocusScope {
     ActionButton {
         id: headerButton
         objectName: "showHiddenLibrariesButton"
-        anchors.top: parent.top
-        anchors.right: carouselButtons.visible ? carouselButtons.left : parent.right
-        height: root.headerHeight
+        anchors.top: root.retrying ? rowHeader.bottom : parent.top
+        anchors.right: root.retrying ? undefined : carouselButtons.visible ? carouselButtons.left : parent.right
+        anchors.left: root.retrying ? parent.left : undefined
+        width: Math.min(implicitWidth, root.width)
+        height: Math.max(Metrics.touchTargetPx, root.headerHeight)
         visible: root.hasHeaderAction && !root.moveMode
         text: root.headerActionText
         iconName: root.headerActionIcon
@@ -549,14 +575,14 @@ FocusScope {
         height: root.headerHeight
         spacing: Metrics.scaled(4)
         // A finger pages by swiping, and a phone needs the width for the title.
-        visible: !root.moveMode && !Metrics.mobileLayout && root.count > root.pageStep
+        visible: !root.moveMode && !Metrics.mobileLayout && root.maxIndex >= root.pageStep
 
         IconButton {
             width: root.headerHeight
             height: width
             iconName: "chevron_left"
             chromeless: true
-            accessibleName: "Scroll " + root.title + " left"
+            accessibleName: qsTr("Scroll %1 left").arg(root.title)
             enabled: root.currentIndex > 0
             opacity: enabled ? 1 : 0.35
             onClicked: root.pageBy(-1)
@@ -567,8 +593,8 @@ FocusScope {
             height: width
             iconName: "chevron_right"
             chromeless: true
-            accessibleName: "Scroll " + root.title + " right"
-            enabled: root.currentIndex < root.count - 1
+            accessibleName: qsTr("Scroll %1 right").arg(root.title)
+            enabled: root.currentIndex < root.maxIndex
             opacity: enabled ? 1 : 0.35
             onClicked: root.pageBy(1)
         }
@@ -585,7 +611,7 @@ FocusScope {
             width: root.headerHeight
             height: width
             iconName: "chevron_left"
-            accessibleName: "Move selected library left"
+            accessibleName: qsTr("Move selected library left")
             focusOnClick: false
             Accessible.role: Accessible.Button
             Accessible.name: accessibleName
@@ -600,7 +626,7 @@ FocusScope {
             width: root.headerHeight
             height: width
             iconName: "chevron_right"
-            accessibleName: "Move selected library right"
+            accessibleName: qsTr("Move selected library right")
             focusOnClick: false
             enabled: root.currentIndex < root.count - 1
             Accessible.role: Accessible.Button
@@ -614,10 +640,10 @@ FocusScope {
         ActionButton {
             width: implicitWidth
             height: root.headerHeight
-            text: "Done"
+            text: qsTr("Done")
             iconName: "check"
             Accessible.role: Accessible.Button
-            Accessible.name: "Done moving " + root.title
+            Accessible.name: qsTr("Done moving %1").arg(root.title)
             Accessible.onPressAction: {
                 root.finishMove()
                 root.focusList()
@@ -672,6 +698,7 @@ FocusScope {
         reuseItems: true
         // Assigned by bindModel(), never bound: see boundModelKind.
         delegate: cardDelegate
+        footer: root.hasTrailingAction && root.count > 0 ? trailingCardComponent : null
 
         // Removing cards must not leave the row a stale pending card.
         PendingRowGuard {}
@@ -871,6 +898,64 @@ FocusScope {
                 preferEpisodeTitle: root.preferEpisodeTitle
                 moving: true
                 opacity: 0.9
+            }
+        }
+    }
+
+    Component {
+        id: trailingCardComponent
+
+        Item {
+            id: trailingSlot
+            objectName: "mediaRowSeeAllCard"
+            width: root.cardWidth + root.cardGap
+            height: listView.height
+            readonly property bool cardFocused: root.keyboardFocusActive && root.focusVisible && listView.activeFocus
+                                                && root.trailingFocused
+            readonly property real focusOutlineHeight: cardBox.height
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("See all %1").arg(root.title)
+            Accessible.onPressAction: if (root.hasTrailingAction)
+                                          root.trailingAction()
+
+            Rectangle {
+                id: cardBox
+                x: root.cardGap
+                width: root.cardWidth
+                height: Math.round(root.cardWidth * root.cardAspect)
+                radius: Theme.radiusMedium
+                color: trailingSlot.cardFocused ? Theme.focusedFill : Theme.bgRaised
+                border.width: trailingSlot.cardFocused ? Theme.focusBorderWidth : 1
+                border.color: trailingSlot.cardFocused ? Theme.accent : Theme.border
+                opacity: footerTap.showPressed && Metrics.coarsePointer ? 0.65 : 1
+                TouchTapHandler {
+                    id: footerTap
+                    onActivated: {
+                        root.pointerSelected()
+                        root.activateIndex(root.count)
+                    }
+                }
+
+                Column {
+                    anchors.centerIn: parent
+                    width: parent.width - Metrics.scaled(16)
+                    spacing: Metrics.scaled(8)
+                    MaterialIcon {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        name: "arrow_forward"
+                        iconSize: Metrics.scaled(32)
+                        iconColor: trailingSlot.cardFocused ? Theme.accent : Theme.textPrimary
+                    }
+                    AppText {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        text: qsTr("See all")
+                        font.pixelSize: Metrics.bodySizePx
+                        font.weight: Font.DemiBold
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                }
             }
         }
     }

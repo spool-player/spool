@@ -91,6 +91,8 @@ public:
     void playDelivered(const QString& itemId, quint64 reportId);
     // No play or edit of this item is still on its way from here.
     bool mayWritePlay(const QString& itemId) const;
+    // Manual edits must follow an in-flight batch of dated plays.
+    void holdPlayWrite(const QString& itemId, bool hold);
     // Sends a play its source missed. Edits made meanwhile follow it. Canceled
     // when the write is dropped.
     QFuture<void> writePlay(const PastPlay& play);
@@ -181,6 +183,7 @@ private:
     QHash<QString, PendingPlaybackWatched> m_pendingPlaybackWatched;
     // Manual writes serialize per item and publish only after server success.
     QHash<QString, ItemWrites> m_pendingWrites;
+    QSet<QString> m_datedWrites;
     // Held or hidden.
     QSet<QString> m_awayAccounts;
     quint64 m_attempt = 0;

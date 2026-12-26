@@ -13,7 +13,7 @@ FocusScope {
     readonly property int contentMargin: Metrics.pageMarginPx
     readonly property var components: [
         {
-            "name": "This application",
+            "name": qsTr("This application"),
             "license": "MPL-2.0",
             "source": "github.com/spool-player/spool"
         },
@@ -80,7 +80,6 @@ FocusScope {
     ]
 
     focus: true
-    Component.onCompleted: InputKeys.focus(root)
 
     function scrollBy(delta) {
         const maximum = Math.max(0, noticesFlick.contentHeight - noticesFlick.height)
@@ -146,14 +145,14 @@ FocusScope {
 
             AppText {
                 Layout.fillWidth: true
-                text: "Open-source notices"
+                text: qsTr("Open-source notices")
                 font.pixelSize: Metrics.titleSizePx + Metrics.scaled(8)
                 font.weight: Font.DemiBold
             }
 
             SectionHeader {
                 Layout.fillWidth: true
-                title: "Acknowledgements"
+                title: qsTr("Acknowledgements")
             }
 
             Surface {
@@ -170,14 +169,15 @@ FocusScope {
 
                     AppText {
                         Layout.fillWidth: true
-                        text: "Kodi developers"
+                        text: qsTr("Kodi developers")
                         font.pixelSize: Metrics.bodySizePx + Metrics.scaled(3)
                         font.weight: Font.DemiBold
                     }
 
                     AppText {
                         Layout.fillWidth: true
-                        text: "Their Starfish implementation both showed me this was possible and made it much easier."
+                        text: qsTr(
+                                  "Their Starfish implementation both showed me this was possible and made it much easier.")
                         color: Theme.textSecondary
                         font.pixelSize: Metrics.bodySizePx
                         wrapMode: Text.Wrap
@@ -185,14 +185,15 @@ FocusScope {
 
                     AppText {
                         Layout.fillWidth: true
-                        text: "mpv developers"
+                        text: qsTr("mpv developers")
                         font.pixelSize: Metrics.bodySizePx + Metrics.scaled(3)
                         font.weight: Font.DemiBold
                     }
 
                     AppText {
                         Layout.fillWidth: true
-                        text: "Thank you for making a player so fast and extensible it seems almost divinely created."
+                        text: qsTr(
+                                  "Thank you for making a player so fast and extensible it seems almost divinely created.")
                         color: Theme.textSecondary
                         font.pixelSize: Metrics.bodySizePx
                         wrapMode: Text.Wrap
@@ -200,14 +201,15 @@ FocusScope {
 
                     AppText {
                         Layout.fillWidth: true
-                        text: "Jellyfin developers"
+                        text: qsTr("Jellyfin developers")
                         font.pixelSize: Metrics.bodySizePx + Metrics.scaled(3)
                         font.weight: Font.DemiBold
                     }
 
                     AppText {
                         Layout.fillWidth: true
-                        text: "Thank you for the server, APIs, documentation, and wider free-software media ecosystem."
+                        text: qsTr(
+                                  "Thank you for the server, APIs, documentation, and wider free-software media ecosystem.")
                         color: Theme.textSecondary
                         font.pixelSize: Metrics.bodySizePx
                         wrapMode: Text.Wrap
@@ -215,14 +217,14 @@ FocusScope {
 
                     AppText {
                         Layout.fillWidth: true
-                        text: "Qt developers"
+                        text: qsTr("Qt developers")
                         font.pixelSize: Metrics.bodySizePx + Metrics.scaled(3)
                         font.weight: Font.DemiBold
                     }
 
                     AppText {
                         Layout.fillWidth: true
-                        text: "Thank you for the application and user-interface toolkit."
+                        text: qsTr("Thank you for the application and user-interface toolkit.")
                         color: Theme.textSecondary
                         font.pixelSize: Metrics.bodySizePx
                         wrapMode: Text.Wrap
@@ -232,12 +234,13 @@ FocusScope {
 
             SectionHeader {
                 Layout.fillWidth: true
-                title: "License and corresponding source"
+                title: qsTr("Licence and corresponding source")
             }
 
             AppText {
                 Layout.fillWidth: true
-                text: "This application is free software licensed under MPL-2.0. Corresponding source is available at github.com/spool-player/spool. The modified mpv source is available at github.com/spool-player/mpv."
+                text: qsTr(
+                          "This application is free software licensed under MPL-2.0. Corresponding source is available at github.com/spool-player/spool. The modified mpv source is available at github.com/spool-player/mpv.")
                 color: Theme.textSecondary
                 font.pixelSize: Metrics.bodySizePx
                 wrapMode: Text.Wrap
@@ -291,7 +294,8 @@ FocusScope {
             AppText {
                 Layout.fillWidth: true
                 Layout.bottomMargin: root.contentMargin
-                text: "The exact runtime set varies by platform and build configuration. Copyright remains with each project's authors and contributors. Project names are used only for attribution and do not imply endorsement."
+                text: qsTr(
+                          "The exact runtime set varies by platform and build configuration. Copyright remains with each project’s authors and contributors. Project names are used only for attribution and do not imply endorsement.")
                 color: Theme.textMuted
                 font.pixelSize: Metrics.metaSizePx + Metrics.scaled(2)
                 wrapMode: Text.Wrap

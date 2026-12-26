@@ -174,6 +174,9 @@ TestCase {
         function setFavorite(itemId, value) {
             testCase.stateWrites.push(["favorite", itemId, value])
         }
+        function clearProgress(itemId, covered) {
+            testCase.stateWrites.push(["clear", itemId, covered || []])
+        }
         function setPlayed(itemId, value) {
             testCase.stateWrites.push(["played", itemId, value])
         }
@@ -373,6 +376,46 @@ TestCase {
         return page
     }
 
+    function test_noWatchMarks_data() {
+        return [
+                    {
+                        tag: "Playlist"
+                    },
+                    {
+                        tag: "Person"
+                    }
+                ]
+    }
+
+    function test_noWatchMarks(data) {
+        openDetails({
+                        movieId: "entry",
+                        itemType: data.tag,
+                        title: data.tag
+                    })
+        verify(!page.canMarkWatched)
+        page.toggleOverflow()
+        tryCompare(page, "focusZone", "overflow")
+        verify(!page.overflowOptions().some(option => option.label.startsWith("Mark ")))
+    }
+
+    function test_progressMenu() {
+        openDetails({
+                        "movieId": "film",
+                        "itemType": "Movie",
+                        "title": "Film",
+                        "resumeTicks": 1200000000
+                    })
+        page.toggleOverflow()
+        tryCompare(page, "focusZone", "overflow")
+        const options = page.overflowOptions()
+        compare(options.slice(0, 2).map(option => option.label), ["Mark watched", "Clear progress"])
+        page.focusOverflow(1)
+        page.activate()
+        compare(stateWrites, [["clear", "film", []]])
+        verify(!page.overflowOpen)
+    }
+
     function test_actionsFollowTheItem() {
         const film = values => Object.assign({
                                                  "movieId": "film",
@@ -383,7 +426,7 @@ TestCase {
                                              }, values)
         const offers = (played, favorite, message) => {
             stateWrites = []
-            page.togglePlayed()
+            findChild(page, "detailPlayedAction").activated()
             page.toggleFavorite()
             compare(stateWrites, [["played", "film", !played], ["favorite", "film", !favorite]], message)
             compare(findChild(page, "detailPlayedAction").label, played ? "Mark unwatched" : "Mark watched")
@@ -476,6 +519,29 @@ TestCase {
         const bar = findChild(page, "detailTechnicalBar")
         verify(bar)
         compare(bar.visible, data.shown)
+    }
+
+    // Pinned over a touch screen it cut the names of the cast in half.
+    function test_technicalDetailsScrollOnAHandset() {
+        ThemeModule.Metrics.mobileLayout = true
+        content.detailInfo = {
+            "resolution": "4K UHD",
+            "videoCodec": "HEVC"
+        }
+        openDetails({
+                        "movieId": "film",
+                        "itemType": "Movie",
+                        "title": "Film",
+                        "playable": true
+                    }, 412, 915)
+        const bar = findChild(page, "detailTechnicalBar")
+        tryVerify(() => bar.visible && bar.width > 0)
+        const flick = findChild(page, "detailHeroCopy").parent.parent.parent.parent
+        verify(flick.contentY !== undefined)
+        const top = bar.mapToItem(page, 0, 0).y
+        flick.contentHeight = flick.height + 200
+        flick.contentY = 60
+        tryVerify(() => Math.round(top - bar.mapToItem(page, 0, 0).y) === 60)
     }
 
     function test_oneCopyInAPlaylistIsNotTakenForAnother() {

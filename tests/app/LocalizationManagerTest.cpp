@@ -1,4 +1,5 @@
 #include "app/LocalizationManager.h"
+#include "app/SettingsSchema.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -58,6 +59,87 @@ void shippedCatalogsLoad()
         require(translator.translate("PlayerSeekBar", "Ends at %1") == QLatin1String("Ends at %1"),
             "current QML translation or its placeholder is missing");
     }
+}
+
+void catalogsCountAndSpell()
+{
+    const struct {
+        const char *context;
+        const char *source;
+        const char *one;
+        const char *two;
+    } counts[] = {
+        { "SettingsPage", "%n downloads · Play downloads offline", "1 download · Play downloads offline",
+            "2 downloads · Play downloads offline" },
+        { "SettingsPage", "%n accounts", "1 account", "2 accounts" },
+        { "AddProviderPage", "%n accounts added · Add another", "1 account added · Add another",
+            "2 accounts added · Add another" },
+        { "SettingsSyncPage", "This removes %n chains from this device.", "This removes 1 chain from this device.",
+            "This removes 2 chains from this device." },
+        { "Spool::FilterCatalog", "Skipped %n catalog chains this version of Spool cannot use.",
+            "Skipped 1 catalog chain this version of Spool cannot use.",
+            "Skipped 2 catalog chains this version of Spool cannot use." },
+        { "Spool::SettingsSyncController",
+            "This account has no room for another device’s output chains (it keeps %n documents). They stay on this "
+            "device.",
+            "This account has no room for another device’s output chains (it keeps 1 document). They stay on this "
+            "device.",
+            "This account has no room for another device’s output chains (it keeps 2 documents). They stay on this "
+            "device." },
+        { "SourceActions", "Remove %1 and its %n profiles from Spool on this device? %2",
+            "Remove %1 and its 1 profile from Spool on this device? %2",
+            "Remove %1 and its 2 profiles from Spool on this device? %2" },
+        { "SourceActions", "Remove %1 and its %n accounts from Spool on this device? %2",
+            "Remove %1 and its 1 account from Spool on this device? %2",
+            "Remove %1 and its 2 accounts from Spool on this device? %2" },
+        { "SourceActions", "Remove %1 from Spool on this device? This signs out %n accounts. %2",
+            "Remove %1 from Spool on this device? This signs out 1 account. %2",
+            "Remove %1 from Spool on this device? This signs out 2 accounts. %2" },
+        { "GroupMenu", "%n people", "1 person", "2 people" },
+        { "Spool::PlayQueueOutlineModel", "%n earlier episodes", "1 earlier episode", "2 earlier episodes" },
+        { "Spool::PlayQueueOutlineModel", "%n more episodes", "1 more episode", "2 more episodes" },
+    };
+    LocalizationManager manager;
+    for (const QString& tag : manager.availableLocales()) {
+        if (tag == QLatin1String("system"))
+            continue;
+        manager.setLocale(tag);
+        for (const auto& row : counts) {
+            require(QCoreApplication::translate(row.context, row.source, nullptr, 1) == QString::fromUtf8(row.one)
+                    && QCoreApplication::translate(row.context, row.source, nullptr, 2) == QString::fromUtf8(row.two),
+                "a count is missing its singular or plural form");
+        }
+        const bool us = tag == QLatin1String("en-US");
+        require(Spool::settingText("Accent colour") == QLatin1String(us ? "Accent color" : "Accent colour")
+                && QCoreApplication::translate("ItemContextMenu", "Add favourite")
+                    == QLatin1String(us ? "Add favorite" : "Add favourite")
+                && QCoreApplication::translate("Spool::ProviderStore", "Provider inspection cancelled")
+                    == QLatin1String(us ? "Provider inspection canceled" : "Provider inspection cancelled")
+                && QCoreApplication::translate("ProviderActionPicker", "Cancelling keeps your current account active.")
+                    == QLatin1String(us ? "Canceling keeps your current account active."
+                                        : "Cancelling keeps your current account active."),
+            "a build mixes British and American spelling");
+        for (const auto& spec : Spool::settingSpecs()) {
+            const QString title = Spool::settingText(spec.title);
+            require(!title.contains(QLatin1String(us ? "colour" : "color"), Qt::CaseInsensitive),
+                "a setting is spelt for another country");
+        }
+    }
+}
+
+void unnamedSystemLanguage()
+{
+    LocalizationManager manager;
+    const QLocale::Language language = QLocale::system().language();
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    require(language == QLocale::C, "the test did not get the C locale it asked for");
+#endif
+    const QString label = manager.displayNameFor(QStringLiteral("system"));
+    if (language == QLocale::C || language == QLocale::AnyLanguage)
+        require(label == QLatin1String("System default"), "the C locale was shown as a language");
+    else
+        require(label == QStringLiteral("System (%1)").arg(QLocale::languageToString(language)),
+            "the system language is not named");
 }
 
 void localeTagsNormalize()
@@ -166,6 +248,8 @@ void switchingSignalsAndLifetime()
 
 SPOOL_TEST_MAIN("localization-manager")
 {
+    // Read once, before the application: a system that names no language.
+    qputenv("LC_ALL", "C.UTF-8");
     QCoreApplication app(argc, argv);
     QTemporaryDir directory;
     require(directory.isValid(), "temporary settings directory was not created");
@@ -175,6 +259,8 @@ SPOOL_TEST_MAIN("localization-manager")
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
     QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, directory.path());
     shippedCatalogsLoad();
+    catalogsCountAndSpell();
+    unnamedSystemLanguage();
     localeTagsNormalize();
     persistedAndSystemLocalesResolve();
     switchingSignalsAndLifetime();

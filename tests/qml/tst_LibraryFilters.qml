@@ -67,6 +67,92 @@ TestCase {
         return page
     }
 
+    function test_selectedRowStaysInView() {
+        const page = openPagedList(200, 199)
+        const grid = findChild(page, "libraryResultsGrid")
+        grid.currentIndex = 40
+        const button = findChild(page, "libraryViewButton")
+        const rowVisible = () => {
+            verify(waitForPolish(grid.Window.window))
+            tryCompare(grid, "geometryAnchorIndex", -1)
+            verify(waitForPolish(grid.Window.window))
+            compare(grid.currentIndex, 40)
+            const row = grid.currentItem
+            verify(row && row.item.title === "Movie 40")
+            return row.y >= grid.contentY - 1 && row.y + row.height <= grid.contentY + grid.height + 1
+        }
+        page.listMode = true
+        verify(waitForPolish(grid.Window.window))
+        tryCompare(grid, "geometryAnchorIndex", -1)
+        grid.ensureCurrentVisible()
+        verify(rowVisible())
+        const results = []
+        for (const list of [false, true]) {
+            button.forceActiveFocus()
+            keyClick(Qt.Key_Return)
+            compare(page.listMode, list)
+            results.push(rowVisible())
+        }
+        compare(results, [true, true])
+    }
+
+    // A finger or a wheel scrolls away from the selection without moving it.
+    function test_viewSwitchKeepsRowsScrolledTo() {
+        const page = openPagedList(200, 199)
+        const grid = findChild(page, "libraryResultsGrid")
+        grid.currentIndex = 0
+        verify(waitForPolish(grid.Window.window))
+        for (const list of [true, false]) {
+            grid.positionViewAtIndex(150, GridView.Beginning)
+            page.beginPointerNavigation(null)
+            const top = grid.topLeftVisibleIndex()
+            verify(top > 100)
+            page.toggleViewMode()
+            compare(page.listMode, list)
+            verify(waitForPolish(grid.Window.window))
+            tryCompare(grid, "geometryAnchorIndex", -1)
+            verify(waitForPolish(grid.Window.window))
+            const row = grid.itemAtIndex(top)
+            verify(row && row.y + row.height > grid.contentY && row.y < grid.contentY + grid.height, "row " + top
+                   + " left the view")
+            compare(grid.currentIndex, 0)
+        }
+    }
+
+    function test_selectedRowStaysInViewWhenResizedToo() {
+        const page = openPagedList(200, 199)
+        const grid = findChild(page, "libraryResultsGrid")
+        grid.currentIndex = 40
+        verify(waitForPolish(grid.Window.window))
+        grid.ensureCurrentVisible()
+        for (const size of [[560, 640], [960, 400], [400, 640], [960, 640]]) {
+            page.toggleViewMode()
+            page.width = size[0]
+            page.height = size[1]
+            verify(waitForPolish(grid.Window.window))
+            tryCompare(grid, "geometryAnchorIndex", -1)
+            verify(waitForPolish(grid.Window.window))
+            const row = grid.currentItem
+            verify(row && row.y >= grid.contentY - 1 && row.y + row.height <= grid.contentY + grid.height + 1, size
+                   + " hid row 40")
+        }
+    }
+
+    function test_headerSpinnerScalesWithText() {
+        const page = openPagedList(50, 0)
+        const spinner = findChild(page, "libraryHeaderSpinner")
+        verify(spinner)
+        const zoom = ThemeModule.Metrics.zoomPercent
+        try {
+            ThemeModule.Metrics.zoomPercent = 180
+            verify(waitForPolish(page.Window.window))
+            compare(spinner.width, ThemeModule.Metrics.scaled(28))
+            compare(spinner.height, spinner.width)
+        } finally {
+            ThemeModule.Metrics.zoomPercent = zoom
+        }
+    }
+
     function test_returnsToARowOnALaterPage_data() {
         return [
                     {
@@ -500,8 +586,9 @@ TestCase {
         verify(errorBox && retryBtn && emptyText)
         verify(errorBox.visible)
         verify(!emptyText.visible)
-        compare(errorBox.title, "Couldn't load this library")
+        compare(errorBox.title, "Couldn’t load this library")
         compare(errorBox.detail, "Spool could not complete this action. Try again.")
+        compare(page.loadErrorText, errorBox.detail)
         tryVerify(() => retryBtn.activeFocus)
 
         // Activating Try again requests a reload.
@@ -509,6 +596,7 @@ TestCase {
         compare(reloadSpy.count, 1)
         verify(!browse.loadFailed)
         verify(!errorBox.visible)
+        compare(page.loadErrorText, "")
     }
 
     function test_columnsStableAcrossFocusChipsAndKeyboard() {

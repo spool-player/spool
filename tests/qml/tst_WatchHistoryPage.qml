@@ -95,6 +95,7 @@ TestCase {
 
     function test_optionsBackAndRemove() {
         openFirstOptions()
+        compare(page.optionActions.slice(0, 2).map(o => o.label), ["Mark watched", "Clear progress"])
         keyClick(Qt.Key_Back)
         tryCompare(page, "modalVisible", false)
         tryCompare(control("historyList"), "activeFocus", true)
@@ -155,6 +156,11 @@ TestCase {
         tryCompare(control("historyList"), "count", 0)
         tryCompare(control("historyEmpty"), "visible", true)
         tryCompare(control("historyFilter0"), "activeFocus", true)
+        // Nothing is left to clear, so the button is dimmed and passed over.
+        verify(!control("clearHistory").enabled)
+        compare(control("clearHistory").iconColor, Theme.textDisabled)
+        keyClick(Qt.Key_Up)
+        tryCompare(control("pageBack"), "activeFocus", true)
         keyClick(Qt.Key_Up)
         compare(navigationRequests, 1)
         compare(played.length, 0)

@@ -1,5 +1,7 @@
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "app/ArtworkService.h"
+#include "app/BrowseSessionController.h"
 #include "app/DisplayFormat.h"
 #include "app/PendingRowGuard.h"
 #include "app/SearchController.h"
@@ -229,7 +231,7 @@ public:
     {
         return QStringLiteral("Living Room");
     }
-    QCoro::Task<void> searchProgressively(QString query, int limit, SearchUpdate update, bool) override
+    QCoro::Task<void> searchProgressively(QString query, int limit, SearchUpdate update, bool, QString) override
     {
         Results result;
         result.value = co_await searchItems(query, limit);
@@ -304,7 +306,29 @@ public:
             m_picture->add("Jo", "Living Room", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
         if (state == "limit" || state == "clipped")
             m_picture->add("Alex", "Study", { { "searchItems", SpoolTests::SearchFixture::crowded() } });
+        if (state == "seeAll")
+            m_picture->add("Alex", "Study",
+                { { "searchItems", SpoolTests::SearchFixture::crowded() }, { "searchItemTypes", true } });
         install("Search", &m_picture->search);
+    }
+    Q_INVOKABLE void addOfflineSearchAccount()
+    {
+        m_picture->add("Pat", "Kitchen",
+            { { "searchItemTypes", true },
+                { "searchItems",
+                    QVariantList {
+                        QVariantMap { { "type", "Episode" }, { "id", "last" }, { "title", "Pilot 201" } } } },
+                { "searchFailures", QVariantMap { { "episodes", "offline" } } } });
+    }
+    Q_INVOKABLE void installSearchGrid(QObject *app)
+    {
+        useSearchHub("seeAll");
+        auto *grid = new Spool::BrowseSessionController(&m_picture->ledger, nullptr, &m_picture->search);
+        install("Browse", grid);
+        connect(dynamic_cast<ShellServices *>(app), &ShellServices::openSearchKind, grid,
+            [this, grid](const QString& query, const QString& kind, const QString& title) {
+                grid->enterSearch(&m_picture->hub, query, kind, title);
+            });
     }
     Q_INVOKABLE void resetSearch()
     {
@@ -402,6 +426,12 @@ class QmlTestSetup final : public QObject {
 public slots:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
+        // A missing expose otherwise leaves when: windowShown tests idle,
+        // or a pending grab waiting for its entire rendering deadline.
+        m_firstExpose.setSingleShot(true);
+        connect(
+            &m_firstExpose, &QTimer::timeout, engine, [] { SpoolTests::require(false, "the window was never shown"); });
+
         // Ahead of the test log's own handler, so once that is in place.
         QuickTestResult().startLogging();
         s_testLog = qInstallMessageHandler(&logExceptQtTimerNoise);
@@ -442,9 +472,11 @@ public slots:
 
     void applicationAvailable()
     {
+        if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")
+            || qEnvironmentVariableIsSet("SPOOL_SURFACE_TESTS"))
+            qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
         if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
             QCoreApplication::setOrganizationName(QStringLiteral("Spool Tests"));
-            qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
             m_platform->insert("splashPixelsPerDp", 0);
             m_platform->insert("splashCoreWidthDp", 0);
             m_platform->insert("splashCoreWidthFraction", 0.5);
@@ -518,6 +550,9 @@ protected:
     // it when the window is back; no event loop runs before that moment.
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        if (event->type() == QEvent::Show && qobject_cast<QQuickView *>(watched)
+            && !QTestRootObject::instance()->windowShown())
+            m_firstExpose.start(15000);
         // Windows keeps a window within the screen unless the window says how
         // large it may get, and a click beyond its edge reaches nothing.
         // GitHub's Windows machine has room for 1028x749.
@@ -533,15 +568,19 @@ protected:
             }
         }
         const auto *view = event->type() == QEvent::Expose ? qobject_cast<QQuickView *>(watched) : nullptr;
-        if (view && view->isExposed() && QThread::currentThread()->loopLevel() > 0)
-            QTimer::singleShot(0, [] {
-                if (auto *root = QTestRootObject::instance(); !root->windowShown())
-                    root->setWindowShown(true);
-            });
+        if (view && view->isExposed()) {
+            m_firstExpose.stop();
+            if (QThread::currentThread()->loopLevel() > 0)
+                QTimer::singleShot(0, [] {
+                    if (auto *root = QTestRootObject::instance(); !root->windowShown())
+                        root->setWindowShown(true);
+                });
+        }
         return QObject::eventFilter(watched, event);
     }
 
 private:
+    QTimer m_firstExpose;
     std::unique_ptr<QmlAccessibilityProbe> m_accessibility;
     ExtensionIntegration *m_integration = nullptr;
     std::unique_ptr<ArtworkIntegration> m_artwork;

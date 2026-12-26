@@ -4,6 +4,7 @@
 #include "../platform/MpvConfigPolicy.h"
 
 #include <QByteArray>
+#include <QSizeF>
 #include <QString>
 #include <QStringList>
 
@@ -16,6 +17,7 @@ namespace Spool {
 struct MpvOption {
     QByteArray name;
     QByteArray value;
+    bool operator==(const MpvOption&) const = default;
 };
 
 struct SubtitleTextStyle {
@@ -30,6 +32,25 @@ struct SubtitleTextStyle {
     int verticalPosition;
     int textMargin;
     bool backgroundBox;
+};
+
+// What the window asks of the subtitles, in steps of a percent: dragging it must
+// not send mpv new options for every pixel.
+struct SubtitleViewport {
+    SubtitleViewport() = default;
+    SubtitleViewport(int width, int height, int bottomClearance, double aspect = 0, int panelWidth = 0,
+        QSize backButton = {}, bool underMenu = false);
+
+    int textScale = 100;
+    int lowestPosition = 100; // the sub-pos just above the controls
+    double bar = 0; // above and below the picture, exact enough to stand text against it
+    double pillar = 0; // left and right of it
+    int panel = 0;
+    QSizeF back;
+    bool menu = false; // over more than half of the window, and never over the text
+    bool dual = false;
+
+    bool operator==(const SubtitleViewport&) const = default;
 };
 
 class MpvOptionProfile final {
@@ -70,6 +91,10 @@ public:
     };
 
     static NetworkProfile networkProfile(Platform platform);
+    // Queued behind what was asked before; the GUI thread never waits for mpv.
+    // The player logs what mpv refuses.
+    static constexpr quint64 QueuedSetReply = 0x7173000000000000ULL;
+    static bool queueProperty(mpv_handle *handle, const char *name, const QByteArray& value);
     static bool applyRequestHeaders(mpv_handle *handle, QByteArray headers, bool async = false);
     static QByteArray renderQualityName(RenderQuality quality);
     static RenderQuality renderQualityFromName(const QString& name);
@@ -110,8 +135,11 @@ public:
     static SubtitleTextStyle subtitleTextStyle(const SubtitlePreferences& preferences, bool hdrPlayback = false);
     // The setting that goes by what the file marks.
     static bool choosesMarkedSubtitles(const SubtitlePreferences& preferences);
-    static std::vector<MpvOption> subtitleOptions(
-        const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback = false, bool dual = false);
+    // What depends on the window and on a second subtitle.
+    static std::vector<MpvOption> subtitleLayout(
+        const SubtitlePreferences& preferences, bool hdrPlayback, const SubtitleViewport& viewport);
+    static std::vector<MpvOption> subtitleOptions(const SubtitlePreferences& preferences, bool subtitlesEnabled,
+        bool hdrPlayback = false, bool dual = false, SubtitleViewport viewport = {});
 };
 
 } // namespace Spool

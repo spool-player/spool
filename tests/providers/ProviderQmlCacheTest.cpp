@@ -62,6 +62,21 @@ SPOOL_TEST_MAIN("provider-qml-cache")
     engine.rootContext()->setContextProperty("probe", &probe);
     engine.rootContext()->setContextProperty("bindingProbe", &bindingProbe);
     Spool::ProviderQmlCache cache(&engine);
+    // A source's page shares the app's engine, whose collector leaves dead
+    // entries in weak collections: the next lookup would crash the app.
+    for (const char *name : { "WeakSet", "WeakMap", "WeakRef", "FinalizationRegistry" }) {
+        QQmlComponent page(&engine);
+        page.setData(QByteArray("import QtQml\nQtObject {"
+                                " readonly property var routes: [() => new NAME(), () => eval('new NAME()'),"
+                                " () => new (Function('return this')().NAME)()]\n"
+                                " readonly property int failed: routes.filter(build => {"
+                                " try { build(); return false } catch (error) { return true } }).length }")
+                         .replace("NAME", name),
+            installedRoot);
+        const std::unique_ptr<QObject> built(page.create());
+        require(built && built->property("failed").toInt() == 3,
+            "a page that builds a weak collection gets an error by every route");
+    }
     int failures = 0;
     bool finished = false;
     QSet<QUrl> ready;

@@ -36,6 +36,7 @@ TestCase {
         toast = createTemporaryObject(toastComponent, testCase)
         verify(toast)
         announcements.clear()
+        failedPage.loadErrorText = ""
     }
 
     function checkAnnouncement(index, message, politeness) {
@@ -44,6 +45,52 @@ TestCase {
         compare(args[0], toast)
         compare(args[1], message)
         compare(args[2], politeness)
+    }
+
+    function test_noticeFits_data() {
+        const rows = []
+        for (const w of [412, 1280])
+            for (const zoom of [100, 150])
+                rows.push({
+                              tag: w + "-" + zoom,
+                              w,
+                              h: w === 412 ? 915 : 800,
+                              zoom
+                          })
+        return rows
+    }
+
+    function test_noticeFits(data) {
+        const before = [Metrics.viewportWidth, Metrics.viewportHeight, Metrics.zoomPercent, Metrics.mobileLayout]
+        try {
+            width = Metrics.viewportWidth = data.w
+            height = Metrics.viewportHeight = data.h
+            Metrics.zoomPercent = data.zoom
+            Metrics.mobileLayout = data.w === 412
+            const surface = findChild(toast, "toastSurface")
+            const label = findChild(toast, "toastMessage")
+            toast.show("Ben joined")
+            verify(waitForPolish(toast.Window.window))
+            compare(label.lineCount, 1, "label " + label.width + " natural " + label.implicitWidth)
+            verify(surface.y > height / 2)
+            toast.pageCovered = true
+            verify(surface.y > height / 2)
+            toast.atTop = true
+            verify(surface.y < height / 4)
+            toast.showNext()
+            toast.show("The connection to the server was lost. ".repeat(6))
+            verify(waitForPolish(toast.Window.window))
+            verify(label.lineCount > 1 && !label.truncated)
+            verify(label.contentWidth <= label.width && label.contentHeight <= surface.height)
+            verify(surface.width <= width && surface.height <= height)
+        } finally {
+            width = 800
+            height = 600
+            Metrics.viewportWidth = before[0]
+            Metrics.viewportHeight = before[1]
+            Metrics.zoomPercent = before[2]
+            Metrics.mobileLayout = before[3]
+        }
     }
 
     function test_informationAndExitPromptArePolite() {
@@ -191,7 +238,7 @@ TestCase {
         Screenshots.save(testCase, toast, "toast-retry")
         keyClick(Qt.Key_Select)
         compare(fakeApp.attempts, 1)
-        compare(toast.message, "Trying again...")
+        compare(toast.message, "Trying again…")
         compare(toast.actionText, "")
         keyClick(Qt.Key_Select)
         compare(fakeApp.attempts, 1)
@@ -304,5 +351,68 @@ TestCase {
         compare(label.color, Theme.textPrimary)
         fakeRouter.routeChanged()
         compare(toast.message, "Signed in")
+    }
+
+    QtObject {
+        id: failedPage
+        property string loadErrorText: ""
+    }
+
+    function test_toastGivesWayToTheSameErrorOnThePage() {
+        const sentence = "Spool could not complete this action. Try again."
+
+        toast.page = failedPage
+        // The source reports the failure just before the page shows it.
+        toast.show(sentence, 0, true)
+        failedPage.loadErrorText = sentence
+        compare(toast.message, "")
+
+        // Also while it still waits behind another message.
+        failedPage.loadErrorText = ""
+        toast.show("Signed in")
+        toast.show(sentence, 0, true)
+        failedPage.loadErrorText = sentence
+        compare(toast.message, "Signed in")
+        toast.showNext()
+        compare(toast.message, "")
+
+        // Whatever fails while the page stands there is another failure.
+        toast.show(sentence, 0, true)
+        compare(toast.message, sentence)
+        toast.showNext()
+
+        failedPage.loadErrorText = ""
+        toast.show("Could not save watch history.", 0, true)
+        failedPage.loadErrorText = sentence
+        compare(toast.message, "Could not save watch history.")
+    }
+
+    function test_comingBackToTheFailedPageKeepsNewerErrors() {
+        const sentence = "Spool could not complete this action. Try again."
+        failedPage.loadErrorText = sentence
+        toast.page = failedPage
+        toast.app = fakeApp
+        for (const away of ["page", "pageCovered"]) {
+            toast[away] = away === "page" ? null : true
+            fakeApp.playbackRetryMessage = sentence
+            compare(toast.actionText, "Try again")
+            toast[away] = away === "page" ? failedPage : false
+            compare(toast.actionText, "Try again", away)
+            fakeApp.playbackRetryMessage = ""
+            compare(toast.message, "")
+
+            toast[away] = away === "page" ? null : true
+            toast.show(sentence, 0, true)
+            toast[away] = away === "page" ? failedPage : false
+            compare(toast.message, sentence, away)
+            toast.showNext()
+        }
+
+        // Not even a page failing now takes the film's "Try again" away.
+        failedPage.loadErrorText = ""
+        fakeApp.playbackRetryMessage = sentence
+        failedPage.loadErrorText = sentence
+        compare(toast.actionText, "Try again")
+        fakeApp.playbackRetryMessage = ""
     }
 }

@@ -19,14 +19,19 @@ nix develop .#native -c python3 tools/profile-native.py \
 ```
 
 The driver is Linux-only and always uses the existing private Xvfb + Weston
-display with pinned Mesa llvmpipe/OpenGL, never your desktop or a TV. Every run
-has a fresh empty profile, private session bus and temporary caches. Inherited
-Spool data/cache/credential/benchmark overrides are discarded. The runner does
-not attach to an existing instance or restore accounts. This workload measures
-empty-shell route transitions, **not** provider response processing, populated
-library scrolling, playback, physical GPU speed, panel presentation or heap/RSS.
-The native development shell supplies the pinned graphics environment and
-display tools; running outside it fails with an actionable error.
+display with pinned Mesa llvmpipe/OpenGL, never your desktop or a TV. By default
+(`--workload empty`), every run has a fresh empty profile, private session bus
+and temporary caches, measuring empty-shell route transitions only. Pass
+`--workload cards` to populate Home, a 360-item Library grid and Search from
+local loopback fixtures with deterministic PNGs, measuring first full page draw
+and a 30-row focus walk (with `--max-load 12` at startup, `--max-load 0` to
+override, and `--compare-app PATH` with an even `--repeats` count for balanced
+AB/BA paired comparisons). Inherited Spool data/cache/credential/benchmark
+overrides are discarded. The runner does not attach to an existing instance or
+restore accounts. Neither workload measures physical GPU speed, panel
+presentation or heap/RSS. The native development shell supplies the pinned
+graphics environment and display tools; running outside it fails with an
+actionable error.
 
 By default it performs three fresh app/display runs in each mode, with one
 unmeasured warmup walk and four measured walks per run:

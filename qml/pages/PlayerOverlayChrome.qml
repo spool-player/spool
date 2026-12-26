@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQml.Models
 import Spool
 import "../theme"
 import "../primitives"
@@ -18,6 +19,15 @@ Item {
     readonly property real backButtonRight: backButton.x + backButton.width
     readonly property real backButtonTop: backButton.y
     readonly property real backButtonBottom: backButton.y + backButton.height
+    // What the open menu leaves free, on a television above it. Nothing where it is a short popup.
+    readonly property rect menuRoom: {
+        if (menuPanel.sheetShown)
+            return Qt.rect(0, y, overlay.width, overlay.height - y - menuPanel.height)
+        if (menuDialog.visible && menuDialog.docked)
+            return Qt.rect(0, 0, overlay.width - menuPanel.dockedWidth, overlay.height)
+        const above = menuDialog.visible && overlay.smartTvPlatform
+        return above ? Qt.rect(0, 0, overlay.width, y + menuPanel.y) : Qt.rect(0, 0, 0, 0)
+    }
     property alias upNext: upNextCard
     property int lastPointerX: -1
     property int lastPointerY: -1
@@ -102,14 +112,16 @@ Item {
             syncPlayMenu.item.activate()
     }
 
+    function selectTimeRow(index) {
+        menuList.currentIndex = index
+        menuList.positionViewAtIndex(index, ListView.Contain)
+    }
+
     function routeMenuKey(key, repeat) {
-        const action = overlay.debugAction(menuList.currentIndex)
-        if (action === "speed" && InputKeys.isHorizontal(key)) {
-            overlay.adjustPlaybackSpeed(key === Qt.Key_Left ? -1 : 1)
-            return true
-        }
-        if (action === "volume" && InputKeys.isHorizontal(key)) {
-            overlay.adjustAppVolume(key === Qt.Key_Left ? -1 : 1)
+        if (overlay.menuKind === "goTo")
+            overlay.firstDigit = -1
+        if (InputKeys.isHorizontal(key) && menuList.currentItem?.stepperVisible) {
+            menuList.currentItem.adjust(key === Qt.Key_Left ? -1 : 1)
             return true
         }
         return menuList.routeKey(key, "press", repeat)
@@ -200,7 +212,8 @@ Item {
         anchors.right: parent.right
         anchors.top: parent.top
         height: root.dp(150)
-        visible: root.overlay.controlsVisible && !root.overlay.audioSyncVisible && !root.overlay.audioOnly
+        visible: root.overlay.controlsVisible && !root.overlay.audioSyncVisible && !root.overlay.audioOnly &&
+                 !root.overlay.videoPlace.clear
         gradient: Gradient {
             GradientStop {
                 position: 0
@@ -214,11 +227,12 @@ Item {
     }
 
     Rectangle {
+        objectName: "playerHudShadow"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: Math.min(parent.height, Math.max(root.dp(420), hud.height + hud.anchors.bottomMargin + root.dp(140)))
-        visible: root.overlay.controlsVisible && !root.overlay.audioOnly
+        visible: root.overlay.controlsVisible && !root.overlay.audioOnly && !root.overlay.videoPlace.clear
         opacity: root.overlay.audioSyncVisible ? 0.35 : 1
         gradient: Gradient {
             GradientStop {
@@ -244,7 +258,9 @@ Item {
         id: backButton
         objectName: "playerBackButton"
         readonly property bool focused: root.overlay.isControlsActive() && root.overlay.focusZone === "back"
-        readonly property bool highlighted: focused || backHover.hovered
+                                        && Metrics.keyboardFocusActive
+        readonly property bool highlighted: focused || (!root.overlay.modalOpen && backHover.hovered
+                                                        && Metrics.pointerActive)
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.margins: hud.compactHud ? Metrics.pageMarginPx : root.dp(40)
@@ -317,69 +333,39 @@ Item {
         onDismissed: App.dismissUpNext()
     }
 
-    Item {
-        id: syncPlayWaitingIcon
-
-        anchors.centerIn: parent
-        width: root.dp(116)
-        height: width
-        visible: root.overlay.syncPlayWaiting
-        z: 20
-
-        Rectangle {
-            anchors.fill: parent
-            radius: width / 2
-            color: Theme.overlayFeedback
-            border.width: 1
-            border.color: Theme.borderStrong
-        }
-
-        MaterialIcon {
-            anchors.centerIn: parent
-            name: "schedule"
-            iconColor: Theme.textPrimary
-            iconSize: root.dp(82)
-        }
-
-        MaterialIcon {
-            anchors.centerIn: parent
-            anchors.horizontalCenterOffset: root.dp(20)
-            anchors.verticalCenterOffset: root.dp(15)
-            name: "play_arrow"
-            iconColor: Theme.accent
-            iconSize: root.dp(38)
-        }
-
-        SequentialAnimation on opacity {
-            running: syncPlayWaitingIcon.visible && !Theme.reducedMotion
-            loops: Animation.Infinite
-            NumberAnimation {
-                from: 1
-                to: 0.58
-                duration: 650
-            }
-            NumberAnimation {
-                from: 0.58
-                to: 1
-                duration: 650
-            }
-        }
-    }
-
-    // The shell's busy overlay stands down while the player owns the screen, so
-    // a restart that keeps the player up — a quality change — needs to say so
-    // here, in the same badge SyncPlay waits behind. So does a film that has
-    // run out of data.
+    // One place for the reason the picture stopped. A local wait takes
+    // precedence over the group's, and a playback failure has its own dialog.
     Item {
         id: playbackBusyBadge
         objectName: "playbackBusyBadge"
-        readonly property bool buffering: !App.busy && root.overlay.hasPlayer && root.overlay.player.bufferingShown
-        readonly property string message: buffering ? qsTr("Buffering…") : App.busyText
+        readonly property bool buffering: root.overlay.showGroupStall || (root.overlay.hasPlayer
+                                                                          && root.overlay.player.bufferingShown)
+        readonly property bool busy: App.busy || buffering
+        readonly property bool waiting: !busy && root.overlay.syncPlayWaiting
+        readonly property string message: {
+            if (App.busy)
+                return App.busyText
+            if (buffering)
+                return qsTr("Buffering…")
+            if (waiting)
+                return qsTr("Waiting for the group")
+            return root.overlay.showGroupPause ? qsTr("Group paused") : ""
+        }
 
-        anchors.centerIn: parent
-        width: root.dp(116)
+        // Keep the line above the controls and out of the lower subtitle area.
+        // In a shallow window the clock gives up space before the words do.
+        readonly property real limit: Math.min(root.height * 0.62, hud.visible ? hud.y + hudColumn.y - root.dp(12) :
+                                                                                 root.height)
+        readonly property rect notice: root.overlay.notice
+        readonly property real topInset: notice.x < root.x + (root.width + Math.max(ground.width, root.dp(116))) / 2
+                                         ? Math.max(0, notice.y + notice.height - root.y) : 0
+        readonly property real room: limit - ground.height - root.dp(14)
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: busy || waiting ? Math.max(0, Math.min(root.dp(116), room - topInset - root.dp(12))) : 0
         height: width
-        visible: (App.busy || buffering) && !syncPlayWaitingIcon.visible
+        y: Math.max(topInset, Math.min((root.height - height) / 2, room - height))
+        visible: (topInset === 0 || room >= topInset) && (busy || waiting || root.overlay.showGroupPause) &&
+                 !root.overlay.hasError && !(App.playProblem && App.playProblem.itemId)
         z: 21
 
         Rectangle {
@@ -390,16 +376,55 @@ Item {
             border.color: Theme.borderStrong
         }
 
+        Item {
+            id: syncPlayWaitingIcon
+            anchors.fill: parent
+            visible: playbackBusyBadge.waiting
+
+            MaterialIcon {
+                anchors.centerIn: parent
+                name: "schedule"
+                iconColor: Theme.textPrimary
+                iconSize: Math.round(parent.width * 0.71)
+            }
+
+            MaterialIcon {
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: parent.width * 0.17
+                anchors.verticalCenterOffset: parent.width * 0.13
+                name: "play_arrow"
+                iconColor: Theme.accent
+                iconSize: Math.round(parent.width * 0.33)
+            }
+
+            SequentialAnimation on opacity {
+                running: syncPlayWaitingIcon.visible && !Theme.reducedMotion
+                loops: Animation.Infinite
+                NumberAnimation {
+                    from: 1
+                    to: 0.58
+                    duration: 650
+                }
+                NumberAnimation {
+                    from: 0.58
+                    to: 1
+                    duration: 650
+                }
+            }
+        }
+
         BusySpinner {
             anchors.centerIn: parent
-            width: root.dp(56)
+            width: Math.min(root.dp(56), parent.width)
             height: width
-            running: playbackBusyBadge.visible
+            running: playbackBusyBadge.visible && playbackBusyBadge.busy
+            visible: running
             color: Theme.accent
         }
 
         // The text lies over the picture, so it brings its own ground.
         OverlayPill {
+            id: ground
             objectName: "playbackBusyGround"
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.bottom
@@ -408,16 +433,18 @@ Item {
             height: busyMessage.height + root.dp(16)
             visible: playbackBusyBadge.message.length > 0
             overlay: true
+            color: Theme.bgPanel
 
             AppText {
                 id: busyMessage
                 anchors.centerIn: parent
                 width: Math.min(implicitWidth, root.width - root.dp(84))
                 horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
+                wrapMode: playbackBusyBadge.busy ? Text.WordWrap : Text.NoWrap
+                elide: playbackBusyBadge.busy ? Text.ElideNone : Text.ElideRight
                 text: playbackBusyBadge.message
                 color: Theme.textPrimary
-                font.pixelSize: root.dp(20)
+                font.pixelSize: Platform.isTV ? Metrics.scaled(24) : root.dp(20)
                 font.weight: Font.DemiBold
             }
         }
@@ -436,12 +463,16 @@ Item {
                                                                     baseSideMargin
         readonly property bool sidePanelOpen: Boolean(root.overlay.sidePanelVisible || root.overlay.queuePanelVisible
                                                       || root.overlay.browsePanelVisible
-                                                      || root.overlay.chaptersPanelVisible)
+                                                      || root.overlay.chaptersPanelVisible || (menuDialog.visible
+                                                                                               && menuDialog.docked))
         readonly property real sidePanelSpace: {
             if (!sidePanelOpen)
                 return 0
+            // Both reach the edge of the screen, past the inset this layer ends at.
+            if (menuDialog.visible)
+                return menuPanel.width - root.anchors.rightMargin
             if (Number(root.overlay.sidePanelOccupiedWidth) > 0)
-                return Number(root.overlay.sidePanelOccupiedWidth)
+                return Number(root.overlay.sidePanelOccupiedWidth) - root.anchors.rightMargin
             return root.overlay.queuePanelVisible || root.overlay.browsePanelVisible ? Number(
                                                                                            root.overlay.queuePanelWidth
                                                                                            || 0) + Metrics.pageMarginPx
@@ -471,6 +502,7 @@ Item {
 
         ColumnLayout {
             id: hudColumn
+            objectName: "playerHudColumn"
             // Two rows of controls or an error bar need more than the fixed
             // height, so they grow upward from the foot instead.
             height: actionRow.singleRow && !hud.compactHud && !errorRow.visible ? parent.height : undefined
@@ -515,7 +547,10 @@ Item {
                         id: metadataLine
                         Layout.fillWidth: true
                         Layout.preferredHeight: visible ? Math.ceil(implicitHeight) : 0
-                        visible: !root.overlay.audioOnly && root.overlay.overlayMetadataText.length > 0
+                        // Leave room above a two-row transport for Back and the wait sign.
+                        visible: !root.overlay.audioOnly && root.overlay.overlayMetadataText.length > 0 && (
+                                     !root.overlay.followsGroup || !playbackBusyBadge.visible || actionRow.singleRow
+                                     || root.height >= actionRow.implicitHeight + root.dp(330))
                         text: root.overlay.overlayMetadataText
                         color: Theme.textSecondary
                         font.pixelSize: root.dp(22)
@@ -585,7 +620,7 @@ Item {
                         }
                         AppText {
                             objectName: "playerRetryingLabel"
-                            text: qsTr("Trying again...")
+                            text: qsTr("Trying again…")
                             color: Theme.textPrimary
                             font.pixelSize: root.dp(18)
                             font.weight: Font.DemiBold
@@ -644,10 +679,13 @@ Item {
         z: 50
 
         readonly property bool dropdown: root.overlay.desktopControlsAvailable
+        // Under a finger it stands where the queue does: at the right edge, or
+        // as a sheet on a phone held upright.
+        readonly property bool docked: root.overlay.touchscreenControls && !Metrics.sheetMenus
 
         Rectangle {
             anchors.fill: parent
-            color: menuDialog.dropdown ? "transparent" : Theme.overlayScrim
+            color: menuDialog.dropdown || root.overlay.touchscreenControls ? "transparent" : Theme.overlayScrim
             MouseArea {
                 anchors.fill: parent
                 onClicked: root.overlay.closeMenu()
@@ -708,7 +746,7 @@ Item {
             id: dropdownDetailFont
             font.family: Typography.sans
             font.hintingPreference: Typography.sansHinting
-            font.pixelSize: Metrics.metaSizePx + 1
+            font.pixelSize: Metrics.metaSizePx + (menuDialog.dropdown ? 1 : Metrics.scaled(1))
             font.weight: Font.Normal
         }
 
@@ -723,7 +761,7 @@ Item {
             const stepperW = Math.max(Metrics.touchTargetPx, Metrics.scaled(34)) * 2 + Math.max(Metrics.touchTargetPx,
                                                                                                 Metrics.scaled(54))
                   + Metrics.scaled(12)
-            let widest = root.dp(220)
+            let widest = root.overlay.menuKind === "goTo" ? Metrics.scaled(340) : root.dp(220)
             for (let i = 0; i < options.length; ++i) {
                 const label = String(root.overlay.menuLabel(options[i]) || "")
                 const detail = String(root.overlay.menuDetail(i) || "")
@@ -741,18 +779,36 @@ Item {
             return Math.min(Metrics.scaled(440), widest)
         }
 
-        Surface {
+        PopupMenuPanel {
             id: menuPanel
             objectName: "playerOptionMenu"
             readonly property int automationRepeatFocusIndex: root.overlay.menuKind === "repeat"
                                                               ? menuList.currentIndex : -1
-            width: Math.min(parent.width - root.dp(32), menuDialog.dropdown ? menuDialog.dropdownDesiredWidth : root.dp(
-                                                                                  660))
-            height: Math.min(menuDialog.dropdown ? menuDialog.dropdownMaxHeight : (parent.height - root.dp(64)),
-                             menuBody.implicitHeight + menuBody.anchors.margins * 2)
+            readonly property real dockedWidth: root.overlay.queuePanelWidth + root.dp(28) + root.anchors.rightMargin
+            open: root.overlay.menuKind.length > 0
+            openHeight: menuBody.implicitHeight + menuBody.anchors.margins * 2
+            // Outside this layer the menu would miss its conversion for HDR.
+            host: root.overlay
+            scroller: menuList
+            sheetShare: 0.6
+            scrimColor: root.overlay.fitsVideo ? "transparent" : "#99000000"
+            onSheetDismissed: root.overlay.closeMenu()
+            width: menuDialog.docked ? dockedWidth : Math.min(parent.width - root.dp(32), menuDialog.dropdown
+                                                              ? menuDialog.dropdownDesiredWidth : root.dp(660))
+            height: menuDialog.docked ? parent.height + root.anchors.topMargin + root.anchors.bottomMargin : Math.min(
+                                            menuDialog.dropdown ? menuDialog.dropdownMaxHeight : (parent.height
+                                                                                                  - root.dp(64)),
+                                            openHeight)
+            topLeftRadius: menuDialog.docked ? 0 : radius
+            topRightRadius: topLeftRadius
+            bottomLeftRadius: topLeftRadius
+            bottomRightRadius: topLeftRadius
+            border.width: menuDialog.docked ? 0 : 1
             // Centre on the button that opened it rather than hanging off the
             // screen edge, clamped so the panel stays inside a narrow window.
             x: {
+                if (menuDialog.docked)
+                    return parent.width + root.anchors.rightMargin - width
                 if (!menuDialog.dropdown)
                     return (parent.width - width) / 2
                 const button = menuDialog.anchorButton
@@ -762,30 +818,30 @@ Item {
                 return Math.max(root.dp(16), Math.min(centred, parent.width - width - root.dp(16)))
             }
             y: {
+                if (menuDialog.docked)
+                    return -root.anchors.topMargin
                 if (!menuDialog.dropdown)
                     return (parent.height - height) / 2
                 return Math.max(menuDialog.dropdownInset, menuDialog.dropdownBottom - height)
             }
-            elevated: true
-            clip: true
             baseColor: menuDialog.dropdown ? Theme.bgRaised : Theme.bgPanel
-
-            PopupShield {}
 
             ColumnLayout {
                 id: menuBody
                 anchors.fill: parent
-                anchors.margins: menuDialog.dropdown ? root.dp(hud.tightDropdown ? 4 : 10) : root.dp(20)
+                anchors.margins: menuDialog.dropdown ? root.dp(hud.tightDropdown ? 4 : 10) : root.dp(
+                                                           root.overlay.touchscreenControls ? 14 : 20)
+                anchors.topMargin: anchors.margins + (menuDialog.docked ? root.anchors.topMargin : 0)
+                anchors.rightMargin: anchors.margins + (menuDialog.docked ? root.anchors.rightMargin : 0)
+                anchors.bottomMargin: anchors.margins + (menuDialog.docked ? root.anchors.bottomMargin : 0)
                 spacing: menuDialog.dropdown ? root.dp(6) : root.dp(12)
 
-                AppText {
+                PanelHeader {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: visible ? implicitHeight : 0
                     visible: !menuDialog.dropdown
-                    text: root.overlay.menuTitle()
-                    color: Theme.textPrimary
-                    font.pixelSize: Metrics.titleSizePx
-                    font.weight: Font.DemiBold
+                    title: root.overlay.menuTitle()
+                    closeVisible: root.overlay.touchscreenControls
+                    onClosed: root.overlay.closeMenu()
                 }
 
                 AppText {
@@ -802,10 +858,15 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.minimumHeight: 0
-                    Layout.preferredHeight: visible ? Math.min(contentHeight, root.dp(420)) : 0
+                    Layout.preferredHeight: visible ? root.overlay.touchscreenControls ? contentHeight : Math.min(
+                                                                                             contentHeight, root.dp(
+                                                                                                 420)) : 0
                     visible: count > 0
                     model: root.overlay.menuOptions
-                    onDismissed: root.overlay.closeMenu()
+                    // The list is a focus scope. Focus the row itself to leave its number editor.
+                    onCurrentItemChanged: if (root.overlay.menuKind === "goTo")
+                                              currentItem?.forceActiveFocus()
+                    onDismissed: root.overlay.leaveMenu()
                     onAccepted: index => root.overlay.activateMenuItem(index)
 
                     ListScrollBar {
@@ -819,13 +880,38 @@ Item {
                         z: 2
                     }
 
-                    delegate: MenuRow {
+                    delegate: DelegateChooser {
+                        role: "action"
+                        DelegateChoice {
+                            roleValue: "seekTime"
+                            ActionButton {
+                                width: menuList.width
+                                height: Math.max(48, implicitHeight)
+                                kind: "primary"
+                                text: root.overlay.jumpLabel
+                                focused: ListView.isCurrentItem && Metrics.keyboardFocusActive
+                                onClicked: root.overlay.activateMenuItem(root.overlay.timeRows)
+                            }
+                        }
+                        DelegateChoice {
+                            delegate: menuList.optionRow
+                        }
+                    }
+                    readonly property Component optionRow: MenuRow {
                         required property int index
                         required property var modelData
                         readonly property string rowDebugAction: root.overlay.debugAction(index)
-                        width: Math.max(0, menuList.width - (menuScrollBar.visible ? menuScrollBar.width : 0))
+                        width: Math.max(0, menuList.width - (menuScrollBar.visible && !menuScrollBar.touch
+                                                             ? menuScrollBar.width : 0))
                         label: root.overlay.menuLabel(modelData)
-                        detail: root.overlay.menuDetail(index)
+                        detail: {
+                            const full = root.overlay.menuDetail(index)
+                            // Measure only after the menu has sized itself for the full label.
+                            if (rowDebugAction === "quality" && root.overlay.player.conversionExplanation
+                                    && dropdownDetailFont.advanceWidth(full) > width - Metrics.scaled(20))
+                                return root.overlay.player.conversionExplanation
+                            return full
+                        }
                         detailObjectName: rowDebugAction === "repeat" ? "playerRepeatDetail" : rowDebugAction
                                                                         === "shuffle" ? "playerShuffleDetail" :
                                                                                         rowDebugAction === "sleep"
@@ -834,7 +920,9 @@ Item {
                         minimumRowHeight: {
                             if (!root.overlay.touchscreenControls)
                                 return Metrics.touchTargetPx
-                            const target = Math.max(48, Metrics.touchTargetPx)
+                            // A phone on its side has room for few rows as it is.
+                            const target = menuDialog.docked && root.overlay.height < 480 ? 48 : Math.max(48,
+                                                                                                          Metrics.touchTargetPx)
                             // Account for MenuRow's vertical pill insets.
                             return stepperVisible ? Math.max(target, root.dp(48)) + Metrics.scaled(8) : target
                         }
@@ -852,42 +940,50 @@ Item {
                         Accessible.focusable: true
                         Accessible.focused: highlighted && visible
                         Accessible.checked: checked
-                        Accessible.onPressAction: root.overlay.activateMenuItem(index)
                         highlighted: menuList.currentIndex === index
-                        stepperVisible: rowDebugAction === "speed" || rowDebugAction === "volume"
-                        stepperEnabled: rowDebugAction === "speed" ? !root.overlay.syncPlayActive :
-                                                                     root.overlay.appVolumeAvailable
-                        stepperText: rowDebugAction === "volume" ? (root.overlay.hasPlayer ? Math.round(
-                                                                                                 root.overlay.player.volume)
-                                                                                             + "%" : "100%") :
-                                                                   root.overlay.formatPlaybackSpeed(
-                                                                       root.overlay.player.effectivePlaybackSpeed)
-                        stepperEditText: Number(root.overlay.player.effectivePlaybackSpeed || 1).toFixed(2)
-                        stepperEditable: rowDebugAction === "speed" && root.overlay.desktopControlsAvailable
+                        stepperDigits: root.overlay.menuKind === "goTo"
+                        stepperVisible: stepperDigits || rowDebugAction === "speed" || rowDebugAction === "volume"
+                        stepperEnabled: stepperDigits || (rowDebugAction === "speed" ? !root.overlay.syncPlayActive :
+                                                                                       root.overlay.appVolumeAvailable)
+                        stepperText: {
+                            const player = root.overlay.player
+                            if (stepperDigits)
+                                return String(root.overlay.jumpTime[index]).padStart(2, "0")
+                            if (rowDebugAction === "volume")
+                                return Math.round(player?.volume ?? 100) + "%"
+                            return root.overlay.formatPlaybackSpeed(root.overlay.chosenSpeed)
+                        }
+                        stepperEditText: stepperDigits ? stepperText : root.overlay.chosenSpeed.toFixed(2)
+                        stepperEditable: stepperDigits ? !root.overlay.smartTvPlatform : rowDebugAction === "speed"
+                                                         && root.overlay.desktopControlsAvailable
                         onStepperAccepted: text => {
+                            if (stepperDigits)
+                                return root.overlay.editTime(index, Number(text))
                             stepperInvalid = !root.overlay.applyPlaybackSpeedText(text)
                             if (!stepperInvalid)
-                                menuList.forceActiveFocus()
+                                forceActiveFocus()
                         }
-                        onDecreaseRequested: {
+                        onDecreaseRequested: adjust(-1)
+                        onIncreaseRequested: adjust(1)
+                        function adjust(step) {
                             menuList.currentIndex = index
-                            if (rowDebugAction === "volume")
-                                root.overlay.adjustAppVolume(-1)
+                            forceActiveFocus()
+                            stepperInvalid = false
+                            if (stepperDigits)
+                                root.overlay.editTime(index, root.overlay.jumpTime[index] + step)
+                            else if (rowDebugAction === "volume")
+                                root.overlay.adjustAppVolume(step)
                             else
-                                root.overlay.adjustPlaybackSpeed(-1)
-                        }
-                        onIncreaseRequested: {
-                            menuList.currentIndex = index
-                            if (rowDebugAction === "volume")
-                                root.overlay.adjustAppVolume(1)
-                            else
-                                root.overlay.adjustPlaybackSpeed(1)
+                                root.overlay.adjustPlaybackSpeed(step)
                         }
                         // MenuRow paints hover separately. Scrolling or opening a
                         // submenu under a resting pointer must not move focus.
                         onActivated: {
                             menuList.currentIndex = index
-                            root.overlay.activateMenuItem(index)
+                            if (stepperDigits)
+                                root.overlay.firstDigit = -1
+                            else
+                                root.overlay.activateMenuItem(index)
                         }
                     }
                 }

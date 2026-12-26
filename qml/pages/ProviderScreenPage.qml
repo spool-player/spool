@@ -40,7 +40,7 @@ FocusScope {
         spacing: Metrics.scaled(14)
         IconButton {
             iconName: "arrow_back"
-            accessibleName: "Back"
+            accessibleName: qsTr("Back")
             onClicked: page.back()
         }
         ProviderIcon {
@@ -55,7 +55,7 @@ FocusScope {
             spacing: Metrics.scaled(2)
             AppText {
                 Layout.fillWidth: true
-                text: page.installedModule ? page.installedModule.name : "Provider"
+                text: page.installedModule ? page.installedModule.name : qsTr("Provider")
                 font.pixelSize: Metrics.bodySizePx + Metrics.scaled(2)
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight

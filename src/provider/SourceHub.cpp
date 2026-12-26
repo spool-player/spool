@@ -1,6 +1,7 @@
 #include "SourceHub.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/UserErrorFormatter.h"
 #include "ItemStateLedger.h"
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
@@ -178,7 +179,11 @@ struct SourceHub::SearchRun final : ItemStateFollower {
     quint64 serial = 0;
     SearchUpdate update;
     QSet<QString> unanswered;
-    QSet<QString> atLimit;
+    QSet<size_t> unansweredSlots;
+    QMap<QString, int> atLimit;
+    bool moreEpisodes = false;
+    QSet<size_t> answeredSlots;
+    QString rowKind;
     bool answered = false;
 
     // Rank before merging: the best answer wins deterministically and keeps
@@ -195,9 +200,10 @@ struct SourceHub::SearchRun final : ItemStateFollower {
         };
         std::vector<Ranked> ranked;
         QSet<QString> seen;
-        for (size_t target = 0; target < found.size(); ++target) {
-            for (size_t position = 0; position < found[target].size(); ++position) {
-                const MovieItem& item = found[target][position];
+        for (size_t slot = 0; slot < found.size(); ++slot) {
+            const size_t target = slot / 2;
+            for (size_t position = 0; position < found[slot].size(); ++position) {
+                const MovieItem& item = found[slot][position];
                 if (item.id.isEmpty() || (!kind.isEmpty() && item.itemType.compare(kind, Qt::CaseInsensitive) != 0))
                     continue;
                 const QString key = plan[target].server + QLatin1Char('\n') + SourceHub::rawId(item.id);
@@ -260,6 +266,8 @@ struct SourceHub::SearchRun final : ItemStateFollower {
         };
         std::vector<Identity> identities;
         identities.reserve(ranked.size());
+        using Key = std::pair<QString, QString>; // empty namespace for title and year
+        QMultiHash<Key, size_t> byKey;
         for (size_t index = 0; index < ranked.size(); ++index) {
             const MovieItem& item = *ranked[index].item;
             Identity candidate { index, item.itemType.toCaseFolded(), {}, {}, { index } };
@@ -283,31 +291,41 @@ struct SourceHub::SearchRun final : ItemStateFollower {
             if ((candidate.type == QStringLiteral("movie") || candidate.type == QStringLiteral("series"))
                 && item.year > 0 && !item.title.isEmpty())
                 candidate.titles.insert(item.title.toCaseFolded() + QLatin1Char('\n') + QString::number(item.year));
-            for (auto previous = identities.begin(); previous != identities.end();) {
-                bool sharedId = false;
-                bool conflict = candidate.type != previous->type;
-                for (auto id = candidate.ids.cbegin(); !conflict && id != candidate.ids.cend(); ++id) {
-                    const auto known = previous->ids.constFind(id.key());
-                    if (known != previous->ids.cend()) {
-                        conflict = known.value() != id.value();
-                        sharedId |= !conflict;
+            const auto keys = [&](auto visit) {
+                for (auto [name, id] : std::as_const(candidate.ids).asKeyValueRange())
+                    visit(Key { name, id });
+                for (const auto& title : std::as_const(candidate.titles))
+                    visit(Key { {}, title });
+            };
+            // A joined group may add keys that connect an earlier one. Keep the
+            // original order when two groups share a title but disagree on IDs.
+            for (;;) {
+                size_t match = identities.size();
+                keys([&](const Key& key) {
+                    for (size_t pos : byKey.values(key)) {
+                        const auto& other = identities[pos];
+                        if (pos >= match || other.members.empty() || other.type != candidate.type)
+                            continue;
+                        bool conflict = false;
+                        for (auto [name, id] : std::as_const(candidate.ids).asKeyValueRange())
+                            conflict |= other.ids.value(name, id) != id;
+                        if (!conflict)
+                            match = pos;
                     }
-                }
-                const bool sameTitle = candidate.titles.intersects(previous->titles);
-                if (conflict || (!sharedId && !sameTitle)) {
-                    ++previous;
-                    continue;
-                }
-                candidate.winner = std::min(candidate.winner, previous->winner);
-                candidate.ids.insert(previous->ids);
-                candidate.titles.unite(previous->titles);
-                candidate.members.insert(candidate.members.end(), previous->members.begin(), previous->members.end());
-                previous = identities.erase(previous);
-                // IDs contributed by this group can connect an earlier group.
-                previous = identities.begin();
+                });
+                if (match == identities.size())
+                    break;
+                auto& previous = identities[match];
+                candidate.winner = std::min(candidate.winner, previous.winner);
+                candidate.ids.insert(previous.ids);
+                candidate.titles.unite(previous.titles);
+                candidate.members.insert(candidate.members.end(), previous.members.begin(), previous.members.end());
+                previous.members.clear();
             }
+            keys([&](const Key& key) { byKey.insert(key, identities.size()); });
             identities.push_back(std::move(candidate));
         }
+        std::erase_if(identities, [](const Identity& group) { return group.members.empty(); });
         // A merged title keeps its best member's place, but is shown and
         // played by default from a copy that can play: lookups come last.
         const auto lookupLast = [&](size_t a, size_t b) {
@@ -403,7 +421,8 @@ public:
         m_source.clear();
     }
 
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode, bool autoAdvance) override
+    QCoro::Task<PlaybackSession> resolvePlayback(
+        MovieItem item, bool forceTranscode, bool autoAdvance, StreamChoice streams) override
     {
         const QString account = m_hub->accountOf(item.id);
         const QPointer<Provider> provider(m_hub->owner(item.id));
@@ -421,10 +440,7 @@ public:
         point(account);
         if (!current())
             throw std::runtime_error("source_changed");
-        const SeriesTrackScope scope
-            = item.itemType == QLatin1String("Episode") && m_hub->accountOf(item.seriesId) == account
-            ? SeriesTrackScope { account, item.seriesId }
-            : SeriesTrackScope {};
+        const SeriesTrackScope scope = m_hub->seriesTrackScope(item);
         item.id = rawId(item.id);
         item.seriesId = rawId(item.seriesId);
         item.seasonId = rawId(item.seasonId);
@@ -444,7 +460,8 @@ public:
         else if (!m_hub->m_registry->accountOriginAllowed(account, wanted))
             wanted.clear();
         emit mediaOriginWanted(wanted, item.itemType);
-        PlaybackSession session = co_await playback->resolvePlayback(std::move(item), forceTranscode, autoAdvance);
+        PlaybackSession session
+            = co_await playback->resolvePlayback(std::move(item), forceTranscode, autoAdvance, std::move(streams));
         if (!current() || hub->m_playbackAccount != account) {
             // A newer play, perhaps on another account, superseded this one.
             // A live stream it opened on the server holds a tuner until its
@@ -573,6 +590,8 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         }
     });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
+    // Let a library read which also restores the account announce sourceAvailable first.
+    connect(registry, &ProviderRegistry::catalogueRead, this, &SourceHub::catalogueRead, Qt::QueuedConnection);
     // Checked at every start too, for a removal that could not finish.
     const auto updateHomeOwners = [this] {
         if (!m_registry->retainedAccountsKnown())
@@ -647,18 +666,17 @@ QVariantList SourceHub::downloadOptions(const QString& itemId) const
     const Provider *provider = owner(itemId);
     if (!provider || !accountEnabled(provider->id()) || !provider->capabilities().testFlag(Downloads))
         return {};
-    QVariantList options { QVariantMap { { QStringLiteral("label"), QStringLiteral("Original") },
-        { QStringLiteral("mode"), QStringLiteral("original") } } };
+    QVariantList options { QVariantMap {
+        { QStringLiteral("label"), tr("Original") }, { QStringLiteral("mode"), QStringLiteral("original") } } };
     if (provider->capabilities().testFlag(DownloadTranscode)) {
         const auto rungs = StreamQualityControl::defaultLadder(0);
         for (size_t index = 0; index < rungs.size(); ++index) {
             const auto& rung = rungs[index];
             if (rung.height > 1080 || (index + 1 < rungs.size() && rungs[index + 1].height == rung.height))
                 continue;
-            options.push_back(
-                QVariantMap { { QStringLiteral("label"), QStringLiteral("Server-converted · ") + rung.label },
-                    { QStringLiteral("mode"), QStringLiteral("transcoded") },
-                    { QStringLiteral("maxBitrate"), rung.bitrate }, { QStringLiteral("maxHeight"), rung.height } });
+            options.push_back(QVariantMap { { QStringLiteral("label"), tr("Server-converted · %1").arg(rung.label) },
+                { QStringLiteral("mode"), QStringLiteral("transcoded") },
+                { QStringLiteral("maxBitrate"), rung.bitrate }, { QStringLiteral("maxHeight"), rung.height } });
         }
     }
     return options;
@@ -905,6 +923,14 @@ QString SourceHub::scoped(const QString& accountId, const QString& rawId)
     return rawId.isEmpty() ? QString() : prefixOf(accountId) + QLatin1Char(':') + rawId;
 }
 
+SeriesTrackScope SourceHub::seriesTrackScope(const MovieItem& item) const
+{
+    const QString account = accountOf(item.id);
+    return item.itemType == QLatin1String("Episode") && accountOf(item.seriesId) == account
+        ? SeriesTrackScope { account, item.seriesId }
+        : SeriesTrackScope {};
+}
+
 QString SourceHub::accountOf(const QString& scopedId) const
 {
     if (scopedId.size() <= kPrefix || scopedId.at(kPrefix) != QLatin1Char(':'))
@@ -933,20 +959,38 @@ QVariantMap SourceHub::originOf(const QString& scopedId) const
     const QString accountId = accountOf(scopedId);
     if (accountId.isEmpty())
         return {};
-    for (const QVariant& value : m_registry->accounts()) {
+    const QVariantList accounts = m_registry->accounts();
+    QVariantMap match;
+    QString matchServer;
+    for (const QVariant& value : accounts) {
         const QVariantMap account = value.toMap();
         if (account.value(QStringLiteral("id")).toString() != accountId)
             continue;
-        const QString provider = account.value(QStringLiteral("providerName")).toString();
-        const QString detail = account.value(QStringLiteral("detail")).toString();
-        const QString address = account.value(QStringLiteral("address")).toString();
-        return { { QStringLiteral("providerName"), provider },
-            { QStringLiteral("iconUrl"), account.value(QStringLiteral("iconUrl")) },
-            { QStringLiteral("serverName"), sourceDisplayName(detail, address, provider) },
-            { QStringLiteral("address"), address },
-            { QStringLiteral("userName"), account.value(QStringLiteral("label")) } };
+        match = account;
+        matchServer = sourceDisplayName(account.value(QStringLiteral("detail")).toString(),
+            account.value(QStringLiteral("address")).toString(),
+            account.value(QStringLiteral("providerName")).toString());
+        break;
     }
-    return {};
+    if (match.isEmpty())
+        return {};
+    int sameServer = 0;
+    for (const QVariant& value : accounts) {
+        const QVariantMap account = value.toMap();
+        if (!account.value(QStringLiteral("enabled")).toBool() || account.value(QStringLiteral("locked")).toBool())
+            continue;
+        const QString name = sourceDisplayName(account.value(QStringLiteral("detail")).toString(),
+            account.value(QStringLiteral("address")).toString(),
+            account.value(QStringLiteral("providerName")).toString());
+        if (name == matchServer)
+            ++sameServer;
+    }
+    return { { QStringLiteral("providerName"), match.value(QStringLiteral("providerName")).toString() },
+        { QStringLiteral("iconUrl"), match.value(QStringLiteral("iconUrl")) },
+        { QStringLiteral("serverName"), matchServer },
+        { QStringLiteral("address"), match.value(QStringLiteral("address")).toString() },
+        { QStringLiteral("userName"), match.value(QStringLiteral("label")) },
+        { QStringLiteral("duplicateServer"), sameServer > 1 } };
 }
 
 bool SourceHub::multipleSources() const
@@ -1039,11 +1083,11 @@ QVariantMap SourceHub::homeProviderStatus(const QStringList& hiddenModuleIds) co
         }
         if (!shownEligible && hiddenEligible) {
             effective.clear();
-            message = QStringLiteral("None of the providers turned on for Home has a signed-in profile, so Home is "
-                                     "showing all providers. Turn one on or reconnect in Accounts.");
+            message = tr("None of the providers turned on for Home has a signed-in profile, so Home is "
+                         "showing all providers. Turn one on or reconnect in Accounts.");
         } else if (shownEligible && disconnected && homeSources({ hiddenModuleIds }).empty()) {
-            message = QStringLiteral("The providers turned on for Home are temporarily disconnected. "
-                                     "Reconnect in Accounts or turn on another provider.");
+            message = tr("The providers turned on for Home are temporarily disconnected. "
+                         "Reconnect in Accounts or turn on another provider.");
         }
     }
     return { { QStringLiteral("hiddenModuleIds"), effective }, { QStringLiteral("message"), message } };
@@ -1275,8 +1319,7 @@ int SourceHub::requestItemActions(
             },
             [this, request](const std::exception_ptr&) {
                 if (request == m_itemActionsRequest)
-                    emit itemActionsReady(
-                        request, {}, QStringLiteral("Provider actions are unavailable. Try reopening the menu."));
+                    emit itemActionsReady(request, {}, tr("Provider actions are unavailable. Try reopening the menu."));
             },
             "item menu");
     });
@@ -1354,9 +1397,8 @@ void SourceHub::runItemAction(const QString& actionId, const QString& itemId, co
         [] {},
         [this](const std::exception_ptr& error) {
             const auto code = exceptionMessage(error);
-            emit toastRequested(code.contains(QStringLiteral("http_403"))
-                        || code.contains(QStringLiteral("permission_denied"))
-                        || code.contains(QStringLiteral("action_unavailable"))
+            emit toastRequested(UserErrorFormatter::classify(code) == UserErrorFormatter::Family::Permission
+                        || code == QLatin1String("action_unavailable")
                     ? tr("This action is not permitted for this account.")
                     : tr("The action could not be completed. Reopen the menu to refresh available actions."),
                 true);
@@ -1615,17 +1657,16 @@ QString SourceHub::speedDescription(const Entry& entry) const
 {
     QString detail;
     if (entry.measuredBitrate > 0)
-        detail = QStringLiteral("Measured limit: %1").arg(formatBitrate(entry.measuredBitrate));
+        detail = tr("Measured limit: %1").arg(formatBitrate(entry.measuredBitrate));
     if (entry.speedState == Entry::SpeedState::Running)
-        return detail.isEmpty() ? QStringLiteral("Measuring connection speed…")
-                                : detail + QStringLiteral(" · Measuring…");
+        return detail.isEmpty() ? tr("Measuring connection speed…") : tr("%1 · Measuring…").arg(detail);
     if (entry.speedState == Entry::SpeedState::Pending && m_playbackActive)
-        return detail.isEmpty() ? QStringLiteral("Speed test deferred until playback stops") : detail;
+        return detail.isEmpty() ? tr("Speed test deferred until playback stops") : detail;
     if (entry.speedState == Entry::SpeedState::Pending)
-        return detail.isEmpty() ? QStringLiteral("Waiting to measure connection speed…") : detail;
+        return detail.isEmpty() ? tr("Waiting to measure connection speed…") : detail;
     if (entry.speedState == Entry::SpeedState::Failed)
-        return detail.isEmpty() ? QStringLiteral("Connection speed unavailable")
-                                : detail + QStringLiteral(" · Last test failed");
+        return detail.isEmpty() ? tr("Spool couldn’t measure this connection. Try the test again.")
+                                : tr("%1 · Last test failed").arg(detail);
     return detail;
 }
 
@@ -1706,11 +1747,11 @@ QString SourceHub::autoDescription() const
         = m_playbackPreferenceResolver ? m_playbackPreferenceResolver(m_playbackAccount) : m_preferences;
     const qint64 preferred = preferences.value(QStringLiteral("preferredMaxBitrate")).toLongLong();
     if (preferred > 0)
-        details.append(QStringLiteral("Settings limit: %1").arg(formatBitrate(preferred)));
+        details.append(tr("Settings limit: %1").arg(formatBitrate(preferred)));
     if (entry != m_entries.cend() && entry->provider && entry->provider->capabilities().testFlag(Provider::SpeedTest))
         details.append(speedDescription(*entry));
     if (details.isEmpty())
-        return QStringLiteral("Original quality");
+        return tr("Original quality");
     return details.join(QStringLiteral(" · "));
 }
 
@@ -2139,56 +2180,24 @@ QString SourceHub::failureSource(const QPointer<SourceHub>& hub, const QString& 
 
 SourceHub::ItemLookupFailure SourceHub::classifyItemLookupFailure(const QString& detail)
 {
+    // Unmounted local storage and DNS "host/server ... not found" messages stay transient
+    // so saved queues are never pruned on a disconnected drive or lookup failure.
+    static const QRegularExpression storageOrDns(
+        QStringLiteral(
+            R"(\b(?:media[_ ]unavailable|file[_ ]not[_ ]found)\b|\b(?:host|server)\b[^\r\n]{0,128}\bnot found\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression accountState(
+        QStringLiteral(R"(\b(?:account[_ ]locked|signed[_ ]out|not[_ ]signed[_ ]in|logged[_ ]out)\b)"),
+        QRegularExpression::CaseInsensitiveOption);
     const QString head = detail.trimmed().left(512);
-    const QString lower = head.toLower();
-    // Prefer exact structured codes when the runtime or provider supplies one.
-    if (lower == QStringLiteral("network_error") || lower == QStringLiteral("network_offline")
-        || lower == QStringLiteral("operation_timeout") || lower == QStringLiteral("request_timeout")
-        || lower == QStringLiteral("gateway_timeout") || lower == QStringLiteral("timeout")
-        || lower == QStringLiteral("timed_out") || lower == QStringLiteral("etimedout")
-        || lower == QStringLiteral("connection_error") || lower == QStringLiteral("connection_failed")
-        || lower == QStringLiteral("connection_refused") || lower == QStringLiteral("connection_reset")
-        || lower == QStringLiteral("econnrefused") || lower == QStringLiteral("econnreset")
-        || lower == QStringLiteral("server_unreachable") || lower == QStringLiteral("host_not_found")
-        || lower == QStringLiteral("enotfound") || lower == QStringLiteral("eai_again")
-        || lower == QStringLiteral("dns_error") || lower == QStringLiteral("dns_failed")
-        || lower == QStringLiteral("dns_failure") || lower == QStringLiteral("offline")
-        || lower == QStringLiteral("provider_offline") || lower == QStringLiteral("rate_limited")
-        || lower == QStringLiteral("too_many_requests") || lower == QStringLiteral("service_unavailable")
-        || lower == QStringLiteral("temporarily_unavailable") || lower == QStringLiteral("operation_limit")
-        || lower == QStringLiteral("source_unavailable") || lower == QStringLiteral("media_unavailable")
-        || lower == QStringLiteral("file_not_found") || lower == QStringLiteral("http_408")
-        || lower == QStringLiteral("http_429"))
+    if (storageOrDns.match(head).hasMatch())
         return ItemLookupFailure::Transient;
-    if (lower == QStringLiteral("http_404") || lower == QStringLiteral("http_410")
-        || lower == QStringLiteral("not_found") || lower == QStringLiteral("item_not_found"))
-        return ItemLookupFailure::Authoritative;
-    if (lower == QStringLiteral("http_401") || lower == QStringLiteral("http_403")
-        || lower == QStringLiteral("auth_required") || lower == QStringLiteral("invalid_token")
-        || lower == QStringLiteral("invalid_config") || lower == QStringLiteral("permission_denied")
-        || lower == QStringLiteral("forbidden") || lower == QStringLiteral("unauthorized")
-        || lower == QStringLiteral("account_locked") || lower == QStringLiteral("signed_out")
-        || lower == QStringLiteral("not_signed_in") || lower == QStringLiteral("logged_out"))
+    const auto family = UserErrorFormatter::classify(head);
+    if (family == UserErrorFormatter::Family::SignIn || family == UserErrorFormatter::Family::Permission
+        || accountState.match(head).hasMatch())
         return ItemLookupFailure::AccountLevel;
-
-    const auto matches = [&](const char *pattern) {
-        return QRegularExpression(QString::fromLatin1(pattern), QRegularExpression::CaseInsensitiveOption)
-            .match(head)
-            .hasMatch();
-    };
-    // Check transient patterns first so DNS messages like "Host example.com not found"
-    // or "server not found" and unmounted storage errors are deferred rather than pruned.
-    if (matches(
-            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:408|429|5[0-9]{2})\b|\b(?:timeout|timed_out|timed out|operation_timeout|request_timeout|gateway_timeout|etimedout|rate_limited|too_many_requests|offline|provider_offline|network_error|network_offline|connection_error|connection_failed|connection_refused|connection_reset|connection refused|connection reset|econnrefused|econnreset|server_unreachable|host_not_found|host not found|enotfound|eai_again|dns_error|dns_failed|dns_failure|dns failure|dns lookup|could not resolve|network is unreachable|couldn't connect|failed to connect|network request failed|no network|not connected|service_unavailable|temporarily_unavailable|operation_limit|source_unavailable|media_unavailable|media unavailable|file_not_found|file not found)\b|\b(?:host|server)\b[^\r\n]{0,128}\bnot found\b)"))
-        return ItemLookupFailure::Transient;
-    if (matches(
-            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:401|403)\b|\b(?:401\s+unauthorized|403\s+forbidden|unauthorized|forbidden|permission_denied|permission denied|auth_required|invalid_token|invalid_config|account_locked|account locked|signed_out|signed out|not_signed_in|not signed in|logged_out|logged out|session expired|sign.in expired|expired authentication|expired sign.in)\b)"))
-        return ItemLookupFailure::AccountLevel;
-    if (matches(
-            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:404|410)\b|\b(?:404\s+not found|410\s+gone|not_found|item_not_found|item not found)\b)"))
+    if (family == UserErrorFormatter::Family::NotFound)
         return ItemLookupFailure::Authoritative;
-    // Unrecognized or free-text errors default to transient so the saved queue
-    // is never pruned without an authoritative or explicit account-level answer.
     return ItemLookupFailure::Transient;
 }
 
@@ -2388,36 +2397,41 @@ QString SourceHub::searchSourceName(const QString& accountId) const
     return name;
 }
 
-QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, SearchUpdate update, bool retry)
+QCoro::Task<void> SourceHub::searchProgressively(
+    QString searchTerm, int limit, SearchUpdate update, bool retry, QString rowKind)
 {
     const QPointer<SourceHub> guard(this);
-    const quint64 serial = ++m_searchSerial;
-    auto previous = std::exchange(m_retrySearch, {});
+    const bool grid = !rowKind.isEmpty();
+    const QString scope = grid ? QStringLiteral("search-grid") : QStringLiteral("search");
+    const quint64 serial = ++m_searchSerial[grid];
+    auto previous = std::exchange(m_retrySearch[grid], {});
     for (const Entry& entry : std::as_const(m_entries))
-        m_registry->cancelSourceScope(entry.accountId, QStringLiteral("search"));
+        m_registry->cancelSourceScope(entry.accountId, scope);
     auto plan = co_await searchPlan();
-    if (!guard || serial != m_searchSerial)
+    if (!guard || serial != m_searchSerial[grid])
         co_return;
     // Retain each successful account's original rows so a retry still ranks
     // and merges all copies together. Never reuse another viewer's rows.
-    const bool resume
-        = retry && previous && !previous->update && previous->plan == plan && previous->query == folded(searchTerm);
+    const bool resume = retry && previous && !previous->update && previous->plan == plan && previous->rowKind == rowKind
+        && previous->query == folded(searchTerm);
     auto run = resume ? std::move(previous) : std::make_shared<SearchRun>(m_ledger);
     run->plan = std::move(plan);
     run->query = folded(searchTerm);
     run->limit = limit;
     run->providerLimit = limit;
     run->serial = serial;
+    run->scope = scope;
+    run->rowKind = std::move(rowKind);
     run->update = std::move(update);
     if (run->plan.empty()) {
         run->update({});
         co_return;
     }
-    m_retrySearch = run;
+    m_retrySearch[grid] = run;
     co_await runSearch(run, std::move(searchTerm));
     run->update = {};
-    if (guard && serial == m_searchSerial && run->unanswered.isEmpty())
-        m_retrySearch.reset();
+    if (guard && serial == m_searchSerial[grid] && run->unanswered.isEmpty())
+        m_retrySearch[grid].reset();
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::searchForControl(
@@ -2448,21 +2462,47 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::searchForControl(
 QCoro::Task<void> SourceHub::runSearch(std::shared_ptr<SearchRun> run, QString searchTerm)
 {
     const QPointer<SourceHub> guard(this);
-    run->found.resize(run->plan.size());
+    run->found.resize(run->plan.size() * 2);
     // Every account is asked before any answer is awaited, and each answer
     // is shown as it lands rather than when the slowest server is done.
     std::vector<QCoro::Task<void>> pending;
-    const auto retry = run->unanswered;
     for (size_t index = 0; guard && index < run->plan.size(); ++index) {
-        if (retry.isEmpty() || retry.contains(run->plan[index].accountId))
-            pending.push_back(searchOne(run, index, searchTerm));
+        auto *p = source(run->plan[index].accountId);
+        const bool typed = p && p->capabilities().testFlag(Provider::SearchItemTypes);
+        auto ask = [&](size_t slot, SearchTypes types) {
+            // A server that was still opening may now accept both questions.
+            if (!run->answeredSlots.contains(slot))
+                pending.push_back(searchOne(run, slot, searchTerm, std::move(types)));
+        };
+        SearchTypes types;
+        if (typed && !run->kind.isEmpty()) {
+            QString type = run->kind;
+            for (const auto& names : searchKinds)
+                for (const auto& name : names)
+                    if (name.compare(type, Qt::CaseInsensitive) == 0)
+                        type = name;
+            types.include = { type };
+        } else if (typed && !run->rowKind.isEmpty()) {
+            if (run->rowKind == "other") {
+                for (auto [kind, names] : searchKinds.asKeyValueRange())
+                    if (kind != "other")
+                        types.exclude.append(names);
+            } else
+                types.include = searchKinds.value(run->rowKind);
+        } else if (typed) {
+            types.exclude = searchKinds.value("episodes");
+            ask(index * 2 + 1, { types.exclude, {} });
+        }
+        ask(index * 2, types);
     }
     for (auto& task : pending)
         co_await std::move(task);
 }
 
-QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t index, QString searchTerm)
+QCoro::Task<void> SourceHub::searchOne(
+    std::shared_ptr<SearchRun> run, size_t slot, QString searchTerm, SearchTypes types)
 {
+    const size_t index = slot / 2;
     const QString accountId = run->plan[index].accountId;
     const QPointer<Provider> provider = source(accountId);
     const QPointer<SourceHub> guard(this);
@@ -2470,12 +2510,25 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
     std::optional<std::vector<MovieItem>> items;
     if (provider && provider->search()) {
         try {
+            const int limit = run->providerLimit;
             items = co_await provider->search()->searchItemsInScope(
-                searchTerm, run->providerLimit, run->scope.isEmpty() ? QStringLiteral("search") : run->scope);
+                searchTerm, limit + (run->serial && limit > 0), run->scope, types);
+            std::erase_if(*items, [&](const auto& item) { return !types.accepts(item.itemType); });
+            const bool full = limit > 0 && int(items->size()) > limit;
+            if (full)
+                items->resize(size_t(limit));
+            if (!run->rowKind.isEmpty())
+                std::erase_if(*items, [&](const auto& item) { return searchKindOf(item.itemType) != run->rowKind; });
+            if (full) {
+                if (slot % 2 == 0)
+                    run->atLimit.insert(accountId, int(items->size()));
+                if (types.exclude.isEmpty() && run->rowKind.isEmpty())
+                    run->moreEpisodes = true;
+            }
         } catch (const std::exception& error) {
-            if (!run->scope.isEmpty() && run->plan.size() == 1)
+            if (!run->serial && run->plan.size() == 1)
                 throw;
-            if (!guard || (run->serial && run->serial != m_searchSerial))
+            if (!guard || (run->serial && run->serial != m_searchSerial[!run->rowKind.isEmpty()]))
                 co_return;
             const auto code = QString::fromUtf8(error.what());
             if (provider && source(accountId) == provider
@@ -2484,24 +2537,26 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
             qWarning().noquote() << "hub: search results unavailable from" << failureSource(guard, accountId, error);
         }
     }
-    if (!guard || (run->serial && run->serial != m_searchSerial))
+    if (!guard || (run->serial && run->serial != m_searchSerial[!run->rowKind.isEmpty()]))
         co_return;
     // A stopped source can finish with either a stale reply or a cancellation.
     if (!items || !provider || source(accountId) != provider) {
+        run->unansweredSlots.insert(slot);
         run->unanswered.insert(accountId);
     } else {
-        if (run->providerLimit > 0 && items->size() >= size_t(run->providerLimit))
-            run->atLimit.insert(accountId);
+        run->answeredSlots.insert(slot);
         // The always-present downloads library only contributes when it has a match.
         run->answered |= run->plan[index].saved || !items->empty();
-        run->found[index] = scopedRows(std::move(*items), accountId, read);
-        run->unanswered.remove(accountId);
+        run->found[slot] = scopedRows(std::move(*items), accountId, read);
+        run->unansweredSlots.remove(slot);
+        if (!run->unansweredSlots.contains(index * 2) && !run->unansweredSlots.contains(index * 2 + 1))
+            run->unanswered.remove(accountId);
     }
     if (run->update) {
         QHash<QString, QStringList> alternates;
         auto merged = run->merged(&alternates);
         rememberAlternates(*run, alternates);
-        QSet<QString> signIn;
+        QSet<QString> signIn, stopped;
         if (!run->unanswered.isEmpty()) {
             for (const auto& value : m_registry->accounts()) {
                 const auto account = value.toMap();
@@ -2509,14 +2564,14 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
                 if (run->unanswered.contains(id) && account.value(QStringLiteral("needsSignIn")).toBool())
                     signIn.insert(id);
             }
+            for (const auto& id : std::as_const(run->unanswered))
+                if (!source(id))
+                    stopped.insert(id);
         }
-        QSet<QString> stopped;
-        for (const auto& id : std::as_const(run->unanswered)) {
-            if (!source(id))
-                stopped.insert(id);
-        }
-        run->update(
-            { std::move(merged), run->unanswered, std::move(signIn), run->answered, run->atLimit, std::move(stopped) });
+        const bool partial = std::any_of(run->unansweredSlots.cbegin(), run->unansweredSlots.cend(),
+            [&](size_t slot) { return run->answeredSlots.contains(slot ^ 1); });
+        run->update({ std::move(merged), run->unanswered, std::move(signIn), run->answered, run->atLimit,
+            std::move(stopped), run->moreEpisodes, partial });
     }
 }
 

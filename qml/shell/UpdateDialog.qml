@@ -22,19 +22,19 @@ FocusScope {
     readonly property string titleText: {
         switch (stage) {
         case "available":
-            return "Update available"
+            return qsTr("Update available")
         case "downloading":
-            return "Downloading update"
+            return qsTr("Downloading update")
         case "ready":
-            return "Ready to install"
+            return qsTr("Ready to install")
         case "permission":
-            return "Allow installation"
+            return qsTr("Allow installation")
         case "installing":
-            return "Installing update"
+            return qsTr("Installing update")
         case "installed":
-            return "Update installed"
+            return qsTr("Update installed")
         default:
-            return "Update failed"
+            return qsTr("Update failed")
         }
     }
     readonly property string bodyText: {
@@ -42,13 +42,13 @@ FocusScope {
         case "available":
         case "downloading":
         case "ready":
-            return "Spool " + updateVersion
+            return qsTr("Spool %1").arg(updateVersion)
         case "permission":
-            return "Android needs permission to install Spool updates. Turn it on, then come back."
+            return qsTr("Android needs permission to install Spool updates. Turn it on, then come back.")
         case "installing":
-            return "Keep your device on. Spool may close during installation."
+            return qsTr("Keep your device on. Spool may close during installation.")
         case "installed":
-            return "Reopen Spool to use the new version."
+            return qsTr("Reopen Spool to use the new version.")
         default:
             return updateErrorText
         }
@@ -56,27 +56,27 @@ FocusScope {
     readonly property string primaryText: {
         switch (stage) {
         case "available":
-            return "Update"
+            return qsTr("Update")
         case "downloading":
-            return "Cancel"
+            return qsTr("Cancel")
         case "ready":
-            return "Install"
+            return qsTr("Install")
         case "permission":
-            return "Open settings"
+            return qsTr("Open settings")
         case "installed":
-            return "Close"
+            return qsTr("Close")
         default:
-            return "Try again"
+            return qsTr("Try again")
         }
     }
     readonly property string secondaryText: {
         switch (stage) {
         case "ready":
-            return "Later"
+            return qsTr("Later")
         case "error":
-            return "Close"
+            return qsTr("Close")
         default:
-            return "Not now"
+            return qsTr("Not now")
         }
     }
 
@@ -207,7 +207,7 @@ FocusScope {
                 ActionButton {
                     id: changelogButton
                     visible: root.stage === "available" && !!root.updater && String(root.updater.releaseUrl).length > 0
-                    text: "Changelog"
+                    text: qsTr("Changelog")
                     iconName: "open_in_new"
                     onActiveFocusChanged: if (activeFocus)
                                               root.actionIndex = 0
@@ -278,13 +278,14 @@ FocusScope {
 
                 AppText {
                     Layout.fillWidth: true
-                    text: Format.bytes(root.updateReceivedBytes) + (root.updateTotalBytes > 0 ? " of " + Format.bytes(
-                                                                                                    root.updateTotalBytes) :
-                                                                                                "") + (root.updateBytesPerSecond
-                                                                                                       > 0 ? "  ·  "
-                                                                                                             + Format.bytes(
-                                                                                                                 root.updateBytesPerSecond)
-                                                                                                             + "/s" : "")
+                    text: {
+                        const progress = root.updateTotalBytes > 0 ? qsTr("%1 of %2").arg(Format.bytes(root.updateReceivedBytes)).arg(
+                                                                         Format.bytes(root.updateTotalBytes)) :
+                                                                     Format.bytes(root.updateReceivedBytes)
+                        return root.updateBytesPerSecond > 0 ? qsTr("%1  ·  %2/s").arg(progress).arg(Format.bytes(
+                                                                                                         root.updateBytesPerSecond)) :
+                                                               progress
+                    }
                     color: Theme.textMuted
                     font.pixelSize: Metrics.metaSizePx
                     horizontalAlignment: Text.AlignHCenter

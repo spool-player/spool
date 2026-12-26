@@ -153,6 +153,16 @@ TestCase {
         compare(pageBack.homes, 1, "a library goes Home")
     }
 
+    // Accounts begins anew when the last viewer is switched off.
+    function test_aPageWithoutHistoryGoesHome() {
+        for (const route of ["accounts", "settings"]) {
+            router.route = route
+            verify(pageBack.back())
+        }
+        compare(pageBack.homes, 2)
+        compare(pageBack.hints, 0, "Home comes before leaving")
+    }
+
     function test_phoneLeavesAtOnce() {
         on("phone")
         verify(pageBack.back())

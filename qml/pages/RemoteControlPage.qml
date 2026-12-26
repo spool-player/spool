@@ -116,11 +116,11 @@ FocusScope {
                    })
     }
     function deviceRows() {
-        const result = compact ? [] : [row("chooser", choosing ? "Hide device chooser" : "Choose playback device",
-                                           "devices")]
+        const result = compact ? [] : [row("chooser", choosing ? qsTr("Hide device chooser") : qsTr(
+                                                                     "Choose playback device"), "devices")]
         if (choosing) {
             // Local is always first, independent of progressive discovery order.
-            result.push(row("target:", "This device", "tv", {
+            result.push(row("target:", qsTr("This device"), "tv", {
                                 targetId: "",
                                 checked: !attached
                             }))
@@ -133,20 +133,20 @@ FocusScope {
                                     checked: target.id === remote.selectedTargetId
                                 }))
             }
-            result.push(row("refresh", "Refresh devices", "refresh"))
+            result.push(row("refresh", qsTr("Refresh devices"), "refresh"))
         }
         if (attached) {
             result.unshift(section("devices", qsTr("Devices")))
             if (selected.customControls)
-                result.push(row("advanced", "Advanced device controls", "settings_remote"))
-            result.push(row("disconnect", "Control this device instead", "tv"))
+                result.push(row("advanced", qsTr("Advanced device controls"), "settings_remote"))
+            result.push(row("disconnect", qsTr("Control this device instead"), "tv"))
         }
         return result
     }
     function buildRows() {
         const result = compact || !attached ? deviceRows() : []
         if (!attached) {
-            result.push(row("local", "Browse and play on this device", "home"))
+            result.push(row("local", qsTr("Browse and play on this device"), "home"))
             return result
         }
         const volume = supports("volume") && snapshot.volume !== undefined
@@ -154,11 +154,11 @@ FocusScope {
         if (volume || mute)
             result.push(section("sound", qsTr("Sound")))
         if (volume)
-            result.push(row("volume", "Volume", "volume_up", {
+            result.push(row("volume", qsTr("Volume"), "volume_up", {
                                 adjustable: true
                             }))
         if (mute)
-            result.push(row("mute", snapshot.muted ? "Unmute" : "Mute", "volume_off", {
+            result.push(row("mute", snapshot.muted ? qsTr("Unmute") : qsTr("Mute"), "volume_off", {
                                 command: {
                                     action: "mute",
                                     value: !snapshot.muted
@@ -193,9 +193,9 @@ FocusScope {
         if (transfer || supports("stop") || supports("repeat") || shuffle)
             result.push(section("playback", qsTr("Playback")))
         if (transfer)
-            result.push(row("transfer", "Transfer this device’s playback here", "cast"))
+            result.push(row("transfer", qsTr("Transfer this device’s playback here"), "cast"))
         if (supports("stop"))
-            result.push(row("stop", "Stop", "stop", {
+            result.push(row("stop", qsTr("Stop"), "stop", {
                                 command: {
                                     action: "stop"
                                 }
@@ -219,7 +219,7 @@ FocusScope {
                                 }
                             }))
         result.push(section("queue", qsTr("Queue")))
-        result.push(row("queue", queueOpen ? "Hide queue" : "Show queue", "queue_music"))
+        result.push(row("queue", queueOpen ? qsTr("Hide queue") : qsTr("Show queue"), "queue_music"))
         if (queueOpen) {
             const entries = remote.queue || []
             const remove = selected.queueEditing !== "none" && supports("queueRemove")
@@ -262,7 +262,7 @@ FocusScope {
                 result.push(row("more", qsTr("Load more"), "expand_more", {
                                     enabled: !remote.queueBusy
                                 }))
-            result.push(row("queueRefresh", "Refresh queue", "refresh", {
+            result.push(row("queueRefresh", qsTr("Refresh queue"), "refresh", {
                                 enabled: !remote.queueBusy
                             }))
         }
@@ -400,7 +400,7 @@ FocusScope {
     }
     function timeLabel(seconds) {
         if (!isFinite(seconds))
-            return "Unknown"
+            return qsTr("Unknown")
         const whole = Math.max(0, Math.floor(seconds))
         const hours = Math.floor(whole / 3600)
         const minutes = Math.floor((whole % 3600) / 60)
@@ -1079,13 +1079,14 @@ FocusScope {
         anchors.margins: Metrics.scaled(12)
         visible: root.customContext !== null
         ActionButton {
-            text: "Back to devices"
+            text: qsTr("Back to devices")
             kind: "flat"
             iconName: "arrow_back"
             onClicked: root.back()
         }
         ProviderSurface {
             id: customSurface
+            focus: visible
             Layout.fillWidth: true
             Layout.fillHeight: true
             embedded: true

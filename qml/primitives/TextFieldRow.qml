@@ -23,6 +23,8 @@ T.Control {
     property string label: ""
     // A leading glyph, e.g. "search", that says what the field is for.
     property string iconName: ""
+    // Offers a button that empties the field while there is text in it.
+    property bool clearable: false
     property string accessibleName: label.length > 0 ? label : placeholderText
     readonly property bool editing: field.activeFocus
     readonly property bool masked: secret && !secretVisible
@@ -32,7 +34,11 @@ T.Control {
     onVisibleChanged: if (!visible)
                           secretVisible = false
     onEchoModeChanged: secretVisible = false
-    KeyNavigation.right: secret && !focusEntersField ? reveal : null
+    // The button at the end of the field: shows a secret, or clears the text.
+    readonly property bool trailingShown: secret || (clearable && displayText.length > 0)
+    readonly property bool trailingFocused: trailing.activeFocus
+    readonly property real trailingWidth: trailingShown ? trailing.width : 0
+    KeyNavigation.right: trailingShown && !focusEntersField ? trailing : null
 
     // Where there is no on-screen keyboard to defer, the row is a waypoint
     // rather than a stop: anything that focuses it — Tab, D-pad navigation, a
@@ -88,6 +94,15 @@ T.Control {
     }
     function activate() {
         focusField()
+    }
+    function clearText() {
+        Qt.inputMethod.reset()
+        field.clear()
+        textEdited("")
+        if (focusEntersField)
+            focusField()
+        else
+            focusRow()
     }
 
     // Puts the clipboard in place of what is there.
@@ -156,7 +171,7 @@ T.Control {
         EnterKey.type: row.enterKeyType
         anchors.fill: parent
         anchors.leftMargin: row.textInset
-        anchors.rightMargin: reveal.visible ? reveal.width + Metrics.scaled(16) : Metrics.scaled(15)
+        anchors.rightMargin: row.trailingShown ? trailing.width + Metrics.scaled(16) : Metrics.scaled(15)
         anchors.topMargin: row.label.length > 0 ? Metrics.scaled(22) : Metrics.scaled(9)
         anchors.bottomMargin: Metrics.scaled(9)
         background: Item {}
@@ -179,6 +194,10 @@ T.Control {
         selectByMouse: true
         focus: false
         activeFocusOnTab: row.focusEntersField
+        // Off the end of the text; until then Right moves the caret. A remote
+        // reaches the button from the row instead, and returns there.
+        KeyNavigation.priority: KeyNavigation.AfterItem
+        KeyNavigation.right: row.trailingShown && row.focusEntersField ? trailing : null
 
         onTextEdited: row.textEdited(text)
         onAccepted: row.accepted()
@@ -239,20 +258,27 @@ T.Control {
     }
 
     IconButton {
-        id: reveal
+        id: trailing
+        objectName: "fieldTrailingButton"
         anchors.right: parent.right
         anchors.rightMargin: Metrics.scaled(8)
         anchors.verticalCenter: parent.verticalCenter
-        visible: row.secret
+        visible: row.trailingShown
         focusOnClick: false
         focusPolicy: Qt.TabFocus
-        iconName: row.secretVisible ? "visibility_off" : "visibility"
-        accessibleName: (row.secretVisible ? "Hide " : "Show ") + (row.accessibleName || "password")
+        iconName: !row.secret ? "close" : row.secretVisible ? "visibility_off" : "visibility"
+        accessibleName: !row.secret ? qsTr("Clear") : (row.secretVisible ? qsTr("Hide %1") : qsTr("Show %1")).arg(
+                                          row.accessibleName || qsTr("password"))
         Accessible.role: Accessible.Button
         Accessible.name: accessibleName
-        Accessible.checkable: true
+        Accessible.checkable: row.secret
         Accessible.checked: row.secretVisible
-        onClicked: row.secretVisible = !row.secretVisible
+        onClicked: {
+            if (row.secret)
+                row.secretVisible = !row.secretVisible
+            else
+                row.clearText()
+        }
         Accessible.onPressAction: clicked()
         KeyNavigation.left: row.focusEntersField ? field : row
         Keys.onPressed: event => {

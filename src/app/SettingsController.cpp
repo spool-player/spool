@@ -4,6 +4,7 @@
 #include "../common/AsyncTask.h"
 #include "../common/QrCode.h"
 #include "../diagnostics/InputLatencyMonitor.h"
+#include "../platform/PlatformCapabilities.h"
 #include "../platform/PlatformPaths.h"
 #include "../platform/PlatformSettingsPolicy.h"
 #include "../player/MpvOptionProfile.h"
@@ -40,7 +41,6 @@ namespace Spool {
 
 namespace {
 
-    constexpr auto kServerOverridesKey = "playback/serverOverrides-v2";
     constexpr auto kPlayerControlTooltipSessionsKey = "player/controlTooltipSessions";
     constexpr int kPlayerControlTooltipSessionLimit = 3;
     constexpr auto kLegacyNightModeKey = "settings/nightMode";
@@ -79,6 +79,13 @@ namespace {
         return false;
     }
 
+    bool rememberLevels()
+    {
+        // Apple mobile builds also accept Desktop settings, but have no volume bar.
+        return platformCapabilities().hasDesktopPointer
+            && settingSupportedOnPlatform(*findSettingSpec(QStringLiteral("playback/volume")));
+    }
+
     bool externalStore(const SettingSpec& spec)
     {
         return spec.target == SettingTarget::Locale || spec.target == SettingTarget::LatencyGuard
@@ -113,6 +120,20 @@ SettingsController::SettingsController(
     , m_uiScalePercent(platformDefaultUiScalePercent())
 {
     connect(this, &SettingsController::audioFiltersChanged, this, &SettingsController::audioFilterCatalogChanged);
+    if (m_player && rememberLevels()) {
+        m_saveLevels.setSingleShot(true);
+        connect(&m_saveLevels, &QTimer::timeout, this, &SettingsController::flushLevels);
+        // Record only explicit choices. A temporary level or a late mpv
+        // observation can already have replaced either by the time we write.
+        connect(m_player, &PlayerController::volumeChosen, this, [this](int value) {
+            m_pendingLevels.insert(QStringLiteral("playback/volume"), value);
+            m_saveLevels.start(400);
+        });
+        connect(m_player, &PlayerController::muteChosen, this, [this](bool value) {
+            m_pendingLevels.insert(QStringLiteral("playback/muted"), value);
+            m_saveLevels.start(400);
+        });
+    }
     if (m_player) {
         connect(m_player, &PlayerController::audioFilterOutputChanged, this, [this] {
             refreshAudioFilterChain();
@@ -146,9 +167,23 @@ SettingsController::SettingsController(
     }
 }
 
+void SettingsController::flushLevels()
+{
+    m_saveLevels.stop();
+    if (m_database && !m_localReadFailed) {
+        for (auto it = m_pendingLevels.cbegin(); it != m_pendingLevels.cend(); ++it) {
+            m_values.insert(it.key(), it.value());
+            m_database->saveSetting(it.key(), it.value().toString());
+        }
+    }
+    m_pendingLevels.clear();
+}
+
 QStringList SettingsController::subtitleLanguageOptions() const
 {
     loadSubtitleLanguages();
+    if (!m_subtitleLanguageLabels.isEmpty())
+        m_subtitleLanguageLabels[0] = tr("Any language");
     return m_subtitleLanguageLabels;
 }
 int SettingsController::subtitleLanguageIndex() const
@@ -179,6 +214,8 @@ void SettingsController::attachLocalization(LocalizationManager *localization)
     if (!localization)
         return;
     const auto mirror = [this] {
+        m_schema.clear();
+        emit settingsSchemaChanged();
         mirrorExternalValue(QStringLiteral("i18n/locale"),
             m_localization->useSystemLocale() ? QStringLiteral("system") : m_localization->currentLocale());
     };
@@ -288,8 +325,14 @@ QVariantList SettingsController::settingsSchema() const
 {
     // Cached for the same reason as the fonts above, and because the row set
     // is fixed once the provider is chosen.
-    if (m_schema.isEmpty())
+    if (m_schema.isEmpty()) {
         m_schema = settingSchemaModel();
+        // The player itself is the editor for these two settings.
+        m_schema.removeIf([](const QVariant& row) {
+            const auto key = row.toMap().value(QStringLiteral("key"));
+            return key == QLatin1String("playback/volume") || key == QLatin1String("playback/muted");
+        });
+    }
     return m_schema;
 }
 
@@ -365,32 +408,11 @@ void SettingsController::resetServerValue(const QString& key, const QString& acc
     persistServerOverrides();
 }
 
-void SettingsController::removeServerOverrides(const QString& accountId)
-{
-    if (m_serverOverrides.remove(accountId))
-        persistServerOverrides();
-}
-
-void SettingsController::retainServerOverrides(const QStringList& accountIds)
-{
-    const QSet<QString> retained(accountIds.cbegin(), accountIds.cend());
-    bool changed = false;
-    for (auto it = m_serverOverrides.begin(); it != m_serverOverrides.end();) {
-        if (!retained.contains(it.key())) {
-            it = m_serverOverrides.erase(it);
-            changed = true;
-        } else
-            ++it;
-    }
-    if (changed)
-        persistServerOverrides();
-}
-
 void SettingsController::persistServerOverrides()
 {
     if (m_database && !m_localReadFailed)
-        m_database->saveSetting(QString::fromLatin1(kServerOverridesKey),
-            QString::fromUtf8(QJsonDocument::fromVariant(m_serverOverrides).toJson(QJsonDocument::Compact)));
+        m_database->updateSetting(
+            ServerOverridesKey, m_savedServerOverrides.save(QJsonObject::fromVariantMap(m_serverOverrides)));
     emit serverOverridesChanged();
 }
 
@@ -398,7 +420,7 @@ QString SettingsController::serverPlaybackSummary(const QString& accountId) cons
 {
     const auto rows = m_serverOverrides.value(accountId).toMap();
     if (rows.isEmpty())
-        return QStringLiteral("Using your defaults");
+        return tr("Using your defaults");
     QStringList labels;
     for (const auto& spec : settingSpecs()) {
         const QString key = keyString(spec);
@@ -411,19 +433,19 @@ QString SettingsController::serverPlaybackSummary(const QString& accountId) cons
         const QVariant current = rows.value(key);
         QString label;
         if (key == QLatin1String("playback/manualStreamingBitrate"))
-            label = QStringLiteral("Automatic bitrate limit");
+            label = tr("Automatic bitrate limit");
         for (qsizetype i = 0; i < spec.choiceCount; ++i)
             if (current.toString() == QLatin1String(spec.choices[i].value))
-                label = QString::fromUtf8(spec.choices[i].label);
+                label = settingText(spec.choices[i].label);
         if (label.isEmpty())
-            label = QString::fromUtf8(spec.title) + QStringLiteral(": ")
-                + (spec.type == SettingType::Toggle ? (current.toBool() ? QStringLiteral("On") : QStringLiteral("Off"))
+            label = settingText(spec.title) + QStringLiteral(": ")
+                + (spec.type == SettingType::Toggle ? (current.toBool() ? tr("On") : tr("Off"))
                                                     : current.toString() + QLatin1String(spec.unit));
         labels.append(label);
         if (labels.size() == 2)
             break;
     }
-    return labels.isEmpty() ? QStringLiteral("Custom playback settings") : labels.join(QStringLiteral(", "));
+    return labels.isEmpty() ? tr("Custom playback settings") : labels.join(QStringLiteral(", "));
 }
 
 void SettingsController::preparePlayback(const QString& accountId)
@@ -460,7 +482,7 @@ QStringList SettingsController::localSettingKeys()
             keys.append(keyString(spec));
     }
     keys.append(QString::fromLatin1(kPlayerControlTooltipSessionsKey));
-    keys.append(QString::fromLatin1(kServerOverridesKey));
+    keys.append(QString(ServerOverridesKey));
     keys.append(QString::fromLatin1(kLegacyNightModeKey));
     return keys;
 }
@@ -507,17 +529,16 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
     if (storedValues.isEmpty()) {
         if (!std::exchange(m_localReadFailed, true))
             emit errorOccurred(
-                tr("Spool couldn't read your settings. Changes won't be saved. Restart Spool to try again."));
+                tr("Spool couldn’t read your settings. Changes won’t be saved. Restart Spool to try again."));
         return;
     }
     m_localReadFailed = false;
     const bool alreadyReported = !m_unreadableSettings.isEmpty();
     m_unreadableSettings.clear();
     m_serverOverrides.clear();
-    const auto storedOverrides
-        = QJsonDocument::fromJson(storedValues.value(QString::fromLatin1(kServerOverridesKey)).toByteArray())
-              .object()
-              .toVariantMap();
+    const auto storedOverrides = QJsonDocument::fromJson(storedValues.value(QString(ServerOverridesKey)).toByteArray())
+                                     .object()
+                                     .toVariantMap();
     for (auto server = storedOverrides.cbegin(); server != storedOverrides.cend(); ++server) {
         QVariantMap accepted;
         const auto rows = server.value().toMap();
@@ -529,6 +550,7 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
         if (!accepted.isEmpty())
             m_serverOverrides.insert(server.key(), accepted);
     }
+    m_savedServerOverrides.read(QJsonObject::fromVariantMap(m_serverOverrides));
     emit serverOverridesChanged();
 
     for (const SettingSpec& spec : settingSpecs()) {
@@ -592,10 +614,20 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
         m_values.insert(key, normalized);
         applySchemaValue(spec, normalized, false);
     }
+    if (m_player && !m_localSettingsLoaded && rememberLevels()
+        && value(QStringLiteral("playback/audioPassthrough")) == QLatin1String("off")) {
+        const auto saved = [&](const QString& key) {
+            return !storedValues.value(key).toString().isEmpty() && !m_unreadableSettings.contains(key);
+        };
+        const auto volume = QStringLiteral("playback/volume");
+        const auto muted = QStringLiteral("playback/muted");
+        m_player->loadLevels(saved(volume) ? std::optional(value(volume).toInt()) : std::nullopt,
+            saved(muted) ? std::optional(value(muted).toBool()) : std::nullopt);
+    }
     if (!alreadyReported && !m_unreadableSettings.isEmpty())
         emit errorOccurred(m_unreadableSettings.contains(QLatin1String(AudioFilters::ProfileKey))
-                ? tr("Spool couldn't read your saved audio chains. They're unchanged and editing is off this session.")
-                : tr("Spool couldn't read some settings. Your saved values are kept until you change them."));
+                ? tr("Spool couldn’t read your saved audio chains. They’re unchanged and editing is off this session.")
+                : tr("Spool couldn’t read some settings. Your saved values are kept until you change them."));
     bool tooltipCountValid = false;
     const int tooltipSessions
         = storedValues.value(QString::fromLatin1(kPlayerControlTooltipSessionsKey)).toInt(&tooltipCountValid);
@@ -733,6 +765,7 @@ QCoro::Task<void> SettingsController::applyValues(
     QVariantMap changed;
     QVariantMap external;
     QVariantMap serialized = std::move(additionalSerializedSettings);
+    SettingChanges lists;
     for (auto it = normalized.cbegin(); it != normalized.cend(); ++it) {
         const auto& spec = *findSettingSpec(it.key());
         const bool hadPending = m_pendingApplications.contains(it.key());
@@ -762,7 +795,18 @@ QCoro::Task<void> SettingsController::applyValues(
             const QString storageKey = spec.target == SettingTarget::AudioDelay && platformUsesPerOutputAudioDelay()
                 ? platformAudioDelayStorageKey(m_currentAudioOutput)
                 : it.key();
-            serialized.insert(storageKey, serializedSettingValue(spec, it.value()));
+            const auto text = serializedSettingValue(spec, it.value());
+            serialized.insert(storageKey, text);
+            // Several windows may each add to these.
+            const auto before = m_values.value(it.key()).toString();
+            if (spec.target == SettingTarget::AudioFilters)
+                lists.insert(storageKey,
+                    [before, text](const QString& saved) { return AudioFilters::applyChanges(saved, before, text); });
+            else if (it.key() == QLatin1String("home/hiddenProviderIds"))
+                lists.insert(storageKey, [before, text](const QString& saved) {
+                    const auto ids = [](const QString& list) { return list.split(u',', Qt::SkipEmptyParts); };
+                    return SavedChanges::apply(ids(saved), ids(before), ids(text)).join(u',');
+                });
             if (spec.target == SettingTarget::AudioDelay)
                 m_audioOutputLoadGeneration.invalidate();
             if (spec.target == SettingTarget::AudioFilters)
@@ -824,7 +868,7 @@ QCoro::Task<void> SettingsController::applyValues(
         m_serializedGenerations.insert(it.key(), generation);
     try {
         if (!serialized.isEmpty())
-            co_await m_database->saveSettings(serialized);
+            co_await m_database->saveSettings(serialized, lists);
         if (!guard)
             co_return;
         for (auto it = serialized.cbegin(); it != serialized.cend(); ++it) {
@@ -1197,7 +1241,7 @@ AudioFilters::Stack& SettingsController::editableAudioFilterStack(
 QString SettingsController::commitAudioFilters(const AudioFilters::Profile& profile)
 {
     if (!settingReadable(QLatin1String(AudioFilters::ProfileKey)))
-        return tr("Your saved audio chains couldn't be read. Changes can't be saved.");
+        return tr("Your saved audio chains couldn’t be read. Changes can’t be saved.");
     const QString error = AudioFilters::validateProfile(profile);
     if (error.isEmpty())
         setValue(QLatin1String(AudioFilters::ProfileKey), AudioFilters::encodeProfile(profile));

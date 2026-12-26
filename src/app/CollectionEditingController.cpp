@@ -1,6 +1,7 @@
 #include "CollectionEditingController.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/UserErrorFormatter.h"
 #include "../provider/SourceHub.h"
 #include <QPointer>
 #include <algorithm>
@@ -17,7 +18,7 @@ namespace {
 
     bool isRefusal(const QString& code)
     {
-        return code.contains(QStringLiteral("http_403")) || code.contains(QStringLiteral("permission_denied"));
+        return UserErrorFormatter::classify(code) == UserErrorFormatter::Family::Permission;
     }
 
     struct ListInfo {
@@ -200,7 +201,7 @@ void CollectionEditingController::fail(quint64 generation, bool mutation)
         m_reader.exhausted = true;
     }
     m_busy = false;
-    m_problem = tr("Could not refresh the collection. Retry before making another change.");
+    m_problem = tr("Could not refresh the collection. Try again before making another change.");
     if (mutation)
         emit entriesUpdated(true);
     emit changed();
@@ -259,10 +260,14 @@ void CollectionEditingController::removeEntry(const QString& entryId)
 {
     mutate(entryId, 0);
 }
-void CollectionEditingController::moveEntry(const QString& entryId, int direction)
+void CollectionEditingController::moveEntry(const QString& entryId, int offset)
 {
-    if (direction == -1 || direction == 1)
-        mutate(entryId, direction);
+    if (offset && offset > -MaximumEntries && offset < MaximumEntries)
+        mutate(entryId, offset);
+}
+void CollectionEditingController::moveToBottom(const QString& entryId)
+{
+    mutate(entryId, MaximumEntries);
 }
 
 void CollectionEditingController::queueEdit(const QString& containerId, std::function<void()> start)
@@ -301,16 +306,16 @@ void CollectionEditingController::removeItem(const QString& containerId, const Q
             this, removal(containerId, itemId, entryId),
             [this, containerId] {
                 finishEdit(containerId, true);
-                emit toastRequested(tr("Entry removed."), false);
+                emit toastRequested(tr("Item removed."), false);
             },
             [this, containerId](const std::exception_ptr& error) {
                 finishEdit(containerId, true);
                 const QString code = exceptionMessage(error);
-                emit toastRequested(isRefusal(code) ? tr("This account cannot remove entries from this list.")
+                emit toastRequested(isRefusal(code) ? tr("This account cannot remove items from this list.")
                         : code == QStringLiteral("repeated_entry")
-                        ? tr("This title is in the list more than once. Use Manage entries to choose which one to "
+                        ? tr("This item is in the list more than once. Use Manage items to choose which one to "
                              "remove.")
-                        : code == QStringLiteral("missing_entry") ? tr("This title is no longer in the list.")
+                        : code == QStringLiteral("missing_entry") ? tr("This item is no longer in the list.")
                         : code == QStringLiteral("unconfirmed_removal")
                         ? tr("The removal could not be confirmed. Check the list before trying again.")
                         : tr("The list could not be read, so nothing was removed."),
@@ -399,15 +404,21 @@ void CollectionEditingController::mutate(const QString& entryId, int direction)
 QCoro::Task<void> CollectionEditingController::mutation(quint64 generation, QString entryId, int direction)
 {
     QPointer<CollectionEditingController> guard(this);
-    if (direction == 1 && indexOf(entryId) == int(m_entries.size()) - 1 && !m_reader.exhausted) {
-        // An anchor on the next page must be known before sending a move. No
-        // full-container lookup and no index-to-anchor translation request.
-        co_await load(generation, false, int(m_entries.size()) + 1);
+    const int from = indexOf(entryId);
+    const bool bottom = direction == MaximumEntries;
+    int destination = from + direction;
+    if (destination >= int(m_entries.size()) && !m_reader.exhausted) {
+        // Both provider modes accept a single move. Only read as far as
+        // its anchor, or through the last page for Move to bottom.
+        co_await load(generation, false, destination + 1);
         if (!guard || generation != m_generation)
             co_return;
     }
-    const int from = indexOf(entryId);
-    const int destination = from + direction;
+    if (bottom) {
+        destination = int(m_entries.size()) - 1;
+        if (destination == from)
+            co_return;
+    }
     if (from < 0 || (direction != 0 && (destination < 0 || destination >= int(m_entries.size()))))
         co_return;
     const QString container = m_containerId;
@@ -442,10 +453,8 @@ QCoro::Task<void> CollectionEditingController::mutation(quint64 generation, QStr
     if (!guard || generation != m_generation)
         co_return;
     if (uncertain)
-        m_problem = permissionDenied
-            ? tr("This account does not have permission to make that change. Entries and permissions have been "
-                 "refreshed.")
-            : tr("The change could not be confirmed. Entries and permissions have been refreshed.");
+        m_problem = permissionDenied ? tr("This account does not have permission to make that change.")
+                                     : tr("Could not confirm the change. The list has been refreshed.");
 }
 
 } // namespace Spool

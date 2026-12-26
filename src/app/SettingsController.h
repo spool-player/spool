@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../common/RequestGeneration.h"
+#include "../common/SavedChanges.h"
 #include "../media/MediaTypes.h"
 #include "../platform/MpvConfigPolicy.h"
 #include "../player/AudioFilters.h"
@@ -10,6 +11,7 @@
 #include <QObject>
 #include <QSet>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -58,7 +60,7 @@ class SettingsController final : public QObject {
     Q_PROPERTY(QStringList systemSubtitleFonts READ systemSubtitleFonts CONSTANT)
     Q_PROPERTY(QString subtitleAppearancePreset READ subtitleAppearancePreset NOTIFY subtitleSettingsChanged)
     Q_PROPERTY(QVariantMap subtitlePreview READ subtitlePreview NOTIFY subtitlePreviewChanged)
-    Q_PROPERTY(QVariantList settingsSchema READ settingsSchema CONSTANT)
+    Q_PROPERTY(QVariantList settingsSchema READ settingsSchema NOTIFY settingsSchemaChanged)
     Q_PROPERTY(QVariantMap values READ values NOTIFY settingsValuesChanged)
     Q_PROPERTY(QVariantMap serverOverrides READ serverOverrides NOTIFY serverOverridesChanged)
     Q_PROPERTY(
@@ -70,6 +72,7 @@ public:
     // settings load. Whoever can actually install an update connects to it;
     // this class deliberately knows nothing about platform updaters.
     Q_SIGNAL void automaticUpdatesChanged(bool enabled);
+    Q_SIGNAL void settingsSchemaChanged();
 
     // Drops the picture-quality setting one rung and reports the name it
     // landed on, or an empty string if it was already at the bottom or the
@@ -115,9 +118,7 @@ public:
     Q_INVOKABLE bool hasServerOverride(const QString& key, const QString& accountId) const;
     Q_INVOKABLE void setServerValue(const QString& key, const QVariant& value, const QString& accountId);
     Q_INVOKABLE void resetServerValue(const QString& key, const QString& accountId);
-    Q_INVOKABLE void removeServerOverrides(const QString& accountId);
     Q_INVOKABLE QString serverPlaybackSummary(const QString& accountId) const;
-    void retainServerOverrides(const QStringList& accountIds);
     void preparePlayback(const QString& accountId);
     bool playerControlTooltipsEnabled() const
     {
@@ -146,6 +147,7 @@ public:
     QCoro::Task<void> applyDeferredTrackDefaults();
     void cancelRemoteApplications(const QString& key = {}, bool discardSyncLedger = true);
     QCoro::Task<void> loadLocalAsync();
+    void flushLevels();
     Q_INVOKABLE void setValue(const QString& key, const QVariant& value);
     Q_INVOKABLE void previewValue(const QString& key, const QVariant& value);
     Q_INVOKABLE void clearSubtitlePreview();
@@ -278,6 +280,8 @@ private:
     void applySubtitlePreferencesToPlayer();
     void applyMpvConfigPolicy();
 
+    QTimer m_saveLevels;
+    QVariantMap m_pendingLevels;
     DatabaseManager *m_database = nullptr;
     PlayerController *m_player = nullptr;
     ArtworkService *m_artwork = nullptr;
@@ -298,6 +302,7 @@ private:
     QVariantMap m_values;
     QSet<QString> m_unreadableSettings;
     QVariantMap m_serverOverrides;
+    SavedChanges::Object m_savedServerOverrides;
     AudioFilters::Profile m_audioFilters = AudioFilters::defaults();
     bool m_hasSavedAudioFilterProfile = false;
     FilterCatalog *m_filterCatalog = nullptr;

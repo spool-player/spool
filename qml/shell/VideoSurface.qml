@@ -1,13 +1,16 @@
 import QtQuick
 import Spool
 import "../primitives"
+import "../theme"
 
 FocusScope {
     id: root
 
     property bool active: false
+    property rect notice
     property bool canMinimize: false
     property bool dialogOpen: false
+    property bool shellFocused: true
     property bool mediaInfoVisible: false
     property bool diagnosticsVisible: false
     readonly property bool directionRelease: true
@@ -17,12 +20,7 @@ FocusScope {
     // that gets there first builds it on the spot (requireOverlay).
     readonly property PlayerOverlayPage overlay: overlayLoader.item as PlayerOverlayPage
     readonly property bool overlayNeeded: active || Player.sessionActive
-    readonly property bool modalInputActive: overlay !== null && (overlay.subtitleSettingsVisible
-                                                                  || overlay.audioSyncVisible
-                                                                  || overlay.queuePanelVisible
-                                                                  || overlay.browsePanelVisible
-                                                                  || overlay.chaptersPanelVisible || overlay.isMenuOpen(
-                                                                      ))
+    readonly property bool modalInputActive: overlay !== null && overlay.modalOpen
     readonly property bool handlesBackspaceShortcut: overlay !== null && overlay.playbackSpeedShortcutsEnabled &&
                                                      !Platform.isTV
     readonly property bool titlebarVisible: !active || (overlay !== null && overlay.controlsVisible)
@@ -126,9 +124,29 @@ FocusScope {
         z: -1
     }
 
+    // Beside an open panel or above a sheet, video and subtitles have what is
+    // left. In shares, so a window that changes size takes them along.
+    property rect videoShare: overlay ? overlay.videoPlace.area : Qt.rect(0, 0, 1, 1)
+    readonly property rect videoArea: {
+        const x = Math.round(width * videoShare.x)
+        const y = Math.round(height * videoShare.y)
+        return Qt.rect(x, y, Math.round(width * videoShare.right) - x, Math.round(height * videoShare.bottom) - y)
+    }
+    onVideoAreaChanged: Player.setVideoInsets(videoArea.y, width - videoArea.width, height - videoArea.bottom)
+    Behavior on videoShare {
+        enabled: root.active && !Theme.reducedMotion
+        PropertyAnimation {
+            duration: 200
+            easing.type: Easing.OutCubic
+        }
+    }
+
     // Registered dynamically by main.cpp, so no static .qmltypes entry exists.
     MpvVideoItem {
-        anchors.fill: parent
+        x: root.videoArea.x
+        y: root.videoArea.y
+        width: root.videoArea.width
+        height: root.videoArea.height
         hdrOutput: NativeWindow.hdrOutput
         visible: root.active && Player.embeddedVideoOutput
         opacity: 1.0
@@ -181,6 +199,7 @@ FocusScope {
             sourceComponent: PlayerOverlayPage {
                 visible: root.active
                 canMinimize: root.canMinimize
+                notice: root.notice
                 dialogOpen: root.dialogOpen
                 onPlaybackBackRequested: item => root.playbackBackRequested(item)
                 onMinimizeRequested: root.minimizeRequested()
@@ -192,9 +211,7 @@ FocusScope {
             id: inputShield
             anchors.fill: parent
             visible: root.active
-            enabled: visible && root.overlay !== null && !root.overlay.subtitleSettingsVisible &&
-                     !root.overlay.queuePanelVisible && !root.overlay.browsePanelVisible &&
-                     !root.overlay.chaptersPanelVisible
+            enabled: visible && root.overlay !== null && !root.modalInputActive
             focus: enabled
             z: 3
 
@@ -203,7 +220,13 @@ FocusScope {
             onEnabledChanged: if (enabled)
                                   InputKeys.focus(inputShield)
             onActiveFocusChanged: if (enabled && !activeFocus)
-                                      Qt.callLater(() => InputKeys.focus(inputShield))
+                                      Qt.callLater(regain)
+
+            // A file dialog over the player keeps the keys.
+            function regain() {
+                if (enabled && root.shellFocused)
+                    InputKeys.focus(inputShield)
+            }
         }
 
         // Audio playback has no video output for mpv to draw its stats page into,

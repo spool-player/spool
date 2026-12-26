@@ -28,7 +28,7 @@ OverlayDialog {
 
     AppText {
         Layout.fillWidth: true
-        text: "Installing providers"
+        text: qsTr("Installing providers")
         font.pixelSize: Metrics.titleSizePx
         font.weight: Font.DemiBold
     }
@@ -47,8 +47,8 @@ OverlayDialog {
             AppText {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: (transfer.downloading ? "Downloading " : "Verifying and installing ") + transfer.modelData.name
-                      + "…"
+                text: transfer.downloading ? qsTr("Downloading %1…").arg(transfer.modelData.name) : qsTr(
+                                                 "Verifying and installing %1…").arg(transfer.modelData.name)
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
             }
@@ -86,7 +86,7 @@ OverlayDialog {
     AppText {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        text: "This closes automatically when installation finishes."
+        text: qsTr("This closes automatically when installation finishes.")
         color: Theme.textSecondary
     }
 }

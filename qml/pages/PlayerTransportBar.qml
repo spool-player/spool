@@ -161,6 +161,8 @@ Item {
         return null
     }
 
+    readonly property bool modalBlocked: Boolean(overlay.modalOpen)
+
     component ActionTarget: Rectangle {
         id: targetRoot
         required property string action
@@ -168,9 +170,11 @@ Item {
         objectName: action === "debug" ? "playerSettingsButton" : action === "guide" ? "playerGuideButton" : ""
         readonly property int globalIndex: root.overlay.barActions.indexOf(action)
         readonly property bool focused: root.overlay.isControlsActive() && root.overlay.focusZone === "actions"
-                                        && root.overlay.actionIndex === globalIndex
+                                        && root.overlay.actionIndex === globalIndex && Metrics.keyboardFocusActive
         readonly property bool selected: action === "syncplay" && root.overlay.syncPlayMenuOpen
-        readonly property bool emphasized: focused || selected || (hover.hovered && Metrics.pointerActive)
+        readonly property bool modalBlocked: root.modalBlocked
+        readonly property bool emphasized: focused || selected || (!modalBlocked && hover.hovered
+                                                                   && Metrics.pointerActive)
         Accessible.role: Accessible.Button
         Accessible.name: root.overlay.actionTooltip(action)
         Accessible.focusable: true
@@ -181,15 +185,8 @@ Item {
             root.overlay.actionIndex = targetRoot.globalIndex
             root.overlay.activateAction()
         }
-        readonly property bool modalBlocked: Boolean(root.overlay.modalOpen || (root.overlay.isMenuOpen
-                                                                                && root.overlay.isMenuOpen())
-                                                     || root.overlay.audioSyncVisible
-                                                     || root.overlay.subtitleSettingsVisible
-                                                     || root.overlay.queuePanelVisible
-                                                     || root.overlay.browsePanelVisible
-                                                     || root.overlay.chaptersPanelVisible)
-        readonly property string tooltip: Settings.playerControlTooltipsEnabled ? root.overlay.actionTooltip(action) :
-                                                                                  ""
+        readonly property string tooltip: Settings.playerControlTooltipsEnabled && !waitingForSyncPlay
+                                          ? root.overlay.actionTooltip(action) : ""
         readonly property bool waitingForSyncPlay: action === "pause" && root.overlay.syncPlayWaiting
         readonly property string badge: !root.overlay.audioOnly && (action === "prevQueue" || action === "nextQueue")
                                         ? "EP" : action === "prevChapter" || action === "nextChapter" ? "CH" : ""
@@ -302,7 +299,9 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 name: root.overlay.hasPlayer && (root.overlay.player.muted || root.overlay.player.volume === 0)
                       ? "volume_off" : "volume_up"
-                iconColor: muteHover.hovered ? Theme.textPrimary : Theme.textSecondary
+                iconColor: !root.modalBlocked && muteHover.hovered && Metrics.pointerActive ? Theme.textPrimary :
+                                                                                              Theme.textSecondary
+
                 iconSize: !volumeBlock.showSlider ? Math.min(Math.max(12, Math.round(root.iconVolumeWidth * 0.72)),
                                                              root.overlay.dp(38)) : root.overlay.dp(38)
             }

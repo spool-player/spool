@@ -22,7 +22,7 @@ FocusScope {
     property bool remember: false
     property var choices: []
     property bool retryVisible: true
-    property string backText: "Back"
+    property string backText: qsTr("Back")
     // Where the code is entered, such as https://plex.tv/link. A desktop
     // opens it once a code is ready; a phone offers it as a link.
     property string linkUrl: ""
@@ -111,7 +111,7 @@ FocusScope {
             }
             SecondaryText {
                 Layout.fillWidth: true
-                text: "Waiting for you to enter the code…"
+                text: qsTr("Waiting for you to enter the code…")
                 font.pixelSize: Metrics.bodySizePx
                 wrapMode: Text.WordWrap
             }
@@ -174,7 +174,7 @@ FocusScope {
         ActionButton {
             Layout.fillWidth: true
             visible: root.pinRequired
-            text: "Unlock"
+            text: qsTr("Unlock")
             kind: "primary"
             enabled: !root.busy
             onClicked: root.submitPin()
@@ -201,7 +201,7 @@ FocusScope {
                 visible: !!root.code && !!root.linkUrl && root.desktop
                 kind: "primary"
                 iconName: "open_in_new"
-                text: "Open " + root.linkUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
+                text: qsTr("Open %1").arg(root.linkUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, ""))
                 onClicked: Qt.openUrlExternally(root.linkUrl)
             }
             ActionButton {
@@ -217,7 +217,7 @@ FocusScope {
                                     })
                                 }
                 iconName: "refresh"
-                text: "Get a new code"
+                text: qsTr("Get a new code")
                 enabled: !root.busy
                 onClicked: {
                     panel.resetNotice()

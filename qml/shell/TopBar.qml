@@ -210,7 +210,8 @@ FocusScope {
         const entry = moreEntries[index]
         if (!entry || entry.enabled === false)
             return
-        moreMenuOpen = false
+        // Open returns to the bar when it closes; the list it hides cannot take that.
+        closeMoreMenu(entry.id === "openFiles")
         if (entry.id === "remote")
             openRemoteMenu()
         else if (entry.id === "group")
@@ -418,22 +419,22 @@ FocusScope {
             id: railRepeater
             model: [
                 {
-                    label: "My Media",
+                    label: qsTr("Home"),
                     route: "home",
                     icon: "home"
                 },
                 {
-                    label: "Search",
+                    label: qsTr("Search"),
                     route: "search",
                     icon: "search"
                 },
                 {
-                    label: "Accounts",
+                    label: qsTr("Accounts"),
                     route: "accounts",
                     icon: "switch_account"
                 },
                 {
-                    label: "Settings",
+                    label: qsTr("Settings"),
                     route: "settings",
                     icon: "settings"
                 }
@@ -457,7 +458,7 @@ FocusScope {
                     width: root.buttonSize
                     height: Math.min(parent.height, root.buttonSize)
                     iconName: modelData.icon
-                    accessibleName: attention ? modelData.label + ", needs attention" : modelData.label
+                    accessibleName: attention ? qsTr("%1, needs attention").arg(modelData.label) : modelData.label
                     railStyle: true
                     // The rail changes pages; the selection goes with them.
                     focusOnClick: false
@@ -501,7 +502,7 @@ FocusScope {
                 width: root.buttonSize
                 height: Math.min(parent.height, root.buttonSize)
                 iconName: "cast"
-                accessibleName: "Playback devices"
+                accessibleName: qsTr("Playback devices")
                 railStyle: true
                 selected: root.remoteMenuOpen || RemoteTargets.selectedTargetId.length > 0
                 onClicked: root.remoteMenuOpen ? root.closeRemoteMenu(true) : root.openRemoteMenu()
@@ -517,7 +518,7 @@ FocusScope {
                 width: root.buttonSize
                 height: Math.min(parent.height, root.buttonSize)
                 iconName: "groups"
-                accessibleName: "Watch together"
+                accessibleName: qsTr("Watch together")
                 railStyle: true
                 // The glyph's figures sit inside a wide, short box, so at the
                 // rail's ratio it read smaller than its neighbours.

@@ -400,6 +400,10 @@ set(SPOOL_SHELL_SOURCES
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
     src/common/RequestGeneration.h
+    src/common/SavedChanges.cpp
+    src/common/SavedChanges.h
+    src/common/FileLock.cpp
+    src/common/FileLock.h
     src/common/StateFile.cpp
     src/common/StateFile.h
     src/common/StorageSpace.cpp
@@ -473,6 +477,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/SourceRanking.h
     src/provider/StreamQualityControl.h
     src/provider/UserItemStateSink.h
+    src/provider/WeakCollections.cpp
+    src/provider/WeakCollections.h
     src/diagnostics/Diagnostics.cpp
     src/diagnostics/Diagnostics.h
     src/diagnostics/InputLatencyMonitor.cpp
@@ -739,6 +745,7 @@ qt_add_qml_module(spool
         qml/pages/PlayerBrowsePanel.qml
         qml/pages/SettingsSyncPage.qml
         qml/pages/AudioFiltersPage.qml
+        qml/pages/DesktopFileDialog.qml
         qml/pages/PlayerAudioSyncPanel.qml
         qml/pages/PlayerMusicStage.qml
         qml/pages/PlayerOverlayChrome.qml
@@ -746,6 +753,7 @@ qt_add_qml_module(spool
         qml/pages/PlayerOverlayPage.qml
         qml/pages/PlayerQueuePanel.qml
         qml/pages/PlayerChaptersPanel.qml
+        qml/pages/PlayerPanelSurface.qml
         qml/pages/PlayerLiveBanner.qml
         qml/pages/ChapterNavigation.js
         qml/pages/PlayerQueueRow.qml
@@ -786,6 +794,7 @@ qt_add_qml_module(spool
         qml/primitives/LazyMenuPanel.qml
         qml/primitives/OptionPickerDialog.qml
         qml/primitives/OverlayPill.qml
+        qml/primitives/PageHeader.qml
         qml/primitives/InputKeys.qml
         qml/primitives/MediaItemCard.qml
         qml/primitives/MediaListRow.qml
@@ -799,6 +808,7 @@ qt_add_qml_module(spool
         qml/primitives/SecondaryText.qml
         qml/primitives/NavGrid.qml
         qml/primitives/MaterialIcon.qml
+        qml/primitives/PanelHeader.qml
         qml/primitives/PopupMenuPanel.qml
         qml/primitives/PopupShield.qml
         qml/primitives/PullToRefresh.qml
@@ -847,7 +857,6 @@ qt_add_qml_module(spool
         qml/shell/ProviderLinkScreen.qml
         qml/shell/ProviderActionPicker.qml
         qml/shell/ProviderRemoteControls.qml
-        qml/shell/RemoteNowPlaying.qml
         qml/shell/ProviderUpdatePrompt.qml
         qml/shell/ProviderReviewDialog.qml
         qml/shell/ProviderUpdateNotices.qml
@@ -1529,6 +1538,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     add_test(NAME module-seam
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-module-seam.sh"
     )
+    add_test(NAME viewer-words
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-viewer-words.py"
+    )
     add_test(NAME toolchain-versions
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ToolchainVersionsTest.py")
 
@@ -1556,6 +1568,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/RenderBenchmarkReportTest.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/compare-render-benchmark.py"
     )
+    add_test(NAME profile-native
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ProfileNativeTest.py"
+    )
+    set_tests_properties(profile-native PROPERTIES LABELS traditional TIMEOUT 30)
     add_test(NAME altstore-source
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/AltStoreSourceTest.py"
@@ -1585,6 +1602,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         tests/ExtensionIntegration.h tests/ArtworkIntegration.h tests/HomeSearchFixture.h
         tests/player/MpvVideoItemTest.cpp tests/player/MpvFullscreenTest.cpp tests/player/PlayerControllerTest.cpp
         tests/player/PlayerQuitHiddenTest.cpp
+        tests/player/PlayerStuckCoreTest.cpp
         tests/player/PlayerSetupBenchmark.cpp tests/e2e/AppJourneyTest.cpp tests/e2e/AppJourneyEmbyTest.cpp
         tests/e2e/AppJourneyQuitCrashTest.cpp
         tests/e2e/MediaBrowserFixture.cpp)
@@ -1716,6 +1734,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
 
         # Register component and integration selectors inside the GUI binary.
         list(APPEND SPOOL_QML_TESTS
+            shell-focus tests/qml/tst_ShellFocus.qml
             extension-integration tests/qml/tst_ExtensionIntegration.qml
             provider-forms tests/qml/tst_ProviderForms.qml
             server-login tests/qml/tst_ServerLogin.qml
@@ -1765,6 +1784,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_MiniPlayerBar.qml
                 tests/qml/tst_ProviderInstallDialog.qml
                 tests/qml/tst_ProviderShell.qml
+                tests/qml/tst_ShellFocus.qml
                 tests/qml/tst_ExtensionIntegration.qml
                 tests/qml/tst_ProviderForms.qml
                 tests/qml/tst_ServerLogin.qml
@@ -1814,7 +1834,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|list-scroll-bar|touch-scroll|touch-tap|menu-sheet|player-touch-surface|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|page-back|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages|open-menu|file-drop-dialog)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|list-scroll-bar|touch-scroll|touch-tap|menu-sheet|player-touch-surface|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|shell-focus|provider-forms|server-login|toast-layer|page-back|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages|open-menu|file-drop-dialog)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
@@ -1829,6 +1849,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\"); qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
             elseif(qml_test_name MATCHES "^(page-back|player-queue-panel|player-overlay-fixes|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide|file-drop-dialog)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
+            elseif(qml_test_name STREQUAL "shell-focus")
+                set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\"); qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")
             elseif(qml_test_name STREQUAL "watch-history-page")
@@ -1895,7 +1917,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set_target_properties(${test_target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF
                 INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL OFF)
         endforeach()
-        set_tests_properties(provider-sdk-tool local-provider-overrides chain-check-tool ffmpeg-capability-generator module-seam toolchain-versions
+        set_tests_properties(provider-sdk-tool local-provider-overrides chain-check-tool ffmpeg-capability-generator module-seam viewer-words toolchain-versions
             network-shaper streaming-candidates render-benchmark-report altstore-source player-setup-report test-driver-ordering PROPERTIES LABELS traditional)
         # Account for nested CMake/build work (toolchain-versions) and the
         # nested ctest --parallel 2 run inside test-driver-ordering; schedule

@@ -7,8 +7,8 @@ FocusScope {
     id: root
     property var provider
     property Component remoteControls: null
-    property string pinLabel: "Account PIN"
-    property string pinExplanation: "Cancelling keeps your current account active."
+    property string pinLabel: qsTr("Account PIN")
+    property string pinExplanation: qsTr("Cancelling keeps your current account active.")
     // Offered with a PIN the provider says can be remembered.
     property string rememberLabel: ""
     property string rememberDescription: ""
@@ -74,7 +74,7 @@ FocusScope {
                                      Qt.callLater(() => settleChoosingFocus(true))
                              }, () => {
                                  busy = false
-                                 error = "Couldn't load destinations. Check your connection and permissions."
+                                 error = qsTr("Couldn’t load destinations. Check your connection and permissions.")
                                  if (!append)
                                      Qt.callLater(() => settleChoosingFocus(true))
                              })
@@ -194,15 +194,15 @@ FocusScope {
         AppText {
             Layout.fillWidth: true
             text: ({
-                       download: "Choose version",
-                       playlist: "Add to playlist",
-                       collection: "Add to collection",
-                       rename: "Rename",
-                       renameCollection: "Rename collection",
-                       collectionSort: "Collection order",
-                       confirm: "Delete from the server?",
-                       remoteControls: "Device controls",
-                       homePin: "Unlock " + String(root.provider.arguments.title || "account")
+                       download: qsTr("Choose version"),
+                       playlist: qsTr("Add to playlist"),
+                       collection: qsTr("Add to collection"),
+                       rename: qsTr("Rename"),
+                       renameCollection: qsTr("Rename collection"),
+                       collectionSort: qsTr("Collection order"),
+                       confirm: qsTr("Delete from the server?"),
+                       remoteControls: qsTr("Device controls"),
+                       homePin: qsTr("Unlock %1").arg(String(root.provider.arguments.title || qsTr("account")))
                    })[root.kind] || ""
             font.pixelSize: Metrics.titleSizePx
             font.weight: Font.DemiBold
@@ -339,7 +339,7 @@ FocusScope {
         ActionButton {
             visible: root.choosing && !root.exhausted
             enabled: !root.busy
-            text: root.busy ? "Loading…" : "Load more"
+            text: root.busy ? qsTr("Loading…") : qsTr("Load more")
             onClicked: root.loadTargets(true)
         }
         Repeater {
@@ -362,7 +362,7 @@ FocusScope {
                 id: name
                 objectName: "actionPickerNameField"
                 Layout.fillWidth: true
-                label: root.choosing ? "New " + root.kind : "Name"
+                label: root.choosing ? qsTr("New %1").arg(root.kind) : qsTr("Name")
                 KeyNavigation.right: createButton.visible && createButton.enabled ? createButton : null
                 KeyNavigation.down: cancelButton
                 onAccepted: root.submitNewName()
@@ -374,7 +374,7 @@ FocusScope {
                 Layout.alignment: Qt.AlignVCenter
                 visible: root.choosing
                 enabled: !root.busy && !!name.text.trim()
-                text: "Create"
+                text: qsTr("Create")
                 kind: "primary"
                 KeyNavigation.left: name
                 KeyNavigation.down: cancelButton
@@ -387,12 +387,12 @@ FocusScope {
             spacing: Metrics.scaled(10)
             ActionButton {
                 id: cancelButton
-                text: root.kind === "remoteControls" ? "Close" : "Cancel"
+                text: root.kind === "remoteControls" ? qsTr("Close") : qsTr("Cancel")
                 onClicked: root.provider.close()
             }
             ActionButton {
                 visible: root.kind === "homePin"
-                text: "Unlock"
+                text: qsTr("Unlock")
                 kind: "primary"
                 onClicked: root.submitPin()
             }
@@ -400,7 +400,7 @@ FocusScope {
                 id: confirm
                 visible: root.kind === "confirm" || (root.naming && !root.choosing)
                 enabled: !root.busy && (root.kind === "confirm" || !!name.text.trim())
-                text: root.kind === "confirm" ? "Delete" : "Save"
+                text: root.kind === "confirm" ? qsTr("Delete") : qsTr("Save")
                 kind: root.kind === "confirm" ? "danger" : "primary"
                 onClicked: root.provider.complete(root.kind === "confirm" ? {
                                                                                 confirmed: true

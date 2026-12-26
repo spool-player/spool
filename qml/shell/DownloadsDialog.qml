@@ -53,6 +53,7 @@ OverlayDialog {
     readonly property bool listing: !editingDestination && !selecting
     // Actions on the whole list, not on one title's own download.
     readonly property bool listingAll: listing && !itemId
+    readonly property bool offersFolder: listingAll && !!downloads.lostNotice && !downloads.mobile && !Platform.isWebOS
     // A phone has no room for one title's buttons under the list of all.
     readonly property bool rowMenus: sheet && listingAll
     readonly property var unfinishedJobs: root.jobs.filter(DownloadStatus.unfinished)
@@ -126,6 +127,8 @@ OverlayDialog {
     // What a tap on a title does: the one thing its state asks for.
     function activateJob(job) {
         const phase = DownloadStatus.phase(job)
+        if (job.elsewhere)
+            return
         if (phase === "paused")
             root.downloads.resume(job.id)
         else if (phase === "failed" || job.state === "cancelled")
@@ -163,32 +166,36 @@ OverlayDialog {
     }
 
     function summary() {
-        const running = jobs.filter(job => job.state === "preparing" || job.state === "downloading").length
-        const waiting = jobs.filter(job => job.state === "queued").length
+        const running = unfinishedJobs.filter(job => job.state === "preparing" || job.state === "downloading").length
+        const waiting = unfinishedJobs.filter(job => job.state === "queued").length
         const kept = jobs.filter(job => DownloadStatus.phase(job) === "done" && !job.missing).reduce((sum, job) => sum
                                                                                                                    + Number(job.received),
         0)
-        return [running > 0 ? running + " downloading" : "", waiting > 0 ? waiting + " waiting" : "", kept > 0 ? Format.bytes(
-                                                                                                                     kept) + " on this device" :
-                                                                                                                 "", root.downloads.freeBytes
-                >= 0 ? Format.bytes(root.downloads.freeBytes) + " free" : ""].filter(Boolean).join(" · ")
+        return [running > 0 ? qsTr("%n downloading", "", running) : "", waiting > 0 ? qsTr("%n waiting", "", waiting) : "",
+                kept > 0 ? qsTr("%1 on this device").arg(Format.bytes(kept)) : "", root.downloads.freeBytes >= 0 ? qsTr(
+                                                                                                                       "%1 free").arg(
+                                                                                                                       Format.bytes(
+                                                                                                                           root.downloads.freeBytes)) :
+                                                                                                                   ""].filter(
+                    Boolean).join(" · ")
     }
 
     // "12 episodes · 2 already in Downloads · about 14.2 GB · 31.0 GB free"
     function episodesText() {
         if (episodes.loading)
-            return "Counting episodes…"
+            return qsTr("Counting episodes…")
         if (episodes.failed)
-            return "Spool could not list these episodes. Check the connection and try again."
+            return qsTr("Spool could not list these episodes. Check the connection and try again.")
         const total = Number(episodes.total)
         const present = Number(episodes.present)
         const bytes = Number(episodes.bytes)
         const free = root.downloads.freeBytes
         if (tooLarge)
-            return "The original files need about " + Format.bytes(bytes) + ". " + Format.bytes(free) + " free."
-        return [total + (total === 1 ? " episode" : " episodes"), present > 0 ? present + " already in Downloads" : "",
-                bytes > 0 ? "originals about " + Format.bytes(bytes) : "", free >= 0 ? Format.bytes(free) + " free" :
-                                                                                       ""].filter(Boolean).join(" · ")
+            return qsTr("The original files need about %1. %2 free.").arg(Format.bytes(bytes)).arg(Format.bytes(free))
+        return [qsTr("%n episodes", "", total), present > 0 ? qsTr("%n already in Downloads", "", present) : "", bytes
+                > 0 ? qsTr("originals about %1").arg(Format.bytes(bytes)) : "", free >= 0 ? qsTr("%1 free").arg(Format.bytes(
+                                                                                                                    free)) : ""].filter(
+                    Boolean).join(" · ")
     }
 
     function choose(option) {
@@ -209,32 +216,37 @@ OverlayDialog {
 
     function statusText(job) {
         const received = Format.bytes(job.received)
+        if (job.elsewhere)
+            return DownloadStatus.waiting(job)
         switch (job.state) {
         case "queued":
-            return DownloadStatus.waiting(job) || "Waiting"
+            return DownloadStatus.waiting(job) || qsTr("Waiting")
         case "paused":
-            return "Paused · " + received + (Number(job.total) > 0 ? " of " + Format.bytes(job.total) : " received")
+            return Number(job.total) > 0 ? qsTr("Paused · %1 of %2").arg(received).arg(Format.bytes(job.total)) : qsTr(
+                                               "Paused · %1 received").arg(received)
         case "preparing":
-            return "Preparing…"
+            return qsTr("Preparing…")
         case "downloading":
-            return Number(job.total) > 0 ? Math.min(100, Math.floor(Number(job.received) / Number(job.total) * 100))
-                                           + "% · " + received + " of " + Format.bytes(job.total) : received
-                                           + " received · Downloading…"
-
+            return Number(job.total) > 0 ? qsTr("%1% · %2 of %3").arg(Math.min(100, Math.floor(Number(job.received)
+                                                                                               / Number(job.total)
+                                                                                               * 100))).arg(
+                                               received).arg(Format.bytes(job.total)) : qsTr(
+                                               "%1 received · Downloading…").arg(received)
         case "complete":
-            return job.missing === "drive" ? conciseError(job.error) : job.missing ? "Failed · " + conciseError(
-                                                                                         job.error) : "Downloaded · "
-                                                                                     + received
+            return job.missing === "drive" ? conciseError(job.error) : job.missing ? qsTr("Failed · %1").arg(conciseError(
+                                                                                                                 job.error)) :
+                                                                                     qsTr("Downloaded · %1").arg(
+                                                                                         received)
         case "failed":
-            return job.error ? "Failed · " + conciseError(job.error) : "Failed"
+            return job.error ? qsTr("Failed · %1").arg(conciseError(job.error)) : qsTr("Failed")
         case "cancelled":
-            return "Cancelled"
+            return qsTr("Cancelled")
         default:
             return ""
         }
     }
 
-    function focusEntry() {
+    function focusInitial() {
         if (!inputActive)
             return
         if (destinationExpanded && folderControls) {
@@ -253,7 +265,7 @@ OverlayDialog {
 
     function focusAfterRemoval() {
         if (!confirming)
-            focusEntry()
+            focusInitial()
     }
 
     function focusJobAction() {
@@ -279,10 +291,12 @@ OverlayDialog {
         }
     }
 
+    function folderUrl(path) {
+        return path.startsWith("/") ? "file://" + path.split("/").map(encodeURIComponent).join("/") : path
+    }
+
     function savePath() {
-        const path = folderPath.text.trim()
-        root.downloads.setDestination(path.startsWith("/") ? "file://" + path.split("/").map(encodeURIComponent).join(
-                                                                 "/") : path)
+        root.downloads.setDestination(folderUrl(folderPath.text.trim()))
     }
 
     function moveFocus(current, forward) {
@@ -293,7 +307,7 @@ OverlayDialog {
         if (list.count > 0)
             controls.push(list)
         controls.push(downloadNowButton, pauseButton, resumeButton, cancelButton, retryButton, chooseVersionButton,
-                      playButton, removeButton, cancelAllButton, removeEndedButton, exitButton)
+                      playButton, removeButton, cancelAllButton, removeEndedButton, openFolderButton, exitButton)
         const available = controls.filter(control => control && control.visible && control.enabled)
         const index = available.indexOf(current)
         if (index >= 0)
@@ -374,10 +388,10 @@ OverlayDialog {
             return true
         } else if (choosingAgain) {
             choosingAgain = false
-            Qt.callLater(focusEntry)
+            Qt.callLater(focusInitial)
         } else if (editingDestination) {
             destinationExpanded = false
-            Qt.callLater(focusEntry)
+            Qt.callLater(focusInitial)
         } else {
             root.downloads.close()
         }
@@ -394,18 +408,18 @@ OverlayDialog {
 
     onDismissed: back()
     onInputActiveChanged: if (inputActive)
-                              Qt.callLater(focusEntry)
+                              Qt.callLater(focusInitial)
     onRowsChanged: Qt.callLater(syncRows)
     // A season's versions show once its episodes are counted.
     readonly property bool answerable: selecting && options.length > 0
     onAnswerableChanged: if (answerable)
                              Qt.callLater(function () {
                                  syncRows()
-                                 focusEntry()
+                                 focusInitial()
                              })
     onSelectingChanged: Qt.callLater(function () {
         syncRows()
-        focusEntry()
+        focusInitial()
     })
     onSelectedStateChanged: {
         const current = root.Window.window ? root.Window.window.activeFocusItem : null
@@ -415,7 +429,7 @@ OverlayDialog {
     }
     Component.onCompleted: {
         syncRows()
-        Qt.callLater(focusEntry)
+        Qt.callLater(focusInitial)
     }
 
     RowLayout {
@@ -423,9 +437,10 @@ OverlayDialog {
         AppText {
             objectName: "downloadsTitle"
             Layout.fillWidth: true
-            text: root.editingDestination ? "Download folder" : !root.selecting ? "Downloads" : root.severalEpisodes
-                                                                                  ? "Download " + root.selectionTitle :
-                                                                                    "Download"
+            text: root.editingDestination ? qsTr("Download folder") : !root.selecting ? qsTr("Downloads") : root.severalEpisodes
+                                                                                        ? qsTr("Download %1").arg(
+                                                                                              root.selectionTitle) :
+                                                                                          qsTr("Download")
             wrapMode: Text.WordWrap
             font.pixelSize: Metrics.titleSizePx
             font.weight: Font.DemiBold
@@ -435,7 +450,7 @@ OverlayDialog {
             objectName: "closeDownloadsSheet"
             visible: root.sheet
             iconName: "close"
-            accessibleName: root.editingDestination ? "Done" : "Close"
+            accessibleName: root.editingDestination ? qsTr("Done") : qsTr("Close")
             chromeless: true
             onClicked: root.back()
         }
@@ -445,15 +460,18 @@ OverlayDialog {
         objectName: "downloadsSummary"
         Layout.fillWidth: true
         visible: text.length > 0
-        text: root.editingDestination ? Platform.isWebOS
-                                        ? "Choose a folder on a USB drive, such as /media/usb/Spool. Avoid the TV's own storage and check free space. Changes apply only to new downloads." :
-                                          "Folder changes apply only to new downloads. Existing files stay where they are." :
-                                          !root.downloads.enabled
-                                          ? "Downloads are off. Enable Allow downloads in Settings → Downloads to save new files. Existing files remain available offline." :
-                                            root.selecting ? root.severalEpisodes ? root.episodesText() :
-                                                                                    "Choose the version to save. Converted versions are prepared by your server." :
-                                                                                    root.listingAll && root.jobs.length
-                                                                                    > 0 ? root.summary() : ""
+        text: root.editingDestination ? Platform.isWebOS ? qsTr(
+                                                               "Choose a folder on a USB drive, such as /media/usb/Spool. Avoid the TV’s own storage and check free space. Changes apply only to new downloads.") :
+                                                           qsTr("Folder changes apply only to new downloads. Existing files stay where they are.") :
+                                                           !root.downloads.enabled ? qsTr(
+                                                                                         "Downloads are off. Enable Allow downloads in Settings → Downloads to save new files. Existing files remain available offline.") :
+                                                                                     root.selecting
+                                                                                     ? root.severalEpisodes
+                                                                                       ? root.episodesText() : qsTr(
+                                                                                             "Choose the version to save. Converted versions are prepared by your server.") :
+                                                                                         root.listingAll
+                                                                                         && root.jobs.length > 0
+                                                                                         ? root.summary() : ""
         color: root.tooLarge ? Theme.errorText : Theme.textSecondary
         wrapMode: Text.WordWrap
     }
@@ -472,11 +490,11 @@ OverlayDialog {
     Note {
         Layout.fillWidth: true
         visible: !root.downloads.mobile || root.destinationExpanded
-        text: "Save new downloads to: " + root.downloads.destination
+        text: qsTr("Save new downloads to: %1").arg(root.downloads.destination)
         wrapMode: Text.WrapAnywhere
         maximumLineCount: 2
         elide: Text.ElideMiddle
-        Accessible.name: "Save new downloads to " + root.downloads.destination
+        Accessible.name: qsTr("Save new downloads to %1").arg(root.downloads.destination)
     }
 
     Note {
@@ -490,8 +508,7 @@ OverlayDialog {
         id: downloadButton
         objectName: "startDownloadButton"
         visible: !root.editingDestination && root.selecting && root.options.length === 1
-        text: !root.severalEpisodes ? "Download" : root.missingEpisodes === 1 ? "Download 1 episode" : "Download "
-                                                                                + root.missingEpisodes + " episodes"
+        text: !root.severalEpisodes ? qsTr("Download") : qsTr("Download %n episodes", "", root.missingEpisodes)
         kind: "primary"
         onClicked: root.choose(root.options[0])
     }
@@ -499,7 +516,7 @@ OverlayDialog {
     Note {
         Layout.fillWidth: true
         visible: root.downloads.mobile && !root.downloads.canChooseFolder
-        text: "Stored in Spool on this device."
+        text: qsTr("Stored in Spool on this device.")
         wrapMode: Text.WordWrap
     }
 
@@ -509,13 +526,15 @@ OverlayDialog {
         spacing: Metrics.scaled(8)
         ActionButton {
             id: chooseFolderButton
-            text: "Choose folder…"
+            // As in OptionPickerDialog.
+            readonly property bool activatesOnRelease: true
+            text: qsTr("Choose folder…")
             iconName: "folder"
             onClicked: root.chooseDestination()
         }
         ActionButton {
             id: resetFolderButton
-            text: "Use default folder"
+            text: qsTr("Use default folder")
             onClicked: root.downloads.resetDestination()
         }
     }
@@ -524,7 +543,7 @@ OverlayDialog {
         id: folderPath
         Layout.fillWidth: true
         visible: root.folderControls && root.destinationExpanded && Platform.isWebOS
-        label: "Download folder path"
+        label: qsTr("Download folder path")
         placeholderText: "/media/usb/Spool"
         text: root.downloads.destination
         inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
@@ -534,7 +553,7 @@ OverlayDialog {
     ActionButton {
         id: saveFolderButton
         visible: folderPath.visible
-        text: "Use this folder"
+        text: qsTr("Use this folder")
         enabled: !!folderPath.text.trim()
         onClicked: root.savePath()
     }
@@ -554,7 +573,7 @@ OverlayDialog {
     Note {
         Layout.fillWidth: true
         visible: root.destinationExpanded && root.downloads.mobile
-        text: "Folder changes apply only to new downloads. App storage is removed when you uninstall Spool."
+        text: qsTr("Folder changes apply only to new downloads. App storage is removed when you uninstall Spool.")
         wrapMode: Text.WordWrap
     }
 
@@ -593,7 +612,8 @@ OverlayDialog {
             required property bool headed
             required property var record
             readonly property var modelData: record
-            readonly property bool active: modelData.state === "preparing" || modelData.state === "downloading"
+            readonly property bool active: !modelData.elsewhere && (modelData.state === "preparing" || modelData.state
+                                                                    === "downloading")
             readonly property bool unknown: active && (modelData.state === "preparing" || Number(modelData.total) <= 0)
             // The button beside the row is not part of it: each has its own taps.
             width: list.width - (root.rowMenus && !section ? rowMenuButton.width : 0)
@@ -602,8 +622,8 @@ OverlayDialog {
             section: job && modelData.section === true
             label: root.folderBrowsing || root.selecting ? String(modelData.label) : String(headed && modelData.titleInSeries
                                                                                             || modelData.title)
-            detail: root.folderBrowsing ? "" : root.selecting ? modelData.mode === "original" ? "Original file" :
-                                                                                                "Converted by server" :
+            detail: root.folderBrowsing ? "" : root.selecting ? modelData.mode === "original" ? qsTr("Original file") : qsTr(
+                                                                                                    "Converted by server") :
                                                                                                 root.statusText(
                                                                                                     modelData)
             detailLines: job ? 3 : 1
@@ -648,7 +668,7 @@ OverlayDialog {
                 height: parent.height
                 visible: root.rowMenus && !downloadRow.section
                 iconName: "more_vert"
-                accessibleName: "More for " + downloadRow.label
+                accessibleName: qsTr("More for %1").arg(downloadRow.label)
                 chromeless: true
                 focusOnClick: false
                 onClicked: root.menuJobId = downloadRow.modelData.id
@@ -664,7 +684,7 @@ OverlayDialog {
                 visible: downloadRow.active && !downloadRow.unknown
                 Accessible.role: Accessible.ProgressBar
                 Accessible.name: root.statusText(downloadRow.modelData)
-                Accessible.description: "Download progress"
+                Accessible.description: qsTr("Download progress")
                 Rectangle {
                     width: parent.width * Math.max(0, Math.min(1, Number(downloadRow.modelData.received) / Math.max(1, Number(
                                                                                                                         downloadRow.modelData.total))))
@@ -701,10 +721,12 @@ OverlayDialog {
     }
 
     Note {
+        objectName: "downloadsEmptyNote"
         Layout.fillWidth: true
         visible: !root.editingDestination && list.count === 0 && !root.severalEpisodes
-        text: root.selecting ? "No download versions are available for this item." :
-                               "Nothing downloaded yet. Open a film or an episode and press Download."
+        text: root.selecting ? qsTr("No download versions are available for this item.") : root.downloads.lostNotice || (
+                                   root.downloads.elsewhere ? qsTr("Downloads are managed in your other Spool window.") :
+                                                              qsTr("Nothing downloaded yet. Open a film or an episode and press Download."))
         wrapMode: Text.WordWrap
     }
 
@@ -712,7 +734,7 @@ OverlayDialog {
         id: footerRow
         objectName: "downloadsFooter"
         Layout.fillWidth: true
-        visible: !root.rowMenus || root.unfinishedJobs.length > 1 || root.endedCount > 0
+        visible: !root.rowMenus || root.unfinishedJobs.length > 1 || root.endedCount > 0 || root.offersFolder
         spacing: Metrics.scaled(8)
         JobButton {
             id: downloadNowButton
@@ -742,7 +764,7 @@ OverlayDialog {
         ActionButton {
             id: chooseVersionButton
             visible: root.downloads.enabled && root.listing && !!root.itemId && root.selectedJob.state === "failed"
-            text: "Choose another version"
+            text: qsTr("Choose another version")
             onClicked: root.choosingAgain = true
         }
         JobButton {
@@ -762,25 +784,32 @@ OverlayDialog {
             id: cancelAllButton
             objectName: "cancelAllDownloadsButton"
             visible: root.listingAll && root.unfinishedJobs.length > 1
-            text: "Cancel all"
+            text: qsTr("Cancel all")
             onClicked: root.confirm("cancelAll", null)
         }
         ActionButton {
             id: removeEndedButton
             objectName: "removeFailedDownloadsButton"
             visible: root.listingAll && root.endedCount > 0
-            text: "Remove failed"
+            text: qsTr("Remove failed")
             onClicked: root.confirm("removeEnded", null)
+        }
+        ActionButton {
+            id: openFolderButton
+            objectName: "openDownloadFolderButton"
+            visible: root.offersFolder
+            text: qsTr("Open folder")
+            onClicked: Qt.openUrlExternally(root.folderUrl(root.downloads.destination))
         }
         ActionButton {
             id: closeButton
             objectName: "closeDownloadsButton"
             visible: !root.sheet
-            text: root.editingDestination ? "Done" : "Close"
+            text: root.editingDestination ? qsTr("Done") : qsTr("Close")
             onClicked: {
                 if (root.editingDestination) {
                     root.destinationExpanded = false
-                    Qt.callLater(root.focusEntry)
+                    Qt.callLater(root.focusInitial)
                 } else {
                     root.downloads.close()
                 }
@@ -790,7 +819,7 @@ OverlayDialog {
     component JobButton: ActionButton {
         required property string action
         visible: !root.rowMenus && root.offered.includes(action)
-        text: DownloadStatus.actions[action].label
+        text: DownloadStatus.actionInfo(action).label
         onClicked: root.act(action, root.selectedJob)
     }
 
@@ -820,7 +849,7 @@ OverlayDialog {
         active: false
         source: active ? Qt.resolvedUrl("../pages/DesktopFolderDialog.qml") : ""
         onLoaded: {
-            item.title = "Choose download folder"
+            item.title = qsTr("Choose download folder")
             item.open()
         }
     }
@@ -829,10 +858,10 @@ OverlayDialog {
         target: folderDialog.item
         function onFolderSelected(folder) {
             root.downloads.setDestination(folder)
-            root.focusEntry()
+            root.focusInitial()
         }
         function onDismissed() {
-            root.focusEntry()
+            root.focusInitial()
         }
     }
 
@@ -852,29 +881,30 @@ OverlayDialog {
                                                                                               === root.confirmedJob.id)
             readonly property int count: asked.length
             readonly property real partial: asked.reduce((sum, job) => sum + DownloadStatus.partial(job), 0)
-            readonly property string loss: partial > 0 ? Format.bytes(partial)
-                                                         + " downloaded so far will be discarded." : ""
+            readonly property string loss: partial > 0 ? qsTr("%1 downloaded so far will be discarded.").arg(Format.bytes(
+                                                                                                                 partial)) :
+                                                         ""
             title: ({
-                        "cancel": "Cancel download?",
-                        "delete": "Delete downloaded file?",
-                        "remove": "Remove this download?",
-                        "cancelAll": "Cancel " + count + " downloads?",
-                        "removeEnded": "Remove " + count + " failed " + (count === 1 ? "download" : "downloads")
-                                       + " from the list?"
+                        "cancel": qsTr("Cancel download?"),
+                        "delete": qsTr("Delete downloaded file?"),
+                        "remove": qsTr("Remove this download?"),
+                        "cancelAll": qsTr("Cancel %n downloads?", "", count),
+                        "removeEnded": qsTr("Remove %n failed downloads from the list?", "", count)
                     })[question] || ""
-            message: question === "delete" ? "Delete “" + String(root.confirmedJob.title)
-                                             + "” from this device? The server copy is not changed." : question
-                                             === "removeEnded" ? [loss, "Downloaded files stay on this device."].filter(
-                                                                     Boolean).join(" ") : loss
-                                                                 || "Nothing has been downloaded yet."
+            message: question === "delete" ? qsTr("Delete “%1” from this device? The server copy is not changed.").arg(
+                                                 String(root.confirmedJob.title)) : question === "removeEnded" ? [loss,
+                                                                                                                  qsTr("Downloaded files stay on this device.")].filter(
+                                                                                                                     Boolean).join(
+                                                                                                                     " ") : loss
+                                                                                                                 || qsTr("Nothing has been downloaded yet.")
             confirmText: ({
-                              "cancel": "Cancel download",
-                              "delete": "Delete file",
-                              "remove": "Remove",
-                              "cancelAll": "Cancel all",
-                              "removeEnded": "Remove"
+                              "cancel": qsTr("Cancel download"),
+                              "delete": qsTr("Delete file"),
+                              "remove": qsTr("Remove"),
+                              "cancelAll": qsTr("Cancel all"),
+                              "removeEnded": qsTr("Remove")
                           })[question] || ""
-            cancelText: question === "cancel" || question === "cancelAll" ? "Keep downloading" : "Cancel"
+            cancelText: question === "cancel" || question === "cancelAll" ? qsTr("Keep downloading") : qsTr("Cancel")
             destructive: true
             onAccepted: {
                 const id = String(root.confirmedJob.id || "")
@@ -887,7 +917,7 @@ OverlayDialog {
                     root.downloads.cancel(id)
                 else
                     root.downloads.remove(id)
-                Qt.callLater(root.focusEntry)
+                Qt.callLater(root.focusInitial)
             }
             onDismissed: root.back()
         }

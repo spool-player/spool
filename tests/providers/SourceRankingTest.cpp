@@ -75,7 +75,7 @@ SPOOL_TEST_MAIN("source-ranking")
     ranked = SourceRanking::rank({ offline, av1, stalled, over, copy("sd", 4, 480, 2'000'000) });
     require(ids(ranked) == QStringList({ "sd", "over", "stalled", "av1", "offline" }),
         "a playable copy beats every deranked one; deranked ones order by how badly they fail");
-    require(ranked[3].problem == QStringLiteral("This device can't play AV1")
+    require(ranked[3].problem == QStringLiteral("This device can’t play AV1")
             && ranked[4].problem == QStringLiteral("Offline") && !ranked[2].problem.isEmpty(),
         "each deranked copy says why");
     require(SourceRanking::decodable(QStringLiteral("HEVC"), { QStringLiteral("h265") }, true)

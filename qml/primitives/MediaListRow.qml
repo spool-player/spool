@@ -78,16 +78,16 @@ Item {
         }
         const unplayed = ItemTypes.unplayedCount(item)
         if (unplayed > 0)
-            return unplayed + " left"
+            return qsTr("%n left", "", unplayed)
         const year = Number(item && item.year ? item.year : 0)
         const yearText = year > 0 ? String(year) : ""
         if (type === "Season") {
             const count = Number(item && item.recursiveItemCount ? item.recursiveItemCount : 0)
-            return count > 0 ? (count === 1 ? "1 episode" : count + " episodes") : yearText
+            return count > 0 ? qsTr("%n episodes", "", count) : yearText
         }
         if (type === "Series") {
             const count = Number(item && item.recursiveItemCount ? item.recursiveItemCount : 0)
-            return count > 0 ? (count === 1 ? "1 item" : count + " items") : yearText
+            return count > 0 ? qsTr("%n items", "", count) : yearText
         }
         return yearText
     }

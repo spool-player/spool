@@ -41,6 +41,7 @@ Item {
     property string stepperText: ""
     property string stepperEditText: stepperText
     property bool stepperEditable: false
+    property bool stepperDigits: false
     property bool stepperInvalid: false
 
     Accessible.role: section ? Accessible.StaticText : Accessible.MenuItem
@@ -63,15 +64,18 @@ Item {
     readonly property real textHeight: detailLines > 1 ? textColumn.implicitHeight + Metrics.scaled(20) : 0
     readonly property real baseRowHeight: section ? Metrics.scaled(34) : Math.max(minimumRowHeight, rowHeight,
                                                                                   textHeight)
-    readonly property real stepperButtonWidth: Math.max(minimumRowHeight, Metrics.scaled(root.compact ? 34 : 44))
-    readonly property real stepperControlHeight: stepperButtonWidth
+    // Room for a finger; the row may be higher than that for its insets.
+    readonly property real stepperButtonWidth: Math.max(Math.min(minimumRowHeight, 52), Metrics.scaled(root.compact ? 34 :
+                                                                                                                      44))
+    readonly property real stepperControlHeight: Math.max(minimumRowHeight, stepperButtonWidth)
     readonly property real stepperPillHeight: Math.max(minimumRowHeight - Metrics.scaled(8), Metrics.scaled(compact ? 26 :
                                                                                                                       34))
-    readonly property real stepperValueWidth: Math.max(root.stepperEditable ? Metrics.touchTargetPx : 0, Metrics.scaled(
-                                                           root.compact ? 54 : 68), root.stepperEditable ? 0 : Math.ceil(
-                                                                                                               stepperValueLabel.implicitWidth)
-                                                                                                           + Metrics.scaled(
-                                                                                                               16))
+    readonly property real stepperValueWidth: {
+        if (stepperDigits)
+            return stepperButtonWidth
+        const label = Math.ceil(stepperValueLabel.implicitWidth) + Metrics.scaled(16)
+        return Math.max(Metrics.scaled(compact ? 54 : 68), stepperEditable ? Metrics.touchTargetPx : label)
+    }
     readonly property real stepperTotalWidth: root.stepperVisible ? stepperButtonWidth * 2 + stepperValueWidth : 0
     readonly property bool stepperStacked: {
         if (!stepperVisible || width <= 0)
@@ -242,7 +246,7 @@ Item {
                 Layout.minimumWidth: root.stepperValueWidth
                 Layout.preferredHeight: root.stepperStacked ? root.stepperControlHeight : root.baseRowHeight
                 radius: Theme.radiusSmall
-                color: speedInput.activeFocus ? Theme.bgPanel : "transparent"
+                color: stepperInput.activeFocus ? Theme.bgPanel : "transparent"
                 border.width: root.stepperInvalid ? Theme.focusBorderWidth : 0
                 border.color: Theme.errorText
 
@@ -260,11 +264,19 @@ Item {
                 }
 
                 TextInput {
-                    id: speedInput
+                    id: stepperInput
+                    objectName: "menuRowStepperInput"
                     anchors.fill: parent
                     visible: root.stepperEditable
                     enabled: root.stepperEnabled
-                    text: root.stepperEditText
+                    inputMethodHints: root.stepperDigits ? Qt.ImhDigitsOnly : Qt.ImhFormattedNumbersOnly
+                    Binding on text {
+                        when: !stepperInput.activeFocus && !root.stepperInvalid
+                        value: root.stepperEditText
+                        restoreMode: Binding.RestoreNone
+                    }
+                    onTextEdited: if (root.stepperDigits)
+                                      root.stepperAccepted(text)
                     color: root.stepperInvalid ? Theme.errorText : root.stepperEnabled ? Theme.textPrimary :
                                                                                          Theme.textSecondary
 
@@ -278,30 +290,25 @@ Item {
                     verticalAlignment: Text.AlignVCenter
                     selectByMouse: true
                     validator: RegularExpressionValidator {
-                        regularExpression: /[0-9.]*/
+                        regularExpression: root.stepperDigits ? /[0-9]{0,2}/ : /[0-9.]*/
                     }
-                    onActiveFocusChanged: {
-                        if (activeFocus)
-                            selectAll()
-                        else if (!root.stepperInvalid)
-                            text = root.stepperEditText
-                    }
-                    Keys.onReturnPressed: event => {
-                        root.stepperAccepted(text)
-                        event.accepted = true
-                        if (!root.stepperInvalid) {
-                            text = root.stepperEditText
-                            focus = false
+                    onActiveFocusChanged: if (activeFocus)
+                                              selectAll()
+                    TapHandler {
+                        enabled: root.stepperDigits
+                        onTapped: {
+                            root.activated()
+                            stepperInput.forceActiveFocus()
+                            stepperInput.selectAll()
                         }
                     }
-                    Keys.onEnterPressed: event => {
+                    function submit() {
                         root.stepperAccepted(text)
-                        event.accepted = true
-                        if (!root.stepperInvalid) {
-                            text = root.stepperEditText
+                        if (!root.stepperInvalid)
                             focus = false
-                        }
                     }
+                    Keys.onReturnPressed: submit()
+                    Keys.onEnterPressed: submit()
                 }
             }
 
@@ -354,7 +361,8 @@ Item {
     }
     TouchTapHandler {
         id: tap
-        enabled: root.pointerActivationEnabled && root.actionable && !root.section && !root.stepperVisible
+        enabled: root.pointerActivationEnabled && root.actionable && !root.section && (!root.stepperVisible
+                                                                                       || root.stepperDigits)
         onActivated: root.activated()
         longPressThreshold: Metrics.longPressSeconds
         // A finger that stopped a coasting list holds nothing yet.

@@ -48,7 +48,7 @@ assets/            icon and anything else the screens show
   remain opaque transport names; existing `.tar.zst` releases stay valid.
 - `format: 3` is the only package schema gate. The manifest has no `api` or
   `extensions` fields; packages containing either are rejected.
-- `capabilities` is required: an array of at most 25 known names, with no
+- `capabilities` is required: an array of at most 26 known names, with no
   duplicate or non-string entries. A host that does not know one refuses the
   package. Use `[]` when the provider needs none.
   Account availability is reported separately; see [Capabilities](#capabilities).
@@ -74,6 +74,9 @@ that closure. Operations are called as `operation(args, host)` and return a plai
 Throw `new Error('snake_case_code')` to fail: the code reaches Spool (`http_401` asks the viewer to sign
 in again), anything else becomes `provider_error`. ES2020 modules and Promises only: no `async`/`await`,
 no Node or browser globals, and Qt's engine lacks some newer built-ins such as `Array.prototype.flatMap`.
+`WeakSet`, `WeakMap`, `WeakRef`, `FinalizationRegistry` and a page's `WorkerScript` are not available,
+because looking into a weak collection can crash Qt's engine and Spool with it; `validate` names a plain
+use with file and line.
 
 | Limit | |
 | --- | --- |
@@ -85,6 +88,28 @@ no Node or browser globals, and Qt's engine lacks some newer built-ins such as `
 | Results | 50,000 values, depth 20, arrays of 10,000, 4 MiB of text; ticks as decimal strings |
 
 This is a reviewed, in-process profile, not a sandbox: install providers you trust.
+
+### Error codes
+
+Throw `new Error('snake_case_code')` (`[a-z][a-z0-9_]{0,47}`) to fail an operation.
+Any code is legal; Spool recognises these reserved codes (beside `http_NNN`) in one
+classifier so every surface agrees on what they mean:
+
+| Code | HTTP equivalents | What Spool does |
+| --- | --- | --- |
+| `auth_required` | `http_401` | Marks the account as needing sign-in again; keeps offline plays until signed in |
+| `forbidden` | `http_403` | Refuses without retrying or expiring sign-in; drops queued offline plays |
+| `not_found` | `http_404`, `http_410` | Treats the item as gone (authoritative lookup miss); drops queued offline plays |
+| `conflict` | `http_409` | Reports a state conflict (used by conditional writes); queued offline plays are tried again |
+| `rate_limited` | `http_429` | Shows "Too many requests. Try again in a moment."; defers lookups and pauses outbox rounds |
+| `unavailable` | — | Marks the account's connection failed; defers lookups and keeps offline plays |
+| `timeout` | `http_408`, `http_504` | Reports a slow server; defers lookups and keeps offline plays |
+| `unsupported` | `http_405`, `http_501` | Treats the operation as unsupported; queued offline plays are tried again |
+| `invalid_request` | `http_400`, `http_422` | Reports an unaccepted request; drops queued offline plays |
+| `cancelled` | — | Ignored as a cancelled action (neutral to account health and play failures) |
+
+Any other snake_case code stays legal and classifies as `Other`.
+For `pastPlays`, any throw keeps the whole batch. See [Watch state](#watch-state).
 
 ### Provider logging
 
@@ -214,6 +239,11 @@ Spool rejects the resolve result if any of these is a boolean, fraction,
 negative, null or malformed; a `pick` answer is checked on its follow-up resolve.
 The player uses these facts as streaming demand priors only.
 
+For a repackaged or converted stream, `Resolved.conversionReasons` may list
+the reasons in priority order (names in `provider.d.ts`). Send `other` for an
+unrecognised reason. Omit the field if the cause is unknown. Spool shows
+the first specific reason in playback settings. Never send server messages
+or stream addresses in this field.
 
 `Resolved.timelineOriginTicks` identifies the source position represented by
 normalized media time zero (zero when omitted). A server-started HLS stream
@@ -239,6 +269,30 @@ throughput from the stream's CDN or peers. If the service has no suitable
 bounded endpoint, omit `speedTest`; retain explicit quality/source choices
 instead of inventing a measurement. Per-account measurements are appropriate
 for a fixed media server, not interchangeable across arbitrary stream origins.
+
+## Chosen tracks
+
+A server that converts a video sends one audio track, and draws picture
+subtitles such as PGS into the picture. `resolve` therefore says which tracks the
+viewer wants: `audioStreamIndex` and `subtitleStreamIndex`, numbered like
+`Stream.index`. A subtitle of `-1` is Off. An absent one is no choice yet, so the
+server's own default applies.
+
+- A provider whose server builds the stream must ask it for these tracks. One
+  that always plays the file itself can ignore them.
+- Say in the answer which tracks the server put in the stream, from what the
+  server says and never from the request: `audioStreamIndex`, and
+  `subtitleStreamIndex` for a subtitle in the stream or the picture (`-1`:
+  none). Without them Spool ticks only what the stream itself shows, and does
+  not remember the choice for the series.
+- Naming a track must not turn a direct play into a conversion, and a direct
+  play must not change anything on the server.
+- Refuse a track by failing `resolve`. Spool then plays the title without it.
+- Return the source's tracks in `streams`, not only those of the converted
+  stream. Spool lists them all. When the viewer picks one the stream lacks, it
+  resolves once more at the same position, with the new number.
+- Mark a subtitle `external`, with a `url`, only when it comes as a file beside
+  the stream. Spool shows and hides those without resolving again.
 
 ## Offline downloads
 
@@ -358,6 +412,13 @@ A `report` may be answered with `{}`. Two fields say more:
 `changed` with `userState` saves the requests a bare `changed` costs. Emit
 `userStateStale` when changes may have been missed, for example when a socket
 reconnects.
+
+For plays the server missed, `pastPlays` gets up to 50 plays, oldest first.
+Return one result per play in order. Use `applied` for a play you recorded,
+`superseded` to keep a newer change, `rejected` for a play you will never take
+and `later` to try just that play again. The other results still count.
+After a throw or timeout Spool keeps that batch and offers the next one.
+An answer can get lost, so count each `itemId` and `deviceAt` pair only once.
 
 ### Clocks
 
@@ -491,11 +552,11 @@ missing rows.
 
 ## Capabilities
 
-Manifest `capabilities` declares package features using these 25 names:
+Manifest `capabilities` declares package features using these 26 names:
 
 | Area | Names |
 | --- | --- |
-| Baseline account features | `search`, `userState`, `reporting`, `segments`, `groupPlayback`, `remoteControl`, `streamQuality`, `trickplay`, `speedTest`, `downloads`, `downloadTranscode`, `discovery` |
+| Baseline account features | `search`, `searchItemTypes`, `userState`, `reporting`, `segments`, `groupPlayback`, `remoteControl`, `streamQuality`, `trickplay`, `speedTest`, `downloads`, `downloadTranscode`, `discovery` |
 | Catalogue and queue | `artworkOwners`, `suggestions`, `itemActions`, `collectionEditing`, `playbackQueueReporting` |
 | Preferences and storage | `playbackPreferences`, `settingsStorage` |
 | Network and account | `remoteTargets`, `httpMetadata`, `originGrants`, `lanProbe`, `accountActivation` |
@@ -683,7 +744,13 @@ library, so a provider can use it without a host version check.
 
 `suggestions` provides a bounded recommendation set. No effective capability means
 no suggestions section; Continue Watching is not substituted. Search remains
-a bounded top-N query with progressive account delivery.
+a bounded top-N query with progressive account delivery; offering `searchItemTypes`
+says `search` honours both `includeItemTypes` and `excludeItemTypes` using
+`Item.type` names. Apply exclusions after inclusions, before the limit. Omitted
+inclusions allow every type. Spool requests up to 301 matches, including one
+extra match to tell whether the viewer has seen the entire result. When several kinds
+match, give each a place before one fills the answer. A full mixed answer
+can leave any kind incomplete.
 
 `itemActions` fetches permission-aware actions when a menu opens.
 `collectionEditing` edits container-local occurrence IDs, preserving

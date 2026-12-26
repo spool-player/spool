@@ -2,6 +2,7 @@
 
 #include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
+#include "../common/FileLock.h"
 #include "../common/UserErrorFormatter.h"
 #include "../provider/SourceHub.h"
 #include "UserItemStateController.h"
@@ -12,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QScopeGuard>
 
 #include <algorithm>
 
@@ -23,8 +25,16 @@ namespace {
     constexpr qint64 kKeptMs = qint64(30) * 24 * 60 * 60 * 1000;
     // The start of 2026. A clock that says less was never set.
     constexpr qint64 kEarliestMs = 1'767'225'600'000;
-    // Nothing says when a server that failed is well again.
     constexpr int kRetryMs = 15 * 60 * 1000;
+    constexpr int kRetryAfterFailureMs = 10'000;
+
+    bool offline(const std::exception& error)
+    {
+        using Family = UserErrorFormatter::Family;
+        const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
+        return family == Family::Timeout || family == Family::Unreachable
+            || QByteArrayView(error.what()).startsWith("http_5");
+    }
 
     // How far a source's position may lag behind the last one it was told.
     constexpr qint64 kLateTicks = 90 * qint64(10'000'000);
@@ -50,12 +60,20 @@ PlayOutbox::PlayOutbox(
     , m_sources(sources)
     , m_itemState(itemState)
 {
-    m_retry.setInterval(kRetryMs);
-    m_retry.start();
+    m_retry.start(kRetryMs);
     connect(&m_retry, &QTimer::timeout, this, &PlayOutbox::send);
-    connect(sources, &SourceHub::sourceAvailable, this, &PlayOutbox::send);
-    // Never save this window's older list over a different viewer's plays.
+    connect(sources, &SourceHub::sourceAvailable, this, [this](const QString& account) {
+        if (const auto pause = m_pauses.find(account); pause != m_pauses.end())
+            *pause = { 0, std::min(pause->until, m_now() + kRetryAfterFailureMs) };
+        send();
+    });
+    connect(sources, &SourceHub::catalogueRead, this, [this](const QString& account) {
+        if (!m_sending && std::ranges::find(m_entries, account, &Entry::account) != m_entries.end())
+            send();
+    });
+    // Its plays went with the account, and are not told any more.
     connect(sources, &SourceHub::accountRemoved, this, [this](const QString& id) {
+        m_pauses.remove(id);
         std::erase_if(m_entries, [&](const Entry& entry) { return entry.account == id; });
     });
     if (m_database) {
@@ -134,9 +152,12 @@ void PlayOutbox::load(const QVariantMap& values)
                 { known[0].isBool() ? std::optional(known[0].toBool()) : std::nullopt,
                     known[1].isDouble() ? std::optional(known[1].toInteger()) : std::nullopt, known[2].toString(),
                     known[3].toBool() } };
+            if (play.itemId.isEmpty())
+                continue;
+            m_saved.push_back({ account.key(), play });
             // What was played since the start is newer.
-            if (!play.itemId.isEmpty() && entryOf(play.itemId) == m_entries.end())
-                entries.push_back({ account.key(), play });
+            if (entryOf(play.itemId) == m_entries.end())
+                entries.push_back(m_saved.back());
         }
     }
     const bool changed = !m_entries.empty();
@@ -164,29 +185,57 @@ void PlayOutbox::save()
     prune();
     if (!m_loaded)
         return;
-    QHash<QString, QJsonArray> plays;
-    for (const Entry& entry : m_entries) {
-        const auto& known = entry.play.known;
-        plays[entry.account].append(QJsonObject { { QStringLiteral("itemId"), SourceHub::rawId(entry.play.itemId) },
-            { QStringLiteral("deviceAt"), entry.play.deviceAtMs },
-            { QStringLiteral("positionTicks"), entry.play.positionTicks },
-            { QStringLiteral("runtimeTicks"), entry.play.runtimeTicks },
-            { QStringLiteral("played"), entry.play.played },
-            { QStringLiteral("known"),
-                QJsonArray { known.played ? QJsonValue(*known.played) : QJsonValue(),
-                    known.resumeTicks ? QJsonValue(*known.resumeTicks) : QJsonValue(), known.datePlayed,
-                    known.stopped } } });
-    }
-    // By account, so that DatabaseManager can take an account's plays out as it
-    // commits its removal.
-    QJsonObject accounts;
-    for (auto account = plays.cbegin(); account != plays.cend(); ++account)
-        accounts.insert(account.key(), account.value());
-    m_database->saveSetting(PlayOutboxKey, QString::fromUtf8(QJsonDocument(accounts).toJson(QJsonDocument::Compact)));
+    const auto without = [](std::vector<Entry> entries, const std::vector<Entry>& others) {
+        std::erase_if(entries,
+            [&](const Entry& entry) { return std::ranges::find(others, entry.play, &Entry::play) != others.end(); });
+        return entries;
+    };
+    // Only what changed here: another window saves plays of its own.
+    m_lastSave = m_database->updateSetting(
+        PlayOutboxKey, [gone = without(m_saved, m_entries), added = without(m_entries, m_saved)](const QString& saved) {
+            // By account, so that DatabaseManager can take an account's plays
+            // out as it commits its removal.
+            auto accounts = QJsonDocument::fromJson(saved.toUtf8()).object();
+            const auto change = [&](const Entry& entry, bool waits) {
+                const auto& play = entry.play;
+                const QString id = SourceHub::rawId(play.itemId);
+                auto rows = accounts.value(entry.account).toArray();
+                const auto held = std::ranges::find(
+                    rows, id, [](const QJsonValue& row) { return row[QStringLiteral("itemId")].toString(); });
+                if (held != rows.end()) {
+                    // The newer play of an item stays, whichever window saved it.
+                    const auto at = (*held).toObject().value(QStringLiteral("deviceAt")).toInteger();
+                    if (waits ? at > play.deviceAtMs : at != play.deviceAtMs)
+                        return;
+                    rows.erase(held);
+                }
+                if (waits)
+                    rows.append(
+                        QJsonObject { { QStringLiteral("itemId"), id }, { QStringLiteral("deviceAt"), play.deviceAtMs },
+                            { QStringLiteral("positionTicks"), play.positionTicks },
+                            { QStringLiteral("runtimeTicks"), play.runtimeTicks },
+                            { QStringLiteral("played"), play.played },
+                            { QStringLiteral("known"),
+                                QJsonArray { play.known.played ? QJsonValue(*play.known.played) : QJsonValue(),
+                                    play.known.resumeTicks ? QJsonValue(*play.known.resumeTicks) : QJsonValue(),
+                                    play.known.datePlayed, play.known.stopped } } });
+                accounts.insert(entry.account, rows);
+                if (rows.isEmpty())
+                    accounts.remove(entry.account);
+            };
+            for (const Entry& entry : gone)
+                change(entry, false);
+            for (const Entry& entry : added)
+                change(entry, true);
+            return QString::fromUtf8(QJsonDocument(accounts).toJson(QJsonDocument::Compact));
+        });
+    m_saved = m_entries;
 }
 
 void PlayOutbox::send()
 {
+    if (m_retry.interval() != kRetryMs)
+        m_retry.start(kRetryMs);
     // A source that answers again meanwhile may have been passed over.
     m_sendAgain = m_sending;
     if (m_held || std::exchange(m_sending, true))
@@ -202,29 +251,143 @@ void PlayOutbox::send()
 
 QCoro::Task<void> PlayOutbox::sendAll()
 {
+    if (m_entries.empty() || !m_loaded)
+        co_return;
+    // A second window may have loaded the same plays. Check what is still
+    // waiting under one sender lock and keep it until our removals are saved.
+    FileLock lock(m_database->stateDirectory() + QStringLiteral("/play-outbox.lock"));
+    if (lock.take() == FileLock::State::Busy) {
+        m_retry.start(3000);
+        co_return;
+    }
     const QPointer<PlayOutbox> guard(this);
     const auto entries = m_entries;
+    const auto prior = m_lastSave;
+    const QStringList keys { PlayOutboxKey };
+    const auto values = co_await m_database->loadValuesAsync(keys);
+    if (!guard || values.isEmpty())
+        co_return;
+    const auto saved = QJsonDocument::fromJson(values.value(PlayOutboxKey).toString().toUtf8()).object();
+    QHash<QString, qint64> waiting;
+    for (auto account = saved.begin(); account != saved.end(); ++account) {
+        for (const auto& row : account.value().toArray())
+            waiting.insert(SourceHub::scoped(account.key(), row[QStringLiteral("itemId")].toString()),
+                row[QStringLiteral("deviceAt")].toInteger());
+    }
+    // Only a successful save lets us infer another window settled or replaced it.
+    const bool committed = !prior.resultCount() || prior.result();
+    for (const auto& entry : entries) {
+        if (committed && waiting.value(entry.play.itemId) != entry.play.deviceAtMs)
+            settle(entry.play);
+        if (!guard)
+            co_return;
+    }
     QSet<QString> away;
     for (const auto& [account, play, reportId] : entries) {
         const Provider *source = m_sources->source(account);
         if (!source || !source->ready() || !m_sources->accountEnabled(account) || m_sources->signInExpired(account)
             || away.contains(account))
             continue;
+        if (const auto left = m_pauses.value(account).until - m_now(); left > 0) {
+            if (left < m_retry.remainingTime())
+                m_retry.start(int(left));
+            continue;
+        }
+        const bool dated = source->capabilities().testFlag(Provider::PastPlays);
         try {
-            co_await tell(play);
+            bool told = false;
+            if (dated) {
+                away.insert(account);
+                told = co_await tellDated(account, entries);
+            } else
+                co_await tell(play);
+            if (guard && (dated ? told : entryOf(play.itemId) == m_entries.end()))
+                m_pauses.remove(account);
         } catch (const std::exception& error) {
             if (!guard)
                 co_return;
-            const QString detail = QString::fromUtf8(error.what());
-            if (!UserErrorFormatter::mayPass(detail))
+            if (dated || offline(error)) {
+                postpone(account);
+                away.insert(account);
+                continue;
+            }
+            const auto family = UserErrorFormatter::classify(QString::fromUtf8(error.what()));
+            if (!UserErrorFormatter::mayPass(family))
                 settle(play);
             // One item's own trouble does not hold up the rest.
-            else if (UserErrorFormatter::classify(detail) != UserErrorFormatter::Family::Other)
+            else if (family != UserErrorFormatter::Family::Other)
                 away.insert(account);
         }
         if (!guard)
             co_return;
     }
+    const QFuture<void> savedWrites = m_lastSave;
+    co_await qCoro(savedWrites).waitForFinished();
+}
+
+QCoro::Task<bool> PlayOutbox::tellDated(const QString& account, const std::vector<Entry>& entries)
+{
+    const QPointer<PlayOutbox> guard(this);
+    std::vector<PastPlay> plays;
+    for (const auto& entry : entries)
+        if (entry.account == account)
+            plays.push_back(entry.play);
+    std::ranges::stable_sort(plays, {}, &PastPlay::deviceAtMs);
+    bool told = false, later = false;
+    for (auto next = plays.begin(); guard && !later && next != plays.end();) {
+        QVariantList rows;
+        std::vector<PastPlay> batch;
+        while (next != plays.end() && batch.size() < 50) {
+            const auto& play = *next++;
+            if (!mayTell(play))
+                continue;
+            QVariantMap row { { QStringLiteral("itemId"), SourceHub::rawId(play.itemId) },
+                { QStringLiteral("deviceAt"), play.deviceAtMs },
+                { QStringLiteral("positionTicks"), QString::number(play.positionTicks) },
+                { QStringLiteral("played"), play.played } };
+            if (play.runtimeTicks > 0)
+                row.insert(QStringLiteral("runtimeTicks"), QString::number(play.runtimeTicks));
+            rows.append(row);
+            batch.push_back(play);
+            m_itemState->holdPlayWrite(play.itemId, true);
+        }
+        if (batch.empty())
+            break;
+        const auto release = qScopeGuard([&] {
+            for (const auto& play : batch) {
+                if (guard)
+                    m_itemState->holdPlayWrite(play.itemId, false);
+            }
+        });
+        const QVariantMap args { { QStringLiteral("plays"), rows } };
+        QVariantMap reply;
+        try {
+            reply = co_await m_sources->call(account, QStringLiteral("pastPlays"), args);
+        } catch (const std::exception& error) {
+            if (offline(error))
+                throw;
+            continue; // Keep this batch. The next may still succeed.
+        }
+        const auto results = reply.value(QStringLiteral("results")).toList();
+        if (results.size() < rows.size())
+            qWarning() << "pastPlays: received" << results.size() << "results for" << rows.size() << "plays";
+        told = true;
+        qsizetype index = 0;
+        for (const auto& play : batch) {
+            if (!guard)
+                co_return told;
+            const auto answer = results.value(index++).toString();
+            later |= answer == QLatin1String("later");
+            if (answer == QLatin1String("rejected"))
+                qWarning() << "play outbox: dropped a past play rejected by the source";
+            else if (answer != QLatin1String("applied") && answer != QLatin1String("superseded"))
+                continue;
+            settle(play);
+        }
+    }
+    if (guard && later)
+        throw std::runtime_error("later");
+    co_return told;
 }
 
 QCoro::Task<void> PlayOutbox::tell(PastPlay play)
@@ -239,6 +402,13 @@ QCoro::Task<void> PlayOutbox::tell(PastPlay play)
     if (!held.empty() && leadsOver(play, held.front())) {
         const QFuture<void> told = m_itemState->writePlay(play);
         co_await qCoro(told).waitForFinished();
+        // Refused, or never sent. Only a source in trouble holds up the rest.
+        try {
+            QFuture<void>(told).waitForFinished();
+        } catch (const std::exception& error) {
+            if (offline(error))
+                throw;
+        }
         if (told.isCanceled())
             co_return;
     }
@@ -276,6 +446,15 @@ bool PlayOutbox::leadsOver(const PastPlay& play, const MovieItem& item) const
             || (known.stopped && (position == 0 || isSamePosition(position, play.positionTicks)))
             || (!known.played && position > 0 && position < *known.resumeTicks
                 && *known.resumeTicks - position <= kLateTicks));
+}
+
+void PlayOutbox::postpone(const QString& account)
+{
+    auto& pause = m_pauses[account];
+    pause.ms = std::clamp(pause.ms * 2, kRetryAfterFailureMs, kRetryMs);
+    pause.until = m_now() + pause.ms;
+    if (pause.ms < m_retry.remainingTime())
+        m_retry.start(pause.ms);
 }
 
 void PlayOutbox::settle(const PastPlay& play)
