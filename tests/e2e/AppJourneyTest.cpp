@@ -3367,9 +3367,8 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         movieOfflinePassed = true;
 
         fixture.setNewRequestsAvailable(true);
-        // Keep server UserData at zero even after accepted stop reports. The
-        // real provider must hydrate details/series rows without rolling back
-        // the app's newer episode stop state.
+        // Release pre-stop details only after the server accepts the stop.
+        // The stale snapshot must not roll back the app's newer position.
         fixturePhase = QStringLiteral("episode-initial");
         fixture.holdEpisodeDetails();
         const int detailsBeforePlayback = fixture.episodeDetailRequests;
@@ -3446,7 +3445,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                     .arg(fixture.releasedDetailsHeldMs)
                     .toStdString());
         }
-        // A fresh provider read still returns pre-stop UserData. Verify the
+        // An immediate refresh can still return pre-stop UserData. Verify the
         // saved position and the visible action even if the held read was cancelled.
         const auto stoppedEpisode = journey.command({ "item-state", episodeId });
         const auto actualStopTicks = qRound64(stoppedEpisode["positionSeconds"].toDouble(-1) * 10'000'000.0);
@@ -3468,7 +3467,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
             journey.activate(byItem(episodeId, "libraryResultsGrid"));
             journey.awaitRoute("itemDetails", "reopening the episode card did not open its details", episodeId);
             journey.await([&] { return fixture.episodeDetailResponses > responsesBeforeReopen; },
-                "reopened episode details did not fetch stale provider UserData");
+                "reopened episode details did not fetch provider UserData");
             const int episodesBeforeResume = fixture.episodeRequests;
             const int negotiationsBeforeResume = fixture.playbackNegotiations;
             const qsizetype reportsBeforeResume = fixture.reports.size();
@@ -3498,7 +3497,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                                 && report["PositionTicks"].toVariant().toLongLong() == expectedTicks;
                         });
                 },
-                "selected episode Resume lost the stopped position during stale series hydration");
+                "selected episode Resume lost the stopped position during series hydration");
             const double expectedSeconds = double(expectedTicks) / 10000000.0;
             double resumePosition = -1;
             bool resumePaused = false;
