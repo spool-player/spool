@@ -571,45 +571,53 @@ void refusedWrites(bool dated)
     PlayOutboxTestAccess::clock(box, ms);
     auto& timer = PlayOutboxTestAccess::retry(box);
     const auto idle = [&] { waitUntil([&] { return !PlayOutboxTestAccess::sending(box); }, "the send finishes"); };
-    const auto tick = [&] {
+    const auto tick = [&](qint64 at) {
         idle(); // A library read may just have started another pass.
-        ms += timer.interval();
+        ms = at;
         require(QMetaObject::invokeMethod(&timer, "timeout"), "the retry timer fires");
         idle();
+    };
+    // Too early by a moment, then in time.
+    const auto due = [&](qint64 at) {
+        tick(at - 1);
+        tick(at);
     };
     for (const auto& item : { "a", "b", "c" })
         box.add(run.at(item, 30, now()));
     box.send();
     idle();
-    for (int i = 0; i < 3; ++i)
-        tick();
+    for (const qint64 at : { 10'000, 30'000, 70'000 })
+        due(at);
     server.writes.removeDuplicates();
     require(calls == QList<qint64> { 0, 10'000, 30'000, 70'000 } && run.waiting().size() == 3
             && server.writes.size() == (dated ? 0 : 1),
         "one write at a time finds out whether they are taken again, after 10, 20 and 40 seconds");
     refuse(false);
-    tick();
-    require(ms == 150'000 && run.waiting().isEmpty() && timer.interval() == 15 * kMinuteMs, "then all of them go");
+    due(150'000);
+    require(calls.last() == 150'000 && run.waiting().isEmpty(), "then all of them go");
     refuse(true);
     calls.clear();
     box.add(run.at("d", 30, now()));
     box.send();
     idle();
-    tick();
-    tick();
+    due(160'000);
+    due(180'000);
     require(
         calls == QList<qint64> { 150'000, 160'000, 180'000 }, "after a success the pause starts again at 10 seconds");
     emit run.hub->sourceAvailable(run.account);
-    idle();
-    tick();
-    require(calls.last() == 190'000, "and also when the source comes back");
+    due(190'000);
+    require(calls.last() == 190'000 && !calls.contains(189'999), "and also when the source comes back");
     if (dated) {
         run.app->itemState()->holdPlayWrite(run.id("d"), true);
-        tick();
+        due(200'000);
         run.app->itemState()->holdPlayWrite(run.id("d"), false);
         box.send();
         idle();
-        require(calls.last() == 200'000 && timer.interval() == 20'000, "a try with nothing to tell is no success");
+        require(calls.last() == 200'000, "it is told as soon as it may be");
+        tick(210'000);
+        due(220'000);
+        require(calls.last() == 220'000 && !calls.contains(210'000) && !calls.contains(219'999),
+            "a try with nothing to tell is no success");
     }
 }
 
