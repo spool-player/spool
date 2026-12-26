@@ -241,12 +241,12 @@ FocusScope {
     readonly property var syncPlay: ProviderCapabilities.groupPlayback ? Group : null
     readonly property bool syncPlayActive: syncPlay ? syncPlay.enabled : false
     // A seek can have finished here while the server waits for another player.
-    readonly property bool syncPlayWaiting: syncPlayActive && (syncPlay.waitingForPlayback || (hasPlayer
-                                                                                               && player.paused
-                                                                                               && syncPlay.groupState
-                                                                                               === "Waiting"
-                                                                                               && syncPlay.groupStateReason
-                                                                                               === "Seek"))
+    readonly property bool syncPlayWaiting: {
+        if (!syncPlayActive)
+            return false
+        return syncPlay.waitingForPlayback || (hasPlayer && player.paused && syncPlay.groupState === "Waiting"
+                                               && syncPlay.groupStateReason === "Seek")
+    }
     // In a group, repeat is the group's policy.
     readonly property string repeatMode: syncPlayActive ? syncPlay.repeatMode : playQueue.repeatMode
     readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive)

@@ -342,11 +342,15 @@ Item {
         readonly property bool groupPaused: root.overlay.syncPlayActive && root.overlay.hasPlayer
                                             && root.overlay.player.paused && root.overlay.syncPlay.groupState
                                             === "Paused" && root.overlay.syncPlay.groupStateReason === "Pause"
-        readonly property string message: App.busy ? App.busyText : buffering ? qsTr("Buffering…") : waiting ? qsTr(
-                                                                                                                   "Waiting for the group") :
-                                                                                                               groupPaused
-                                                                                                               ? qsTr("Group paused") :
-                                                                                                                 ""
+        readonly property string message: {
+            if (App.busy)
+                return App.busyText
+            if (buffering)
+                return qsTr("Buffering…")
+            if (waiting)
+                return qsTr("Waiting for the group")
+            return groupPaused ? qsTr("Group paused") : ""
+        }
 
         // Keep the line above the controls and out of the lower subtitle area.
         // In a shallow window the clock gives up space before the words do.
