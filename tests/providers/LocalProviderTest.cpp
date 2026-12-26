@@ -79,6 +79,55 @@ QJsonObject storedStates(const QString& root)
     return states;
 }
 
+void savesWithoutAnEventLoop()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    const auto state = fixture.filePath("state");
+    for (int i = 0; i < 32; ++i)
+        writeMedia(fixture.filePath(QString::number(i) + ".mp4"));
+    LocalProvider local("saving", { fixture.path() }, nullptr, {}, state);
+    local.scan();
+    const auto items = QCoro::waitFor(local.fetchLatestItems({}, 32));
+    require(items.size() == 32, "all local files are present");
+    for (const auto& item : items)
+        QCoro::waitFor(local.setItemPlayed(item.id, true));
+    auto *pool = QThreadPool::globalInstance();
+    require(pool->waitForDone(10000) && storedStates(state).size() == 32,
+        "changes reach disk without a timer, a return to the event loop or shutdown");
+
+    const auto removed = fixture.filePath("removed");
+    auto retiring
+        = std::make_unique<LocalProvider>("removed", QStringList { fixture.path() }, nullptr, QVariantList {}, removed);
+    retiring->scan();
+    const auto previous = pool->maxThreadCount();
+    pool->setMaxThreadCount(1);
+    QSemaphore entered;
+    QSemaphore release;
+    QSemaphore timedOut;
+    pool->start([&] {
+        entered.release();
+        if (!release.tryAcquire(1, 10000))
+            timedOut.release();
+    });
+    require(entered.tryAcquire(1, 10000), "the disk worker is busy");
+    const auto id = items.front().id;
+    QCoro::waitFor(local.setItemPlaybackPosition(id, 123));
+    QCoro::waitFor(local.setItemPlaybackPosition(id, 456));
+    local.shutdown();
+    QCoro::waitFor(retiring->setItemPlayed(id, true));
+    retiring.reset();
+    require(QDir(removed).removeRecursively(), "account removal clears its progress");
+    require(!timedOut.available() && !storedStates(state).value(id).toObject().contains("resumeTicks"),
+        "shutdown leaves pending writes to the worker");
+    release.release();
+    require(pool->waitForDone(10000), "the worker finishes without a running event loop");
+    pool->setMaxThreadCount(previous);
+    require(!QDir(removed).exists(), "a queued write cannot recreate a removed account's progress");
+    require(storedStates(state).value(id).toObject().value("resumeTicks") == "456",
+        "even the final change is saved in order");
+}
+
 void persistentFoldersAndBrowsing()
 {
     using namespace Spool;
@@ -110,7 +159,8 @@ void persistentFoldersAndBrowsing()
         QCoro::waitFor(local.playback()->reportPlaybackProgress(session, 76543210, false, 1.0, 0, false));
         require(QCoro::waitFor(local.fetchLibraries())[0].name == "media",
             "a folder with a state store retains its folder name");
-        require(storedStates(state).isEmpty(), "mutations are batched rather than writing inline");
+        require(QThreadPool::globalInstance()->waitForDone(10000) && storedStates(state).size() == 2,
+            "both edited items reach disk on the worker before closing");
         const auto options = QCoro::waitFor(local.fetchLibraryFilterOptions("local"));
         const auto supported = options.value("supported").toStringList();
         require(supported.contains("filters:IsUnplayed") && supported.contains("filters:IsFavorite")
@@ -169,7 +219,7 @@ void persistentFoldersAndBrowsing()
         require(QCoro::waitFor(local.fetchBrowseIndex(BrowseDescriptor::person("none"), {})).empty(),
             "unsupported indexes are empty");
     }
-    require(storedStates(state).size() == 2, "destructor flush writes all dirty items");
+    require(storedStates(state).size() == 2, "the last edits survive closing");
     {
         LocalProvider reloaded("durable-folders", { media }, nullptr, {}, state);
         reloaded.scan();
@@ -216,6 +266,7 @@ void savedItemFiles()
         const qint64 loaded = QCoro::waitFor(local.fetchItemDetails(id)).resumeTicks;
         QCoro::waitFor(local.setItemPlaybackPosition(id, next));
         local.shutdown();
+        require(QThreadPool::globalInstance()->waitForDone(10000), "the worker saves the new position");
         return loaded;
     };
     play(100);
@@ -422,7 +473,7 @@ void backgroundBatchesAndWatcher()
         QCoro::waitFor(local->setItemPlaybackPosition(id, 987654321));
         local->rescan();
         release.release();
-        // No event processing: shutdown must order the queued save before the final flush.
+        // The worker must finish in order even when the event loop stops.
         local->shutdown();
         const int retiredChanges = changes;
         local->rescan();
@@ -452,6 +503,7 @@ SPOOL_TEST_MAIN("local-provider")
     std::setlocale(LC_NUMERIC, "C");
     using namespace Spool;
 
+    savesWithoutAnEventLoop();
     const QString fixtures = SpoolTests::fixturePath("tests/media/fixtures");
     LocalProvider provider(QStringLiteral("local-account"), { fixtures });
     bool scanned = false;
@@ -706,8 +758,7 @@ SPOOL_TEST_MAIN("local-provider")
     require(reconfigured.size() == 1
             && reconfigured.front().path == QFileInfo(combined.filePath("two/same.mp4")).canonicalFilePath(),
         "reenabling uses only the newly selected folder set");
-    require(reconfigured.front().resumeTicks == 24680,
-        "registry shutdown flushes progress before replacement construction and deferred deletion");
+    require(reconfigured.front().resumeTicks == 24680, "a replacement reads the progress left by the retired source");
     auto *liveSettings = qobject_cast<ProviderUiContext *>(registry.openSettings(localAccount));
     require(liveSettings, "enabled account settings opens");
     QCoro::waitFor(activeLocal->setItemPlaybackPosition(reconfigured.front().id, 13579));

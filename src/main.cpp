@@ -1241,7 +1241,7 @@ int main(int argc, char **argv)
     const QString offlineAccountId = QStringLiteral("spool-downloads");
     const auto refreshOfflineLibrary = [&] {
         hub.replaceSource(offlineAccountId, [&]() -> Spool::Provider * {
-            offlineLibrary.reset(); // Flush its latest progress before the replacement reads state.
+            offlineLibrary.reset();
             offlineLibrary = std::make_unique<Spool::LocalProvider>(offlineAccountId, QStringList {}, nullptr,
                 downloads.libraryFiles(), QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("offline-state")));
             return offlineLibrary.get();

@@ -37,6 +37,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QTimeZone>
 #include <QTimer>
 
@@ -1018,6 +1019,7 @@ void windowsShareLists(const QString& directory)
         first.shutdown();
         QCoro::waitFor(second.setItemPlaybackPosition(id, 1234));
         second.shutdown();
+        require(QThreadPool::globalInstance()->waitForDone(10000), "both local edits reach disk");
         const auto saved = QJsonDocument::fromJson(read(QDir(states).filePath(id + u".json"_s))).object();
         require(saved.value("resumeTicks").toString() == u"1234"_s, "the second window's own change is saved");
         expect(saved.value("favorite").toBool(), "a favourite among files on this device");

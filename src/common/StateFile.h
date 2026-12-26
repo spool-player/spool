@@ -44,7 +44,8 @@ struct StateFile {
     // The same to change it: as long as this object lives, no other window can.
     // A file that is not such a document is renamed "<name>.unreadable-<UTC
     // time>". Open it again for each save: another Spool may have saved since.
-    static StateFile open(const QString& path, int newestVersion, int unversioned = 0, int waitMs = 0);
+    static StateFile open(
+        const QString& path, int newestVersion, int unversioned = 0, int waitMs = 0, bool createDirectory = true);
 
     // Fails also when busy. Keep the change then, and try again.
     bool save(const QJsonObject& changed) const;
