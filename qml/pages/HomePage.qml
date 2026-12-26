@@ -19,12 +19,15 @@ FocusScope {
     readonly property bool hasHomeContent: Home.libraries.count > 0 || Home.resumeItems.count > 0 || Home.nextUpItems.count
                                            > 0 || latestRows.some(row => row.model && row.model.count > 0)
     readonly property bool initialLoading: pendingContent && !hasHomeContent && !hasRetry
-    readonly property bool hasRetry: Object.keys(Home.failedRows).length > 0
+    readonly property var homeRows: buildSections()
+    readonly property bool hasRetry: homeRows.retryAccounts.size > 0
+    readonly property string emptyText: Providers.hasAccounts && !pendingContent && !hasHomeContent &&
+                                        !hasHiddenLibraries && !hasRetry && !LiveTv.onNow.count ? qsTr(
+                                                                                                      "No libraries available. Check library access on your server or add a source in Accounts.") :
+                                                                                                  ""
     readonly property string connectionWarning: (Providers.accounts || []).filter(account => {
-        if (!account.enabled || account.needsSignIn)
-            return account.enabled
-        return account.connectionState === "failed" && !Object.values(Home.failedRows).some(ids => ids.includes(
-                                                                                                       account.id))
+        return account.enabled && (account.needsSignIn || (!pendingContent && account.connectionState === "failed" &&
+                                                           !homeRows.retryAccounts.has(account.id)))
     }).map(account => {
         const problem = account.errorText || (account.needsSignIn ? "Sign in again to use this profile." :
                                                                     "Couldn't reach this server.")
@@ -123,21 +126,31 @@ FocusScope {
                               "contextSource": "latestLibrary:" + row.rowIndex
                           })
         }
-        return sections.map(section => {
-            if (!Home.failedRows[section.key] || section.model.count || (section.key === "libraries"
-                                                                         && hasHiddenLibraries))
-                return section
-            return Object.assign({}, section, {
-                                     reserveWhenEmpty: true,
-                                     loading: true,
-                                     headerActionText: qsTr("Could not load. Try again"),
-                                     headerActionIcon: "refresh",
-                                     headerAction: () => {
-                                         if (!Home.loading)
-                                             App.refreshHome()
-                                     }
-                                 })
+        const retryAccounts = new Set()
+        const failed = Home.failedRows
+        const eligible = new Set((Providers.accounts || []).filter(a => a.enabled && !a.needsSignIn).map(a => a.id))
+        sections.forEach((section, index) => {
+            if (!failed[section.key] || section.enabled === false || section.model.count || section.reserveWhenEmpty)
+                return
+            const ids = failed[section.key].filter(id => eligible.has(id))
+            if (!ids.length)
+                return
+            ids.forEach(id => retryAccounts.add(id))
+            sections[index] = Object.assign({}, section, {
+                                                reserveWhenEmpty: true,
+                                                loading: true,
+                                                headerActionText: qsTr("Could not load. Try again"),
+                                                headerActionIcon: "refresh",
+                                                headerAction: () => {
+                                                    if (!Home.loading)
+                                                        App.refreshHome()
+                                                }
+                                            })
         })
+        return {
+            sections,
+            retryAccounts
+        }
     }
 
     function homeOnlyRowActions(row) {
@@ -240,8 +253,7 @@ FocusScope {
             }
             return true
         }
-        const empty = !hasRetry && Home.libraries.count === 0 && Home.resumeItems.count === 0 && Home.nextUpItems.count
-              === 0 && latestRows.length === 0
+        const empty = !hasRetry && !hasHomeContent && !hasHiddenLibraries && !LiveTv.onNow.count
         if (phase === "press" && InputKeys.isDirection(key) && (!rows.activeFocus || empty)) {
             if (key !== Qt.Key_Down || !empty || !edgeDown(repeat))
                 edgeUp()
@@ -352,12 +364,13 @@ FocusScope {
         }
         RowLayout {
             Layout.fillWidth: true
-            visible: root.connectionWarning.length > 0
+            visible: notice.text.length > 0
             spacing: Metrics.gapPx
             SecondaryText {
+                id: notice
                 Layout.fillWidth: true
-                text: root.connectionWarning
-                color: Theme.errorText
+                text: root.connectionWarning || root.emptyText
+                color: root.connectionWarning ? Theme.errorText : Theme.textSecondary
                 wrapMode: Text.WordWrap
             }
             ActionButton {
@@ -388,17 +401,6 @@ FocusScope {
         }
     }
 
-    SecondaryText {
-        anchors.centerIn: parent
-        width: parent.width - 2 * Metrics.pageMarginPx
-        horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.WordWrap
-        visible: Providers.hasAccounts && !root.pendingContent && !root.hasHomeContent && !root.hasHiddenLibraries &&
-                 !root.hasRetry && !root.connectionWarning && !LiveTv.onNow.count
-        text: qsTr("No libraries available. Check library access on your server or add a source in Accounts.")
-        font.pixelSize: Metrics.bodySizePx
-    }
-
     RowStackView {
         id: rows
 
@@ -411,7 +413,7 @@ FocusScope {
         anchors.rightMargin: Metrics.pageMarginPx
         anchors.topMargin: Metrics.scaled(8)
         shell: root.shell
-        sections: root.buildSections()
+        sections: root.homeRows.sections
         loading: Home.loading
         refreshable: true
         onRefreshRequested: App.refreshHome()

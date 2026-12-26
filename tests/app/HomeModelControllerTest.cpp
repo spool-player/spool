@@ -1,4 +1,5 @@
 #include "app/HomeModelController.h"
+#include "HomeModelControllerTestAccess.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
@@ -24,16 +25,6 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
-
-namespace Spool {
-// Wait for the disk read itself rather than for an unrelated query after it.
-struct HomeModelControllerTestAccess {
-    static QCoro::Task<void> loadCachedPayload(HomeModelController& home)
-    {
-        return home.loadCachedPayloadAsync();
-    }
-};
-}
 
 using namespace Spool;
 using SpoolTests::require;

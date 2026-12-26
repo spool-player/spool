@@ -1,6 +1,6 @@
 #pragma once
 
-#include "app/HomeModelController.h"
+#include "HomeModelControllerTestAccess.h"
 #include "app/SearchController.h"
 #include "models/LibraryListModel.h"
 #include "models/MovieGridModel.h"
@@ -47,11 +47,14 @@ private:
 
 class HomeSearchFixture final : public QObject, public Spool::SearchSource {
     Q_OBJECT
+    Q_PROPERTY(QVariantList accounts MEMBER accounts NOTIFY accountsChanged)
     Q_PROPERTY(bool restored MEMBER restored NOTIFY restoredChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts CONSTANT)
     Q_PROPERTY(bool multipleSources READ multipleSources CONSTANT)
 
 public:
+    Q_SIGNAL void accountsChanged();
+    QVariantList accounts;
     Q_SIGNAL void restoredChanged();
     bool restored = false;
     bool hasAccounts() const
@@ -86,6 +89,16 @@ public:
         context->setContextProperty("Sources", this);
         context->setContextProperty("LiveTv", &m_liveTv);
         context->setContextProperty("ProviderCapabilities", &m_liveTv);
+    }
+
+    Q_INVOKABLE void setLoading(bool loading)
+    {
+        m_home.setLibrariesLoading(loading);
+    }
+
+    Q_INVOKABLE void setFailedRows(const QVariantMap& rows)
+    {
+        Spool::HomeModelControllerTestAccess::setFailedRows(m_home, rows);
     }
 
     Q_INVOKABLE void prepare(bool populated)
