@@ -2587,6 +2587,15 @@ void groupTrackTransitions()
     emit f.player->playbackStopped(f.scoped("m2"), 600'000'000, true, true, 0, true);
     require(transition(), "at the end of a track the bar waits for the group");
     require(switching, "the bar stays up while the group switches tracks");
+    const QVariantList entries { QVariantMap { { "entryId", "first" }, { "itemId", "m1" } },
+        QVariantMap { { "entryId", "last" }, { "itemId", "m2" } } };
+    for (const QString mode : { "RepeatAll", "RepeatOne", "RepeatNone" }) {
+        f.app->group()->handleEvent(
+            f.account, { { "type", "queue" }, { "items", entries }, { "index", 1 }, { "repeatMode", mode } });
+        require(f.app->group()->hasEntry("last"), "the group supplied the track order");
+        emit f.player->playbackStopped(f.scoped("m2"), 600'000'000, true, true, 0, true);
+        require(transition() == (mode != "RepeatNone"), "only repeat keeps the bar after the last group track");
+    }
     f.app->stopPlayback();
 }
 

@@ -3261,7 +3261,7 @@ void AppController::handlePlaybackStopped(const QString& itemId, qint64 position
     }
     if (inGroup()) {
         // Keep minimized audio while the server chooses the next entry.
-        setPlaybackTransition(m_playerMinimized && autoAdvanceAllowed);
+        setPlaybackTransition(m_playerMinimized && autoAdvanceAllowed && !m_group->endsQueue(itemId));
         return;
     }
     if (stopIfSleepTimerExpired())
