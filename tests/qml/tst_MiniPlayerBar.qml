@@ -311,7 +311,7 @@ TestCase {
         for (const size of [[384, 900], [412, 915], [915, 412], [1047, 790], [790, 1047], [1280, 800], [1920, 1080]]) {
             Metrics.viewportWidth = fixture.width = size[0]
             Metrics.viewportHeight = fixture.height = size[1]
-            waitForRendering(bar)
+            verify(waitForPolish(bar.Window.window))
             verify(title.width >= Metrics.scaled(100))
             verify(title.height >= title.contentHeight)
             compare(stop.visible, size[0] >= 790)
@@ -327,7 +327,7 @@ TestCase {
         fixture.height = testCase.height
         Metrics.viewportWidth = 412
         Metrics.viewportHeight = 915
-        waitForRendering(bar)
+        verify(waitForPolish(bar.Window.window))
         remote.busy = true
         mouseClick(forward)
         mouseClick(forward)
