@@ -196,7 +196,7 @@ FocusScope {
             activeLoader.visible = false
         failedRoute = route
         activeRoute = route
-        InputKeys.focus(retryButton)
+        selectPage(loadErrorPage, retryButton)
         InputLatency.mark(uiTransitionToken, "instance")
         InputLatency.mark(uiTransitionToken, "shell")
         noteStartupSettled()
@@ -217,6 +217,16 @@ FocusScope {
         else
             route = "home"
         return true
+    }
+
+    // Select within the stack. Forcing active focus through the window
+    // would take the keyboard from a dialog that opened during the load.
+    function selectPage(scope, item) {
+        // Search asks for its field even when opened by touch.
+        if (Metrics.keyboardFocusActive || item.initialFocusPending) {
+            item.focus = true
+            scope.focus = true
+        }
     }
 
     function activatePending() {
@@ -242,7 +252,7 @@ FocusScope {
             }
         }
         loader.visible = true
-        InputKeys.focus(item)
+        selectPage(loader, item)
         if (route === "settings" && root.shell)
             item.configureServer(String((root.shell.routeArgs || {}).sourceId || ""))
         if (route === "subtitleSettings" && root.shell) {

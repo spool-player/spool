@@ -1,5 +1,7 @@
 import QtQuick
 import QtTest
+import QtQuick.Dialogs
+import "../../qml/pages" as Pages
 import "SurfaceTestUtils.js" as Utils
 import Spool as Spool
 import "../../qml/shell" as Shell
@@ -393,6 +395,82 @@ TestCase {
         stack.startupSettled = true
         tryCompare(shell, "overlayInputOwned", false)
         return shell
+    }
+
+    Component {
+        id: picker
+        Pages.DesktopFileDialog {
+            options: FileDialog.DontUseNativeDialog
+        }
+    }
+
+    function test_pageLoadsBehindWindow_data() {
+        const cases = [
+                  {
+                      tag: "menu"
+                  },
+                  {
+                      tag: "sheet"
+                  }
+              ]
+        for (const route of ["libraryGrid", "search", "openSourceNotices", "subtitleSettings"])
+            cases.push({
+                           tag: "files-" + route,
+                           route
+                       })
+        return cases
+    }
+
+    function test_pageLoadsBehindWindow(data) {
+        const sheet = data.tag === "sheet"
+        const route = data.route || "libraryGrid"
+        const dialog = data.route ? createTemporaryObject(picker, testCase) : null
+        const coarse = Metrics.coarsePointer
+        try {
+            if (sheet) {
+                testCase.width = 390
+                Spool.Platform.touchscreen = true
+            }
+            const shell = openHome()
+            const stack = findChild(shell, "shellRouteStack")
+            // Pause between asking for the page and loading it.
+            stack.ready = false
+            shell.pushRoute(route, route === "subtitleSettings" ? {
+                                                                      rowKey: "subtitles/scalePercent"
+                                                                  } : {})
+            Metrics.keyboardFocusActive = true
+            Metrics.coarsePointer = false
+            if (data.route) {
+                verify(dialog)
+                dialog.open()
+                tryVerify(() => dialog.visible && !shell.activeFocus && testCase.Window.activeFocusItem)
+            } else {
+                verify(shell.openItemMenu({
+                                              movieId: "fixture:film",
+                                              itemType: "Movie",
+                                              title: "Film"
+                                          }))
+                checkFocus(findChild(shell, "contextMenuList"), "open menu")
+                compare(findChild(shell, "itemContextMenuPanel").sheet, sheet)
+            }
+            verify(waitForPolish(shell.Window.window))
+            const control = testCase.Window.activeFocusItem
+            stack.beginStartup()
+            tryCompare(shell, "chromeRoute", route)
+            verify(waitForPolish(shell.Window.window))
+            compare(testCase.Window.activeFocusItem, control)
+            if (dialog)
+                dialog.reject()
+            else
+                keyClick(Qt.Key_Back)
+            checkFocus(route === "libraryGrid" ? findChild(shell.activePage, "libraryResultsGrid") : shell.activePage,
+                       "new page after dismissal")
+        } finally {
+            if (dialog)
+                dialog.close()
+            testCase.width = 1280
+            Metrics.coarsePointer = coarse
+        }
     }
 
     function test_tvBackAfterPicture_data() {
