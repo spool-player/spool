@@ -125,7 +125,7 @@ namespace {
                 "The server offers no download for this right now. A connection through a relay cannot download.");
         if (text == QLatin1String("download_transcode_forbidden"))
             return UserErrorFormatter::tr(
-                "This server does not let this account convert items. Download the original instead.");
+                "This server does not let this account convert downloads. Download the original instead.");
         if (text == QLatin1String("download_transcode_unavailable"))
             return UserErrorFormatter::tr("The server could not convert this. Download the original instead.");
         if (text == QLatin1String("download_requires_single_file")

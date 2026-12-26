@@ -145,20 +145,12 @@
         <source>Try again</source>
         <translation>Try again</translation>
     </message>
-    <message>
-        <source>Trying again...</source>
-        <translation>Trying again...</translation>
-    </message>
 </context>
 <context>
     <name>PlayerOverlayChrome</name>
     <message>
         <source>Try again</source>
         <translation>Try again</translation>
-    </message>
-    <message>
-        <source>Trying again...</source>
-        <translation>Trying again...</translation>
     </message>
 </context>
 <context>
@@ -264,16 +256,8 @@
         <translation>Favorites</translation>
     </message>
     <message>
-        <source>Live TV source: %1</source>
-        <translation>Live TV source: %1</translation>
-    </message>
-    <message>
         <source>No favourite channels yet.</source>
         <translation>No favorite channels yet.</translation>
-    </message>
-    <message>
-        <source>No channels to show.</source>
-        <translation>No channels to show.</translation>
     </message>
 </context>
 <context>
@@ -336,10 +320,6 @@
 </context>
 <context>
     <name>HomePage</name>
-    <message>
-        <source>On Now</source>
-        <translation>On Now</translation>
-    </message>
 </context>
 <context>
     <name>Spool::AppController</name>
@@ -352,8 +332,8 @@
         <translation>The channel stopped broadcasting. Try again in a moment.</translation>
     </message>
     <message>
-        <source>This programme isn't on now.</source>
-        <translation>This program isn't on now.</translation>
+        <source>This programme isn’t on now.</source>
+        <translation>This program isn’t on now.</translation>
     </message>
 </context>
 <context>

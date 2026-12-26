@@ -2747,8 +2747,8 @@ FocusScope {
                         reserveWhenEmpty: !root.albumDetail && root.reserveContextRow
                         loading: !root.albumDetail && root.reserveContextRow
                         emptyText: root.typeText === "Series" ? qsTr("Loading seasons…") : (root.typeText === "BoxSet"
-                                                                                            ? "Loading collection..." :
-                                                                                              "Loading episodes...")
+                                                                                            ? qsTr("Loading collection…") :
+                                                                                              qsTr("Loading episodes…"))
                         useSeriesPoster: root.typeText === "Series"
                         preferEpisodeTitle: !root.contextPosterCards
                         onCurrentIndexChanged: {

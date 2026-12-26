@@ -51,8 +51,11 @@ void ProviderRegistry::reportProblem(const QString& message, bool background, co
 namespace {
     const QString kAccountsKey = QString(ProviderAccountsKey);
     const QString kApprovalsKey = QStringLiteral("providers/approvals/1");
-    const QString kCredentialSaveError = QCoreApplication::translate(
-        "ProviderRegistry", "Spool couldn’t save this sign-in to the system credential store.");
+    QString credentialSaveError()
+    {
+        return QCoreApplication::translate(
+            "ProviderRegistry", "Spool couldn’t save this sign-in to the system credential store.");
+    }
 
     constexpr qint64 kNetworkMaxAge = 30LL * 24 * 60 * 60 * 1000;
 
@@ -1993,7 +1996,7 @@ void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded,
         m_credentialRetry.start();
     bool changed = false;
     for (const QString& id : succeeded) {
-        if (m_accountErrors.value(id) == kCredentialSaveError) {
+        if (m_accountErrors.value(id) == credentialSaveError()) {
             m_accountErrors.remove(id);
             changed = true;
         }
@@ -2003,8 +2006,8 @@ void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded,
         if (!entry)
             continue;
         qWarning("providers: failed to save %s account configuration", qPrintable(entry->module));
-        if (m_accountErrors.value(id) != kCredentialSaveError) {
-            m_accountErrors.insert(id, kCredentialSaveError);
+        if (m_accountErrors.value(id) != credentialSaveError()) {
+            m_accountErrors.insert(id, credentialSaveError());
             changed = true;
         }
     }

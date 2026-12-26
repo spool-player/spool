@@ -26,7 +26,7 @@ FocusScope {
     property bool enabledRow: true
     property bool reserveWhenEmpty: false
     property bool loading: false
-    property string emptyText: "Loading..."
+    property string emptyText: qsTr("Loading…")
     property bool atomicPopulate: false
     property string itemContextSource: ""
     property string itemContextReturnRoute: ""
