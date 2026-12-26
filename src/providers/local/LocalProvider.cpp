@@ -535,6 +535,9 @@ void LocalProvider::persistState(const Record& record)
     MovieItem before;
     restoreState(before, m_states.value(item.id).toObject());
     const auto now = stateOf(item);
+    // A paused film reports the same position every few seconds.
+    if (now == stateOf(before))
+        return;
     m_states.insert(item.id, now);
     // Only what changed: the rest may be newer in the file, from another window.
     {

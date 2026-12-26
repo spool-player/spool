@@ -128,6 +128,24 @@ void savesWithoutAnEventLoop()
         "even the final change is saved in order");
 }
 
+// A paused film reports the same position again and again.
+void unchangedPositionIsNotWritten()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    const auto state = fixture.filePath("state");
+    writeMedia(fixture.filePath("film.mp4"));
+    LocalProvider local("paused", { fixture.path() }, nullptr, {}, state);
+    local.scan();
+    const auto id = QCoro::waitFor(local.fetchLatestItems({}, 1)).front().id;
+    auto *pool = QThreadPool::globalInstance();
+    QCoro::waitFor(local.setItemPlaybackPosition(id, 5));
+    require(pool->waitForDone(10000) && storedStates(state).size() == 1, "the position is saved");
+    require(QFile::remove(QDir(state).filePath(id + ".json")), "the witness is cleared");
+    QCoro::waitFor(local.setItemPlaybackPosition(id, 5));
+    require(pool->waitForDone(10000) && storedStates(state).isEmpty(), "an unchanged position costs no write");
+}
+
 void persistentFoldersAndBrowsing()
 {
     using namespace Spool;
@@ -504,6 +522,7 @@ SPOOL_TEST_MAIN("local-provider")
     using namespace Spool;
 
     savesWithoutAnEventLoop();
+    unchangedPositionIsNotWritten();
     const QString fixtures = SpoolTests::fixturePath("tests/media/fixtures");
     LocalProvider provider(QStringLiteral("local-account"), { fixtures });
     bool scanned = false;
