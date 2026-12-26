@@ -3082,13 +3082,13 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
     QFile notes(directory + QStringLiteral("/notes.txt"));
     require(notes.open(QIODevice::WriteOnly) && notes.write("not a film\n") > 0, "text fixture writes");
     notes.close();
-    require(problemWith(QUrl::fromLocalFile(notes.fileName())).contains(QStringLiteral("isn't a video or audio file")),
+    require(problemWith(QUrl::fromLocalFile(notes.fileName())).contains(QStringLiteral("isn’t a video or audio file")),
         "a file of another kind says so");
     QTcpServer closed;
     require(closed.listen(QHostAddress::LocalHost), "a free port is found");
     const QUrl deadLink(QStringLiteral("http://127.0.0.1:%1/film.mkv").arg(closed.serverPort()));
     closed.close();
-    require(problemWith(deadLink).contains(QStringLiteral("couldn't open that link")),
+    require(problemWith(deadLink).contains(QStringLiteral("couldn’t open that link")),
         "a link that cannot be reached is blamed on the link");
     unplayable.teardownMpv();
 }
@@ -3345,7 +3345,7 @@ void lentFilesPlayOnceAndAlone(const QString& directory, NativeAppWindow& window
         open(list);
         require(!player.fileLoaded() && !player.sessionActive(), "a lent list opens nothing it names");
         require(UserErrorFormatter::format(player.errorText(), UserErrorFormatter::Context::Playback)
-                    .contains(QStringLiteral("isn't a video or audio file")),
+                    .contains(QStringLiteral("isn’t a video or audio file")),
             "a lent list says it cannot play");
     }
     waitUntil([&] { return lender.closed == lender.opened; }, "every lent file is given back");
