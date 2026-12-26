@@ -826,6 +826,9 @@ void PlayerController::prepareForShutdown()
     if (!m_mpvLifecycle.handle() && !(m_sessionActive && m_session.live))
         return;
 
+    if (auto *item = MpvVideoItem::instance(); m_embeddedVideoOutput && item && item->window() == m_window)
+        item->prepareForShutdown();
+
     // Silence first: reporting shutdown may cancel network work, but it must
     // never keep audible playback alive while the application is closing.
     mpvCommand(

@@ -514,6 +514,24 @@ void givesUpOnlyWhatHangs()
     ::close(::open(config.constData(), O_WRONLY));
 }
 
+// A device can finish only after the GUI handles a message. Make this
+// happen after the renderer has detached, while the window can still draw.
+void closesWithVideo()
+{
+    Stage stage;
+    stage.playUntilItHangs(kFilm);
+    freedAfter = -1;
+    beforeFreeing = [] { };
+    QObject::connect(stage.window.get(), &QQuickWindow::frameSwapped, stage.video.get(), [&] {
+        if (!stage.video->m_renderLink->context.load())
+            stage.sound->play();
+    });
+    stage.player->stop();
+    stage.player->prepareForShutdown();
+    stage.player->teardownMpv();
+    require(freedAfter >= 0, "the last render context is freed before the window closes");
+}
+
 // The window loses its picture in the middle of a film, and the core blocks
 // just when the renderer frees what it drew with.
 void freesTheRendererOfACoreThatBlocks()
@@ -808,6 +826,7 @@ SPOOL_TEST_MAIN("player-stuck-core")
         stage.reset();
         return EXIT_SUCCESS;
     }
+    closesWithVideo();
     leavesTheCoreBehind(false);
     leavesTheCoreBehind(true);
     keepsTheSignInToItsServer();

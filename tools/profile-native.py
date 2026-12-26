@@ -8,7 +8,7 @@ account profile, or uses the host compositor. No raw application logs are saved.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
@@ -186,7 +186,7 @@ def seed_cards_profile(data_dir: Path, cred_dir: Path, servers: list[tuple[str, 
         cred.chmod(0o600)
     env_json = json.dumps({"format": 2, "accounts": accounts, "activationOptions": {}, "startup": {},
                            "networkProfiles": {}, "networkEndpoints": {}, "lanApproved": ["spool.jellyfin"]})
-    with sqlite3.connect(data_dir / "state.sqlite") as conn:
+    with closing(sqlite3.connect(data_dir / "state.sqlite")) as conn, conn:
         conn.executescript(
             "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
             "CREATE TABLE profiles (profile_id TEXT PRIMARY KEY, server_id TEXT NOT NULL, server_name TEXT NOT NULL,"
@@ -456,6 +456,8 @@ def main() -> int:
     args = parser.parse_args()
     cards = args.workload == "cards"
     max_load = (12.0 if cards else 0.0) if args.max_load is None else args.max_load
+    if args.compare_app and args.repeats % 2 != 0:
+        parser.error("--compare-app requires an even --repeats count for balanced AB/BA pairs")
     if sys.platform != "linux":
         parser.error("this driver requires Linux's private graphics session; it never uses the host desktop")
     if (min(args.repeats, args.iterations, args.warmup, args.scroll_rows, args.step_timeout_ms, args.settle_ms) < 1
@@ -469,8 +471,6 @@ def main() -> int:
     if compare_app is not None:
         if not compare_app.is_file() or not os.access(compare_app, os.X_OK):
             parser.error("--compare-app must name an existing executable")
-        if args.repeats % 2 != 0:
-            parser.error("--compare-app requires an even --repeats count for balanced AB/BA pairs")
     if any(not os.environ.get(key) for key in GRAPHICS_ENV):
         parser.error("missing pinned graphics environment; run through nix develop .#native -c python3")
     output = args.output.resolve()
