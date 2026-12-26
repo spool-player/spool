@@ -2569,6 +2569,27 @@ void episodeDelays()
     require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "a film starts in sync");
 }
 
+void groupTrackTransitions()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { "m1", "m2" });
+    f.app->playItemId(f.scoped("m1"));
+    waitUntil([&] { return f.player->fileLoaded(); }, "the first track starts");
+    f.app->setProperty("playerMinimized", true);
+    f.app->group()->joinGroup(f.scoped("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the listener joins a group");
+    const auto transition = [&] { return f.app->property("playbackTransition").toBool(); };
+    f.app->playQueue()->playNow(f.movies(3), 2, false);
+    emit f.app->group()->queuePlaybackRequested(0);
+    const bool switching = !f.player->visible() && transition();
+    waitUntil([&] { return f.player->fileLoaded() && f.player->playbackItemId() == f.scoped("m2") && !transition(); },
+        "the group track opens and ends the transition");
+    emit f.player->playbackStopped(f.scoped("m2"), 600'000'000, true, true, 0, true);
+    require(transition(), "at the end of a track the bar waits for the group");
+    require(switching, "the bar stays up while the group switches tracks");
+    f.app->stopPlayback();
+}
+
 void replaceMinimizedAudio()
 {
     Fixture f;
@@ -2596,6 +2617,16 @@ void replaceMinimizedAudio()
     f.app->stepLocalPlaybackQueue(1);
     waitUntil([&] { return f.player->fileLoaded() && f.player->playbackItemId() == next.id; }, "next song starts");
     require(expansions == 1, "stepping the queue stays minimized");
+    f.remotePlay({ "m2", "m1" }, "now");
+    const auto loaded
+        = [&](const QString& id) { return f.player->fileLoaded() && f.player->playbackItemId() == f.scoped(id); };
+    waitUntil([&] { return loaded("m2"); }, "the phone starts a new list");
+    const bool opened = expansions == 2;
+    for (const QString command : { "next", "previous" }) {
+        emit f.hub->accountEvent(f.account, "remote", { { "command", command } });
+        waitUntil([&] { return loaded(command == "next" ? "m1" : "m2"); }, "the phone steps through the list");
+    }
+    require(opened && expansions == 2, "only the new list from the phone opens the player");
     f.app->stopPlayback();
 }
 
@@ -2800,6 +2831,7 @@ SPOOL_TEST_MAIN("app-controller")
     }
     sleepTimerDeadlines();
     episodeDelays();
+    groupTrackTransitions();
     replaceMinimizedAudio();
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
