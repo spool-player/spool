@@ -56,7 +56,7 @@ def main():
     # Start the private compositor inside this environment so it can set its
     # own XDG_RUNTIME_DIR for Wayland clients.
     if os.name == "posix":
-        with tempfile.TemporaryDirectory(prefix="sp-", dir="/tmp") as runtime:
+        with tempfile.TemporaryDirectory(prefix="sp-", dir="/tmp", ignore_cleanup_errors=True) as runtime:
             environment.update(TMPDIR=runtime, XDG_RUNTIME_DIR=runtime)
             return run_phases(args, build, ctest, environment)
     return run_phases(args, build, ctest, environment)

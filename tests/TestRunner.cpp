@@ -618,10 +618,8 @@ int supervise(QCoreApplication& app)
     // Check the actual plugin before scheduling children. A plugin can
     // advertise QSQLITE yet fail to load against the shell's Qt.
     const auto probe = QStringLiteral("sqlite-probe");
-    QLoggingCategory::setFilterRules(QStringLiteral("qt.sql.qsqldatabase.warning=false"));
     const bool available = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), probe).isValid();
     QSqlDatabase::removeDatabase(probe);
-    QLoggingCategory::setFilterRules({});
     if (!available) {
         std::cerr << "Qt cannot load its SQLite driver (QSQLITE), so Spool tests cannot run.\n";
         return 2;
