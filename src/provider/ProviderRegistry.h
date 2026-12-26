@@ -543,6 +543,9 @@ private:
     // alone and removes none, so the credential store never runs ahead of
     // the account list it will be read with.
     QSet<QString> m_savedAccountIds;
+    // Of those, the ones the last list read or saved does not name. They stay
+    // saved until the mark of a removal is found.
+    QSet<QString> m_missingAccounts;
     QFileSystemWatcher m_removalNotice;
     QSet<QString> m_expired;
     // Provider-reported health, by account, with the generation that sent it:

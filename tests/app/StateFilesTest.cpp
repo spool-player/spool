@@ -700,6 +700,13 @@ struct Window : Connection {
         SpoolTests::waitUntil([&] { return !registry.keptAccountIds().contains(id); }, "the removal commits");
     }
 
+    // Commits before any window, this one included, handles an event of it.
+    void removeUnheard(const QString& id)
+    {
+        registry.removeAccount(id);
+        database.flush();
+    }
+
     // After everything this window has saved so far.
     QString saved(const QString& key)
     {
@@ -890,14 +897,14 @@ void twoWindows(const QString& directory)
         a = first.addFolder("a");
         b = second.addFolder("b");
         require(second.listed() == QStringList { old, a, b }, "accounts added in two windows are both saved");
-        first.remove(old);
-        require(first.listed() == QStringList { a, b }, "a removal takes only its own account from the list");
+        first.removeUnheard(old);
 
         // The second window still shows the removed viewer, and saves again
         // with and without credentials.
         second.registry.setAccountEnabled(old, false);
         second.registry.restartAccount(old, { { "note", "late" } });
         second.registry.setAccountEnabled(b, false);
+        require(first.listed() == QStringList { a, b }, "a removal takes only its own account from the list");
         require(second.listed() == QStringList { a, b }, "an older window cannot bring a removed viewer back");
         const auto rows = QJsonDocument::fromJson(second.saved(key).toUtf8()).object().value("accounts").toArray();
         require(rows[0].toObject().value("enabled").toBool() && !rows[1].toObject().value("enabled").toBool(),
@@ -912,7 +919,7 @@ void twoWindows(const QString& directory)
     Window first(directory);
     SpoolTests::waitUntil([&] { return CredentialStore::load(old).isEmpty(); }, "the next start removes it");
     Window second(directory);
-    first.remove(a);
+    first.removeUnheard(a);
     require(second.signIn("a") == a, "the other window still knows the viewer who signs in again");
     SpoolTests::waitUntil([&] { return second.listed() == QStringList { b, a }; }, "that sign-in is saved");
 
@@ -1607,7 +1614,7 @@ void signInDuringRemoval(const QString& directory)
     {
         std::optional<Window> first(std::in_place, directory);
         Window second(directory);
-        first->remove(returning);
+        first->removeUnheard(returning);
         first.reset(); // with its last write to the credential store
         {
             auto other = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"other-process"_s);

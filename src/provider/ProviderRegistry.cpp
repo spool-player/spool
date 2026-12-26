@@ -846,24 +846,24 @@ void ProviderRegistry::savedAccounts(const QSet<QString>& ids)
 {
     // Only a previously saved viewer can have been removed elsewhere. A new
     // sign-in here may still be waiting for its own save.
-    const auto gone = (m_savedAccountIds - ids - m_signedIn - m_removingAccounts) & keptAccountIds();
-    m_savedAccountIds = ids;
-    if (gone.isEmpty())
+    m_missingAccounts = (m_savedAccountIds - ids - m_signedIn - m_removingAccounts) & keptAccountIds();
+    m_savedAccountIds = ids | m_missingAccounts;
+    if (m_missingAccounts.isEmpty())
         return;
     Async::runScoped(
         this, m_database->pendingRemovals(),
-        [this, gone](const std::optional<AccountRemoval>& read) {
-            if (read) {
-                m_backupsReadable = true;
-                m_backupAccounts = read->backedUp;
-            }
-            for (const auto& id : (gone - m_savedAccountIds - m_signedIn - m_removingAccounts) & keptAccountIds()) {
-                // A removal leaves its mark in the same transaction. Without
-                // one, the list was damaged and another window began a new one.
-                if (!read || !read->ids.contains(id)) {
-                    m_savedAccountIds.insert(id);
-                    continue;
-                }
+        [this](const std::optional<AccountRemoval>& read) {
+            if (!read)
+                return;
+            m_backupsReadable = true;
+            m_backupAccounts = read->backedUp;
+            // A removal leaves its mark in the same transaction. Without one,
+            // the list was damaged and another window began a new one.
+            const QSet<QString> marked(read->ids.cbegin(), read->ids.cend());
+            const auto gone = (m_missingAccounts & marked) - m_signedIn - m_removingAccounts;
+            m_missingAccounts -= gone;
+            m_savedAccountIds -= gone;
+            for (const auto& id : gone) {
                 stopPublished(m_preparing.value(id));
                 forgetAccount(id, false); // Only the removing window signs out on the server.
                 finishRemoval(id, false);
@@ -3777,7 +3777,7 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
             forgetAccount(id, signOut);
             finishRemoval(id, false);
         }
-        if (m_savedAccountIds.isEmpty())
+        if (removal->live.isEmpty())
             emit lastAccountRemoved();
     } else {
         reportProblem(tr("The account could not be removed. Try again."));
