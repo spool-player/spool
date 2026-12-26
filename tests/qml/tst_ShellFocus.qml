@@ -441,6 +441,7 @@ TestCase {
         keyClick(Qt.Key_Up)
         checkFocus(findChild(shell, "shellNavigationBar"), "navigation bar")
         wait(330)
+        tryCompare(shell, "heldReleaseKey", 0)
         keyClick(Qt.Key_Up)
         checkFocus(bar, "wrap from navigation")
         keyClick(Qt.Key_Back)
@@ -500,6 +501,7 @@ TestCase {
         }
         shell.dispatch(direction(Qt.Key_Up), "release")
         wait(330)
+        tryCompare(shell, "heldReleaseKey", 0)
         keyClick(Qt.Key_Up)
         checkFocus(bar, "a fresh press wraps")
     }
@@ -557,6 +559,7 @@ TestCase {
             checkFocus(findChild(shell.activePage, "libraryMediaRow"), "Home library")
             keyClick(Qt.Key_Down)
             wait(330)
+            tryCompare(shell, "heldReleaseKey", 0)
         }
         for (let i = 0; i < 5; ++i) {
             shell.dispatch(direction(Qt.Key_Down), "press")
