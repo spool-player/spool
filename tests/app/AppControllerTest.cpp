@@ -2614,8 +2614,12 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
 
     // 3. Live channel retries at position 0 (live edge).
     f.app->playQueue()->playNow(QCoro::waitFor(f.hub->fetchItemsByIds({ f.scoped("ch1") })), 0, false);
+    // A quick failure would already offer the new channel's retry.
+    f.hold("resolve:ch1");
     f.app->playQueueItem(0);
     require(f.retryMessage().isEmpty(), "a different play immediately retires the previous retry action");
+    waitUntil([&] { return f.heldCalls("resolve:ch1") == 1; }, "the live channel is being resolved");
+    f.release("resolve:ch1");
     waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "live channel fails initial resolve");
     require(QMetaObject::invokeMethod(f.app.get(), "retryPlayback"), "live retry invokes retryPlayback()");
     waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "live channel retry re-resolves");
