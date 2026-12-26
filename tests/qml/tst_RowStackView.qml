@@ -156,7 +156,7 @@ TestCase {
         tryVerify(() => stack.rowAt(1) !== null)
         verify(stack.focusSection(1))
         stack.currentRow().currentIndex = 1
-        waitForRendering(stack)
+        verify(waitForPolish(stack.Window.window))
         activatedSpy.target = stack
         activatedSpy.clear()
         compare(stack.currentItem().id, "series0-second")
@@ -165,7 +165,7 @@ TestCase {
         stack.sections = [latestSection("cccc:movies", "new0", 0), latestSection("aaaa:movies", "movies0", 1), latestSection("bbbb:series",
                                                                                                                              "series0",
                                                                                                                              2)]
-        waitForRendering(stack)
+        verify(waitForPolish(stack.Window.window))
         tryVerify(function () {
             return stack.count === 3 && stack.currentRow() !== null
         })
