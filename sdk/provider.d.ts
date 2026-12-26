@@ -151,7 +151,11 @@ export interface OperationHost extends ProviderHost {
  */
 export type CreateSource = (configuration: Record<string, Value>, host: SourceHost) => Source;
 
-/** Throw `new Error('code')` with a short snake_case code; Spool shows no provider text. `http_401` marks the account as needing sign-in. */
+/** Throw `new Error('code')` with a short snake_case code; Spool shows no provider text.
+ * Reserved codes: `auth_required`, `forbidden`, `not_found`, `conflict`, `rate_limited`,
+ * `unavailable`, `timeout`, `unsupported`, `invalid_request`, `cancelled`, and `http_NNN`.
+ * Any other snake_case code is legal and classified as `Other`.
+ */
 export type Operation<A, R> = (args: A, host: OperationHost) => R | Promise<R>;
 
 export interface Page { items: Item[]; cursor: string | null; total?: number | null; exhausted: boolean;
@@ -328,7 +332,12 @@ export interface Resolved {
     /** The representation actually resolved (not a quality ceiling). DirectPlay may repeat source;
      * remux/transcode must not assume the original's size. Omit what is unknown; bitrate 0 is unknown. */
     delivery?: { bitrate?: number; sizeBytes?: number | string; runtimeTicks?: number | string };
+    /** The source's tracks, also when a converted stream carries only some of them: Spool offers the others and
+     *  resolves again when one is chosen. A subtitle the server would draw into the picture is not `external`. */
     streams?: Stream[]; segments?: Segment[];
+    /** What the server says it put in a converted stream: its audio track, and the subtitle it carries or draws into
+     *  the picture (-1: none). Absent: the server does not say, so Spool claims nothing. */
+    audioStreamIndex?: number; subtitleStreamIndex?: number;
     /** An unending live stream: Spool shows no duration, keeps no resume point or watched state,
      *  and seeks only within what the stream itself allows. Close server sessions on `report` stop. */
     live?: boolean;
@@ -545,7 +554,10 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
         { genres?: string[]; years?: number[]; officialRatings?: string[]; tags?: string[]; supported?: string[] }>;
 
     /** itemType is the item's own type, such as TvChannel. */
-    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean }, Resolved | PickRequest | Unavailable>;
+    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean;
+        /** The tracks the viewer wants, numbered like `Stream.index` and `report`; -1 is subtitles Off. Absent: no
+         *  choice yet. A provider whose server builds the stream asks it for these. See "Chosen tracks" in README.md. */
+        audioStreamIndex?: number; subtitleStreamIndex?: number }, Resolved | PickRequest | Unavailable>;
     /** Capability downloads; downloadTranscode additionally allows mode=transcoded.
      * Negotiate only; native code streams the finite file without buffering it.
      * A PickRequest repeats this call with picker answers merged into the arguments.

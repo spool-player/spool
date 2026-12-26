@@ -24,9 +24,9 @@ export function createSource(config, sourceHost) {
         mutations.push(args);
         const from = entries.findIndex(row => row.entryId === args.entryId);
         if (from < 0) throw new Error('not_found');
-        if (mode === 'denied') {
+        if (mode === 'denied' || mode === 'forbidden') {
             denied = true;
-            throw new Error('http_403');
+            throw new Error(mode === 'forbidden' ? 'forbidden' : 'http_403');
         }
         const removed = entries.splice(from, 1)[0];
         if (move) {
@@ -94,6 +94,7 @@ export function createSource(config, sourceHost) {
             return mode === 'slow' ? host.delay(100).then(() => result) : result;
         },
         runItemAction(args) {
+            if (mode === 'forbidden') throw new Error('forbidden');
             if (args.action !== 'allowed') throw new Error('permission_denied');
             ++actionRuns;
             return {changed: true, itemId: args.itemId};

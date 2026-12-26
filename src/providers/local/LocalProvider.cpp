@@ -158,7 +158,7 @@ public:
     {
         return true;
     }
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool, bool) override
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool, bool, StreamChoice) override
     {
         co_return m_provider->playbackSession(item.id, item.resumeTicks);
     }

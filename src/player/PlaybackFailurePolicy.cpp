@@ -75,14 +75,12 @@ MovieItem PlaybackFailurePolicy::retryItem(const MovieItem& item, qint64 positio
     return retry;
 }
 
-void PlaybackFailurePolicy::prepareFallbackSession(PlaybackSession& session,
-    const std::vector<PlaybackQueueItem>& queue, int audioStreamIndex, int subtitleStreamIndex)
+void PlaybackFailurePolicy::prepareFallbackSession(
+    PlaybackSession& session, const std::vector<PlaybackQueueItem>& queue, const StreamChoice& streams)
 {
     session.nowPlayingQueue = queue;
-    session.audioStreamIndex = audioStreamIndex;
-    session.subtitleStreamIndex = subtitleStreamIndex;
+    session.restore(streams);
     session.codecFallback = true;
-    session.restoreStreamSelection = true;
 }
 
 } // namespace Spool

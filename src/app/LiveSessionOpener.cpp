@@ -43,8 +43,8 @@ QCoro::Task<void> LiveSessionOpener::settle(std::function<QCoro::Task<void>()> r
         co_await qCoro(future).waitForFinished();
 }
 
-QCoro::Task<std::optional<PlaybackSession>> LiveSessionOpener::open(
-    MovieItem channel, bool forceTranscode, std::function<QCoro::Task<void>()> release, std::function<bool()> current)
+QCoro::Task<std::optional<PlaybackSession>> LiveSessionOpener::open(MovieItem channel, bool forceTranscode,
+    StreamChoice streams, std::function<QCoro::Task<void>()> release, std::function<bool()> current)
 {
     const QPointer<LiveSessionOpener> guard(this);
     const auto finished = [](const QFuture<void>& future) { return future.isFinished(); };
@@ -81,7 +81,8 @@ QCoro::Task<std::optional<PlaybackSession>> LiveSessionOpener::open(
     if (!m_source)
         throw std::runtime_error("playback_unavailable");
 
-    PlaybackSession session = co_await m_source->resolvePlayback(std::move(channel), forceTranscode);
+    PlaybackSession session
+        = co_await m_source->resolvePlayback(std::move(channel), forceTranscode, false, std::move(streams));
     if (!guard)
         co_return std::nullopt;
     if (!current()) {

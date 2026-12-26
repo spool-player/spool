@@ -507,6 +507,27 @@ struct PlaybackReportDetails {
     QString transition;
 };
 
+// The audio and subtitle streams a play should have, by the numbers its
+// provider gives them. An empty one is no choice yet; subtitle -1 is Off.
+struct StreamChoice {
+    std::optional<int> audio;
+    std::optional<int> subtitle;
+
+    bool any() const
+    {
+        return audio || subtitle;
+    }
+    std::optional<int>& of(TrackKind kind)
+    {
+        return kind == TrackKind::Audio ? audio : subtitle;
+    }
+    StreamChoice orElse(const StreamChoice& other) const
+    {
+        return { audio ? audio : other.audio, subtitle ? subtitle : other.subtitle };
+    }
+    friend bool operator==(const StreamChoice&, const StreamChoice&) = default;
+};
+
 struct Loudness {
     // Gains relative to -18 LUFS. Peaks are linear, 1.0 is full scale.
     std::optional<double> trackGainDb;
@@ -548,8 +569,12 @@ struct PlaybackSession {
     std::vector<PlaybackQueueItem> nowPlayingQueue;
     int audioStreamIndex = -1;
     int subtitleStreamIndex = -1;
+    // What the source was asked to put in a converted stream, what it says it
+    // put there (subtitle -1: none), and what the player selects once it loads.
+    StreamChoice requestedStreams;
+    StreamChoice deliveredStreams;
+    StreamChoice restoreStreams;
     bool codecFallback = false;
-    bool restoreStreamSelection = false;
     bool switchingSource = false;
     // Empty when the server owns group queue policy; do not report a local mode.
     QString repeatMode = QStringLiteral("RepeatNone");
@@ -562,6 +587,18 @@ struct PlaybackSession {
     bool played = false;
     QString datePlayed;
     PlaybackReportDetails report;
+
+    // A server that converts sends what it was asked for, not the whole file.
+    bool converted() const
+    {
+        return playMethod != QLatin1String("DirectPlay");
+    }
+    void restore(const StreamChoice& streams)
+    {
+        restoreStreams = streams;
+        audioStreamIndex = streams.audio.value_or(-1);
+        subtitleStreamIndex = streams.subtitle.value_or(-1);
+    }
 };
 
 QString exceptionMessage(const std::exception_ptr& exception);

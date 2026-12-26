@@ -152,7 +152,7 @@ void AppController::switchPlaybackSource(const QString& itemId)
             m_attempt->playedId = next.id;
             m_upNextPolicy = {};
             Async::runScoped(
-                this, startPlayback(next, paused, false, -2, -2, false, {}, tracks), []() {},
+                this, startPlayback(next, paused, false, PlayStart::Fresh, {}, tracks), []() {},
                 [this, previous, next, queued](const std::exception_ptr& error) {
                     // The copy that was playing still is: everything goes back to it.
                     if (m_player->sessionActive() && m_activePlaybackItem.id == next.id) {
