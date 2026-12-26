@@ -512,6 +512,18 @@ struct PlayerControllerTestAccess {
                 player.checkMpvAnswers();
             return player.m_sessionActive;
         };
+        player.m_aliveTimer.stop();
+        player.m_aliveCheckedMs = QDateTime::currentMSecsSinceEpoch();
+        player.m_aliveMisses = 2;
+        SpoolTests::waitUntil(
+            [&] {
+                if (player.m_aliveMisses != 1) {
+                    player.m_aliveMisses = 1;
+                    player.checkMpvAnswers();
+                }
+                return player.m_aliveMisses == 1;
+            },
+            "preparing certificates gives the last core its own time");
         require(check(14), "the last core may take its time");
         unloaded.set_value();
         int settings = -1;
@@ -561,9 +573,14 @@ struct PlayerControllerTestAccess {
         mpv_request_log_messages(handle, "info");
         const char *say[] = { "print-text", "GET with X-Sign-In: made-up-secret, and more", nullptr };
         require(mpv_command(handle, say) >= 0, "mpv logs what it sends");
-        static QString said;
-        const auto earlier = qInstallMessageHandler(
-            [](QtMsgType, const QMessageLogContext&, const QString& message) { said += message + u'\n'; });
+        static std::atomic_bool logged, leaked;
+        logged = leaked = false;
+        const auto earlier = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& message) {
+            if (message.contains(QLatin1String("and more")))
+                logged = true;
+            if (message.contains(QLatin1String("made-up-secret")))
+                leaked = true;
+        });
         mpv_event_end_file nothing {};
         nothing.reason = MPV_END_FILE_REASON_ERROR;
         nothing.error = MPV_ERROR_NOTHING_TO_PLAY;
@@ -574,8 +591,8 @@ struct PlayerControllerTestAccess {
         QCoreApplication::processEvents();
         qInstallMessageHandler(earlier);
         MpvCore::own(handle);
-        require(said.contains(QLatin1String("and more")), "the last words are in the log");
-        require(!said.contains(QLatin1String("made-up-secret")), "without what signs the viewer in");
+        require(logged, "the last words are in the log");
+        require(!leaked, "without what signs the viewer in");
     }
 
     // Back right after a jump: the restart has come, mpv's clock has not.
@@ -4107,12 +4124,8 @@ void Spool::PlayerControllerTestAccess::runSubtitleLiftContract(NativeAppWindow&
     player.applyParsedTracks({});
     require(player.m_appliedSubtitleViewport.lowestPosition == 50, "a text subtitle is lifted again");
     // The old position is also 50. Wait for both queued writes (95, then 50)
-    // before testing the next change back to 95. A client of its own waits: the
-    // thread that reads the player's events could take the wakeup of that one.
-    auto *client = mpv_create_client(player.m_mpvLifecycle.handle(), nullptr);
-    mpv_get_property_async(client, 0, "pause", MPV_FORMAT_FLAG);
-    mpv_wait_async_requests(client);
-    mpv_destroy(client);
+    // before testing the next change back to 95.
+    settle(player.m_mpvLifecycle.handle());
     standsAt(50, "and mpv has it above the controls");
 
     player.setSubtitleBottomClearance(0);

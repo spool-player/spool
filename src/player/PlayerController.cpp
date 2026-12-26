@@ -246,7 +246,6 @@ namespace {
     constexpr uint64_t kSpeedReply = 0x7370000000000000ULL;
     constexpr uint64_t kSubtitleLayoutReply = 0x736c000000000000ULL;
     constexpr uint64_t kStatsPageReply = 0x7374000000000000ULL;
-    constexpr uint64_t kAliveReply = 0x616c000000000000ULL;
     constexpr uint64_t kCatchUpReply = 0x6c61000000000000ULL;
     constexpr uint64_t kPlaylistReply = 0x706c000000000000ULL;
     constexpr uint64_t kVolumeSetReply = 0x766f000000000000ULL;
@@ -1033,6 +1032,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
             applicationOptions.push_back({ "osd-font", QByteArrayLiteral("IBM Plex Sans Var") });
             for (auto& option : applicationOptions)
                 preparation->options.push_back(std::move(option));
+            preparation->stepped = true;
             // The last core may still hold the audio output or a hardware decoder.
             // The next one starts once it has given them back. An app that quits
             // meanwhile must not wait for a core that nobody will use.
@@ -1255,6 +1255,7 @@ bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, MpvPreparat
 #else
     initializeResult = mpv_initialize(handle);
 #endif
+    preparation.stepped = true;
     logColorDiagnostics(handle);
     if (initializeResult < 0) {
         // This runs before log messages are requested below, so a failure here
@@ -2530,7 +2531,7 @@ void PlayerController::checkMpvAnswers()
         m_aliveMisses = 0;
     if (hidden)
         return;
-    if (m_aliveMisses > 0 || !handle || mpv_get_property_async(handle, kAliveReply, "pause", MPV_FORMAT_FLAG) >= 0)
+    if (m_aliveMisses > 0 || !handle || mpv_get_property_async(handle, 0, "pause", MPV_FORMAT_FLAG) >= 0)
         ++m_aliveMisses;
     if (m_aliveMisses <= kAliveMisses)
         return;
