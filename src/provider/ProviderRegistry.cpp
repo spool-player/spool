@@ -231,14 +231,6 @@ namespace {
             || UserErrorFormatter::classify(QString::fromUtf8(code)) == UserErrorFormatter::Family::Unreachable;
     }
 
-    // A server that takes no plays or marks, with a full disk for example, may
-    // answer everything else. Whether it can be reached is for the reads to say.
-    bool refusedWrite(const QString& capability, const std::exception& error)
-    {
-        return (capability == QLatin1String("userState") || capability == QLatin1String("reporting"))
-            && std::string_view(error.what()).starts_with("http_5");
-    }
-
     // The states the pages know. They tell a removal apart by `removing`, and
     // list waiting accounts separately.
     QString connectionStateName(AccountPhase phase)
@@ -2375,7 +2367,7 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
 }
 
 template <typename T, typename Call>
-QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString capability, QString scope)
+QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString capability, QString scope, CallKind kind)
 {
     const auto running = m_running.constFind(sourceId);
     ScriptRuntime *runtime = running == m_running.cend() ? nullptr : m_modules.value(running->module).runtime;
@@ -2416,8 +2408,16 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
                     reportProblem(tr("Sign in to %1 again").arg(entry->label), true, sourceId);
                 emit accountsChanged();
                 transition(sourceId);
-            } else if (connectionFailure(error) && !refusedWrite(capability, error)
-                && !m_failedAccounts.contains(sourceId)) {
+            } else if (connectionFailure(error) && !m_failedAccounts.contains(sourceId)) {
+                // A single endpoint can be broken. Only a read confirms that
+                // the server still refuses requests, even after a failed save.
+                if (std::string_view(error.what()).starts_with("http_5")) {
+                    if (kind == CallKind::Local)
+                        throw;
+                    const bool repeated = std::exchange(m_running[sourceId].serverRefused, true);
+                    if (!repeated || kind == CallKind::Write)
+                        throw;
+                }
                 m_failedAccounts.insert(sourceId);
                 const QString message = activationError(error);
                 m_accountErrors.insert(sourceId, message);
@@ -2435,6 +2435,13 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
         && (m_running.value(sourceId).capabilityRevisions.value(capability) != revision
             || !sourceHasCapability(sourceId, capability)))
         throw std::runtime_error("unsupported_capability");
+    if (kind != CallKind::Local)
+        m_running[sourceId].serverRefused = false;
+    if (kind != CallKind::Local && !m_expired.contains(sourceId) && m_failedAccounts.remove(sourceId)) {
+        m_accountErrors.remove(sourceId);
+        emit accountsChanged();
+        transition(sourceId);
+    }
     co_return std::move(*result);
 }
 
@@ -2497,6 +2504,17 @@ QCoro::Task<QVariantMap> ProviderRegistry::callSource(
                 { QStringLiteral("conditionalWrites"), info.conditionalWrites } };
         }
     }
+    // Local provider commands and storage limits say nothing about the server.
+    // A server can refuse a save while still answering every read.
+    CallKind kind = CallKind::Local;
+    if (capability == QLatin1String("userState") || capability == QLatin1String("reporting")
+        || operation == QLatin1String("preferencesWrite") || operation == QLatin1String("dataWrite")
+        || operation == QLatin1String("dataDelete"))
+        kind = CallKind::Write;
+    else if ((!capability.isEmpty() && operation != QLatin1String("dataInfo"))
+        || operation == QLatin1String("libraries") || operation == QLatin1String("resolve")
+        || operation == QLatin1String("browseIndex") || operation == QLatin1String("filterOptions"))
+        kind = CallKind::Read;
     QVariantMap result;
     try {
         result = co_await guarded<QVariantMap>(
@@ -2504,7 +2522,7 @@ QCoro::Task<QVariantMap> ProviderRegistry::callSource(
             [=](ScriptRuntime *runtime, const QString& runtimeId) {
                 return runtime->call(runtimeId, operation, arguments, scope);
             },
-            capability, scope);
+            capability, scope, kind);
     } catch (const std::exception& error) {
         if (owner)
             recordOperation(sourceId, generation, operation, arguments, &error);
@@ -2512,12 +2530,6 @@ QCoro::Task<QVariantMap> ProviderRegistry::callSource(
     }
     requireCurrent();
     recordOperation(sourceId, generation, operation, arguments, nullptr);
-    if (operation == QStringLiteral("libraries") && !m_expired.contains(sourceId)
-        && m_failedAccounts.remove(sourceId)) {
-        m_accountErrors.remove(sourceId);
-        emit accountsChanged();
-        transition(sourceId);
-    }
     if (preferences)
         result = ProviderExtensionData::preferenceResult(operation, result);
     else if (storage) {

@@ -830,12 +830,15 @@ void catalogueRetry(bool recovering)
     if (recovering) {
         // A successful library read also announces that a failed account is available again.
         server.refuses["libraries"] = 500;
-        try {
-            QCoro::waitFor(run.hub->call(run.account, "libraries"));
-            require(false, "the first library request should fail");
-        } catch (const std::exception& error) {
-            require(QByteArray(error.what()) == "http_500", "the account went away");
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            try {
+                QCoro::waitFor(run.hub->call(run.account, "libraries"));
+                require(false, "the library request should fail");
+            } catch (const std::exception& error) {
+                require(QByteArray(error.what()) == "http_500", "the account went away");
+            }
         }
+        require(run.registry->phase(run.account) == AccountPhase::Failed, "the next read will recover the account");
         server.refuses.clear();
     }
     run.outbox().add(run.at("film", 30, now()));

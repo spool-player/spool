@@ -153,7 +153,7 @@ private:
         quint64 generation = 0;
     };
     bool current(Token token) const;
-    bool accountActive() const;
+    bool accountActive(bool allowRetry = false) const;
     bool keyEnabled(const QString& key, const QVariant& value) const;
     bool valueSupported(const QString& key, const QVariant& value) const;
     static bool retainDocumentKey(const QString& key);
