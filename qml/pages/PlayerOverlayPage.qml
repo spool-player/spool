@@ -1641,10 +1641,8 @@ FocusScope {
         }
     }
 
-    // A play still on its way is called off at once. After its first picture a
-    // television holds a second Back off for a moment.
-    readonly property bool backStops: hasPlayer && (player.backAllowed || touchscreenControls || (Platform.isTV
-                                                                                                  && App.playbackStarting))
+    // The shell filters repeats of a television's Back across the first picture.
+    readonly property bool backStops: hasPlayer && (player.backAllowed || touchscreenControls || Platform.isTV)
 
     function stopPlayback(reason) {
         if (backStops) {
@@ -1712,7 +1710,9 @@ FocusScope {
         if (canMinimize || touchscreenControls || desktopControlsAvailable)
             return leavePlayback()
 
-        if (controlsVisible && !App.playbackStarting)
+        // The controls a film opens with are not in the way of leaving it.
+        // Ones the viewer has used or raised need a Back of their own.
+        if (controlsVisible && controlsReason !== "opening" && !App.playbackStarting)
             return hideControls()
         return stopPlayback("overlay-back")
     }
@@ -1837,7 +1837,7 @@ FocusScope {
         scrubbing = false
         remoteScrubbing = false
         timelineHovering = false
-        controlsReason = visible ? "local" : ""
+        controlsReason = visible ? "opening" : ""
         menuKind = ""
         chrome.closeSyncPlayMenu()
         audioSyncVisible = false

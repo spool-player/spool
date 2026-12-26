@@ -100,8 +100,13 @@ FocusScope {
     Component.onCompleted: {
         Search.loadSuggestions()
         showQuery()
-        field.focusField()
     }
+
+    property bool initialFocusPending: true
+    onActiveFocusChanged: if (activeFocus && initialFocusPending) {
+                              initialFocusPending = false
+                              field.focusField()
+                          }
 
     Connections {
         target: Search
