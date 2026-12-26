@@ -227,6 +227,14 @@ namespace {
             || UserErrorFormatter::classify(QString::fromUtf8(code)) == UserErrorFormatter::Family::Unreachable;
     }
 
+    // A server that takes no plays or marks, with a full disk for example, may
+    // answer everything else. Whether it can be reached is for the reads to say.
+    bool refusedWrite(const QString& capability, const std::exception& error)
+    {
+        return (capability == QLatin1String("userState") || capability == QLatin1String("reporting"))
+            && std::string_view(error.what()).starts_with("http_5");
+    }
+
     // The states the pages know. They tell a removal apart by `removing`, and
     // list waiting accounts separately.
     QString connectionStateName(AccountPhase phase)
@@ -2401,7 +2409,8 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
                     reportProblem(QStringLiteral("Sign in to %1 again").arg(entry->label), true, sourceId);
                 emit accountsChanged();
                 transition(sourceId);
-            } else if (connectionFailure(error) && !m_failedAccounts.contains(sourceId)) {
+            } else if (connectionFailure(error) && !refusedWrite(capability, error)
+                && !m_failedAccounts.contains(sourceId)) {
                 m_failedAccounts.insert(sourceId);
                 const QString message = activationError(error);
                 m_accountErrors.insert(sourceId, message);

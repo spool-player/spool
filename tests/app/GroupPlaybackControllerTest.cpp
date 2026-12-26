@@ -703,17 +703,9 @@ void stoppedBeforeTheGroupAnswers()
         "so the next one is somebody else's");
 }
 
-void turn(int milliseconds)
-{
-    QElapsedTimer elapsed;
-    elapsed.start();
-    while (elapsed.elapsed() < milliseconds)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-}
-
 // Only the newest press here is waited for, and what was called off opens
 // nothing. Everything else the group's queue says is followed.
-void newestPressCounts(const char *only)
+void newestPressCounts(const char *only, bool foundBeforePress = false)
 {
     Fixture f;
     f.join();
@@ -726,11 +718,14 @@ void newestPressCounts(const char *only)
     QStringList failures;
     QObject::connect(f.group.get(), &GroupPlaybackController::queueItemFailed, f.group.get(),
         [&](const QString&, const std::exception_ptr&) { failures.append(QStringLiteral("failed")); });
-    const auto publish = [&](const char *id) {
+    const auto send = [&](const char *id) {
         f.group->press();
         f.group->requestUnpauseWhenReady();
+        return f.group->publishQueue({ f.hub->scoped(f.account, QString::fromLatin1(id)) }, 0, 0);
+    };
+    const auto publish = [&](const char *id) {
         try {
-            QCoro::waitFor(f.group->publishQueue({ f.hub->scoped(f.account, QString::fromLatin1(id)) }, 0, 0));
+            QCoro::waitFor(send(id));
         } catch (const std::exception&) {
             return false;
         }
@@ -798,18 +793,21 @@ void newestPressCounts(const char *only)
         settle();
         require(requests == 1, "an overtaken answer starts nothing");
     } else if (is("unanswered")) {
-        Access::answerWait(*f.group, 50);
-        publish("a");
+        // Queue the timeout for the next turn. Waiting for a send can run
+        // that turn, so cancel or deliver the unrelated queue first.
+        Access::answerWait(*f.group, 0);
+        auto stopped = send("a");
         f.group->cancelPendingPlayback();
-        turn(120);
+        QCoro::waitFor(std::move(stopped));
+        deliver();
         require(failures.isEmpty(), "a stopped play that nobody answers says nothing");
         answer("a");
         settle();
         require(requests == 0, "and its answer starts nothing, however late");
-        publish("b");
+        auto unanswered = send("b");
         answer("c");
-        settle();
         require(requests == 0 && f.group->waitingForPlayback(), "somebody's film does not take the place of a press");
+        QCoro::waitFor(std::move(unanswered));
         waitUntil([&] { return failures.size() == 1; }, "a press that nobody answers says so");
         waitUntil([&] { return requests == 1 && chosen("c"); }, "and then this member is where the group is");
         answer("b");
@@ -950,7 +948,15 @@ void newestPressCounts(const char *only)
             publish("c");
             answer("b", 3000);
         } else {
+            // The lookup may finish inside answer(). In that case the
+            // press cancels a playback request, not just the lookup.
+            if (!foundBeforePress)
+                call("holdItems");
             answer("b", 3000);
+            if (foundBeforePress)
+                waitUntil([&] { return requests == 2 && chosen("b"); }, "the peer's film is already opening");
+            else
+                require(Access::lookingUp(*f.group), "the peer's film is still being found");
             command("unpause", 0);
             if (is("deferred unpause"))
                 Access::execute(*f.group);
@@ -963,8 +969,12 @@ void newestPressCounts(const char *only)
         command("seek", 6'000'000'000);
         command("pause", 6'000'000'000);
         require(f.player->positionSeconds() == 0, "the old film does not follow the new one");
+        const int before = foundBeforePress ? 2 : 1;
+        require(requests == before && start == 0, "nothing else opens before the refusal");
         f.event({ { QStringLiteral("type"), QStringLiteral("error") } });
-        waitUntil([&] { return requests == 2 && chosen("b"); }, "a refusal opens the peer's film");
+        if (!foundBeforePress && !is("moved during press"))
+            call("findItems");
+        waitUntil([&] { return requests == before + 1 && chosen("b"); }, "a refusal opens the peer's film");
         require(f.group->followsGroup(), "the peer's film follows the group again");
         require(start == 6'000'000'000, "the peer's film opens at the latest pause");
         Access::opening(*f.player);
@@ -1972,9 +1982,12 @@ SPOOL_TEST_MAIN("group-playback-controller")
     stoppedBeforeTheGroupAnswers();
     for (const char *name : { "two called off", "pressed again", "overtaken", "unanswered", "refused",
              "repeat after Back", "stale answer", "lost reply", "taken and lost", "another group", "late answer",
-             "same title twice", "refused after duplicate", "moved during press", "deferred unpause",
-             "timer while alone", "alone", "edited meanwhile" })
+             "same title twice", "refused after duplicate", "moved during press", "alone", "edited meanwhile" })
         newestPressCounts(name);
+    for (const char *name : { "deferred unpause", "timer while alone" }) {
+        newestPressCounts(name, false);
+        newestPressCounts(name, true);
+    }
     clockDriftAndDisconnect();
     groupWaitsForStalledMember();
     stoppedMemberIsNotWaitedFor();
