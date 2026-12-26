@@ -184,8 +184,8 @@ FocusScope {
         button.clicked()
     }
     function describeList(label, values) {
-        return label + ":\n" + (values && values.length ? values.map(v => "• " + String(v)).join("\n") :
-                                                          "None declared") + "\n\n"
+        return label + ":\n" + (values && values.length ? values.map(v => "• " + String(v)).join("\n") : qsTr(
+                                                              "None declared")) + "\n\n"
     }
     function packageDescription() {
         const p = preview
@@ -194,28 +194,29 @@ FocusScope {
                                                                            String(p.host)).arg(String(p.linkHost)) :
                                                                        qsTr("download from %1").arg(String(p.host))) :
                                 qsTr("local file")
-        const versionText = p.isUpdate ? qsTr("%1 → %2").arg(String(p.installedVersion)).arg(String(p.version || "")) : String(
-                                             p.version || "")
-        return qsTr(
-                    "Provider: %1\nID: %2\nPublisher (not verified): %3\nSource: %4 — unverified executable provider code\nInstalled source: %5\nVersion: %6\n\n%7\n\n%8%9%10%11%12%13%14SHA-256 (byte integrity only, not publisher authentication):\n%15\n\n%16\n\nInstallation approval does not approve sign-in, PIN access or network destinations.").arg(
-                    String(p.name || "")).arg(String(p.id || "")).arg(String(p.publisher || qsTr("Not supplied"))).arg(
-                    source).arg(String(p.installedProvenance || qsTr("Not installed"))).arg(versionText).arg(String(
-                                                                                                                 p.summary
-                                                                                                                 || "")).arg(
-                    describeList(qsTr("Capabilities"), p.capabilities)).arg(describeList(qsTr("Network origins"),
-                                                                                         p.origins)).arg(
-                    p.unknownCapabilities && p.unknownCapabilities.length ? describeList(qsTr(
-                                                                                             "Asks for features this version of Spool does not have"),
-                                                                                         p.unknownCapabilities) :
-                                                                            "").arg(describeList(qsTr(
-                                                                                                     "Added capabilities"),
-                                                                                                 p.addedCapabilities)).arg(
-                    describeList(qsTr("Removed capabilities"), p.removedCapabilities)).arg(describeList(qsTr(
-                                                                                                            "Added origins"),
-                                                                                                        p.addedOrigins)).arg(
-                    describeList(qsTr("Removed origins"), p.removedOrigins)).arg(String(p.sha256 || "")).arg(String(
-                                                                                                                 p.warning
-                                                                                                                 || qsTr("Installing a provider runs code that may access accounts and credentials you approve. Active accounts may restart. Install only if you trust this exact file.")))
+        const version = String(p.version || "")
+        // A text for each line: nothing the package says about itself may end up in the placeholder of another line.
+        return [qsTr("Provider: %1").arg(String(p.name || "")), qsTr("ID: %1").arg(String(p.id || "")), qsTr(
+                    "Publisher (not verified): %1").arg(String(p.publisher || qsTr("Not supplied"))), qsTr(
+                    "Source: %1 — unverified executable provider code").arg(source), qsTr("Installed source: %1").arg(
+                    String(p.installedProvenance || qsTr("Not installed"))), qsTr("Version: %1").arg(p.isUpdate ? String(
+                                                                                                                      p.installedVersion)
+                                                                                                                  + " → " + version :
+                                                                                                                  version), "",
+                String(p.summary || ""), "", ""].join("\n") + describeList(qsTr("Capabilities"), p.capabilities)
+                + describeList(qsTr("Network origins"), p.origins) + (p.unknownCapabilities
+                                                                      && p.unknownCapabilities.length ? describeList(
+                                                                                                            qsTr("Asks for features this version of Spool does not have"),
+                                                                                                            p.unknownCapabilities) :
+                                                                                                        "") + describeList(
+                    qsTr("Added capabilities"), p.addedCapabilities) + describeList(qsTr("Removed capabilities"),
+                                                                                    p.removedCapabilities)
+                + describeList(qsTr("Added origins"), p.addedOrigins) + describeList(qsTr("Removed origins"),
+                                                                                     p.removedOrigins) + qsTr(
+                    "SHA-256 (byte integrity only, not publisher authentication):") + "\n" + String(p.sha256 || "")
+                + "\n\n" + String(p.warning || qsTr(
+                                      "Installing a provider runs code that may access accounts and credentials you approve. Active accounts may restart. Install only if you trust this exact file."))
+                + "\n\n" + qsTr("Installation approval does not approve sign-in, PIN access or network destinations.")
     }
     onBlockedChanged: {
         if (!blocked) {
