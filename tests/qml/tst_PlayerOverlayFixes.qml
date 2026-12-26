@@ -689,8 +689,7 @@ TestCase {
         try {
             const overlay = createTemporaryObject(overlayComponent, testCase)
             const sign = findChild(overlay, "playbackBusyBadge")
-            wait(600)
-            verify(sign.visible)
+            tryVerify(() => sign.visible)
             compare(sign.message, "Buffering…")
             player.seeking = false
             compare(sign.message, "Waiting for the group")
@@ -1975,6 +1974,12 @@ TestCase {
             const video = videoOf(page)
             const whole = Qt.rect(0, 0, page.width, page.height)
             compare(rectIn(video, page), whole)
+            const opened = Date.now()
+            let steps = 0, first = 0
+            page.videoShareChanged.connect(() => {
+                if (!steps++)
+                    first = Date.now() - opened
+            })
             overlay[data.open](data.open === "openMenu" ? "debug" : undefined)
             waitForRendering(overlay)
             if (!data.surface) {
@@ -1984,7 +1989,6 @@ TestCase {
             }
             const surface = findChild(overlay, data.surface)
             verify(surface.visible)
-            verify(rectIn(video, page).height > page.height / 2, "it moves, and does not jump")
             const settled = () => {
                 const panel = rectIn(surface, page)
                 const back = rectIn(findChild(overlay, "playerBackButton"), page)
@@ -1997,6 +2001,8 @@ TestCase {
                         / 2
             }
             tryVerify(settled, 2000, "the picture stands in the middle of what is free")
+            // One frame may outlast the whole movement of 200 ms.
+            verify(steps > 1 || first > 200, "it moves, and does not jump")
             compare(player.videoInsets, [video.y, page.width - video.width, page.height - video.y - video.height])
             if (surface.sheet) {
                 // From a phone held upright to one on its side.
