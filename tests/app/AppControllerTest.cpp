@@ -59,6 +59,10 @@ struct AppControllerTestAccess {
         timer.stop();
         SpoolTests::require(QMetaObject::invokeMethod(&timer, "timeout"), "the surface deadline passes");
     }
+    static void losePicture(PlayerController& player)
+    {
+        player.losePicture();
+    }
     static const PlaybackSession& session(const PlayerController& player)
     {
         return player.m_session;
@@ -2618,6 +2622,20 @@ void episodeDelays()
     f.player->setSubtitleDelayMs(100);
     start(3);
     require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "a film starts in sync");
+    f.player->setFileAudioDelayMs(125);
+    f.player->setSubtitleDelayMs(-350);
+    f.hold("resolve:m3");
+    AppControllerTestAccess::losePicture(*f.player);
+    waitUntil([&] { return !f.player->sessionActive() && f.heldCalls("resolve:m3") == 1; },
+        "recovery negotiates after the old session closes");
+    f.release("resolve:m3");
+    waitUntil([&] { return f.player->fileLoaded(); }, "the film rejoins");
+    require(
+        f.player->fileAudioDelayMs() == 125 && f.player->subtitleDelayMs() == -350, "a rejoin keeps both file delays");
+    f.app->stopPlayback();
+    start(3);
+    require(
+        !f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "a new play of the same film starts in sync");
 }
 
 void minimizedQueueGap()
@@ -2635,6 +2653,8 @@ void minimizedQueueGap()
     f.player->seek(35);
     waitUntil(
         [&] { return f.player->sampledPositionSeconds().value_or(0) >= 34; }, "the song has played enough to rejoin");
+    f.player->setFileAudioDelayMs(100);
+    f.player->setSubtitleDelayMs(-225);
     f.hold("resolve:m0");
     AppControllerTestAccess::interruptStream(*f.player);
     waitUntil([&] { return f.heldCalls("resolve:m0") == 1; }, "the first song reconnects");
@@ -2642,6 +2662,8 @@ void minimizedQueueGap()
     require(f.app->property("playbackTransition").toBool(), "reconnecting past the surface deadline keeps the bar");
     f.release("resolve:m0");
     waitUntil([&] { return f.player->playbackStarted(); }, "the first song returns");
+    require(f.player->fileAudioDelayMs() == 100 && f.player->subtitleDelayMs() == -225,
+        "a broken stream rejoins with both file delays");
     f.hold("resolve:m1");
     f.hold("resolve:m2");
     f.player->seek(59.5);

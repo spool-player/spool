@@ -4169,6 +4169,23 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
                 && mpvProperty(player, "secondary-sid") == "2" && player.secondarySubtitleIndex() == 2;
         },
         "same-title restart matches the translation by title after reordering");
+    player.m_pictureMode = QStringLiteral("fill");
+    player.losePicture();
+    require(!player.sessionActive(), "the lost picture closes the old session");
+    player.play(restart, true, true);
+    waitUntil([&] { return player.fileLoaded() && !player.m_initialTrackSelectionPending; },
+        "the recovered picture has its tracks");
+    require(player.pictureMode() == "fill" && player.secondarySubtitleIndex() == 2
+            && mpvProperty(player, "secondary-sid") == "2",
+        "recovering the same film keeps its picture mode and translation");
+    player.stop();
+    player.play(restart, true);
+    waitUntil(
+        [&] { return player.fileLoaded() && !player.m_initialTrackSelectionPending; }, "the same film opens anew");
+    require(player.pictureMode() == "fit" && player.secondarySubtitleIndex() == 0,
+        "a new play of the same film starts with its default picture and no translation");
+    player.selectSecondarySubtitle(2);
+    waitUntil([&] { return mpvProperty(player, "secondary-sid") == "2"; }, "translation selected again");
     restart.itemId = QStringLiteral("alternate");
     restart.restore({});
     restart.switchingSource = true;

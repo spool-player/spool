@@ -2477,7 +2477,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_activePlayMethod = session.playMethod;
     // Both file delays survive a quality change and follow episodes of the same
     // series until playback stops. At EOF the player closes before the next start.
-    const bool keepDelays = restartActive
+    const bool keepDelays = restartActive || (start == PlayStart::Rejoin && m_player->playbackItemId() == playItem.id)
         || ((m_player->sessionActive() || (m_attempt && m_attempt->afterEnd))
             && m_player->playbackItemId() == m_historyPlaybackItem.id && playItem.itemType == QStringLiteral("Episode")
             && !playItem.seriesId.isEmpty() && playItem.seriesId == m_historyPlaybackItem.seriesId);
