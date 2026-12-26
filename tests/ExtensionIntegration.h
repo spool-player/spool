@@ -26,7 +26,8 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
-#include <QTimer>
+#include <functional>
+#include <utility>
 
 // Inert services for the real AppShell. Playback transitions are driven by
 // the test, and window and store requests never reach the desktop.
@@ -38,6 +39,31 @@ public:
     {
     }
     Q_INVOKABLE void setImmersive(bool) { }
+    Q_INVOKABLE void goHome() { }
+    // Closing the dialog, as AppController does; the test opens it.
+    Q_INVOKABLE void dismissPlayProblem()
+    {
+        insert(QStringLiteral("playProblem"), QVariantMap {});
+    }
+    Q_INVOKABLE void leavePage()
+    {
+        dismissPlayProblem();
+        insert(QStringLiteral("pagesLeft"), value(QStringLiteral("pagesLeft")).toInt() + 1);
+    }
+    // One Play on its way, as the test says.
+    Q_INVOKABLE bool callOffPlay()
+    {
+        const bool starting = !value(QStringLiteral("startingPlayItemId")).toString().isEmpty();
+        insert(QStringLiteral("startingPlayItemId"), QString());
+        return starting;
+    }
+    // Every sign-in the shell reported, as "account" or "account failed".
+    Q_INVOKABLE void playAfterSignIn(const QString& accountId, bool signedIn)
+    {
+        insert(QStringLiteral("signIns"),
+            value(QStringLiteral("signIns")).toStringList()
+                << (signedIn ? accountId : accountId + QStringLiteral(" failed")));
+    }
 signals:
     void pointerBackRequested();
     void pointerForwardRequested();
@@ -103,8 +129,8 @@ public:
                         guard->disconnectFromHost();
                     };
                     socket->disconnect(this);
-                    if (operation == "dataRead" && delayRead > 0)
-                        QTimer::singleShot(delayRead, this, send);
+                    if (operation == "dataRead" && path.value(1) == "first" && std::exchange(holdRead, false))
+                        heldRead = send;
                     else
                         send();
                 });
@@ -180,6 +206,10 @@ public:
         placeholders->insert("busyText", QString());
         placeholders->insert("initialized", false);
         placeholders->insert("playbackTransition", false);
+        placeholders->insert("playProblem", QVariantMap {});
+        placeholders->insert("pagesLeft", 0);
+        placeholders->insert("startingPlayItemId", QString());
+        placeholders->insert("signIns", QStringList {});
         placeholders->insert("visible", false);
         placeholders->insert("busy", false);
         placeholders->insert("pending", false);
@@ -214,9 +244,17 @@ public:
         document.insert("entries", entries);
         state.insert("document", document);
     }
-    Q_INVOKABLE void setReadDelay(int delay)
+    Q_INVOKABLE void holdNextRead()
     {
-        delayRead = delay;
+        holdRead = true;
+    }
+    Q_INVOKABLE bool readPending() const
+    {
+        return bool(heldRead);
+    }
+    Q_INVOKABLE void releaseRead()
+    {
+        std::exchange(heldRead, {})();
     }
     Q_INVOKABLE void setStorageFailure(bool fail)
     {
@@ -327,6 +365,8 @@ private:
     std::unique_ptr<Spool::DownloadManager> downloads;
     QPointer<QObject> context;
     QString first, second, protectedAccount;
-    int cycles = 0, delayRead = 0, commands = 0;
+    std::function<void()> heldRead;
+    bool holdRead = false;
+    int cycles = 0, commands = 0;
     bool failStorage = false;
 };

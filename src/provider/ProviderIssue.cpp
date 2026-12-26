@@ -1,5 +1,7 @@
 #include "provider/ProviderIssue.h"
 
+#include "common/UserErrorFormatter.h"
+
 #include <QRegularExpression>
 #include <QSet>
 
@@ -10,7 +12,7 @@ namespace {
 
     bool plainLine(const QString& text, int limit)
     {
-        if (text.isEmpty() || text.size() > limit || text.contains(QStringLiteral("://")))
+        if (text.isEmpty() || text.size() > limit || !UserErrorFormatter::plainWords(text))
             return false;
         return std::none_of(text.cbegin(), text.cend(), [](QChar ch) {
             return ch.unicode() < 0x20 || ch.unicode() == 0x7f || ch.category() == QChar::Separator_Line
@@ -55,15 +57,22 @@ std::optional<QVariantMap> decodeIssue(const QVariant& value)
     const QVariantMap issue = value.toMap();
     const QString code = text(issue, QStringLiteral("code"));
     const QString severity = text(issue, QStringLiteral("severity"));
-    const QString summary = text(issue, QStringLiteral("summary")).trimmed();
+    QString summary = text(issue, QStringLiteral("summary")).trimmed();
     // An absent or empty action means none; any other value must be one Spool knows.
     const QVariant actionField = issue.value(QStringLiteral("action"));
     const QString action = text(issue, QStringLiteral("action"));
     const bool badAction = issue.contains(QStringLiteral("action"))
         && (actionField.metaType().id() != QMetaType::QString || (!action.isEmpty() && !actions.contains(action)));
-    if (!codePattern.match(code).hasMatch() || !severities.contains(severity) || badAction
-        || !plainLine(summary, MaximumSummaryLength))
+    if (!codePattern.match(code).hasMatch() || !severities.contains(severity) || badAction)
         return std::nullopt;
+    if (!plainLine(summary, MaximumSummaryLength)) {
+        // The words may not be shown, but what helps is still offered.
+        if (summary.isEmpty() || action.isEmpty())
+            return std::nullopt;
+        summary = action == QLatin1String("signIn") ? QStringLiteral("This account needs you to sign in again.")
+            : action == QLatin1String("settings")   ? QStringLiteral("This account's settings need a look.")
+                                                    : QStringLiteral("That did not work this time. Try again.");
+    }
     QStringList details;
     for (const QVariant& line : issue.value(QStringLiteral("details")).toList()) {
         if (details.size() >= MaximumDetails)
@@ -98,6 +107,19 @@ std::optional<QVariantList> decodeIssues(const QVariant& value)
         issues.append(*issue);
     }
     return issues;
+}
+
+PlaybackUnavailable::PlaybackUnavailable(QVariantMap issue)
+    : std::runtime_error(issue.value(QStringLiteral("code")).toString().toStdString())
+    , m_issue(std::move(issue))
+{
+}
+
+void throwUnavailable(const QVariant& answer)
+{
+    if (auto issue = decodeIssue(answer))
+        throw PlaybackUnavailable(std::move(*issue));
+    throw std::runtime_error("nothing_to_play");
 }
 
 } // namespace Spool::ProviderIssue

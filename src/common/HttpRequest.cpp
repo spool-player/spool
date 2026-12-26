@@ -156,6 +156,9 @@ int status(const QNetworkReply *reply)
 bool httpErrorResponse(const QNetworkReply *reply)
 {
     const auto error = reply->error();
+    // Qt files a complete "400 Bad Request" under protocol failures.
+    if (error == QNetworkReply::ProtocolInvalidOperationError)
+        return status(reply) == 400;
     return status(reply) >= 400 && ((error >= 200 && error < 300) || (error >= 400 && error < 500));
 }
 

@@ -725,7 +725,7 @@ void SourceHub::addSource(Provider *provider)
         return;
     }
     const bool browse = accountEnabled(accountId);
-    m_transientlyUnavailableAccounts.remove(accountId);
+    setTransientlyUnavailable(accountId, false);
     m_entries.insert(prefixOf(accountId), { accountId, provider, browse });
     const auto profile = m_registry->playbackNetworkProfile(accountId);
     auto& restored = m_entries[prefixOf(accountId)];
@@ -790,7 +790,7 @@ void SourceHub::addSource(Provider *provider)
 
 bool SourceHub::detachSource(const QString& accountId)
 {
-    m_transientlyUnavailableAccounts.remove(accountId);
+    setTransientlyUnavailable(accountId, false);
     if (m_entries.value(prefixOf(accountId)).accountId != accountId)
         return false;
     m_playback->clear(accountId);
@@ -1044,7 +1044,7 @@ void SourceHub::updateHomeAccounts()
         nextStates.insert(id, state);
         const QString previous = m_accountConnectionStates.value(id);
         if (state == QStringLiteral("active") && previous != state && accountEnabled(id)) {
-            m_transientlyUnavailableAccounts.remove(id);
+            setTransientlyUnavailable(id, false);
             if (!previous.isEmpty())
                 recovered.append(id);
         }
@@ -2071,7 +2071,7 @@ QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing(
                 library.id = scoped(accountId, library.id);
                 listing.libraries.push_back(std::move(library));
             }
-            if (m_transientlyUnavailableAccounts.remove(accountId))
+            if (setTransientlyUnavailable(accountId, false))
                 recovered.append(accountId);
         } catch (const std::exception& error) {
             // One unreachable server must not hide the others' libraries.
@@ -2085,7 +2085,7 @@ QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing(
             if (confirmEmpty.contains(accountId))
                 listing.unconfirmedEmptyAccounts.insert(accountId);
             if (classifyItemLookupFailure(QString::fromUtf8(error.what())) == ItemLookupFailure::Transient)
-                m_transientlyUnavailableAccounts.insert(accountId);
+                setTransientlyUnavailable(accountId, true);
         }
     }
     if (guard) {
@@ -2224,7 +2224,7 @@ QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemId
             auto items = co_await std::move(task);
             if (!guard)
                 co_return ItemLookup { {}, {}, {}, {}, true };
-            m_transientlyUnavailableAccounts.remove(accountId);
+            setTransientlyUnavailable(accountId, false);
             // Its viewer can have stepped aside since, or be on their way out.
             if (accountEnabled(accountId)) {
                 answers.emplace_back(accountId, std::move(items));
@@ -2233,24 +2233,25 @@ QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemId
                 lookup.hadTransientFailures = true;
             }
         } catch (const std::exception& error) {
+            lookup.failure = std::current_exception();
             const ItemLookupFailure kind = classifyItemLookupFailure(QString::fromUtf8(error.what()));
             if (kind == ItemLookupFailure::Transient) {
                 qWarning().noquote() << "hub: items transiently unavailable from"
                                      << failureSource(guard, accountId, error);
                 if (guard)
-                    m_transientlyUnavailableAccounts.insert(accountId);
+                    setTransientlyUnavailable(accountId, true);
                 lookup.transientFailedAccounts.append(accountId);
                 lookup.hadTransientFailures = true;
             } else if (kind == ItemLookupFailure::Authoritative) {
                 qWarning().noquote() << "hub: items authoritatively missing from"
                                      << failureSource(guard, accountId, error);
                 if (guard)
-                    m_transientlyUnavailableAccounts.remove(accountId);
+                    setTransientlyUnavailable(accountId, false);
                 lookup.authoritativeFailedAccounts.append(accountId);
             } else {
                 qWarning().noquote() << "hub: items skipped from" << failureSource(guard, accountId, error);
                 if (guard)
-                    m_transientlyUnavailableAccounts.remove(accountId);
+                    setTransientlyUnavailable(accountId, false);
                 lookup.accountFailedAccounts.append(accountId);
             }
         }
@@ -2629,6 +2630,19 @@ bool SourceHub::onDevice(const QString& accountId) const
         && std::none_of(accounts.begin(), accounts.end(), [&](const auto& account) { return account.id == accountId; });
 }
 
+bool SourceHub::setTransientlyUnavailable(const QString& accountId, bool unavailable)
+{
+    if (m_transientlyUnavailableAccounts.contains(accountId) == unavailable)
+        return false;
+    if (unavailable)
+        m_transientlyUnavailableAccounts.insert(accountId);
+    else
+        m_transientlyUnavailableAccounts.remove(accountId);
+    // The caller may be half way through a change of accounts.
+    QMetaObject::invokeMethod(this, &SourceHub::sourceRanksChanged, Qt::QueuedConnection);
+    return true;
+}
+
 bool SourceHub::accountReachable(const QString& accountId) const
 {
     const Provider *provider = source(accountId);
@@ -2670,6 +2684,42 @@ QVariantList SourceHub::sourceNames(const QString& scopedId) const
         rows.append(sourceChoiceRow(unranked, sourceOrigin(id)));
     }
     return rows;
+}
+
+QString SourceHub::sourceNameOf(const QString& scopedId) const
+{
+    const QString name = searchSourceName(accountOf(scopedId));
+    return name.isEmpty() ? sourceOrigin(scopedId).value(QStringLiteral("providerName")).toString() : name;
+}
+
+QVariantMap SourceHub::otherPlayableSource(
+    const QString& scopedId, const QStringList& refused, const QString& preferred, const QString& onlyAccount) const
+{
+    if (scopedId.isEmpty())
+        return {};
+    QString other;
+    for (const RankedSource& source : rankChoices(choiceIds(scopedId))) {
+        const QString& id = source.candidate.itemId;
+        if (id == scopedId || refused.contains(id) || !source.problem.isEmpty()
+            || (!onlyAccount.isEmpty() && accountOf(id) != onlyAccount))
+            continue;
+        if (other.isEmpty() || id == preferred)
+            other = id;
+    }
+    if (other.isEmpty())
+        return {};
+    return { { QStringLiteral("itemId"), other }, { QStringLiteral("name"), sourceNameOf(other) } };
+}
+
+QVariantMap SourceHub::accountHealth(const QString& accountId) const
+{
+    for (const QVariant& value : m_registry->accounts()) {
+        const QVariantMap account = value.toMap();
+        if (!accountId.isEmpty() && account.value(QStringLiteral("id")).toString() == accountId)
+            return { { QStringLiteral("issues"), account.value(QStringLiteral("issues")) },
+                { QStringLiteral("hasSettings"), account.value(QStringLiteral("hasSettings")) } };
+    }
+    return {};
 }
 
 void SourceHub::returnPlaybackTo(const QString& scopedId)

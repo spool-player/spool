@@ -503,6 +503,13 @@ SPOOL_TEST_MAIN("script-runtime")
                     socket->disconnectFromHost();
                     return;
                 }
+                if (target.path() == QStringLiteral("/bad") || target.path() == QStringLiteral("/invalid")) {
+                    const QByteArray status
+                        = target.path() == QStringLiteral("/bad") ? "400 Bad Request" : "422 Invalid";
+                    socket->write("HTTP/1.1 " + status + "\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                    socket->disconnectFromHost();
+                    return;
+                }
                 if (target.path() == QStringLiteral("/retry")) {
                     const bool post = request.startsWith("POST ");
                     if (post)
@@ -563,6 +570,9 @@ SPOOL_TEST_MAIN("script-runtime")
     require(!received.back().contains("Cookie:"), "shared transport does not inherit another source's cookies");
     require(QCoro::waitFor(runtime->call("a", "raw", { { "path", "error" } })).value("status").toInt() == 401,
         "HTTP errors remain provider-interpretable responses");
+    require(QCoro::waitFor(runtime->call("a", "raw", { { "path", "bad" } })).value("status").toInt() == 400
+            && QCoro::waitFor(runtime->call("a", "raw", { { "path", "invalid" } })).value("status").toInt() == 422,
+        "a request the server refused is an answer, not an unreachable server");
     require(QCoro::waitFor(runtime->call("a", "raw", { { "path", "redirect" } })).value("status").toInt() == 302,
         "redirects are not followed with source credentials");
     require(QCoro::waitFor(runtime->call("a", "raw", { { "path", "think" } })).value("status").toInt() == 200

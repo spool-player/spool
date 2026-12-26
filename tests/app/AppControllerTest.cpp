@@ -629,7 +629,8 @@ void remoteAppendKeepsPendingPlays()
     // Its negotiation fails, so its outcome reaching the viewer shows the
     // append left the request alive.
     f.release(QStringLiteral("resolve:m0"));
-    waitUntil([&] { return f.errorToasts > 0; }, "a remote add-to-queue leaves the local play negotiating");
+    waitUntil([&] { return !f.app->property("playProblem").toMap().isEmpty(); },
+        "a remote add-to-queue leaves the local play negotiating");
     require(f.current() == QStringLiteral("m0"), "the play the viewer started is still the current item");
 }
 
@@ -643,7 +644,7 @@ void failedResolveEndsLoading()
     model.setMovies(f.movies(2));
     f.hold(QStringLiteral("resolve:m1"));
     f.app->playModel(&model, false);
-    waitUntil([&] { return f.errorToasts == 1; }, "the first item fails to resolve");
+    waitUntil([&] { return !f.app->property("playProblem").toMap().isEmpty(); }, "the first item fails to resolve");
     require(!f.busy() && !f.player->sessionActive() && !f.player->errorText().isEmpty(),
         "a play that fails to resolve stops loading and leaves the player showing the error");
 
@@ -651,7 +652,7 @@ void failedResolveEndsLoading()
     waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "the queue moves to the next item");
     require(f.app->property("playbackTransition").toBool(), "the next item's loading screen shows while it resolves");
     f.release(QStringLiteral("resolve:m1"));
-    waitUntil([&] { return f.errorToasts == 2; }, "the next item fails to resolve");
+    waitUntil([&] { return f.errorToasts == 1; }, "the next item fails to resolve");
     require(!f.busy() && !f.app->property("playbackTransition").toBool() && !f.player->errorText().isEmpty(),
         "a queue step that fails to resolve closes its loading screen");
 }
@@ -2065,7 +2066,8 @@ void failedPlaybackLeavesWithItsAccount()
 {
     Fixture f;
     waitUntil([&] { return f.registry->accountSaved(f.account); }, "the account is saved");
-    f.app->playItemId(f.scoped("m1"));
+    f.app->playQueue()->playNow(f.movies(2), 1, false);
+    f.app->playQueueItem(1);
     waitUntil([&] { return !f.retryMessage().isEmpty(); }, "a failed play can be tried again");
     f.hub->replaceSource(f.account, {}); // As when the source breaks down.
     require(!f.retryMessage().isEmpty() && f.app->playingItemId() == f.scoped("m1"), "its source may come back");
@@ -2197,7 +2199,8 @@ void retryUsesTrackDefaults(bool failLoad)
     f.setMedia(failLoad ? QUrl::fromLocalFile(f.directory.filePath("missing.wav")).toString() : QString());
     f.set("m1", { { "played", true } });
     emit f.player->streamSelectionChanged(3, 7);
-    f.app->playItemId(f.scoped("m1"));
+    f.app->playQueue()->playNow(f.movies(2), 1, false);
+    f.app->playQueueItem(1);
     waitUntil([&] { return !f.retryMessage().isEmpty(); }, "failed negotiation or load offers retry");
     f.setMedia(media);
     f.app->retryPlayback();
@@ -2285,8 +2288,13 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
     require(!f.app->property("playbackRetrying").toBool(), "playbackRetrying clears once auto-retry fails");
 
     // 3. Live channel retries at position 0 (live edge).
-    f.app->playItemId(f.scoped(QStringLiteral("ch1")));
+    f.app->playQueue()->playNow(QCoro::waitFor(f.hub->fetchItemsByIds({ f.scoped("ch1") })), 0, false);
+    // A quick failure would already offer the new channel's retry.
+    f.hold("resolve:ch1");
+    f.app->playQueueItem(0);
     require(f.retryMessage().isEmpty(), "a different play immediately retires the previous retry action");
+    waitUntil([&] { return f.heldCalls("resolve:ch1") == 1; }, "the live channel is being resolved");
+    f.release("resolve:ch1");
     waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "live channel fails initial resolve");
     require(QMetaObject::invokeMethod(f.app.get(), "retryPlayback"), "live retry invokes retryPlayback()");
     waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "live channel retry re-resolves");
@@ -2299,7 +2307,8 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
     f.app->stopPlayback();
     require(!f.app->playbackRetrying() && !f.busy(), "Stop cancels a manual retry");
     f.release("resolve:ch1");
-    f.app->playItemId(f.scoped("m2"));
+    f.app->playQueue()->playNow(f.movies(3), 2, false);
+    f.app->playQueueItem(2);
     waitUntil([&] { return !f.busy() && !f.retryMessage().isEmpty(); }, "the new playback attempt fails");
     f.leaves(f.account, AccountData::Forget);
     require(f.retryMessage().isEmpty(), "signing out dismisses retry");
@@ -2310,7 +2319,8 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
 void groupOwnsPlaybackRetry()
 {
     Fixture f;
-    f.app->playItemId(f.scoped("m1"));
+    f.app->playQueue()->playNow(f.movies(2), 1, false);
+    f.app->playQueueItem(1);
     waitUntil([&] { return f.errorToasts == 1; }, "the provider refuses playback before joining");
     f.app->group()->joinGroup(f.scoped("room"));
     waitUntil([&] { return f.app->group()->enabled(); }, "the fixture joins the group");

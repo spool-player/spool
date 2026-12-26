@@ -888,13 +888,18 @@ void interruptedBootstrapAndSourceCancellation()
     const auto a = server.add("pending A", { { "document", document({ { "theme/reducedMotion", entry(false) } }) } });
     const auto b
         = server.add("pending B", { { "document", document({ { "theme/reducedMotion", entry(true, "500") } }) } });
-    server.configure(a, { { "options", QVariantMap { { "readDelay", 600 } } } });
+    const auto holdRead = [&](bool hold) {
+        const QStringList blocked = hold ? QStringList { "dataRead" } : QStringList {};
+        server.configure(a, { { "options", QVariantMap { { "blockedOperations", blocked } } } });
+    };
+    const auto pending = [&] { return server.stats(a).value("blockedResponses").toMap().contains("dataRead"); };
+    holdRead(true);
     auto replica = std::make_unique<Replica>(server, "interrupted");
     replica->load();
-    waitUntil([&] { return server.stats(a).value("storageReads").toInt() > 0; }, "initial read is pending");
+    waitUntil(pending, "initial read is pending");
     replica->edit("theme/reducedMotion", true);
     replica.reset();
-    server.configure(a, { { "options", QVariantMap { { "readDelay", 0 } } } });
+    holdRead(false);
     replica = std::make_unique<Replica>(server, "interrupted");
     replica->start();
     const auto restored = records(server.stats(a)).value("theme/reducedMotion").toMap();
@@ -903,12 +908,13 @@ void interruptedBootstrapAndSourceCancellation()
 
     auto remote = records(server.stats(a));
     remote.insert("theme/reducedMotion", entry(false, "10000"));
-    server.configure(a, { { "document", document(remote) }, { "options", QVariantMap { { "readDelay", 300 } } } });
-    const int reads = server.stats(a).value("storageReads").toInt();
+    server.configure(a, { { "document", document(remote) } });
+    holdRead(true);
     replica->sync->retry();
-    waitUntil([&] { return server.stats(a).value("storageReads").toInt() > reads; }, "old source read starts");
+    waitUntil(pending, "old source read starts");
     replica->sync->setAccountId(b);
     replica->sync->confirmAccountChange(true);
+    holdRead(false);
     waitUntil(
         [&] {
             return replica->sync->accountId() == b && !replica->sync->busy()
