@@ -117,6 +117,7 @@ TestCase {
         property bool queueHasMore: false
         property bool queueBusy: false
         property bool busy: false
+        property bool commandBusy: false
         property string problem: ""
         signal selectionChanged
         function setChooserVisible() {
@@ -126,8 +127,11 @@ TestCase {
     }
     Component {
         id: remoteBarComponent
-        Shell.RemoteNowPlaying {
+        Shell.MiniPlayerBar {
             width: testCase.width
+            player: ({
+                         visible: false
+                     })
             remote: remotePlayback
         }
     }
@@ -147,9 +151,15 @@ TestCase {
         for (const component of [remoteBarComponent, remotePageComponent]) {
             const item = createTemporaryObject(component, testCase)
             verify(item)
-            const picture = findChild(item, "remoteArtwork")
-            verify(picture)
-            tryCompare(picture, "status", Image.Ready)
+            if (component === remoteBarComponent) {
+                const card = findChild(item, "miniPlayerArtwork")
+                verify(card && card.visible)
+                tryVerify(() => card.appliedSource.length > 0 && card.artworkReady && !card.showingFallback)
+            } else {
+                const picture = findChild(item, "remoteArtwork")
+                verify(picture)
+                tryCompare(picture, "status", Image.Ready)
+            }
         }
     }
     QtObject {

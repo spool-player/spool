@@ -98,15 +98,20 @@ FocusScope {
                      })
             return out
         }
+        const accounts = Providers.accounts.filter(source => source.running && source.enabled
+                                                             && source.capabilities.groupPlayback)
+
         const groups = Group.groups || []
-        const accounts = {}
         for (const group of groups) {
-            accounts[group.accountId] = group.accountLabel
+            const participants = group.participants || []
+            const names = participants.filter(name => name.trim()).join(", ")
             out.push({
                          kind: "join",
                          groupId: group.id,
                          label: group.name || "Group",
-                         sub: people((group.participants || []).length) + " · " + group.accountLabel,
+                         sub: (names || people(participants.length)) + (accounts.length > 1 ? qsTr(" · via %1").arg(
+                                                                                                  group.accountLabel) :
+                                                                                              ""),
                          icon: "login"
                      })
         }
@@ -117,14 +122,13 @@ FocusScope {
                          sub: "",
                          icon: Group.loadingGroups ? "hourglass_empty" : "block"
                      })
-        for (const source of Providers.accounts) {
-            if (!source.running || !source.enabled)
-                continue
+        for (const source of accounts) {
             out.push({
                          kind: "create",
                          accountId: source.id,
+                         groupName: qsTr("%1's group").arg(source.label || source.providerName),
                          label: "New group",
-                         sub: source.label + " · " + source.providerName,
+                         sub: source.label ? source.label + " · " + source.providerName : source.providerName,
                          icon: "add"
                      })
         }
@@ -170,7 +174,7 @@ FocusScope {
         if (entry.kind === "join")
             Group.joinGroup(entry.groupId)
         else if (entry.kind === "create")
-            Group.createGroup(entry.accountId, "Watch together")
+            Group.createGroup(entry.accountId, entry.groupName)
         else if (entry.kind === "leave")
             Group.leaveGroup()
         else
@@ -211,7 +215,7 @@ FocusScope {
     Surface {
         id: panel
         anchors.fill: parent
-        implicitHeight: contentColumn.implicitHeight + 20
+        implicitHeight: contentColumn.implicitHeight + Metrics.scaled(20)
         elevated: true
         baseColor: Theme.bgRaised
         clip: true
@@ -221,15 +225,15 @@ FocusScope {
         ColumnLayout {
             id: contentColumn
             anchors.fill: parent
-            anchors.margins: 10
-            spacing: 6
+            anchors.margins: Metrics.scaled(10)
+            spacing: Metrics.scaled(6)
 
             AppText {
                 Layout.fillWidth: true
-                Layout.leftMargin: 4
+                Layout.leftMargin: Metrics.scaled(4)
                 text: "Watch together"
                 color: Theme.textMuted
-                font.pixelSize: 12
+                font.pixelSize: Metrics.scaled(12)
                 font.weight: Font.DemiBold
             }
 

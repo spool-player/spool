@@ -41,6 +41,18 @@ public:
     Q_INVOKABLE void setImmersive(bool) { }
     Q_INVOKABLE void setScreenBrightness(qreal) { }
     Q_INVOKABLE void goHome() { }
+    Q_INVOKABLE void stepLocalPlaybackQueue(int step)
+    {
+        insert("lastStep", step);
+    }
+    Q_INVOKABLE void togglePause()
+    {
+        insert("paused", !value("paused").toBool());
+    }
+    Q_INVOKABLE void stopWithReason(const QString&, bool)
+    {
+        insert("visible", false);
+    }
     Q_INVOKABLE QVariantMap browsePlace() const
     {
         return {};
@@ -85,6 +97,7 @@ signals:
     void pointerForwardRequested();
     void platformSurfaceExposed(bool);
     void aggressiveMemoryPressure();
+    void expandPlayerRequested();
     void toastMessage(QString, bool);
     void remoteUiActionRequested(QString);
     void remoteMessageRequested(QString);
@@ -221,6 +234,13 @@ public:
         placeholders->insert("enabled", false);
         placeholders->insert("hdrPlayback", false);
         placeholders->insert("sessionActive", false);
+        placeholders->insert("mediaKind", QStringLiteral("none"));
+        placeholders->insert("fileLoaded", false);
+        placeholders->insert("paused", false);
+        placeholders->insert("lastStep", 0);
+        placeholders->insert("title", QStringLiteral("Song"));
+        placeholders->insert("seekable", true);
+        placeholders->insert("live", false);
         placeholders->insert("speedTest", false);
         placeholders->insert("updates", QVariantList {});
         placeholders->insert("transfers", QVariantList {});

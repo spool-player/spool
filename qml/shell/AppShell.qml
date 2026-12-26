@@ -273,8 +273,7 @@ KeyRouter {
                               pressedShortcutKeys = ({})
 
     readonly property bool remoteControlsVisible: contentLayer.visible && (chromeRoute === "remoteControl"
-                                                                           || navBar.remoteMenuOpen
-                                                                           || tvRemoteMini.visible || (
+                                                                           || navBar.remoteMenuOpen || (
                                                                                miniPlayer.visible
                                                                                && miniPlayer.remoteShown))
     onRemoteControlsVisibleChanged: RemoteTargets.setControlsVisible(remoteControlsVisible)
@@ -454,7 +453,7 @@ KeyRouter {
             }
             return null
         }
-        if (!usableFocus(item))
+        if (!usableFocus(item) || item === miniPlayer)
             return item
         if (routeStack.activeFocus && activePage && !activePage.activeFocus)
             return item
@@ -497,6 +496,11 @@ KeyRouter {
         // A focus scope remembers its last child, even a list that has since
         // emptied and disappeared. Check where focus actually landed.
         const owner = inputTarget
+        // A queue step can disable the button just pressed.
+        if (owner === miniPlayer && miniPlayer.visible) {
+            miniPlayer.focusTitle()
+            return
+        }
         const target = owner === routeStack ? activePage : owner
         if (usableFocus(target))
             InputKeys.focus(target)
@@ -553,6 +557,9 @@ KeyRouter {
 
     Connections {
         target: App
+        function onExpandPlayerRequested() {
+            miniPlayer.localMinimized = false
+        }
         function onInitializedChanged() {
             if (App.initialized)
                 root.applyInitializedRoute()
@@ -805,17 +812,12 @@ KeyRouter {
         value: miniPlayer.localMinimized
     }
 
-    Connections {
-        target: root.player
-        function onVisibleChanged() {
-            if (root.player.visible) {
-                if (miniPlayer.localMinimized && root.player.mediaKind === "audio")
-                    return
-                root.preparePlaybackBackNavigation(PlayQueue.currentEntry)
-                root.focusPlayerInput()
-            } else if (!miniPlayer.localMinimized && !App.playbackTransition) {
-                root.playerClosed()
-            }
+    onPlayerExpandedChanged: {
+        if (playerExpanded) {
+            preparePlaybackBackNavigation(PlayQueue.currentEntry)
+            focusPlayerInput()
+        } else if (!player.visible && !miniPlayer.localMinimized && !App.playbackTransition) {
+            playerClosed()
         }
     }
 
@@ -851,9 +853,15 @@ KeyRouter {
         videoSurface.focusInput()
     }
 
+    property bool miniPlayerHintShown: false
+
     function minimizeAudioPlayback() {
         if (!miniPlayer.minimizeLocal())
             return
+        if (Platform.isTV && !miniPlayerHintShown) {
+            miniPlayerHintShown = true
+            toast.show(qsTr("Still playing. Press Up past the menu for the controls."))
+        }
         pendingPlaybackBackItem = ({})
         focusContent()
     }
@@ -1396,10 +1404,18 @@ KeyRouter {
         navBar.focusCurrent()
     }
 
+    // Up past navigation or Down past the last row on a TV.
+    function focusMiniPlayer(repeat = false) {
+        if (repeat || !Platform.isTV || !miniPlayer.visible)
+            return false
+        miniPlayer.focusTitle()
+        return true
+    }
+
     // Down from the end of Home: the way back to a prompt left with Up.
     function focusUpdatePrompt() {
         if (!updatePrompt.visibleNow)
-            return false
+            return focusMiniPlayer()
         navigationTarget = updatePrompt
         InputKeys.focus(updatePrompt)
         return true
@@ -1416,7 +1432,20 @@ KeyRouter {
         Settings.setUiScalePercent(Math.max(50, Math.min(180, Math.round(Number(percent || 100) / 5) * 5)))
     }
 
+    property int lastVerticalKey: 0
+    property double lastVerticalAt: 0
+
     function globalShortcut(key, phase, repeat, modifiers) {
+        // webOS can send a held direction as separate clicks across a focus change.
+        if (phase === "press" && (key === Qt.Key_Up || key === Qt.Key_Down)) {
+            const now = Date.now()
+            const held = key === lastVerticalKey && now - lastVerticalAt <= releaseGrace
+            lastVerticalKey = key
+            lastVerticalAt = now
+            if (held && inputTarget === miniPlayer)
+                return true
+            repeat = repeat || held && key === Qt.Key_Up && inputTarget === navBar
+        }
         if (pressedShortcutKeys[key]) {
             if (phase === "release" && !repeat)
                 delete pressedShortcutKeys[key]
@@ -1465,6 +1494,10 @@ KeyRouter {
     }
 
     function pressGlobalShortcut(action, key, modifiers) {
+        if (miniPlayer.mediaKey(key))
+            return true
+        if (key === Qt.Key_Up && activeTarget === navBar && !navBar.menuOpen && focusMiniPlayer())
+            return true
         switch (action) {
         case Shortcuts.Search:
             if (chromeRoute === "settings" && activePage && activePage.visible && Shortcuts.action(Shortcuts.InSettings,
@@ -1601,8 +1634,7 @@ KeyRouter {
                 anchors.right: parent.right
                 anchors.leftMargin: root.navBarAtSide ? navBar.width : 0
                 y: root.navBarAtBottom || root.navBarAtSide ? 0 : navBar.height
-                height: Math.max(0, parent.height - (root.navBarAtSide ? 0 : navBar.height) - miniPlayer.height
-                                 - tvRemoteMini.height)
+                height: Math.max(0, parent.height - (root.navBarAtSide ? 0 : navBar.height) - miniPlayer.height)
                 route: root.route
                 shell: root
                 startupReady: App.initialized
@@ -1620,23 +1652,20 @@ KeyRouter {
                 bottomInset: root.navBarAtBottom ? navBar.height : 0
                 player: root.player
                 remote: RemoteTargets
+                queue: PlayQueue
+                group: ProviderCapabilities.groupPlayback && Group.enabled ? Group : null
                 localItem: PlayQueue.currentEntry
                 isTV: Platform.isTV
                 browsing: !root.setupRoute && !Providers.startupChoicePending
                 keyboardVisible: Qt.inputMethod.visible
                 playbackTransition: App.playbackTransition
                 remoteControlsOpen: root.chromeRoute === "remoteControl" || navBar.remoteMenuOpen
-                onExpandLocalRequested: {
-                    if (root.player.visible) {
-                        root.preparePlaybackBackNavigation(PlayQueue.currentEntry)
-                        root.focusPlayerInput()
-                    }
-                }
                 onExpandRemoteRequested: root.pushRoute("remoteControl")
                 onToggleLocalRequested: videoSurface.togglePlayback()
+                onStepLocalRequested: direction => App.stepLocalPlaybackQueue(direction)
                 onSkipLocalRequested: seconds => {
-                    if (ProviderCapabilities.groupPlayback && Group.enabled)
-                        Group.requestRelativeSeek(seconds)
+                    if (group)
+                        group.requestRelativeSeek(seconds)
                     else if (seconds < 0)
                         root.player.seekBack()
                     else
@@ -1660,25 +1689,6 @@ KeyRouter {
                     }
                 }
             }
-
-            Loader {
-                id: tvRemoteMini
-                anchors.left: parent.left
-                anchors.right: parent.right
-                y: routeStack.y + routeStack.height
-                active: Platform.isTV
-                height: visible && item ? item.implicitHeight : 0
-                visible: active && (RemoteTargets.selectedTargetId.length > 0 || RemoteTargets.problem.length > 0)
-                         && root.chromeRoute !== "remoteControl" && !root.setupRoute
-                sourceComponent: RemoteNowPlaying {
-                    id: tvRemoteNowPlaying
-                    objectName: "shellRemoteNowPlaying"
-                    shell: root
-                    onOpenControls: root.pushRoute("remoteControl")
-                    onActiveFocusChanged: if (activeFocus)
-                                              root.navigationTarget = tvRemoteNowPlaying
-                }
-            }
         }
     }
 
@@ -1693,6 +1703,7 @@ KeyRouter {
         id: videoSurface
         anchors.fill: parent
         active: root.playerExpanded
+        notice: toast.playerNotice
         canMinimize: miniPlayer.canMinimize
         shellFocused: root.activeFocus
         dialogOpen: root.overlayInputOwned || root.shortcutsHelpOpen || providerInstallDialog.visible || Boolean(
@@ -1899,8 +1910,8 @@ KeyRouter {
             z: 60
             active: root.remoteGroupConfirmationPending
             sourceComponent: ConfirmationDialog {
-                title: "Leave watch together?"
-                message: "Controlling another device leaves your current watch-together group. Selecting the device does not transfer or start playback."
+                title: "Leave Watch together?"
+                message: "Controlling another device takes you out of your group. Selecting the device does not transfer or start playback."
                 confirmText: "Leave and select device"
                 onAccepted: {
                     RemoteTargets.confirmLeaveGroup(true)
@@ -2056,6 +2067,10 @@ KeyRouter {
             retryInPlayer: root.playerExpanded && root.player.errorText.length > 0
             page: root.activePage
             pageCovered: root.playerExpanded
+            atTop: pageCovered && !videoSurface.modalInputActive
+            anchors.topMargin: atTop && videoSurface.overlay ? videoSurface.overlay.noticeTop : 0
+            anchors.leftMargin: atTop && videoSurface.overlay ? videoSurface.overlay.noticeLeft : 0
+            anchors.rightMargin: atTop && videoSurface.overlay ? videoSurface.overlay.noticeRight : 0
             fallbackTarget: root.playerExpanded ? videoSurface : root.navigationTarget
             actionFocused: root.inputTarget === toast
             anchors.fill: parent

@@ -185,8 +185,8 @@ Item {
             root.overlay.actionIndex = targetRoot.globalIndex
             root.overlay.activateAction()
         }
-        readonly property string tooltip: Settings.playerControlTooltipsEnabled ? root.overlay.actionTooltip(action) :
-                                                                                  ""
+        readonly property string tooltip: Settings.playerControlTooltipsEnabled && !waitingForSyncPlay
+                                          ? root.overlay.actionTooltip(action) : ""
         readonly property bool waitingForSyncPlay: action === "pause" && root.overlay.syncPlayWaiting
         readonly property string badge: !root.overlay.audioOnly && (action === "prevQueue" || action === "nextQueue")
                                         ? "EP" : action === "prevChapter" || action === "nextChapter" ? "CH" : ""

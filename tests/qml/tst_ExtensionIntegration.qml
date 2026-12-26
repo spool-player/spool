@@ -483,7 +483,8 @@ TestCase {
                         phone: false,
                         type: "Audio",
                         gap: true,
-                        route: "itemDetails"
+                        playsOn: true,
+                        route: "settings"
                     },
                     {
                         tag: "music on a phone",
