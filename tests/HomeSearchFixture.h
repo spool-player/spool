@@ -47,10 +47,13 @@ private:
 
 class HomeSearchFixture final : public QObject, public Spool::SearchSource {
     Q_OBJECT
+    Q_PROPERTY(bool restored MEMBER restored NOTIFY restoredChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts CONSTANT)
     Q_PROPERTY(bool multipleSources READ multipleSources CONSTANT)
 
 public:
+    Q_SIGNAL void restoredChanged();
+    bool restored = false;
     bool hasAccounts() const
     {
         return true;

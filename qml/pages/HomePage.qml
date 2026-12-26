@@ -18,16 +18,18 @@ FocusScope {
                                                           && account.connectionState === "starting")
     readonly property bool hasHomeContent: Home.libraries.count > 0 || Home.resumeItems.count > 0 || Home.nextUpItems.count
                                            > 0 || latestRows.some(row => row.model && row.model.count > 0)
-    readonly property bool initialLoading: pendingContent && !hasHomeContent
-    readonly property string connectionWarning: (Providers.accounts || []).filter(account => account.enabled && (
-                                                                                                 account.needsSignIn
-                                                                                                 || account.connectionState
-                                                                                                 === "failed")).map(
-                                                    account => String(account.detail || account.providerName) + ": "
-                                                               + String(account.errorText || (account.needsSignIn
-                                                                                              ? "Sign in again to use this profile." :
-                                                                                                "Couldn't reach this server."))).join(
-                                                    "\n")
+    readonly property bool initialLoading: pendingContent && !hasHomeContent && !hasRetry
+    readonly property bool hasRetry: Object.keys(Home.failedRows).length > 0
+    readonly property string connectionWarning: (Providers.accounts || []).filter(account => {
+        if (!account.enabled || account.needsSignIn)
+            return account.enabled
+        return account.connectionState === "failed" && !Object.values(Home.failedRows).some(ids => ids.includes(
+                                                                                                       account.id))
+    }).map(account => {
+        const problem = account.errorText || (account.needsSignIn ? "Sign in again to use this profile." :
+                                                                    "Couldn't reach this server.")
+        return String(account.detail || account.providerName) + ": " + problem
+    }).join("\n")
     // An all-hidden library row has management controls instead of cards.
     readonly property bool contentReady: initialLoading || rows.firstRowReady || !Providers.hasAccounts || (
                                              Home.libraries.count === 0 && !pendingContent)
@@ -121,7 +123,21 @@ FocusScope {
                               "contextSource": "latestLibrary:" + row.rowIndex
                           })
         }
-        return sections
+        return sections.map(section => {
+            if (!Home.failedRows[section.key] || section.model.count || (section.key === "libraries"
+                                                                         && hasHiddenLibraries))
+                return section
+            return Object.assign({}, section, {
+                                     reserveWhenEmpty: true,
+                                     loading: true,
+                                     headerActionText: qsTr("Could not load. Try again"),
+                                     headerActionIcon: "refresh",
+                                     headerAction: () => {
+                                         if (!Home.loading)
+                                             App.refreshHome()
+                                     }
+                                 })
+        })
     }
 
     function homeOnlyRowActions(row) {
@@ -224,8 +240,8 @@ FocusScope {
             }
             return true
         }
-        const empty = Home.libraries.count === 0 && Home.resumeItems.count === 0 && Home.nextUpItems.count === 0
-              && latestRows.length === 0
+        const empty = !hasRetry && Home.libraries.count === 0 && Home.resumeItems.count === 0 && Home.nextUpItems.count
+              === 0 && latestRows.length === 0
         if (phase === "press" && InputKeys.isDirection(key) && (!rows.activeFocus || empty)) {
             if (key !== Qt.Key_Down || !empty || !edgeDown())
                 edgeUp()
@@ -370,6 +386,17 @@ FocusScope {
             color: Theme.textMuted
             font.pixelSize: Metrics.bodySizePx
         }
+    }
+
+    SecondaryText {
+        anchors.centerIn: parent
+        width: parent.width - 2 * Metrics.pageMarginPx
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.WordWrap
+        visible: Providers.hasAccounts && !root.pendingContent && !root.hasHomeContent && !root.hasHiddenLibraries &&
+                 !root.hasRetry && !root.connectionWarning && !LiveTv.onNow.count
+        text: qsTr("No libraries available. Check library access on your server or add a source in Accounts.")
+        font.pixelSize: Metrics.bodySizePx
     }
 
     RowStackView {

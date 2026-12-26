@@ -10,6 +10,10 @@ TestCase {
     width: 960
     height: 540
 
+    function cleanup() {
+        HomeSearchFixture.restored = false
+    }
+
     function init() {
         failOnWarning(/.*/)
     }
@@ -69,6 +73,14 @@ TestCase {
             tryCompare(page, "contentReady", true)
         verify(waitForRendering(page))
         console.info("COLD_OBJECTS", data.tag, HomeSearchFixture.objectCount(page))
+    }
+
+    function test_noLibraries() {
+        HomeSearchFixture.prepare(false)
+        HomeSearchFixture.restored = true
+        const page = openPage("Home")
+        verify(waitForPolish(page.Window.window))
+        verify(findItem(page, item => item.visible && String(item.text).includes("No libraries")))
     }
 
     function test_homeLibraryNavigation() {
