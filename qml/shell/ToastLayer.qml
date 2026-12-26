@@ -17,11 +17,11 @@ Item {
     // The page on screen, and whether the player hides it.
     property var page: null
     property bool pageCovered: false
-    readonly property rect playerNotice: pageCovered && toastSurface.visible ? Qt.rect(x + toastSurface.x, y
-                                                                                       + toastSurface.y,
-                                                                                       toastSurface.width,
-                                                                                       toastSurface.height) : Qt.rect(0,
-                                                                                                                      0, 0, 0)
+    property bool atTop: false
+    readonly property rect playerNotice: atTop && toastSurface.visible ? Qt.rect(x + toastSurface.x, y + toastSurface.y,
+                                                                                 toastSurface.width,
+                                                                                 toastSurface.height) : Qt.rect(0, 0, 0,
+                                                                                                                0)
     property bool actionFocused: retryActionVisible
     readonly property bool retryActionVisible: playbackNotice && actionText.length > 0
     property var app: typeof App !== "undefined" ? App : null
@@ -252,8 +252,8 @@ Item {
     Surface {
         id: toastSurface
         objectName: "toastSurface"
-        x: root.pageCovered ? parent.width - Metrics.pageMarginPx - width : Math.round((parent.width - width) / 2)
-        y: root.pageCovered ? Metrics.pageMarginPx : parent.height - height - (root.bottomInset || Metrics.scaled(34))
+        x: root.atTop ? parent.width - Metrics.pageMarginPx - width : Math.round((parent.width - width) / 2)
+        y: root.atTop ? Metrics.pageMarginPx : parent.height - height - (root.bottomInset || Metrics.scaled(34))
         // Round each inset once. Scaling their sum can leave the last word one pixel short.
         readonly property int inset: Metrics.scaled(21)
         width: Math.min(parent.width - Metrics.pageMarginPx * 2, toastContent.implicitWidth + 2 * inset)

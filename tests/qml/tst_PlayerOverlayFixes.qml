@@ -746,13 +746,53 @@ TestCase {
         }
     }
 
-    function test_groupPauseFades() {
+    function test_seekWhileGroupPaused() {
         capabilities.groupPlayback = group.enabled = player.paused = true
+        group.groupState = "Paused"
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            const sign = findChild(overlay, "playbackBusyBadge")
+            tryVerify(() => sign.visible)
+            compare(sign.message, "Group paused")
+            group.groupStateReason = "Seek"
+            group.groupState = "Waiting"
+            verify(!sign.visible && !overlay.syncPlayWaiting)
+            player.seeking = true
+            wait(250)
+            verify(!sign.visible)
+            tryVerify(() => sign.visible)
+            compare(sign.message, "Buffering…")
+            player.seeking = false
+            group.groupState = "Paused"
+            verify(!sign.visible)
+            tryVerify(() => sign.visible)
+            compare(sign.message, "Group paused")
+        } finally {
+            player.paused = player.seeking = false
+            group.groupState = group.groupStateReason = ""
+        }
+    }
+
+    function test_groupPauseFades_data() {
+        return [
+                    {
+                        tag: "video"
+                    },
+                    {
+                        tag: "audio"
+                    }
+                ]
+    }
+
+    function test_groupPauseFades(data) {
+        capabilities.groupPlayback = group.enabled = player.paused = true
+        player.mediaKind = data.tag
         group.groupState = "Waiting"
         group.groupStateReason = "Pause"
         try {
             const overlay = createTemporaryObject(overlayComponent, testCase)
-            overlay.controlsVisible = false
+            compare(overlay.audioOnly, data.tag === "audio")
+            overlay.controlsVisible = overlay.audioOnly
             const sign = findChild(overlay, "playbackBusyBadge")
             wait(200)
             verify(!sign.visible)
@@ -763,11 +803,16 @@ TestCase {
             wait(2000)
             verify(sign.visible)
             tryVerify(() => !sign.visible, 3000)
+            if (overlay.audioOnly) {
+                verify(overlay.controlsVisible)
+                return
+            }
             overlay.controlsVisible = true
             verify(sign.visible)
             overlay.controlsVisible = false
             verify(!sign.visible)
         } finally {
+            player.mediaKind = "video"
             player.paused = false
             group.groupState = group.groupStateReason = ""
         }

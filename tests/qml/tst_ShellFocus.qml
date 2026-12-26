@@ -156,6 +156,7 @@ TestCase {
 
     function cleanup() {
         host.active = false
+        Player.visible = Player.sessionActive = false
         Spool.Platform.touchscreen = false
         if (Providers === accounts.providers) {
             wait(0)
@@ -374,6 +375,44 @@ TestCase {
             const focus = testCase.Window.activeFocusItem
             return owner.activeFocus && focus && focus.visible && focus.enabled && focus.width > 0 && focus.height > 0
         }, 2000, stage + " in " + owner)
+    }
+
+    function openPlayerWithNotice() {
+        Router.reset("home")
+        App.initialized = true
+        host.active = true
+        const shell = host.item
+        tryVerify(() => shell.activePage && shell.chromeRoute === "home")
+        findChild(shell, "shellRouteStack").startupSettled = true
+        Player.sessionActive = Player.visible = true
+        tryVerify(() => shell.playbackTarget?.overlay)
+        shell.showToastAction("Subtitle appearance reset", "Undo", function () {})
+        verify(waitForRendering(shell))
+        return shell.playbackTarget.overlay
+    }
+
+    function test_noticeClearsPlayerPanelsAndMenus() {
+        const overlay = openPlayerWithNotice()
+        const notice = findChild(host.item, "toastSurface")
+        const top = () => notice.mapToItem(host.item, 0, 0).y
+        verify(notice.visible && top() < height / 4)
+        overlay.openQueuePanel()
+        verify(waitForRendering(overlay))
+        verify(notice.visible && top() > height / 2)
+        overlay.closeQueuePanel()
+        verify(top() < height / 4)
+        overlay.openMenu("debug")
+        verify(top() > height / 2)
+    }
+
+    function test_noticeClearsPlayerRightInset() {
+        const overlay = openPlayerWithNotice()
+        const chrome = findChild(overlay, "playerHud").parent
+        const notice = findChild(host.item, "toastSurface")
+        chrome.anchors.leftMargin = 20
+        chrome.anchors.rightMargin = 80
+        verify(chrome.width < host.width)
+        compare(notice.mapToItem(chrome, notice.width, 0).x, chrome.width - Metrics.pageMarginPx)
     }
 
     function test_searchGrid_data() {

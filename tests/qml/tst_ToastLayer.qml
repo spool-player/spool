@@ -74,6 +74,8 @@ TestCase {
             compare(label.lineCount, 1, "label " + label.width + " natural " + label.implicitWidth)
             verify(surface.y > height / 2)
             toast.pageCovered = true
+            verify(surface.y > height / 2)
+            toast.atTop = true
             verify(surface.y < height / 4)
             toast.showNext()
             toast.show("The connection to the server was lost. ".repeat(6))

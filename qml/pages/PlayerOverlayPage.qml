@@ -184,6 +184,7 @@ FocusScope {
     // Player notices share the top edge with Back, the live banner and speed feedback.
     property rect notice
     readonly property real noticeLeft: chrome.x + (controlsVisible ? chrome.backButtonRight : 0)
+    readonly property real noticeRight: overlay.width - chrome.x - chrome.width
     readonly property real noticeTop: Math.max(chrome.y, liveBanner.visible ? liveBanner.y + liveBanner.height : 0, speedFeedback.visible
                                                ? speedFeedback.y + speedFeedback.height : 0)
     readonly property string liveProgrammeTitle: liveBanner.programmeTitle
@@ -259,8 +260,12 @@ FocusScope {
                                                                                  === "Seek"))
     readonly property bool syncPlayWaiting: waitingForPeers && !groupStalled && !signDelay.running
     readonly property bool showGroupStall: groupStalled && !signDelay.running
-    readonly property bool showGroupPause: groupPaused && !signDelay.running && (pauseStart.running || controlsVisible)
+    readonly property bool showGroupPause: groupPaused && !signDelay.running && (pauseStart.running || (controlsVisible &&
+                                                                                                        !audioOnly))
     readonly property bool groupSign: groupWaiting || groupPaused || waitingForPeers
+    // A seek while paused keeps groupSign true in both directions.
+    onGroupPausedChanged: if (groupSign)
+                              signDelay.restart()
     Timer {
         id: signDelay
         interval: 500
