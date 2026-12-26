@@ -592,7 +592,7 @@ TestCase {
             // needs to bring the final answer on screen before Select.
             Settings.setValue("appearance/uiScalePercent", 180)
             tryCompare(Metrics, "zoomPercent", 180)
-            verify(waitForRendering(dialog))
+            verify(waitForPolish(dialog.Window.window))
             for (let i = 0; i < 4; ++i)
                 keyClick(Qt.Key_Down)
             verify(dialog.buttons[4].activeFocus)
@@ -792,7 +792,7 @@ TestCase {
         cycle()
         tryVerify(() => conflictPrompt.item)
         const keepHere = conflictPrompt.item.buttons[1]
-        verify(waitForRendering(keepHere))
+        verify(waitForPolish(keepHere.Window.window))
         const touch = touchEvent(keepHere)
         touch.press(0, keepHere).commit()
         touch.release(0, keepHere).commit()

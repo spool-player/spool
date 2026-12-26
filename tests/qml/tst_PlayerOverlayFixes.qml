@@ -586,7 +586,7 @@ TestCase {
             const overlay = createTemporaryObject(overlayComponent, testCase)
             verify(overlay)
             overlay.controlsVisible = true
-            waitForRendering(overlay)
+            verify(waitForPolish(overlay.Window.window))
 
             const bar = Utils.find(overlay, it => it.objectName === "playerTransportBar")
             const seekBar = Utils.find(overlay, it => it.objectName === "playerSeekBar")
@@ -596,7 +596,7 @@ TestCase {
             for (const kind of ["subtitles", "audio", "debug"]) {
                 overlay.openMenu(kind)
                 tryVerify(() => menuPanel.visible && menuPanel.width > 0 && menuPanel.height > 0)
-                waitForRendering(overlay)
+                verify(waitForPolish(overlay.Window.window))
 
                 const btn = bar.actionTarget(kind)
                 verify(btn && btn.visible, "trigger button visible for " + kind + " at " + vp.w + "x" + vp.h)
@@ -819,7 +819,7 @@ TestCase {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         verify(overlay)
         overlay.controlsVisible = true
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
 
         const hud = Utils.find(overlay, it => it.objectName === "playerHud")
         const seekBar = Utils.find(overlay, it => it.objectName === "playerSeekBar")
@@ -829,7 +829,7 @@ TestCase {
         // 1. Queue sheet
         overlay.openQueuePanel()
         tryVerify(() => overlay.queuePanelVisible)
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
         const queueSurface = Utils.find(overlay, it => it.objectName === "queuePanelSurface")
         verify(queueSurface && queueSurface.visible, "queuePanelSurface found")
         compare(queueSurface.baseColor, ThemeModule.Theme.bgPanel, "queue sheet uses opaque Theme.bgPanel")
@@ -842,7 +842,7 @@ TestCase {
         // 2. Browse sheet ("Add to queue")
         overlay.openBrowsePanel()
         tryVerify(() => overlay.browsePanelVisible && overlay.browsePanel && overlay.browsePanel.visible)
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
         const browseSurface = Utils.find(overlay.browsePanel, it => it.objectName === "browsePanelSurface")
         verify(browseSurface && browseSurface.visible, "browsePanelSurface found")
         compare(browseSurface.baseColor, ThemeModule.Theme.bgPanel, "browse sheet uses opaque Theme.bgPanel")
@@ -864,7 +864,7 @@ TestCase {
         // 3. Chapters sheet
         overlay.openChaptersPanel()
         tryVerify(() => overlay.chaptersPanelVisible)
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
         const chaptersSurface = Utils.find(overlay, it => it.objectName === "chaptersPanelSurface")
         verify(chaptersSurface && chaptersSurface.visible, "chaptersPanelSurface found")
         compare(chaptersSurface.baseColor, ThemeModule.Theme.bgPanel, "chapters sheet uses opaque Theme.bgPanel")
@@ -890,7 +890,7 @@ TestCase {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         verify(overlay)
         overlay.controlsVisible = true
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
 
         const backBtn = Utils.find(overlay, it => it.objectName === "playerBackButton")
         const banner = Utils.find(overlay, it => it.objectName === "playerLiveBanner")
@@ -1051,7 +1051,7 @@ TestCase {
         overlay.controlsVisible = true
         overlay.focusZone = "actions"
         overlay.actionIndex = overlay.barActions.indexOf("debug")
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
 
         const bar = Utils.find(overlay, it => it.objectName === "playerTransportBar")
         const settingsBtn = bar.actionTarget("debug")
@@ -1062,7 +1062,7 @@ TestCase {
 
         overlay.openAudioSync()
         tryVerify(() => overlay.audioSyncVisible)
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
         verify(!tooltip.visible, "transport tooltip must not show while audio sync panel is open")
 
         const thisFileRing = Utils.find(overlay, it => it.objectName === "audioSyncFocusRing_audioFile")
@@ -1099,7 +1099,7 @@ TestCase {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         verify(overlay)
         overlay.controlsVisible = true
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
 
         const backBtn = Utils.find(overlay, it => it.objectName === "playerBackButton")
         verify(backBtn)
@@ -1266,7 +1266,7 @@ TestCase {
             const overlay = createTemporaryObject(overlayComponent, testCase)
             verify(overlay)
             overlay.hideControls()
-            waitForRendering(overlay)
+            verify(waitForPolish(overlay.Window.window))
             const before = player.positionSeconds
             const touch = touchEvent(overlay)
             touch.press(0, overlay, 500, 300).commit()
@@ -1318,7 +1318,7 @@ TestCase {
             verify(overlay)
             verify(findChild(overlay, "playerTouchSurface").enabled)
             overlay.showControlsFromPointer()
-            waitForRendering(overlay)
+            verify(waitForPolish(overlay.Window.window))
             const settingsButton = findChild(overlay, "playerSettingsButton")
             verify(settingsButton && settingsButton.visible)
             const touch = touchEvent(settingsButton)
@@ -1363,7 +1363,7 @@ TestCase {
             player.bufferingShown = data.loaded
             app.busy = !data.loaded
             overlay.hideControls()
-            waitForRendering(overlay)
+            verify(waitForPolish(overlay.Window.window))
             verify(Utils.find(overlay, it => it.objectName === "playbackBusyBadge").visible)
 
             const touch = touchEvent(overlay)
@@ -1421,7 +1421,7 @@ TestCase {
             overlay.openMenu("debug")
             const view = Utils.list(findChild(overlay, "playerOptionMenu"))
             verify(view)
-            waitForRendering(overlay)
+            verify(waitForPolish(overlay.Window.window))
             verify(view.contentHeight > view.height)
 
             // A stationary pointer must not take focus as rows scroll beneath it.
@@ -1430,7 +1430,7 @@ TestCase {
             for (let i = 0; i < view.count; ++i) {
                 if (i > 0)
                     verify(overlay.routeKey(Qt.Key_Down, "press", false))
-                waitForRendering(overlay)
+                verify(waitForPolish(overlay.Window.window))
                 compare(view.currentIndex, i)
                 const row = rectIn(view.currentItem, view)
                 verify(row.y >= -1 && row.y + row.height <= view.height + 1, "row " + i + " is fully visible")
@@ -1491,14 +1491,14 @@ TestCase {
             compare(touchOverlay.menuDetail(volumeIdx), "App volume")
             compare(touchOverlay.menuDetail(muteIdx), "Off")
 
-            waitForRendering(touchOverlay)
+            verify(waitForPolish(touchOverlay.Window.window))
             const menuPanel = Utils.find(touchOverlay, it => it.objectName === "playerOptionMenu")
             verify(menuPanel)
             const menuList = Utils.list(menuPanel)
             verify(menuList)
             menuList.currentIndex = volumeIdx
             menuList.positionViewAtIndex(volumeIdx, ListView.Contain)
-            waitForRendering(touchOverlay)
+            verify(waitForPolish(touchOverlay.Window.window))
             const volRow = menuList.itemAtIndex(volumeIdx)
             verify(volRow && volRow.stepperVisible)
             for (const action of ["speed", "volume"]) {
@@ -2006,7 +2006,7 @@ TestCase {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         verify(overlay)
         overlay.controlsVisible = true
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
 
         const bar = Utils.find(overlay, it => it.objectName === "playerTransportBar")
         verify(bar)
@@ -2018,7 +2018,7 @@ TestCase {
         let guideRequests = 0
         overlay.guideRequested.connect(() => ++guideRequests)
         player.live = true
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
         verify(overlay.utilityActions.indexOf("guide") >= 0, "live session exposes Guide utility action")
         compare(overlay.actionIcon("guide"), "live_tv")
         compare(overlay.actionTooltip("guide"), "Guide")
@@ -2063,7 +2063,7 @@ TestCase {
 
             // Setting an error pins controls, focuses "Try again", and prevents fade-out.
             player.errorText = "Video output failed."
-            waitForRendering(overlay)
+            verify(waitForPolish(overlay.Window.window))
             verify(overlay.isPinned(), "error state must pin controls")
             verify(overlay.controlsVisible, "error state must reveal controls")
             verify(!overlay.hideControls(), "autohide must not dismiss controls while error is shown")
@@ -2090,7 +2090,7 @@ TestCase {
 
             // A render error can keep the player open during a manual retry.
             app.playbackRetrying = true
-            waitForRendering(overlay)
+            verify(waitForPolish(overlay.Window.window))
             verify(!retryBtn.visible, "Try again button must hide during automatic retry")
             verify(retryingLbl && retryingLbl.visible, "Trying again... label must show during automatic retry")
             compare(retryingLbl.text, "Trying again...")
@@ -2099,7 +2099,7 @@ TestCase {
 
             // A retry that fails before replacing the surface restores focus.
             app.playbackRetrying = false
-            waitForRendering(overlay)
+            verify(waitForPolish(overlay.Window.window))
             verify(retryBtn.visible && retryBtn.focused)
             compare(overlay.focusZone, "errorRetry")
 
@@ -2171,7 +2171,7 @@ TestCase {
 
         overlay.adjustPlaybackSpeed(1)
         compare(player.effectivePlaybackSpeed, 1.25)
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
 
         const speedToast = Utils.find(overlay, it => it.objectName === "playerSpeedFeedback")
         verify(speedToast && speedToast.visible, "speed toast must appear even when shortcuts are disabled")
