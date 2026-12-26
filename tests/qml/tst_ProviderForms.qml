@@ -183,12 +183,12 @@ TestCase {
                                            })
         verify(view)
         tryVerify(() => view.dialog.buttons[2].activeFocus)
-        verify(waitForRendering(view))
+        verify(waitForPolish(view.Window.window))
         view.dialog.routeKey(Qt.Key_Up, "press", false)
         view.dialog.activate()
         compare(view.alternatives, 1)
         const confirm = view.dialog.buttons[2]
-        verify(waitForRendering(confirm))
+        verify(waitForPolish(confirm.Window.window))
         // Exercise the button outside its label, within the rendered target.
         mouseClick(confirm, Math.floor(confirm.width) - 8, Math.floor(confirm.height / 2))
         tryCompare(view, "confirmations", 1)
