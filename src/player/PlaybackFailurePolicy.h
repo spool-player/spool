@@ -12,16 +12,19 @@ public:
 
     // A minute in which nothing new came in while playback waited for it.
     struct StreamStall {
+        // For every place in the film anew: a file, or a seek.
         void reset()
         {
-            m_sinceMs = -1;
+            *this = {};
         }
-        // `reached`: how far the data goes, whatever that is counted in.
-        bool update(qint64 nowMs, bool waiting, double positionSeconds, double reached);
+        // New is a cache end further than any since then, or bytes that the
+        // transport had not received before.
+        bool update(
+            qint64 nowMs, bool waiting, double positionSeconds, double demuxedUntilSeconds, qint64 receivedBytes);
 
     private:
-        qint64 m_sinceMs = -1, m_lastTickMs = -1;
-        double m_position = 0.0, m_reached = 0.0;
+        qint64 m_sinceMs = -1, m_lastTickMs = -1, m_receivedBytes = 0;
+        double m_position = 0.0, m_demuxedUntil = 0.0;
     };
 
     // mpv reports a clean end of file whenever the demuxer runs out of data,

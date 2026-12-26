@@ -195,9 +195,9 @@ struct PlayerControllerTestAccess {
         return player.m_demuxedUntilSeconds;
     }
 
-    static bool watchesTheNetwork(PlayerController& player)
+    static void lookOften(PlayerController& player)
     {
-        return player.m_networkTimer.isActive();
+        player.m_networkTimer.setInterval(10);
     }
 
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
@@ -1561,7 +1561,7 @@ struct StallingOrigin {
 };
 
 // A local HTTP server that can serve steadily, stall silently, break off once,
-// or keep sending a tiny chunk and closing the connection on every request.
+// or answer one request after the other and close with nothing sent.
 struct FaultyOrigin {
     enum class Mode { Normal, Silent, BreakOnce, KeepBreaking };
     QTcpServer server;
@@ -1596,23 +1596,20 @@ struct FaultyOrigin {
         const qint64 first = bounds.at(0).toLongLong();
         const qint64 end
             = bounds.at(1).isEmpty() ? body.size() : qMin<qint64>(body.size(), bounds.at(1).toLongLong() + 1);
-        socket->write(
-            "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: audio/wav\r\nContent-Range: bytes "
+        socket->write("HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: "
+                      "audio/wav\r\nContent-Range: bytes "
             + QByteArray::number(first) + '-' + QByteArray::number(end - 1) + '/' + QByteArray::number(body.size())
             + "\r\nContent-Length: " + QByteArray::number(end - first) + "\r\n\r\n");
         if (request.startsWith("HEAD"))
             return;
-        if (mode == Mode::KeepBreaking || (mode == Mode::BreakOnce && breaks == 0)) {
-            ++breaks;
-            // Too little for a packet: it answers each time, and nothing new comes of it.
-            const qint64 chunk = qMin<qint64>(1, end - first);
-            if (chunk > 0)
-                socket->write(body.mid(first, chunk));
-            if (mode == Mode::KeepBreaking) {
-                QTimer::singleShot(150, socket, [socket] { socket->disconnectFromHost(); });
-            } else {
-                socket->disconnectFromHost();
-            }
+        // mpv gives a connection up after five tries, so the last ones are held.
+        if (mode == Mode::KeepBreaking && breaks++ < 3) {
+            socket->disconnectFromHost();
+            return;
+        }
+        if (mode == Mode::BreakOnce && breaks++ == 0) {
+            socket->write(body.mid(first, 1));
+            socket->disconnectFromHost();
             return;
         }
         replies.append({ socket, first, end });
@@ -1664,7 +1661,7 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
     };
     const QString wavPath = QUrl(audioSession(directory, QStringLiteral("broken-base"), 40, 6).url).toLocalFile();
 
-    // Case A: server sends a little, breaks off again and again -> fails at 60 s, not 40 s.
+    // Case A: breaks off at the same byte again and again -> fails at 60 s, not 40 s.
     {
         FaultyOrigin origin(wavPath);
         origin.send(3 * second);
@@ -1690,33 +1687,15 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
         waitUntil(
             [&] {
                 PlayerControllerTestAccess::pollNetwork(player);
-                return player.buffering();
+                return player.buffering()
+                    && player.networkMetrics().value(QStringLiteral("retry-attempts")).toLongLong() >= 2;
             },
-            "case A buffers");
+            "case A runs dry after breaking off again and again");
         PlayerControllerTestAccess::tickBrokenStream(player);
-        const qint64 retriesAtStart = player.networkMetrics().value(QStringLiteral("retry-attempts")).toLongLong();
-        for (int s = 0; s < 20; ++s) {
+        for (int s = 0; s < 40; ++s) {
             clockMs += 1000;
             PlayerControllerTestAccess::tickBrokenStream(player);
         }
-        waitUntil(
-            [&] {
-                PlayerControllerTestAccess::pollNetwork(player);
-                return player.networkMetrics().value(QStringLiteral("retry-attempts")).toLongLong()
-                    >= retriesAtStart + 1;
-            },
-            "case A first retry while stalled");
-        for (int s = 0; s < 20; ++s) {
-            clockMs += 1000;
-            PlayerControllerTestAccess::tickBrokenStream(player);
-        }
-        waitUntil(
-            [&] {
-                PlayerControllerTestAccess::pollNetwork(player);
-                return player.networkMetrics().value(QStringLiteral("retry-attempts")).toLongLong()
-                    >= retriesAtStart + 2;
-            },
-            "case A second retry while stalled");
         require(failedMessage.isEmpty() && player.sessionActive(), "case A does not fire at 40 s");
         for (int s = 0; s < 20; ++s) {
             clockMs += 1000;
@@ -1903,6 +1882,7 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
         }
         require(!failed, "55 s does not fire");
         player.seek(20);
+        waitUntil([&] { return PlayerControllerTestAccess::demuxedUntil(player) == 0; }, "the seek begins");
         for (int s = 0; s < 15; ++s) {
             clockMs += 1000;
             PlayerControllerTestAccess::tickBrokenStream(player);
@@ -2018,6 +1998,7 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
         require(!failed && player.sessionActive(), "waking from sleep does not fail a stalled stream");
         // Watch group seek via keepInStep also resets the wait.
         player.keepInStep(20);
+        waitUntil([&] { return PlayerControllerTestAccess::demuxedUntil(player) == 0; }, "the group's seek begins");
         for (int s = 0; s < 15; ++s) {
             clockMs += 1000;
             PlayerControllerTestAccess::tickBrokenStream(player);
@@ -2053,7 +2034,7 @@ void brokenStreamsEndWithAWordAndSlowOnesGoOn(const QString& directory, NativeAp
                 if (!a)
                     return false;
                 QElapsedTimer pause;
-                for (pause.start(); pause.elapsed() < 200;)
+                for (pause.start(); pause.elapsed() < 2000;)
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
                 const auto b = player.sampledPositionSeconds();
                 return b && std::abs(*b - *a) < 0.02
@@ -2166,6 +2147,20 @@ void arrivingDataKeepsAStartAndASeekAlive(const QString& directory, NativeAppWin
         w.player.play(session(origin, QStringLiteral("far-seek-%1").arg(optimized)));
         waitUntil([&] { return w.player.positionSeconds() > 0.4; }, "the film plays before the seek");
         w.player.seek(35);
+        // Too little for a cache end, as in a seek that reads its way through
+        // a file without an index. FFmpeg does not tell of it.
+        for (int step = 1; optimized && step <= 12; ++step) {
+            const auto received = [&] {
+                PlayerControllerTestAccess::pollNetwork(w.player);
+                return w.player.networkMetrics().value(QStringLiteral("copy-in-bytes")).toLongLong();
+            };
+            waitUntil([&] { return demuxedUntil(w.player) == 0; }, "nothing of the new place is there yet");
+            const qint64 before = received();
+            origin.send(15 * second + step * 40);
+            waitUntil([&] { return received() > before; }, "a few bytes come in");
+            w.pass(10);
+            require(w.goesOn(), "a seek goes on while bytes come in");
+        }
         for (int step = 1; step <= 12; ++step) {
             const double before = demuxedUntil(w.player);
             origin.send((15 + step) * second);
@@ -2192,14 +2187,14 @@ void arrivingDataKeepsAStartAndASeekAlive(const QString& directory, NativeAppWin
         origin.send(3 * second);
         Watched w(window, farKeyframes.path());
         PlaybackSession late = session(origin, QStringLiteral("back-seek"));
-        late.startTimeTicks = 390'000'000;
+        late.startTimeTicks = 360'000'000;
         origin.send(origin.body.size());
         w.player.play(late);
-        waitUntil([&] { return w.player.positionSeconds() > 39.1; }, "the end of the film plays");
+        waitUntil([&] { return w.player.positionSeconds() > 36.1; }, "a later part of the film plays");
         origin.available = 0;
         w.player.seek(30);
-        // Short of what is still cached from the start at 39 s.
-        for (int step = 1; step <= 8; ++step) {
+        // Short of what is still cached from the start at 36 s.
+        for (int step = 1; step <= 5; ++step) {
             const double before = demuxedUntil(w.player);
             origin.send((10 + step) * second);
             w.pass(1);
@@ -2209,26 +2204,26 @@ void arrivingDataKeepsAStartAndASeekAlive(const QString& directory, NativeAppWin
                     return end > 9 && end < 30 && (before > 30 || end > before);
                 },
                 "the stretch before the earlier target comes in");
-            w.pass(9);
+            w.pass(14);
             require(w.goesOn(), "a seek back goes on while its data comes in");
         }
         w.player.stop();
         w.player.teardownMpv();
     }
 
-    // Performance logging has no say in whether the stream is watched.
+    // The player looks by itself, and performance logging has no say in it.
     {
         FaultyOrigin origin(wavPath);
-        origin.send(origin.body.size());
+        origin.send(3 * second);
         Watched w(window, directory);
         w.player.setThreadedStreaming(false);
         w.player.setLogStreamingPerformance(true);
         w.player.play(session(origin, QStringLiteral("logging-off")));
-        waitUntil([&] { return w.player.positionSeconds() > 0.2; }, "the logged film plays");
+        waitUntil([&] { return w.player.buffering(); }, "the logged film runs dry");
         w.player.setLogStreamingPerformance(false);
-        require(PlayerControllerTestAccess::watchesTheNetwork(w.player),
-            "switching the log off mid-film leaves the check for a dead stream on");
-        w.player.stop();
+        PlayerControllerTestAccess::setStallClock(w.player, [&w] { return w.clockMs += 1000; });
+        PlayerControllerTestAccess::lookOften(w.player);
+        waitUntil([&] { return w.gaveUp(); }, "a dead stream ends with the log switched off mid-film");
         w.player.teardownMpv();
     }
 }

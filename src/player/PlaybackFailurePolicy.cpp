@@ -16,24 +16,21 @@ namespace {
     constexpr double kPositionAdvanceSeconds = 0.05;
 } // namespace
 
-bool PlaybackFailurePolicy::StreamStall::update(qint64 nowMs, bool waiting, double positionSeconds, double reached)
+bool PlaybackFailurePolicy::StreamStall::update(
+    qint64 nowMs, bool waiting, double positionSeconds, double demuxedUntilSeconds, qint64 receivedBytes)
 {
-    if (!waiting) {
-        m_sinceMs = -1;
-        return false;
-    }
-    // Data short of the position belongs to a seek back, and may still end
-    // before what had been read ahead of it.
-    const bool arrived = reached > m_reached || (reached < positionSeconds && reached != m_reached);
-    const bool asleep = nowMs < m_lastTickMs || nowMs - m_lastTickMs > kMaxTickGapMs;
+    const bool arrived = demuxedUntilSeconds > m_demuxedUntil || receivedBytes > m_receivedBytes;
+    const bool plays = std::abs(positionSeconds - m_position) >= kPositionAdvanceSeconds;
+    const bool asleep = nowMs - m_lastTickMs > kMaxTickGapMs;
+    m_demuxedUntil = std::max(m_demuxedUntil, demuxedUntilSeconds);
+    m_receivedBytes = std::max(m_receivedBytes, receivedBytes);
+    m_position = positionSeconds;
     m_lastTickMs = nowMs;
-    if (m_sinceMs < 0 || asleep || arrived || std::abs(positionSeconds - m_position) >= kPositionAdvanceSeconds) {
+    if (!waiting)
+        m_sinceMs = -1;
+    else if (m_sinceMs < 0 || arrived || plays || asleep)
         m_sinceMs = nowMs;
-        m_position = positionSeconds;
-        m_reached = reached;
-        return false;
-    }
-    return nowMs - m_sinceMs >= kStallTimeoutMs;
+    return m_sinceMs >= 0 && nowMs - m_sinceMs >= kStallTimeoutMs;
 }
 
 PlaybackFailurePolicy::FileEnd PlaybackFailurePolicy::classifyFileEnd(

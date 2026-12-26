@@ -2836,7 +2836,6 @@ void PlayerController::keepInStep(double seconds)
 {
     if (!std::isfinite(seconds))
         return;
-    m_streamStall.reset();
 
     const double clampedSeconds = m_positionTracker.clamp(seconds);
     // Use absolute+exact so a committed click lands on the requested frame.
@@ -3353,7 +3352,6 @@ void PlayerController::stepChapter(int delta)
 {
     if (!m_tracks.hasChapters())
         return;
-    m_streamStall.reset();
     // Where a chapter step lands is mpv's to say, so the position stands until
     // it says so -- but it is still a seek, and the samples on the way to it
     // belong to where playback was, not to where it is going.
@@ -4214,20 +4212,19 @@ void PlayerController::checkBrokenStream()
     const bool waiting = paused
         ? holdsTheGroup
         : !m_fileLoaded || !m_seekDispatchReady || m_buffering || m_seeking || m_networkBufferSeconds < 1.0;
-    // Until the file is open there is no demuxer to ask, only our transport
-    // for the bytes it had not received before, in whatever order they come.
-    // FFmpeg, which opens the file without it, tells nothing, and gives up on
-    // a silent server by itself.
-    const bool told = m_fileLoaded || m_networkMetrics.value(QStringLiteral("active-streams")).toInt() > 0;
-    const double reached
-        = m_fileLoaded ? m_demuxedUntilSeconds : m_networkMetrics.value(QStringLiteral("copy-in-bytes")).toDouble();
+    // While the file opens, and while a seek reads its way through a file
+    // without an index, there is no cache end, only what our transport counts.
+    // FFmpeg, which reads without it, tells nothing then, and gives up on a
+    // silent server by itself.
+    const bool told = m_demuxedUntilSeconds > 0 || m_networkMetrics.value(QStringLiteral("active-streams")).toInt() > 0;
     const bool watched = !m_session.live && isHttpUrl(m_session.url) && !m_scrubbing && told
         && QGuiApplication::applicationState() > Qt::ApplicationHidden;
     if (!m_streamStall.update(m_stallClock ? m_stallClock() : QDeadlineTimer::current().deadline(), watched && waiting,
-            m_positionTracker.confirmedPosition(), reached))
+            m_positionTracker.confirmedPosition(), m_demuxedUntilSeconds,
+            m_networkMetrics.value(QStringLiteral("copy-in-bytes")).toLongLong()))
         return;
     qWarning() << "player: stream stopped coming through pos=" << m_positionTracker.confirmedPosition()
-               << "fileLoaded=" << m_fileLoaded << "reached=" << reached;
+               << "fileLoaded=" << m_fileLoaded << "demuxedUntil=" << m_demuxedUntilSeconds;
     failLoad(QString::fromLatin1(PlaybackFailurePolicy::kBrokenStreamMessage));
 }
 
@@ -4586,7 +4583,6 @@ bool PlayerController::beginRelativeSeekCommand(double deltaSeconds)
 {
     if (!std::isfinite(deltaSeconds) || deltaSeconds == 0.0)
         return false;
-    m_streamStall.reset();
     if (m_sessionActive)
         emit seekRequested();
 
@@ -4653,7 +4649,6 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             m_mpvLifecycle.completeFileLoad();
             qInfo() << "player: file loaded";
             m_fileLoaded = true;
-            m_streamStall.reset();
             // Its sound may stall before the restart that asks otherwise.
             if (m_picture == Picture::Retried)
                 checkPicture();
@@ -4732,6 +4727,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
     case MPV_EVENT_SEEK:
         postMpvEvent(generation, [this]() {
             m_lastStall.invalidate();
+            m_streamStall.reset();
             m_positionTracker.seekStarted();
             // A command forwarded to mpv can seek without a Spool target.
             if (!m_segmentSeekFrom && m_positionTracker.hasPlaybackPosition()) {
@@ -5031,6 +5027,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         }
         if (property && property->format == MPV_FORMAT_NONE && strcmp(property->name, "demuxer-cache-duration") == 0)
             postMpvEvent(generation, [this] { m_networkBufferSeconds = 0; });
+        if (property && property->format == MPV_FORMAT_NONE && strcmp(property->name, "demuxer-cache-time") == 0)
+            postMpvEvent(generation, [this] { m_demuxedUntilSeconds = 0; });
         if (!property || !property->data)
             break;
         if (strcmp(property->name, "audio-out-params/hr-channels") == 0 && property->format == MPV_FORMAT_STRING) {
