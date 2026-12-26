@@ -397,7 +397,7 @@ FocusScope {
 
         BusySpinner {
             objectName: "detailActionSpinner"
-            visible: detailAction.starting
+            visible: detailAction.starting && !root.shell?.startPanelVisible
             anchors.left: parent.left
             anchors.leftMargin: Metrics.scaled(14)
             anchors.verticalCenter: parent.verticalCenter

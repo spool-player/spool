@@ -4,6 +4,7 @@
 #include "app/AppController.h"
 #include "cache/DatabaseManager.h"
 #include "platform/NativeAppWindow.h"
+#include "platform/PlatformCapabilities.h"
 #include "player/PlayerController.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
@@ -1257,6 +1258,15 @@ SPOOL_TEST_MAIN("playback-source-switch")
     choicesWhileSomethingFails(f);
     markedSubtitles(f);
     remoteChoiceBeforeLoading(f);
+    Access::remote(*f.app, f.first, { { "command", "volume" }, { "value", 42 } });
+    require(f.player->volume() == 42, "the remote sets the player volume");
+    const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync(QStringLiteral("playback/volume"))); };
+    if (platformCapabilities().hasDesktopPointer)
+        waitUntil([&] { return saved() == "42"; }, "a remote volume choice is saved locally");
+    else {
+        f.app->settings()->flushLevels();
+        require(saved().isEmpty(), "a remote volume choice stays out of storage without desktop controls");
+    }
 
     std::cout << "playback-source-switch: offer, dismissal and a switch at the same position passed\n";
     return 0;

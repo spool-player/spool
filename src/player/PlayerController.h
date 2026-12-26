@@ -215,6 +215,11 @@ public:
         return m_fileLoaded && m_seekDispatchReady;
     }
     double positionSeconds() const;
+    Q_INVOKABLE double bufferedUntil() const
+    {
+        return m_sessionActive && !m_seeking && m_networkBufferSeconds > 0 ? positionSeconds() + m_networkBufferSeconds
+                                                                           : 0;
+    }
     double estimatedPositionSeconds() const;
     double durationSeconds() const;
     bool positionAdvancing() const;
@@ -431,6 +436,7 @@ public:
     {
         return m_renderQuality;
     }
+    void loadLevels(std::optional<int> volume, std::optional<bool> muted);
     Q_INVOKABLE void setVolume(int volume);
     // A level set on the picture. It lasts while the player stays open, also
     // into the next item, and restoreLevels() puts the one before it back.
@@ -518,6 +524,8 @@ signals:
     // asked for may be the one there is, which changes nothing but is meant.
     void seekRequested();
     void volumeRequested();
+    void volumeChosen(int volume);
+    void muteChosen(bool muted);
     // Another title from here on, not the same one at another quality.
     void titleReplaced();
     void playbackSpeedChanged();
