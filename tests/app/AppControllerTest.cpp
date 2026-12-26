@@ -869,8 +869,11 @@ void pullingHomeDownReloadsIt()
     f.app->goHome();
     turn(300);
     require(reads() == before, "coming back to a loaded Home asks for nothing");
+    // A fast reply can end the refresh before the call returns.
+    f.hold("libraries");
     f.app->refreshHome();
     require(home->loading(), "the pull is seen to be under way");
+    f.release("libraries");
     waitUntil([&] { return !home->loading(); }, "the refresh ends");
     require(reads() > before && home->resumeItems()->rowCount() == 1, "a refresh shows what is new on the server");
 
