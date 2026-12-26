@@ -647,10 +647,15 @@ void stoppedBeforeTheGroupAnswers()
     } catch (const std::exception&) {
         refused = true;
     }
-    f.group->endPress();
-    f.event(f.queueEvent(6000));
-    waitUntil([&] { return requests == 3; }, "so the next one is somebody else's");
     require(refused, "the fixture refuses");
+    f.group->endPress();
+    // The last film had been requested but never opened. Let the group
+    // resume it before another member's choice can overtake its lookup.
+    waitUntil([&] { return requests == 3 && f.queue->currentItem().id == scoped("c"); },
+        "a refused press returns to the group's film");
+    f.event(f.queueEvent(6000));
+    waitUntil([&] { return requests == 4 && f.queue->currentItem().id == scoped("b"); },
+        "so the next one is somebody else's");
 }
 
 void turn(int milliseconds)
