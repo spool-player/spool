@@ -289,6 +289,10 @@ FocusScope {
                 if (currentItem)
                     currentItem.activated()
             }
+
+            TouchScroll {
+                view: list
+            }
         }
         ListView {
             id: downloadList
@@ -326,6 +330,10 @@ FocusScope {
             function activate() {
                 if (currentItem)
                     currentItem.activated()
+            }
+
+            TouchScroll {
+                view: downloadList
             }
         }
         ActionButton {

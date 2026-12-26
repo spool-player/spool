@@ -7,6 +7,7 @@ FocusScope {
 
     property bool active: false
     property bool canMinimize: false
+    property bool dialogOpen: false
     property bool mediaInfoVisible: false
     property bool diagnosticsVisible: false
     readonly property bool directionRelease: true
@@ -180,6 +181,7 @@ FocusScope {
             sourceComponent: PlayerOverlayPage {
                 visible: root.active
                 canMinimize: root.canMinimize
+                dialogOpen: root.dialogOpen
                 onPlaybackBackRequested: item => root.playbackBackRequested(item)
                 onMinimizeRequested: root.minimizeRequested()
                 onGuideRequested: root.guideRequested()

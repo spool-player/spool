@@ -386,4 +386,35 @@ TestCase {
         fallbackGrid.contentY = 145
         compare(fallbackGrid.topLeftVisibleIndex(), 6)
     }
+
+    // A folding phone changes the number of columns back and forth. The place
+    // must be the same after any number of folds, and follow a real scroll.
+    function test_placeSurvivesRepeatedChangesOfShape() {
+        function shape(columns) {
+            const anchor = grid.shapeAnchor()
+            grid.cellWidth = Math.floor(400 / columns)
+            grid.restoreShapeAnchor(anchor)
+        }
+        try {
+            grid.positionViewAtIndex(51, GridView.Beginning)
+            const place = grid.topLeftVisibleIndex()
+            const position = grid.contentY - grid.originY
+            for (let fold = 0; fold < 4; ++fold) {
+                shape(7)
+                verify(grid.contentY - grid.originY < position)
+                shape(4)
+                compare(grid.contentY - grid.originY, position, "fold " + fold)
+                compare(grid.topLeftVisibleIndex(), place)
+            }
+            shape(7)
+            grid.contentY += grid.cellHeight * 2
+            const scrolled = grid.topLeftVisibleIndex()
+            shape(4)
+            compare(grid.topLeftVisibleIndex(), scrolled - scrolled % 4)
+        } finally {
+            grid.cellWidth = 100
+            grid.heldAnchorIndex = -1
+            grid.positionViewAtBeginning()
+        }
+    }
 }

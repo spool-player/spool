@@ -214,9 +214,8 @@ FocusScope {
                     return qsTr("Loading…")
                 if (CollectionEditing.entries.length === 0)
                     return qsTr("No entries.")
-                return Metrics.keyboardFocusActive ? qsTr(
-                                                         "Use Up and Down to select an entry, and Right to choose its actions.") :
-                                                     qsTr("Tap an entry to select it.")
+                return Metrics.coarsePointer ? qsTr("Tap an entry to select it.") : qsTr(
+                                                   "Use Up and Down to select an entry, and Right to choose its actions.")
             }
             color: Theme.textSecondary
             font.pixelSize: Metrics.bodySizePx
@@ -238,6 +237,8 @@ FocusScope {
                 width: list.width
                 label: String(index + 1) + ". " + title
                 highlighted: entryId === CollectionEditing.selectedEntryId
+                // The buttons below act on it, so a finger sees it too.
+                selectionShown: highlighted
                 onActivated: {
                     CollectionEditing.selectEntry(entryId)
                     root.actionIndex = Metrics.keyboardFocusActive ? 0 : -1
@@ -258,6 +259,10 @@ FocusScope {
             FastWheelHandler {
                 flickable: list
             }
+
+            TouchScroll {
+                view: list
+            }
         }
         GridLayout {
             Layout.fillWidth: true
@@ -273,7 +278,6 @@ FocusScope {
                     required property int index
                     required property var modelData
                     Layout.fillWidth: true
-                    Layout.preferredHeight: rowHeight
                     label: modelData.label
                     iconName: modelData.icon
                     highlighted: root.actionIndex === index

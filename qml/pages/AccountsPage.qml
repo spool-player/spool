@@ -700,6 +700,10 @@ FocusScope {
                 onClicked: root.shell.pushRoute("addProvider")
             }
         }
+
+        TouchScroll {
+            view: flick
+        }
     }
 
     ListScrollBar {

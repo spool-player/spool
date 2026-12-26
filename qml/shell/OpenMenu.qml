@@ -49,8 +49,9 @@ Item {
     Loader {
         id: panel
         anchors.fill: parent
-        active: root.opened
-        sourceComponent: root.stage === "choice" ? choice : link
+        // Nothing while closed: a dialog standing by would be built first and
+        // call up the keyboard before the menu took its place.
+        sourceComponent: root.stage === "choice" ? choice : root.stage === "link" ? link : null
     }
 
     Component {

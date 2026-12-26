@@ -1290,7 +1290,7 @@ FocusScope {
         TextFieldRow {
             id: searchField
             width: parent.width
-            implicitHeight: Metrics.scaled(56)
+            implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(56))
             iconName: "search"
             accessibleName: "Search settings"
             placeholderText: "Search settings by name, value or keyword"

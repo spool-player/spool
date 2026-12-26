@@ -251,7 +251,7 @@ FocusScope {
 
         Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: Metrics.scaled(68)
+            Layout.preferredHeight: field.implicitHeight
 
             TextFieldRow {
                 id: field

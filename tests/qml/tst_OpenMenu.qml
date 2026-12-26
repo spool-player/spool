@@ -69,7 +69,8 @@ TestCase {
     function init() {
         failOnWarning(/.*/)
         usePlatform("desktop")
-        Screenshots.resetMetrics(Metrics, page)
+        // As in the app, where every key comes through the router.
+        Screenshots.resetMetrics(Metrics, router)
         links.clear()
         files.clear()
     }
@@ -78,7 +79,7 @@ TestCase {
         menu.close()
         for (const key of Object.keys(savedPlatform))
             Platform[key] = savedPlatform[key]
-        Screenshots.resetMetrics(Metrics, page)
+        Screenshots.resetMetrics(Metrics, router)
     }
 
     function usePlatform(kind) {
@@ -135,6 +136,20 @@ TestCase {
         compare(menu.opened, data.offered)
         if (data.offered)
             compare(findChild(menu, "openChoice").options, ["Files…", "Link…"])
+    }
+
+    // The link dialog's field calls up the keyboard, which on a phone would lie
+    // over the menu.
+    function test_theMenuDoesNotAskForTheKeyboard() {
+        usePlatform("phone")
+        const typed = []
+        const watch = () => typed.push(InputKeys.isTextInputItem(testCase.Window.window.activeFocusItem))
+        testCase.Window.window.activeFocusItemChanged.connect(watch)
+        menu.open()
+        verify(findChild(menu, "openChoice"))
+        wait(50)
+        testCase.Window.window.activeFocusItemChanged.disconnect(watch)
+        verify(!typed.includes(true), "no field had the focus on the way")
     }
 
     function test_filesOpensThePicker() {
@@ -270,7 +285,7 @@ TestCase {
         usePlatform(data.touch ? "phone" : "desktop")
         page.width = data.width
         page.height = data.height
-        Screenshots.applySize(Metrics, data, page)
+        Screenshots.applySize(Metrics, data, router)
         openLink()
         enter("ftp://x")
         for (const name of ["openLinkField", "openLinkProblem", "openLinkCancel", "openLinkPaste", "openLinkPlay"]) {

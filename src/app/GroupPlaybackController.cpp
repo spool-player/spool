@@ -1048,7 +1048,7 @@ void GroupPlaybackController::executeScheduledCommand()
         setWaitingForGroupPlayback(heldForAnotherMember());
         m_player->setPaused(true);
         if (positionDelta > 0.1)
-            m_player->seek(targetSeconds);
+            m_player->keepInStep(targetSeconds);
     } else if (command == QStringLiteral("unpause")) {
         finishSpeedCorrection();
         m_unpauseRequestPending = false;
@@ -1067,7 +1067,7 @@ void GroupPlaybackController::executeScheduledCommand()
         setSyncMethod(QStringLiteral("None"));
         if (positionDelta * 1'000.0 > kMinDelaySkipToSyncMs && !m_player->seeking()) {
             m_suppressSeekBufferingUntilMs = QDateTime::currentMSecsSinceEpoch() + kInternalSeekBufferingSuppressionMs;
-            m_player->seek(targetSeconds);
+            m_player->keepInStep(targetSeconds);
         }
         m_player->setPaused(false);
     } else if (command == QStringLiteral("seek")) {
@@ -1132,7 +1132,7 @@ void GroupPlaybackController::correctPlaybackDrift(qint64 nowMs)
     }
     setSyncMethod(QStringLiteral("Skip (%1)").arg(m_syncCorrectionAttempts));
     m_suppressSeekBufferingUntilMs = nowMs + kInternalSeekBufferingSuppressionMs;
-    m_player->seek(static_cast<double>(expectedTicks) / kTicksPerSecond);
+    m_player->keepInStep(static_cast<double>(expectedTicks) / kTicksPerSecond);
 }
 
 void GroupPlaybackController::finishSpeedCorrection()

@@ -55,7 +55,7 @@ T.Control {
     // waypoint comment above already describes, and it keeps Shift+Tab from
     // bouncing off the row straight back into the field it just left.
     focusPolicy: focusEntersField ? Qt.ClickFocus : Qt.StrongFocus
-    implicitHeight: Metrics.scaled(68)
+    implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(68))
     implicitWidth: Metrics.scaled(400)
 
     onActiveFocusChanged: if (activeFocus && focusEntersField && !field.activeFocus)

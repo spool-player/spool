@@ -67,6 +67,7 @@ ColumnLayout {
         }
         TapHandler {
             enabled: root.interactive
+            margin: Math.max(0, (Metrics.touchTargetPx - parent.height) / 2)
             onTapped: Qt.openUrlExternally(root.linkUrl)
         }
     }

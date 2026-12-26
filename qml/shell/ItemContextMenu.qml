@@ -134,6 +134,8 @@ FocusScope {
 
     function rebuildMenu() {
         const options = []
+        // Under a thumb, what cannot be taken back goes to the end by itself.
+        const last = []
         if (libraryContext) {
             if (showingHiddenLibraries) {
                 for (const library of Libraries.hiddenLibraries) {
@@ -248,6 +250,7 @@ FocusScope {
                                  action: "played",
                                  icon: playedState ? "visibility" : "visibility_off",
                                  label: playedState ? "Mark unwatched" : "Mark watched",
+                                 checkable: true,
                                  checked: playedState
                              })
                 if (partialEpisode)
@@ -262,6 +265,7 @@ FocusScope {
                              action: "favorite",
                              icon: favoriteState ? "favorite" : "favorite_border",
                              label: favoriteState ? "Remove favourite" : "Add favourite",
+                             checkable: true,
                              checked: favoriteState
                          })
             const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
@@ -284,15 +288,19 @@ FocusScope {
                                  label: "Manage entries",
                                  checked: false
                              })
-            for (const action of providerActions)
-                options.push({
-                                 action: "provider:" + action.id,
-                                 icon: action.icon || "more_horiz",
-                                 label: action.label,
-                                 enabled: action.enabled !== false,
-                                 reason: action.reason || "",
-                                 checked: false
-                             })
+            for (const action of providerActions) {
+                const destructive = Metrics.mobileLayout && action.id === "delete"
+                const list = destructive ? last : options
+                list.push({
+                              action: "provider:" + action.id,
+                              destructive: destructive,
+                              icon: action.icon || "more_horiz",
+                              label: action.label,
+                              enabled: action.enabled !== false,
+                              reason: action.reason || "",
+                              checked: false
+                          })
+            }
             if (actionsLoading || actionsProblem)
                 options.push({
                                  action: "providerStatus",
@@ -313,12 +321,14 @@ FocusScope {
                          })
         // It cannot be undone, so it sits apart from the common entries.
         if (actionable && (inPlaylist || inCollection) && Sources.collectionEditingAvailable(containerId))
-            options.push({
-                             action: "removeEntry",
-                             icon: "remove_circle_outline",
-                             label: inPlaylist ? "Remove from playlist" : "Remove from collection",
-                             checked: false
-                         })
+            (Metrics.mobileLayout ? last : options).push({
+                                                             action: "removeEntry",
+                                                             destructive: Metrics.mobileLayout,
+                                                             icon: "remove_circle_outline",
+                                                             label: inPlaylist ? "Remove from playlist" :
+                                                                                 "Remove from collection",
+                                                             checked: false
+                                                         })
         if (itemType !== "Series" && itemType !== "Season" && item && (item.movieId || item.id || item.title || item.displayTitle
                                                                        || item.seriesName))
             options.push({
@@ -327,11 +337,13 @@ FocusScope {
                              label: "Media info",
                              checked: false
                          })
-        menuOptions = options
+        menuOptions = options.concat(last)
         return menuOptions.length > 0
     }
 
     function positionMenu() {
+        if (menuPanel.sheet)
+            return
         const edge = menuEdgeMargin
         let desiredX = Math.round((width - menuPanel.width) / 2)
         let desiredY = Math.round((height - menuPanel.height) / 2)
@@ -528,7 +540,7 @@ FocusScope {
         height: menuPanel.height
         radius: menuPanel.radius + Metrics.scaled(2)
         color: "#66000000"
-        visible: menuPanel.visible
+        visible: menuPanel.visible && !menuPanel.sheet
     }
 
     PopupMenuPanel {
@@ -536,14 +548,47 @@ FocusScope {
         objectName: root.libraryContext ? "libraryContextMenuPanel" : "itemContextMenuPanel"
         width: root.menuPanelWidth
         open: root.opened
-        openHeight: root.menuPanelHeight
+        openHeight: root.menuPanelHeight + sheetTitle.height
         border.color: Theme.borderStrong
+        scroller: menuList
+        dismissArmed: root.backdropDismissArmed
+        onSheetDismissed: root.closeMenu()
+
+        // A sheet has left what it is about behind, so it says it.
+        AppText {
+            id: sheetTitle
+            objectName: "contextMenuTitle"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Metrics.scaled(20)
+            anchors.rightMargin: Metrics.scaled(20)
+            visible: menuPanel.sheet && text.length > 0
+            height: visible ? implicitHeight : 0
+            bottomPadding: Metrics.scaled(12)
+            color: Theme.textSecondary
+            text: root.libraryContext ? String(root.item.name || "") : String(root.item.displayTitle || root.item.title
+                                                                              || "")
+
+            font.pixelSize: Metrics.bodySizePx + Metrics.scaled(1)
+            font.weight: Font.DemiBold
+            maximumLineCount: 1
+            elide: Text.ElideRight
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: Theme.border
+            }
+        }
 
         MenuListView {
             id: menuList
             objectName: "contextMenuList"
             anchors.fill: parent
             anchors.margins: 6
+            anchors.topMargin: 6 + sheetTitle.height
             // A count, not the array: rows then outlive a rebuild, and none is
             // new under a resting pointer to take the highlight.
             model: root.menuOptions.length
@@ -556,7 +601,9 @@ FocusScope {
                 width: menuList.width
                 label: modelData.label || ""
                 iconName: modelData.icon || "more_horiz"
+                checkable: Boolean(modelData.checkable)
                 checked: Boolean(modelData.checked)
+                destructive: Boolean(modelData.destructive)
                 actionable: modelData.enabled !== false
                 detail: modelData.reason || ""
                 highlighted: ListView.isCurrentItem

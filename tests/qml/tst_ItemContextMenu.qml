@@ -18,6 +18,8 @@ TestCase {
     property var calls: []
     Rectangle {
         id: host
+        // Where a sheet goes, as in the shell.
+        readonly property bool routesKeys: true
         width: 1280
         height: 900
         color: ThemeModule.Theme.bg
@@ -189,8 +191,9 @@ TestCase {
                                     itemType: "Movie",
                                     title: "Fixture film"
                                 }, returnFocus, context || {}))
-        const list = findChild(menu, "contextMenuList")
-        tryVerify(() => list.activeFocus && list.count > 0)
+        const list = findChild(menu, "contextMenuList") || findChild(testCase, "contextMenuList")
+        // A finger moves no focus.
+        tryVerify(() => list.activeFocus === ThemeModule.Metrics.keyboardFocusActive && list.count > 0)
         return list
     }
     function option(action) {
@@ -429,6 +432,24 @@ TestCase {
         compare(calls, [["removeItem", "fixture-container", "fixture-film", data.entry]])
     }
 
+    function test_whatCannotBeUndoneIsLastOnAPhone() {
+        ThemeModule.Metrics.mobileLayout = true
+        try {
+            sources.canEdit = true
+            browse.viewKind = "playlist"
+            open(film(), {
+                     containerId: "fixture-container"
+                 })
+            settle(serverActions)
+            const last = menu.menuOptions.filter(entry => entry.destructive).map(entry => entry.action)
+            compare(last.length, 2)
+            compare(menu.menuOptions.slice(-2).map(entry => entry.action), last)
+            verify(last.includes("removeEntry") && last.includes("provider:delete"))
+        } finally {
+            ThemeModule.Metrics.mobileLayout = false
+        }
+    }
+
     function test_menuAtReviewSizes_data() {
         return [
                     {
@@ -475,12 +496,81 @@ TestCase {
                        icon: "playlist_add"
                    }
                ])
-        const panel = findChild(menu, "itemContextMenuPanel")
-        tryVerify(() => panel.height === menu.menuPanelHeight)
-        verify(panel.x >= 0 && panel.x + panel.width <= host.width)
-        verify(panel.y >= 0 && panel.y + panel.height <= host.height)
+        let panel = rows
+        while (panel.objectName !== "itemContextMenuPanel")
+            panel = panel.parent
+        compare(panel.sheet, data.touch, "a phone gets it as a sheet, under its title")
+        tryVerify(() => data.touch ? panel.height > menu.menuPanelHeight : panel.height === menu.menuPanelHeight)
+        const space = data.touch ? panel.parent : host
+        verify(panel.x >= 0 && panel.width <= host.width && panel.x + panel.width <= space.width)
+        tryVerify(() => panel.y >= 0 && panel.y + panel.height <= space.height)
+        verify(panel.height <= host.height)
         compare(rows.contentHeight <= rows.height + 1, true, "every action fits without scrolling")
         ScreenshotUtils.save(testCase, host, "item-menu-" + data.tag)
+    }
+
+    readonly property var serverActions: [
+        {
+            id: "collection",
+            label: "Add to collection",
+            icon: "library_add"
+        },
+        {
+            id: "delete",
+            label: "Delete from server",
+            icon: "delete"
+        }
+    ]
+
+    // One slip of a thumb from "Media info" is no place for it.
+    function test_deleteStandsApartUnderAFinger() {
+        ThemeModule.Metrics.mobileLayout = true
+        try {
+            const list = open()
+            settle(serverActions)
+            compare(menu.menuOptions[menu.menuOptions.length - 1].action, "provider:delete")
+            tryVerify(() => list.itemAtIndex(list.count - 1) !== null)
+            const row = list.itemAtIndex(list.count - 1)
+            compare(row.label, "Delete from server")
+            compare(row.destructive, true)
+            compare(findChild(row, "menuRowSeparator").visible, true)
+            compare(findChild(list.itemAtIndex(0), "menuRowSeparator").visible, false)
+            menu.activateMenuIndex(list.count - 1)
+            compare(providerSpy.count, 1)
+            compare(providerSpy.signalArguments[0][0], "delete")
+        } finally {
+            ThemeModule.Metrics.mobileLayout = false
+        }
+    }
+
+    function test_remoteAndMouseKeepTheOrder() {
+        open()
+        settle(serverActions)
+        const actions = menu.menuOptions.map(entry => entry.action)
+        verify(actions.indexOf("provider:delete") < actions.indexOf("info"))
+        verify(menu.menuOptions.every(entry => !entry.destructive))
+    }
+
+    // TalkBack reads and presses rows, not the picture of them.
+    function test_rowsSpeakAndAnswerAScreenReader() {
+        const list = open()
+        settle()
+        const index = menu.menuOptions.findIndex(entry => entry.action === "favorite")
+        tryVerify(() => list.itemAtIndex(index) !== null)
+        const row = list.itemAtIndex(index)
+        compare(row.Accessible.role, Accessible.MenuItem)
+        compare(row.Accessible.name, "Add favourite")
+        compare(row.Accessible.focusable, true)
+        // Something that can be turned on says that it is off.
+        compare(row.Accessible.checkable, true)
+        compare(row.Accessible.checked, false)
+        const watched = list.itemAtIndex(menu.menuOptions.findIndex(entry => entry.action === "played"))
+        compare(watched.Accessible.checkable, true)
+        const info = list.itemAtIndex(menu.menuOptions.findIndex(entry => entry.action === "info"))
+        compare(info.Accessible.checkable, false, "opening something turns nothing on")
+        row.Accessible.pressAction()
+        compare(favoriteSpy.count, 1)
+        compare(menu.opened, false)
     }
 
     function test_downloadCapabilityMatrix_data() {

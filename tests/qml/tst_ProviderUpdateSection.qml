@@ -133,6 +133,8 @@ TestCase {
 
     function cleanup() {
         Screenshots.resetMetrics(Metrics, testCase)
+        testCase.width = 1920
+        testCase.height = 1080
     }
 
     function info(fields) {
@@ -441,6 +443,9 @@ TestCase {
 
     function test_policyPickerByTouch() {
         Screenshots.applySize(Metrics, Screenshots.sizes[0], testCase)
+        // The sheet lies on the bottom edge, which has to be on the screen.
+        testCase.width = 412
+        testCase.height = 720
         setInfo({})
         const page = createPage()
         const row = findChild(page, "updatePolicy")
@@ -452,9 +457,11 @@ TestCase {
         const list = findChild(picker, "optionPickerList")
         tryVerify(() => list.itemAtIndex(2) !== null && list.itemAtIndex(2).height > 0)
         verify(waitForPolish(list.Window.window))
-        const point = list.itemAtIndex(2).mapToItem(testCase, list.width / 2, picker.rowHeight / 2)
         // A second click this soon would be read as a double click.
         wait(Qt.styleHints.mouseDoubleClickInterval + 50)
+        // On a phone the picker is a sheet, and it rises into place.
+        tryCompare(findChild(picker, "optionPickerPanel"), "sheetOffset", 0)
+        const point = list.itemAtIndex(2).mapToItem(testCase, list.width / 2, picker.rowHeight / 2)
         mouseClick(testCase, point.x, point.y)
         compare(fakeSettings.values["providers/updates"], "manual")
         verify(!page.section.modalVisible)

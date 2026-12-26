@@ -66,6 +66,9 @@ FocusScope {
         if (!anchorItem || width <= 0 || height <= 0)
             return false
 
+        if (menuPanel.sheet)
+            return true
+
         const anchor = anchorItem.mapToItem(root, 0, 0)
         const below = anchor.y + anchorItem.height + metrics.scaled(6)
         const deficit = below + panelHeight + edgeMargin - height
@@ -133,7 +136,7 @@ FocusScope {
         height: menuPanel.height
         radius: menuPanel.radius + root.metrics.scaled(2)
         color: "#66000000"
-        visible: menuPanel.visible
+        visible: menuPanel.visible && !menuPanel.sheet
         opacity: menuPanel.opacity
     }
 
@@ -143,6 +146,8 @@ FocusScope {
         width: root.panelWidth
         open: root.visible && root.placementReady
         openHeight: root.panelHeight
+        scroller: optionList
+        onSheetDismissed: root.dismissed()
         border.color: Theme.borderStrong
         opacity: open ? 1 : 0
 

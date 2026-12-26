@@ -100,6 +100,14 @@ Item {
             callback()
     }
 
+    // The message with this action has nothing more to say.
+    function withdraw(callback) {
+        if (actionCallback !== callback)
+            return
+        timer.stop()
+        showNext()
+    }
+
     function updatePlaybackNotice() {
         if (app.playbackRetryMessage) {
             showAction(app.playbackRetryMessage, qsTr("Try again"), () => app.retryPlayback(), actionDurationMs, false,

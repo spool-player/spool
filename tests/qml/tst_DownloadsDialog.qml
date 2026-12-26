@@ -486,6 +486,11 @@ TestCase {
         const panel = findChild(dialog, "overlayDialogPanel")
         compare(panel.width, phone.width)
         verify(panel.height > phone.height * 0.95, "the list has the screen's height, got " + panel.height)
+        const summary = findChild(dialog, "downloadsSummary")
+        Metrics.baselinePx = 400
+        compare(summary.font.pixelSize, Metrics.metaSizePx + Metrics.scaled(1), "as the second line of a row")
+        verify(summary.font.pixelSize < Metrics.bodySizePx + Metrics.scaled(2), "smaller than a title")
+        Metrics.baselinePx = 640
         const shown = Array.from(findChild(dialog, "downloadsFooter").children).filter(button => button.visible)
         compare(shown.map(button => button.text), ["Cancel all"], "the bottom is for the whole list")
         findChild(dialog, "closeDownloadsSheet").clicked()
@@ -522,6 +527,8 @@ TestCase {
         mouseClick(list.itemAtIndex(0))
         tryVerify(() => rowMenu(dialog), 1000, "a tap has nothing better to do for a running download")
         compare(labels(), ["Pause", "Cancel download"])
+        verify(rowMenu(dialog).sheetShown, "in the sheet every menu on a phone is")
+        verify(rowMenu(dialog).height < phone.height / 2, "no higher than its rows, got " + rowMenu(dialog).height)
         const menuList = findChild(rowMenu(dialog), "downloadActions")
         tryVerify(() => menuList.itemAtIndex(0))
         const first = menuList.itemAtIndex(0)
@@ -537,6 +544,8 @@ TestCase {
         compare(question().message, "20 B downloaded so far will be discarded.")
         question().accepted()
         compare(downloads.calls, ["cancel:a"])
+        // The sheet that is gone takes its dimmed background along one turn later.
+        wait(0)
 
         mouseClick(findChild(list.itemAtIndex(1), "downloadRowMenuButton"))
         tryVerify(() => rowMenu(dialog))
@@ -544,9 +553,17 @@ TestCase {
         rowMenu(dialog).chosen("now")
         compare(downloads.calls, ["cancel:a", "downloadNow:b"])
 
+        wait(0)
         findChild(list.itemAtIndex(2), "downloadRowMenuButton").clicked()
         tryVerify(() => rowMenu(dialog))
         compare(labels(), ["Play offline", "Delete downloaded file"])
+        const offered = index => {
+            const list = findChild(rowMenu(dialog), "downloadActions")
+            return list ? list.itemAtIndex(index) : null
+        }
+        tryVerify(() => offered(1))
+        verify(!offered(0).destructive)
+        verify(offered(1).destructive, "set apart, as Delete from server is")
         dialog.back()
         verify(!rowMenu(dialog), "Back puts the menu away first")
         compare(downloads.calls.length, 2)

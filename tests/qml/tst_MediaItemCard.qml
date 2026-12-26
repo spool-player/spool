@@ -436,6 +436,36 @@ TestCase {
         return null
     }
 
+    // Dimming alone is hard to see on a dark poster.
+    function test_pressedArtDipsWithWhatIsOnIt() {
+        const card = createTemporaryObject(cardComponent, testCase, {
+                                               "item": {
+                                                   "title": "Harbor Lights",
+                                                   "itemType": "Movie",
+                                                   "runtimeTicks": 2 * hourTicks,
+                                                   "resumeTicks": hourTicks
+                                               }
+                                           })
+        verify(card)
+        const bar = findChild(card, "mediaCardProgressBar")
+        const left = bar.mapToItem(card, 0, 0).x
+        compare(left, 0)
+        // A mouse has its hover to go by.
+        const art = bar.parent
+        card.pressed = true
+        wait(120)
+        compare(art.opacity, 1)
+        compare(art.scale, 1)
+        card.pressed = false
+        Metrics.coarsePointer = true
+        card.pressed = true
+        tryVerify(() => Math.abs(bar.mapToItem(card, 0, 0).x - 180 * 0.015) < 0.01)
+        compare(card.width, 180)
+        card.pressed = false
+        tryVerify(() => bar.mapToItem(card, 0, 0).x === 0)
+        Metrics.coarsePointer = false
+    }
+
     function textItem(parent, text) {
         if (parent.text === text && parent.verticalAlignment !== undefined)
             return parent

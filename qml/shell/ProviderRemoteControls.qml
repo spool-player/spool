@@ -114,6 +114,10 @@ FocusScope {
                 if (currentItem && !root.busy)
                     currentItem.activated()
             }
+
+            TouchScroll {
+                view: list
+            }
         }
         TextFieldRow {
             id: field

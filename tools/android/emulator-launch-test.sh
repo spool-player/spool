@@ -20,6 +20,7 @@ ARTIFACT_DIR="${ANDROID_LAUNCH_TEST_DIR:-$ROOT/build/android/launch-test/$SPOOL_
 # screen's exit. Naming it here is what catches a manifest that fell back to
 # Qt's stock activity and dropped that handover.
 SPOOL_ACTIVITY=com.sachk.spool.SpoolActivity
+SPOOL_TV_ACTIVITY=com.sachk.spool.SpoolTvActivity
 SPOOL_PACKAGE=com.sachk.spool
 
 : "${ANDROID_HOME:?run through nix develop .#android}"
@@ -258,7 +259,8 @@ capture_stacks() {
 }
 
 launch_category() {
-  local package="$1" category="$2" component activity
+  local package="$1" category="$2" component activity expected="$SPOOL_ACTIVITY"
+  [[ "$category" == *LEANBACK* ]] && expected="$SPOOL_TV_ACTIVITY"
   component="$(launcher_component "$package" "$category")"
   [[ -n "$component" ]] || fail "$package" "$package advertises no $category launcher activity"
   # resolve-activity abbreviates a class that sits under the package's own
@@ -267,8 +269,8 @@ launch_category() {
   if [[ "$activity" == .* ]]; then
     activity="$package$activity"
   fi
-  [[ "$activity" == "$SPOOL_ACTIVITY" ]] ||
-    fail "$package" "$package launcher is $activity, expected $SPOOL_ACTIVITY"
+  [[ "$activity" == "$expected" ]] ||
+    fail "$package" "$package launcher is $activity, expected $expected"
 
   "$ADB" shell am force-stop "$package"
   "$ADB" logcat -c

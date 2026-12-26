@@ -7,6 +7,9 @@ Item {
     required property Flickable flickable
     property bool interactive: true
     property real minimumSize: 0.04
+    // A finger moves the list itself. The bar then only tells where it is, and
+    // goes when the list stands still.
+    readonly property bool touch: Metrics.coarsePointer
     readonly property int visualWidth: Math.max(Metrics.scaled(10), 10)
     readonly property bool hovered: scrubber.containsMouse || scrubber.pressed
     readonly property bool pressed: scrubber.pressed
@@ -35,10 +38,12 @@ Item {
     implicitWidth: Math.ceil(visualWidth * 3)
 
     Rectangle {
+        objectName: "scrollBarTrack"
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         width: root.visualWidth
+        visible: !root.touch
         radius: root.cornerRadius(width)
         color: Theme.accentPanel
         opacity: root.hovered ? 0.9 : 0.55
@@ -52,14 +57,36 @@ Item {
 
     Rectangle {
         id: handle
+        objectName: "scrollBarHandle"
 
-        width: Math.max(Metrics.scaled(6), 6)
+        width: root.touch ? 3 : Math.max(Metrics.scaled(6), 6)
         height: Math.max(root.height * root.minimumSize, root.height * root.visibleFraction)
-        x: root.width - (root.visualWidth + width) / 2
+        x: root.width - (root.touch ? width : (root.visualWidth + width) / 2)
         y: root.scrollRange > 0 ? root.availableTrack * (root.flickable.contentY - root.flickable.originY)
                                   / root.scrollRange : 0
-        radius: root.cornerRadius(width)
-        color: Theme.accent
+        radius: root.touch ? width / 2 : root.cornerRadius(width)
+        color: root.touch ? Theme.textMuted : Theme.accent
+
+        states: State {
+            name: "resting"
+            when: root.touch && !root.flickable.moving
+            PropertyChanges {
+                handle.opacity: 0
+            }
+        }
+        transitions: Transition {
+            to: "resting"
+            SequentialAnimation {
+                // Long enough to see where the list came to rest.
+                PauseAnimation {
+                    duration: 500
+                }
+                NumberAnimation {
+                    property: "opacity"
+                    duration: Theme.reducedMotion ? 0 : 200
+                }
+            }
+        }
     }
 
     // One grab for the whole strip: pressing the track jumps the handle under
@@ -80,7 +107,7 @@ Item {
         }
 
         anchors.fill: parent
-        enabled: root.interactive
+        enabled: root.interactive && !root.touch
         hoverEnabled: true
         preventStealing: true
         acceptedButtons: Qt.LeftButton

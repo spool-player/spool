@@ -249,6 +249,10 @@ FocusScope {
                         font.pixelSize: Metrics.bodySizePx - Metrics.scaled(1)
                         onLinkActivated: link => Qt.openUrlExternally(link)
                     }
+
+                    TouchScroll {
+                        view: notesFlickable
+                    }
                 }
             }
 

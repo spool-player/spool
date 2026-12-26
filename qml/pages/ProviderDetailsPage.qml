@@ -551,6 +551,10 @@ FocusScope {
                 }
             }
         }
+
+        TouchScroll {
+            view: flick
+        }
     }
 
     ListScrollBar {

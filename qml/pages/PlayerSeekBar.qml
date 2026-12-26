@@ -64,7 +64,7 @@ Item {
 
     Layout.fillWidth: true
     property bool compact: false
-    Layout.preferredHeight: compact ? dp(32) : dp(76)
+    Layout.preferredHeight: compact ? dp(32) : Math.max(Metrics.touchTargetPx, dp(76))
 
     RowLayout {
         anchors.left: parent.left

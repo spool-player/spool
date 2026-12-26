@@ -506,7 +506,7 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option, co
     }
     m_queue.push_back(job->id);
     notifyChanged();
-    if (guard && !m_opened)
+    if (guard)
         emit announced(
             (waitsForWifi(*job) ? tr("%1 will download on Wi-Fi without a data limit") : tr("Downloading %1"))
                 .arg(labelOf(job->title, job->metadata)));

@@ -669,6 +669,24 @@ AppController::AppController(
     });
     connectSourceSwitching();
     connectPlayProblems();
+    // The player is closed once nothing plays and nothing is to follow. Which
+    // it is shows only when everyone has answered the end of an item.
+    const auto playerClosed
+        = [this] { return !m_player->sessionActive() && !playbackStarting() && !m_playbackTransition; };
+    const auto playerMayHaveClosed = [this, playerClosed] {
+        if (!playerClosed())
+            return;
+        QMetaObject::invokeMethod(
+            this,
+            [this, playerClosed] {
+                if (playerClosed())
+                    m_player->restoreLevels();
+            },
+            Qt::QueuedConnection);
+    };
+    connect(m_player, &PlayerController::sessionActiveChanged, this, playerMayHaveClosed);
+    connect(this, &AppController::playbackStartingChanged, this, playerMayHaveClosed);
+    connect(this, &AppController::playbackTransitionChanged, this, playerMayHaveClosed);
     connect(m_player, &PlayerController::visibleChanged, this, [this]() {
         if (m_player->visible())
             setPlaybackTransition(false);
@@ -835,7 +853,6 @@ void AppController::resetVisibleModels()
     m_catalog->cancelRequests(BrowseScope);
     m_libraryListGeneration.invalidate();
     m_browse->reset();
-    setBusy(false);
     setErrorText({});
 }
 
@@ -922,11 +939,23 @@ void AppController::goHome()
     m_libraryFilterOptionsGeneration.invalidate();
     m_browse->cancelPendingRetries();
     m_catalog->cancelRequests(BrowseScope);
-    setBusy(false);
     if (m_librariesLoading || hasMissingSourceLibraries())
         loadLibraries();
     else
         m_home->refresh(m_libraries.libraries());
+}
+
+void AppController::refreshHome()
+{
+    if (!m_provider->ready())
+        return;
+    m_home->invalidate();
+    loadLibraries();
+}
+
+void AppController::refreshLibrary()
+{
+    beginBrowse(m_browse->rowCount() > 0 ? BrowseLoad::Refresh : BrowseLoad::Reset);
 }
 
 void AppController::openLibrary(int index)
@@ -2525,10 +2554,8 @@ void AppController::loadLibraries(bool retry)
             m_unconfirmedEmptyAccounts = listing.unconfirmedEmptyAccounts;
             const std::vector<LibraryItem> previous = m_libraries.libraries();
             m_libraries.setLibraries(listing.libraries);
-            if (!retry) {
-                setBusy(false);
+            if (!retry)
                 m_librariesLoading = false;
-            }
             if (!retry || listing.complete() || m_libraries.libraries() != previous)
                 m_home->publishLibraries(m_libraries.libraries(), listing.unansweredAccounts());
             if (listing.complete()) {
@@ -2543,7 +2570,6 @@ void AppController::loadLibraries(bool retry)
         [this, retry](const std::exception_ptr& error) {
             if (retry)
                 return;
-            setBusy(false);
             m_librariesLoading = false;
             m_home->setLibrariesLoading(false);
             setErrorText(exceptionMessage(error));
@@ -2619,7 +2645,6 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
     try {
         m_browse->setPage(page, cacheKey, append);
     } catch (const std::exception& error) {
-        setBusy(false);
         const QString message = Diagnostics::userError(QString::fromUtf8(error.what()));
         if (append || !m_browse->failLoad(message))
             showPageErrorToast(message);
@@ -2629,7 +2654,6 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
     // open of this library can skip the refresh while the data is fresh.
     if (!append && page.startIndex == 0 && m_prefetch && m_libraryQueryPlan.localFilters.isEmpty())
         m_prefetch->storePage(cacheKey, page);
-    setBusy(false);
 }
 
 void AppController::beginBrowse(BrowseLoad mode)

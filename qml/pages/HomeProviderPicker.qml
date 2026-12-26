@@ -124,7 +124,7 @@ FocusScope {
         height: panel.height
         radius: panel.radius + Metrics.scaled(2)
         color: "#66000000"
-        visible: panel.visible
+        visible: panel.visible && !panel.sheet
         opacity: panel.opacity
     }
 
@@ -134,6 +134,8 @@ FocusScope {
         width: root.panelWidth
         open: root.visible && root.placementReady
         openHeight: root.panelHeight
+        scroller: list
+        onSheetDismissed: root.dismissed()
         border.color: Theme.borderStrong
         opacity: open ? 1 : 0
 

@@ -15,8 +15,15 @@ Item {
     property int detailLines: 1
     property string iconName: ""
     property bool checked: false
+    // Whether being checked means anything here, for a screen reader.
+    property bool checkable: checked
     property bool section: false
+    // Something that cannot be taken back, set apart from its neighbours.
+    property bool destructive: false
     property bool highlighted: false
+    // The remote's and the mouse's selection. A finger points at nothing
+    // between touches, so it is shown its press instead.
+    property bool selectionShown: highlighted && Metrics.keyboardFocusActive
     property bool actionable: true
     property bool pointerActivationEnabled: true
     property int labelElide: Text.ElideRight
@@ -24,8 +31,9 @@ Item {
     // a dropdown beside its button, where that scale reads as oversized and
     // costs the width the labels need.
     property bool compact: false
-    property int rowHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(detail.length > 0 ? (compact ? 44 : 54) : (compact
-                                                                                                                      ? 36 : 46)))
+    // How high the row is drawn. It grows for a finger and for wrapped text,
+    // whoever asks for how much.
+    property int rowHeight: Metrics.scaled(compact ? (detail.length > 0 ? 44 : 36) : detail.length > 0 ? 54 : 46)
     property int minimumRowHeight: Metrics.touchTargetPx
     property string checkIconName: "done"
     property bool stepperVisible: false
@@ -35,6 +43,16 @@ Item {
     property bool stepperEditable: false
     property bool stepperInvalid: false
 
+    Accessible.role: section ? Accessible.StaticText : Accessible.MenuItem
+    Accessible.name: label
+    Accessible.description: detail
+    Accessible.focusable: !section && actionable
+    Accessible.focused: highlighted
+    Accessible.checkable: !section && checkable
+    Accessible.checked: Accessible.checkable && checked
+    Accessible.onPressAction: if (tap.enabled)
+                                  root.activated()
+
     signal activated
     signal held
     signal hovered
@@ -42,10 +60,9 @@ Item {
     signal increaseRequested
     signal stepperAccepted(string text)
 
+    readonly property real textHeight: detailLines > 1 ? textColumn.implicitHeight + Metrics.scaled(20) : 0
     readonly property real baseRowHeight: section ? Metrics.scaled(34) : Math.max(minimumRowHeight, rowHeight,
-                                                                                  detailLines > 1
-                                                                                  ? textColumn.implicitHeight
-                                                                                    + Metrics.scaled(20) : 0)
+                                                                                  textHeight)
     readonly property real stepperButtonWidth: Math.max(minimumRowHeight, Metrics.scaled(root.compact ? 34 : 44))
     readonly property real stepperControlHeight: stepperButtonWidth
     readonly property real stepperPillHeight: Math.max(minimumRowHeight - Metrics.scaled(8), Metrics.scaled(compact ? 26 :
@@ -67,7 +84,7 @@ Item {
     width: parent ? parent.width : Metrics.scaled(320)
     // Keep padding inside each delegate: adjacent rows share an edge, not a
     // dead strip. Explicit row heights must still respect the touch minimum.
-    height: stepperStacked ? baseRowHeight + stepperControlHeight + Metrics.scaled(4) : baseRowHeight
+    implicitHeight: stepperStacked ? baseRowHeight + stepperControlHeight + Metrics.scaled(4) : baseRowHeight
 
     AppText {
         anchors.left: parent.left
@@ -83,6 +100,15 @@ Item {
     }
 
     Rectangle {
+        objectName: "menuRowSeparator"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 1
+        visible: root.destructive
+        color: Theme.border
+    }
+
+    Rectangle {
         id: rowBackground
         objectName: "menuRowBackground"
         anchors.fill: parent
@@ -90,8 +116,9 @@ Item {
         anchors.bottomMargin: Metrics.scaled(1)
         visible: !root.section
         radius: Theme.radiusSmall
-        color: root.highlighted ? Theme.focusedFill : hover.hovered && root.actionable ? Theme.bgHover : "transparent"
-        border.width: root.highlighted ? Theme.hoverBorderWidth : 0
+        color: root.selectionShown ? Theme.focusedFill : (hover.hovered && root.actionable) || tap.showPressed
+                                     ? Theme.bgHover : "transparent"
+        border.width: root.selectionShown ? Theme.hoverBorderWidth : 0
         border.color: Theme.accent
         antialiasing: true
     }
@@ -118,7 +145,9 @@ Item {
                 Layout.preferredHeight: width
                 name: root.iconName
                 iconSize: Metrics.scaled(root.compact ? 18 : 22)
-                iconColor: root.highlighted ? Theme.accent : root.actionable ? Theme.textSecondary : Theme.textMuted
+                iconColor: root.destructive ? Theme.errorText : root.selectionShown ? Theme.accent : root.actionable
+                                                                                      ? Theme.textSecondary :
+                                                                                        Theme.textMuted
             }
 
             ColumnLayout {
@@ -130,9 +159,10 @@ Item {
                     id: rowLabel
                     Layout.fillWidth: true
                     text: root.label
-                    color: root.actionable || root.highlighted ? Theme.textPrimary : Theme.textSecondary
+                    color: root.destructive ? Theme.errorText : root.actionable || root.highlighted ? Theme.textPrimary :
+                                                                                                      Theme.textSecondary
                     font.pixelSize: root.compact ? Metrics.metaSizePx + 2 : Metrics.bodySizePx + Metrics.scaled(2)
-                    font.weight: root.highlighted ? Font.DemiBold : Font.Medium
+                    font.weight: root.selectionShown ? Font.DemiBold : Font.Medium
                     maximumLineCount: 1
                     elide: root.labelElide
                 }
@@ -181,7 +211,8 @@ Item {
                     width: parent.width - Metrics.scaled(4)
                     height: root.stepperPillHeight
                     radius: Theme.radiusSmall
-                    color: minusHover.hovered && root.stepperEnabled ? Theme.bgHover : Theme.bgPanel
+                    color: (minusHover.hovered || minusTap.showPressed) && root.stepperEnabled ? Theme.bgHover :
+                                                                                                 Theme.bgPanel
                     border.width: Theme.hoverBorderWidth
                     border.color: root.stepperEnabled ? Theme.borderStrong : Theme.border
                 }
@@ -193,10 +224,10 @@ Item {
                     font.pixelSize: root.compact ? Metrics.bodySizePx : Metrics.titleSizePx
                     font.weight: Font.DemiBold
                 }
-                TapHandler {
+                TouchTapHandler {
+                    id: minusTap
                     enabled: root.stepperEnabled
-                    gesturePolicy: TapHandler.DragThreshold
-                    onTapped: root.decreaseRequested()
+                    onActivated: root.decreaseRequested()
                 }
                 HoverHandler {
                     id: minusHover
@@ -287,7 +318,8 @@ Item {
                     width: parent.width - Metrics.scaled(4)
                     height: root.stepperPillHeight
                     radius: Theme.radiusSmall
-                    color: plusHover.hovered && root.stepperEnabled ? Theme.bgHover : Theme.bgPanel
+                    color: (plusHover.hovered || plusTap.showPressed) && root.stepperEnabled ? Theme.bgHover :
+                                                                                               Theme.bgPanel
                     border.width: Theme.hoverBorderWidth
                     border.color: root.stepperEnabled ? Theme.borderStrong : Theme.border
                 }
@@ -299,10 +331,10 @@ Item {
                     font.pixelSize: root.compact ? Metrics.bodySizePx : Metrics.titleSizePx
                     font.weight: Font.DemiBold
                 }
-                TapHandler {
+                TouchTapHandler {
+                    id: plusTap
                     enabled: root.stepperEnabled
-                    gesturePolicy: TapHandler.DragThreshold
-                    onTapped: root.increaseRequested()
+                    onActivated: root.increaseRequested()
                 }
                 HoverHandler {
                     id: plusHover
@@ -314,14 +346,19 @@ Item {
 
     HoverHandler {
         id: hover
-        enabled: root.actionable && !root.section
+        // Qt hovers whatever a finger lands on, which would leave the row
+        // selected after the finger has scrolled away.
+        enabled: root.actionable && !root.section && Metrics.keyboardFocusActive
         onHoveredChanged: if (hovered)
                               root.hovered()
     }
-    TapHandler {
+    TouchTapHandler {
+        id: tap
         enabled: root.pointerActivationEnabled && root.actionable && !root.section && !root.stepperVisible
-        gesturePolicy: TapHandler.DragThreshold
-        onTapped: root.activated()
-        onLongPressed: root.held()
+        onActivated: root.activated()
+        longPressThreshold: Metrics.longPressSeconds
+        // A finger that stopped a coasting list holds nothing yet.
+        onLongPressed: if (!scrolling)
+                           root.held()
     }
 }

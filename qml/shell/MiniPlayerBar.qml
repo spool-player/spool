@@ -29,7 +29,10 @@ FocusScope {
     signal moveFocusRequested(int key)
     signal contentRequested
 
-    readonly property bool localAudio: player.visible && player.mediaKind === "audio"
+    // Between two tracks there is no player to ask, only the next in the queue.
+    readonly property bool localAudio: player.visible ? player.mediaKind === "audio" : playbackTransition && ["Audio",
+                                                                                                              "AudioBook"].includes(
+                                                            localItem.itemType)
     readonly property bool canMinimize: !isTV && browsing && localAudio
     readonly property bool playerExpanded: player.visible && !(localMinimized && localAudio && !isTV)
     readonly property var snapshot: remote.state

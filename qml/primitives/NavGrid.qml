@@ -10,6 +10,11 @@ GridView {
 
     // Shrinking the model must not leave the view a stale pending row.
     PendingRowGuard {}
+    property bool pullable: false
+    TouchScroll {
+        view: root
+        pullable: root.pullable
+    }
 
     signal edgeUp
     signal accepted(int index)
@@ -59,6 +64,29 @@ GridView {
 
     function columnCount() {
         return Math.max(1, Math.floor(width / Math.max(1, cellWidth || fallbackColumns)))
+    }
+
+    // The cell a change of shape keeps at the top. Folding and unfolding puts
+    // a different cell first in the row each time, so until the view is
+    // scrolled the answer stays the one from before the first change.
+    property int heldAnchorIndex: -1
+    property real heldAnchorY: 0
+
+    function shapeAnchor() {
+        return heldAnchorIndex >= 0 && Math.abs(contentY - originY - heldAnchorY) < 1 ? heldAnchorIndex : topLeftVisibleIndex(
+                                                                                            )
+    }
+
+    function restoreShapeAnchor(index) {
+        forceLayout()
+        const anchor = count > 0 ? Math.max(0, Math.min(index, count - 1)) : -1
+        if (anchor === 0)
+            positionViewAtBeginning()
+        else if (anchor > 0)
+            positionViewAtIndex(anchor, GridView.Beginning)
+        heldAnchorIndex = anchor
+        // From the origin, which a view moves as it lays out other columns.
+        heldAnchorY = contentY - originY
     }
 
     function topLeftVisibleIndex() {

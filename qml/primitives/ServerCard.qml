@@ -33,8 +33,8 @@ FocusScope {
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusMedium
-        color: root.focused ? Theme.accentPanel : hover.hovered && Metrics.pointerActive ? Theme.bgHover :
-                                                                                           Theme.bgRaised
+        color: root.focused ? Theme.accentPanel : (hover.hovered && Metrics.pointerActive) || tap.showPressed
+                              ? Theme.bgHover : Theme.bgRaised
 
         border.width: root.focused ? Theme.focusBorderWidth : 1
         border.color: root.focused ? Theme.accent : Theme.border
@@ -110,8 +110,9 @@ FocusScope {
         seed: root.providerId
         Accessible.ignored: true
     }
-    TapHandler {
-        onTapped: root.accepted()
+    TouchTapHandler {
+        id: tap
+        onActivated: root.accepted()
     }
 
     HoverHandler {
