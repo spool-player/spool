@@ -62,7 +62,7 @@ void turn(int milliseconds = 100)
     QTimer::singleShot(milliseconds, &loop, &QEventLoop::quit);
     loop.exec();
 }
-bool finish(QProcess& process, int milliseconds)
+bool finish(QProcess& process, int milliseconds, const std::function<void()>& onTimeout = {})
 {
     if (process.state() == QProcess::NotRunning)
         return true;
@@ -75,6 +75,8 @@ bool finish(QProcess& process, int milliseconds)
     deadline.start(milliseconds);
     loop.exec(); // The loopback server must keep servicing I/O while spoolet waits.
     if (process.state() != QProcess::NotRunning) {
+        if (onTimeout)
+            onTimeout();
         process.kill();
         process.waitForFinished(5000);
         return false;
@@ -1250,7 +1252,7 @@ public:
             if (!finish(app, AwaitTimeoutMs))
                 return;
         }
-        if (app.exitStatus() != QProcess::CrashExit)
+        if (killedOnTimeout || app.exitStatus() != QProcess::CrashExit)
             return;
         // A journey that already failed keeps its own reason.
         if (std::uncaught_exceptions() > 0)
@@ -1268,8 +1270,29 @@ public:
                 return playback["loaded"].toBool() && playback["ready"].toBool();
             },
             "the film to quit from did not play");
+        const QString logPath = QFileInfo(screenshotPath).dir().filePath("app.stderr.log");
+        const auto offset = QFileInfo(logPath).size();
         app.terminate();
-        require(finish(app, AwaitTimeoutMs), "built Spool did not quit during playback");
+        if (!finish(app, AwaitTimeoutMs,
+                [this] { std::cerr << "app-journey-stack: " << blockedProcessSample().toStdString() << '\n'; })) {
+            killedOnTimeout = true;
+            // Print only known milestones, never a line of the application log.
+            QFile log(logPath);
+            const char *last = "no close request seen";
+            if (log.open(QIODevice::ReadOnly) && log.seek(offset)) {
+                while (!log.atEnd()) {
+                    const auto line = log.readLine();
+                    for (const char *step :
+                        { "window close requested", "app: shutdown requested", "player: unloaded an mpv core",
+                            "player: calling mpv_terminate_destroy", "player: mpv_terminate_destroy returned",
+                            "aboutToQuit: stopping controllers", "aboutToQuit: clearing QML source",
+                            "aboutToQuit: QML source cleared", "app.exec returned" })
+                        if (line.contains(step))
+                            last = step;
+                }
+            }
+            throw std::runtime_error(std::string("built Spool did not quit during playback, last step: ") + last);
+        }
         if (app.exitStatus() == QProcess::CrashExit)
             propagateAppCrash();
         // Also not zero when an mpv core hung and was left behind.
@@ -1287,6 +1310,7 @@ public:
         const QString& executable, const QString& origin, const QString& deviceKind, const QStringList& media = {})
     {
         if (deviceKind.isEmpty()) {
+            environment.insert("QT_FORCE_STDERR_LOGGING", "1");
             app.setProcessEnvironment(environment);
             const auto privateLog = [&](const char *name) {
                 const QString path = QFileInfo(screenshotPath).dir().filePath(QString::fromLatin1(name));
@@ -2423,6 +2447,7 @@ private:
     QString screenshotPath;
     QString ocr;
     const QString *phase = nullptr;
+    bool killedOnTimeout = false;
     QJsonObject capturedState;
     struct {
         int inputs = 0;
