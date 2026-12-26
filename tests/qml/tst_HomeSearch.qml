@@ -83,7 +83,9 @@ TestCase {
         HomeSearchFixture.restored = true
         const page = openPage("Home")
         verify(waitForPolish(page.Window.window))
-        verify(findItem(page, item => item.visible && String(item.text).includes("No libraries")))
+        const notice = findItem(page, item => item.visible && String(item.text).includes("No libraries"))
+        verify(notice)
+        compare(notice.font.pixelSize, Metrics.bodySizePx)
         page.shell = shellFixture
         page.focusInitial()
         tryVerify(() => page.headerAction && page.headerAction.activeFocus)

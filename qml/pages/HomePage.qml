@@ -21,10 +21,8 @@ FocusScope {
     readonly property bool initialLoading: pendingContent && !hasHomeContent && !hasRetry
     readonly property var homeRows: buildSections()
     readonly property bool hasRetry: homeRows.retryAccounts.size > 0
-    readonly property string emptyText: Providers.hasAccounts && !pendingContent && !hasHomeContent &&
-                                        !hasHiddenLibraries && !hasRetry && !LiveTv.onNow.count ? qsTr(
-                                                                                                      "No libraries available. Check library access on your server or add a source in Accounts.") :
-                                                                                                  ""
+    readonly property bool noLibraries: Providers.hasAccounts && !pendingContent && !hasHomeContent &&
+                                        !hasHiddenLibraries && !hasRetry && !LiveTv.onNow.count
     readonly property string connectionWarning: (Providers.accounts || []).filter(account => {
         return account.enabled && (account.needsSignIn || (!pendingContent && account.connectionState === "failed" &&
                                                            !homeRows.retryAccounts.has(account.id)))
@@ -364,12 +362,13 @@ FocusScope {
         }
         RowLayout {
             Layout.fillWidth: true
-            visible: notice.text.length > 0
+            visible: root.connectionWarning.length > 0 || root.noLibraries
             spacing: Metrics.gapPx
             SecondaryText {
-                id: notice
                 Layout.fillWidth: true
-                text: root.connectionWarning || root.emptyText
+                text: root.connectionWarning || qsTr(
+                          "No libraries available. Check library access on your server or add a source in Accounts.")
+                font.pixelSize: Metrics.bodySizePx
                 color: root.connectionWarning ? Theme.errorText : Theme.textSecondary
                 wrapMode: Text.WordWrap
             }
