@@ -299,6 +299,30 @@ void testPersistence()
     database.saveSetting(key, saved);
     const QStringList all = savedIds();
     {
+        DatabaseManager other;
+        require(other.initialize(databasePath), "the second window opens the same queue");
+        PlayQueueController editor(nullptr), idle(nullptr);
+        editor.setPersistenceDatabase(&other);
+        idle.setPersistenceDatabase(&database);
+        require(stored() == saved, "the shared queue is committed before either window opens");
+        QCoro::waitFor(editor.restorePersistedQueue(resolve));
+        QCoro::waitFor(idle.restorePersistedQueue(resolve));
+        const auto removed = [&](const QString& id) { return id == entries[1].id; };
+        require(stored() == saved, "both windows finish restoring before the edit");
+        require(editor.removeItem(0), "the first window removes one occurrence");
+        editor.flushPersistence();
+        const auto latest = QCoro::waitFor(other.loadSettingAsync(key));
+        idle.forgetItems([](const QString&) { return false; });
+        require(stored() == latest, "an unrelated removal cannot replace a newer queue");
+        require(idle.forgetItems(removed) && idle.count() == 3, "the idle window drops the revoked row locally");
+        require(!idle.forgetItems(removed), "the repeated ownership notice changes nothing");
+        idle.flushPersistence();
+        require(savedIds() == QStringList { "duplicate-a", "" }, "revocation prunes the other window's latest queue");
+        require(idle.removeItem(2), "the second window now makes its own edit");
+        idle.forgetItems(removed);
+        require(savedIds() == QStringList { "entry-a", "duplicate-a" }, "an unsaved edit survives revocation");
+    }
+    {
         PlayQueueController clearing(nullptr);
         bool recovered = false;
         waitingQueue(clearing, recovered);

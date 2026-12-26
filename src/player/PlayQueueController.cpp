@@ -488,8 +488,10 @@ bool PlayQueueController::rebuildWaitingQueue(const std::function<bool(const QSt
               { QStringLiteral("currentIndex"), current >= 0 ? m_waiting->rows[static_cast<size_t>(current)] : 0 },
               { QStringLiteral("order"), order }, { QStringLiteral("shuffled"), m_shuffled },
               { QStringLiteral("repeatMode"), m_repeatMode } };
-    m_persistenceDirty = true;
-    m_saveTimer.start();
+    if (!m_suppressPersistenceSave) {
+        m_persistenceDirty = true;
+        m_saveTimer.start();
+    }
     return true;
 }
 
@@ -546,26 +548,29 @@ bool PlayQueueController::forgetItems(const std::function<bool(const QString&)>&
         return m_waiting ? m_waiting->saved.value(QStringLiteral("items")).toArray().size() : qsizetype(count());
     };
     const qsizetype before = rows();
-    // A restore that read the queue before this must not bring the items back.
-    ++m_persistenceGeneration;
-    if (m_deferredRestorePending)
-        m_deferredRestoreGeneration = m_persistenceGeneration;
-    // A group or native playlist can own the model while the saved queue lives only on disk.
-    const bool known = m_localQueue && m_persistenceEnabled && (m_waiting || !m_entries.empty());
-    if (!known && m_database)
+    // Commit our own edits first. Another window may have replaced the
+    // queue since we read it, so prune only what is on disk now.
+    flushPersistence();
+    if (m_database)
         m_database->updateSetting(QString::fromLatin1(kQueueStateKey),
             [owned](const QString& payload) { return pruneSavedQueue(payload, owned); });
+
+    // These model notifications, including Repeat, are not edits to save.
+    ++m_persistenceGeneration;
+    m_suppressPersistenceSave = true;
     for (int row = count() - 1; row >= 0; --row) {
         if (owned(m_entries[static_cast<size_t>(row)].id))
             removeItem(row);
     }
-    if (known) {
-        if (m_waiting)
-            rebuildWaitingQueue(owned);
-        m_persistenceDirty = true;
-        flushPersistence();
-    }
-    return rows() != before;
+    if (m_waiting)
+        rebuildWaitingQueue(owned);
+    const bool changed = rows() != before;
+    if (changed)
+        setRepeatMode(QStringLiteral("RepeatNone"));
+    m_suppressPersistenceSave = false;
+    if (m_deferredRestorePending)
+        m_deferredRestoreGeneration = m_persistenceGeneration;
+    return changed;
 }
 
 void PlayQueueController::clearDeferredRestore()

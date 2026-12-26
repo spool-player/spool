@@ -988,8 +988,7 @@ void AppController::followAccount(const AccountTransition& change)
     }
     if (change.data == AccountData::Forget) {
         m_itemState->forgetAccount(id);
-        if (m_playQueue->forgetItems(owned))
-            m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
+        m_playQueue->forgetItems(owned);
     } else {
         m_itemState->hideAccount(id);
         // A group's rows are saved nowhere, so they stay for as long as it does.
