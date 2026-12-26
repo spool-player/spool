@@ -408,7 +408,7 @@ TestCase {
         const page = shell.activePage
         Search.search("Pilot")
         tryVerify(() => !Search.busy && Search.movieResults.count === 3 && Search.episodeResults.count === 80)
-        verify(waitForRendering(page))
+        verify(waitForPolish(page.Window.window))
         keyClick(Qt.Key_Down)
         tryVerify(() => page.results && page.results.activeFocus)
         keyClick(Qt.Key_Down)

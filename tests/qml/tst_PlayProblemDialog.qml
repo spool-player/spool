@@ -487,7 +487,7 @@ TestCase {
         press()
         compare(called("other"), [""], "a later press plays the other copy")
         tryVerify(() => dialog() === null)
-        waitForRendering(host)
+        verify(waitForPolish(host.Window.window))
         const line = control(page, "detailPlayProblem")
         verify(line.visible)
         compare(control(line, "issueText:streaming_server_required").text,
