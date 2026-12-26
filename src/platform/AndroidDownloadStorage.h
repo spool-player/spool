@@ -1,10 +1,11 @@
 #pragma once
 
+#include <QHash>
 #include <QObject>
+#include <QStringList>
 #include <QUrl>
 
 #include <memory>
-#include <optional>
 
 namespace Spool {
 
@@ -21,8 +22,9 @@ public:
     static QUrl createFile(const QUrl& tree, const QString& name);
     // The returned URI can differ from the original. Close the file before renaming.
     static QUrl renameFile(const QUrl& document, const QString& name);
-    // No result when the folder is inaccessible, an empty URL when the name is absent.
-    static std::optional<QUrl> findFile(const QUrl& tree, const QString& name);
+    // Lists the folder once. A name that is absent has an empty URL, one the
+    // folder could not be read for has no entry.
+    static QHash<QString, QUrl> findFiles(const QUrl& tree, const QStringList& names);
     static bool removeFile(const QUrl& document);
 
 signals:

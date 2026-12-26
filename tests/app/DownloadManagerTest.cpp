@@ -1272,6 +1272,97 @@ export function createSource(config, sourceHost) {
             require(legacy.jobs().size() == 1 && legacy.statusFor(multiEp1).value("id").toString() == legacyJobId,
                 "downloading from that row joins the old download instead of fetching the file again");
         }
+        // A crash after rename leaves the final display name and the old part URI
+        // in the ledger. Neither the tree nor the document ID is a filesystem path.
+        {
+            const QString ledger = root.filePath("published-document");
+            require(QDir().mkpath(ledger), "published document ledger directory");
+            const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            const QString tree = QStringLiteral("content://fixture/tree/usb");
+            const QString part = tree + QStringLiteral("/document/part");
+            const QJsonObject job { { "id", id }, { "itemId", movie }, { "destination", tree }, { "path", "Film.mp4" },
+                { "temporary", part }, { "state", "downloading" }, { "total", "2048" },
+                { "metadata", QJsonObject { { "container", "mp4" } } } };
+            QJsonArray jobs { job };
+            for (const auto& state : { "downloading", "queued", "paused" }) {
+                auto other = job;
+                other["id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                other["itemId"] = movie + state;
+                other["state"] = state;
+                other["path"] = QString(state) + ".mp4";
+                other["temporary"] = part + state;
+                jobs.append(other);
+            }
+            const auto path = QDir(ledger).filePath("downloads.json");
+            QFile list(path);
+            require(list.open(QIODevice::WriteOnly)
+                    && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()) > 0,
+                "interrupted publication writes");
+            list.close();
+            const auto saved = [&] {
+                return QJsonDocument::fromJson(readFile(path)).object().value("jobs").toArray().first().toObject();
+            };
+            const auto intact = [&](DownloadManager& manager) {
+                return manager.statusFor(movie + "downloading").value("state") == "queued"
+                    && manager.statusFor(movie + "queued").value("state") == "queued"
+                    && manager.statusFor(movie + "paused").value("state") == "paused";
+            };
+            static int listings = 0;
+            {
+                DownloadManager detached(&hub, ledger, nullptr, nullptr, [](const QUrl&, const QStringList&) {
+                    ++listings;
+                    return QHash<QString, QUrl>();
+                });
+                require(intact(detached) && detached.statusFor(movie).value("state") == "queued"
+                        && saved().value("temporary") == part && saved().value("path") == "Film.mp4",
+                    "an unavailable folder preserves unfinished downloads and both names");
+                require(listings == 1, "one folder is listed once for all its downloads");
+                // Its turn comes while the folder is still away.
+                waitUntil([&] { return detached.statusFor(movie).value("state") == "failed"; },
+                    "a transfer without its folder fails");
+                require(listings > 1 && saved().value("temporary") == part && saved().value("path") == "Film.mp4",
+                    "a transfer without its folder keeps the part and both names");
+            }
+            require(list.open(QIODevice::WriteOnly)
+                    && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()) > 0,
+                "interrupted publication writes again");
+            list.close();
+            {
+                // The folder comes back between the start and the transfer.
+                static bool back = false;
+                DownloadManager late(&hub, ledger, nullptr, nullptr, [](const QUrl&, const QStringList& names) {
+                    QHash<QString, QUrl> files;
+                    if (back) {
+                        for (const auto& name : names)
+                            files.insert(name, QUrl("content://fixture/tree/usb/document/" + name));
+                    }
+                    return files;
+                });
+                back = true;
+                waitUntil([&] { return late.statusFor(movie).value("state") == "complete"; },
+                    "a published file found before its transfer finishes the download");
+                require(saved().value("temporary").toString().isEmpty(), "the found file is saved");
+            }
+            require(list.open(QIODevice::WriteOnly)
+                    && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", jobs } }).toJson()) > 0,
+                "interrupted publication writes once more");
+            list.close();
+            DownloadManager restarted(&hub, ledger, nullptr, nullptr, [](const QUrl& folder, const QStringList& names) {
+                require(folder == QUrl("content://fixture/tree/usb"), "publication uses the original tree");
+                QHash<QString, QUrl> files;
+                for (const auto& name : names)
+                    files.insert(
+                        name, name == "Film.mp4" ? QUrl("content://fixture/tree/usb/document/opaque") : QUrl());
+                return files;
+            });
+            require(intact(restarted), "running and queued downloads can resume and paused downloads stay paused");
+            const auto files = restarted.libraryFiles();
+            require(restarted.statusFor(movie).value("state") == "complete" && files.size() == 1
+                    && files.first().toMap().value("path") == "content://fixture/tree/usb/document/opaque"
+                    && saved().value("path").toString() == files.first().toMap().value("path").toString()
+                    && saved().value("temporary").toString().isEmpty(),
+                "a restart publishes the provider's actual document URI without downloading again");
+        }
         const QString removedItem = hub.scoped(account, "picker-account-removed");
         const qsizetype beforeAccountRemoval = pickers.size();
         downloads.start(removedItem, hub.downloadOptions(removedItem).front().toMap());
@@ -1465,46 +1556,6 @@ export function createSource(config, sourceHost) {
         missing.remove(id);
         require(missing.jobs().isEmpty() && missing.statusFor("missing").isEmpty(),
             "removing a missing Android document frees its download slot");
-    }
-    // A crash after rename leaves the final display name and the old part URI
-    // in the ledger. Neither the tree nor the document ID is a filesystem path.
-    {
-        const QString ledger = root.filePath("published-document");
-        require(QDir().mkpath(ledger), "published document ledger directory");
-        const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        const QString tree = QStringLiteral("content://fixture/tree/usb");
-        const QString part = tree + QStringLiteral("/document/part");
-        const QJsonObject job { { "id", id }, { "itemId", movie }, { "destination", tree }, { "path", "Film.mp4" },
-            { "temporary", part }, { "state", "downloading" }, { "total", "2048" } };
-        const auto path = QDir(ledger).filePath("downloads.json");
-        QFile list(path);
-        require(list.open(QIODevice::WriteOnly)
-                && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { job } } }).toJson())
-                    > 0,
-            "interrupted publication writes");
-        list.close();
-        const auto saved = [&] {
-            return QJsonDocument::fromJson(readFile(path)).object().value("jobs").toArray().first().toObject();
-        };
-        {
-            DownloadManager detached(&hub, ledger, nullptr, nullptr,
-                [](const QUrl&, const QString&) -> std::optional<QUrl> { return std::nullopt; });
-            require(detached.jobs().first().toMap().value("state") == "failed" && saved().value("temporary") == part
-                    && saved().value("path") == "Film.mp4",
-                "an unavailable folder preserves both names and blocks an automatic restart");
-        }
-        DownloadManager restarted(
-            &hub, ledger, nullptr, nullptr, [](const QUrl& folder, const QString& name) -> std::optional<QUrl> {
-                require(folder == QUrl("content://fixture/tree/usb") && name == "Film.mp4",
-                    "publication is checked by display name in the original tree");
-                return QUrl("content://fixture/tree/usb/document/opaque");
-            });
-        const auto files = restarted.libraryFiles();
-        require(restarted.statusFor(movie).value("state") == "complete" && files.size() == 1
-                && files.first().toMap().value("path") == "content://fixture/tree/usb/document/opaque"
-                && saved().value("path").toString() == files.first().toMap().value("path").toString()
-                && saved().value("temporary").toString().isEmpty(),
-            "a restart publishes the provider's actual document URI without downloading again");
     }
     return 0;
 }
