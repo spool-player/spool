@@ -236,8 +236,16 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
             result.audioLabels.push_back(label);
             result.audioIds.push_back(id);
             appendTrackPreference(result.audioPreferences, track, false);
-            if (nodeFlag(mapValue(track, "selected")))
+            if (nodeFlag(mapValue(track, "selected"))) {
                 result.selectedAudioIndex = result.audioIds.size() - 1;
+                // mpv exposes its decoded tags, including its album fallback.
+                if (const auto *gain = mapValue(track, "replaygain-track-gain")) {
+                    result.replayGain.trackGainDb = nodeDouble(gain);
+                    result.replayGain.trackPeak = nodeDouble(mapValue(track, "replaygain-track-peak"));
+                    result.replayGain.albumGainDb = nodeDouble(mapValue(track, "replaygain-album-gain"));
+                    result.replayGain.albumPeak = nodeDouble(mapValue(track, "replaygain-album-peak"));
+                }
+            }
         }
     }
     result.markedSubtitles += forcedSubtitles;

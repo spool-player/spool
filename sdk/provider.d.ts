@@ -310,6 +310,11 @@ export interface PlaybackContext {
 export interface Resolved {
     url: string; headers?: Record<string, string>; variantId: string; playSessionId?: string;
     playMethod?: 'DirectPlay' | 'DirectStream' | 'Transcode'; container?: string;
+    /** Music gains in dB to reach the server reference (default -18 LUFS).
+     * Peaks are linear, 1.0 is full scale. Omit unknown values. Spool uses
+     * these for audio items when volume levelling is enabled. */
+    loudness?: { trackGainDb?: number; albumGainDb?: number; trackPeak?: number;
+                 albumPeak?: number; referenceLufs?: number };
     /** Source ticks represented by the normalized media stream's time-pos zero; omitted means zero.
      * Playback positions, reporting and segments remain in source coordinates.
      */

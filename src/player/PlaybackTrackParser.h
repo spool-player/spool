@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../media/SeriesTrackPreferences.h"
+#include "../media/MediaTypes.h"
 
 #include <QList>
 #include <QStringList>
@@ -22,6 +22,7 @@ struct ParsedPlaybackTracks {
     QList<int> audioIds;
     QList<SeriesTrackPreference> audioPreferences;
     int selectedAudioIndex = -1;
+    Loudness replayGain;
     // A moving picture: neither a cover nor a still image.
     bool hasVideo = false;
 };

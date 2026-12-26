@@ -188,6 +188,10 @@ void audioFiltersAreAnOptInPlaybackSetting()
 
 void audioOutputChoicesMatchPlatform()
 {
+    const SettingSpec& levelling = requiredSpec(QStringLiteral("playback/volumeLevelling"));
+    require(levelling.type == SettingType::Toggle && levelling.persisted && settingDefaultValue(levelling).toBool()
+            && levelling.platform == SettingPlatform::All,
+        QStringLiteral("music levelling defaults on for every PCM output"));
     const SettingSpec& audioOutput = requiredSpec(QStringLiteral("settings/audioOutputMode"));
 #ifdef SPOOL_WEBOS
     const QStringList expectedChoices { QStringLiteral("pulse"), QStringLiteral("alsa"),
