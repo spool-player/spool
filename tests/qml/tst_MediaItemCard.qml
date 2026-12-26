@@ -716,7 +716,7 @@ TestCase {
         compare(findByObjectName(liveCard, "mediaCardProgressBar").visible, false)
 
         const libraryRow = createTemporaryObject(libraryMediaRowComponent, testCase)
-        waitForRendering(libraryRow)
+        verify(waitForPolish(libraryRow.Window.window))
         const libraryBadge = findByObjectName(libraryRow, "mediaCardStateBadge")
         const libraryBar = findByObjectName(libraryRow, "mediaCardProgressBar")
         verify(libraryBadge !== null && libraryBar !== null)
@@ -724,7 +724,7 @@ TestCase {
         compare(libraryBar.visible, false, "library card never shows bar")
 
         const personRow = createTemporaryObject(personMediaRowComponent, testCase)
-        waitForRendering(personRow)
+        verify(waitForPolish(personRow.Window.window))
         const personBadge = findByObjectName(personRow, "mediaCardStateBadge")
         const personBar = findByObjectName(personRow, "mediaCardProgressBar")
         verify(personBadge !== null && personBar !== null)
@@ -749,7 +749,7 @@ TestCase {
                                                            "played": true
                                                        }
                                                    })
-                waitForRendering(card)
+                verify(waitForPolish(card.Window.window))
                 const sourceBadge = findByObjectName(card, "mediaCardSourceBadge")
                 const stateBadge = findByObjectName(card, "mediaCardStateBadge")
                 verify(sourceBadge !== null && stateBadge !== null)
@@ -809,7 +809,7 @@ TestCase {
                                                    "downloadMark": "done",
                                                    "item": data.item
                                                })
-            waitForRendering(card)
+            verify(waitForPolish(card.Window.window))
             const source = findByObjectName(card, "mediaCardSourceBadge")
             const badge = findByObjectName(card, "mediaCardStateBadge")
             const label = findByObjectName(card, "mediaCardStateLabel")
@@ -929,7 +929,7 @@ TestCase {
     function test_livePlayedUpdateWithoutRecreatingDelegate() {
         const list = createTemporaryObject(dynamicListComponent, testCase)
         verify(list !== null)
-        waitForRendering(list)
+        verify(waitForPolish(list.Window.window))
         const delegate = list.itemAtIndex(0)
         verify(delegate !== null)
         const badge = findByObjectName(delegate, "mediaCardStateBadge")
@@ -1093,7 +1093,7 @@ TestCase {
                                                      "played": false
                                                  }
                                              })
-        waitForRendering(narrow)
+        verify(waitForPolish(narrow.Window.window))
         const sourceBadge = findByObjectName(narrow, "mediaCardSourceBadge")
         const stateBadge = findByObjectName(narrow, "mediaCardStateBadge")
         verify(stateBadge.visible)
@@ -1129,7 +1129,7 @@ TestCase {
 
         // Live model update switches a series delegate between count and tick without recreation.
         const list = createTemporaryObject(dynamicListComponent, testCase)
-        waitForRendering(list)
+        verify(waitForPolish(list.Window.window))
         const delegate = list.itemAtIndex(0)
         const badge = findByObjectName(delegate, "mediaCardStateBadge")
         const label = findByObjectName(delegate, "mediaCardStateLabel")
