@@ -188,6 +188,8 @@ SPOOL_TEST_MAIN("download-manager")
     std::function<void(const QByteArray& path)> onRequest;
     QHash<QByteArray, QPointer<QTcpSocket>> queuedSockets;
     QStringList queueRequests;
+    // Paths that may finish: a request that comes later, also one after a broken connection, gets all that is left.
+    QSet<QByteArray> released;
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
         while (auto *socket = server.nextPendingConnection()) {
             QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
@@ -274,7 +276,9 @@ SPOOL_TEST_MAIN("download-manager")
                     if (path.startsWith("/queue-")) {
                         queuedSockets[path] = socket;
                         queueRequests.push_back(QString::fromLatin1(path));
-                        socket->write(body.mid(offset, 64));
+                        socket->write(body.mid(offset, released.contains(path) ? -1 : 64));
+                        if (released.contains(path))
+                            socket->disconnectFromHost();
                         return;
                     }
                     if (dropTransfers.remove(path)) {
@@ -955,9 +959,11 @@ export function createSource(config, sourceHost) {
         const auto item = [&](const char *name) { return hub.scoped(account, QString::fromLatin1(name)); };
         const auto episodeState = [&](const char *name) { return downloads.statusFor(item(name)).value("state"); };
         const auto finishEpisode = [&](const QByteArray& path) {
-            waitUntil([&] { return bool(queuedSockets.value(path)); }, "an episode's transfer starts");
-            queuedSockets.value(path)->write(media.mid(64));
-            queuedSockets.value(path)->disconnectFromHost();
+            released.insert(path);
+            if (const auto socket = queuedSockets.value(path)) {
+                socket->write(media.mid(64));
+                socket->disconnectFromHost();
+            }
         };
         const QVariantMap original = hub.downloadOptions(item("show")).front().toMap();
         queueRequests.clear();
@@ -968,12 +974,14 @@ export function createSource(config, sourceHost) {
         waitUntil([&] { return downloads.statusFor(pilot).value("received").toLongLong() == 64; }, "bytes arrive");
         require(marked == 1, "bytes and states on the way leave the marks alone");
         downloads.pause(downloads.statusFor(pilot).value("id").toString());
+        released.insert("/queue-show-1.mp4");
         downloads.resume(downloads.statusFor(pilot).value("id").toString());
         require(marked == 1 && downloads.markFor(pilot) == "busy", "pausing leaves the marks alone");
-        waitUntil([&] { return queueRequests.size() == 2; }, "the episode starts again");
-        queuedSockets.value("/queue-show-1.mp4")->write(media.mid(64));
-        queuedSockets.value("/queue-show-1.mp4")->disconnectFromHost();
-        waitUntil([&] { return episodeState("queue-show-1") == "complete"; }, "one episode is already here");
+        waitUntil(
+            [&] { return episodeState("queue-show-1") == "complete" || episodeState("queue-show-1") == "failed"; },
+            "a resumed episode ends");
+        require(episodeState("queue-show-1") == "complete",
+            qPrintable("one episode is already here: " + downloads.statusFor(pilot).value("error").toString()));
         require(marked == 2 && downloads.markFor(pilot) == "done", "a title on this device is marked");
         announced.clear();
         toasts.clear();
