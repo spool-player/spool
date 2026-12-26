@@ -576,7 +576,6 @@ private:
     void completePlaySessionLoad(
         const PlaybackSession& session, const QList<LocalFile>& localFiles, quint64 generation);
     void refreshLocalPlaylist();
-    // Reads mpv's own list, behind everything it was asked before.
     void readLocalPlaylist();
     void setLocalPlaylist(const QVariantList& playlist);
     bool commandLocalEntry(const char *command, const QString& entryId);
@@ -699,6 +698,7 @@ private:
     void refreshPositionThenReport(const char *cause, const QString& reason);
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
+    bool catchUp(int limitMs);
     bool readLanding();
     void restoreSubtitleLayout();
     bool mpvCommand(QByteArrayList command, quint64 replyId = 0);
@@ -834,9 +834,10 @@ private:
     void checkMpvAnswers();
     QTimer m_aliveTimer;
     int m_aliveMisses = 0;
-    // The answer to readLanding(), from the thread that reads mpv's events.
-    std::atomic<double> m_landingSeconds { 0 };
-    QSemaphore m_landingAnswered;
+    // For catchUp(), from the thread that reads mpv's events.
+    std::atomic<uint64_t> m_catchUpSerial { 0 };
+    std::atomic<double> m_mpvSeconds { 0 };
+    QSemaphore m_caughtUp;
     bool m_visible = false;
     bool m_sessionActive = false;
     bool m_fileLoaded = false;

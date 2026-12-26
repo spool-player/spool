@@ -239,7 +239,7 @@ namespace {
     constexpr uint64_t kSubtitleLayoutReply = 0x736c000000000000ULL;
     constexpr uint64_t kStatsPageReply = 0x7374000000000000ULL;
     constexpr uint64_t kAliveReply = 0x616c000000000000ULL;
-    constexpr uint64_t kLandingReply = 0x6c61000000000000ULL;
+    constexpr uint64_t kCatchUpReply = 0x6c61000000000000ULL;
     constexpr uint64_t kPlaylistReply = 0x706c000000000000ULL;
     constexpr uint64_t kVolumeSetReply = 0x766f000000000000ULL;
     constexpr uint64_t kTrackSetReply = 0x7473000000000000ULL;
@@ -2516,7 +2516,8 @@ void PlayerController::checkMpvAnswers()
 }
 
 // Edits of a list of opened files, and what they did, are asked for directly.
-// They go behind what was queued before them, such as a step to the next file.
+// Each waits for what was queued before it, such as a step to the next file. A
+// core too busy for that leaves the list as it is.
 bool PlayerController::commandLocalPlaylist(const QByteArrayList& command)
 {
     auto *handle = m_mpvLifecycle.handle();
@@ -2526,7 +2527,6 @@ bool PlayerController::commandLocalPlaylist(const QByteArrayList& command)
     for (const QByteArray& argument : command)
         arguments.append(argument.constData());
     arguments.append(nullptr);
-    mpv_wait_async_requests(handle);
     return mpv_command(handle, arguments.data()) >= 0;
 }
 
@@ -2573,7 +2573,7 @@ bool PlayerController::loadLocalFiles(const QList<LocalFile>& files, double star
 
 bool PlayerController::appendLocalFiles(const QList<QUrl>& urls)
 {
-    return m_localPlaylist && m_sessionActive && loadLocalFiles(localFiles(urls));
+    return m_localPlaylist && m_sessionActive && catchUp(2000) && loadLocalFiles(localFiles(urls));
 }
 
 void PlayerController::readLocalPlaylist()
@@ -2581,7 +2581,6 @@ void PlayerController::readLocalPlaylist()
     auto *handle = m_mpvLifecycle.handle();
     if (!m_localPlaylist || !handle)
         return;
-    mpv_wait_async_requests(handle);
     mpv_node node {};
     if (mpv_get_property(handle, "playlist", MPV_FORMAT_NODE, &node) < 0)
         return;
@@ -2600,6 +2599,8 @@ void PlayerController::setLocalPlaylist(const QVariantList& playlist)
 
 bool PlayerController::commandLocalEntry(const char *command, const QString& entryId)
 {
+    if (!m_localPlaylist || !catchUp(2000))
+        return false;
     readLocalPlaylist();
     for (qsizetype index = 0; index < m_mpvPlaylist.size(); ++index) {
         if (m_mpvPlaylist[index].toMap().value(QStringLiteral("id")).toString() == entryId)
@@ -2743,7 +2744,7 @@ void PlayerController::stepLocalPlaylist(int direction)
 bool PlayerController::moveLocalPlaylistRange(int from, int count, int to)
 {
     if (count <= 0 || from < 0 || to < 0 || from + count > m_localPlaylistEntries.size()
-        || to + count > m_localPlaylistEntries.size())
+        || to + count > m_localPlaylistEntries.size() || !catchUp(2000))
         return false;
     // The rows are those the viewer saw. A list opened meanwhile can have added some.
     const qsizetype seen = m_mpvPlaylist.size();
@@ -3494,19 +3495,24 @@ void PlayerController::stop()
     stopWithReason(QStringLiteral("explicit-stop"), true);
 }
 
-// Whether the position is one mpv reported. A jump may have landed without its
-// clock having told where, and whoever leaves now left from there: mpv is asked,
-// but a core that hangs is not waited for.
+// Whether mpv has done, within the limit, all it was asked before.
+bool PlayerController::catchUp(int limitMs)
+{
+    auto *handle = m_mpvLifecycle.handle();
+    const uint64_t serial = ++m_catchUpSerial;
+    m_caughtUp.tryAcquire(m_caughtUp.available());
+    return handle && mpv_get_property_async(handle, kCatchUpReply | serial, "time-pos", MPV_FORMAT_DOUBLE) >= 0
+        && m_caughtUp.tryAcquire(1, limitMs);
+}
+
+// Whether the position is one mpv reported. Whoever leaves right after a jump
+// left from where it landed, though mpv's clock has yet to say so.
 bool PlayerController::readLanding()
 {
     if (!m_fileLoaded || !m_seekDispatchReady || m_pendingSeek || m_seeking || m_positionTracker.seekInFlight())
         return false;
-    auto *handle = m_mpvLifecycle.handle();
-    m_landingAnswered.tryAcquire(m_landingAnswered.available());
-    if (handle && !m_positionTracker.hasPlaybackPosition()
-        && mpv_get_property_async(handle, kLandingReply, "time-pos", MPV_FORMAT_DOUBLE) >= 0
-        && m_landingAnswered.tryAcquire(1, 250))
-        m_positionTracker.update(m_timeline.sourceSeconds(m_landingSeconds));
+    if (!m_positionTracker.hasPlaybackPosition() && catchUp(250))
+        m_positionTracker.update(m_timeline.sourceSeconds(m_mpvSeconds));
     return m_mpvDurationKnown && m_positionTracker.hasPlaybackPosition();
 }
 
@@ -4941,10 +4947,10 @@ void PlayerController::handleMpvEvent(
                 postMpvEvent(generation, [this] { selectAudioTrackAgain(); });
             break;
         }
-        if (event->reply_userdata == kLandingReply) {
+        if (event->reply_userdata == (kCatchUpReply | m_catchUpSerial)) {
             const auto *property = static_cast<mpv_event_property *>(event->data);
-            m_landingSeconds = event->error < 0 ? qQNaN() : *static_cast<double *>(property->data);
-            m_landingAnswered.release();
+            m_mpvSeconds = event->error < 0 ? qQNaN() : *static_cast<double *>(property->data);
+            m_caughtUp.release();
             break;
         }
         if ((event->reply_userdata & kMpvReplyKindMask) == kPlaylistReply) {

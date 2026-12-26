@@ -73,6 +73,16 @@ extern "C" {
 namespace Spool {
 namespace {
 
+    // Until mpv has done all it was asked before. Through a client of its own: the
+    // thread that reads the player's events would take the wakeup of this one.
+    void settle(mpv_handle *handle)
+    {
+        auto *client = mpv_create_client(handle, nullptr);
+        mpv_get_property_async(client, 0, "pause", MPV_FORMAT_FLAG);
+        mpv_wait_async_requests(client);
+        mpv_destroy(client);
+    }
+
     // A source that only says where its media comes from.
     class MediaOriginSource final : public PlaybackSource {
     public:
@@ -680,7 +690,7 @@ struct PlayerControllerTestAccess {
         auto *handle = player.m_mpvLifecycle.handle();
         // A direct read overtakes what the player has queued.
         if (handle)
-            mpv_wait_async_requests(handle);
+            settle(handle);
         char *value = handle ? mpv_get_property_string(handle, name) : nullptr;
         const QByteArray result(value);
         mpv_free(value);
@@ -742,7 +752,7 @@ struct PlayerControllerTestAccess {
             int64_t forward = 0, back = 0;
             auto *core = player.m_mpvLifecycle.handle();
             require(core, "the prepared core is adopted");
-            mpv_wait_async_requests(core);
+            settle(core);
             require(mpv_get_property(core, "demuxer-max-bytes", MPV_FORMAT_INT64, &forward) >= 0
                     && mpv_get_property(core, "demuxer-max-back-bytes", MPV_FORMAT_INT64, &back) >= 0
                     && forward == expected.forwardBytes && back == expected.backBytes,
@@ -782,7 +792,7 @@ struct PlayerControllerTestAccess {
         player.writeDemuxerCacheTarget(handle);
         player.applyDemuxerCacheTarget({ 32 * mib, 16 * mib }, false);
         player.writeDemuxerCacheTarget(handle);
-        mpv_wait_async_requests(handle);
+        settle(handle);
         int64_t forward = 0, back = 0;
         require(mpv_get_property(handle, "demuxer-max-bytes", MPV_FORMAT_INT64, &forward) >= 0
                 && mpv_get_property(handle, "demuxer-max-back-bytes", MPV_FORMAT_INT64, &back) >= 0

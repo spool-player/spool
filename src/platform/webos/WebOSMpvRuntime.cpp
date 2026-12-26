@@ -51,7 +51,6 @@ extern "C" {
     X(mpv_free)                                                                                                        \
     X(mpv_free_node_contents)                                                                                          \
     X(mpv_command)                                                                                                     \
-    X(mpv_wait_async_requests)                                                                                         \
     X(mpv_command_async)                                                                                               \
     X(mpv_command_string)                                                                                              \
     X(mpv_error_string)                                                                                                \
@@ -458,12 +457,6 @@ int mpv_command(mpv_handle *ctx, const char **args)
     if (!Spool::WebOSMpvRuntime::ensureLoaded())
         return MPV_ERROR_GENERIC;
     return g_api.mpv_command(ctx, args);
-}
-
-void mpv_wait_async_requests(mpv_handle *ctx)
-{
-    if (Spool::WebOSMpvRuntime::ensureLoaded())
-        g_api.mpv_wait_async_requests(ctx);
 }
 
 int mpv_command_async(mpv_handle *ctx, uint64_t reply_userdata, const char **args)
