@@ -448,6 +448,21 @@ void reachedPositions()
     source.release(source.calls.size() - 1);
     require(!reporter.holdsStop(film.itemId), "and no longer");
 
+    // The seek landed but did not advance before pause. Until the viewer
+    // accepts it by leaving, progress still carries the previous position.
+    reached.clear();
+    reporter.start(film, 1, 100, false);
+    reporter.reportProgress(film.startTimeTicks, true, 1, 100, false, QStringLiteral("pause"));
+    const auto landed = QDateTime::currentMSecsSinceEpoch();
+    waitUntil([&] { return QDateTime::currentMSecsSinceEpoch() > landed; }, "the pause predates the stop");
+    reporter.reportProgress(film.startTimeTicks, true, 1, 100, false);
+    require(reached.empty(), "pausing alone does not confirm a jump");
+    reporter.stop(99 * second, false, 1, true);
+    require(reached.size() == 1 && reached.front().first.positionTicks == 99 * second
+            && reached.front().first.deviceAtMs > 0 && reached.front().first.deviceAtMs <= landed,
+        "a jump accepted at close keeps the time of the pause, even after another tick");
+    source.release(source.calls.size() - 1);
+
     reached.clear();
     reporter.start(film, 1, 100, false);
     reporter.stop(99 * second, false, 1, true);
