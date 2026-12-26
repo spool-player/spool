@@ -219,6 +219,26 @@ TestCase {
                                                       }, values || {}))
     }
 
+    function test_progressOnOtherTitles() {
+        for (const type of ["Video", "MusicVideo", "Recording", "AudioBook", "Trailer"]) {
+            open(film({
+                          itemType: type,
+                          resumeTicks: 36000000000
+                      }))
+            verify(option("clear"), type)
+            menu.closeMenu()
+        }
+        for (const type of ["Series", "Season", "BoxSet", "Playlist", "Folder", "MusicAlbum", "MusicArtist",
+                            "PhotoAlbum"]) {
+            open(film({
+                          itemType: type,
+                          resumeTicks: 36000000000
+                      }))
+            verify(!option("clear"), type)
+            menu.closeMenu()
+        }
+    }
+
     function test_progressActions() {
         for (const source of ["resumeItems", "movies", "details"]) {
             for (const itemType of ["Movie", "Episode"]) {
@@ -228,6 +248,7 @@ TestCase {
                                   itemType,
                                   played,
                                   resumeTicks: 36000000000,
+                                  seasonId: "season",
                                   seriesId: itemType === "Episode" ? "show" : ""
                               }), {
                              source
@@ -236,6 +257,10 @@ TestCase {
                     const actions = menu.menuOptions.filter(o => ["played", "unwatched", "clear"].includes(o.action))
                     compare(actions.map(o => o.label), [played ? "Mark unwatched" : "Mark watched", "Clear progress"])
                     compare(!!option("series"), itemType === "Episode")
+                    if (itemType === "Episode")
+                        compare(Math.abs(menu.menuOptions.indexOf(option("season")) - menu.menuOptions.indexOf(option(
+                                                                                                                   "series"))),
+                                1)
                     choose("clear")
                     compare(calls, [["clear", "fixture-film", []]])
                 }

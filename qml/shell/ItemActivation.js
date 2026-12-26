@@ -27,7 +27,7 @@ function watchActions(item, hasProgress) {
         label: played ? qsTr("Mark unwatched") : qsTr("Mark watched"), checkable: true, checked: played
     }]
     const type = itemType(item)
-    if (hasProgress || ((type === "Movie" || type === "Episode") && Number(item.resumeTicks) > 0))
+    if (!hasChildren(item) && (hasProgress || Number(item.resumeTicks) > 0))
         actions.push({ action: "clear", icon: "replay", label: qsTr("Clear progress") })
     if ((type === "Episode" || type === "Season") && item.seriesId)
         actions.push({ action: "series", icon: "live_tv", label: qsTr("Go to series") })

@@ -376,6 +376,29 @@ TestCase {
         return page
     }
 
+    function test_noWatchMarks_data() {
+        return [
+                    {
+                        tag: "Playlist"
+                    },
+                    {
+                        tag: "Person"
+                    }
+                ]
+    }
+
+    function test_noWatchMarks(data) {
+        openDetails({
+                        movieId: "entry",
+                        itemType: data.tag,
+                        title: data.tag
+                    })
+        verify(!page.canMarkWatched)
+        page.toggleOverflow()
+        tryCompare(page, "focusZone", "overflow")
+        verify(!page.overflowOptions().some(option => option.label.startsWith("Mark ")))
+    }
+
     function test_progressMenu() {
         openDetails({
                         "movieId": "film",
@@ -403,7 +426,7 @@ TestCase {
                                              }, values)
         const offers = (played, favorite, message) => {
             stateWrites = []
-            page.togglePlayed()
+            findChild(page, "detailPlayedAction").activated()
             page.toggleFavorite()
             compare(stateWrites, [["played", "film", !played], ["favorite", "film", !favorite]], message)
             compare(findChild(page, "detailPlayedAction").label, played ? "Mark unwatched" : "Mark watched")

@@ -1513,11 +1513,6 @@ FocusScope {
             shell.openDownloads(String(item.movieId), downloadAction, false, item)
     }
 
-    function togglePlayed() {
-        if (item.movieId)
-            ItemActivation.mark(item, "played", ItemState)
-    }
-
     function overflowOptions() {
         const options = []
         for (let index = 0; index < watchOptions.count; ++index)
@@ -1779,7 +1774,7 @@ FocusScope {
         } else {
             const action = orderedActions()[actionIndex]
             if (action === playedAction)
-                togglePlayed()
+                playedAction.activated()
             else if (action === favoriteAction)
                 toggleFavorite()
             else if (action === downloadAction)
@@ -2471,7 +2466,7 @@ FocusScope {
                                 checked: root.watchActions[0].checked
                                 visible: root.canMarkWatched && String(root.item.movieId || "").length > 0
                                 enabledButton: visible && Boolean(root.item.movieId)
-                                onActivated: root.togglePlayed()
+                                onActivated: ItemActivation.mark(root.item, "played", ItemState)
                             }
 
                             IconAction {
@@ -3160,7 +3155,7 @@ FocusScope {
 
                 Repeater {
                     id: watchOptions
-                    model: root.overflowOpen ? root.watchActions : []
+                    model: root.overflowOpen && root.canMarkWatched && root.item.movieId ? root.watchActions : []
                     delegate: MenuOption {
                         required property var modelData
                         iconName: modelData.icon

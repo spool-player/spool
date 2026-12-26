@@ -204,14 +204,6 @@ FocusScope {
                              label: qsTr("Go to details"),
                              checked: false
                          })
-        if ((itemType === "Episode" && item.seriesId && item.seasonId) || (itemType === "Season" && item.seriesId
-                                                                           && itemId))
-            options.push({
-                             action: "season",
-                             icon: "video_library",
-                             label: qsTr("Go to season"),
-                             checked: false
-                         })
         if (actionable) {
             if (queueable) {
                 options.push({
@@ -228,6 +220,13 @@ FocusScope {
                              })
             }
             options.push(...ItemActivation.watchActions(item))
+            if (item.seriesId && (itemType === "Season" || (itemType === "Episode" && item.seasonId)))
+                options.push({
+                                 action: "season",
+                                 icon: "video_library",
+                                 label: qsTr("Go to season"),
+                                 checked: false
+                             })
             options.push({
                              action: "favorite",
                              icon: favoriteState ? "favorite" : "favorite_border",
