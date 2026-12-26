@@ -430,7 +430,6 @@ public slots:
         m_firstExpose.setSingleShot(true);
         connect(
             &m_firstExpose, &QTimer::timeout, engine, [] { SpoolTests::require(false, "the window was never shown"); });
-        m_firstExpose.start(15000);
 
         // Ahead of the test log's own handler, so once that is in place.
         QuickTestResult().startLogging();
@@ -550,6 +549,9 @@ protected:
     // it when the window is back; no event loop runs before that moment.
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        if (event->type() == QEvent::Show && qobject_cast<QQuickView *>(watched)
+            && !QTestRootObject::instance()->windowShown())
+            m_firstExpose.start(15000);
         const auto *view = event->type() == QEvent::Expose ? qobject_cast<QQuickView *>(watched) : nullptr;
         if (view && view->isExposed()) {
             m_firstExpose.stop();
