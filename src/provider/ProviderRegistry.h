@@ -447,8 +447,10 @@ private:
     void handleEvent(const QString& sourceId, const QString& type, const QVariantMap& payload);
     void handleInterrupted(const QString& moduleId);
     ProviderUiContext *createContext(const QString& sourceId, const QString& role, const QString& moduleId);
+    enum class CallKind { Local, Read, Write };
     template <typename T, typename Call>
-    QCoro::Task<T> guarded(QString sourceId, Call call, QString capability = {}, QString scope = {});
+    QCoro::Task<T> guarded(
+        QString sourceId, Call call, QString capability, QString scope, CallKind kind = CallKind::Read);
     bool sourceHasCapability(const QString& sourceId, const QString& capability) const;
     void updateCapabilities(const QString& sourceId, QVariantMap offers);
     QCoro::Task<bool> requestNetworkConsent(QString sourceId, QString scope, QString kind, QUrl origin = {});

@@ -988,6 +988,46 @@ void editsDuringEveryAttempt()
         "the viewer's own edits are not reported as a sync failure");
 }
 
+void syncRecoversWithoutHome()
+{
+    Server server;
+    const auto account = server.add("one",
+        { { "options", QVariantMap { { "networkFailures", 1 } } },
+            { "document", document({ { "theme/reducedMotion", entry(true) } }) } });
+    Replica replica(server, "local");
+    replica.start();
+    require(replica.sync->status() == "failed", "a network error marks the account unreachable");
+    // The same refresh as the foreground timer, with no library request or manual retry.
+    replica.sync->refresh();
+    waitUntil([&] { return !replica.sync->busy() && replica.settings->value("theme/reducedMotion").toBool(); },
+        "the periodic refresh recovers the account and imports settings");
+    require(server.registry->phase(account) == AccountPhase::Running, "the successful read clears the outage");
+}
+
+void refusedSettingsWrite(bool native)
+{
+    Server server;
+    const auto account = server.add("one");
+    Replica replica(server, "local");
+    replica.start();
+    server.configure(account, { { "options", QVariantMap { { "refuseWrites", true } } } });
+    const QString key = native ? "audio/language" : "theme/reducedMotion";
+    replica.edit(key, native ? QVariant("deu") : QVariant(true));
+    replica.cycle();
+    require(server.registry->phase(account) == AccountPhase::Running, "a refused save leaves the account reachable");
+    require(replica.state(key).value("status") == "error", "the refusal is reported on the unsaved setting");
+    const auto saved = [&] {
+        const auto stats = server.stats(account);
+        return native ? QLocale::codeToLanguage(stats.value("native").toMap().value("audioLanguage").toString())
+                == QLocale::German
+                      : remoteValue(stats, key).toBool();
+    };
+    require(!saved(), "the server refused the edit");
+    server.configure(account, { { "options", QVariantMap { { "refuseWrites", false } } } });
+    replica.cycle();
+    require(saved(), "the next sync sends the waiting edit");
+}
+
 void successEndsThePauseAfterAFailure()
 {
     Server server;
@@ -1796,6 +1836,9 @@ void prunedDeletionsStayDeleted()
 SPOOL_TEST_MAIN("settings-sync-controller")
 {
     QCoreApplication app(argc, argv);
+    syncRecoversWithoutHome();
+    refusedSettingsWrite(false);
+    refusedSettingsWrite(true);
     bootstrapAndChannels();
     provisionalAndReadbackRaces();
     weakConvergenceAndCas();
