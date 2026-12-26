@@ -186,6 +186,16 @@ void historyRules(const QString& directory)
     require(setAside(directory, name).size() == StateFile::MaxSetAside, "older damaged copies are removed");
 }
 
+// Mobile rejects arbitrary local paths. Change the app storage root so resetting
+// the folder really changes the list, even when it was empty.
+void changeDownloadFolder(DownloadManager& downloads, const QString& directory)
+{
+    const auto previous = qgetenv("SPOOL_DATA_HOME");
+    qputenv("SPOOL_DATA_HOME", directory.toUtf8());
+    downloads.resetDestination();
+    qputenv("SPOOL_DATA_HOME", previous);
+}
+
 void downloadRules(SourceHub& hub, const QString& directory)
 {
     const QString name = u"downloads.json"_s;
@@ -233,7 +243,7 @@ void downloadRules(SourceHub& hub, const QString& directory)
     {
         DownloadManager downloads(&hub, directory);
         require(!downloads.lostNotice().isEmpty(), "and says so again at the next start");
-        downloads.setDestination(QUrl::fromLocalFile(directory));
+        changeDownloadFolder(downloads, directory);
         require(downloads.lostNotice().isEmpty(), "until a new list is saved");
     }
     const QStringList copies = setAside(directory, name);
@@ -1012,9 +1022,11 @@ void windowsShareLists(const QString& directory)
             finished.insert("state", "complete");
             jobs = { jobs[0], finished, job("added", "complete") };
             save();
-            second.setDestination(QUrl::fromLocalFile(directory));
+            changeDownloadFolder(second, directory);
         }
-        require(read(list).contains("\"destination\":\"" + directory.toUtf8() + '"'), "its own change is saved");
+        require(
+            QJsonDocument::fromJson(read(list)).object().value("destination") == QDir(directory).filePath("downloads"),
+            "its own change is saved");
         expect(rows() == QStringList { "kept complete", "done complete", "added complete" }, "the list of downloads");
     }
     require(lost.isEmpty(), qPrintable(u"another window's save is kept, but lost: "_s + lost.join(u"; "_s)));
