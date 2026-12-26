@@ -4,6 +4,7 @@
 #include "TestRequire.h"
 
 #include <QDebug>
+#include <QDir>
 #include <QVariantMap>
 
 #include <cstdlib>
@@ -188,6 +189,25 @@ MediaStreamInfo stream(int index, const char *type, const char *language, bool e
     return info;
 }
 
+// A source that plays from the device names its subtitle files by path. mpv
+// lists them tidied, on Windows with backslashes.
+void testFilesOnTheDevice()
+{
+    PlaybackSession session;
+    session.playMethod = QStringLiteral("DirectPlay");
+    session.mediaStreams = { stream(4, "Subtitle", "eng", true), stream(7, "Subtitle", "fre", true) };
+    session.mediaStreams[0].deliveryUrl = QStringLiteral("C:/films/first.srt");
+    session.mediaStreams[1].deliveryUrl = QStringLiteral("C:/films/./more/second.srt");
+    ParsedPlaybackTracks tracks;
+    tracks.subtitleLabels += { QStringLiteral("second"), QStringLiteral("first") };
+    tracks.subtitleIds += { 1, 2 };
+    tracks.subtitleFiles += { QDir::toNativeSeparators(QStringLiteral("C:/films/more/second.srt")),
+        QDir::toNativeSeparators(QStringLiteral("C:/films/first.srt")) };
+    tracks.subtitlePreferences += { SeriesTrackPreference {}, SeriesTrackPreference {} };
+    PlaybackTrackParser::addSourceStreams(tracks, session);
+    require(tracks.subtitleStreams == QList<int> { -1, 7, 4 }, "files on the device keep their stream numbers");
+}
+
 // What a server sends when it converts a film with two languages, a picture
 // subtitle and two text ones: one audio track, and the text ones as files.
 void testConvertedStream()
@@ -333,6 +353,7 @@ void testConvertedStream()
 
 SPOOL_TEST_MAIN("playback-track-state")
 {
+    testFilesOnTheDevice();
     testConvertedStream();
     testListsOlderThanAChoice();
     PlaybackTrackState state;
