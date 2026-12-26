@@ -39,6 +39,17 @@ SPOOL_TEST_MAIN("touch-speed")
     speed = follow({ 1000, 1016 }, steady).velocity();
     require(speed && near(speed->y(), -2000), "one move is enough");
 
+    speed = follow({ 0, 16, 32, 48, 64 }, [](double s) { return -3750 * s; }).velocity();
+    require(speed && near(speed->y(), -3750), "a short hard swipe reaches its full speed");
+
+    TouchTrack sideways;
+    sideways.press(0, { 380, 50 });
+    for (int i = 1; i <= 8; ++i)
+        sideways.move(16 * i, { 380.0 - 40 * i, 50 });
+    sideways.lift(130);
+    speed = sideways.velocity();
+    require(speed && near(speed->x(), -2500) && speed->y() == 0, "a sideways swipe throws only along the row");
+
     // 500 px/s that grows by 20000 px/s²: 2500 px/s after 100 ms.
     speed = follow({ 0, 20, 40, 60, 80, 100 }, [](double s) { return 500 * s + 10000 * s * s; }).velocity();
     require(speed && near(speed->y(), 2500), "a finger that speeds up is thrown at the speed it ended with");
