@@ -33,6 +33,7 @@ FocusScope {
     property int grabbedRow: -1
     property int grabbedCount: 0
     property int grabbedOrigin: -1
+    property bool previewed: false
     property bool pointerDragging: false
     property bool removeFocused: false
     property var pendingRemoval: null
@@ -138,13 +139,15 @@ FocusScope {
         root.grabbedRow = -1
         root.grabbedCount = 0
         root.grabbedOrigin = -1
+        root.previewed = false
     }
 
     function previewMoveTo(sourceRow) {
         if (grabbedRow < 0 || sourceRow === grabbedRow)
             return false
-        if (!App.previewQueueMoveRange(grabbedRow, grabbedCount, sourceRow))
+        if (!App.previewQueueMoveRange(grabbedRow, grabbedCount, sourceRow, previewed))
             return false
+        previewed = true
         grabbedRow = sourceRow
         return true
     }
@@ -152,8 +155,8 @@ FocusScope {
     function cancelReorder(closing = false) {
         if (grabbedRow < 0)
             return false
-        const undone = grabbedRow !== grabbedOrigin && App.previewQueueMoveRange(grabbedRow, grabbedCount,
-                                                                                 grabbedOrigin)
+        const undone = grabbedRow !== grabbedOrigin && App.previewQueueMoveRange(grabbedRow, grabbedCount, grabbedOrigin,
+                                                                                 true)
         const origin = grabbedOrigin
         endGrab()
         pointerDragging = false

@@ -2814,6 +2814,62 @@ void playedEndsAreFinished(const QString& directory, NativeAppWindow& window)
     finishes(3, { 2.9 }, "a short clip sought to its end is finished");
 }
 
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+int partialAppend(int argc, char **argv)
+{
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+    QGuiApplication application(argc, argv);
+    std::setlocale(LC_NUMERIC, "C");
+    QTemporaryDir directory;
+    QFile config(directory.filePath("mpv.conf"));
+    require(config.open(QIODevice::WriteOnly) && config.write("ao=null\n") == 8, "the player is silent");
+    config.close();
+    NativeAppWindow window(QStringLiteral("partial-append"));
+    window.resize(320, 180);
+    MpvVideoItem video(window.contentItem());
+    video.setSize(window.size());
+    window.show();
+    DatabaseManager database;
+    require(database.initialize(directory.filePath("queue.sqlite")), "the queue database opens");
+    ProviderRegistry registry(&database);
+    SourceHub hub(&registry);
+    PlayerController player(&window, hub.playback(), nullptr, {});
+    AppController app(&database, &hub, nullptr, &player);
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
+    QStringList errors;
+    QObject::connect(&app, &AppController::toastMessage, [&](const QString& message, bool error) {
+        if (error)
+            errors.append(message);
+    });
+    const QUrl song(SpoolTests::audioSession(directory.path(), "song", 20).url);
+    const QUrl missing = QUrl::fromLocalFile(directory.filePath("gone.m3u"));
+    app.playLocalFiles({ song });
+    waitUntil([&] { return player.fileLoaded(); }, "the queue plays");
+    app.playLocalFiles({ song, missing }, true);
+    waitUntil([&] { return !errors.isEmpty() && player.localPlaylistEntries().size() == 2; },
+        "the good file stays and the refused list is reported");
+    require(errors.size() == 1 && errors.first().contains("gone.m3u") && !errors.first().contains("song.wav"),
+        "only the file that could not join is named");
+    app.playLocalFiles({ missing, song }, true);
+    waitUntil([&] { return errors.size() == 2 && player.localPlaylistEntries().size() == 3; },
+        "a refusal never loses a later addition");
+    app.playLocalFiles({ song }, true);
+    waitUntil([&] { return player.localPlaylistEntries().size() == 4; }, "a good addition succeeds");
+    require(errors.size() == 2, "success needs no notice");
+    QFile list(directory.filePath("two.m3u"));
+    require(list.open(QFile::WriteOnly) && list.write("song.wav\nsong.wav\n") == 18, "a list names two songs");
+    list.close();
+    app.playLocalFiles({ QUrl::fromLocalFile(list.fileName()), missing });
+    app.playLocalFiles({ song }, true);
+    waitUntil([&] { return player.fileLoaded() && player.localPlaylistEntries().size() == 3; },
+        "files added during preparation follow the opened list");
+    require(errors.size() == 3 && errors.last().contains("gone.m3u"), "a partial opening also names the refusal");
+    player.stop();
+    return EXIT_SUCCESS;
+}
+[[maybe_unused]] const bool partialRegistered = SpoolTests::registerTest("player-playlist-add", partialAppend);
+#endif
+
 void retryFailedLooseFile(const QString& directory, NativeAppWindow& window)
 {
     DatabaseManager database;
@@ -2950,12 +3006,21 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
     };
     edited.stepLocalPlaylist(1);
     require(edited.moveLocalPlaylistRange(1, 1, 2), "a row moves");
-    require(titles() == QStringList { "edited-a", "edited-c", "edited-b" }, "the viewer sees the new order at once");
+    waitUntil([&] { return titles() == QStringList { "edited-a", "edited-c", "edited-b" }; },
+        "the viewer sees the new order when mpv answers");
     waitUntil(
         [&] { return edited.fileLoaded() && edited.title() != QLatin1String("edited-a.wav"); }, "the next file starts");
     require(edited.title() == QLatin1String("edited-b.wav"), "a move right after Next does not change what Next meant");
     const QUrl gone = QUrl::fromLocalFile(directory + QStringLiteral("/gone.m3u"));
-    require(!edited.appendLocalFiles({ gone }) && edited.localPlaylistEntries().size() == 3,
+    QStringList refused;
+    QObject::connect(
+        &edited, &PlayerController::localFilesLoaded, [&](const QList<QUrl>& added, const QStringList& failed) {
+            require(added.isEmpty(), "mpv did not add the missing list");
+            refused = failed;
+        });
+    require(edited.appendLocalFiles({ gone }), "the missing list is submitted");
+    waitUntil([&] { return !refused.isEmpty(); }, "the missing list is refused");
+    require(refused == QStringList { gone.fileName() } && edited.localPlaylistEntries().size() == 3,
         "a list that cannot be read has not joined the queue");
     edited.stop();
     edited.teardownMpv();

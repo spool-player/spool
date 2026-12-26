@@ -247,6 +247,7 @@ namespace {
     constexpr uint64_t kSubtitleLayoutReply = 0x736c000000000000ULL;
     constexpr uint64_t kStatsPageReply = 0x7374000000000000ULL;
     constexpr uint64_t kCatchUpReply = 0x6c61000000000000ULL;
+    constexpr uint64_t kPlaylistEditReply = 0x7065000000000000ULL;
     constexpr uint64_t kPlaylistReply = 0x706c000000000000ULL;
     constexpr uint64_t kVolumeSetReply = 0x766f000000000000ULL;
     constexpr uint64_t kTrackSetReply = 0x7473000000000000ULL;
@@ -863,6 +864,7 @@ void PlayerController::teardownMpv()
             : QDeadlineTimer(MpvCore::kUnloadLimitMs);
     }
     m_aliveTimer.stop();
+    m_playlistEdits.clear();
     m_mpvPlaylist.clear();
     m_mpvStatsPage.clear();
     m_mpvDurationKnown = false;
@@ -2225,8 +2227,10 @@ void PlayerController::playSession(
     m_localEntryStarted = false;
     m_localEntryId = -1;
     m_localPlaylistEntries.clear();
-    if (m_localPlaylist)
-        emit localPlaylistChanged();
+    m_grabbedOrder.clear();
+    m_playlistEdits.clear();
+    m_addedFiles.clear();
+    m_refusedFiles.clear();
     m_timeline.setSession(session);
     m_title = session.title;
     m_mediaKind = nextMediaKind;
@@ -2235,6 +2239,10 @@ void PlayerController::playSession(
     m_mpvEndError = 0;
     const double startSeconds
         = session.startTimeTicks > 0 ? static_cast<double>(session.startTimeTicks) / 10000000.0 : 0.0;
+    if (m_localPlaylist) {
+        loadLocalFiles(localFiles, m_timeline.streamSeconds(startSeconds));
+        emit localPlaylistChanged();
+    }
     if (m_trickplay)
         m_trickplay->setSession(session.trickplay, startSeconds);
     // Seed the position and runtime from the session so a restart, such as a
@@ -2290,11 +2298,10 @@ void PlayerController::playSession(
         return;
     if (m_inBackground)
         m_backgroundTeardownTimer.start();
-    finishPlaySession(session, startPaused, localFiles, generation);
+    finishPlaySession(session, startPaused, generation);
 }
 
-void PlayerController::finishPlaySession(
-    const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, quint64 generation)
+void PlayerController::finishPlaySession(const PlaybackSession& session, bool startPaused, quint64 generation)
 {
     if (generation != m_playGeneration)
         return;
@@ -2302,9 +2309,8 @@ void PlayerController::finishPlaySession(
     const bool embeddedVideo = needsVideoSurface && platformUsesEmbeddedVideo(session, m_directVideoOutput);
     if (!m_idleMpvHandle || m_idleMpvNeedsVideoSurface != needsVideoSurface
         || m_idleMpvEmbeddedVideo != embeddedVideo) {
-        m_mpvPreparationContinuation = [this, session, startPaused, localFiles, generation] {
-            finishPlaySession(session, startPaused, localFiles, generation);
-        };
+        m_mpvPreparationContinuation
+            = [this, session, startPaused, generation] { finishPlaySession(session, startPaused, generation); };
         prepareMpvAsync(needsVideoSurface, embeddedVideo);
         m_aliveMisses = 0;
         m_aliveTimer.start();
@@ -2319,7 +2325,7 @@ void PlayerController::finishPlaySession(
     }
 
     whenPlatformMpvSurfaceReady(needsVideoSurface, embeddedVideo, this,
-        [this, session, startPaused, localFiles, generation](bool surfaceReady, const QString& surfaceReadyError) {
+        [this, session, startPaused, generation](bool surfaceReady, const QString& surfaceReadyError) {
             if (generation != m_playGeneration)
                 return;
             if (!surfaceReady) {
@@ -2332,12 +2338,11 @@ void PlayerController::finishPlaySession(
                     stopProgressReporting(true);
                 return;
             }
-            completePlaySessionLoad(session, localFiles, generation);
+            completePlaySessionLoad(session, generation);
         });
 }
 
-void PlayerController::completePlaySessionLoad(
-    const PlaybackSession& session, const QList<LocalFile>& localFiles, quint64 generation)
+void PlayerController::completePlaySessionLoad(const PlaybackSession& session, quint64 generation)
 {
     if (generation != m_playGeneration)
         return;
@@ -2436,15 +2441,9 @@ void PlayerController::completePlaySessionLoad(
             return failLoad(QStringLiteral("libmpv rejected the playback settings."));
         // Hold mpv before it advances to the next entry so a failed audio
         // filter can restart this one without skipping or stopping its successor.
-        if (mpv_hook_add(handle, 0, "on_after_end_file", 0) < 0 || !loadLocalFiles(localFiles, streamStartSeconds))
+        if (mpv_hook_add(handle, 0, "on_after_end_file", 0) < 0)
             return failLoad(QStringLiteral("mpv could not open the local playlist or files."));
-        if (m_mpvPlaylist.isEmpty())
-            return failLoad(QStringLiteral("The local playlist contains no playable entries."));
-        if (mpvCommand({ "playlist-play-index", "0" }))
-            m_networkTimer.start();
-        else
-            failLoad(QStringLiteral("mpv could not start the local playlist."));
-        return;
+        return sendPlaylistEdit();
     }
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
     m_levelling = MpvOptionProfile::levelling(
@@ -2549,39 +2548,22 @@ void PlayerController::checkMpvAnswers()
     failLoad(QStringLiteral("The video player stopped responding."));
 }
 
-// An edit of a list of opened files waits for what was queued before it, such as
-// a step to the next file. A core too busy for that leaves the list as it is.
-bool PlayerController::commandLocalPlaylist(const QByteArrayList& command)
+void PlayerController::loadLocalFiles(const QList<LocalFile>& files, std::optional<double> start)
 {
-    auto *handle = m_mpvLifecycle.handle();
-    if (!m_localPlaylist || !handle)
-        return false;
-    QList<const char *> arguments;
-    for (const QByteArray& argument : command)
-        arguments.append(argument.constData());
-    arguments.append(nullptr);
-    return mpv_command(handle, arguments.data()) >= 0;
-}
-
-bool PlayerController::loadLocalFiles(const QList<LocalFile>& files, double startSeconds)
-{
-    const auto read = qScopeGuard([this] { readLocalPlaylist(); });
+    double startSeconds = start.value_or(0);
     for (const LocalFile& entry : files) {
         const QUrl& url = entry.url;
         QByteArray path;
         QByteArrayList options;
         bool playlist = false;
         if (LentFile::is(url)) {
-            if (!entry.lent)
-                return false;
-            m_lentFiles.push_back(entry.lent);
             // Only this file was lent. A list or an index inside it could name
             // anything else Spool may read, so mpv follows nothing it names.
             path = entry.lent.location();
             options.append("access-references=no");
         } else {
             path = (url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded)).toUtf8();
-            // Only expand lists on disk. A remote list could block the GUI thread.
+            // A live link is one stream, even if it ends in .m3u8.
             const QString suffix = QFileInfo(url.path()).suffix().toLower();
             playlist = url.isLocalFile()
                 && (suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8")
@@ -2598,48 +2580,105 @@ bool PlayerController::loadLocalFiles(const QList<LocalFile>& files, double star
         QByteArrayList command { playlist ? "loadlist" : "loadfile", path, "append" };
         if (!options.isEmpty())
             command += { "-1", options.join(',') };
-        if (!commandLocalPlaylist(command))
-            return false;
+        m_playlistEdits.append({ .command = std::move(command), .file = entry, .opening = start.has_value() });
     }
-    return true;
+    m_playlistEdits.last().endsBatch = true;
+    if (start)
+        m_playlistEdits.append({ .command = { "playlist-play-index", "0" }, .opening = true });
 }
 
 bool PlayerController::appendLocalFiles(const QList<QUrl>& urls)
 {
-    return m_localPlaylist && m_sessionActive && catchUp(2000) && loadLocalFiles(localFiles(urls));
+    if (!m_localPlaylist || !m_sessionActive || urls.isEmpty())
+        return false;
+    const bool idle = m_playlistEdits.isEmpty();
+    loadLocalFiles(localFiles(urls));
+    if (idle)
+        readLocalPlaylist();
+    return true;
+}
+
+void PlayerController::queuePlaylistEdit(PlaylistEdit edit)
+{
+    if (!m_localPlaylist || !m_sessionActive)
+        return;
+    m_playlistEdits.append(std::move(edit));
+    if (m_playlistEdits.size() == 1)
+        readLocalPlaylist();
+}
+
+// loadlist can finish after commands submitted behind it. Only its reply
+// lets the next edit resolve the viewer's rows against mpv's new list.
+void PlayerController::sendPlaylistEdit()
+{
+    ++m_playlistSerial;
+    const auto& edit = m_playlistEdits.first();
+    auto command = edit.command;
+    const auto indexOf = [this](const QString& id) {
+        for (qsizetype i = 0; i < m_mpvPlaylist.size(); ++i) {
+            if (m_mpvPlaylist[i].toMap().value("id").toString() == id)
+                return i;
+        }
+        return qsizetype(-1);
+    };
+    if (command.size() == 1) { // The index still needs filling in.
+        const auto index = indexOf(edit.entryId);
+        const auto beside = edit.beside.isEmpty() ? 0 : indexOf(edit.beside);
+        if (index < 0 || beside < 0)
+            return playlistEditAnswered(false);
+        command.append(QByteArray::number(index));
+        if (!edit.beside.isEmpty())
+            command.append(QByteArray::number(beside + edit.after));
+    } else if (edit.file.lent)
+        m_lentFiles.push_back(edit.file.lent);
+    else if (LentFile::is(edit.file.url))
+        return playlistEditAnswered(false);
+    else if (edit.opening && edit.file.url.isEmpty()) {
+        if (m_mpvPlaylist.isEmpty())
+            return failLoad(QStringLiteral("The local playlist contains no playable entries."));
+        m_networkTimer.start();
+    }
+    if (!mpvCommand(command, kPlaylistEditReply))
+        playlistEditAnswered(false);
+}
+
+void PlayerController::playlistEditAnswered(bool accepted)
+{
+    const auto edit = m_playlistEdits.takeFirst();
+    if (!edit.file.url.isEmpty()) {
+        if (accepted)
+            m_addedFiles.append(edit.file.url);
+        else
+            m_refusedFiles.append(edit.file.lent.name.isEmpty() ? looseTitle(edit.file.url) : edit.file.lent.name);
+        // Avoid reading the growing list once per file. Publish what
+        // succeeded before a list that could take a long time to open.
+        if (accepted && !edit.endsBatch && m_playlistEdits.first().command.first() != "loadlist")
+            return sendPlaylistEdit();
+    } else if (edit.opening && !accepted)
+        return failLoad(QStringLiteral("mpv could not start the local playlist."));
+    readLocalPlaylist();
+    if (edit.endsBatch)
+        emit localFilesLoaded(std::exchange(m_addedFiles, {}), std::exchange(m_refusedFiles, {}), edit.opening);
 }
 
 void PlayerController::readLocalPlaylist()
 {
-    auto *handle = m_mpvLifecycle.handle();
-    if (!m_localPlaylist || !handle)
-        return;
-    mpv_node node {};
-    if (mpv_get_property(handle, "playlist", MPV_FORMAT_NODE, &node) < 0)
-        return;
-    setLocalPlaylist(localPlaylistRows(node));
-    mpv_free_node_contents(&node);
+    const auto serial = ++m_playlistSerial;
+    if (mpv_get_property_async(m_mpvLifecycle.handle(), kPlaylistReply | serial, "playlist", MPV_FORMAT_NODE) < 0)
+        // A full event queue can accept the question once it drains.
+        QTimer::singleShot(kAliveMs, this, [this, serial, generation = m_mpvEventGeneration] {
+            if (generation == m_mpvEventGeneration && m_sessionActive && serial == m_playlistSerial)
+                readLocalPlaylist();
+        });
 }
 
 void PlayerController::setLocalPlaylist(const QVariantList& playlist)
 {
-    // An answer asked for earlier knows less than this one.
-    ++m_playlistSerial;
     m_mpvPlaylist = playlist;
     releaseLentFiles();
+    if (!m_playlistEdits.isEmpty())
+        sendPlaylistEdit();
     refreshLocalPlaylist();
-}
-
-bool PlayerController::commandLocalEntry(const char *command, const QString& entryId)
-{
-    if (!m_localPlaylist || !catchUp(2000))
-        return false;
-    readLocalPlaylist();
-    for (qsizetype index = 0; index < m_mpvPlaylist.size(); ++index) {
-        if (m_mpvPlaylist[index].toMap().value(QStringLiteral("id")).toString() == entryId)
-            return commandLocalPlaylist({ command, QByteArray::number(index) });
-    }
-    return false;
 }
 
 // The list as the viewer sees it, from mpv's own as it was last read.
@@ -2687,11 +2726,9 @@ void PlayerController::releaseLentFiles()
             return entry.toMap().value(QStringLiteral("filename")).toString().toUtf8() == lent.location();
         });
     };
-    if (std::none_of(m_lentFiles.cbegin(), m_lentFiles.cend(), unlisted))
-        return;
-    // Asked after the list was read: what had left it by then cannot start any
-    // more, and mpv forgets the path only once it has closed the file.
-    const QByteArray playing = mpvString(m_mpvLifecycle.handle(), "path");
+    // START_FILE and END_FILE arrive in order with the list replies. A
+    // removed entry may still be playing until its END_FILE arrives.
+    const QByteArray playing = m_localEntryId >= 0 ? m_session.url.toUtf8() : QByteArray();
     std::erase_if(m_lentFiles, [&](const LentFile& lent) { return unlisted(lent) && lent.location() != playing; });
 }
 
@@ -2764,41 +2801,41 @@ void PlayerController::beginLocalEntry(qint64 entryId)
 
 void PlayerController::selectLocalPlaylistEntry(const QString& entryId)
 {
-    commandLocalEntry("playlist-play-index", entryId);
+    queuePlaylistEdit({ .command = { "playlist-play-index" }, .entryId = entryId });
 }
 
 void PlayerController::stepLocalPlaylist(int direction)
 {
-    if (m_localPlaylist)
-        mpvCommand({ direction > 0 ? QByteArrayLiteral("playlist-next") : QByteArrayLiteral("playlist-prev"),
-            QByteArrayLiteral("weak") });
+    queuePlaylistEdit({ .command = { direction > 0 ? "playlist-next" : "playlist-prev", "weak" } });
 }
 
-bool PlayerController::moveLocalPlaylistRange(int from, int count, int to)
+bool PlayerController::moveLocalPlaylistRange(int from, int count, int to, bool continuing)
 {
-    if (count <= 0 || from < 0 || to < 0 || from + count > m_localPlaylistEntries.size()
-        || to + count > m_localPlaylistEntries.size() || !catchUp(2000))
+    // A drag or held key can take another step before mpv has answered
+    // the first. Its row numbers follow the grab, not the last reply.
+    if (!continuing)
+        m_grabbedOrder = m_localPlaylistEntries;
+    if (!m_localPlaylist || count <= 0 || from < 0 || to < 0 || from + count > m_grabbedOrder.size()
+        || to + count > m_grabbedOrder.size())
         return false;
-    // The rows are those the viewer saw. A list opened meanwhile can have added some.
-    const qsizetype seen = m_mpvPlaylist.size();
-    readLocalPlaylist();
-    if (m_mpvPlaylist.size() != seen)
-        return false;
-    const auto read = qScopeGuard([this] { readLocalPlaylist(); });
-    for (int offset = 0; offset < count; ++offset) {
-        if (!commandLocalPlaylist({ "playlist-move", QByteArray::number(from > to ? from + offset : from),
-                QByteArray::number(from > to ? to + offset : to + count) }))
-            return false;
-    }
+    const auto id = [this](int index) { return m_grabbedOrder[index].toMap().value("id").toString(); };
+    // Working back to front when moving down keeps the block in order
+    // around the same neighbour, even if other rows appeared in the meantime.
+    const bool after = from < to;
+    const QString beside = id(after ? to + count - 1 : to);
+    for (int offset = 0; from != to && offset < count; ++offset)
+        queuePlaylistEdit({ .command = { "playlist-move" },
+            .entryId = id(from + (after ? count - 1 - offset : offset)),
+            .beside = beside,
+            .after = after });
+    auto first = m_grabbedOrder.begin();
+    std::rotate(first + std::min(from, to), first + (after ? from + count : from), first + std::max(from, to) + count);
     return true;
 }
 
 void PlayerController::removeLocalPlaylistEntry(const QString& entryId)
 {
-    // An append followed by a removal can leave mpv's observed playlist
-    // unchanged. Read it after the command so we also release the loan.
-    if (commandLocalEntry("playlist-remove", entryId))
-        readLocalPlaylist();
+    queuePlaylistEdit({ .command = { "playlist-remove" }, .entryId = entryId });
 }
 
 void PlayerController::setMediaSegments(const QString& itemId, const std::vector<MediaSegment>& segments)
@@ -3550,7 +3587,8 @@ bool PlayerController::readLanding()
 {
     if (!m_fileLoaded || !m_seekDispatchReady || m_pendingSeek || m_seeking || m_positionTracker.seekInFlight())
         return false;
-    if (!m_positionTracker.hasPlaybackPosition() && catchUp(250))
+    // Loose files send no stop report. Leaving one must not wait for a playlist read.
+    if (!m_localPlaylist && !m_positionTracker.hasPlaybackPosition() && catchUp(250))
         m_positionTracker.update(m_timeline.sourceSeconds(m_mpvSeconds));
     return m_mpvDurationKnown && m_positionTracker.hasPlaybackPosition();
 }
@@ -4563,6 +4601,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
         emit playbackStopped(session.itemId, positionTicks, watched, reachedEnd, reportId, autoAdvanceAllowed);
     else {
         m_localPlaylist = false;
+        m_playlistEdits.clear();
         m_localEntryStarted = false;
         m_localPlaylistEntries.clear();
         emit localPlaylistChanged();
@@ -4645,7 +4684,7 @@ bool PlayerController::mpvCommand(QByteArrayList command, quint64 replyId)
 {
     auto *handle = m_mpvLifecycle.handle();
     if (!handle) {
-        qInfo() << "player: mpv command dropped (no handle):" << command;
+        qInfo() << "player: mpv command dropped (no handle):" << command.value(0);
         return false;
     }
 
@@ -4657,7 +4696,8 @@ bool PlayerController::mpvCommand(QByteArrayList command, quint64 replyId)
 
     const int error = mpv_command_async(handle, replyId, argv.data());
     if (error < 0) {
-        qWarning() << "player: mpv_command_async failed" << command << "error=" << error << mpv_error_string(error);
+        qWarning() << "player: mpv_command_async failed" << command.value(0) << "error=" << error
+                   << mpv_error_string(error);
         return false;
     }
     return true;
@@ -4962,6 +5002,13 @@ void PlayerController::handleMpvEvent(
         break;
     }
     case MPV_EVENT_COMMAND_REPLY: {
+        if (event->reply_userdata == kPlaylistEditReply) {
+            const auto *reply = static_cast<mpv_event_command *>(event->data);
+            // A parsed but empty list returns an empty result map.
+            const bool empty = reply && reply->result.format == MPV_FORMAT_NODE_MAP && !reply->result.u.list->num;
+            postMpvEvent(generation, [this, ok = event->error >= 0 && !empty] { playlistEditAnswered(ok); });
+            break;
+        }
         if (event->reply_userdata == kPictureReply) {
             const auto *reply = static_cast<mpv_event_command *>(event->data);
             if (event->error >= 0 && reply && reply->result.format == MPV_FORMAT_STRING)
@@ -5045,13 +5092,16 @@ void PlayerController::handleMpvEvent(
         }
         if ((event->reply_userdata & kMpvReplyKindMask) == kPlaylistReply) {
             const auto *property = static_cast<mpv_event_property *>(event->data);
-            if (event->error >= 0 && property && property->data)
-                postMpvEvent(generation,
-                    [this, serial = event->reply_userdata & kMpvReplySerialMask,
-                        rows = localPlaylistRows(*static_cast<const mpv_node *>(property->data))] {
-                        if (serial == (m_playlistSerial & kMpvReplySerialMask))
-                            setLocalPlaylist(rows);
-                    });
+            const auto serial = event->reply_userdata & kMpvReplySerialMask;
+            const auto *node = event->error >= 0 && property ? static_cast<const mpv_node *>(property->data) : nullptr;
+            postMpvEvent(generation,
+                [this, serial, ok = node != nullptr, rows = node ? localPlaylistRows(*node) : QVariantList()] {
+                    if (serial != m_playlistSerial)
+                        return;
+                    if (!ok)
+                        return failLoad(QStringLiteral("mpv could not read the local playlist."));
+                    setLocalPlaylist(rows);
+                });
             break;
         }
         if (event->reply_userdata == kSubtitleLayoutReply) {
@@ -5296,9 +5346,8 @@ void PlayerController::handleMpvEvent(
 
         if (strcmp(property->name, "playlist") == 0) {
             postMpvEvent(generation, [this] {
-                if (m_localPlaylist)
-                    mpv_get_property_async(m_mpvLifecycle.handle(),
-                        kPlaylistReply | (++m_playlistSerial & kMpvReplySerialMask), "playlist", MPV_FORMAT_NODE);
+                if (m_localPlaylist && m_playlistEdits.isEmpty())
+                    readLocalPlaylist();
             });
             break;
         }
@@ -5588,6 +5637,8 @@ void PlayerController::handleMpvEvent(
                     return;
                 m_mpvDurationKnown = false;
                 m_localEntryId = -1;
+                if (!m_lentFiles.empty() && m_playlistEdits.isEmpty())
+                    readLocalPlaylist();
                 m_picture = Picture::None;
                 m_fileLoaded = false;
                 m_seekable = false;

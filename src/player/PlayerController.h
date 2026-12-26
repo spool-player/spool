@@ -283,6 +283,7 @@ public:
     Q_INVOKABLE void play(
         const Spool::PlaybackSession& session, bool startPaused = false, bool restart = false, bool parkedSeek = false);
     void playLocalFiles(const QList<QUrl>& urls, qint64 startTicks = 0, bool muted = false);
+    // True when queued. localFilesLoaded reports which files mpv accepted.
     bool appendLocalFiles(const QList<QUrl>& urls);
     // Where the player gets files another app lent. They are opened already,
     // and each is handed over once.
@@ -300,7 +301,7 @@ public:
     }
     void selectLocalPlaylistEntry(const QString& entryId);
     void stepLocalPlaylist(int direction);
-    bool moveLocalPlaylistRange(int from, int count, int to);
+    bool moveLocalPlaylistRange(int from, int count, int to, bool continuing = false);
     void removeLocalPlaylistEntry(const QString& entryId);
     void setMediaSegments(const QString& itemId, const std::vector<MediaSegment>& segments);
     void setAutoSkipSegments(bool intro, bool credits);
@@ -558,6 +559,7 @@ signals:
     void mpvStatsPageChanged();
     void effectivePlaybackSpeedChanged();
     void localPlaylistChanged();
+    void localFilesLoaded(const QList<QUrl>& added, const QStringList& refused, bool opening);
     void localEntrySkipped(const QString& message);
     void localEntryEnded(const QString& entryId, qint64 positionTicks, bool completed);
 
@@ -585,24 +587,36 @@ private:
     QList<LocalFile> localFiles(const QList<QUrl>& urls) const;
     void playSession(const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, bool restart,
         bool parkedSeek);
-    void finishPlaySession(
-        const PlaybackSession& session, bool startPaused, const QList<LocalFile>& localFiles, quint64 generation);
-    void completePlaySessionLoad(
-        const PlaybackSession& session, const QList<LocalFile>& localFiles, quint64 generation);
+    void finishPlaySession(const PlaybackSession& session, bool startPaused, quint64 generation);
+    void completePlaySessionLoad(const PlaybackSession& session, quint64 generation);
     void refreshLocalPlaylist();
     void readLocalPlaylist();
     void setLocalPlaylist(const QVariantList& playlist);
-    bool commandLocalEntry(const char *command, const QString& entryId);
-    bool commandLocalPlaylist(const QByteArrayList& command);
+    struct PlaylistEdit {
+        QByteArrayList command;
+        QString entryId = {};
+        QString beside = {};
+        bool after = false;
+        LocalFile file = {};
+        bool endsBatch = false;
+        bool opening = false;
+    };
+    QList<PlaylistEdit> m_playlistEdits;
+    QList<QUrl> m_addedFiles;
+    QStringList m_refusedFiles;
+    void queuePlaylistEdit(PlaylistEdit edit);
+    void sendPlaylistEdit();
+    void playlistEditAnswered(bool accepted);
     void releaseLentFiles();
     void beginLocalEntry(qint64 entryId);
-    bool loadLocalFiles(const QList<LocalFile>& files, double startSeconds = 0);
+    void loadLocalFiles(const QList<LocalFile>& files, std::optional<double> start = {});
     void setMediaKind(const QString& kind);
     bool m_localPlaylist = false;
     bool m_liveStreamReleased = false;
     bool m_localEntryStarted = false;
     qint64 m_localEntryId = -1;
     QVariantList m_localPlaylistEntries;
+    QVariantList m_grabbedOrder;
     // mpv's own list, as it was last read.
     QVariantList m_mpvPlaylist;
     quint64 m_playlistSerial = 0;
