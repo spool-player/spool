@@ -78,8 +78,9 @@ void listen(QtMsgType, const QMessageLogContext&, const QString& message)
 // it opens the pipe, or once the pipe is full.
 class SoundPipe final {
 public:
-    explicit SoundPipe(const QString& path)
+    SoundPipe(const QString& path, unsigned long readIntervalMs)
         : m_path(QFile::encodeName(path))
+        , m_readIntervalMs(readIntervalMs)
     {
         require(::mkfifo(m_path.constData(), 0600) == 0, "the sound pipe is made");
     }
@@ -126,12 +127,13 @@ private:
             m_full = waiting > 0 && still.elapsed() > 500;
             if (m_reading) [[maybe_unused]]
                 const auto taken = ::read(pipe, sound.data(), size_t(sound.size()));
-            QThread::msleep(2);
+            QThread::msleep(m_readIntervalMs);
         }
         ::close(pipe);
     }
 
     const QByteArray m_path;
+    const unsigned long m_readIntervalMs;
     std::atomic_bool m_reading { false };
     std::atomic_bool m_full { false };
     std::atomic_bool m_ends { false };
@@ -300,10 +302,10 @@ struct Stage {
         require(config.open(QIODevice::WriteOnly) && config.write(output + "\nhwdec=no\nloop-file=inf\n") > 0,
             "the playback configuration writes");
     }
-    void openSound()
+    void openSound(unsigned long readIntervalMs = 2)
     {
         const QString path = directory.filePath(QStringLiteral("sound%1").arg(++pipes));
-        sound = std::make_unique<SoundPipe>(path);
+        sound = std::make_unique<SoundPipe>(path, readIntervalMs);
         configure("ao=pcm\nao-pcm-waveheader=no\nao-pcm-file=" + QFile::encodeName(path));
     }
     static Spool::PlaybackSession film(const char *file, const QString& id)
@@ -564,7 +566,9 @@ void getsItsPictureBack(Loss loss)
     // Without its picture a film would race through a sound that is only written.
     stage.configure(loss == Loss::Filter ? "ao=null\nlavfi-complex=[vid1]bwdif[vo]" : "ao=null");
     if (slow) {
-        stage.openSound();
+        // Pace the 8 kHz mono fixture at 1024 bytes per 64 ms. Draining it
+        // at full speed loops back to zero before the pipe blocks.
+        stage.openSound(64);
         stage.sound->play();
     }
     const auto film = Stage::film(kFilm, QStringLiteral("picture"));
@@ -579,7 +583,8 @@ void getsItsPictureBack(Loss loss)
             stage.player->play(rest, false, true);
         });
     stage.player->play(film);
-    waitUntil([&] { return stage.player->playbackReady() && stage.player->positionSeconds() > 1; }, "the film plays");
+    waitUntil([&] { return stage.player->playbackReady() && stage.player->sampledPositionSeconds().value_or(0) >= 1; },
+        "mpv has reported a place to resume");
     if (slow) {
         stage.sound->hang();
         const char *another[] = { "set", "ao", "null", nullptr };
