@@ -1423,8 +1423,8 @@ void waitsForAnotherProcess(const QString& directory)
         "a save that had to wait keeps what the other process added");
 }
 
-// The other window writes for a removed viewer until it closes, and a folder
-// may refuse to go. The next start that can finishes both.
+// A write already under way may land after both windows learn of a removal,
+// and a folder may refuse to go. The next start that can finishes both.
 void cleanupIsRepeated(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
@@ -1459,13 +1459,19 @@ void cleanupIsRepeated(const QString& directory)
         Window first(directory);
         use(first, gone);
         use(first, kept);
+        const auto earlierPlays = first.saved(PlayOutboxKey);
         Window second(directory);
         first.remove(gone);
         require(!traces(first, gone).contains(true) && !QDir(progress(gone)).exists(),
             "a removal clears the viewer's data at once");
         require(!traces(first, kept).contains(false), "and leaves the other viewer's");
+        SpoolTests::waitUntil([&] { return !second.registry.accountSaved(gone); }, "both windows saw the removal");
+        // Write directly to each store, as if a save started before removal
+        // came in late. The outbox itself now refuses such an addition.
         use(second, gone, "tcp");
-        require(!traces(second, gone).contains(false), "the other window still writes for the removed viewer");
+        require(!second.saved(PlayOutboxKey).contains(gone), "the second window refuses a new play for that viewer");
+        second.database.saveSetting(PlayOutboxKey, earlierPlays);
+        require(!traces(second, gone).contains(false), "all six late writes reached disk");
     }
     QFile::setPermissions(progress(gone), QFileDevice::ReadOwner | QFileDevice::ExeOwner);
     const bool locked = !QFileInfo(progress(gone)).isWritable();
