@@ -905,7 +905,6 @@ void AppController::resetVisibleModels()
     m_libraryFilterOptionsGeneration.invalidate();
     m_catalog->cancelRequests(BrowseScope);
     m_libraryListGeneration.invalidate();
-    m_browse->reset();
     setErrorText({});
 }
 
@@ -980,6 +979,11 @@ void AppController::followAccount(const AccountTransition& change)
         m_liveTv->dropOnNow(id);
     }
     resetVisibleModels();
+    // Removal changes the answers. A viewer switch must also forget the question.
+    if (auto *search = m_browse->gridSearch(); search && change.data != AccountData::Suspend)
+        search->submit();
+    else
+        m_browse->reset();
 }
 
 void AppController::goHome()
