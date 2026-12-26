@@ -2403,24 +2403,24 @@ TestCase {
                                               })
         verify(overlay)
         overlay.controlsVisible = false
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
         compare(player.subtitleBottomClearance, 0, "hidden controls leave subtitles at resting position")
 
         overlay.controlsVisible = true
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
         verify(player.subtitleBottomClearance > 150, "visible controls push HUD clearance to player (got "
                + player.subtitleBottomClearance + ")")
 
         overlay.subtitleSettingsVisible = true
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
         compare(player.subtitleBottomClearance, 0, "subtitle settings preview clears HUD lift")
 
         overlay.subtitleSettingsVisible = false
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
         verify(player.subtitleBottomClearance > 150, "closing subtitle settings restores HUD lift")
 
         overlay.controlsVisible = false
-        waitForRendering(overlay)
+        verify(waitForPolish(overlay.Window.window))
         compare(player.subtitleBottomClearance, 0, "hiding controls restores resting subtitle position")
 
         overlay.controlsVisible = true
@@ -2448,7 +2448,7 @@ TestCase {
             overlay.controlsVisible = true
             overlay.focusZone = "actions"
             overlay.actionIndex = overlay.barActions.indexOf("queue")
-            waitForRendering(overlay)
+            verify(waitForPolish(overlay.Window.window))
 
             const bar = Utils.find(overlay, it => it.objectName === "playerTransportBar")
             const fsBtn = bar.actionTarget("fullscreen")

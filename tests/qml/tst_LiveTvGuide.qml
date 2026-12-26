@@ -850,7 +850,7 @@ TestCase {
             openGuide(size)
             ThemeModule.Metrics.keyboardFocusActive = true
             page.focusEntry()
-            waitForRendering(page)
+            verify(waitForPolish(page.Window.window))
             const bars = findAllByObjectName(page, "programmeElapsed", [])
             const focusedBar = bars.find(bar => bar.visible && bar.parent && bar.color === ThemeModule.Theme.accentText)
             verify(focusedBar, "focused on-now programme bar visible at " + size.width + "x" + size.height)
