@@ -489,7 +489,14 @@ void givesUpOnlyWhatHangs()
     const double before = slow.player->positionSeconds();
     waitUntil(
         [&] { return std::abs(slow.player->positionSeconds() - before) > 0.5; }, "it plays on once the disk is awake");
-    waitForNotice([&] { return !silentProblem.isEmpty() && !unreadyProblem.isEmpty(); },
+    // The first one to go takes the one place for a picture along.
+    bool slowPlays = false;
+    waitForNotice(
+        [&] {
+            if (silentProblem.isEmpty() && unreadyProblem.isEmpty())
+                slowPlays = slowProblem.isEmpty() && slow.player->playbackReady();
+            return !silentProblem.isEmpty() && !unreadyProblem.isEmpty();
+        },
         "what never opens its sound ends, and so does a film whose core never gets ready");
     require(silentProblem.contains(QLatin1String("stopped responding"))
             && unreadyProblem.contains(QLatin1String("stopped responding")),
@@ -497,7 +504,7 @@ void givesUpOnlyWhatHangs()
     interface.answers("two starts that hang");
     require(interface.answered(), "the interface answers while a core hangs");
     require(!silent.player->sessionActive() && !unready.player->sessionActive(), "both are over");
-    require(slowProblem.isEmpty() && slow.player->playbackReady(), "the slow one is not");
+    require(slowPlays, "the slow one is not");
     ::close(::open(config.constData(), O_WRONLY));
 }
 
