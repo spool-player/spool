@@ -785,7 +785,7 @@ void lateList(bool append, LeaveList leave)
         waitUntil([] { return busyThreads() == 0; }, "the previous core finishes");
         require(player.localPlaylistEntries().size() == 1, "late edits stay with the old core");
     }
-    interface.answers(append ? "add list" : "open list", 200);
+    interface.answers(append ? "add list" : "open list");
     require(interface.answered(), "a slow playlist never holds up the interface");
 }
 
