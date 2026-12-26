@@ -1283,10 +1283,9 @@ int main(int argc, char **argv)
     Spool::ScreenSaverInhibitor screenSaverInhibitor;
     const auto updateScreenSaver = [&screenSaverInhibitor, player = player.get()] {
         bool active = player && player->sessionActive();
-#if !defined(SPOOL_APPLE_MOBILE)
-        if (Spool::platformCapabilities().isTV)
+#if defined(SPOOL_APPLE_MOBILE)
+        active = active && player->mediaKind() != QStringLiteral("audio");
 #endif
-            active = active && player->mediaKind() != QStringLiteral("audio");
         screenSaverInhibitor.setInhibited(Spool::screenSaverShouldBeInhibited(active, player && player->paused()));
     };
     QObject::connect(player.get(), &Spool::PlayerController::playbackStateChanged, &app, updateScreenSaver);
