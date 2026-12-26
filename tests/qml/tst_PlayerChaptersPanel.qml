@@ -122,7 +122,7 @@ TestCase {
         const panel = createPanel()
         const list = findChild(panel, "chapterList")
         list.forceLayout()
-        waitForRendering(panel)
+        verify(waitForPolish(panel.Window.window))
         const row = list.itemAtIndex(0)
         verify(row)
         tryVerify(() => row.width > 0 && row.height > 0)
