@@ -24,7 +24,7 @@ export function createSource(config, sourceHost) {
             pendingResponses[operation].push(() => resolve(delay(host, ms, result)));
         });
     };
-    const fail = () => { if (options.offline) throw new Error('network_offline'); };
+    const fail = () => { if (options.offline) throw new Error('source_unavailable'); };
     return {
         describe(args, host) { return delay(host, config.describeDelay || 0, {capabilities}); },
         configure(args) {

@@ -197,7 +197,7 @@ export function createSource(configuration, host) {
                     if (mode.badQuality === args.maxBitrate)
                         throw new Error('quality_unavailable');
                     if ((mode.refuse || []).some(index => index === args.audioStreamIndex || index === args.subtitleStreamIndex))
-                        throw new Error('playback_unavailable');
+                        throw new Error(mode.code || 'playback_unavailable');
                     return converted(args);
                 };
                 return holding ? new Promise(answered => held.push(answered)).then(done) : done();
@@ -318,9 +318,9 @@ public:
             mode.insert(QStringLiteral("answer"), QStringLiteral("Transcode"));
         f.configure(f.first, "setAnswer", mode);
     }
-    void refuse(int stream)
+    void refuse(int stream, const QString& code = {})
     {
-        answer({ { QStringLiteral("refuse"), QVariantList { stream } } });
+        answer({ { QStringLiteral("refuse"), QVariantList { stream } }, { QStringLiteral("code"), code } });
     }
     void hold(bool holding)
     {
@@ -506,6 +506,13 @@ void refusedTracks(Fixture& f)
     require(f.player->selectedAudioIndex() == kEnglish, "and refused: English plays on");
     require(c.said == QStringList { sorry }, "and the viewer is told");
     c.said.clear();
+    c.refuse(4, QStringLiteral("http_429"));
+    f.player->selectAudio(kJapanese);
+    c.resolvedWith(4, -1, "Japanese is asked for again");
+    require(c.said == QStringList { QStringLiteral("Too many requests. Try again in a moment.") },
+        "a busy server has refused nothing");
+    c.said.clear();
+    c.refuse(4);
     f.player->selectAudio(kJapanese);
     c.resolvedWith(4, -1, "a refused track can be tried again");
     c.stop();

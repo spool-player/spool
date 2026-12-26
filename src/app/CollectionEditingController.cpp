@@ -1,6 +1,7 @@
 #include "CollectionEditingController.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/UserErrorFormatter.h"
 #include "../provider/SourceHub.h"
 #include <QPointer>
 #include <algorithm>
@@ -17,7 +18,7 @@ namespace {
 
     bool isRefusal(const QString& code)
     {
-        return code.contains(QStringLiteral("http_403")) || code.contains(QStringLiteral("permission_denied"));
+        return UserErrorFormatter::classify(code) == UserErrorFormatter::Family::Permission;
     }
 
     struct ListInfo {

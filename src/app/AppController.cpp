@@ -88,8 +88,8 @@ namespace {
         using Family = UserErrorFormatter::Family;
         const Family family
             = UserErrorFormatter::classify(exceptionMessage(error), UserErrorFormatter::Context::Playback);
-        return family != Family::Timeout && family != Family::Unreachable && family != Family::Certificate
-            && family != Family::SignIn && family != Family::OriginDenied;
+        return family != Family::Timeout && family != Family::Unreachable && family != Family::RateLimited
+            && family != Family::Certificate && family != Family::SignIn && family != Family::OriginDenied;
     }
 
     // Fills in what the viewer has not chosen from what the series remembers,
