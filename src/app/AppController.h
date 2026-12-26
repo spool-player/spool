@@ -120,10 +120,7 @@ public:
     {
         m_downloadOrigins = std::move(origins);
     }
-    void attachRemoteTargets(RemoteTargetsController *targets)
-    {
-        m_remoteTargets = targets;
-    }
+    void attachRemoteTargets(RemoteTargetsController *targets);
 
     WatchHistoryModel *watchHistory()
     {

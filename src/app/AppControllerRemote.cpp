@@ -18,6 +18,26 @@
 
 namespace Spool {
 
+void AppController::attachRemoteTargets(RemoteTargetsController *targets)
+{
+    if (m_remoteTargets)
+        disconnect(m_remoteTargets, nullptr, this, nullptr);
+    m_remoteTargets = targets;
+    m_waitingRemotePlay = {};
+    if (!targets)
+        return;
+    connect(targets, &RemoteTargetsController::busyChanged, this, &AppController::sendWaitingRemotePlay,
+        Qt::QueuedConnection);
+    connect(targets, &RemoteTargetsController::stopRequested, this, [this] {
+        if (playbackStarting() && m_attempt->destination && destinationIsCurrent(m_attempt->destination))
+            cancelPendingPlaybackRequests();
+        else {
+            m_press.next();
+            m_waitingRemotePlay = {};
+        }
+    });
+}
+
 AppController::PlayDestination AppController::userPlayDestination() const
 {
     return m_remoteTargets ? PlayDestination(m_remoteTargets->selection()) : std::nullopt;
@@ -88,13 +108,10 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
     };
     // The device takes one command at a time: the last Play asked for goes
     // out after the one it is busy with.
-    if (startsPlayback && m_remoteTargets->commandBusy()) {
+    if (startsPlayback && m_remoteTargets->commandBusy())
         m_waitingRemotePlay = std::move(send);
-        connect(m_remoteTargets, &RemoteTargetsController::busyChanged, this, &AppController::sendWaitingRemotePlay,
-            Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
-    } else {
+    else
         send();
-    }
     return true;
 }
 

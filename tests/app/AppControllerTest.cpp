@@ -120,7 +120,7 @@ export function createSource(configuration, sourceHost) {
     let missingPage = false;
     let expired = false;
     let reads = 0;
-    const remoteState = {state: 'stopped', commands: ['play', 'stop']};
+    const remoteState = {state: 'playing', positionTicks: '0', runtimeTicks: '600000000', commands: ['play', 'stop', 'seek']};
     return {
         describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true, groupPlayback: true, search: true}}; },
         groupJoin() { return {}; },
@@ -254,12 +254,12 @@ export function createSource(configuration, sourceHost) {
             return {changed: true, itemId: args.itemId};
         },
         remoteTargets() {
-            return {targets: [{id: 'tv', name: 'TV', detail: 'Fixture target', commands: ['play', 'stop'],
+            return {targets: [{id: 'tv', name: 'TV', detail: 'Fixture target', commands: ['play', 'stop', 'seek'],
                 origins: [], queueEditing: 'none', customControls: false}]};
         },
         remoteConnect() { return remoteState; },
         remoteState() { return remoteState; },
-        remoteCommand(args) { remoteCommands.push(args.command); return {}; }
+        remoteCommand(args) { remoteCommands.push(args.command); return gated('remote:' + args.command.action, () => ({})); }
     };
 }
 )JS");
@@ -631,6 +631,37 @@ void shuffleToRemoteKeepsLocalQueue()
             });
         },
         "the shuffled play goes to the remote target");
+    waitUntil([&] { return !remote.commandBusy(); }, "the initial play settles");
+    const auto actions = [&] {
+        QStringList result;
+        for (const auto& command : f.stats().value("remoteCommands").toList())
+            result.append(command.toMap().value("action").toString());
+        return result;
+    };
+    enum class LastPress { Stop, PlayAgain, StopOnDevice };
+    for (const auto last : { LastPress::Stop, LastPress::PlayAgain, LastPress::StopOnDevice }) {
+        const auto beforeSeek = actions();
+        f.hold("remote:seek");
+        remote.send({ { "action", "seek" }, { "positionTicks", "10000000" } });
+        waitUntil([&] { return f.heldCalls("remote:seek") == 1; }, "the target is still seeking");
+        f.app->playModel(&model, false);
+        if (last == LastPress::StopOnDevice)
+            emit f.hub->accountEvent(f.account, "remote", { { "command", "stop" } });
+        else
+            remote.send({ { "action", "stop" } });
+        if (last == LastPress::PlayAgain)
+            f.app->playModel(&model, false);
+        f.release("remote:seek");
+        waitUntil([&] { return !remote.commandBusy(); }, "the seek and deferred stop settle");
+        QCoreApplication::sendPostedEvents(f.app.get(), QEvent::MetaCall);
+        waitUntil([&] { return !remote.commandBusy(); }, "the waiting play settles");
+        auto expected = beforeSeek + QStringList { "seek" };
+        if (last != LastPress::StopOnDevice)
+            expected.append("stop");
+        if (last == LastPress::PlayAgain)
+            expected.append("play");
+        require(actions() == expected, "only a Play pressed after Stop can start when the target becomes idle");
+    }
     f.app->attachRemoteTargets(nullptr);
     require(!f.app->playQueue()->shuffled() && f.queue() == before,
         "a shuffled play sent elsewhere leaves the local queue's order alone");

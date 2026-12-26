@@ -148,6 +148,7 @@ signals:
     void positionChanged();
     void queueChanged();
     void busyChanged();
+    void stopRequested();
     void problemChanged();
     void visibilityChanged();
     void groupLeaveConfirmationChanged();
@@ -178,6 +179,7 @@ private:
     void clearQueue();
     void updateMediaSession();
     void beginOptimistic(const QVariantMap& command);
+    void sendNow(QVariantMap value);
     bool dropLateTransport();
     QCoro::Task<bool> command(Selection selection, QVariantMap command);
     QCoro::Task<void> loadQueue(Selection selection, bool reset, quint64 queueGeneration);

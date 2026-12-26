@@ -782,7 +782,7 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
         if (m_pendingTransport == name)
             m_pendingTransport.clear(); // already done
         if (!dropLateTransport() && !m_pendingTransport.isEmpty())
-            send({ { "action", std::exchange(m_pendingTransport, {}) } });
+            sendNow({ { "action", std::exchange(m_pendingTransport, {}) } });
         // A target can withdraw a capability before its queued command
         // starts. Drain refused adjustments until one starts or we are idle.
         while (!commandBusy() && !m_pendingAdjustments.isEmpty()) {
@@ -811,7 +811,7 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
             // An uncertain response must not discard a later, explicit Stop or Pause.
             const bool late = dropLateTransport();
             if (!m_pendingTransport.isEmpty())
-                send({ { "action", std::exchange(m_pendingTransport, {}) } });
+                sendNow({ { "action", std::exchange(m_pendingTransport, {}) } });
             if (!commandBusy())
                 emit busyChanged();
             if (!late) {
@@ -864,6 +864,11 @@ void RemoteTargetsController::send(QVariantMap value)
         if (seekBlocked())
             return;
     }
+    // Only the press supersedes a waiting Play. Sending the deferred
+    // Stop later must leave a Play pressed in the meantime alone.
+    if (action == "stop" && !m_connecting && !m_selection.targetId.isEmpty()
+        && m_state.value("commands").toStringList().contains(action))
+        emit stopRequested();
     if (commandBusy() && (action == "stop" || action == "pause" || action == "unpause")) {
         if (!m_state.value("commands").toStringList().contains(action))
             return;
@@ -891,6 +896,11 @@ void RemoteTargetsController::send(QVariantMap value)
         beginOptimistic(value);
         return;
     }
+    sendNow(std::move(value));
+}
+
+void RemoteTargetsController::sendNow(QVariantMap value)
+{
     Async::runScoped(
         this, command(m_selection, std::move(value)), [](bool) {},
         [this](const std::exception_ptr&) { setProblem(tr("The remote command could not be sent.")); },
