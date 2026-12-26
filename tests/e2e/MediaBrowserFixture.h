@@ -125,6 +125,9 @@ private:
     QList<std::pair<QPointer<QTcpSocket>, QByteArray>> pendingBrowse;
     QList<std::pair<QPointer<QTcpSocket>, QByteArray>> pendingDetails;
     QElapsedTimer heldDetailsClock;
+    QElapsedTimer episodeStopClock;
+    qint64 previousEpisodeTicks = 0;
+    qint64 stoppedEpisodeTicks = 0;
     QList<QPointer<QWebSocket>> eventSockets;
 };
 }
