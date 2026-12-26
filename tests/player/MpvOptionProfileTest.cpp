@@ -234,6 +234,13 @@ void subtitlesKeepClearOfEdges()
                 }
             }
         }
+        if (bars && edge >= 3.2 * line) {
+            require(controls || bottomOf("sub-pos", 3) - 3 * line >= window.height - edge - 0.5,
+                ("three lines are not clear of the picture: " + name).constData());
+            const double end = bottomOf("secondary-sub-pos", 3);
+            require(end <= edge + 0.5 || end - 3 * line >= edge - 0.5,
+                ("three second lines are not together: " + name).constData());
+        }
         const double top = bottomOf("secondary-sub-pos", 2) - 2 * line;
         const double left
             = (bars ? 0 : (window.width - width) / 2) + valueFor(options, "sub-margin-x").toDouble() / 960 * width;
@@ -1071,7 +1078,7 @@ SPOOL_TEST_MAIN("mpv-option-profile")
         require(SubtitleViewport(915, 412, 350).lowestPosition == 25,
             "very short windows clamp lifted sub-pos away from the top edge");
 
-        // In a letter box, two lines stand whole in the bar or whole on the picture.
+        // In a letter box, three lines or two stand whole in the bar, or all whole on the picture.
         const auto fitted = [&](int height, int clearance, bool dual = false, int scale = 100) {
             SubtitlePreferences prefs = base;
             prefs.scalePercent = scale;
@@ -1088,8 +1095,8 @@ SPOOL_TEST_MAIN("mpv-option-profile")
         require(valueFor(tall, "sub-use-margins") == "yes", "a bar that holds two lines may have them");
         // The picture is 60% of 1500 high, and so is the text: 4.6% a line.
         const double bottom = valueFor(tall, "sub-pos").toDouble();
-        require(bottom > 80 + 2 * 60 * 55.0 / 720 && bottom < 80 + 3 * 60 * 55.0 / 720,
-            "they stand close under the picture, not at the end of the bar");
+        require(bottom > 80 + 3 * 60 * 55.0 / 720 && bottom < 80 + 3.5 * 60 * 55.0 / 720,
+            "three lines stand close under the picture, not at the end of the bar");
         const double top = valueFor(tall, "secondary-sub-pos").toDouble();
         require(top > 20 - 60 * 55.0 / 720 / 2 && top < 20, "and the second ones less than half a line above it");
         require(valueFor(fitted(1500, 0, false, 200), "sub-use-margins") == "no", "larger ones need a higher bar");

@@ -915,28 +915,31 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(const SubtitlePreferenc
                 40.0, 100 * (lowest - viewport.bar) * 720 / (5.2 * SubtitleTextStyle::fontSize * style.scalePercent))));
     bool useBars = prefs.allowSubtitlesInBlackBars;
     if (viewport.bar > 0) {
-        // Two lines stand whole in the bar, right at the picture, or whole on
-        // it. Of any more, the picture's edge passes between two and cuts none.
-        // All in percent of the height, as sub-pos is.
+        // Three lines stand whole in the bar, or else two, right at the picture,
+        // or all whole on it. Of any more, the picture's edge passes between two
+        // and cuts none. All in percent of the height, as sub-pos is.
         const double unit = style.scalePercent / 720.0;
         const double line = SubtitleTextStyle::fontSize * viewport.textScale / 100.0 * unit;
         const double full = 100 - style.textMargin * unit;
-        const double below = 100 - viewport.bar + 2 * line;
-        const double inBar = qCeil(1000 * below / full) / 10.0;
+        const int usual = SubtitlePreferences().verticalPosition;
+        const auto below = [&](int count) { return 100 - viewport.bar + count * line; };
+        const auto inBar = [&](int count) { return qCeil(1000 * below(count) / full) / 10.0; };
+        const bool tall = viewport.bar >= 3.2 * line;
+        const int lines = tall && lowest >= below(3) && chosen >= qMin(inBar(3), double(usual)) ? 3 : 2;
         const bool holds = viewport.bar >= 2.2 * line;
         // What the viewer moved further up stays there, in the bar above too.
-        const bool moved = chosen < qMin(inBar, double(SubtitlePreferences().verticalPosition));
+        const bool moved = chosen < qMin(inBar(lines), double(usual));
         const auto onPicture = [&](double position) {
             return qFloor(100 * (full * position / 100 - viewport.bar) / qMax(1.0, full - 2 * viewport.bar));
         };
-        if (useBars && holds && (moved ? chosen <= viewport.bar : lowest >= below)) {
-            verticalPosition = moved ? verticalPosition : inBar;
+        if (useBars && holds && (moved ? chosen <= viewport.bar : lowest >= below(lines))) {
+            verticalPosition = moved ? verticalPosition : inBar(lines);
             // mpv pushes the second ones down where they meet the window's edge,
             // so they need room for a third line there, and for Back.
             const bool above = viewport.bar - 3.1 * line >= viewport.back.height();
-            secondaryPosition = qFloor(1000 * (viewport.bar + (above ? -0.1 : 2) * line) / full) / 10.0;
+            secondaryPosition = qFloor(1000 * (viewport.bar + (above ? -0.1 : tall ? 3 : 2) * line) / full) / 10.0;
         } else {
-            const int rest = useBars ? qBound(0, onPicture(chosen), SubtitlePreferences().verticalPosition) : chosen;
+            const int rest = useBars ? qBound(0, onPicture(chosen), usual) : chosen;
             verticalPosition = qMin(rest, qBound(25, onPicture(lowest), 100));
             useBars = false;
         }
