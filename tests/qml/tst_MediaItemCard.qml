@@ -44,6 +44,10 @@ TestCase {
         id: rowComponent
 
         Primitives.MediaListRow {
+            ReaderView {
+                id: testReader
+            }
+            readerActive: testReader.active
             width: 480
             item: ({})
         }

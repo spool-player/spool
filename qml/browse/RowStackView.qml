@@ -378,6 +378,10 @@ FocusScope {
 
     ListView {
         id: sectionList
+        ReaderView {
+            id: reader
+            content: sectionList.contentItem
+        }
 
         anchors.fill: parent
         model: sectionModel
@@ -405,10 +409,6 @@ FocusScope {
 
         delegate: Loader {
             id: slot
-            ReaderRow {
-                id: reader
-                position: index
-            }
 
             required property int index
             required property var sectionObject

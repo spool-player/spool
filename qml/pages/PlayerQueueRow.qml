@@ -85,14 +85,20 @@ Item {
     signal removeRequested
     signal toggleRequested
 
-    property bool readerVisible: true
-    Accessible.ignored: !readerVisible
+    property bool readerActive: false
     Accessible.role: Accessible.ListItem
-    Accessible.name: [hasBand ? groupLabel : "", hasBand ? groupDetail : "", showsEntry ? primaryText() : "",
-        showsEntry ? subtitle : "", showsEntry ? durationText() : "", current ? qsTr("Playing") : ""].filter(part
-                                                                                                             => part.length
-                                                                                                                > 0).join(
-        " · ")
+    Accessible.name: {
+        if (!readerActive)
+            return ""
+        const parts = []
+        if (hasBand)
+            parts.push(groupLabel, groupDetail)
+        if (showsEntry)
+            parts.push(primaryText(), subtitle, durationText())
+        if (current)
+            parts.push(qsTr("Playing"))
+        return parts.filter(Boolean).join(" · ")
+    }
     Accessible.focusable: folded || activatable
     Accessible.focused: highlighted && !actionFocus
     Accessible.onPressAction: {
@@ -464,7 +470,7 @@ Item {
     }
 
     component QueueButton: IconButton {
-        Accessible.ignored: !row.readerVisible || !visible
+        Accessible.ignored: !visible
         width: row.actionSize
         height: width
         focusPolicy: Qt.NoFocus

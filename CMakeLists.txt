@@ -285,8 +285,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/TrickplayService.h
     src/app/PendingRowGuard.cpp
     src/app/PendingRowGuard.h
-    src/app/ReaderRow.cpp
-    src/app/ReaderRow.h
+    src/app/ReaderView.cpp
+    src/app/ReaderView.h
     src/app/TouchSpeed.cpp
     src/app/TouchSpeed.h
     src/app/TrickplayPreviewItem.cpp
@@ -1861,7 +1861,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
             elseif(qml_test_name STREQUAL "provider-forms")
                 set(qml_environment "qputenv(\"SPOOL_PROVIDER_FORMS_TEST\", \"1\");")
-            elseif(qml_test_name MATCHES "^(server-login|toast-layer|media-row)$")
+            elseif(qml_test_name MATCHES "^(server-login|toast-layer|media-row|media-item-card|remote-control-page)$")
                 set(qml_environment "qputenv(\"SPOOL_ACCESSIBILITY_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "home-search")
                 set(qml_environment "qputenv(\"SPOOL_HOME_SEARCH_FIXTURE\", \"1\");")

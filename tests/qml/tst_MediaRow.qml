@@ -1,6 +1,7 @@
 import QtQuick
 import Qt.labs.qmlmodels
 import QtTest
+import Spool
 import "../../qml/primitives" as Primitives
 import "../../qml/browse" as Browse
 import "../../qml/shell" as Shell
@@ -297,7 +298,43 @@ TestCase {
         compare(libraryRow.currentCard().emphasizedTitle, true)
     }
 
+    Component {
+        id: readerComponent
+        ReaderView {}
+    }
+
+    function test_noGeometryObserversOrStackChanges() {
+        accessibilityProbe.setReaderActive(false)
+        const clip = Qt.createQmlObject('import QtQuick; Item { width: 200; height: 100; clip: true }', testCase)
+        const content = Qt.createQmlObject('import QtQuick; Item { width: 200; height: 300 }', clip)
+        const second = Qt.createQmlObject(
+                  'import QtQuick; Item { y: 40; width: 200; height: 40; Accessible.name: "Row B" }', content)
+        const first = Qt.createQmlObject('import QtQuick; Item { width: 200; height: 40; Accessible.name: "Row A" }',
+                                         content)
+        try {
+            const counts = () => [clip, content, first, second].map(item => accessibilityProbe.geometryListeners(item))
+            const before = counts()
+            const view = createTemporaryObject(readerComponent, testCase, {
+                                                   content: content
+                                               })
+            verify(view)
+            compare(counts(), before)
+            compare(content.children[0], second)
+            accessibilityProbe.setReaderActive(true)
+            compare(accessibilityProbe.names(content).filter(name => name.startsWith("Row ")), ["Row A", "Row B"])
+            compare(content.children[0], second)
+            accessibilityProbe.setReaderActive(false)
+            content.y = -50
+            compare(counts(), before)
+            compare(content.children[0], second)
+        } finally {
+            accessibilityProbe.setReaderActive(true)
+            clip.destroy()
+        }
+    }
+
     function test_readerFollowsReusedCards() {
+        accessibilityProbe.setReaderActive(false)
         recycledRow.cardKind = "landscape"
         recycledRow.model = Array.from({
                                            length: 24
@@ -306,6 +343,8 @@ TestCase {
                                        }))
         tryVerify(() => recycledRow.currentCard() !== null)
         const list = recycledRow.currentCard().ListView.view
+        compare(recycledRow.currentCard().Accessible.name, "")
+        accessibilityProbe.setReaderActive(true)
         for (const index of [0, 13, 4, 20]) {
             list.positionViewAtIndex(index, ListView.Beginning)
             wait(100)

@@ -474,19 +474,17 @@ FocusScope {
         MediaItemCard {
             id: card
 
-            ReaderRow {
-                id: reader
-                position: index
-            }
             property bool pooled: false
             ListView.onPooled: pooled = true
             ListView.onReused: pooled = false
-            Accessible.ignored: pooled || !root.visible || !reader.inView
+            Accessible.ignored: pooled || !root.visible
             rowCoversState: true
             required property int index
             required property var modelData
             Accessible.role: Accessible.Button
             Accessible.name: {
+                if (!reader.active)
+                    return ""
                 const parts = [titleText(), showSubtitle ? subtitleText() : ""]
                 if (unplayedLabel)
                     parts.push(qsTr("%1 left").arg(unplayedLabel))
@@ -697,6 +695,10 @@ FocusScope {
 
     ListView {
         id: listView
+        ReaderView {
+            id: reader
+            content: listView.contentItem
+        }
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: rowHeader.bottom

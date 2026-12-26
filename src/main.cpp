@@ -13,7 +13,7 @@
 #include "app/MemoryBudget.h"
 #include "app/OpenRequests.h"
 #include "app/PendingRowGuard.h"
-#include "app/ReaderRow.h"
+#include "app/ReaderView.h"
 #include "app/RemoteTargetsController.h"
 #include "app/RouterController.h"
 #include "app/SettingsSyncController.h"
@@ -1665,7 +1665,7 @@ int main(int argc, char **argv)
     qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
     qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
     qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
-    qmlRegisterType<Spool::ReaderRow>("Spool", 1, 0, "ReaderRow");
+    Spool::ReaderView::install();
     qmlRegisterType<Spool::TouchSpeed>("Spool", 1, 0, "TouchSpeed");
     // Give completed identity/credential reads a chance to start provider HTTP
     // work before compiling the full shell. Never wait on network or user input.

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
@@ -2923,6 +2924,10 @@ FocusScope {
 
                             Item {
                                 id: trackListArea
+                                ReaderView {
+                                    id: reader
+                                    content: trackListArea
+                                }
                                 width: parent.width
                                 y: tracksHeader.height + tracksColumn.gap
                                 height: albumTracksItem.totalListHeight
@@ -2953,7 +2958,7 @@ FocusScope {
                                         width: trackListArea.width
                                         height: albumTracksItem.rowHeight
                                         item: trackItem
-                                        readerIndex: trackIndex
+                                        readerActive: reader.active
                                         downloadMark: root.shell && root.shell.downloadMark ? root.shell.downloadMark(
                                                                                                   trackItem
                                                                                                   && trackItem.movieId) :

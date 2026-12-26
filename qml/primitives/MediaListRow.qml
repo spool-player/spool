@@ -1,5 +1,4 @@
 import QtQuick
-import Spool
 import QtQuick.Layouts
 import "../theme"
 import "ItemTypes.js" as ItemTypes
@@ -50,18 +49,15 @@ Item {
     signal activated
     signal actionTriggered(string action)
 
-    property int readerIndex: -1
-    ReaderRow {
-        id: reader
-        position: row.readerIndex
-    }
+    property bool readerActive: false
     Accessible.role: Accessible.ListItem
-    Accessible.ignored: !reader.inView
     Accessible.focusable: true
     Accessible.focused: highlighted && actionIndex < 0
     readonly property bool watched: effectiveProgress <= 0 && ItemTypes.isWatched(item)
     Accessible.name: spokenName
     readonly property string spokenName: {
+        if (!readerActive)
+            return ""
         const parts = [leadingText, titleText()]
         const subtitle = subtitleText()
         const artist = value("albumArtist")
@@ -265,7 +261,6 @@ Item {
                 required property var modelData
 
                 Layout.alignment: Qt.AlignVCenter
-                Accessible.ignored: !reader.inView
                 focusPolicy: Qt.NoFocus
                 chromeless: row.actionIndex !== index
                 iconName: String(modelData.icon || "add")

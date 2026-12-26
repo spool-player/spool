@@ -392,6 +392,10 @@ FocusScope {
 
             NavGrid {
                 id: channelList
+                ReaderView {
+                    id: reader
+                    content: channelList.contentItem
+                }
                 objectName: "liveTvChannelList"
                 // Open phones and tablets have room for two.
                 readonly property int columns: Metrics.mobileLayout && !root.compactLane ? 2 : 1
@@ -415,18 +419,12 @@ FocusScope {
 
                 delegate: Item {
                     id: channelRow
-                    ReaderRow {
-                        id: reader
-                        position: index
-                    }
-                    Accessible.ignored: !reader.inView
                     required property int index
                     required property var item
                     Accessible.role: Accessible.ListItem
-                    Accessible.name: [item.channelNumber, item.title, item.airingTitle, item.favorite ? qsTr(
-                                                                                                            "Favorite") :
-                                                                                                        ""].filter(
-                        Boolean).join(" · ")
+                    Accessible.name: !reader.active ? "" : [item.channelNumber, item.title, item.airingTitle,
+                                                            item.favorite ? qsTr("Favorite") : ""].filter(Boolean).join(
+                                                          " · ")
                     Accessible.focusable: true
                     Accessible.focused: chosen
                     Accessible.onPressAction: play()

@@ -4,7 +4,7 @@
 #include "app/BrowseSessionController.h"
 #include "app/DisplayFormat.h"
 #include "app/PendingRowGuard.h"
-#include "app/ReaderRow.h"
+#include "app/ReaderView.h"
 #include "app/SearchController.h"
 #include "app/ShortcutRegistry.h"
 #include "app/SignIn.h"
@@ -124,6 +124,17 @@ public:
         s_instance = nullptr;
     }
 
+    Q_INVOKABLE int geometryListeners(QObject *item) const
+    {
+        const auto count = &QmlAccessibilityProbe::receivers;
+        return (item->*count)(SIGNAL(xChanged())) + (item->*count)(SIGNAL(yChanged()))
+            + (item->*count)(SIGNAL(widthChanged())) + (item->*count)(SIGNAL(heightChanged()));
+    }
+
+    Q_INVOKABLE void setReaderActive(bool enabled)
+    {
+        QAccessible::setActive(enabled);
+    }
     Q_INVOKABLE QVariantMap inspect(QObject *object) const
     {
         const auto *iface = QAccessible::queryAccessibleInterface(object);
@@ -492,6 +503,7 @@ public slots:
 
     void applicationAvailable()
     {
+        Spool::ReaderView::install();
         if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")
             || qEnvironmentVariableIsSet("SPOOL_SURFACE_TESTS"))
             qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
@@ -555,7 +567,6 @@ public slots:
             "Spool", 1, 0, "SignIn", [](QQmlEngine *, QJSEngine *) { return new Spool::SignIn; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
         qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
-        qmlRegisterType<Spool::ReaderRow>("Spool", 1, 0, "ReaderRow");
         qmlRegisterType<Spool::TouchSpeed>("Spool", 1, 0, "TouchSpeed");
         if (qEnvironmentVariableIsSet("SPOOL_ARTWORK_INTEGRATION"))
             m_artwork = std::make_unique<ArtworkIntegration>();

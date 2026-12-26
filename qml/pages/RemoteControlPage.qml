@@ -857,6 +857,10 @@ FocusScope {
             }
             ListView {
                 id: list
+                ReaderView {
+                    id: reader
+                    content: list.contentItem
+                }
                 objectName: "remoteControlsList"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -885,11 +889,7 @@ FocusScope {
                     DelegateChoice {
                         roleValue: "entry"
                         PlayerQueueRow {
-                            ReaderRow {
-                                id: reader
-                                position: index
-                            }
-                            readerVisible: reader.inView
+                            readerActive: reader.active
                             required property int index
                             readonly property var dataRow: root.rows[index] || ({})
                             readonly property var media: dataRow.entry || ({})
@@ -934,6 +934,8 @@ FocusScope {
                             }
                             Accessible.role: Accessible.Button
                             Accessible.name: {
+                                if (!readerActive)
+                                    return ""
                                 if (root.remote.queueHasMore)
                                     return (current ? qsTr("%1, %2, playing") : qsTr("%1, %2")).arg(title).arg(position)
                                 return (current ? qsTr("%1, %2 of %3, playing") : qsTr("%1, %2 of %3")).arg(title).arg(
@@ -948,11 +950,6 @@ FocusScope {
                     DelegateChoice {
                         roleValue: "volume"
                         RowLayout {
-                            required property int index
-                            ReaderRow {
-                                id: volumeReader
-                                position: index
-                            }
                             width: list.width
                             height: Math.max(Metrics.controlHeightPx, Metrics.scaled(54))
                             spacing: Metrics.scaled(12)
@@ -969,7 +966,6 @@ FocusScope {
                             }
                             InlineSlider {
                                 id: volume
-                                Accessible.ignored: !volumeReader.inView
                                 objectName: "remoteVolume"
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
@@ -1004,11 +1000,6 @@ FocusScope {
                     DelegateChoice {
                         MenuRow {
                             required property int index
-                            ReaderRow {
-                                id: reader
-                                position: index
-                            }
-                            Accessible.ignored: !reader.inView
                             readonly property var entry: root.rows[index] || ({})
                             width: list.width
                             label: entry.label || ""

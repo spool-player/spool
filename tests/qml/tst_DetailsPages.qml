@@ -275,6 +275,10 @@ TestCase {
     Component {
         id: mediaListRowComponent
         Primitives.MediaListRow {
+            ReaderView {
+                id: testReader
+            }
+            readerActive: testReader.active
             width: 600
         }
     }
@@ -2096,7 +2100,21 @@ TestCase {
         compare(titleItem.maximumLineCount, 2)
     }
 
-    function test_albumTrackRowsInReaderOrder() {
+    function test_albumTrackRowsInReaderOrder_data() {
+        return [
+                    {
+                        tag: "already active",
+                        active: true
+                    },
+                    {
+                        tag: "start on the page",
+                        active: false
+                    }
+                ]
+    }
+
+    function test_albumTrackRowsInReaderOrder(data) {
+        accessibilityProbe.setReaderActive(data.active)
         for (let i = 1; i <= 40; ++i)
             seasonsModel.append({
                                     "movieId": "01234567:detail-track-" + i,
@@ -2120,7 +2138,17 @@ TestCase {
         openDetails(album, 412, 915, 100)
         tryVerify(() => page.contextRow && page.contextRow.rowStride !== undefined)
         const flick = detailsFlickable(page)
-        for (const fraction of [0, 0.5, 1, 0.25]) {
+        const row = findChild(page, "albumTrackRow")
+        verify(row)
+        const siblings = row.parent.children.slice()
+        if (!data.active) {
+            compare(row.Accessible.name, "")
+            flick.contentY = Math.round((flick.contentHeight - flick.height) / 3)
+            wait(100)
+            compare(row.Accessible.name, "")
+            accessibilityProbe.setReaderActive(true)
+        }
+        for (const fraction of [0.33, 0, 0.5, 1, 0.25]) {
             flick.contentY = Math.round(fraction * Math.max(0, flick.contentHeight - flick.height))
             wait(100)
             const expected = allItems(page, item => item.objectName === "albumTrackRow").filter(row => {
@@ -2131,6 +2159,10 @@ TestCase {
             const names = accessibilityProbe.names(page.Window.window).filter(name => /Track [0-9]+/.test(name))
             compare(names.map(name => name.match(/Track [0-9]+/)[0]), expected)
             verify(names.every(name => name.includes("Klara Lin") && name.includes("2:00")))
+            compare(row.parent.children.slice(), siblings, "reader order never changes the visual stack")
         }
+        accessibilityProbe.setReaderActive(false)
+        compare(row.Accessible.name, "")
+        accessibilityProbe.setReaderActive(true)
     }
 }

@@ -290,6 +290,10 @@ FocusScope {
         }
         ListView {
             id: list
+            ReaderView {
+                id: reader
+                content: list.contentItem
+            }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -298,11 +302,6 @@ FocusScope {
             readonly property int grip: CollectionEditing.movable ? Metrics.controlHeightPx : 0
             boundsBehavior: Flickable.StopAtBounds
             delegate: MenuRow {
-                ReaderRow {
-                    id: reader
-                    position: index
-                }
-                Accessible.ignored: !reader.inView
                 required property int index
                 // Media IDs may repeat; this identity is the exact occurrence.
                 required property string entryId
