@@ -71,6 +71,9 @@ SPOOL_TEST_MAIN("browse-session-controller")
 
     QVariantMap dateQuery { { QStringLiteral("sortBy"), QStringLiteral("DateCreated") } };
     require(session.setQuery(dateQuery), "query changed");
+    require(QSettings().value(Spool::libraryViewSettingsKey(account, library.id)).toMap().value("version") == 1
+            && !session.query().contains("version"),
+        "a saved view carries a version of its own");
     session.enterLibrary(library, account);
     require(session.query().value(QStringLiteral("sortBy")).toString() == QStringLiteral("DateCreated"),
         "library query retained by library id");

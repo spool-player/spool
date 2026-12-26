@@ -232,28 +232,43 @@ TestCase {
         SurfaceFixture.useSearchHub("clipped")
         Search.search("Pilot")
         tryVerify(() => !Search.busy)
-        const badge = page.rowBadge("episodes", Search.episodeResults)
-        verify(badge)
-        compare(badge.iconUrl, "")
-        compare(badge.text, "Showing the first 80")
+        tryVerify(() => !!Utils.text(page, "Showing the first 80"))
         SurfaceFixture.useSearchHub("limit")
         Search.search("Pilot")
         tryVerify(() => !Search.busy)
-        tryVerify(() => Utils.text(page, "Some films, series or people from Study may be missing.") !== null)
+        compare(Search.limitNotice, "Other kinds of results from Study may be missing.")
+    }
+
+    function test_editRemovesSeeAllBeforeDebounce() {
+        SurfaceFixture.useSearchHub("seeAll")
+        Search.search("Pilot")
+        tryVerify(() => !Search.busy && !!findChild(page, "mediaRowSeeAllCard"))
+        keyClick("s")
+        compare(Search.query, "Pilots")
+        compare(Search.clipped.length, 0)
+        tryVerify(() => !findChild(page, "mediaRowSeeAllCard"))
     }
 
     function test_pictures() {
         if (!testScreenshotDirectory)
             return
-        for (const size of [Screenshots.sizes[0], Screenshots.sizes[2]]) {
+        for (const size of [Screenshots.sizes[0], Screenshots.sizes[1], Screenshots.sizes[2]]) {
             Screenshots.applySize(ThemeModule.Metrics, size, testCase)
             page.width = size.width
             page.height = size.height
-            for (const state of ["broken", "partial", "limit"]) {
+            for (const state of ["broken", "partial", "limit", "seeAll"]) {
                 SurfaceFixture.useSearchHub(state)
-                Search.search(state === "limit" ? "Pilot" : "Film")
+                Search.search(state === "limit" || state === "seeAll" ? "Pilot" : "Film")
                 tryVerify(() => !Search.busy)
-                wait(100)
+                if (state === "seeAll") {
+                    tryVerify(() => page.results && Search.episodeResults.count === 80)
+                    page.results.focusPreferred("episodes")
+                    tryVerify(() => page.results.currentRow() && page.results.currentRow().title === "Episodes")
+                    const row = page.results.currentRow()
+                    row.currentIndex = 80
+                    row.syncViewCurrentIndex()
+                }
+                wait(120)
                 Screenshots.save(testCase, page, state + "-" + size.name)
             }
         }

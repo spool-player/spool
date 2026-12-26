@@ -2120,10 +2120,14 @@ public:
             .arg(current["appError"].toBool())
             .arg(accounts.join(QStringLiteral(", ")));
     }
-    void openLibraryFilters()
+    QString openLibraryFilters()
     {
         // Compact libraries render this control as an icon without a text label.
         activate(byObject("libraryFilterButton"));
+        settle("after opening library filters");
+        // A sheet leaves the menu loader. A popup stays inside it, next to
+        // a toolbar button with the same "Clear all filters" label.
+        return find(byObject("menuSheetScrim"))["inView"].toInt() ? QString() : QStringLiteral("libraryFilterMenu");
     }
     void openPlaybackSettings()
     {
@@ -3003,9 +3007,9 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
 
         fixturePhase = QStringLiteral("filter-empty-recovery");
         const int filtersBefore = fixture.playedFilterRequests;
-        journey.openLibraryFilters();
-        journey.activate(byLabel("Watched state", "libraryFilterMenu"));
-        journey.activate(byLabel("Watched", "libraryFilterMenu"));
+        const QString filterMenu = journey.openLibraryFilters();
+        journey.activate(byLabel("Watched state", filterMenu));
+        journey.activate(byLabel("Watched", filterMenu));
         journey.await(
             [&] {
                 return fixture.playedFilterRequests > filtersBefore && !journey.state()["browseLoading"].toBool()
@@ -3013,7 +3017,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
             },
             "Watched filter did not reach the provider and replace the library with its empty result");
         require(journey.state()["route"] == "libraryGrid", "empty filtering abandoned the library route");
-        journey.activate(byLabel("Clear all filters", "libraryFilterMenu"));
+        journey.activate(byLabel("Clear all filters", filterMenu));
         journey.await(
             [&] {
                 return !journey.state()["browseLoading"].toBool()

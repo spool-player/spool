@@ -38,6 +38,10 @@
 #include <QTimer>
 
 #include <algorithm>
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <sys/resource.h>
+#endif
 #include <atomic>
 #include <clocale>
 #include <functional>
@@ -907,6 +911,20 @@ SPOOL_TEST_MAIN("local-command-server")
     QString error;
     const QString directory = LocalControl::directory(&error);
     const QString descriptorPath = QDir(directory).filePath("command-unit.json");
+#ifdef Q_OS_UNIX
+    {
+        // As on a full disk: files can be made, but nothing written to them.
+        std::signal(SIGXFSZ, SIG_IGN);
+        rlimit before {};
+        getrlimit(RLIMIT_FSIZE, &before);
+        const rlimit none { 0, before.rlim_max };
+        setrlimit(RLIMIT_FSIZE, &none);
+        const bool started = server.start("command-unit", &error);
+        setrlimit(RLIMIT_FSIZE, &before);
+        require(!started && error.contains("could not be written"),
+            "a lock file that cannot be written is not another instance");
+    }
+#endif
     require(server.start("command-unit", &error), "real command server starts");
     Client client(LocalControl::readDescriptor(descriptorPath));
     require(!client.result("status")["initialized"].toBool(), "status is available before initialization");

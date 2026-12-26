@@ -68,6 +68,9 @@ struct BudgetNote {
 QList<BudgetNote> disableOverBudget(Profile& profile);
 Profile defaults(bool legacyNightMode = false);
 QString encodeProfile(const Profile& profile);
+// `saved` with what changed between the encoded profiles `before` and `now`
+// (SavedChanges), or `now` when the two do not fit together.
+QString applyChanges(const QString& saved, const QString& before, const QString& now);
 std::optional<Profile> decodeProfile(const QString& json, QString& error);
 QString outputKey(const QString& device);
 struct ActiveChain {

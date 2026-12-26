@@ -69,7 +69,9 @@ SPOOL_TEST_MAIN("provider-capability-contract")
         "at most 64 optional names are declared");
 
     // Frozen: what counts as approved for an install without a record.
-    require(Contract::knownBeforeApprovalRecords("search") && Contract::knownBeforeApprovalRecords("liveTv")
+    require(Contract::known("searchItemTypes") && Contract::knownBeforeApprovalRecords("search")
+            && Contract::knownBeforeApprovalRecords("liveTv")
+            && !Contract::knownBeforeApprovalRecords("searchItemTypes")
             && !Contract::knownBeforeApprovalRecords("subtitleSearch"),
         "a capability added after approvals were recorded is never approved without one");
     return 0;

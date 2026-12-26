@@ -13,6 +13,7 @@
 #include "ProviderPackage.h"
 #include "ProviderUpdateSchedule.h"
 #include "common/LentFile.h"
+#include "common/SavedChanges.h"
 
 #include <atomic>
 #include <memory>
@@ -285,6 +286,7 @@ private:
     QVariantList annotate(const QVariantList& entries, const QString& channel, const Catalog& catalog) const;
     void setBusy(const QString& id, const QString& state);
     void saveOrigins();
+    QJsonObject originList() const;
 
     // Per provider, kept beside its origin: when this device last installed
     // it, what it replaced, and the version the viewer said "Not now" to.
@@ -331,6 +333,7 @@ private:
     QSet<QString> m_refreshing;
     QSet<QString> m_preparing;
     QHash<QString, Origin> m_origins;
+    SavedChanges::Object m_savedOrigins;
     QHash<QString, Record> m_records;
     QHash<QString, ReviewHold> m_reviews;
     QHash<QString, QString> m_approved;

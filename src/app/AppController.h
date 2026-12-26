@@ -292,6 +292,7 @@ public:
     Q_INVOKABLE QVariantMap browsePlace() const;
     Q_INVOKABLE bool returnToBrowse(const QVariantMap& place);
     Q_INVOKABLE void openNamedCollection(const QString& kind, const QString& name, const QString& collectionType = {});
+    Q_INVOKABLE void openSearchKind(const QString& query, const QString& kind, const QString& title = {});
     Q_INVOKABLE void onMemoryPressure(const QString& level);
     Q_INVOKABLE void clearError();
     QString startupError() const
@@ -309,6 +310,7 @@ public:
     // is not a plain sentence. Background problems share a cooldown; explicit
     // actions bypass it for immediate retry.
     void showToast(const QString& message, bool isError = false);
+    void checkStorage();
     Q_INVOKABLE void showErrorToast(const QString& message);
     void showPageErrorToast(const QString& message);
     void showProblem(const QString& message, bool background = false);
@@ -381,6 +383,8 @@ signals:
     void initializedChanged();
     void aggressiveMemoryPressure();
     void toastMessage(const QString& message, bool isError);
+    // At most once a session, and taken back when saving works again.
+    void storageNotice(const QString& message, bool shown);
     void pageErrorToast(const QString& message);
     void remoteUiActionRequested(const QString& action);
     void remoteMessageRequested(const QString& message);
@@ -660,6 +664,9 @@ private:
     // while the device sleeps.
     qint64 m_awaySinceMs = 0;
     QTimer m_sleepTimer;
+    // Playback saves nothing until it pauses or stops, so the disk is looked at.
+    QTimer m_storageCheck;
+    enum class StorageNotice { None, Shown, Withdrawn } m_storageNotice = StorageNotice::None;
     bool m_initialized = false;
     QString m_busyText;
     QString m_errorText;

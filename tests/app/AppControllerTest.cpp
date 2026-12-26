@@ -13,6 +13,7 @@
 #include "app/RemoteTargetsController.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
+#include "common/StorageSpace.h"
 #include "models/MovieGridModel.h"
 #include "platform/NativeAppWindow.h"
 #include "player/PlayQueueController.h"
@@ -127,6 +128,7 @@ export function createSource(configuration, sourceHost) {
         clock() { return {received: Date.now(), sent: Date.now()}; },
         channels() { return asAsked('channels', () => ({items: [items['ch1']], exhausted: true})); },
         search(args) {
+            if (expired) throw new Error('http_401');
             return asAsked('search', () => ({items: Object.values(items).filter(item => item.title === args.query), exhausted: true}));
         },
         onNow() { return asAsked('onNow', () => ({items: [items['ch1']], exhausted: true})); },
@@ -1514,6 +1516,27 @@ void searchShowsWhatChangedMeanwhile()
         "a result shows what changed while it was on its way");
 }
 
+void searchGridFollowsAccounts()
+{
+    Fixture f(true, true);
+    waitUntil([&] { return f.app->libraries()->rowCount() == 2; }, "both libraries have opened");
+    QCoro::waitFor(f.hub->call(f.account, "expire", { { "enabled", true } }));
+    f.app->openSearchKind("Movie 5", "movies", "Movies");
+    auto *grid = f.app->browse();
+    waitUntil([&] { return !grid->loadingMore() && grid->rowCount() == 1 && grid->gridSearch()->needsSignIn(); },
+        "See all offers sign-in beside the other account's film");
+    const auto renewed = f.registry->finishSetup(
+        {}, { { "module", f.package.manifest.id }, { "account", "a" }, { "group", "a" }, { "label", "a" } });
+    require(renewed == f.account, "signing in again keeps the account");
+    waitUntil([&] { return !grid->loadingMore() && grid->rowCount() == 2 && grid->gridSearch()->warning().isEmpty(); },
+        "See all refreshes when sign-in succeeds");
+    f.registry->removeAccount(f.account);
+    waitUntil(
+        [&] { return !grid->loadingMore() && grid->rowCount() == 1; }, "the removed account's film leaves See all");
+    require(grid->items()->get(0).title != "Movie 5" && grid->gridSearch()->warning().isEmpty(),
+        "the remaining account's movie stays without a warning");
+}
+
 // The next launch begins with what Home saved.
 void homeSavesWhatWasAnnounced()
 {
@@ -2047,6 +2070,24 @@ void uninstallForgetsQueue()
         "a removed account never retries or publishes its held mark");
     require(f.queue().isEmpty() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty(),
         "uninstall clears the module's visible and saved queue");
+}
+
+void fullStorageIsSaidOnce()
+{
+    Fixture f;
+    QList<bool> notices;
+    int toasts = 0;
+    QObject::connect(
+        f.app.get(), &AppController::storageNotice, [&](const QString&, bool shown) { notices.append(shown); });
+    QObject::connect(f.app.get(), &AppController::toastMessage, [&] { ++toasts; });
+    const QString full(StorageSpace::FullNotice);
+    emit f.database.recoveryNotice(full);
+    emit f.database.recoveryNotice(full);
+    require(notices == QList<bool> { true } && !toasts, "a full disk is said once, not at every refused save");
+    emit f.player->sessionActiveChanged();
+    require(notices == QList<bool> { true, false }, "and the notice goes when there is room again");
+    emit f.database.recoveryNotice(full);
+    require(notices.size() == 2 && !toasts, "it does not come back this session");
 }
 
 void filteredFirstPage()
@@ -2725,6 +2766,7 @@ SPOOL_TEST_MAIN("app-controller")
     firstAnswerCountsEverywhere();
     answersCarryLaterChanges();
     olderAnswersGetWhatWasAnnounced();
+    searchGridFollowsAccounts();
     searchShowsWhatChangedMeanwhile();
     homeSavesWhatWasAnnounced();
     laterRowsGetWhatWasAnnounced();
@@ -2745,6 +2787,7 @@ SPOOL_TEST_MAIN("app-controller")
     failedRemovalKeepsViewer();
     uninstallForgetsQueue();
     confirmEmptyLibraries();
+    fullStorageIsSaidOnce();
     filteredFirstPage();
     failedFeedPreservesState();
     sourceHiddenFromHomeStillReconciles();

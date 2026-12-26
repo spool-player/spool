@@ -1,7 +1,9 @@
 #include "app/DownloadManager.h"
 #include "../providers/ProviderFixture.h"
+#include "TestLock.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "platform/NetworkInUse.h"
 #include "provider/ProviderRegistry.h"
@@ -182,6 +184,8 @@ SPOOL_TEST_MAIN("download-manager")
     QSet<QByteArray> badRanges;
     QSet<QByteArray> dropTransfers;
     QSet<QByteArray> omitResponseValidators;
+    // Runs once, before the next answer.
+    std::function<void(const QByteArray& path)> onRequest;
     QHash<QByteArray, QPointer<QTcpSocket>> queuedSockets;
     QStringList queueRequests;
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
@@ -237,6 +241,8 @@ SPOOL_TEST_MAIN("download-manager")
                             validator = line.mid(9).trimmed();
                     }
                     requests[path].push_back({ { "range", range }, { "validator", validator } });
+                    if (const auto act = std::exchange(onRequest, {}))
+                        act(path);
                     const QByteArray etag = etags.value(path, "\"version-1\"");
                     QByteArray body = media;
                     if (etag == "\"version-2\"")
@@ -533,6 +539,50 @@ export function createSource(config, sourceHost) {
         require(completedBytes(item) == changedMedia, "200 after ETag change truncates the old prefix safely");
         require(!requests["/resume-changed.mp4"].back().value("range").toByteArray().isEmpty(),
             "ETag mismatch exercises a real ranged request");
+
+        // Spool can end at any moment: a part never holds bytes of one version
+        // while the list on disk names another, or does not name it at all.
+        const QString listPath = QDir(ledger).filePath("downloads.json");
+        std::optional<FileLock> other;
+        item = start("resume-busy");
+        const QString busyId = idFor(item);
+        downloads->pause(busyId);
+        etags["/resume-busy.mp4"] = "\"version-2\"";
+        onRequest = [&](const QByteArray&) {
+            require(other.emplace(listPath + ".lock").take() == FileLock::State::Mine, "another window saves");
+        };
+        downloads->resume(busyId);
+        const auto received = [&] { return downloads->statusFor(item).value("received").toLongLong(); };
+        waitUntil([&] { return other && received() == 0; }, "the old version is dropped");
+        require(!SpoolTests::waitForEvent([&] { return received() > 0; }, 1000)
+                && manifestRow(busyId).value("etag") == "\"version-1\"",
+            "nothing of the new version is kept while the list still names the old one");
+        other.reset();
+        require(completedBytes(item) == changedMedia, "then the new version is loaded from its start");
+
+        other.emplace(listPath + ".lock");
+        require(other->take() == FileLock::State::Mine, "another window saves");
+        const QString unlisted = hub.scoped(account, "resume-unlisted");
+        downloads->start(unlisted, hub.downloadOptions(unlisted).front().toMap());
+        require(!SpoolTests::waitForEvent([&] { return !requests["/resume-unlisted.mp4"].isEmpty(); }, 1000),
+            "nothing is loaded that the list on disk does not name");
+        onRequest = [&](const QByteArray&) {
+            require(
+                !manifestRow(idFor(unlisted)).value("temporary").toString().isEmpty(), "first the list, then the file");
+        };
+        other.reset();
+        require(completedBytes(unlisted) == media && !onRequest, "and it goes on once it does");
+
+        item = start("resume-closing");
+        const QString closingId = idFor(item);
+        SpoolTests::whileBusy(listPath, [&] {
+            downloads->pause(closingId);
+            downloads.reset();
+        });
+        require(manifestRow(closingId).value("state") == "paused", "a pause just before closing is saved");
+        downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        downloads->cancel(closingId);
+        downloads->remove(closingId);
 
         item = start("resume-ignored");
         downloads->pause(idFor(item));
