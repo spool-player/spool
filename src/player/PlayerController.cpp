@@ -83,6 +83,10 @@ namespace {
     // the same pause.
     constexpr double kSamePauseSeconds = 0.5;
     constexpr qint64 kStallMemoryMs = 120'000;
+    // Counted rather than timed, so that an app that was itself frozen meanwhile
+    // hears mpv's answer first.
+    constexpr int kAliveMs = 2000;
+    constexpr int kAliveMisses = 15;
     // What a seek to the end leaves to play, and the shortest film it is taken
     // off. mpv ends a file once the last of its sound is buffered, 0.4 s early.
     constexpr double kEndMarginSeconds = 0.6;
@@ -236,7 +240,14 @@ namespace {
     constexpr uint64_t kColorDiagnosticReply = 0x636f000000000000ULL;
     constexpr uint64_t kFullscreenSetReply = 0x6673000000000000ULL;
     constexpr uint64_t kSeekReply = 0x736b000000000000ULL;
-    constexpr uint64_t kQueuedSetReply = 0x7173000000000000ULL;
+    constexpr uint64_t kQueuedSetReply = MpvOptionProfile::QueuedSetReply;
+    constexpr uint64_t kAudioFilterReply = 0x6166000000000000ULL;
+    constexpr uint64_t kAudioTrackReply = 0x6174000000000000ULL;
+    constexpr uint64_t kSpeedReply = 0x7370000000000000ULL;
+    constexpr uint64_t kSubtitleLayoutReply = 0x736c000000000000ULL;
+    constexpr uint64_t kStatsPageReply = 0x7374000000000000ULL;
+    constexpr uint64_t kCatchUpReply = 0x6c61000000000000ULL;
+    constexpr uint64_t kPlaylistReply = 0x706c000000000000ULL;
     constexpr uint64_t kVolumeSetReply = 0x766f000000000000ULL;
     constexpr uint64_t kTrackSetReply = 0x7473000000000000ULL;
     constexpr uint64_t kFullscreenObservation = 0x666f000000000000ULL;
@@ -244,6 +255,43 @@ namespace {
     constexpr uint64_t kPictureReply = 0x7063000000000000ULL;
     constexpr uint64_t kMpvReplyKindMask = 0xffff000000000000ULL;
     constexpr uint64_t kMpvReplySerialMask = ~kMpvReplyKindMask;
+
+    // Any header may be what a server knows the viewer by, and mpv prints them all.
+    QByteArray withoutHeaders(QByteArray text, const QByteArray& headers)
+    {
+        // As an option they are printed escaped, so all of them go.
+        if (const qsizetype option = text.indexOf("http-header-fields"); option >= 0)
+            return text.first(option) + "http-header-fields=<redacted:credential>";
+        for (const QByteArray& header : headers.split('\n')) {
+            if (!header.trimmed().isEmpty())
+                text.replace(header.trimmed(), "<redacted:credential>");
+        }
+        return text;
+    }
+
+    QVariantList localPlaylistRows(const mpv_node& node)
+    {
+        QVariantList entries;
+        if (node.format != MPV_FORMAT_NODE_ARRAY || !node.u.list)
+            return entries;
+        for (int index = 0; index < node.u.list->num; ++index) {
+            const mpv_node& entry = node.u.list->values[index];
+            if (entry.format != MPV_FORMAT_NODE_MAP || !entry.u.list)
+                continue;
+            QVariantMap row;
+            for (int field = 0; field < entry.u.list->num; ++field) {
+                const QString key = QString::fromUtf8(entry.u.list->keys[field]);
+                const mpv_node& value = entry.u.list->values[field];
+                if (key == QStringLiteral("id") && value.format == MPV_FORMAT_INT64)
+                    row.insert(key, QString::number(value.u.int64));
+                else if ((key == QStringLiteral("filename") || key == QStringLiteral("title"))
+                    && value.format == MPV_FORMAT_STRING)
+                    row.insert(key, QString::fromUtf8(value.u.string));
+            }
+            entries.append(row);
+        }
+        return entries;
+    }
 
     const char *endFileReasonName(int reason)
     {
@@ -296,15 +344,16 @@ namespace {
         return error >= 0 || error == MPV_ERROR_OPTION_NOT_FOUND;
     }
 
-    bool setAsyncMpvProperty(mpv_handle *handle, const char *name, const char *value)
+    // Only where the core has not been handed over yet, or on a thread that may wait.
+    QByteArray mpvString(mpv_handle *handle, const char *name)
     {
-        const char *raw = value;
-        const int error = mpv_set_property_async(handle, kQueuedSetReply, name, MPV_FORMAT_STRING, &raw);
-        if (error >= 0)
-            return true;
-        qWarning() << "player: failed to queue mpv property" << name << "=" << value << mpv_error_string(error);
-        return false;
+        char *value = mpv_get_property_string(handle, name);
+        const QByteArray copy(value);
+        mpv_free(value);
+        return copy;
     }
+
+    constexpr auto setAsyncMpvProperty = &MpvOptionProfile::queueProperty;
 
     bool setAsyncMpvDoubleProperty(mpv_handle *handle, const char *name, double value)
     {
@@ -319,14 +368,7 @@ namespace {
     {
         bool ok = true;
         for (const MpvOption& option : options) {
-            const char *raw = option.value.constData();
-            const int error
-                = mpv_set_property_async(handle, kQueuedSetReply, option.name.constData(), MPV_FORMAT_STRING, &raw);
-            if (error < 0 && error != MPV_ERROR_OPTION_NOT_FOUND) {
-                qWarning() << "player: failed to queue mpv option" << option.name << "=" << option.value
-                           << mpv_error_string(error);
-                ok = false;
-            }
+            ok = setAsyncMpvProperty(handle, option.name.constData(), option.value) && ok;
         }
         return ok;
     }
@@ -464,6 +506,32 @@ namespace {
         mpv_get_property_async(core, 0, "audio-device-list", MPV_FORMAT_NODE);
     }
 
+    QVariantMap audioDevices(const mpv_node& list)
+    {
+        QVariantMap devices;
+        if (list.format != MPV_FORMAT_NODE_ARRAY)
+            return devices;
+        for (int i = 0; i < list.u.list->num; ++i) {
+            const auto& item = list.u.list->values[i];
+            if (item.format != MPV_FORMAT_NODE_MAP)
+                continue;
+            QString name;
+            QString description;
+            for (int j = 0; j < item.u.list->num; ++j) {
+                const auto& field = item.u.list->values[j];
+                if (field.format != MPV_FORMAT_STRING)
+                    continue;
+                if (strcmp(item.u.list->keys[j], "name") == 0)
+                    name = QString::fromUtf8(field.u.string);
+                if (strcmp(item.u.list->keys[j], "description") == 0)
+                    description = QString::fromUtf8(field.u.string);
+            }
+            if (!name.isEmpty() && name != QLatin1String("auto"))
+                devices.insert(name, description.isEmpty() ? name : description);
+        }
+        return devices;
+    }
+
     // What to call a loose file or link that came without a title. A link may
     // carry a credential in its query or its path, so only a last part that
     // reads like a file's name is shown; any other link goes by its host.
@@ -527,8 +595,11 @@ struct PlayerController::MpvPreparation {
     bool userConfig = false;
     PreparedMpvMetadata metadata;
     std::shared_future<void> retiringCore;
+    QDeadlineTimer retiringLimit;
     // Nobody wants its core any more.
     std::atomic<bool> dropped = false;
+    // One more part of it is done.
+    std::atomic<bool> stepped = false;
     mpv_handle *handle = nullptr;
     qint64 elapsedMs = 0;
 
@@ -578,7 +649,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
             if (m_trickplay)
                 m_trickplay->clear();
             if (auto *handle = m_mpvLifecycle.handle())
-                setMpvProperty(handle, "http-header-fields", "");
+                setAsyncMpvProperty(handle, "http-header-fields", "");
         });
     }
     m_idleMpvPreparationEnabled = platformIdleMpvPreparationEnabled();
@@ -595,6 +666,8 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         qInfo() << "player: deferred mpv teardown";
         teardownMpv();
     });
+    m_aliveTimer.setInterval(kAliveMs);
+    connect(&m_aliveTimer, &QTimer::timeout, this, &PlayerController::checkMpvAnswers);
     m_backgroundTeardownTimer.setSingleShot(true);
     m_backgroundTeardownTimer.setInterval(750);
     // A source that takes longer than this to resolve a play has more to
@@ -750,7 +823,7 @@ void PlayerController::prepareForShutdown()
     m_idleMpvPreparationScheduled = false;
     m_mpvPreparationContinuation = {};
     destroyIdleMpv("shutdown");
-    if (!m_mpvLifecycle.handle())
+    if (!m_mpvLifecycle.handle() && !(m_sessionActive && m_session.live))
         return;
 
     // Silence first: reporting shutdown may cancel network work, but it must
@@ -782,8 +855,17 @@ void PlayerController::teardownMpv()
         core->keep(std::move(lent));
     // The next core's preparation waits for this one, so that they never
     // compete for media resources. The GUI thread never does.
-    if (const auto unloaded = m_mpvLifecycle.retire(); unloaded.valid())
+    if (const auto unloaded = m_mpvLifecycle.retire(); unloaded.valid()) {
         m_retiringMpv = unloaded;
+        // On a TV a core that wakes up late would take the next film's picture.
+        m_retiringLimit = m_mpvOptionPlatform == MpvOptionProfile::Platform::WebOS
+            ? QDeadlineTimer(QDeadlineTimer::Forever)
+            : QDeadlineTimer(MpvCore::kUnloadLimitMs);
+    }
+    m_aliveTimer.stop();
+    m_mpvPlaylist.clear();
+    m_mpvStatsPage.clear();
+    m_mpvDurationKnown = false;
     ++m_demuxerCacheSerial;
     m_demuxerCacheReplies = 0;
     m_appliedDemuxerTarget.reset();
@@ -795,6 +877,7 @@ void PlayerController::teardownMpv()
     m_previewSubtitlePreferences.reset();
     m_adoptedMpvMetadata.reset();
     m_appliedRequestHeaders.clear();
+    m_pendingAudioFilter.reset();
     m_appliedAudioFilter.clear();
     setRejectedAudioFilter({});
     m_restoreAudioTrackAfterFilterFailure = false;
@@ -848,6 +931,7 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     preparation->platform = m_mpvOptionPlatform;
     preparation->logLevel = m_mpvLogLevel;
     preparation->retiringCore = m_retiringMpv;
+    preparation->retiringLimit = m_retiringLimit;
     preparation->trustBundleDirectory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     if (m_tlsTrust)
         preparation->rememberedCertificatePems = m_tlsTrust->rememberedCertificatePems();
@@ -949,24 +1033,25 @@ bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
             applicationOptions.push_back({ "osd-font", QByteArrayLiteral("IBM Plex Sans Var") });
             for (auto& option : applicationOptions)
                 preparation->options.push_back(std::move(option));
+            preparation->stepped = true;
             // The last core may still hold the audio output or a hardware decoder.
             // The next one starts once it has given them back. An app that quits
             // meanwhile must not wait for a core that nobody will use.
             const auto& last = preparation->retiringCore;
-            while (last.valid() && !preparation->dropped
+            // One that hangs is not waited for, though a sound device may stay taken.
+            while (last.valid() && !preparation->dropped && !preparation->retiringLimit.hasExpired()
                 && last.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready) {
-                if (timer.hasExpired(10000)) {
-                    qWarning() << "player: previous mpv core still unloading after 10 s; starting the next core";
-                    break;
-                }
             }
             if (preparation->dropped)
                 return;
+            preparation->stepped = true;
             preparation->handle = mpv_create();
             if (preparation->handle && !configureAndInitializeMpv(preparation->handle, *preparation)) {
                 mpv_terminate_destroy(std::exchange(preparation->handle, nullptr));
             } else if (preparation->handle) {
                 preparation->metadata.transportCapabilities = parseTransportCapabilities(preparation->handle);
+                preparation->metadata.audioDevice = mpvString(preparation->handle, "audio-device");
+                preparation->metadata.audioSpdif = mpvString(preparation->handle, "audio-spdif");
             }
             preparation->elapsedMs = timer.elapsed();
         },
@@ -1036,15 +1121,6 @@ QVariantMap PlayerController::parseTransportCapabilities(mpv_handle *handle)
     }
     mpv_free_node_contents(&node);
     return capabilities;
-}
-
-void PlayerController::refreshTransportCapabilities(mpv_handle *handle)
-{
-    const QVariantMap capabilities = parseTransportCapabilities(handle);
-    if (!capabilities.isEmpty() && m_transportCapabilities != capabilities) {
-        m_transportCapabilities = capabilities;
-        emit transportCapabilitiesChanged();
-    }
 }
 
 void PlayerController::destroyIdleMpv(const char *reason)
@@ -1180,6 +1256,7 @@ bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, MpvPreparat
 #else
     initializeResult = mpv_initialize(handle);
 #endif
+    preparation.stepped = true;
     logColorDiagnostics(handle);
     if (initializeResult < 0) {
         // This runs before log messages are requested below, so a failure here
@@ -1641,6 +1718,7 @@ bool PlayerController::applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionA
         break;
     case MpvRuntimeOption::PlaybackSpeed:
         name = "speed";
+        m_speedSerial = (m_speedSerial + 1) & kMpvReplySerialMask;
         doubleValue = effectivePlaybackSpeed();
         value = QByteArray::number(doubleValue, 'f', 3);
         break;
@@ -1783,8 +1861,9 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
             ++m_demuxerCacheSerial;
             m_demuxerCacheReplies = 0;
             m_appliedDemuxerTarget = m_activeDemuxerTarget;
-        } else if (!applyInitialDemuxerCacheTarget(handle)) {
-            return fail(QStringLiteral("libmpv rejected the cache limits."));
+        } else {
+            m_appliedDemuxerTarget.reset();
+            writeDemuxerCacheTarget(handle);
         }
     }
 
@@ -1812,8 +1891,11 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
             << "idlePrepared=" << idlePrepared;
 
     if (needsVideoSurface && embeddedVideo) {
-        if (auto *item = MpvVideoItem::instance())
+        if (auto *item = MpvVideoItem::instance()) {
             item->setRenderBackend(m_softwareRenderer);
+            connect(
+                item, &MpvVideoItem::renderContextLost, this, &PlayerController::rendererLost, Qt::UniqueConnection);
+        }
     }
 
     QString attachmentError;
@@ -1835,8 +1917,10 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     m_appliedSubtitleViewport = adopted ? adopted->subtitleViewport : SubtitleViewport {};
     m_appliedRequestHeaders.clear();
     const quint64 generation = ++m_mpvEventGeneration;
-    if (!m_mpvLifecycle.adopt(
-            core, [this, generation, handle](mpv_event *event) { handleMpvEvent(event, generation, handle); })) {
+    if (!m_mpvLifecycle.adopt(core, [this, generation, handle, headers = m_sessionRequestHeaders](mpv_event *event) {
+            handleMpvEvent(event, generation, handle, headers);
+        })) {
+        MpvCore::retire(core);
         if (needsVideoSurface)
             releasePlatformMpvSurface(m_embeddedVideoOutput);
         m_embeddedVideoOutput = false;
@@ -1847,7 +1931,11 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     m_appliedAudioFilter = adopted && !adopted->userConfig ? adopted->audioFilter : QByteArray();
     setRejectedAudioFilter({});
     m_restoreAudioTrackAfterFilterFailure = false;
-    refreshAudioFilterOutputs();
+    // A new core has no sound output yet. What changes from here it reports.
+    noteAudioOutput(adopted ? adopted->audioDevice : QByteArray(), {}, QVariantMap(m_mpvAudioDevices));
+    m_mpvAudioSpdif = adopted ? adopted->audioSpdif : QByteArray();
+    m_aliveMisses = 0;
+    m_aliveTimer.start();
     const bool passthroughEnabled = !m_audioSpdifCodecs.isEmpty();
     const QByteArray desiredFilter = desiredAudioFilter(passthroughEnabled);
     if (matchesPreparedBase && adopted->audioFilter == desiredFilter && m_appliedAudioFilter == desiredFilter
@@ -1900,6 +1988,16 @@ void PlayerController::judgePicture(const QByteArray& answer)
     }
 }
 
+void PlayerController::rendererLost(const std::shared_ptr<MpvCore>& core)
+{
+    if (core != m_mpvLifecycle.core() || m_mediaKind != QStringLiteral("video"))
+        return;
+    // Losing another renderer says nothing about whether the film can play.
+    if (m_picture == Picture::Retried)
+        m_picture = Picture::None;
+    losePicture();
+}
+
 // Starts the film anew where it was, once. If its picture does not come then
 // either, playback ends with an error.
 void PlayerController::losePicture()
@@ -1907,7 +2005,9 @@ void PlayerController::losePicture()
     if (!m_sessionActive)
         return;
     const bool again = m_picture != Picture::Retried && !m_localPlaylist;
-    m_picture = again ? Picture::Retried : Picture::None;
+    m_picture = again ? Picture::Retried : Picture::Failed;
+    if (!again)
+        m_errorText = tr("The picture did not come back. Play it again to retry.");
     qWarning() << "player: the film lost its picture; starting it anew=" << again;
     const QString itemId = m_session.itemId;
     const qint64 positionTicks = m_session.live ? 0 : m_fileLoaded ? resumeTicks() : m_session.startTimeTicks;
@@ -1916,12 +2016,8 @@ void PlayerController::losePicture()
     const quint64 generation = m_mpvEventGeneration;
     scheduleMpvTeardown();
     stopProgressReporting(!again);
-    if (generation != m_mpvEventGeneration)
-        return;
-    if (again)
+    if (again && generation == m_mpvEventGeneration)
         emit playbackInterrupted(itemId, positionTicks, true, retryMute, paused);
-    else
-        emit pictureFailed(tr("The picture did not come back. Play it again to retry."));
 }
 
 void PlayerController::reportStartFailure(const QString& message)
@@ -1988,7 +2084,7 @@ void PlayerController::playSession(
             << "startPaused=" << startPaused;
 
     const bool continuing = restart && !session.itemId.isEmpty() && m_session.itemId == session.itemId;
-    sampleSettledPlaybackPosition();
+    readLanding();
     if (!continuing && sampledPositionSeconds())
         m_positionTracker.accept();
     m_progressTimer.stop();
@@ -2163,6 +2259,7 @@ void PlayerController::playSession(
         || session.seriesTrackPreferences.subtitle || carrySecondary || m_tracks.awaited().any();
     m_tracks.resetForPlayback(session.seriesTrackPreferences, carrySecondary, restartingSession);
     m_savedSubtitleLayout.clear();
+    m_subtitleLayoutReads = 0;
     m_backAllowed = false;
     m_backGuardTimer.start();
     const bool wasVisible = m_visible;
@@ -2171,6 +2268,8 @@ void PlayerController::playSession(
     // transport chrome over a now playing stage instead of playing unseen.
     m_visible = true;
     m_sessionActive = true;
+    if (session.live)
+        m_reporter.hold(session);
     if (m_logPlayerStats)
         m_playerStatsTimer.start();
     updateUiPositionTimer();
@@ -2187,6 +2286,8 @@ void PlayerController::playSession(
     emit trickplayChanged();
     if (generation != m_playGeneration)
         return;
+    if (m_inBackground)
+        m_backgroundTeardownTimer.start();
     finishPlaySession(session, startPaused, localFiles, generation);
 }
 
@@ -2203,6 +2304,8 @@ void PlayerController::finishPlaySession(
             finishPlaySession(session, startPaused, localFiles, generation);
         };
         prepareMpvAsync(needsVideoSurface, embeddedVideo);
+        m_aliveMisses = 0;
+        m_aliveTimer.start();
         return;
     }
     const bool coreReady = ensureMpv(needsVideoSurface, embeddedVideo);
@@ -2218,6 +2321,9 @@ void PlayerController::finishPlaySession(
             if (generation != m_playGeneration)
                 return;
             if (!surfaceReady) {
+                // hide() can destroy the renderer before the unexpose event arrives.
+                if (!m_window->isVisible() || !m_window->isExposed())
+                    return losePicture();
                 m_errorText = surfaceReadyError;
                 teardownMpv();
                 if (generation == m_playGeneration)
@@ -2330,14 +2436,12 @@ void PlayerController::completePlaySessionLoad(
         // filter can restart this one without skipping or stopping its successor.
         if (mpv_hook_add(handle, 0, "on_after_end_file", 0) < 0 || !loadLocalFiles(localFiles, streamStartSeconds))
             return failLoad(QStringLiteral("mpv could not open the local playlist or files."));
-        int64_t playlistCount = 0;
-        if (mpv_get_property(handle, "playlist-count", MPV_FORMAT_INT64, &playlistCount) < 0 || playlistCount == 0)
+        if (m_mpvPlaylist.isEmpty())
             return failLoad(QStringLiteral("The local playlist contains no playable entries."));
-        const char *start[] = { "playlist-play-index", "0", nullptr };
-        if (mpv_command(handle, start) < 0)
-            failLoad(QStringLiteral("mpv could not start the local playlist."));
-        else
+        if (mpvCommand({ "playlist-play-index", "0" }))
             m_networkTimer.start();
+        else
+            failLoad(QStringLiteral("mpv could not start the local playlist."));
         return;
     }
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
@@ -2418,11 +2522,48 @@ void PlayerController::failLoad(const QString& message)
     stopProgressReporting(true);
 }
 
-bool PlayerController::loadLocalFiles(const QList<LocalFile>& files, double startSeconds)
+// A film whose core no longer answers, or never gets ready, ends like any other
+// that cannot play. The limit is longer than a sleeping disk needs, and counts
+// only while mpv owes an answer: a question it refused is asked again. It begins
+// anew with whatever mpv does, and once the app or the computer has been away.
+void PlayerController::checkMpvAnswers()
 {
     auto *handle = m_mpvLifecycle.handle();
-    if (!handle)
+    if (!m_sessionActive || (!handle && !m_mpvPreparationContinuation))
+        return m_aliveTimer.stop();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const bool hidden = QGuiApplication::applicationState() <= Qt::ApplicationHidden;
+    if (std::abs(now - std::exchange(m_aliveCheckedMs, now)) > 2 * kAliveMs || hidden
+        || (m_mpvPreparation && m_mpvPreparation->stepped.exchange(false)))
+        m_aliveMisses = 0;
+    if (hidden)
+        return;
+    if (m_aliveMisses > 0 || !handle || mpv_get_property_async(handle, 0, "pause", MPV_FORMAT_FLAG) >= 0)
+        ++m_aliveMisses;
+    if (m_aliveMisses <= kAliveMisses)
+        return;
+    m_mpvPreparationContinuation = {};
+    destroyIdleMpv("it never got ready");
+    failLoad(QStringLiteral("The video player stopped responding."));
+}
+
+// An edit of a list of opened files waits for what was queued before it, such as
+// a step to the next file. A core too busy for that leaves the list as it is.
+bool PlayerController::commandLocalPlaylist(const QByteArrayList& command)
+{
+    auto *handle = m_mpvLifecycle.handle();
+    if (!m_localPlaylist || !handle)
         return false;
+    QList<const char *> arguments;
+    for (const QByteArray& argument : command)
+        arguments.append(argument.constData());
+    arguments.append(nullptr);
+    return mpv_command(handle, arguments.data()) >= 0;
+}
+
+bool PlayerController::loadLocalFiles(const QList<LocalFile>& files, double startSeconds)
+{
+    const auto read = qScopeGuard([this] { readLocalPlaylist(); });
     for (const LocalFile& entry : files) {
         const QUrl& url = entry.url;
         QByteArray path;
@@ -2452,22 +2593,21 @@ bool PlayerController::loadLocalFiles(const QList<LocalFile>& files, double star
         const auto level = MpvOptionProfile::levelling(m_volumeLevelling, audio, false, {});
         if (!level.replaygain.isEmpty())
             options.append(level.options());
-        const QByteArray option = options.join(',');
-        const char *command[] = { playlist ? "loadlist" : "loadfile", path.constData(), "append",
-            option.isEmpty() ? nullptr : "-1", option.constData(), nullptr };
-        if (mpv_command(handle, command) < 0)
+        QByteArrayList command { playlist ? "loadlist" : "loadfile", path, "append" };
+        if (!options.isEmpty())
+            command += { "-1", options.join(',') };
+        if (!commandLocalPlaylist(command))
             return false;
     }
-    refreshLocalPlaylist();
     return true;
 }
 
 bool PlayerController::appendLocalFiles(const QList<QUrl>& urls)
 {
-    return m_localPlaylist && m_sessionActive && loadLocalFiles(localFiles(urls));
+    return m_localPlaylist && m_sessionActive && catchUp(2000) && loadLocalFiles(localFiles(urls));
 }
 
-void PlayerController::refreshLocalPlaylist()
+void PlayerController::readLocalPlaylist()
 {
     auto *handle = m_mpvLifecycle.handle();
     if (!m_localPlaylist || !handle)
@@ -2475,44 +2615,62 @@ void PlayerController::refreshLocalPlaylist()
     mpv_node node {};
     if (mpv_get_property(handle, "playlist", MPV_FORMAT_NODE, &node) < 0)
         return;
+    setLocalPlaylist(localPlaylistRows(node));
+    mpv_free_node_contents(&node);
+}
+
+void PlayerController::setLocalPlaylist(const QVariantList& playlist)
+{
+    // An answer asked for earlier knows less than this one.
+    ++m_playlistSerial;
+    m_mpvPlaylist = playlist;
+    releaseLentFiles();
+    refreshLocalPlaylist();
+}
+
+bool PlayerController::commandLocalEntry(const char *command, const QString& entryId)
+{
+    if (!m_localPlaylist || !catchUp(2000))
+        return false;
+    readLocalPlaylist();
+    for (qsizetype index = 0; index < m_mpvPlaylist.size(); ++index) {
+        if (m_mpvPlaylist[index].toMap().value(QStringLiteral("id")).toString() == entryId)
+            return commandLocalPlaylist({ command, QByteArray::number(index) });
+    }
+    return false;
+}
+
+// The list as the viewer sees it, from mpv's own as it was last read.
+void PlayerController::refreshLocalPlaylist()
+{
+    if (!m_localPlaylist)
+        return;
     QVariantList entries;
-    QSet<QByteArray> listed;
-    if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
-        for (int index = 0; index < node.u.list->num; ++index) {
-            const mpv_node& entry = node.u.list->values[index];
-            if (entry.format != MPV_FORMAT_NODE_MAP || !entry.u.list)
-                continue;
-            QVariantMap row;
-            for (int field = 0; field < entry.u.list->num; ++field) {
-                const QString key = QString::fromUtf8(entry.u.list->keys[field]);
-                const mpv_node& value = entry.u.list->values[field];
-                if (key == QStringLiteral("id") && value.format == MPV_FORMAT_INT64)
-                    row.insert(key, QString::number(value.u.int64));
-                else if ((key == QStringLiteral("filename") || key == QStringLiteral("title"))
-                    && value.format == MPV_FORMAT_STRING)
-                    row.insert(key, QString::fromUtf8(value.u.string));
+    for (const QVariant& value : std::as_const(m_mpvPlaylist)) {
+        QVariantMap row = value.toMap();
+        const QString filename = row.value(QStringLiteral("filename")).toString();
+        const bool current = row.value(QStringLiteral("id")).toString() == QString::number(m_localEntryId);
+        row.insert(QStringLiteral("current"), current);
+        if (!row.contains(QStringLiteral("title"))) {
+            const QUrl link(filename);
+            QString title = link.host().isEmpty() ? QFileInfo(filename).fileName() : looseTitle(link);
+            for (const LentFile& lent : m_lentFiles) {
+                if (filename == QString::fromUtf8(lent.location()))
+                    title = lent.name;
             }
-            const QString filename = row.value(QStringLiteral("filename")).toString();
-            listed.insert(filename.toUtf8());
-            const bool current = row.value(QStringLiteral("id")).toString() == QString::number(m_localEntryId);
-            row.insert(QStringLiteral("current"), current);
-            if (!row.contains(QStringLiteral("title"))) {
-                const QUrl link(filename);
-                QString title = link.host().isEmpty() ? QFileInfo(filename).fileName() : looseTitle(link);
-                for (const LentFile& lent : m_lentFiles) {
-                    if (filename == QString::fromUtf8(lent.location()))
-                        title = lent.name;
-                }
-                row.insert(QStringLiteral("title"), title);
-            }
-            row.insert(QStringLiteral("audio"),
-                current ? m_mediaKind == QLatin1String("audio")
-                        : namesAudio(row.value(QStringLiteral("title")).toString()));
-            entries.append(row);
+            row.insert(QStringLiteral("title"), title);
+        }
+        row.insert(QStringLiteral("audio"),
+            current ? m_mediaKind == QLatin1String("audio")
+                    : namesAudio(row.value(QStringLiteral("title")).toString()));
+        entries.append(row);
+        // An entry that a list brought along can begin before the list is read.
+        if (current && m_session.url != filename) {
+            m_session.url = filename;
+            m_title = row.value(QStringLiteral("title")).toString();
+            emit playbackStateChanged();
         }
     }
-    mpv_free_node_contents(&node);
-    releaseLentFiles(listed);
     if (entries != m_localPlaylistEntries) {
         m_localPlaylistEntries = entries;
         emit localPlaylistChanged();
@@ -2520,16 +2678,18 @@ void PlayerController::refreshLocalPlaylist()
 }
 
 // Gives back the lent files that mpv no longer lists and does not play.
-void PlayerController::releaseLentFiles(const QSet<QByteArray>& listed)
+void PlayerController::releaseLentFiles()
 {
-    const auto unlisted = [&listed](const LentFile& lent) { return !listed.contains(lent.location()); };
+    const auto unlisted = [this](const LentFile& lent) {
+        return std::none_of(m_mpvPlaylist.cbegin(), m_mpvPlaylist.cend(), [&](const QVariant& entry) {
+            return entry.toMap().value(QStringLiteral("filename")).toString().toUtf8() == lent.location();
+        });
+    };
     if (std::none_of(m_lentFiles.cbegin(), m_lentFiles.cend(), unlisted))
         return;
     // Asked after the list was read: what had left it by then cannot start any
     // more, and mpv forgets the path only once it has closed the file.
-    char *path = mpv_get_property_string(m_mpvLifecycle.handle(), "path");
-    const QByteArray playing(path);
-    mpv_free(path);
+    const QByteArray playing = mpvString(m_mpvLifecycle.handle(), "path");
     std::erase_if(m_lentFiles, [&](const LentFile& lent) { return unlisted(lent) && lent.location() != playing; });
 }
 
@@ -2602,15 +2762,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
 
 void PlayerController::selectLocalPlaylistEntry(const QString& entryId)
 {
-    if (!m_localPlaylist)
-        return;
-    refreshLocalPlaylist();
-    for (qsizetype index = 0; index < m_localPlaylistEntries.size(); ++index) {
-        if (m_localPlaylistEntries[index].toMap().value(QStringLiteral("id")).toString() == entryId) {
-            mpvCommand({ QByteArrayLiteral("playlist-play-index"), QByteArray::number(index) });
-            return;
-        }
-    }
+    commandLocalEntry("playlist-play-index", entryId);
 }
 
 void PlayerController::stepLocalPlaylist(int direction)
@@ -2622,39 +2774,29 @@ void PlayerController::stepLocalPlaylist(int direction)
 
 bool PlayerController::moveLocalPlaylistRange(int from, int count, int to)
 {
-    if (!m_localPlaylist || count <= 0 || from < 0 || to < 0 || from + count > m_localPlaylistEntries.size()
-        || to + count > m_localPlaylistEntries.size())
+    if (count <= 0 || from < 0 || to < 0 || from + count > m_localPlaylistEntries.size()
+        || to + count > m_localPlaylistEntries.size() || !catchUp(2000))
         return false;
-    auto *handle = m_mpvLifecycle.handle();
-    if (!handle)
+    // The rows are those the viewer saw. A list opened meanwhile can have added some.
+    const qsizetype seen = m_mpvPlaylist.size();
+    readLocalPlaylist();
+    if (m_mpvPlaylist.size() != seen)
         return false;
+    const auto read = qScopeGuard([this] { readLocalPlaylist(); });
     for (int offset = 0; offset < count; ++offset) {
-        const QByteArray source = QByteArray::number(from > to ? from + offset : from);
-        const QByteArray destination = QByteArray::number(from > to ? to + offset : to + count);
-        const char *command[] = { "playlist-move", source.constData(), destination.constData(), nullptr };
-        if (mpv_command(handle, command) < 0)
+        if (!commandLocalPlaylist({ "playlist-move", QByteArray::number(from > to ? from + offset : from),
+                QByteArray::number(from > to ? to + offset : to + count) }))
             return false;
     }
-    refreshLocalPlaylist();
     return true;
 }
 
 void PlayerController::removeLocalPlaylistEntry(const QString& entryId)
 {
-    if (!m_localPlaylist)
-        return;
-    refreshLocalPlaylist();
-    for (qsizetype index = 0; index < m_localPlaylistEntries.size(); ++index) {
-        if (m_localPlaylistEntries[index].toMap().value(QStringLiteral("id")).toString() == entryId) {
-            // An append followed by a removal can leave mpv's observed playlist
-            // unchanged. Refresh after the command so we also release the loan.
-            const QByteArray position = QByteArray::number(index);
-            const char *command[] = { "playlist-remove", position.constData(), nullptr };
-            if (auto *handle = m_mpvLifecycle.handle(); handle && mpv_command(handle, command) >= 0)
-                refreshLocalPlaylist();
-            return;
-        }
-    }
+    // An append followed by a removal can leave mpv's observed playlist
+    // unchanged. Read it after the command so we also release the loan.
+    if (commandLocalEntry("playlist-remove", entryId))
+        readLocalPlaylist();
 }
 
 void PlayerController::setMediaSegments(const QString& itemId, const std::vector<MediaSegment>& segments)
@@ -2782,8 +2924,7 @@ void PlayerController::prepareForBackground()
 
 void PlayerController::teardownForBackground()
 {
-    if (!platformUsesBackgroundPlaybackPolicy())
-        return;
+    m_inBackground = true;
     prepareForBackground();
     if (!m_sessionActive)
         return;
@@ -2796,8 +2937,9 @@ void PlayerController::teardownForBackground()
 
 void PlayerController::resyncForForeground()
 {
-    if (!platformUsesBackgroundPlaybackPolicy())
+    if (!m_inBackground && !platformUsesBackgroundPlaybackPolicy())
         return;
+    m_inBackground = false;
     m_idleMpvPreparationEnabled = platformIdleMpvPreparationEnabled();
     scheduleIdleMpvPreparation();
     if (m_backgroundTeardownTimer.isActive()) {
@@ -2886,31 +3028,12 @@ namespace {
                                            "${?decoder-frame-drop-count:Dropped: ${decoder-frame-drop-count} decoder}"
                                            "${?frame-drop-count:   ${frame-drop-count} output}";
 
-    QString expandMpvStatsPage(mpv_handle *handle)
-    {
-        const char *args[] = { "expand-text", kStatsTemplate, nullptr };
-        mpv_node result {};
-        if (mpv_command_ret(handle, args, &result) < 0)
-            return QString();
-        const QString text
-            = result.format == MPV_FORMAT_STRING && result.u.string ? QString::fromUtf8(result.u.string) : QString();
-        mpv_free_node_contents(&result);
-        return text.trimmed();
-    }
-
 } // namespace
 
-double PlayerController::seekAnchorSeconds()
+void PlayerController::requestMpvStatsPage()
 {
-    return seekAnchorPosition();
-}
-
-QString PlayerController::mpvStatsPage()
-{
-    auto *handle = m_mpvLifecycle.handle();
-    if (!handle || !m_sessionActive)
-        return QString();
-    return expandMpvStatsPage(handle);
+    if (m_sessionActive)
+        mpvCommand({ "expand-text", kStatsTemplate }, kStatsPageReply);
 }
 
 void PlayerController::toggleDebugOsd()
@@ -3048,6 +3171,15 @@ void PlayerController::selectSecondarySubtitle(int index)
         setAsyncMpvDoubleProperty(m_mpvLifecycle.handle(), "secondary-sub-delay", subtitleDelayMs() / 1000.0);
     }
     emit tracksChanged();
+}
+
+// Once all of it is known: it can be switched off before the answers come.
+void PlayerController::restoreSubtitleLayout()
+{
+    if (m_subtitleLayoutReads > 0 || secondarySubtitleIndex() > 0)
+        return;
+    applyAsyncOptions(m_mpvLifecycle.handle(), m_savedSubtitleLayout);
+    m_savedSubtitleLayout.clear();
 }
 
 void PlayerController::selectSubtitle(int index)
@@ -3370,22 +3502,25 @@ void PlayerController::stop()
     stopWithReason(QStringLiteral("explicit-stop"), true);
 }
 
-bool PlayerController::sampleSettledPlaybackPosition()
+// Whether mpv has done, within the limit, all it was asked before.
+bool PlayerController::catchUp(int limitMs)
+{
+    auto *handle = m_mpvLifecycle.handle();
+    const uint64_t serial = ++m_catchUpSerial;
+    m_caughtUp.tryAcquire(m_caughtUp.available());
+    return handle && mpv_get_property_async(handle, kCatchUpReply | serial, "time-pos", MPV_FORMAT_DOUBLE) >= 0
+        && m_caughtUp.tryAcquire(1, limitMs);
+}
+
+// Whether the position is one mpv reported. Whoever leaves right after a jump
+// left from where it landed, though mpv's clock has yet to say so.
+bool PlayerController::readLanding()
 {
     if (!m_fileLoaded || !m_seekDispatchReady || m_pendingSeek || m_seeking || m_positionTracker.seekInFlight())
         return false;
-    auto *handle = m_mpvLifecycle.handle();
-    double position = 0.0;
-    double duration = 0.0;
-    const bool sampledPosition
-        = handle && mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &position) >= 0 && std::isfinite(position);
-    const bool sampledDuration
-        = handle && mpv_get_property(handle, "duration", MPV_FORMAT_DOUBLE, &duration) >= 0 && std::isfinite(duration);
-    if (sampledDuration)
-        m_positionTracker.setDuration(m_timeline.sourceDuration(duration));
-    if (sampledPosition)
-        m_positionTracker.update(m_timeline.sourceSeconds(position));
-    return sampledPosition && sampledDuration;
+    if (!m_positionTracker.hasPlaybackPosition() && catchUp(250))
+        m_positionTracker.update(m_timeline.sourceSeconds(m_mpvSeconds));
+    return m_mpvDurationKnown && m_positionTracker.hasPlaybackPosition();
 }
 
 quint64 PlayerController::releaseLiveStream()
@@ -3393,6 +3528,7 @@ quint64 PlayerController::releaseLiveStream()
     if (!m_sessionActive || !m_session.live || m_localPlaylist || m_liveStreamReleased)
         return 0;
     qInfo() << "player: releasing the live stream before the next channel";
+    ++m_playGeneration;
     m_liveStreamReleased = true;
     m_progressTimer.stop();
     m_playerStatsTimer.stop();
@@ -3401,6 +3537,8 @@ quint64 PlayerController::releaseLiveStream()
     m_networkTimer.stop();
     const quint64 reportId = m_reporter.stop(
         playbackPositionTicks(m_positionTracker.confirmedPosition()), false, effectivePlaybackSpeed());
+    // It may still wait for its core.
+    m_mpvPreparationContinuation = {};
     // The old core's events retire with it, so its end of file is not read
     // as the channel dropping.
     if (m_mpvLifecycle.handle())
@@ -3422,11 +3560,9 @@ void PlayerController::stopWithReason(const QString& reason, bool explicitStop)
     if (!m_sessionActive)
         return;
 
-    // A paused resume may still show its seed, and a playing clock can be a
-    // little ahead of the last observation. Completion uses one native stop
-    // snapshot, never a requested seek or an estimated UI position.
-    if (explicitStop)
-        explicitStop = sampleSettledPlaybackPosition();
+    // A paused resume may still show its seed. Completion uses the last
+    // position mpv reported, never a requested seek or an estimated one.
+    explicitStop = readLanding() && explicitStop;
 
     // Drop the UI synchronously so navigation never waits for backend unload.
     const quint64 generation = m_mpvEventGeneration;
@@ -3435,7 +3571,7 @@ void PlayerController::stopWithReason(const QString& reason, bool explicitStop)
         return;
 
     if (auto *handle = m_mpvLifecycle.handle())
-        setMpvProperty(handle, "http-header-fields", "");
+        setAsyncMpvProperty(handle, "http-header-fields", "");
     mpvCommand({ QByteArrayLiteral("stop") });
     scheduleMpvTeardown();
 }
@@ -3505,53 +3641,20 @@ QVariantMap PlayerController::audioFilterOutputs() const
     return outputs;
 }
 
-void PlayerController::refreshAudioFilterOutputs()
+void PlayerController::noteAudioOutput(const QByteArray& option, const QString& driver, const QVariantMap& devices)
 {
-    auto *handle = m_mpvLifecycle.handle();
-    if (!handle)
-        return;
-    QVariantMap devices;
-    mpv_node list {};
-    if (mpv_get_property(handle, "audio-device-list", MPV_FORMAT_NODE, &list) >= 0) {
-        if (list.format == MPV_FORMAT_NODE_ARRAY) {
-            for (int i = 0; i < list.u.list->num; ++i) {
-                const auto& item = list.u.list->values[i];
-                if (item.format != MPV_FORMAT_NODE_MAP)
-                    continue;
-                QString name;
-                QString description;
-                for (int j = 0; j < item.u.list->num; ++j) {
-                    const auto& field = item.u.list->values[j];
-                    if (field.format != MPV_FORMAT_STRING)
-                        continue;
-                    if (strcmp(item.u.list->keys[j], "name") == 0)
-                        name = QString::fromUtf8(field.u.string);
-                    if (strcmp(item.u.list->keys[j], "description") == 0)
-                        description = QString::fromUtf8(field.u.string);
-                }
-                if (!name.isEmpty() && name != QLatin1String("auto"))
-                    devices.insert(name, description.isEmpty() ? name : description);
-            }
-        }
-        mpv_free_node_contents(&list);
-    }
-    char *configured = mpv_get_property_string(handle, "audio-device");
-    QString device = QString::fromUtf8(configured);
-    mpv_free(configured);
-    char *driver = mpv_get_property_string(handle, "current-ao");
-    const QString driverName = QString::fromUtf8(driver);
-    if (device == QLatin1String("auto") || device == driverName
-        || (!driverName.isEmpty() && !device.startsWith(driverName + u'/')))
+    m_mpvAudioDeviceOption = option;
+    QString device = QString::fromUtf8(option);
+    if (device == QLatin1String("auto") || device == driver || (!driver.isEmpty() && !device.startsWith(driver + u'/')))
         device.clear();
-    mpv_free(driver);
-    if (m_mpvAudioDriver != driverName)
+    if (m_mpvAudioDriver != driver)
         qInfo().noquote() << "player: output diagnostic current-ao"
-                          << (driverName.isEmpty() ? QStringLiteral("unavailable") : driverName);
-    if (m_mpvAudioDevice == device && m_mpvAudioDevices == devices && m_mpvAudioDriver == driverName)
+                          << (driver.isEmpty() ? QStringLiteral("unavailable") : driver);
+    if (m_mpvAudioDevice == device && m_mpvAudioDevices == devices && m_mpvAudioDriver == driver)
         return;
     m_mpvAudioDevice = std::move(device);
-    m_mpvAudioDevices = std::move(devices);
-    m_mpvAudioDriver = driverName;
+    m_mpvAudioDevices = devices;
+    m_mpvAudioDriver = driver;
     emit audioFilterOutputChanged();
 }
 
@@ -3591,38 +3694,44 @@ void PlayerController::refreshAudioFilters()
 
     // A configured passthrough codec can start on the next track switch.
     // Keep the PCM filter out of the chain before mpv negotiates audio.
-    char *codecs = mpv_get_property_string(handle, "audio-spdif");
-    const bool passthroughEnabled = codecs && *codecs;
-    mpv_free(codecs);
+    const bool passthroughEnabled = !m_mpvAudioSpdif.isEmpty();
     const bool passthroughChanged = std::exchange(m_audioPassthroughEnabled, passthroughEnabled) != passthroughEnabled;
 
     auto filter = desiredAudioFilter(passthroughEnabled);
     if (!filter.isEmpty() && filter == m_rejectedAudioFilter)
         filter.clear();
-    if (filter != m_appliedAudioFilter) {
-        const char *command[] = { "af", filter.isEmpty() ? "remove" : "add",
-            filter.isEmpty() ? MpvOptionProfile::audioFilterLabel : filter.constData(), nullptr };
-        const int result = mpv_command(handle, command);
-        if (result >= 0) {
-            m_appliedAudioFilter = filter;
-            if (!filter.isEmpty())
-                setRejectedAudioFilter({});
-        } else if (!filter.isEmpty()) {
-            qWarning() << "player: failed to apply audio filters, falling back to unfiltered audio:"
-                       << mpv_error_string(result);
-            setRejectedAudioFilter(filter);
-            if (!m_appliedAudioFilter.isEmpty()) {
-                const char *remove[] = { "af", "remove", MpvOptionProfile::audioFilterLabel, nullptr };
-                if (mpv_command(handle, remove) < 0)
-                    qWarning() << "player: failed to remove audio filters after fallback";
-                m_appliedAudioFilter.clear();
-            }
-        } else {
-            qWarning() << "player: failed to remove audio filters" << mpv_error_string(result);
-        }
+    // mpv can reorder asynchronous commands. Let one finish before
+    // submitting the latest choice, even when it is a removal.
+    m_audioFilterChanged = m_pendingAudioFilter && filter != *m_pendingAudioFilter;
+    if (!m_pendingAudioFilter && filter != m_appliedAudioFilter
+        && mpvCommand({ "af", filter.isEmpty() ? "remove" : "add",
+                          filter.isEmpty() ? QByteArray(MpvOptionProfile::audioFilterLabel) : filter },
+            kAudioFilterReply | (m_audioFilterSerial + 1))) {
+        ++m_audioFilterSerial;
+        m_pendingAudioFilter = filter;
+        if (!filter.isEmpty())
+            setRejectedAudioFilter({});
     }
     if (passthroughChanged)
         emit audioPassthroughEnabledChanged();
+}
+
+void PlayerController::audioFilterReply(quint64 serial, bool accepted)
+{
+    if (serial != m_audioFilterSerial || !m_pendingAudioFilter)
+        return;
+    const auto filter = *std::exchange(m_pendingAudioFilter, {});
+    if (accepted)
+        m_appliedAudioFilter = filter;
+    // A refused removal leaves the previous graph installed. Retry it on
+    // the next refresh, without spinning on an immediate refusal.
+    if (m_audioFilterChanged)
+        refreshAudioFilters();
+    else if (!accepted && !filter.isEmpty()) {
+        qWarning() << "player: failed to apply audio filters, falling back to unfiltered audio";
+        setRejectedAudioFilter(filter);
+        refreshAudioFilters();
+    }
 }
 
 void PlayerController::setRejectedAudioFilter(QByteArray filter)
@@ -3636,14 +3745,13 @@ void PlayerController::setRejectedAudioFilter(QByteArray filter)
 void PlayerController::recoverFailedAudioFilter()
 {
     auto *handle = m_mpvLifecycle.handle();
-    if (!handle || m_appliedAudioFilter.isEmpty())
+    const auto filter = m_pendingAudioFilter.value_or(m_appliedAudioFilter);
+    if (!handle || filter.isEmpty())
         return;
 
     qWarning() << "player: audio filter graph failed during playback, falling back to unfiltered audio";
-    setRejectedAudioFilter(std::exchange(m_appliedAudioFilter, {}));
-    const char *remove[] = { "af", "remove", MpvOptionProfile::audioFilterLabel, nullptr };
-    if (mpv_command(handle, remove) < 0)
-        qWarning() << "player: failed to remove broken audio filter graph";
+    setRejectedAudioFilter(filter);
+    refreshAudioFilters();
 
     // mpv deselects the audio track when filter initialization fails during
     // stream startup, before playback_initialized is set. Defer track
@@ -3657,20 +3765,20 @@ void PlayerController::recoverFailedAudioFilter()
 
 void PlayerController::restoreAudioTrackAfterFilterFailure()
 {
+    // Whether a track plays after all, once the filter is gone.
+    if (auto *handle = m_mpvLifecycle.handle())
+        mpv_get_property_async(handle, kAudioTrackReply, "current-tracks/audio/id", MPV_FORMAT_INT64);
+}
+
+void PlayerController::selectAudioTrackAgain()
+{
     auto *handle = m_mpvLifecycle.handle();
-    if (!handle)
-        return;
-
-    int64_t activeAudioId = 0;
-    if (mpv_get_property(handle, "current-tracks/audio/id", MPV_FORMAT_INT64, &activeAudioId) >= 0 && activeAudioId > 0)
-        return;
-
     const auto command = m_tracks.audioCommand(m_tracks.selectedAudioIndex());
     if (!command || !mpvCommand(*command)) {
         // error_on_track leaves the aid option at "auto" while deselecting the
         // track; toggling through "no" forces mpv to re-run default audio selection.
-        mpv_set_property_string(handle, "aid", "no");
-        mpv_set_property_string(handle, "aid", "auto");
+        setAsyncMpvProperty(handle, "aid", "no");
+        setAsyncMpvProperty(handle, "aid", "auto");
     }
     // When this lands after mpv has finished its first playback restart, the
     // re-selected track can wait forever for packets: no AO opens and video
@@ -4058,22 +4166,24 @@ void PlayerController::updateSubtitleViewport()
     // Of a personal mpv.conf only what a second subtitle needs is changed, and put back.
     const bool personal = usesUserMpvConfig();
     if (personal && !next.dual) {
-        applyAsyncOptions(handle, m_savedSubtitleLayout);
-        m_savedSubtitleLayout.clear();
+        restoreSubtitleLayout();
     } else {
+        // Asked once: a later answer could already hold what was set here.
+        const bool ask = personal && m_subtitleLayoutReads == 0;
         const auto applied = MpvOptionProfile::subtitleLayout(prefs, m_hdrPlayback, previous);
         for (const auto& option : MpvOptionProfile::subtitleLayout(prefs, m_hdrPlayback, next)) {
+            const char *name = option.name.constData();
             if (personal && !option.name.startsWith("secondary-sub-")) {
                 if (option.name != "sub-ass-override" && option.name != "sub-image-position"
                     && option.name != "sub-pos")
                     continue;
-                char *value = mpv_get_property_string(handle, option.name.constData());
-                m_savedSubtitleLayout.push_back({ option.name, QByteArray(value) });
-                mpv_free(value);
+                // Answered with the value from before the change queued below.
+                if (ask && mpv_get_property_async(handle, kSubtitleLayoutReply, name, MPV_FORMAT_STRING) >= 0)
+                    ++m_subtitleLayoutReads;
             } else if (std::ranges::find(applied, option) != applied.end()) {
                 continue;
             }
-            setAsyncMpvProperty(handle, option.name.constData(), option.value.constData());
+            setAsyncMpvProperty(handle, name, option.value.constData());
         }
     }
     // mpv's forced-event filter covers both subtitles. Left on, it would hide
@@ -4255,7 +4365,9 @@ void PlayerController::checkBrokenStream()
         && QGuiApplication::applicationState() > Qt::ApplicationHidden;
     if (!m_streamStall.update(m_stallClock ? m_stallClock() : QDeadlineTimer::current().deadline(), watched && waiting,
             m_positionTracker.confirmedPosition(), m_demuxedUntilSeconds,
-            m_networkMetrics.value(QStringLiteral("copy-in-bytes")).toLongLong()))
+            m_networkMetrics.value(QStringLiteral("copy-in-bytes")).toLongLong())
+        // checkMpvAnswers() judges a core that owes an answer.
+        || m_aliveMisses > 1)
         return;
     qWarning() << "player: stream stopped coming through pos=" << m_positionTracker.confirmedPosition()
                << "fileLoaded=" << m_fileLoaded << "demuxedUntil=" << m_demuxedUntilSeconds;
@@ -4464,8 +4576,12 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     }
     // Synchronous load rejection, startup errors and a stream breaking after
     // FILE_LOADED all finish here. A stop handler may already have replaced us.
-    if (failed && generation == m_playGeneration)
-        emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, retryMute);
+    if (failed && generation == m_playGeneration) {
+        if (m_picture == Picture::Failed)
+            emit pictureFailed(m_errorText, retryTicks);
+        else
+            emit playbackLoadFailed(session.itemId, retryTicks, m_errorText, codecFailure, retryMute);
+    }
 }
 
 void PlayerController::setDirectVideoOutput(bool direct)
@@ -4626,7 +4742,7 @@ bool PlayerController::beginRelativeSeekCommand(double deltaSeconds)
     if (m_sessionActive)
         emit seekRequested();
 
-    const double optimisticTarget = clampedPosition(seekAnchorPosition() + deltaSeconds);
+    const double optimisticTarget = clampedPosition(seekAnchorSeconds() + deltaSeconds);
     qInfo() << "player: relative keyframe seek" << deltaSeconds << "absoluteTarget=" << optimisticTarget;
     return beginSeekCommand(optimisticTarget, QByteArrayLiteral("absolute+keyframes"));
 }
@@ -4652,10 +4768,14 @@ void PlayerController::flushPendingSeek()
     notifyPlaybackStateChanged();
 }
 
-void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle)
+void PlayerController::handleMpvEvent(
+    mpv_event *event, quint64 generation, mpv_handle *handle, const QByteArray& headers)
 {
     if (!event)
         return;
+    // Its log does not count: threads that still run write there, too.
+    if (event->event_id != MPV_EVENT_LOG_MESSAGE)
+        m_aliveMisses = 0;
 
     const auto continuePlaylist = [this, generation](quint64 id) {
         const auto& core = m_mpvLifecycle.core();
@@ -4855,6 +4975,20 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 postMpvEvent(generation, [this, answer = QByteArray(reply->result.u.string)] { judgePicture(answer); });
             break;
         }
+        if (event->reply_userdata == kStatsPageReply) {
+            const auto *reply = static_cast<mpv_event_command *>(event->data);
+            if (event->error >= 0 && reply && reply->result.format == MPV_FORMAT_STRING)
+                postMpvEvent(generation, [this, page = QString::fromUtf8(reply->result.u.string).trimmed()] {
+                    m_mpvStatsPage = page;
+                    emit mpvStatsPageChanged();
+                });
+            break;
+        }
+        if ((event->reply_userdata & kMpvReplyKindMask) == kAudioFilterReply) {
+            const quint64 serial = event->reply_userdata & kMpvReplySerialMask;
+            postMpvEvent(generation, [this, serial, ok = event->error >= 0] { audioFilterReply(serial, ok); });
+            break;
+        }
         if (event->reply_userdata == kInitialSubtitleAddReply) {
             postMpvEvent(generation, [this] {
                 if (m_initialSubtitleAdds > 0 && --m_initialSubtitleAdds == 0
@@ -4904,6 +5038,57 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         break;
     }
     case MPV_EVENT_GET_PROPERTY_REPLY: {
+        if (event->reply_userdata == kAudioTrackReply) {
+            const auto *property = static_cast<mpv_event_property *>(event->data);
+            if (event->error < 0 || !property || !property->data || *static_cast<int64_t *>(property->data) <= 0)
+                postMpvEvent(generation, [this] { selectAudioTrackAgain(); });
+            break;
+        }
+        if (event->reply_userdata == (kCatchUpReply | m_catchUpSerial)) {
+            const auto *property = static_cast<mpv_event_property *>(event->data);
+            m_mpvSeconds = event->error < 0 ? qQNaN() : *static_cast<double *>(property->data);
+            m_caughtUp.release();
+            break;
+        }
+        if ((event->reply_userdata & kMpvReplyKindMask) == kPlaylistReply) {
+            const auto *property = static_cast<mpv_event_property *>(event->data);
+            if (event->error >= 0 && property && property->data)
+                postMpvEvent(generation,
+                    [this, serial = event->reply_userdata & kMpvReplySerialMask,
+                        rows = localPlaylistRows(*static_cast<const mpv_node *>(property->data))] {
+                        if (serial == (m_playlistSerial & kMpvReplySerialMask))
+                            setLocalPlaylist(rows);
+                    });
+            break;
+        }
+        if (event->reply_userdata == kSubtitleLayoutReply) {
+            const auto *property = static_cast<mpv_event_property *>(event->data);
+            std::optional<MpvOption> option;
+            if (event->error >= 0 && property && property->data && property->format == MPV_FORMAT_STRING)
+                option = MpvOption { property->name, *static_cast<char *const *>(property->data) };
+            postMpvEvent(generation, [this, option] {
+                if (option)
+                    m_savedSubtitleLayout.push_back(*option);
+                --m_subtitleLayoutReads;
+                restoreSubtitleLayout();
+            });
+            break;
+        }
+        if ((event->reply_userdata & kMpvReplyKindMask) == kSpeedReply) {
+            const auto *property = static_cast<mpv_event_property *>(event->data);
+            if (event->error < 0 || !property || !property->data)
+                break;
+            postMpvEvent(generation,
+                [this, speed = *static_cast<double *>(property->data),
+                    serial = event->reply_userdata & kMpvReplySerialMask] {
+                    if (serial != m_speedSerial || m_syncPlaybackSpeedActive || qFuzzyCompare(m_playbackSpeed, speed))
+                        return;
+                    m_playbackSpeed = speed;
+                    emit playbackSpeedChanged();
+                    emit effectivePlaybackSpeedChanged();
+                });
+            break;
+        }
         if (event->reply_userdata == kDemuxerUsageReply) {
             const auto *property = static_cast<mpv_event_property *>(event->data);
             qint64 bytes = -1;
@@ -5050,14 +5235,27 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         if (property
             && (strcmp(property->name, "audio-device") == 0 || strcmp(property->name, "audio-device-list") == 0
                 || strcmp(property->name, "current-ao") == 0)) {
-            postMpvEvent(generation, [this] {
-                refreshAudioFilterOutputs();
+            const auto *node = property->format == MPV_FORMAT_NODE ? static_cast<mpv_node *>(property->data) : nullptr;
+            const auto devices = strcmp(property->name, "audio-device-list") == 0
+                ? std::optional(node ? audioDevices(*node) : QVariantMap())
+                : std::nullopt;
+            const bool driver = strcmp(property->name, "current-ao") == 0;
+            const QByteArray value
+                = property->format == MPV_FORMAT_STRING ? *static_cast<char **>(property->data) : nullptr;
+            postMpvEvent(generation, [this, devices, driver, value] {
+                noteAudioOutput(devices || driver ? QByteArray(m_mpvAudioDeviceOption) : value,
+                    driver ? QString::fromUtf8(value) : QString(m_mpvAudioDriver), devices.value_or(m_mpvAudioDevices));
                 refreshAudioFilters();
             });
             break;
         }
         if (property && strcmp(property->name, "audio-spdif") == 0) {
-            postMpvEvent(generation, [this]() { refreshAudioFilters(); });
+            const QByteArray codecs
+                = property->format == MPV_FORMAT_STRING ? *static_cast<char **>(property->data) : nullptr;
+            postMpvEvent(generation, [this, codecs]() {
+                m_mpvAudioSpdif = codecs;
+                refreshAudioFilters();
+            });
             break;
         }
         if (property && strcmp(property->name, "current-tracks/video/id") == 0) {
@@ -5067,6 +5265,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         }
         if (property && property->format == MPV_FORMAT_NONE && strcmp(property->name, "demuxer-cache-duration") == 0)
             postMpvEvent(generation, [this] { m_networkBufferSeconds = 0; });
+        if (property && property->format == MPV_FORMAT_NONE && strcmp(property->name, "duration") == 0)
+            postMpvEvent(generation, [this] { m_mpvDurationKnown = false; });
         if (property && property->format == MPV_FORMAT_NONE && strcmp(property->name, "demuxer-cache-time") == 0)
             postMpvEvent(generation, [this] { m_demuxedUntilSeconds = 0; });
         if (!property || !property->data)
@@ -5102,7 +5302,11 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         }
 
         if (strcmp(property->name, "playlist") == 0) {
-            postMpvEvent(generation, [this] { refreshLocalPlaylist(); });
+            postMpvEvent(generation, [this] {
+                if (m_localPlaylist)
+                    mpv_get_property_async(m_mpvLifecycle.handle(),
+                        kPlaylistReply | (++m_playlistSerial & kMpvReplySerialMask), "playlist", MPV_FORMAT_NODE);
+            });
             break;
         }
         if (strcmp(property->name, "idle-active") == 0 && property->format == MPV_FORMAT_FLAG) {
@@ -5191,6 +5395,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         } else if (strcmp(property->name, "duration") == 0 && property->format == MPV_FORMAT_DOUBLE) {
             const double seconds = *static_cast<double *>(property->data);
             postMpvEvent(generation, [this, seconds]() {
+                m_mpvDurationKnown = true;
                 m_positionTracker.setDuration(m_timeline.sourceDuration(seconds));
                 updateMediaSegment();
                 notifyPositionChanged();
@@ -5217,17 +5422,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     m_window->toggleFullScreen();
             });
         } else if (strcmp(property->name, "speed") == 0 && property->format == MPV_FORMAT_DOUBLE) {
+            // It may predate a newer shortcut press, so mpv is asked behind that.
             postMpvEvent(generation, [this]() {
-                auto *handle = m_mpvLifecycle.handle();
-                double speed = 1.0;
-                // A queued notification may predate a newer shortcut press.
-                if (!m_syncPlaybackSpeedActive && handle
-                    && mpv_get_property(handle, "speed", MPV_FORMAT_DOUBLE, &speed) >= 0
-                    && !qFuzzyCompare(m_playbackSpeed, speed)) {
-                    m_playbackSpeed = speed;
-                    emit playbackSpeedChanged();
-                    emit effectivePlaybackSpeedChanged();
-                }
+                mpv_get_property_async(
+                    m_mpvLifecycle.handle(), kSpeedReply | m_speedSerial, "speed", MPV_FORMAT_DOUBLE);
             });
         } else if (strcmp(property->name, "mute") == 0 && property->format == MPV_FORMAT_FLAG) {
             const bool muted = *static_cast<int *>(property->data);
@@ -5354,7 +5552,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 if (pending->event_id == MPV_EVENT_HOOK)
                     playlistHook = static_cast<mpv_event_hook *>(pending->data)->id;
                 else
-                    handleMpvEvent(pending, generation, handle);
+                    handleMpvEvent(pending, generation, handle, headers);
             }
         }
         // The hook may have been drained above or may arrive on a later wait.
@@ -5366,8 +5564,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 // Reuse the entry and core, including the original start,
                 // transport and track options. Keep the load pending.
                 m_audioFilterRetryEntry = entryId;
-                const char *retry[] = { "playlist-play-index", m_localPlaylist ? "current" : "0", nullptr };
-                if (mpv_command(m_mpvLifecycle.handle(), retry) >= 0)
+                if (mpvCommand({ "playlist-play-index", m_localPlaylist ? "current" : "0" }))
                     return;
             }
             m_mpvEndReason = endFileReason;
@@ -5396,6 +5593,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 }
                 if (generation != m_mpvEventGeneration)
                     return;
+                m_mpvDurationKnown = false;
                 m_localEntryId = -1;
                 m_picture = Picture::None;
                 m_fileLoaded = false;
@@ -5469,6 +5667,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         QByteArray text = QByteArray(message->text).trimmed();
         if (text.isEmpty())
             break;
+        text = withoutHeaders(std::move(text), headers);
         if (static_cast<int>(message->log_level) <= m_mpvLogLevelRank.load(std::memory_order_relaxed))
             qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();
         if (message->prefix && strcmp(message->prefix, "cplayer") == 0
@@ -5547,7 +5746,7 @@ double PlayerController::reachablePosition(double seconds) const
         target, qMax(m_positionTracker.position(), duration - kEndMarginSeconds * qMax(1.0, effectivePlaybackSpeed())));
 }
 
-double PlayerController::seekAnchorPosition()
+double PlayerController::seekAnchorSeconds()
 {
     // While a seek is in flight the tracker already reads as its target, so a
     // gesture chained onto one compounds instead of starting again from the
@@ -5676,46 +5875,31 @@ void PlayerController::applyDemuxerCacheTarget(const StreamingCacheTarget& targe
 
     if (!applyLive || m_activeUserMpvConfig || m_demuxerCacheReplies > 0 || m_appliedDemuxerTarget == target)
         return;
-    if (auto *handle = m_mpvLifecycle.handle()) {
-        m_demuxerCacheSerial = (m_demuxerCacheSerial + 1) & kMpvReplySerialMask;
-        m_pendingDemuxerTarget = target;
-        m_demuxerCacheReplies = 2;
-        m_demuxerCacheFailed = false;
-        for (const auto& property : { std::pair { "demuxer-max-bytes", target.forwardBytes },
-                 std::pair { "demuxer-max-back-bytes", target.backBytes } }) {
-            const int error = writeDemuxerCacheProperty(
-                handle, kDemuxerCacheReply | m_demuxerCacheSerial, property.first, property.second, true);
-            if (error < 0)
-                completeDemuxerCacheWrite(m_demuxerCacheSerial, error);
-        }
-    }
+    if (auto *handle = m_mpvLifecycle.handle())
+        writeDemuxerCacheTarget(handle);
 }
 
-int PlayerController::writeDemuxerCacheProperty(
-    mpv_handle *handle, quint64 reply, const char *name, qint64 bytes, bool async)
+void PlayerController::writeDemuxerCacheTarget(mpv_handle *handle)
 {
-    if (m_cachePropertyWriter)
-        return m_cachePropertyWriter(handle, reply, name, bytes, async);
-    int64_t value = bytes;
-    return async ? mpv_set_property_async(handle, reply, name, MPV_FORMAT_INT64, &value)
-                 : mpv_set_property(handle, name, MPV_FORMAT_INT64, &value);
-}
-
-bool PlayerController::applyInitialDemuxerCacheTarget(mpv_handle *handle)
-{
-    ++m_demuxerCacheSerial;
-    m_demuxerCacheReplies = 0;
-    m_appliedDemuxerTarget.reset();
+    m_demuxerCacheSerial = (m_demuxerCacheSerial + 1) & kMpvReplySerialMask;
+    m_pendingDemuxerTarget = m_activeDemuxerTarget;
+    m_demuxerCacheReplies = 2;
+    m_demuxerCacheFailed = false;
     for (const auto& property : { std::pair { "demuxer-max-bytes", m_activeDemuxerTarget.forwardBytes },
              std::pair { "demuxer-max-back-bytes", m_activeDemuxerTarget.backBytes } }) {
-        const int error = writeDemuxerCacheProperty(handle, 0, property.first, property.second, false);
-        if (error < 0) {
-            qWarning() << "player: cache property rejected" << property.first << "error=" << error;
-            return false;
-        }
+        const int error = writeDemuxerCacheProperty(
+            handle, kDemuxerCacheReply | m_demuxerCacheSerial, property.first, property.second);
+        if (error < 0)
+            completeDemuxerCacheWrite(m_demuxerCacheSerial, error);
     }
-    m_appliedDemuxerTarget = m_activeDemuxerTarget;
-    return true;
+}
+
+int PlayerController::writeDemuxerCacheProperty(mpv_handle *handle, quint64 reply, const char *name, qint64 bytes)
+{
+    if (m_cachePropertyWriter)
+        return m_cachePropertyWriter(handle, reply, name, bytes);
+    int64_t value = bytes;
+    return mpv_set_property_async(handle, reply, name, MPV_FORMAT_INT64, &value);
 }
 
 void PlayerController::completeDemuxerCacheWrite(quint64 serial, int error)
@@ -5727,8 +5911,11 @@ void PlayerController::completeDemuxerCacheWrite(quint64 serial, int error)
         m_appliedDemuxerTarget.reset();
         qWarning() << "player: cache property update failed error=" << error;
     }
-    if (--m_demuxerCacheReplies == 0 && !m_demuxerCacheFailed)
+    if (--m_demuxerCacheReplies == 0 && !m_demuxerCacheFailed) {
         m_appliedDemuxerTarget = m_pendingDemuxerTarget;
+        // What changed while mpv had yet to answer.
+        applyDemuxerCacheTarget(m_activeDemuxerTarget, true);
+    }
 }
 
 void PlayerController::updateStreamingMemoryGrant()

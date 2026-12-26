@@ -714,8 +714,9 @@ OverlayDialog {
         objectName: "downloadsEmptyNote"
         Layout.fillWidth: true
         visible: !root.editingDestination && list.count === 0 && !root.severalEpisodes
-        text: root.selecting ? "No download versions are available for this item." : root.downloads.lostNotice
-                               || "Nothing downloaded yet. Open a film or an episode and press Download."
+        text: root.selecting ? "No download versions are available for this item." : root.downloads.lostNotice || (
+                                   root.downloads.elsewhere ? qsTr("Downloads are managed in your other Spool window.") :
+                                                              "Nothing downloaded yet. Open a film or an episode and press Download.")
         wrapMode: Text.WordWrap
     }
 

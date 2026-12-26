@@ -59,6 +59,8 @@ struct NativeAppWindow::PlatformData {
     {
     }
 
+    // mpv may still draw a subtitle with what it was given while the window goes.
+    QMutex ownerMutex;
     NativeAppWindow *owner = nullptr;
     wl_display *display = nullptr;
     wl_registry *registry = nullptr;
@@ -138,6 +140,10 @@ NativeAppWindow::~NativeAppWindow()
         wl_webos_foreign_destroy(m_platform->webosForeign);
     if (m_platform->registry)
         wl_registry_destroy(m_platform->registry);
+    const QMutexLocker locker(&m_platform->ownerMutex);
+    m_platform->owner = nullptr;
+    // mpv never says when it is done with this, so it stays until the app ends.
+    static_cast<void>(m_platform.release());
 }
 
 void NativeAppWindow::setVideoUnderlayActive(bool)
@@ -562,7 +568,7 @@ uint8_t *NativeAppWindow::PlatformData::overlayAcquire(
     void *data, int x, int y, int width, int height, int *stride, void **buffer)
 {
     auto *platform = static_cast<PlatformData *>(data);
-    if (!platform || !platform->owner || !stride || !buffer || width <= 0 || height <= 0)
+    if (!platform || !stride || !buffer || width <= 0 || height <= 0)
         return nullptr;
     static_assert(Q_BYTE_ORDER == Q_LITTLE_ENDIAN, "OSD direct path assumes little-endian QImage layout");
     auto *frame = new OverlayImageBuffer { QImage(width, height, QImage::Format_ARGB32_Premultiplied), x, y };
@@ -579,7 +585,8 @@ void NativeAppWindow::PlatformData::overlayPresent(void *data, void *buffer, boo
 {
     auto *platform = static_cast<PlatformData *>(data);
     auto *frame = static_cast<OverlayImageBuffer *>(buffer);
-    if (!platform || !platform->owner) {
+    const QMutexLocker locker(&platform->ownerMutex);
+    if (!platform->owner) {
         delete frame;
         return;
     }
@@ -596,7 +603,8 @@ void NativeAppWindow::PlatformData::exportedCrop(
     void *data, int origW, int origH, int srcX, int srcY, int srcW, int srcH, int dstX, int dstY, int dstW, int dstH)
 {
     auto *platform = static_cast<PlatformData *>(data);
-    if (platform && platform->owner) {
+    const QMutexLocker locker(&platform->ownerMutex);
+    if (platform->owner) {
         platform->owner->scheduleVideoCrop(origW, origH, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
     }
 }

@@ -18,16 +18,19 @@ FocusScope {
                                                           && account.connectionState === "starting")
     readonly property bool hasHomeContent: Home.libraries.count > 0 || Home.resumeItems.count > 0 || Home.nextUpItems.count
                                            > 0 || latestRows.some(row => row.model && row.model.count > 0)
-    readonly property bool initialLoading: pendingContent && !hasHomeContent
-    readonly property string connectionWarning: (Providers.accounts || []).filter(account => account.enabled && (
-                                                                                                 account.needsSignIn
-                                                                                                 || account.connectionState
-                                                                                                 === "failed")).map(
-                                                    account => String(account.detail || account.providerName) + ": "
-                                                               + String(account.errorText || (account.needsSignIn
-                                                                                              ? "Sign in again to use this profile." :
-                                                                                                "Couldn't reach this server."))).join(
-                                                    "\n")
+    readonly property bool initialLoading: pendingContent && !hasHomeContent && !hasRetry
+    readonly property var homeRows: buildSections()
+    readonly property bool hasRetry: homeRows.retryAccounts.size > 0
+    readonly property bool noLibraries: Providers.hasAccounts && !pendingContent && !hasHomeContent &&
+                                        !hasHiddenLibraries && !hasRetry && !LiveTv.onNow.count
+    readonly property string connectionWarning: (Providers.accounts || []).filter(account => {
+        return account.enabled && (account.needsSignIn || (!pendingContent && account.connectionState === "failed" &&
+                                                           !homeRows.retryAccounts.has(account.id)))
+    }).map(account => {
+        const problem = account.errorText || (account.needsSignIn ? "Sign in again to use this profile." :
+                                                                    "Couldn't reach this server.")
+        return String(account.detail || account.providerName) + ": " + problem
+    }).join("\n")
     // An all-hidden library row has management controls instead of cards.
     readonly property bool contentReady: initialLoading || rows.firstRowReady || !Providers.hasAccounts || (
                                              Home.libraries.count === 0 && !pendingContent)
@@ -121,7 +124,31 @@ FocusScope {
                               "contextSource": "latestLibrary:" + row.rowIndex
                           })
         }
-        return sections
+        const retryAccounts = new Set()
+        const failed = Home.failedRows
+        const eligible = new Set((Providers.accounts || []).filter(a => a.enabled && !a.needsSignIn).map(a => a.id))
+        sections.forEach((section, index) => {
+            if (!failed[section.key] || section.enabled === false || section.model.count || section.reserveWhenEmpty)
+                return
+            const ids = failed[section.key].filter(id => eligible.has(id))
+            if (!ids.length)
+                return
+            ids.forEach(id => retryAccounts.add(id))
+            sections[index] = Object.assign({}, section, {
+                                                reserveWhenEmpty: true,
+                                                loading: true,
+                                                headerActionText: qsTr("Could not load. Try again"),
+                                                headerActionIcon: "refresh",
+                                                headerAction: () => {
+                                                    if (!Home.loading)
+                                                        App.refreshHome()
+                                                }
+                                            })
+        })
+        return {
+            sections,
+            retryAccounts
+        }
     }
 
     function homeOnlyRowActions(row) {
@@ -224,8 +251,7 @@ FocusScope {
             }
             return true
         }
-        const empty = Home.libraries.count === 0 && Home.resumeItems.count === 0 && Home.nextUpItems.count === 0
-              && latestRows.length === 0
+        const empty = !hasRetry && !hasHomeContent && !hasHiddenLibraries && !LiveTv.onNow.count
         if (phase === "press" && InputKeys.isDirection(key) && (!rows.activeFocus || empty)) {
             if (key !== Qt.Key_Down || !empty || !edgeDown(repeat))
                 edgeUp()
@@ -336,12 +362,14 @@ FocusScope {
         }
         RowLayout {
             Layout.fillWidth: true
-            visible: root.connectionWarning.length > 0
+            visible: root.connectionWarning.length > 0 || root.noLibraries
             spacing: Metrics.gapPx
             SecondaryText {
                 Layout.fillWidth: true
-                text: root.connectionWarning
-                color: Theme.errorText
+                text: root.connectionWarning || qsTr(
+                          "No libraries available. Check library access on your server or add a source in Accounts.")
+                font.pixelSize: Metrics.bodySizePx
+                color: root.connectionWarning ? Theme.errorText : Theme.textSecondary
                 wrapMode: Text.WordWrap
             }
             ActionButton {
@@ -384,7 +412,7 @@ FocusScope {
         anchors.rightMargin: Metrics.pageMarginPx
         anchors.topMargin: Metrics.scaled(8)
         shell: root.shell
-        sections: root.buildSections()
+        sections: root.homeRows.sections
         loading: Home.loading
         refreshable: true
         onRefreshRequested: App.refreshHome()

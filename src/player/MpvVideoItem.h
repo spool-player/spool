@@ -127,6 +127,7 @@ public:
 
 signals:
     void renderError(const QString& message);
+    void renderContextLost(const std::shared_ptr<MpvCore>& core);
     void renderContextHandoffCompleted();
     void hdrOutputChanged();
 

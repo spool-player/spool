@@ -392,7 +392,7 @@ QVariantList HomeModelController::latestLibraryRows() const
     rows.reserve(static_cast<qsizetype>(m_latestLibrarySections.size()));
     for (size_t row = 0; row < m_latestLibrarySections.size(); ++row) {
         const LatestLibrarySection& section = m_latestLibrarySections[row];
-        if (!section.model || (section.model->rowCount() <= 0 && !m_refreshInFlight))
+        if (!section.model)
             continue;
         const std::vector<MovieItem>& items = section.model->movies();
         // A Home-only library is the row itself, so the provider names it.
@@ -590,7 +590,8 @@ QCoro::Task<void> HomeModelController::refreshAsync(
 
     auto failed = std::make_shared<QSet<QString>>();
     auto resumeTask = fetchResumeItems(failed);
-    auto nextUpTask = fetchNextUpEpisodes(failed);
+    auto nextFailed = std::make_shared<QSet<QString>>();
+    auto nextUpTask = fetchNextUpEpisodes(nextFailed);
     std::vector<QCoro::Task<std::vector<MovieItem>>> latestTasks;
     latestTasks.reserve(latestLibraries.size());
     for (const LibraryItem& library : latestLibraries)
@@ -605,6 +606,7 @@ QCoro::Task<void> HomeModelController::refreshAsync(
         qInfo() << "home: resume items" << resumeItems.size();
     } catch (const std::exception&) {
         complete = false;
+        failed->insert(QString());
         qWarning() << "home: resume fetch failed";
     }
     if (!guard || !m_generation.isCurrent(generation))
@@ -618,6 +620,7 @@ QCoro::Task<void> HomeModelController::refreshAsync(
         qInfo() << "home: next-up items" << nextUpItems.size();
     } catch (const std::exception&) {
         complete = false;
+        nextFailed->insert(QString());
         qWarning() << "home: next-up fetch failed";
     }
     if (!guard || !m_generation.isCurrent(generation))
@@ -655,9 +658,7 @@ QCoro::Task<void> HomeModelController::refreshAsync(
             if (!items.empty())
                 latestSections.push_back({ order, library, std::move(items) });
         } catch (const std::exception&) {
-            // A Home-only row is often a third-party catalogue that comes and
-            // goes; it keeps its last cards or drops out, but never holds the
-            // rest of Home back from being saved and settled.
+            // An optional catalogue must not force a reload on every visit.
             if (!library.homeOnly)
                 complete = false;
             qWarning() << "home: latest fetch failed";
@@ -667,6 +668,24 @@ QCoro::Task<void> HomeModelController::refreshAsync(
             co_return;
     }
 
+    // Keep a single retry per account, at its first missing row. A row
+    // with cached cards is still usable.
+    QVariantMap failures;
+    QSet<QString> reported;
+    const auto offer = [&](const QString& key, QSet<QString> accounts) {
+        if (accounts.subtract(reported).isEmpty())
+            return false;
+        reported.unite(accounts);
+        failures.insert(key, accounts.values());
+        return true;
+    };
+    if (!m_libraries.rowCount() && m_unansweredLibraryAccounts)
+        offer(QStringLiteral("libraries"), *m_unansweredLibraryAccounts);
+    if (!m_resumeItems.rowCount())
+        offer(QStringLiteral("resumeItems"), *failed);
+    if (!m_nextUpItems.rowCount())
+        offer(QStringLiteral("nextUpItems"), *nextFailed);
+
     // A pending disk read can finish between failed shelf requests. Resolve
     // fallbacks only after all awaits so those newly available rows survive.
     for (int order : failedLatestOrders) {
@@ -675,6 +694,10 @@ QCoro::Task<void> HomeModelController::refreshAsync(
             [&library](const LatestLibrarySection& section) { return section.library.id == library.id; });
         if (cached != m_latestLibrarySections.cend() && cached->model && !cached->model->movies().empty())
             latestSections.push_back({ order, library, cached->model->movies() });
+        else if (!m_libraries.isHidden(library.id)
+            && offer(QStringLiteral("latestLibrary:") + library.id,
+                { m_sources ? m_sources->accountOf(library.id) : QString() }))
+            latestSections.push_back({ order, library, {} });
     }
 
     m_refreshInFlight = false;
@@ -683,9 +706,12 @@ QCoro::Task<void> HomeModelController::refreshAsync(
     m_latestComplete = failedLatestOrders.empty();
     // An empty Home that could not be confirmed is asked for again; one
     // offline account must not reload shelves that have cards.
+    const bool failuresChanged = failures != m_failedRows;
+    m_failedRows = std::move(failures);
     const bool latestRowsChanged = updateLatestLibraryRows(std::move(latestSections), &read);
-    m_loaded
-        = complete && saveCachedPayload(failed->isEmpty() && m_playbackRowsGeneration.isCurrent(playbackGeneration));
+    m_loaded = complete
+        && saveCachedPayload(
+            failed->isEmpty() && nextFailed->isEmpty() && m_playbackRowsGeneration.isCurrent(playbackGeneration));
     emit loadingChanged();
 
     m_prefetch->prefetchPosters(m_resumeItems.movies(), 0, 12, LibraryPrefetchController::ImageKind::Landscape);
@@ -699,7 +725,7 @@ QCoro::Task<void> HomeModelController::refreshAsync(
                 : LibraryPrefetchController::ImageKind::Poster);
     }
     m_prefetch->schedule(libraries, m_recentLibraryIds);
-    if (latestRowsChanged)
+    if (latestRowsChanged || failuresChanged)
         emit latestLibraryRowsChanged();
 }
 
@@ -918,6 +944,7 @@ void HomeModelController::invalidate(const std::function<bool(const QString&)>& 
     m_cacheGeneration.invalidate();
     m_prefetch->reset();
     if (isAvailable) {
+        m_failedRows.clear();
         for (auto it = m_optimisticNextUp.begin(); it != m_optimisticNextUp.end();) {
             if (!isAvailable(it.value().id))
                 it = m_optimisticNextUp.erase(it);
@@ -968,6 +995,7 @@ void HomeModelController::reset()
     m_nextUpItems.clear();
     m_recentLibraryIds.clear();
     m_latestLibrarySections.clear();
+    m_failedRows.clear();
     m_allLibraries.clear();
     m_rowLibraries.clear();
     emit latestLibraryRowsChanged();

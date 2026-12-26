@@ -5,6 +5,7 @@
 #endif
 
 #include <QColor>
+#include <QDeadlineTimer>
 #include <QEventLoop>
 #include <QMetaObject>
 #include <QMutexLocker>
@@ -40,6 +41,9 @@
 #endif
 #endif
 
+#include <algorithm>
+#include <chrono>
+#include <future>
 #include <utility>
 #include <vector>
 
@@ -78,8 +82,7 @@ namespace {
 
         ~RenderLifecycle()
         {
-            disconnectWindow();
-            releaseContext();
+            finish();
             completeHandoff();
         }
 
@@ -106,6 +109,12 @@ namespace {
         bool hasPendingHandle() const
         {
             return m_pending.dirty;
+        }
+        bool needsHandoff() const
+        {
+            return m_pending.dirty || std::any_of(m_released.cbegin(), m_released.cend(), [](const auto& released) {
+                return ready(released);
+            });
         }
         mpv_handle *nextHandle() const
         {
@@ -148,14 +157,28 @@ namespace {
             m_core = m_pending.core;
         }
 
+        // Lets go of the last film at once, and frees its context as soon as
+        // that does not mean waiting for its core.
         void releaseContext()
         {
-            resetFrames();
-            if (auto *context = m_link->context.exchange(nullptr)) {
-                mpv_render_context_set_update_callback(context, nullptr, nullptr);
-                mpv_render_context_free(context);
-            }
-            m_core.reset();
+            if (m_pending.dirty)
+                detachContext();
+            freeContexts();
+        }
+
+        // The graphics device may go next. A context its core still uses then is
+        // kept until the app ends, and so is the core: mpv aborts if it goes first.
+        void finish()
+        {
+            disconnectWindow();
+            detachContext();
+            const QDeadlineTimer limit(2000);
+            for (const Released& released : m_released)
+                released.done.wait_for(std::chrono::milliseconds(limit.remainingTime()));
+            freeContexts();
+            for (Released& released : m_released)
+                new std::shared_ptr<MpvCore>(std::move(released.core));
+            m_released.clear();
         }
 
         void invalidateFrame()
@@ -195,6 +218,43 @@ namespace {
         }
 
     private:
+        void detachContext()
+        {
+            resetFrames();
+            if (auto *context = m_link->context.exchange(nullptr)) {
+                mpv_render_context_set_update_callback(context, nullptr, nullptr);
+                auto done = m_core->releaseVideo(
+                    [link = m_link, core = m_core] {
+                        link->post([core](MpvVideoItem *item) { emit item->renderContextLost(core); });
+                    },
+                    [link = m_link] { link->post([](MpvVideoItem *item) { item->update(); }); });
+                m_released.push_back({ context, std::move(m_core), std::move(done) });
+            }
+            m_core.reset();
+        }
+
+        // A context of a film that is over, with the core that still uses it.
+        struct Released {
+            mpv_render_context *context;
+            std::shared_ptr<MpvCore> core;
+            std::shared_future<void> done;
+        };
+
+        static bool ready(const Released& released)
+        {
+            return released.done.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        }
+
+        void freeContexts()
+        {
+            std::erase_if(m_released, [](const Released& released) {
+                if (!ready(released))
+                    return false;
+                mpv_render_context_free(released.context);
+                return true;
+            });
+        }
+
         void setWindow(QQuickWindow *window)
         {
             if (m_window == window)
@@ -237,6 +297,7 @@ namespace {
         MpvVideoItem::HandleSnapshot m_pending {};
         // The core the render context belongs to.
         std::shared_ptr<MpvCore> m_core;
+        std::vector<Released> m_released;
         bool m_hasRenderedFrame = false;
         bool m_hasRenderedVideoFrame = false;
         bool m_swapPending = false;
@@ -273,7 +334,7 @@ namespace {
 #endif
             // Qt owns the external-command bracket and binds this item's FBO.
             // Nested begin/end calls enqueue RHI state inside that bracket.
-            if (m_lifecycle.hasPendingHandle()) {
+            if (m_lifecycle.needsHandoff()) {
                 QQuickOpenGLUtils::resetOpenGLState();
                 m_lifecycle.releaseContext();
                 if (auto *next = m_lifecycle.nextHandle())
@@ -405,7 +466,7 @@ namespace {
             destroyGlFramebuffer();
             // Release while backend-owned state (including Vulkan features)
             // is still alive, before member destruction reaches the lifecycle.
-            m_lifecycle.releaseContext();
+            m_lifecycle.finish();
         }
 
     protected:
@@ -436,15 +497,16 @@ namespace {
             // Creating or destroying either an OpenGL or D3D11 renderer changes
             // shared native state, not just drawing a frame. Flush Qt's commands
             // before the handover and invalidate its cached bindings afterwards.
-            const bool nativeStateHandoff = m_lifecycle.hasPendingHandle() && cb && rhi()
-                && (rhi()->backend() == QRhi::OpenGLES2 || rhi()->backend() == QRhi::D3D11);
+            const bool handoff = m_lifecycle.needsHandoff();
+            const bool nativeStateHandoff
+                = handoff && cb && rhi() && (rhi()->backend() == QRhi::OpenGLES2 || rhi()->backend() == QRhi::D3D11);
             if (nativeStateHandoff) {
                 cb->beginExternal();
                 if (rhi()->backend() == QRhi::OpenGLES2)
                     QQuickOpenGLUtils::resetOpenGLState();
             }
-            if (m_lifecycle.hasPendingHandle()) {
-                m_renderFailed = false;
+            if (handoff) {
+                m_renderFailed = m_renderFailed && !m_lifecycle.hasPendingHandle();
                 m_lifecycle.releaseContext();
                 if (auto *next = m_lifecycle.nextHandle())
                     createRenderContext(next);
@@ -951,80 +1013,61 @@ void MpvVideoItem::whenRenderContextReady(QObject *context, int timeoutMs, std::
         return;
     }
 
-    struct WaitState {
-        std::shared_ptr<std::atomic_bool> completed;
-        quint64 serial = 0;
-        int timeoutMs = 0;
-        QPointer<QObject> context;
-        bool hasContext = false;
-        std::function<void(bool)> callback;
+    // Qt cannot hand off a renderer until the window can draw. Give each
+    // exposure the full deadline, without resetting it on ordinary repaints.
+    struct Deadline final : QTimer {
+        using QTimer::QTimer;
         bool settled = false;
-        QMetaObject::Connection handoffConnection;
-        QMetaObject::Connection timeoutConnection;
-        QMetaObject::Connection destroyedConnection;
-        QPointer<QTimer> timer;
+        QPointer<QQuickWindow> window;
+
+        void checkExposure()
+        {
+            if (!window || !window->isExposed())
+                stop();
+            else if (!settled && !isActive())
+                start();
+        }
+
+        void watch(QQuickWindow *next)
+        {
+            if (window)
+                window->removeEventFilter(this);
+            window = next;
+            if (next)
+                next->installEventFilter(this);
+            checkExposure();
+        }
+
+        bool eventFilter(QObject *, QEvent *event) override
+        {
+            if (event->type() == QEvent::Expose)
+                checkExposure();
+            return false;
+        }
     };
-    auto state = std::make_shared<WaitState>();
-    state->completed = std::move(completed);
-    state->serial = serial;
-    state->timeoutMs = timeoutMs;
-    state->context = context;
-    state->hasContext = context != nullptr;
-    state->callback = std::move(callback);
-    auto *timer = new QTimer(this);
+    auto *timer = new Deadline(this);
     timer->setSingleShot(true);
-    state->timer = timer;
-
-    const auto finish = [this, state](bool timedOut) {
-        if (state->settled)
+    timer->setInterval(timeoutMs);
+    const auto finish = [this, timer, serial, completed, guard = QPointer(context), hasContext = context != nullptr,
+                            callback = std::move(callback)](bool timedOut) {
+        if (timer->settled || (!timedOut && serial == m_attachSerial && !completed->load()))
             return;
-        state->settled = true;
-        QObject::disconnect(state->handoffConnection);
-        QObject::disconnect(state->timeoutConnection);
-        QObject::disconnect(state->destroyedConnection);
-        if (state->timer) {
-            state->timer->stop();
-            state->timer->deleteLater();
-        }
-        if (state->hasContext && !state->context)
+        timer->settled = true;
+        timer->stop();
+        timer->deleteLater();
+        if (hasContext && !guard)
             return;
-        quint64 currentSerial = 0;
-        {
-            QMutexLocker locker(&m_handleMutex);
-            currentSerial = m_attachSerial;
-        }
-        const bool handedOff = state->completed->load();
-        const bool ready = currentSerial == state->serial && handedOff && m_renderLink->context.load() != nullptr;
-        if (!ready && (timedOut || currentSerial == state->serial))
-            logRenderContextTimeout(state->timeoutMs, handedOff);
-        state->callback(ready);
+        const bool ready = serial == m_attachSerial && completed->load() && m_renderLink->context.load();
+        if (timedOut && !ready && serial == m_attachSerial)
+            logRenderContextTimeout(timer->interval(), completed->load());
+        callback(ready);
     };
-
-    state->handoffConnection = connect(this, &MpvVideoItem::renderContextHandoffCompleted, this, [this, state, finish] {
-        quint64 currentSerial = 0;
-        {
-            QMutexLocker locker(&m_handleMutex);
-            currentSerial = m_attachSerial;
-        }
-        if (state->completed->load() || currentSerial != state->serial)
-            finish(false);
-    });
-    state->timeoutConnection = connect(timer, &QTimer::timeout, this, [finish] { finish(true); });
-    if (context) {
-        state->destroyedConnection = connect(context, &QObject::destroyed, this, [state] {
-            if (state->settled)
-                return;
-            state->settled = true;
-            QObject::disconnect(state->handoffConnection);
-            QObject::disconnect(state->timeoutConnection);
-            QObject::disconnect(state->destroyedConnection);
-            if (state->timer) {
-                state->timer->stop();
-                state->timer->deleteLater();
-            }
-        });
-    }
-    timer->start(timeoutMs);
+    connect(this, &MpvVideoItem::renderContextHandoffCompleted, timer, [finish] { finish(false); });
+    connect(timer, &QTimer::timeout, timer, [finish] { finish(true); });
+    if (context)
+        connect(context, &QObject::destroyed, timer, &QObject::deleteLater);
+    connect(this, &QQuickItem::windowChanged, timer, &Deadline::watch);
+    timer->watch(window());
 }
 
 bool MpvVideoItem::waitForRenderContext(int timeoutMs)

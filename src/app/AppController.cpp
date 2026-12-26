@@ -365,10 +365,12 @@ AppController::AppController(
         qInfo() << "app: the source ended playback" << issue.value(QStringLiteral("code")).toString();
         showPlaybackFailure(issue.value(QStringLiteral("summary")).toString());
     });
-    connect(m_player, &PlayerController::pictureFailed, this, [this](const QString& message) {
+    connect(m_player, &PlayerController::pictureFailed, this, [this](const QString& message, qint64 ticks) {
         // As a stream that broke: whatever is on its way instead says how it went.
         if (replacing() || m_openingReplaced || m_liveTv->stepping())
             return;
+        if (!m_lastLocalFiles.isEmpty() || (!m_activePlaybackLive && ticks > 0))
+            m_retryPositionTicks = ticks;
         endAttempt();
         showPlaybackFailure(message);
     });

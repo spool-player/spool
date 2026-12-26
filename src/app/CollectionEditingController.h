@@ -72,7 +72,8 @@ public:
     Q_INVOKABLE void requestNextPage();
     Q_INVOKABLE void selectEntry(const QString& entryId);
     Q_INVOKABLE void removeEntry(const QString& entryId);
-    Q_INVOKABLE void moveEntry(const QString& entryId, int direction);
+    Q_INVOKABLE void moveEntry(const QString& entryId, int offset);
+    Q_INVOKABLE void moveToBottom(const QString& entryId);
     // Takes one item out of a list without opening the editor. `entryId` is
     // its occurrence, empty when the listing it was chosen from gave none.
     Q_INVOKABLE void removeItem(const QString& containerId, const QString& itemId, const QString& entryId);

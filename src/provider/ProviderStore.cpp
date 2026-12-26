@@ -707,6 +707,15 @@ QVariantMap ProviderStore::describeUpdate(const Update& candidate) const
     return entry;
 }
 
+void ProviderStore::acknowledgeChanges(const QString& id, const QString& version)
+{
+    auto last = m_lastInstalls.find(id);
+    if (last != m_lastInstalls.end() && last->version == version && !last->changes.isEmpty()) {
+        last->changes.clear();
+        emit updatesChanged();
+    }
+}
+
 QVariantMap ProviderStore::updateInfo() const
 {
     QVariantMap result;
