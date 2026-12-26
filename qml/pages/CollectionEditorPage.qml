@@ -294,7 +294,7 @@ FocusScope {
             clip: true
             model: entryRows
             currentIndex: root.holdsBack ? root.moving : CollectionEditing.selectedIndex
-            readonly property int grip: CollectionEditing.movable ? Math.max(44, Metrics.controlHeightPx) : 0
+            readonly property int grip: CollectionEditing.movable ? Metrics.controlHeightPx : 0
             boundsBehavior: Flickable.StopAtBounds
             delegate: MenuRow {
                 required property int index

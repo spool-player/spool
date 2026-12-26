@@ -248,6 +248,7 @@ TestCase {
         compare(list.count, 0)
     }
     function test_actionsAreReadableAtPhoneWidth() {
+        verify(waitForPolish(page.Window.window))
         for (const name of ["Move to top", "Move to bottom", "Remove", "Refresh"]) {
             const action = Utils.find(page, item => item.label === name)
             verify(action)
