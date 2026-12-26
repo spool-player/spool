@@ -771,6 +771,13 @@ AppController::AppController(
     connect(m_player, &PlayerController::sessionActiveChanged, this, playerMayHaveClosed);
     connect(this, &AppController::playbackStartingChanged, this, playerMayHaveClosed);
     connect(this, &AppController::playbackTransitionChanged, this, playerMayHaveClosed);
+    // A stuck start must not hold a full-screen surface over nothing.
+    // The mini bar leaves the page and Stop usable until the attempt ends.
+    m_playbackTransitionTimer.setSingleShot(true);
+    connect(&m_playbackTransitionTimer, &QTimer::timeout, this, [this] {
+        if (!m_playerMinimized || !playbackStarting())
+            setPlaybackTransition(false);
+    });
     connect(m_player, &PlayerController::visibleChanged, this, [this]() {
         if (m_player->visible())
             setPlaybackTransition(false);
@@ -1544,7 +1551,7 @@ void AppController::playQueueRow(const QString& id, bool transition)
     if (m_playQueue->currentItem().id != id)
         return fetchPlayItem();
     // Hold the surface across the gap while the item is negotiated and decoded.
-    if (transition)
+    if (transition || (m_playerMinimized && !m_player->visible()))
         setPlaybackTransition(true);
     startQueuedPlayback();
 }
@@ -3319,18 +3326,11 @@ void AppController::setPlaybackTransition(bool transition)
     if (m_playbackTransition == transition)
         return;
     m_playbackTransition = transition;
+    if (transition)
+        m_playbackTransitionTimer.start(kPlaybackTransitionTimeoutMs);
+    else
+        m_playbackTransitionTimer.stop();
     emit playbackTransitionChanged();
-    if (!transition)
-        return;
-
-    // Normally the next item becoming visible clears this. If it never
-    // arrives — a negotiate that fails or hangs — the shell must not be left
-    // holding a player surface over nothing.
-    const quint64 generation = ++m_playbackTransitionGeneration;
-    QTimer::singleShot(kPlaybackTransitionTimeoutMs, this, [this, generation]() {
-        if (generation == m_playbackTransitionGeneration)
-            setPlaybackTransition(false);
-    });
 }
 
 void AppController::offerPlaybackRetry(const QString& message)

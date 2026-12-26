@@ -39,11 +39,26 @@
 #include <clocale>
 #include <functional>
 #include <iostream>
+#include <mpv/client.h>
 
 using namespace Spool;
 
 namespace Spool {
 struct AppControllerTestAccess {
+    static void interruptStream(PlayerController& player)
+    {
+        mpv_event_end_file end {};
+        end.reason = MPV_END_FILE_REASON_EOF;
+        mpv_event eof { MPV_EVENT_END_FILE, 0, 0, &end };
+        player.handleMpvEvent(&eof, player.m_mpvEventGeneration, nullptr, {});
+    }
+    static void expireTransition(AppController& app)
+    {
+        auto& timer = app.m_playbackTransitionTimer;
+        SpoolTests::require(timer.isActive(), "the surface deadline is armed");
+        timer.stop();
+        SpoolTests::require(QMetaObject::invokeMethod(&timer, "timeout"), "the surface deadline passes");
+    }
     static const PlaybackSession& session(const PlayerController& player)
     {
         return player.m_session;
@@ -2605,6 +2620,53 @@ void episodeDelays()
     require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "a film starts in sync");
 }
 
+void minimizedQueueGap()
+{
+    Fixture f;
+    const auto media = f.enableAudio();
+    f.setMedia(media, { "m0", "m1", "m2" });
+    auto items = f.movies(3);
+    for (auto& item : items)
+        item.itemType = "Audio";
+    f.app->playQueue()->playNow(items, 0);
+    f.app->playQueueItem(0);
+    waitUntil([&] { return f.player->playbackStarted(); }, "the first song starts");
+    f.app->setProperty("playerMinimized", true);
+    f.player->seek(35);
+    waitUntil(
+        [&] { return f.player->sampledPositionSeconds().value_or(0) >= 34; }, "the song has played enough to rejoin");
+    f.hold("resolve:m0");
+    AppControllerTestAccess::interruptStream(*f.player);
+    waitUntil([&] { return f.heldCalls("resolve:m0") == 1; }, "the first song reconnects");
+    AppControllerTestAccess::expireTransition(*f.app);
+    require(f.app->property("playbackTransition").toBool(), "reconnecting past the surface deadline keeps the bar");
+    f.release("resolve:m0");
+    waitUntil([&] { return f.player->playbackStarted(); }, "the first song returns");
+    f.hold("resolve:m1");
+    f.hold("resolve:m2");
+    f.player->seek(59.5);
+    waitUntil([&] { return f.heldCalls("resolve:m1") == 1; }, "the first song ends");
+    const auto gap = [&] { return !f.player->visible() && f.app->property("playbackTransition").toBool(); };
+    require(gap(), "the bar stays while the next song loads");
+    f.app->stepLocalPlaybackQueue(1);
+    waitUntil([&] { return f.heldCalls("resolve:m2") == 1; }, "Next skips the loading song");
+    require(gap(), "Next between songs keeps the bar");
+    f.setMedia(media, { "m2" }); // The previous song will no longer play.
+    f.app->stepLocalPlaybackQueue(-1);
+    waitUntil([&] { return f.heldCalls("resolve:m1") == 2; }, "Previous goes back to the loading song");
+    require(gap(), "Previous between songs keeps the bar");
+    QObject::connect(f.app.get(), &AppController::playbackRetryMessageChanged, [&] {
+        if (!f.retryMessage().isEmpty())
+            f.app->stepLocalPlaybackQueue(1);
+    });
+    f.release("resolve:m1");
+    waitUntil([&] { return f.heldCalls("resolve:m2") == 2; }, "the failed song is skipped");
+    require(gap(), "skipping a failed song keeps the bar");
+    f.app->stopPlayback();
+    f.release("resolve:m2");
+    require(!gap() && !f.app->playbackStarting(), "Stop closes the bar and cancels the pending song");
+}
+
 void groupTrackTransitions()
 {
     Fixture f;
@@ -2878,6 +2940,7 @@ SPOOL_TEST_MAIN("app-controller")
     }
     sleepTimerDeadlines();
     episodeDelays();
+    minimizedQueueGap();
     groupTrackTransitions();
     replaceMinimizedAudio();
     shuffleStartsAnywhere();
