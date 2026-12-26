@@ -20,6 +20,7 @@ public:
         Unreachable,
         BadRequest,
         NotFound,
+        Track,
         Media,
         UpdateCheck,
         Update,

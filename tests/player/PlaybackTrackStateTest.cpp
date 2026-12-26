@@ -4,15 +4,21 @@
 #include "TestRequire.h"
 
 #include <QDebug>
+#include <QDir>
 #include <QVariantMap>
 
 #include <cstdlib>
 #include <limits>
+#include <utility>
 
+using Spool::MediaStreamInfo;
 using Spool::ParsedPlaybackTracks;
+using Spool::PlaybackSession;
+using Spool::PlaybackTrackParser;
 using Spool::PlaybackTrackState;
 using Spool::SeriesTrackPreference;
 using Spool::SeriesTrackPreferences;
+using Spool::StreamChoice;
 using Spool::TrackKind;
 
 namespace {
@@ -120,10 +126,236 @@ void testTrackBoundaries()
         "reset drops obsolete IDs and permits automatic selection on the next file");
 }
 
+// mpv answers a choice after it has made it. Until then its lists may be older
+// than the choice, and may have rows the player did not know when it was made.
+void testListsOlderThanAChoice()
+{
+    PlaybackTrackState state;
+    ParsedPlaybackTracks tracks;
+    tracks.subtitleLabels = { QStringLiteral("Off"), QStringLiteral("English"), QStringLiteral("French") };
+    tracks.subtitleIds = { -1, 3, 4 };
+    tracks.selectedSubtitleIndex = 1;
+    tracks.audioLabels = { QStringLiteral("Stereo"), QStringLiteral("Commentary") };
+    tracks.audioIds = { 1, 2 };
+    tracks.selectedAudioIndex = 0;
+    state.applyParsedTracks(tracks);
+
+    state.applyAudioSelection(1, 1);
+    state.applySubtitleSelection(0, 2);
+    state.applySubtitleSelection(2, 3);
+    state.applySecondarySubtitleSelection(1, 4);
+    ParsedPlaybackTracks older = tracks;
+    older.subtitleLabels.insert(1, QStringLiteral("A file"));
+    older.subtitleIds.insert(1, 9);
+    older.selectedSubtitleIndex = 2;
+    state.applyParsedTracks(older);
+    require(
+        state.selectedAudioIndex() == 1 && state.selectedSubtitleIndex() == 3 && state.secondarySubtitleIndex() == 2,
+        "an older list moves the chosen rows and does not undo the choice");
+    state.selectionAnswered(2);
+    state.applyParsedTracks(tracks);
+    require(state.selectedSubtitleIndex() == 2, "the answer to a choice before the last one says nothing about it");
+    for (const quint64 request : { 1, 3, 4 })
+        state.selectionAnswered(request);
+    state.applyParsedTracks(tracks);
+    require(
+        state.selectedAudioIndex() == 0 && state.selectedSubtitleIndex() == 1 && state.secondarySubtitleIndex() == 0,
+        "after the answers mpv is believed again");
+
+    state.applySubtitleSelection(2, 5);
+    ParsedPlaybackTracks without = tracks;
+    without.subtitleLabels.removeLast();
+    without.subtitleIds.removeLast();
+    without.selectedSubtitleIndex = 0;
+    state.applyParsedTracks(without);
+    state.applyParsedTracks(tracks);
+    require(state.selectedSubtitleIndex() == 1, "a choice ends with its track, and Off was not chosen");
+
+    state.applySubtitleSelection(2, 6);
+    state.resetForPlayback();
+    state.applyParsedTracks(tracks);
+    require(state.selectedSubtitleIndex() == 1, "a choice in one film says nothing about the next");
+}
+
+MediaStreamInfo stream(int index, const char *type, const char *language, bool external = false)
+{
+    MediaStreamInfo info;
+    info.index = index;
+    info.type = QLatin1String(type);
+    info.language = QLatin1String(language);
+    info.isExternal = external;
+    if (external)
+        info.deliveryUrl = QStringLiteral("http://media.example/%1.srt").arg(index);
+    return info;
+}
+
+// A source that plays from the device names its subtitle files by path. mpv
+// lists them tidied, on Windows with backslashes.
+void testFilesOnTheDevice()
+{
+    PlaybackSession session;
+    session.playMethod = QStringLiteral("DirectPlay");
+    session.mediaStreams = { stream(4, "Subtitle", "eng", true), stream(7, "Subtitle", "fre", true) };
+    session.mediaStreams[0].deliveryUrl = QStringLiteral("C:/films/first.srt");
+    session.mediaStreams[1].deliveryUrl = QStringLiteral("C:/films/./more/second.srt");
+    ParsedPlaybackTracks tracks;
+    tracks.subtitleLabels += { QStringLiteral("second"), QStringLiteral("first") };
+    tracks.subtitleIds += { 1, 2 };
+    tracks.subtitleFiles += { QDir::toNativeSeparators(QStringLiteral("C:/films/more/second.srt")),
+        QDir::toNativeSeparators(QStringLiteral("C:/films/first.srt")) };
+    tracks.subtitlePreferences += { SeriesTrackPreference {}, SeriesTrackPreference {} };
+    PlaybackTrackParser::addSourceStreams(tracks, session);
+    require(tracks.subtitleStreams == QList<int> { -1, 7, 4 }, "files on the device keep their stream numbers");
+}
+
+// What a server sends when it converts a film with two languages, a picture
+// subtitle and two text ones: one audio track, and the text ones as files.
+void testConvertedStream()
+{
+    PlaybackSession session;
+    session.playMethod = QStringLiteral("Transcode");
+    session.mediaStreams = { stream(0, "Video", ""), stream(1, "Audio", "eng"), stream(2, "Audio", "fre"),
+        stream(4, "Subtitle", "eng"), stream(3, "Subtitle", "eng", true), stream(5, "Subtitle", "fre", true) };
+    ParsedPlaybackTracks found;
+    found.audioLabels = { QStringLiteral("Audio 1") };
+    found.audioIds = { 1 };
+    found.audioPreferences = { SeriesTrackPreference { {}, -1, false } };
+    found.selectedAudioIndex = 0;
+    found.subtitleLabels += { QStringLiteral("first file"), QStringLiteral("second file") };
+    found.subtitleIds += { 1, 2 };
+    found.subtitleFiles += { session.mediaStreams.at(4).deliveryUrl, session.mediaStreams.at(5).deliveryUrl };
+    found.subtitlePreferences += { SeriesTrackPreference {}, SeriesTrackPreference {} };
+    const auto stateFor = [&](const StreamChoice& delivered, ParsedPlaybackTracks tracks) {
+        session.deliveredStreams = delivered;
+        PlaybackTrackParser::addSourceStreams(tracks, session);
+        PlaybackTrackState state;
+        state.applyParsedTracks(tracks);
+        return state;
+    };
+
+    PlaybackTrackState state = stateFor({}, found);
+    require(state.audioTracks() == QStringList { QStringLiteral("English"), QStringLiteral("French") }
+            && state.subtitleTracks().size() == 4,
+        "every track of the source is listed, in the order of the file");
+    require(state.rowForStream(TrackKind::Subtitle, 3) == 1 && state.rowForStream(TrackKind::Subtitle, 4) == 2
+            && state.rowForStream(TrackKind::Subtitle, 5) == 3,
+        "rows keep their stream numbers");
+    require(state.needsNewStream(TrackKind::Audio, 1) && !state.audioCommand(1)
+            && state.needsNewStream(TrackKind::Subtitle, 2) && !state.subtitleCommand(2),
+        "tracks the server left out need another stream");
+    require(state.needsNewStream(TrackKind::Subtitle, 1) && state.needsNewStream(TrackKind::Subtitle, 3),
+        "so do subtitle files, while the server may have drawn one by itself");
+    require(state.selectedAudioIndex() == -1 && state.needsNewStream(TrackKind::Audio, 0)
+            && state.playingStreams() == StreamChoice {} && state.needsNewStream(TrackKind::Subtitle, 0),
+        "a stream nobody describes ticks no audio, and can be asked for any track");
+    require(state.selectedSubtitleIndex() == 0, "one nobody asked for or mentions is not shown as chosen");
+
+    // Asked for one in the picture, and the server does not say.
+    session.requestedStreams = { {}, 4 };
+    ParsedPlaybackTracks showing = found;
+    showing.selectedSubtitleIndex = 1;
+    state = stateFor({}, showing);
+    require(state.subtitleCommand(2)->constLast() == "no", "mpv shows none over one that may be drawn");
+    state.applySubtitleSelection(2);
+    require(state.selectedSubtitleIndex() == -1 && !state.subtitlesEnabled() && !state.playingStreams().subtitle,
+        "neither it nor Off is claimed");
+    for (int row = 0; row < 4; ++row)
+        require(state.needsNewStream(TrackKind::Subtitle, row), "any choice then needs another stream");
+
+    // Asked for a subtitle file, or for none: nothing is drawn unless the server says so.
+    for (const int asked : { 5, -1 }) {
+        session.requestedStreams = { {}, asked };
+        state = stateFor({}, found);
+        require(!state.needsNewStream(TrackKind::Subtitle, 1) && state.subtitleCommand(1)->constLast() == "1"
+                && !state.needsNewStream(TrackKind::Subtitle, 3) && state.subtitleCommand(3)->constLast() == "2",
+            "subtitle files beside the stream do not need another");
+        require(state.selectedSubtitleIndex() == 0 && !state.needsNewStream(TrackKind::Subtitle, 0),
+            "Off shows, and asking again would tell no more");
+        state.applySubtitleSelection(3);
+        require(state.playingStreams().subtitle == 5 && !state.needsNewStream(TrackKind::Subtitle, 0),
+            "a subtitle file is known to play, and Off only hides it");
+    }
+    session.requestedStreams = {};
+
+    state = stateFor({ 2, 4 }, found);
+    require(state.selectedAudioIndex() == 1 && state.audioCommand(1)->constLast() == "1"
+            && !state.needsNewStream(TrackKind::Audio, 1) && state.needsNewStream(TrackKind::Audio, 0),
+        "the audio the server says it sent is the one in the stream");
+    require(state.selectedSubtitleIndex() == 2 && !state.subtitlesEnabled()
+            && state.subtitleCommand(2)->constLast() == "no" && state.playingStreams() == StreamChoice { 2, 4 },
+        "a subtitle in the picture is selected while mpv shows none");
+    require(!state.needsNewStream(TrackKind::Subtitle, 2) && state.needsNewStream(TrackKind::Subtitle, 0)
+            && state.needsNewStream(TrackKind::Subtitle, 1),
+        "it leaves the picture only with the stream");
+    require(state.secondarySubtitleCommand(1).has_value(), "a file can be shown beside a subtitle in the picture");
+    state.applySubtitleSelection(1);
+    require(!state.secondarySubtitleCommand(2) && state.secondarySubtitleCommand(3),
+        "a subtitle without an mpv track cannot be a second one");
+
+    state = stateFor({ {}, -1 }, found);
+    require(!state.needsNewStream(TrackKind::Subtitle, 0) && state.playingStreams().subtitle == -1,
+        "the server says nothing is in the picture");
+
+    const QList<MediaStreamInfo> listed = std::exchange(session.mediaStreams, {});
+    ParsedPlaybackTracks film;
+    film.hasVideo = true;
+    state = stateFor({ {}, 4 }, film);
+    require(state.selectedSubtitleIndex() == -1 && state.needsNewStream(TrackKind::Subtitle, 0),
+        "a drawn subtitle nothing lists has no row, and Off is not claimed");
+    session.mediaStreams = listed;
+
+    ParsedPlaybackTracks tagged = found;
+    tagged.audioPreferences = { SeriesTrackPreference { QStringLiteral("lang:fr"), 1, false } };
+    state = stateFor({}, tagged);
+    require(state.selectedAudioIndex() == 1 && state.playingStreams().audio == 2,
+        "the language of the audio says which source track it is");
+
+    state = stateFor({ 1, -1 }, tagged);
+    require(state.selectedAudioIndex() == 1 && state.playingStreams().audio == 2,
+        "and is believed over a server that says otherwise");
+    session.mediaStreams[2].language = QStringLiteral("eng");
+    tagged.audioPreferences = { SeriesTrackPreference { QStringLiteral("lang:en"), 1, false } };
+    require(stateFor({}, tagged).selectedAudioIndex() == -1 && stateFor({ 2, -1 }, tagged).selectedAudioIndex() == 1,
+        "two tracks of one language are told apart by the server alone");
+    session.mediaStreams[2].language = QStringLiteral("fre");
+
+    // The first subtitle file did not load.
+    ParsedPlaybackTracks broken = found;
+    broken.subtitleLabels.removeAt(1);
+    broken.subtitleIds = { -1, 1 };
+    broken.subtitleFiles.removeAt(1);
+    broken.subtitlePreferences.removeAt(1);
+    for (const char *method : { "Transcode", "DirectPlay" }) {
+        session.playMethod = QLatin1String(method);
+        state = stateFor({}, broken);
+        const int row = state.rowForStream(TrackKind::Subtitle, 5);
+        require(row > 0 && state.subtitleCommand(row)->constLast() == "1"
+                && state.rowForStream(TrackKind::Subtitle, 3) == -1,
+            "a subtitle file is known by its address, not by its place");
+    }
+
+    session.playMethod = QStringLiteral("DirectPlay");
+    state = stateFor({}, found);
+    require(state.audioTracks() == found.audioLabels && state.subtitleTracks() == found.subtitleLabels
+            && !state.needsNewStream(TrackKind::Audio, 0) && !state.needsNewStream(TrackKind::Subtitle, 0),
+        "direct play lists what mpv found");
+
+    const auto remembered = [&](TrackKind kind, const char *key, int occurrence) {
+        return PlaybackTrackParser::streamFor(
+            session.mediaStreams, kind, SeriesTrackPreference { QLatin1String(key), occurrence, false });
+    };
+    require(remembered(TrackKind::Audio, "lang:fr", 1) == 2 && !remembered(TrackKind::Audio, "lang:de", 1)
+            && remembered(TrackKind::Subtitle, "lang:en", 2) == 4 && remembered(TrackKind::Subtitle, "", 0) == -1,
+        "a remembered choice is found by language and place, and Off is Off");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("playback-track-state")
 {
+    testFilesOnTheDevice();
+    testConvertedStream();
+    testListsOlderThanAChoice();
     PlaybackTrackState state;
 
     ParsedPlaybackTracks tracks;

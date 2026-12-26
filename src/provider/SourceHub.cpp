@@ -403,7 +403,8 @@ public:
         m_source.clear();
     }
 
-    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode, bool autoAdvance) override
+    QCoro::Task<PlaybackSession> resolvePlayback(
+        MovieItem item, bool forceTranscode, bool autoAdvance, StreamChoice streams) override
     {
         const QString account = m_hub->accountOf(item.id);
         const QPointer<Provider> provider(m_hub->owner(item.id));
@@ -421,10 +422,7 @@ public:
         point(account);
         if (!current())
             throw std::runtime_error("source_changed");
-        const SeriesTrackScope scope
-            = item.itemType == QLatin1String("Episode") && m_hub->accountOf(item.seriesId) == account
-            ? SeriesTrackScope { account, item.seriesId }
-            : SeriesTrackScope {};
+        const SeriesTrackScope scope = m_hub->seriesTrackScope(item);
         item.id = rawId(item.id);
         item.seriesId = rawId(item.seriesId);
         item.seasonId = rawId(item.seasonId);
@@ -444,7 +442,8 @@ public:
         else if (!m_hub->m_registry->accountOriginAllowed(account, wanted))
             wanted.clear();
         emit mediaOriginWanted(wanted, item.itemType);
-        PlaybackSession session = co_await playback->resolvePlayback(std::move(item), forceTranscode, autoAdvance);
+        PlaybackSession session
+            = co_await playback->resolvePlayback(std::move(item), forceTranscode, autoAdvance, std::move(streams));
         if (!current() || hub->m_playbackAccount != account) {
             // A newer play, perhaps on another account, superseded this one.
             // A live stream it opened on the server holds a tuner until its
@@ -903,6 +902,14 @@ void SourceHub::refresh()
 QString SourceHub::scoped(const QString& accountId, const QString& rawId)
 {
     return rawId.isEmpty() ? QString() : prefixOf(accountId) + QLatin1Char(':') + rawId;
+}
+
+SeriesTrackScope SourceHub::seriesTrackScope(const MovieItem& item) const
+{
+    const QString account = accountOf(item.id);
+    return item.itemType == QLatin1String("Episode") && accountOf(item.seriesId) == account
+        ? SeriesTrackScope { account, item.seriesId }
+        : SeriesTrackScope {};
 }
 
 QString SourceHub::accountOf(const QString& scopedId) const

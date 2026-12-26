@@ -256,6 +256,7 @@ SPOOL_TEST_MAIN("user-error-formatter")
         { "HTTP 403 Forbidden", Context::General, "permission" },
         { "origin_denied", Context::General, "origin_denied" },
         { "400 Bad Request", Context::General, "bad_request" },
+        { "track_unavailable", Context::Playback, "track_unavailable" },
         { "item_not_found", Context::General, "media_unavailable" },
         { "not_found", Context::General, "media_unavailable" },
         { "http_410", Context::General, "media_unavailable" },
