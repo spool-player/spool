@@ -60,7 +60,7 @@ FocusScope {
     function activate() {
         if (screen && screen.activate)
             return screen.activate()
-        const item = Window.activeFocusItem
+        const item = InputKeys.focusedChild(root)
         if (item && typeof item.activate === "function")
             item.activate()
         else if (item && typeof item.clicked === "function")

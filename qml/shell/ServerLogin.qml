@@ -100,12 +100,8 @@ FocusScope {
         const errorBounds = accountError.mapToItem(viewport.contentItem, 0, 0, accountError.width, accountError.height)
         let top = errorBounds.y
         let bottom = errorBounds.y + errorBounds.height
-        const window = root.Window.window
-        const focused = window ? window.activeFocusItem : null
-        let ancestor = focused
-        while (ancestor && ancestor !== root)
-            ancestor = ancestor.parent
-        if (focused && focused !== root && ancestor === root) {
+        const focused = InputKeys.focusedChild(root)
+        if (focused) {
             const focusBounds = focused.mapToItem(viewport.contentItem, 0, 0, focused.width, focused.height)
             top = Math.min(top, focusBounds.y)
             bottom = Math.max(bottom, focusBounds.y + focusBounds.height)
@@ -484,7 +480,7 @@ FocusScope {
         return true
     }
     function activate() {
-        const item = Window.activeFocusItem
+        const item = InputKeys.focusedChild(root)
         if (item && typeof item.activate === "function")
             item.activate()
         else if (item && typeof item.clicked === "function")

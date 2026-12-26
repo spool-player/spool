@@ -10,6 +10,16 @@ QtObject {
             item.forceActiveFocus()
     }
 
+    // A focused parent may itself forward OK to this form.
+    function focusedChild(root) {
+        const item = root.Window.activeFocusItem
+        for (let ancestor = item ? item.parent : null; ancestor; ancestor = ancestor.parent) {
+            if (ancestor === root)
+                return item
+        }
+        return null
+    }
+
     function positionChild(view, item) {
         if (!view || !item)
             return

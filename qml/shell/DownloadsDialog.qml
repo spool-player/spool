@@ -345,7 +345,7 @@ OverlayDialog {
             rowMenu.item.activate()
             return
         }
-        const current = root.Window.window ? root.Window.window.activeFocusItem : null
+        const current = InputKeys.focusedChild(root)
         if (list.activeFocus && list.currentItem)
             list.currentItem.activated()
         else if (current && typeof current.activate === "function")

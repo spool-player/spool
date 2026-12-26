@@ -18,6 +18,9 @@ FocusScope {
         return surface.routeKey(key, phase, repeat)
     }
     function activate() {
+        const item = InputKeys.focusedChild(header)
+        if (item && typeof item.clicked === "function")
+            return item.clicked()
         return surface.activate()
     }
     function back() {

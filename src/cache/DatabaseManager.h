@@ -3,7 +3,7 @@
 #include <QByteArray>
 #include <QCoroTask>
 #include <QFuture>
-#include <QJsonArray>
+#include <QHash>
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QObject>
@@ -11,6 +11,7 @@
 #include <QString>
 #include <QStringList>
 #include <QThread>
+#include <QUrl>
 #include <QVariant>
 
 #include "../media/MediaTypes.h"
@@ -33,13 +34,19 @@ inline constexpr QLatin1StringView ProviderAccountsKey("providers/accounts/2");
 // The plays a source has yet to hear of, by account ID.
 inline constexpr QLatin1StringView PlayOutboxKey("playback/outbox/1");
 
+struct BackupAccount {
+    QSet<std::pair<QString, QString>> identities;
+    QList<QUrl> origins;
+};
+using BackupAccountOrigins = QHash<QString, BackupAccount>;
+
 // The registry supplies the saved IDs and provider identities. The database
 // adds matching IDs from damaged copies before the commit future completes.
 struct AccountRemoval {
     QStringList ids;
     QSet<std::pair<QString, QString>> identities;
     // Viewers still named in a damaged copy once the removal commits.
-    QSet<QString> backedUp;
+    BackupAccountOrigins backedUp;
 };
 
 struct StartupState {
@@ -82,7 +89,7 @@ public:
     QCoro::Task<QString> loadSettingAsync(QString key, QString defaultValue = {});
     // Every key asked for, null when never saved; empty when the read failed.
     QCoro::Task<QVariantMap> loadValuesAsync(QStringList keys);
-    QCoro::Task<std::optional<QSet<QString>>> backedUpAccountIds();
+    QCoro::Task<std::optional<AccountRemoval>> pendingRemovals();
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);
     // Serialize a read-modify-write with the other saves. The transform runs on the database thread.
@@ -99,7 +106,7 @@ public:
     QCoro::Task<SeriesTrackPreferences> loadSeriesTrackPreferences(SeriesTrackScope scope);
     void saveSeriesTrackPreference(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
-    void clearSeriesTrackPreferences(const QString& accountId);
+    void finishAccountRemoval(const QString& id, bool removed);
 
     QCoro::Task<int> schemaVersionAsync();
 

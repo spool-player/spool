@@ -893,7 +893,6 @@ void AppController::followAccount(const AccountTransition& change)
     }
     if (change.data == AccountData::Forget) {
         m_itemState->forgetAccount(id);
-        m_outbox->forgetAccount(id);
         if (m_playQueue->forgetItems(owned))
             m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     } else {

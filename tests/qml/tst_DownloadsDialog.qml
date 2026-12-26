@@ -106,6 +106,27 @@ TestCase {
         }
     }
 
+    Component {
+        id: forwardingParent
+        Item {
+            property Item dialog
+            property int calls: 0
+            function activate() {
+                if (++calls < 5)
+                    dialog.activate()
+            }
+        }
+    }
+    function test_activationStaysInsideDialog() {
+        const host = createTemporaryObject(forwardingParent, testCase)
+        host.dialog = createTemporaryObject(dialogComponent, host)
+        host.forceActiveFocus()
+        compare(host.Window.activeFocusItem, host)
+        host.activate()
+        compare(host.calls, 1)
+        compare(downloads.calls.length, 0)
+    }
+
     function test_sizesReadAsOnEveryOtherScreen() {
         downloads.jobs = [
                     {

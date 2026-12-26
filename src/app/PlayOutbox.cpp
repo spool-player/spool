@@ -54,6 +54,10 @@ PlayOutbox::PlayOutbox(
     m_retry.start();
     connect(&m_retry, &QTimer::timeout, this, &PlayOutbox::send);
     connect(sources, &SourceHub::sourceAvailable, this, &PlayOutbox::send);
+    // Never save this window's older list over a different viewer's plays.
+    connect(sources, &SourceHub::accountRemoved, this, [this](const QString& id) {
+        std::erase_if(m_entries, [&](const Entry& entry) { return entry.account == id; });
+    });
     if (m_database) {
         Async::runScoped(
             this, m_database->loadValuesAsync({ PlayOutboxKey }), [this](const QVariantMap& values) { load(values); },
@@ -103,12 +107,6 @@ void PlayOutbox::remove(const QString& itemId)
         m_entries.erase(entry);
         save();
     }
-}
-
-void PlayOutbox::forgetAccount(const QString& accountId)
-{
-    if (std::erase_if(m_entries, [&](const Entry& entry) { return entry.account == accountId; }) > 0)
-        save();
 }
 
 void PlayOutbox::setHeld(bool held)

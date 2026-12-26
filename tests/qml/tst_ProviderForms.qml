@@ -13,6 +13,10 @@ TestCase {
 
     QtObject {
         id: provider
+        property string moduleId: "spool.local"
+        property string component: ""
+        property string role: "settings"
+        signal finished(var result, bool cancelled)
         property bool closed: false
         property var capabilities: ({
                                         discovery: true
@@ -140,6 +144,184 @@ TestCase {
         id: localFolders
         LocalFolders {
             provider: testCase.providerContext
+        }
+    }
+    Component {
+        id: surface
+        ProviderSurface {}
+    }
+    Component {
+        id: providerPage
+        KeyRouter {
+            id: keys
+            activeTarget: page
+            textInputActive: InputKeys.isTextInputItem(keys.Window.activeFocusItem)
+            ProviderScreenPage {
+                id: page
+                anchors.fill: parent
+                shell: ({
+                            routeArgs: {
+                                context: testCase.providerContext
+                            }
+                        })
+            }
+        }
+    }
+    function test_headerBack_data() {
+        return [
+                    {
+                        tag: "folders",
+                        path: "pages/LocalFolders.qml"
+                    },
+                    {
+                        tag: "login",
+                        path: "shell/ServerLogin.qml"
+                    }
+                ]
+    }
+    function test_headerBack(data) {
+        const previous = Metrics.keyboardFocusActive
+        Metrics.keyboardFocusActive = true
+        try {
+            provider.component = "qrc:/qt/qml/Spool/qml/" + data.path
+            const keys = form(providerPage)
+            const back = accessibleItem(keys, "Back")
+            verify(back)
+            tryVerify(() => keys.activeFocus && keys.Window.activeFocusItem !== keys)
+            settleLoginCallbacks()
+            for (let i = 0; !back.activeFocus && i < 30; ++i)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(back.activeFocus)
+            keyClick(Qt.Key_Return)
+            compare(provider.closes, 1)
+        } finally {
+            Metrics.keyboardFocusActive = previous
+        }
+    }
+    Component {
+        id: forwardingParent
+        Item {
+            property Item child
+            property int calls: 0
+            function activate() {
+                // A provider login can hold focus while its form is loading.
+                if (++calls < 5)
+                    child.activate()
+            }
+        }
+    }
+    function test_activationStaysInsideForm_data() {
+        return [
+                    {
+                        tag: "link",
+                        component: linking
+                    },
+                    {
+                        tag: "surface",
+                        component: surface
+                    },
+                    {
+                        tag: "server",
+                        component: login
+                    },
+                    {
+                        tag: "folders",
+                        component: localFolders
+                    },
+                    {
+                        tag: "picker",
+                        component: actionPicker
+                    }
+                ]
+    }
+    function test_activationStaysInsideForm(data) {
+        const host = form(forwardingParent)
+        host.child = createTemporaryObject(data.component, host, {
+                                               width: host.width,
+                                               height: host.height
+                                           })
+        verify(host.child)
+        settleLoginCallbacks()
+        host.forceActiveFocus()
+        compare(host.Window.activeFocusItem, host)
+        host.activate()
+        compare(host.calls, 1)
+        compare(provider.completions.length, 0)
+        testCase.forceActiveFocus()
+        settleLoginCallbacks()
+    }
+    function test_pickerWithNoFocusedControl() {
+        provider.arguments = {
+            kind: "download",
+            variants: [
+                {
+                    title: "Video"
+                }
+            ]
+        }
+        const picker = form(actionPicker)
+        picker.forceActiveFocus()
+        if (picker.Window.activeFocusItem !== picker)
+            picker.Window.activeFocusItem.focus = false
+        compare(picker.Window.activeFocusItem, picker)
+        verify(!picker.routeKey(Qt.Key_Return, "press", false))
+        picker.activate()
+        compare(picker.Window.activeFocusItem, picker)
+        compare(provider.completions.length, 0)
+    }
+    function test_linkReadyAfterEarlyOk_data() {
+        return [
+                    {
+                        tag: "tv",
+                        tv: true
+                    },
+                    {
+                        tag: "keyboard",
+                        tv: false
+                    }
+                ]
+    }
+    function test_linkReadyAfterEarlyOk(data) {
+        const wasTv = Platform.isTV
+        const wasKeyboard = Metrics.keyboardFocusActive
+        Platform.isTV = data.tv
+        Metrics.keyboardFocusActive = true
+        try {
+            const page = form(surface)
+            const host = createTemporaryObject(forwardingParent, page, {
+                                                   width: page.width,
+                                                   height: page.height
+                                               })
+            const link = createTemporaryObject(linking, host, {
+                                                   width: host.width,
+                                                   height: host.height,
+                                                   pinRequired: false,
+                                                   backText: "",
+                                                   busy: true
+                                               })
+            host.child = link
+            let retries = 0
+            link.retryRequested.connect(() => ++retries)
+            host.forceActiveFocus()
+            host.activate()
+            compare(retries, 0)
+            link.code = "ABC123"
+            link.busy = false
+            const retry = accessibleItem(link, "Get a new code")
+            tryCompare(retry, "activeFocus", true)
+            compare(host.calls, 1)
+            host.activate()
+            compare(retries, 1)
+            link.backText = "Back"
+            const back = accessibleItem(link, "Back")
+            tryCompare(back, "visible", true)
+            verify(page.routeKey(Qt.Key_Down, "press", false))
+            tryCompare(back, "activeFocus", true)
+            verify(page.routeKey(Qt.Key_Up, "press", false))
+            tryCompare(retry, "activeFocus", true)
+        } finally {
+            Metrics.keyboardFocusActive = wasKeyboard
+            Platform.isTV = wasTv
         }
     }
     Component {

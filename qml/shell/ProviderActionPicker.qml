@@ -113,23 +113,23 @@ FocusScope {
     }
 
     function activate() {
-        const item = Window.activeFocusItem
-        if (InputKeys.isTextInputItem(item) || (item && !root.activeFocus))
+        const item = InputKeys.focusedChild(root)
+        if (!item || InputKeys.isTextInputItem(item))
             return
         const view = kind === "download" ? downloadList : choosing ? list : null
-        if (view && view.visible && (view.activeFocus || !item || item === root)) {
+        if (view && view.visible && view.activeFocus) {
             if (!recoverListFocus(view))
                 view.activate()
             return
         }
-        if (item && typeof item.activate === "function")
+        if (typeof item.activate === "function")
             item.activate()
-        else if (item && typeof item.clicked === "function")
+        else if (typeof item.clicked === "function")
             item.clicked()
     }
     function routeKey(key, phase, repeat) {
-        const item = Window.activeFocusItem
-        if (InputKeys.isTextInputItem(item) || (item && !root.activeFocus))
+        const item = InputKeys.focusedChild(root)
+        if (!item || InputKeys.isTextInputItem(item))
             return false
         if (kind !== "download" && !choosing)
             return false
@@ -140,7 +140,7 @@ FocusScope {
             return true
         if (!InputKeys.isDirection(key))
             return false
-        if (choosing && item && item !== root && !view.activeFocus)
+        if (choosing && !view.activeFocus)
             return false
         if (phase === "press") {
             if (recoverListFocus(view))
