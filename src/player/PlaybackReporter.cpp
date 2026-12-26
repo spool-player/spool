@@ -116,6 +116,10 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     m_pendingDetails.buffering = buffering;
     m_pendingDetails.runtimeTicks = runtimeTicks;
     m_pendingDetails.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
+    if (!paused)
+        m_report->pausedAtMs = 0;
+    else if (!m_report->pausedAtMs || reason == QStringLiteral("seek"))
+        m_report->pausedAtMs = m_pendingDetails.deviceAtMs;
     m_progressPending = true;
     noteReached(m_report, positionTicks, reason == kTick);
     sendProgress();
@@ -212,7 +216,9 @@ void PlaybackReporter::noteReached(const ReportPtr& report, qint64 positionTicks
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (!isSamePosition(positionTicks, report->movedToTicks)) {
         report->movedToTicks = positionTicks;
-        report->movedAtMs = now;
+        // A seek can land just as playback pauses. Its position may only
+        // count once the viewer leaves, long after they stopped watching.
+        report->movedAtMs = !report->active && report->pausedAtMs ? report->pausedAtMs : now;
     }
     if (!report->movedAtMs || (tick && now - report->reachedAtMs < kReachedMs))
         return;
