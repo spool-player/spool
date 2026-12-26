@@ -6,6 +6,7 @@ extern "C" {
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDir>
 #include <QLocale>
 #include <QVariantMap>
 
@@ -30,6 +31,13 @@ namespace {
                 return &list->values[i];
         }
         return nullptr;
+    }
+
+    // mpv tidies a path and writes it as its system does, with backslashes on
+    // Windows. An address stays as it is.
+    QString fileKey(const QString& file)
+    {
+        return file.contains(QLatin1String("://")) ? file : QDir::cleanPath(QDir::fromNativeSeparators(file));
     }
 
     QString nodeString(const mpv_node *node)
@@ -291,7 +299,7 @@ namespace {
             insideRows += tracks.subtitleFiles.at(row).isEmpty();
         }
         const auto rowOfFile = [&tracks](const MediaStreamInfo& stream) {
-            return stream.deliveryUrl.isEmpty() ? -1 : int(tracks.subtitleFiles.indexOf(stream.deliveryUrl));
+            return stream.deliveryUrl.isEmpty() ? -1 : int(tracks.subtitleFiles.indexOf(fileKey(stream.deliveryUrl)));
         };
         // The server names one it does not list: no row can stand for it, but it
         // is there all the same.
@@ -447,11 +455,14 @@ void PlaybackTrackParser::addSourceStreams(ParsedPlaybackTracks& tracks, const P
     tracks.subtitleStreams = { -1 };
     auto inside = subtitles.cbegin();
     for (qsizetype row = 1; row < tracks.subtitleIds.size(); ++row) {
-        const QString file = tracks.subtitleFiles.at(row);
+        QString& file = tracks.subtitleFiles[row];
+        if (!file.isEmpty())
+            file = fileKey(file);
         const auto stream = file.isEmpty()
             ? std::find_if(inside, subtitles.cend(), [](const MediaStreamInfo& other) { return !other.isExternal; })
-            : std::find_if(subtitles.cbegin(), subtitles.cend(),
-                  [&file](const MediaStreamInfo& other) { return other.deliveryUrl == file; });
+            : std::find_if(subtitles.cbegin(), subtitles.cend(), [&file](const MediaStreamInfo& other) {
+                  return !other.deliveryUrl.isEmpty() && fileKey(other.deliveryUrl) == file;
+              });
         tracks.subtitleStreams.append(stream == subtitles.cend() ? -1 : stream->index);
         if (file.isEmpty())
             inside = stream == subtitles.cend() ? stream : std::next(stream);
