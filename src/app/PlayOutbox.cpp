@@ -74,7 +74,9 @@ PlayOutbox::PlayOutbox(
     // Its plays went with the account, and are not told any more.
     connect(sources, &SourceHub::accountRemoved, this, [this](const QString& id) {
         m_pauses.remove(id);
-        std::erase_if(m_entries, [&](const Entry& entry) { return entry.account == id; });
+        const auto removed = [&](const Entry& entry) { return entry.account == id; };
+        std::erase_if(m_entries, removed);
+        std::erase_if(m_saved, removed);
     });
     if (m_database) {
         Async::runScoped(

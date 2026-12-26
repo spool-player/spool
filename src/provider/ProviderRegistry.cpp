@@ -823,6 +823,45 @@ QStringList ProviderRegistry::moduleIds() const
     return m_modules.keys();
 }
 
+// No file to watch reliably: SQLite may commit to either the database or its WAL.
+// Read on the database worker, with at most one check outstanding per window.
+void ProviderRegistry::watchAccounts(qint64 version)
+{
+    QTimer::singleShot(1000, this, [this, version] {
+        if (m_savedAccountIds.isEmpty() || m_removalSave)
+            return watchAccounts(version);
+        Async::runScoped(
+            this, m_database->changedAccounts(version),
+            [this, version, known = m_savedAccountIds](const auto& read) {
+                // A save that crossed this read has the more recent list.
+                if (m_removalSave || known != m_savedAccountIds || read.first == version)
+                    return watchAccounts(version);
+                const auto list = QJsonDocument::fromJson(read.second.toUtf8()).object();
+                const auto rows = list.value(QStringLiteral("accounts"));
+                if (rows.isArray() && list.value(QStringLiteral("format")).toInt(2) == 2)
+                    savedAccounts(rowIds(rows.toArray()));
+                watchAccounts(read.first);
+            },
+            [this, version](const std::exception_ptr&) { watchAccounts(version); }, "shared accounts");
+    });
+}
+
+void ProviderRegistry::savedAccounts(const QSet<QString>& ids)
+{
+    // Only a previously saved viewer can have been removed elsewhere. A new
+    // sign-in here may still be waiting for its own save.
+    const auto gone = (m_savedAccountIds - ids - m_signedIn - m_removingAccounts) & keptAccountIds();
+    m_savedAccountIds = ids;
+    if (gone.isEmpty())
+        return;
+    for (const auto& id : gone) {
+        stopPublished(m_preparing.value(id));
+        forgetAccount(id, false); // Only the removing window signs out on the server.
+        finishRemoval(id, false);
+    }
+    emit accountsChanged();
+}
+
 void ProviderRegistry::finishRemoval(const QString& id, bool starting)
 {
     const bool removed = !keepSyncState(id);
@@ -844,6 +883,8 @@ void ProviderRegistry::removeSecret(const QString& id, bool last)
             bool removed = false, kept = false;
             withCredentials([&](const auto& listed) {
                 kept = listed.contains(id);
+                if (!kept)
+                    m_storedSecrets->remove(id);
                 removed = kept || CredentialStore::remove(id);
             });
             QMetaObject::invokeMethod(
@@ -1189,6 +1230,8 @@ QCoro::Task<void> ProviderRegistry::restore()
         for (const auto& id : pending->ids)
             finishRemoval(id, true);
     emit restoredChanged();
+    if (!m_restoreFailed)
+        watchAccounts();
     QHash<QString, QStringList> modules;
     for (const ProviderAccount& account : m_accounts) {
         if (account.enabled)
@@ -1922,7 +1965,7 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<Accoun
                         m_signedIn.subtract(signedIn);
                         if (removal)
                             return;
-                        m_savedAccountIds = *named;
+                        savedAccounts(*named);
                         m_accountListSaved = true;
                         m_invalidAccountList = false;
                     },
@@ -3170,6 +3213,14 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
             "provider setup");
     }
     auto *context = createContext(draftId, QStringLiteral("login"), moduleId);
+    if (context && !accountId.isEmpty()) {
+        // This draft has its own source, but holds the saved viewer's sign-in.
+        connect(
+            this, &ProviderRegistry::accountChanged, context, [context, accountId](const AccountTransition& change) {
+                if (change.accountId == accountId && change.data == AccountData::Forget)
+                    context->close();
+            });
+    }
     if (context)
         context->setArguments({ { QStringLiteral("setupContext"), setupContext } });
     return context;
@@ -3695,7 +3746,7 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         co_return false;
     if (committed) {
         // Publish the whole committed list before notifying observers.
-        m_savedAccountIds = removal->live;
+        savedAccounts(removal->live);
         // The removal read every damaged copy, even if this launch could not.
         m_backupAccounts = removal->backedUp;
         if (!m_backupsReadable)

@@ -102,6 +102,8 @@ public:
     QCoro::Task<QString> loadSettingAsync(QString key, QString defaultValue = {});
     // Every key asked for, null when never saved; empty when the read failed.
     QCoro::Task<QVariantMap> loadValuesAsync(QStringList keys);
+    // SQLite changes this connection's data version only for other writers.
+    QCoro::Task<std::pair<qint64, QString>> changedAccounts(qint64 version);
     QCoro::Task<std::optional<AccountRemoval>> pendingRemovals();
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);

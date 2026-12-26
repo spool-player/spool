@@ -14,6 +14,7 @@
 #include "platform/NativeAppWindow.h"
 #include "player/PlayerController.h"
 #include "provider/ProviderRegistry.h"
+#include "provider/ProviderUiContext.h"
 #include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
 
@@ -40,6 +41,10 @@ struct PlayOutboxTestAccess {
     static bool sending(const PlayOutbox& box)
     {
         return box.m_sending;
+    }
+    static bool empty(const PlayOutbox& box)
+    {
+        return box.m_entries.empty() && box.m_saved.empty();
     }
     static QTimer& retry(PlayOutbox& box)
     {
@@ -1201,6 +1206,30 @@ void accountLeaves()
     QSqlDatabase::removeDatabase("witness");
 }
 
+void removedInAnotherWindow()
+{
+    QTemporaryDir directory;
+    Server server;
+    server.away = true;
+    Run first(directory, server);
+    first.waitForSavedSignIn();
+    Run second(directory, server);
+    second.outbox().setHeld(true);
+    QPointer<ProviderUiContext> login
+        = qobject_cast<ProviderUiContext *>(second.registry->beginSetup("fixture.outbox", second.account, "reconnect"));
+    require(login && !login->closed(), "the second window is signing back in");
+    second.outbox().add(second.at("film", 30, now()));
+    require(!PlayOutboxTestAccess::empty(second.outbox()) && second.waiting() == QStringList { "film" },
+        "the other window holds a saved play");
+    first.registry->removeAccount(first.account);
+    waitUntil([&] { return !first.registry->accountSaved(first.account); }, "the removal commits");
+    require(first.waiting().isEmpty(), "the removal clears the saved play");
+    waitUntil([&] { return PlayOutboxTestAccess::empty(second.outbox()); },
+        "the waiting play leaves the other window without a send");
+    require((!login || login->closed()) && !second.registry->beginSetup("fixture.outbox", second.account, "reconnect"),
+        "a removed account cannot be offered for sign-in again");
+}
+
 // A second window saves its list of accounts over this one's.
 void unknownAccount()
 {
@@ -1385,6 +1414,7 @@ SPOOL_TEST_MAIN("play-outbox")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    removedInAnotherWindow();
     retryTimer(RetryCase::StaysAway);
     retryTimer(RetryCase::Timeout);
     retryTimer(RetryCase::Later);

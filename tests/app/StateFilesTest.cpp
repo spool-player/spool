@@ -814,6 +814,36 @@ void createdTogether(const QString& directory)
     }
 }
 
+void removalReachesOpenWindows(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
+    Window first(directory);
+    const auto gone = first.addFolder("leaving");
+    const auto other = first.addFolder("staying");
+    Window second(directory);
+    Connection third(directory);
+    ProviderRegistry waiting(&third.database);
+    QCoro::waitFor(waiting.restore());
+    require(waiting.waitingAccounts().size() == 2 && second.hub.source(gone), "both windows know the viewer");
+    QStringList forgotten;
+    QObject::connect(&second.registry, &ProviderRegistry::accountChanged, [&](const AccountTransition& change) {
+        if (change.data == AccountData::Forget)
+            forgotten.append(change.accountId);
+    });
+    first.remove(gone);
+    SpoolTests::waitUntil(
+        [&] { return second.registry.accounts().size() == 1 && waiting.waitingAccounts().size() == 1; },
+        "a removal reaches both the running and waiting account lists without another edit");
+    require(forgotten == QStringList { gone } && !second.hub.source(gone) && second.hub.source(other)
+            && !second.registry.accountSaved(gone) && !second.registry.openSettings(gone)
+            && !waiting.retainedAccountIds().contains(gone),
+        "only the removed account leaves playback and settings");
+    second.registry.retryAccount(gone);
+    second.registry.setAccountEnabled(other, false);
+    require(!second.hub.source(gone) && second.listed() == QStringList { other },
+        "a stale retry and a later save leave the account gone");
+}
+
 void twoWindows(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath("credentials").toUtf8());
@@ -2187,6 +2217,7 @@ SPOOL_TEST_MAIN("state-files")
     quitDuringRemoval(directory(u"quit-during-removal"_s));
     viewerReturns(directory("returned"));
     createdTogether(directory("created-together"));
+    removalReachesOpenWindows(directory("live-removal"));
     twoWindows(directory("two-windows"));
     windowsShareLists(directory("shared-lists"));
     lockRules(directory("locks"));

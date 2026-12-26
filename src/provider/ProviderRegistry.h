@@ -380,6 +380,8 @@ private:
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
     QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
+    void watchAccounts(qint64 version = -1);
+    void savedAccounts(const QSet<QString>& ids);
     void finishRemoval(const QString& id, bool starting);
     void forgetRemovedOrigins(const AccountRemoval& removal, const QSet<QString>& live);
     void forgetAccount(const QString& accountId, bool signOut);

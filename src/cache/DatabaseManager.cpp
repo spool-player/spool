@@ -269,6 +269,20 @@ public:
         return result;
     }
 
+    std::pair<qint64, QString> changedAccounts(qint64 version)
+    {
+        QSqlQuery query(m_database);
+        if (query.exec(QStringLiteral("PRAGMA data_version")) && query.next()) {
+            const auto now = query.value(0).toLongLong();
+            if (now != version) {
+                const auto list = value(QString(ProviderAccountsKey));
+                if (list.isValid())
+                    return { now, list.toString() };
+            }
+        }
+        return { version, {} };
+    }
+
     std::optional<AccountRemoval> pendingRemovals()
     {
         QSqlQuery query(m_database);
@@ -1498,6 +1512,14 @@ QCoro::Task<QVariantMap> DatabaseManager::loadValuesAsync(QStringList keys)
         co_return QVariantMap();
     DatabaseWorker *worker = m_worker;
     co_return co_await workerTask(worker, [worker, keys]() { return worker ? worker->values(keys) : QVariantMap(); });
+}
+
+QCoro::Task<std::pair<qint64, QString>> DatabaseManager::changedAccounts(qint64 version)
+{
+    if (!co_await awaitInitialization() || !m_worker)
+        co_return std::pair { version, QString() };
+    auto *worker = m_worker;
+    co_return co_await workerTask(worker, [worker, version] { return worker->changedAccounts(version); });
 }
 
 QCoro::Task<std::optional<AccountRemoval>> DatabaseManager::pendingRemovals()
