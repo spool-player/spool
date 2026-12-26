@@ -1946,10 +1946,20 @@ TestCase {
             const video = videoOf(page)
             const whole = Qt.rect(0, 0, page.width, page.height)
             compare(rectIn(video, page), whole)
-            let steps = 0
-            page.videoShareChanged.connect(() => ++steps)
-            const open = () => overlay[data.open](data.open === "openMenu" ? "debug" : undefined)
-            open()
+            // A late frame can cover all 200 ms. Advance Qt by one fixed step per
+            // tick until we see a share strictly between the initial and final ones.
+            const initial = Qt.rect(0, 0, 1, 1)
+            let moved = false
+            if (data.surface) {
+                SurfaceFixture.fixedAnimationSteps(true)
+                page.videoShareChanged.connect(() => {
+                    if (!moved && page.videoShare !== initial && page.videoShare !== overlay.videoPlace.area) {
+                        moved = true
+                        SurfaceFixture.fixedAnimationSteps(false)
+                    }
+                })
+            }
+            overlay[data.open](data.open === "openMenu" ? "debug" : undefined)
             waitForRendering(overlay)
             if (!data.surface) {
                 wait(300)
@@ -1971,15 +1981,7 @@ TestCase {
                         / 2
             }
             tryVerify(settled, 2000, "the picture stands in the middle of what is free")
-            // A busy machine may draw the whole movement in one frame, but hardly every time.
-            for (let again = 0; steps < 2 && again < 5; ++again) {
-                overlay.back()
-                tryVerify(() => rectIn(video, page) === whole)
-                steps = 0
-                open()
-                tryVerify(settled, 2000, "the picture stands in the middle again")
-            }
-            verify(steps > 1, "it moves, and does not jump")
+            verify(moved, "it moves, and does not jump")
             compare(player.videoInsets, [video.y, page.width - video.width, page.height - video.y - video.height])
             if (surface.sheet) {
                 // From a phone held upright to one on its side.
@@ -1989,6 +1991,7 @@ TestCase {
             overlay.back()
             tryVerify(() => rectIn(video, page) === Qt.rect(0, 0, page.width, page.height))
         } finally {
+            SurfaceFixture.fixedAnimationSteps(false)
             Platform.touchscreen = before[0]
             Platform.isTV = before[1]
             player.embeddedVideoOutput = false
