@@ -44,6 +44,13 @@ TestCase {
         property var entries: []
         property string selectedEntryId: ""
         readonly property int selectedIndex: entries.findIndex(entry => entry.entryId === selectedEntryId)
+        property var moves: []
+        function moveEntry(id, offset) {
+            moves.push([id, offset])
+        }
+        function moveToBottom(id) {
+            moves.push([id, "bottom"])
+        }
         property var removed: []
         property int pageRequests: 0
         signal entriesUpdated(bool reset)
@@ -106,6 +113,7 @@ TestCase {
         editor.containerId = ""
         editor.busy = false
         editor.removed = []
+        editor.moves = []
         editor.pageRequests = 0
         router.route = "collectionEditor"
         router.pops = 0
@@ -116,12 +124,87 @@ TestCase {
     }
     function tap(item) {
         verify(item && item.visible)
+        verify(waitForPolish(item.Window.window))
         const x = Math.round(item.width / 2)
         const y = Math.round(item.height / 2)
         const touch = touchEvent(item)
         touch.press(0, item, x, y).commit()
         touch.release(0, item, x, y).commit()
     }
+    function test_remoteMove() {
+        const list = Utils.list(page)
+        page.activate()
+        for (let i = 0; i < 8; ++i)
+            verify(page.routeKey(Qt.Key_Down, "press", i > 0))
+        compare(list.model.get(8).entryId, "0")
+        compare(editor.moves, [])
+        verify(page.back())
+        compare(list.model.get(0).entryId, "0")
+        compare(editor.moves, [])
+        page.activate()
+        page.routeKey(Qt.Key_Down, "press", false)
+        page.routeKey(Qt.Key_Down, "press", true)
+        page.activate()
+        compare(editor.moves, [["0", 2]])
+    }
+
+    function test_dropDuringPagination() {
+        editor.selectEntry("23")
+        page.activate()
+        page.routeKey(Qt.Key_Down, "press", true)
+        compare(editor.pageRequests, 1)
+        page.activate()
+        compare(editor.moves, [])
+        editor.entries = editor.entries.concat({
+                                                   entryId: "24",
+                                                   title: "Last"
+                                               })
+        editor.entriesUpdated(false)
+        editor.busy = false
+        editor.changed()
+        compare(editor.moves, [["23", 1]])
+    }
+
+    function test_ends() {
+        const list = Utils.list(page)
+        tap(list.itemAtIndex(1))
+        tap(Utils.find(page, item => item.label === "Move to top"))
+        compare(editor.moves, [["1", -1]])
+        tap(Utils.find(page, item => item.label === "Move to bottom"))
+        compare(editor.moves[1], ["1", "bottom"])
+    }
+
+    function test_drag_data() {
+        return [
+                    {
+                        tag: "finger",
+                        finger: true
+                    },
+                    {
+                        tag: "mouse",
+                        finger: false
+                    }
+                ]
+    }
+    function test_drag(data) {
+        const list = Utils.list(page)
+        verify(waitForPolish(page.Window.window))
+        const h = list.itemAtIndex(0).height
+        const x = Math.round(list.width - 24)
+        const y = Math.round(h / 2)
+        if (data.finger) {
+            const touch = touchEvent(list)
+            touch.press(0, list, x, y).commit()
+            touch.move(0, list, x, y + h).commit()
+            touch.move(0, list, x, y + 2 * h).commit()
+            compare(editor.moves, [])
+            touch.release(0, list, x, y + 2 * h).commit()
+        } else {
+            mouseDrag(list, x, y, 0, 2 * h)
+        }
+        compare(editor.moves, [["0", 2]])
+    }
+
     function test_touchSelectRemoveAndBack() {
         const list = Utils.list(page)
         tap(list.itemAtIndex(1))
@@ -165,7 +248,7 @@ TestCase {
         compare(list.count, 0)
     }
     function test_actionsAreReadableAtPhoneWidth() {
-        for (const name of ["Move up", "Move down", "Remove", "Refresh"]) {
+        for (const name of ["Move to top", "Move to bottom", "Remove", "Refresh"]) {
             const action = Utils.find(page, item => item.label === name)
             verify(action)
             verify(action.width >= Theme.Metrics.touchTargetPx && action.height >= Theme.Metrics.touchTargetPx, name)

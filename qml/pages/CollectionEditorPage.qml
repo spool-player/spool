@@ -9,6 +9,9 @@ FocusScope {
     id: root
     property var shell
     readonly property bool contentReady: !CollectionEditing.busy || CollectionEditing.entries.length > 0
+    property int moving: -1
+    property bool dropPending: false
+    readonly property bool holdsBack: moving >= 0
     property int actionIndex: -1
     property int pendingIndex: -1
     property int revealedIndex: -1
@@ -16,14 +19,14 @@ FocusScope {
         const result = []
         if (CollectionEditing.movable) {
             result.push({
-                            id: "up",
-                            label: "Move up",
-                            icon: "arrow_upward"
+                            id: "top",
+                            label: "Move to top",
+                            icon: "vertical_align_top"
                         })
             result.push({
-                            id: "down",
-                            label: "Move down",
-                            icon: "arrow_downward"
+                            id: "bottom",
+                            label: "Move to bottom",
+                            icon: "vertical_align_bottom"
                         })
         }
         if (CollectionEditing.removable)
@@ -73,11 +76,15 @@ FocusScope {
             root.updateEntries(reset)
         }
         function onChanged() {
+            if (root.holdsBack && !CollectionEditing.movable)
+                root.finishMove(false)
             if (root.pendingIndex >= 0 && !CollectionEditing.busy) {
                 const index = Math.min(root.pendingIndex, CollectionEditing.entries.length - 1)
                 root.pendingIndex = -1
                 if (index >= 0)
-                    CollectionEditing.selectEntry(CollectionEditing.entries[index].entryId)
+                    root.stepTo(index)
+                if (root.dropPending)
+                    root.finishMove(true)
             }
             const selectedIndex = CollectionEditing.selectedIndex
             if (selectedIndex !== root.revealedIndex) {
@@ -95,6 +102,9 @@ FocusScope {
             // on its next clear (teardown, reset), by then on a row that is
             // gone ("DelegateModel::cancel: index out range"). Detaching
             // cancels it while the row exists.
+            moving = -1
+            dropPending = false
+            pendingIndex = -1
             list.model = null
             entryRows.clear()
             revealedIndex = -1
@@ -111,21 +121,61 @@ FocusScope {
         if (reset) {
             list.model = entryRows
             // Attaching a model moves the current row to the first one.
-            list.currentIndex = Qt.binding(() => CollectionEditing.selectedIndex)
+            list.currentIndex = Qt.binding(() => root.holdsBack ? root.moving : CollectionEditing.selectedIndex)
         }
     }
 
+    function pickUp(index) {
+        if (holdsBack || !CollectionEditing.movable || CollectionEditing.busy || index < 0 || index >= entryRows.count)
+            return
+        CollectionEditing.selectEntry(entryRows.get(index).entryId)
+        moving = index
+        actionIndex = -1
+    }
+    function stepTo(index) {
+        if (index < 0 || index === moving || CollectionEditing.busy)
+            return
+        if (index >= entryRows.count) {
+            if (CollectionEditing.hasMore) {
+                pendingIndex = entryRows.count
+                CollectionEditing.requestNextPage()
+            }
+        } else if (holdsBack) {
+            entryRows.move(moving, index, 1)
+            moving = index
+            list.positionViewAtIndex(index, ListView.Contain)
+        } else {
+            CollectionEditing.selectEntry(entryRows.get(index).entryId)
+        }
+    }
+    function finishMove(save) {
+        dropPending = save && pendingIndex >= 0 && holdsBack
+        if (dropPending)
+            return
+        pendingIndex = -1
+        const from = CollectionEditing.selectedIndex
+        if (!holdsBack || from < 0)
+            return
+        const offset = moving - from
+        if (save && offset && !CollectionEditing.busy) {
+            CollectionEditing.moveEntry(CollectionEditing.selectedEntryId, offset)
+        } else if (offset) {
+            entryRows.move(moving, from, 1)
+            list.positionViewAtIndex(from, ListView.Contain)
+        }
+        moving = -1
+    }
     function actionEnabled(id) {
-        if (CollectionEditing.busy)
+        if (holdsBack || CollectionEditing.busy)
             return false
         const index = CollectionEditing.selectedIndex
         if (id === "refresh")
             return CollectionEditing.containerId.length > 0
         if (index < 0)
             return false
-        if (id === "up")
+        if (id === "top")
             return index > 0
-        if (id === "down")
+        if (id === "bottom")
             return index + 1 < CollectionEditing.entries.length || CollectionEditing.hasMore
         return true
     }
@@ -133,20 +183,30 @@ FocusScope {
         if (!actionEnabled(id))
             return
         const entry = CollectionEditing.selectedEntryId
-        if (id === "up" || id === "down")
-            CollectionEditing.moveEntry(entry, id === "up" ? -1 : 1)
+        if (id === "top")
+            CollectionEditing.moveEntry(entry, -CollectionEditing.selectedIndex)
+        else if (id === "bottom")
+            CollectionEditing.moveToBottom(entry)
         else if (id === "remove")
             CollectionEditing.removeEntry(entry)
         else
             CollectionEditing.refresh()
     }
     function activate() {
-        if (actionIndex < 0)
+        if (holdsBack)
+            finishMove(true)
+        else if (actionIndex < 0 && CollectionEditing.movable)
+            pickUp(CollectionEditing.selectedIndex)
+        else if (actionIndex < 0)
             actionIndex = 0
         else
             perform(actions[actionIndex].id)
     }
     function back() {
+        if (holdsBack) {
+            finishMove(false)
+            return true
+        }
         if (actionIndex < 0)
             return false
         actionIndex = -1
@@ -156,19 +216,18 @@ FocusScope {
         if (phase === "release")
             return InputKeys.isDirection(key)
         if (key === Qt.Key_Left || key === Qt.Key_Right) {
+            if (holdsBack)
+                return true
             actionIndex = Math.max(-1, Math.min(actions.length - 1, actionIndex + (key === Qt.Key_Right ? 1 : -1)))
             return true
         }
         if (key === Qt.Key_Up || key === Qt.Key_Down) {
             actionIndex = -1
-            const index = CollectionEditing.selectedIndex + (key === Qt.Key_Down ? 1 : -1)
-            if (index >= 0 && index < CollectionEditing.entries.length)
-                CollectionEditing.selectEntry(CollectionEditing.entries[index].entryId)
-            else if (key === Qt.Key_Down && CollectionEditing.hasMore && !CollectionEditing.busy) {
-                pendingIndex = index
-                CollectionEditing.requestNextPage()
-            } else if (key === Qt.Key_Up && index < 0 && shell)
+            const index = (holdsBack ? moving : CollectionEditing.selectedIndex) + (key === Qt.Key_Down ? 1 : -1)
+            if (index < 0 && !holdsBack && shell)
                 shell.focusNavBar()
+            else
+                stepTo(index)
             return true
         }
         return false
@@ -196,7 +255,8 @@ FocusScope {
                 accessibleName: qsTr("Back")
                 chromeless: true
                 focusOnClick: false
-                onClicked: Router.pop()
+                onClicked: if (!root.back())
+                               Router.pop()
             }
             AppText {
                 Layout.fillWidth: true
@@ -208,12 +268,18 @@ FocusScope {
         AppText {
             Layout.fillWidth: true
             text: {
+                if (root.holdsBack)
+                    return drag.pressed ? qsTr("Release to move.") : qsTr(
+                                              "Up or Down to move. OK to save. Back to cancel.")
                 if (CollectionEditing.problem)
                     return CollectionEditing.problem
                 if (CollectionEditing.busy)
                     return qsTr("Loading…")
                 if (CollectionEditing.entries.length === 0)
                     return qsTr("No entries.")
+                if (CollectionEditing.movable)
+                    return Metrics.coarsePointer ? qsTr("Drag a handle to move an entry.") : qsTr(
+                                                       "OK to move. Right for actions.")
                 return Metrics.coarsePointer ? qsTr("Tap an entry to select it.") : qsTr(
                                                    "Use Up and Down to select an entry, and Right to choose its actions.")
             }
@@ -227,14 +293,25 @@ FocusScope {
             Layout.fillHeight: true
             clip: true
             model: entryRows
-            currentIndex: CollectionEditing.selectedIndex
+            currentIndex: root.holdsBack ? root.moving : CollectionEditing.selectedIndex
+            readonly property int grip: CollectionEditing.movable ? Math.max(44, Metrics.controlHeightPx) : 0
             boundsBehavior: Flickable.StopAtBounds
             delegate: MenuRow {
                 required property int index
                 // Media IDs may repeat; this identity is the exact occurrence.
                 required property string entryId
                 required property string title
-                width: list.width
+                width: list.width - list.grip
+                pointerActivationEnabled: !root.holdsBack
+                MaterialIcon {
+                    anchors.left: parent.right
+                    width: list.grip
+                    height: parent.height
+                    visible: CollectionEditing.movable
+                    name: "drag_handle"
+                    iconSize: Metrics.scaled(24)
+                    iconColor: root.moving === index ? Theme.accent : Theme.textSecondary
+                }
                 label: String(index + 1) + ". " + title
                 highlighted: entryId === CollectionEditing.selectedEntryId
                 // The buttons below act on it, so a finger sees it too.
@@ -247,13 +324,38 @@ FocusScope {
                 Accessible.name: label
                 Accessible.selected: entryId === CollectionEditing.selectedEntryId
             }
+            MouseArea {
+                id: drag
+                parent: list
+                anchors.right: parent.right
+                width: list.grip
+                height: list.height
+                preventStealing: true
+                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                onPressed: mouse => {
+                    list.cancelFlick()
+                    root.pickUp(list.indexAt(1, mouse.y + list.contentY))
+                }
+                onPositionChanged: mouse => {
+                    if (pressed && root.holdsBack)
+                        root.stepTo(list.indexAt(1, mouse.y + list.contentY))
+                }
+                onReleased: root.finishMove(true)
+                onCanceled: root.finishMove(false)
+                Timer {
+                    interval: 120
+                    repeat: true
+                    running: drag.pressed && root.holdsBack && (drag.mouseY < 0 || drag.mouseY > list.height)
+                    onTriggered: root.stepTo(root.moving + (drag.mouseY < 0 ? -1 : 1))
+                }
+            }
             footer: MenuRow {
                 width: list.width
                 visible: CollectionEditing.hasMore
                 height: visible ? Math.max(Metrics.touchTargetPx, Metrics.scaled(46)) : 0
                 label: CollectionEditing.busy ? "Loading…" : "Load more entries"
                 iconName: "expand_more"
-                actionable: !CollectionEditing.busy
+                actionable: !root.holdsBack && !CollectionEditing.busy
                 onActivated: CollectionEditing.requestNextPage()
             }
             FastWheelHandler {
@@ -266,9 +368,9 @@ FocusScope {
         }
         GridLayout {
             Layout.fillWidth: true
-            readonly property int minimumActionWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(160))
-            columns: Math.min(root.actions.length, Math.max(1, Math.floor((width + columnSpacing) / (minimumActionWidth
-                                                                                                     + columnSpacing))))
+            readonly property int cellWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(210)) + columnSpacing
+            columns: width + columnSpacing >= cellWidth * root.actions.length ? root.actions.length : width + columnSpacing
+                                                                                >= cellWidth * 2 ? 2 : 1
             columnSpacing: Metrics.gapPx
             rowSpacing: Metrics.scaled(4)
             uniformCellWidths: true
