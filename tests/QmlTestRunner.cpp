@@ -42,6 +42,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
+#include <QtCore/private/qabstractanimation_p.h>
 #include <QtQuickTest/private/quicktest_p.h>
 #include <QtQuickTest/private/quicktestresult_p.h>
 #include <QtQuickTest/quicktest.h>
@@ -267,6 +268,10 @@ public:
     Q_INVOKABLE void install(const QString& name, QObject *object)
     {
         m_engine->rootContext()->setContextProperty(name, object);
+    }
+    Q_INVOKABLE void fixedAnimationSteps(bool enabled)
+    {
+        QUnifiedTimer::instance()->setConsistentTiming(enabled);
     }
     Q_INVOKABLE void resetQueue(bool grouped = false, int count = 0)
     {

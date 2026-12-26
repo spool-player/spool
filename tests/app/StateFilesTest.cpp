@@ -63,8 +63,11 @@ const QString account = u"0123abcd-0000-4000-8000-000000000001"_s;
 QByteArray read(const QString& path)
 {
     QFile file(path);
-    require(file.open(QIODevice::ReadOnly), "read a saved file");
-    return file.readAll();
+    const bool opened = file.open(QIODevice::ReadOnly);
+    const QByteArray bytes = opened ? file.readAll() : QByteArray {};
+    require(opened && file.error() == QFileDevice::NoError,
+        qPrintable(u"read a saved file %1: %2"_s.arg(path, file.errorString())));
+    return bytes;
 }
 
 void write(const QString& path, const QByteArray& bytes)
@@ -1158,8 +1161,11 @@ void windowsTakeTurns(const QString& directory)
         expect(!read(credential).contains("unlisted"), "1: without the list of accounts no sign-in is saved");
         alter(database, u"ALTER TABLE away RENAME TO kv"_s);
         second.registry.restartAccount(viewer, { { "option", "listed" } });
-        SpoolTests::waitForEvent([&] { return read(credential).contains("listed"); }, 3000);
-        expect(read(credential).contains("listed") && read(credential).contains("newer"),
+        // A save is still in flight. Use the store's reader, which shares the
+        // writer's mutex: an open QFile can prevent replacement on Windows.
+        SpoolTests::waitForEvent([&] { return CredentialStore::load(viewer).contains("listed"); }, 3000);
+        const auto listed = CredentialStore::load(viewer);
+        expect(listed.contains("listed") && listed.contains("newer"),
             "1: it is saved once the list can be read, with the newer sign-in");
 
         first.settings.resetServerValue(bitrate, viewer);
