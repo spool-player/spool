@@ -21,6 +21,8 @@ class PlaybackReporter final : public QObject {
 public:
     explicit PlaybackReporter(PlaybackSource *api, QObject *parent = nullptr);
 
+    // A live session owns a tuner even before its first frame.
+    void hold(const PlaybackSession& session);
     void start(const PlaybackSession& session, double playbackRate, int volume, bool muted);
     bool setStreamIndexes(int audioStreamIndex, int subtitleStreamIndex);
     // `reason` is one of the contract's report reasons. A reason other than

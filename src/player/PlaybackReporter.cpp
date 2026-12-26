@@ -33,11 +33,10 @@ PlaybackReporter::PlaybackReporter(PlaybackSource *api, QObject *parent)
     connect(&m_progressRetryTimer, &QTimer::timeout, this, &PlaybackReporter::sendProgress);
 }
 
-void PlaybackReporter::start(const PlaybackSession& session, double playbackRate, int volume, bool muted)
+void PlaybackReporter::hold(const PlaybackSession& session)
 {
     m_report = std::make_shared<Report>();
     m_report->session = session;
-    m_report->session.report.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     m_report->context = m_api ? m_api->reportingContext(session.itemId) : nullptr;
     m_report->active = !m_api || m_report->context;
     m_report->kept = m_report->context && m_report->context->reportsPlayback();
@@ -45,6 +44,15 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
         .resumeTicks = normalizedResumeTicks(session.startTimeTicks, session.runtimeTicks) };
     m_report->movedToTicks = session.startTimeTicks;
     m_report->id = ++m_nextReportId;
+}
+
+void PlaybackReporter::start(const PlaybackSession& session, double playbackRate, int volume, bool muted)
+{
+    if (!session.live || !m_report)
+        hold(session);
+    else
+        m_report->session = session;
+    m_report->session.report.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
     m_startPlaybackRate = playbackRate;
     m_startVolume = volume;
     m_startMuted = muted;

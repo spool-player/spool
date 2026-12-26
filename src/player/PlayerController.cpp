@@ -824,7 +824,7 @@ void PlayerController::prepareForShutdown()
     m_idleMpvPreparationScheduled = false;
     m_mpvPreparationContinuation = {};
     destroyIdleMpv("shutdown");
-    if (!m_mpvLifecycle.handle())
+    if (!m_mpvLifecycle.handle() && !(m_sessionActive && m_session.live))
         return;
 
     // Silence first: reporting shutdown may cancel network work, but it must
@@ -2264,6 +2264,8 @@ void PlayerController::playSession(
     // transport chrome over a now playing stage instead of playing unseen.
     m_visible = true;
     m_sessionActive = true;
+    if (session.live)
+        m_reporter.hold(session);
     if (m_logPlayerStats)
         m_playerStatsTimer.start();
     updateUiPositionTimer();
@@ -3547,6 +3549,7 @@ quint64 PlayerController::releaseLiveStream()
     if (!m_sessionActive || !m_session.live || m_localPlaylist || m_liveStreamReleased)
         return 0;
     qInfo() << "player: releasing the live stream before the next channel";
+    ++m_playGeneration;
     m_liveStreamReleased = true;
     m_progressTimer.stop();
     m_playerStatsTimer.stop();

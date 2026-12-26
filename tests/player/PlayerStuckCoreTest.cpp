@@ -194,6 +194,7 @@ private:
 class Account final : public Spool::PlaybackSource {
 public:
     QByteArray headers;
+    int stops = 0;
     QByteArray mediaRequestHeaders() const override
     {
         return headers;
@@ -229,6 +230,7 @@ public:
     }
     QCoro::Task<Spool::PlaybackReply> reportPlaybackStopped(Spool::PlaybackSession, qint64, bool, double) override
     {
+        ++stops;
         co_return {};
     }
 };
@@ -614,6 +616,25 @@ void getsItsPictureBack(Loss loss)
     require(again == 1 && stage.player->sessionActive(), "once is enough");
 }
 
+void releasesAChannelWaitingForItsPicture()
+{
+    Stage stage;
+    stage.configure("ao=null");
+    stage.window->hide();
+    auto channel = Stage::film(kFilm, QStringLiteral("channel"));
+    channel.live = true;
+    int failures = 0;
+    QObject::connect(stage.player.get(), &Spool::PlayerController::playbackLoadFailed, [&] { ++failures; });
+    stage.player->play(channel);
+    waitUntil([&] { return stage.player->embeddedVideoOutput(); }, "the channel waits for the renderer");
+    require(
+        stage.player->releaseLiveStream() && stage.account.stops == 1, "release returns the tuner before file load");
+    emit stage.video->renderContextHandoffCompleted();
+    require(!failures && stage.player->liveStreamReleased(), "a late renderer cannot fail the released channel");
+    stage.player->stop();
+    require(stage.account.stops == 1, "the tuner is returned exactly once before file load");
+}
+
 // Between two files of a list mpv keeps its video output, but no track.
 void losesTheRendererBetweenFiles()
 {
@@ -741,6 +762,7 @@ SPOOL_TEST_MAIN("player-stuck-core")
     getsItsPictureBack(Loss::Slow);
     getsItsPictureBack(Loss::Filter);
     getsItsPictureBack(Loss::SwitchedOff);
+    releasesAChannelWaitingForItsPicture();
     losesTheRendererBetweenFiles();
     quits(argv[0], "--quit", Spool::MpvCore::kHungExitCode);
     quits(argv[0], "--quit-slow", EXIT_SUCCESS);
