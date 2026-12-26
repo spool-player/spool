@@ -972,7 +972,7 @@ TestCase {
                                                    linkUrl: "https://fixture.invalid/pin"
                                                })
             view.code = "123456"
-            verify(waitForRendering(view))
+            verify(waitForPolish(view.Window.window))
             const retry = accessibleItem(view, "Get a new code")
             verify(retry && retry.visible && retry.enabled && fullyVisible(retry, view))
             const qr = findChild(view, "signInQr")
