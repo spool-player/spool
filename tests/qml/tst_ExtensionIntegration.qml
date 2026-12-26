@@ -1087,19 +1087,20 @@ TestCase {
 
         // Account replacement during a delayed HTTP snapshot cannot apply A's
         // in-flight response to B or alter the explicitly selected sync source.
-        Integration.setReadDelay(350)
+        Integration.holdNextRead()
         SettingsSync.retry()
-        tryVerify(() => SettingsSync.busy)
+        tryVerify(() => Integration.readPending())
+        verify(SettingsSync.busy)
         SettingsSync.setAccountId(Integration.second)
         if (SettingsSync.accountChangePending)
             SettingsSync.confirmAccountChange(true)
+        Integration.releaseRead()
         // The cancelled first-account cycle can finish before the debounced
         // second-account cycle starts. Wait for B's applied snapshot, not that
         // temporary idle interval.
         tryVerify(() => SettingsSync.accountId === Integration.second && !SettingsSync.busy
                         && Settings.values["audio/trackMode"] === "Default" && state("audio/trackMode").status
                         === "synced", 10000)
-        Integration.setReadDelay(0)
         compare(Settings.values["audio/trackMode"], "Default")
         wait(400)
         compare(Settings.values["audio/trackMode"], "Default")
