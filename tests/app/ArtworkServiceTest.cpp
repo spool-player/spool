@@ -23,8 +23,8 @@
 
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
 #include <clocale>
-#include <csignal>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -540,30 +540,31 @@ int getsAfterLateCancel(const QString& name)
 }
 
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
-// A lease stands in for a folder that does not answer: opening the film blocks
-// until its owner gives it back.
+// The film leads to a pipe that nothing comes out of, as from a folder that does
+// not answer.
 void quitsWhileAThumbnailHangs()
 {
     std::setlocale(LC_NUMERIC, "C");
-    std::signal(SIGIO, SIG_IGN);
     QTemporaryDir directory;
-    const QString film = directory.filePath(QStringLiteral("film.mkv"));
-    require(QFile::copy(SpoolTests::fixturePath("tests/fixtures/local-thumbnail.mkv"), film), "a film is in a folder");
-    QFile::setPermissions(film, QFile::ReadOwner | QFile::WriteOwner);
-    const int lease = ::open(QFile::encodeName(film).constData(), O_RDWR);
-    require(lease >= 0 && ::fcntl(lease, F_SETLEASE, F_WRLCK) == 0, "the folder stops answering");
+    const QByteArray pipe = QFile::encodeName(directory.filePath(QStringLiteral("pipe")));
+    QFile film(directory.filePath(QStringLiteral("film.mkv")));
+    require(::mkfifo(pipe.constData(), 0600) == 0 && film.open(QIODevice::WriteOnly)
+            && film.write("# mpv EDL v0\n" + pipe + '\n') > 0,
+        "a film is in a folder that does not answer");
+    film.close();
     auto service = std::make_unique<ArtworkService>(
         directory.filePath(QStringLiteral("cache")), 1024 * 1024, 1024 * 1024, 1, nullptr);
-    QUrl url = QUrl::fromLocalFile(film);
+    QUrl url = QUrl::fromLocalFile(film.fileName());
     url.setScheme(QStringLiteral("spool-thumbnail"));
     const auto responses = request(*service, { url.toString() });
-    SpoolTests::waitUntil([&] { return ::fcntl(lease, F_GETLEASE) != F_WRLCK; }, "the thumbnail opens the film");
+    int silent = -1;
+    SpoolTests::waitUntil([&] { return (silent = ::open(pipe.constData(), O_WRONLY | O_NONBLOCK)) >= 0; },
+        "the thumbnail opens the film");
     QElapsedTimer clock;
     clock.start();
     service.reset();
     require(clock.elapsed() < 1000, "a thumbnail that hangs does not hold up the end of the app");
-    ::fcntl(lease, F_SETLEASE, F_UNLCK);
-    ::close(lease);
+    ::close(silent);
     require(MpvCore::threads().waitForDone(SpoolTests::kHangGuardMs), "it ends once the folder answers");
 }
 #endif

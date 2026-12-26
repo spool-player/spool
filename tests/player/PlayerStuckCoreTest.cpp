@@ -41,6 +41,7 @@
 #include <unistd.h>
 
 extern "C" {
+#include <mpv/client.h>
 #include <mpv/render.h>
 }
 
@@ -49,8 +50,10 @@ using SpoolTests::waitUntil;
 
 namespace {
 
-// What happens right before mpv is asked to free a render context.
+// What happens right before mpv is asked to free a render context, and the core
+// that was given the last one.
 std::function<void()> beforeFreeing;
+std::atomic<mpv_handle *> drawing = nullptr;
 
 // The interface has to answer within this however long a core takes.
 constexpr qint64 kAnswerMs = 700;
@@ -510,6 +513,10 @@ void freesTheRendererOfACoreThatBlocks()
     std::atomic<qint64> freed { -1 };
     beforeFreeing = [&] {
         stage.sound->hang();
+        // It takes a word with its sound output for the core to stand still.
+        const char *pause[] = { "cycle", "pause", nullptr };
+        mpv_command_async(drawing, 0, pause);
+        QThread::msleep(300);
         freeing.start();
     };
     stage.video.reset();
@@ -546,7 +553,16 @@ void quits(const char *program, const char *how, int expected)
 
 } // namespace
 
-// Stands before mpv's own, which it calls.
+// Both stand before mpv's own, which they call.
+extern "C" __attribute__((visibility("default"))) int mpv_render_context_create(
+    mpv_render_context **context, mpv_handle *handle, mpv_render_param *params)
+{
+    static const auto real = reinterpret_cast<int (*)(mpv_render_context **, mpv_handle *, mpv_render_param *)>(
+        ::dlsym(RTLD_NEXT, __func__));
+    drawing = handle;
+    return real(context, handle, params);
+}
+
 extern "C" __attribute__((visibility("default"))) void mpv_render_context_free(mpv_render_context *context)
 {
     static const auto real = reinterpret_cast<void (*)(mpv_render_context *)>(::dlsym(RTLD_NEXT, __func__));
