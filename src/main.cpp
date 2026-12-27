@@ -1365,14 +1365,12 @@ int main(int argc, char **argv)
         QObject::connect(
             controller->settings(), &Spool::SettingsController::settingsValuesChanged, &app, updateMobileData);
         updateMobileData();
-    }
-    Spool::watchNetworkInUse(&downloads, [&downloads, &hub](bool metered) {
-        hub.setMetered(metered);
-        if (Spool::DownloadManager::mobile()) {
+        Spool::watchNetworkInUse(&downloads, [&downloads, &hub](bool metered) {
+            hub.setMetered(metered);
             downloads.setMetered(metered);
             downloads.retryWaiting();
-        }
-    });
+        });
+    }
     const auto updateTrickplayDecoding = [&hub, &trickplay, &remoteTrickplay, settings = controller->settings()] {
         const bool accurate = settings->value(QStringLiteral("playback/accurateTrickplay")).toBool();
         const bool enabled = settings->value(QStringLiteral("playback/seekPreviews")).toBool();
