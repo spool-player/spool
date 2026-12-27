@@ -1,0 +1,435 @@
+import QtQuick
+import QtTest
+import Spool as Spool
+import "../../qml/shell" as Shell
+import "../../qml/theme"
+
+TestCase {
+    id: testCase
+    name: "ShellFocus"
+    width: 1280
+    height: 720
+    visible: true
+    when: windowShown
+
+    Loader {
+        id: host
+        anchors.fill: parent
+        active: false
+        focus: active
+        sourceComponent: Shell.AppShell {}
+    }
+
+    AccountsFixture {
+        id: accounts
+    }
+    property var registry
+
+    QtObject {
+        id: openRequests
+        signal arrived
+        function take() {
+            return []
+        }
+    }
+
+    // Supply the rows only after the window has drawn the empty page.
+    ListModel {
+        id: rows
+    }
+    ListModel {
+        id: emptyRows
+        function programmeAt() {
+            return ({})
+        }
+    }
+    ListModel {
+        id: history
+        property int filter: 0
+        readonly property bool hasHistory: count > 0
+    }
+    QtObject {
+        id: browse
+        readonly property var items: rows
+        property bool showing: false
+        property bool loadingMore: true
+        property string libraryCollectionType: "movies"
+        property string title: "Films"
+        property var query: ({})
+        property var filterOptions: ({})
+        property int filterActiveCount: 0
+        property bool hasMore: false
+        signal pagingChanged
+        signal seekMoved(int row, bool settled)
+        signal changed
+        function prefetchPageForIndex() {
+        }
+        function prefetchVisibleRange() {
+        }
+        function mediaInfoFor() {
+            return null
+        }
+    }
+    QtObject {
+        id: content
+        property var detailItem: ({})
+        property bool detailItemBusy: true
+        property bool detailRowsBusy: true
+        property var detailSeasons: rows
+        property var detailSeasonOptions: emptyRows
+        property var detailSimilarItems: emptyRows
+        property var detailTrailers: emptyRows
+        property var detailExtras: emptyRows
+        property int detailContextInitialIndex: 0
+        property var personItemRows: []
+        property bool personItemsBusy: true
+        signal detailRowsChanged
+        function detailMediaInfo() {
+            return null
+        }
+        function mediaInfoForItem() {
+            return null
+        }
+        function loadItemDetail() {
+        }
+        function loadDetailRows() {
+        }
+        function cancelDetailRequests() {
+        }
+        function loadPersonItems() {
+        }
+        function cancelPersonRequests() {
+        }
+    }
+    QtObject {
+        id: tv
+        property bool loading: true
+        property var channels: rows
+        property var onNow: emptyRows
+        property var guide: emptyRows
+        signal programmeDetailsReady(var item, bool failed)
+        signal channelSelected(int row)
+        signal numberNotFound(string number)
+        property bool showing: false
+        property string accountId: ""
+        property bool favoritesOnly: false
+        property string pendingNumber: ""
+        function refresh() {
+        }
+        function refreshOnNow() {
+        }
+        function cancelNumber() {
+        }
+    }
+
+    QtObject {
+        id: editor
+        property bool busy: true
+        property string containerId: ""
+        property string title: "Collection"
+        property string problem: ""
+        property bool hasMore: false
+        property var entries: []
+        readonly property int selectedIndex: entries.length - 1
+        signal entriesUpdated(bool reset)
+        signal changed
+        function close() {
+            entries = []
+            busy = true
+        }
+    }
+
+    function initTestCase() {
+        registry = Providers
+        SurfaceFixture.install("OpenRequests", openRequests)
+        SurfaceFixture.install("CollectionEditing", editor)
+        SurfaceFixture.install("Browse", browse)
+        SurfaceFixture.install("Content", content)
+        SurfaceFixture.install("LiveTv", tv)
+        App.watchHistory = history
+        Spool.Platform.touchscreen = false
+        Spool.Platform.isTV = true
+        Spool.Platform.hasDesktopPointer = false
+        Metrics.keyboardFocusActive = true
+        tryVerify(() => Integration.cycles > 0 && !SettingsSync.busy, 10000)
+    }
+
+    function cleanup() {
+        host.active = false
+        if (Providers === accounts.providers) {
+            wait(0)
+            SurfaceFixture.install("Providers", registry)
+            accounts.reset()
+        }
+        App.initialized = false
+        Downloads.close()
+        Search.clear()
+        rows.clear()
+        history.clear()
+        content.detailItem = {}
+        content.personItemRows = []
+        content.detailItemBusy = content.detailRowsBusy = content.personItemsBusy = true
+        browse.loadingMore = tv.loading = true
+        Integration.beginLibraries()
+        Integration.finishLibraries(false)
+    }
+
+    function test_pageFocus_data() {
+        const cases = []
+        for (const name of ["home", "libraryGrid", "search", "Movie", "Series", "Season", "personDetails", "liveTv",
+                            "downloads", "watchHistory", "collectionEditor", "accounts", "audioFilters"]) {
+            for (const populated of [false, true])
+                cases.push({
+                               tag: name + (populated ? "-late" : "-empty"),
+                               name,
+                               populated
+                           })
+        }
+        for (const name of ["settings", "settingsSync", "subtitleSettings", "openSourceNotices", "addProvider",
+                            "providerDetails", "remoteControl", "providerScreen"])
+            cases.push({
+                           tag: name,
+                           name
+                       })
+        return cases
+    }
+
+    function reply(data, page) {
+        const film = {
+            movieId: "fixture:film",
+            itemType: "Movie",
+            title: "First film",
+            playable: true
+        }
+        switch (data.name) {
+        case "audioFilters":
+            if (data.populated)
+                compare(Settings.setAudioFilterEnabled(Settings.audioFilters[0].id, true, ""), "")
+            compare(page.stack.length, data.populated ? 1 : 0)
+            break
+        case "accounts":
+            if (data.populated)
+                accounts.providers.accounts = [accounts.account("viewer")]
+            compare(page.sources.length, data.populated ? 1 : 0)
+            break
+        case "home":
+            Integration.finishLibraries(data.populated)
+            break
+        case "libraryGrid":
+            if (data.populated)
+                rows.append({
+                                item: film,
+                                loaded: true
+                            })
+            browse.loadingMore = false
+            break
+        case "search":
+            verify(SurfaceFixture.finishSearch("film", data.populated ? "results" : "empty"))
+            tryCompare(Search, "busy", false)
+            break
+        case "Movie":
+        case "Series":
+        case "Season":
+            if (data.populated) {
+                content.detailItem = Object.assign({}, page.routeItem, {
+                                                       overview: "Details received"
+                                                   })
+                if (data.name !== "Movie") {
+                    const type = data.name === "Series" ? "Season" : "Episode"
+                    rows.append({
+                                    item: {
+                                        movieId: "fixture:row",
+                                        title: type,
+                                        itemType: type
+                                    },
+                                    loaded: true
+                                })
+                }
+            }
+            content.detailItemBusy = content.detailRowsBusy = false
+            content.detailRowsChanged()
+            break
+        case "personDetails":
+            if (data.populated) {
+                rows.append({
+                                item: film,
+                                loaded: true
+                            })
+                content.personItemRows = [
+                            {
+                                model: rows,
+                                title: "Films",
+                                kind: "poster"
+                            }
+                        ]
+            }
+            content.personItemsBusy = false
+            break
+        case "liveTv":
+            if (data.populated)
+                rows.append({
+                                item: {
+                                    movieId: "fixture:channel",
+                                    title: "Channel",
+                                    channelNumber: "1"
+                                }
+                            })
+            tv.loading = false
+            break
+        case "downloads":
+            if (data.populated)
+                page.downloads = {
+                    jobs: [
+                        {
+                            id: "job",
+                            itemId: "film",
+                            title: "Film",
+                            state: "queued",
+                            received: 0,
+                            total: 0
+                        }
+                    ],
+                    selectionItemId: "",
+                    selectionEpisodes: {},
+                    selectionAbout: {},
+                    enabled: true,
+                    mobile: false,
+                    destination: "",
+                    canChooseFolder: false,
+                    problem: "",
+                    close: () => Downloads.close()
+                }
+            tryCompare(findChild(page, "downloadsList"), "count", data.populated ? 1 : 0)
+            break
+        case "collectionEditor":
+            if (data.populated)
+                editor.entries = [
+                            {
+                                entryId: "1",
+                                title: "First film"
+                            }
+                        ]
+            editor.busy = false
+            editor.entriesUpdated(true)
+            break
+        case "watchHistory":
+            if (data.populated)
+                history.append({
+                                   historyAccountId: "account",
+                                   historyItemId: "film",
+                                   historyTitle: "Film",
+                                   historySeries: "",
+                                   historyEpisode: "",
+                                   historyArtwork: {},
+                                   historyPosition: 0,
+                                   historyDuration: 0,
+                                   historyCompleted: true,
+                                   historyLastWatched: new Date(),
+                                   historyResume: 0
+                               })
+            break
+        }
+    }
+
+    function openPage(shell, name) {
+        if (name === "home")
+            return shell.activePage
+        if (name === "downloads") {
+            shell.openDownloads("")
+            tryCompare(shell.activeTarget, "objectName", "downloadsDialog")
+            return shell.activeTarget
+        }
+        let route = name
+        const args = {}
+        if (["Movie", "Series", "Season"].includes(name)) {
+            route = "itemDetails"
+            args.itemId = "fixture:title"
+            args.itemType = name
+            args.returnRoute = "home"
+        } else if (name === "liveTv")
+            args.tab = "channels"
+        else if (name === "personDetails")
+            args.personId = "fixture:person"
+        else if (name === "providerScreen")
+            args.context = Integration.picker
+        shell.pushRoute(route, args)
+        tryCompare(shell, "chromeRoute", route)
+        if (name === "search") {
+            Search.setQuery("film")
+            Search.submit()
+            tryCompare(Search, "busy", true)
+        }
+        return shell.activePage
+    }
+
+    function checkFocus(owner, stage) {
+        verify(owner, stage)
+        tryVerify(() => {
+            const focus = testCase.Window.activeFocusItem
+            return owner.activeFocus && focus && focus.visible && focus.enabled && focus.width > 0 && focus.height > 0
+        }, 2000, stage + " in " + owner)
+    }
+
+    function test_pageFocus(data) {
+        const name = data.name
+        if (name === "providerScreen") {
+            Integration.startProtected()
+            tryVerify(() => Integration.picker !== null)
+        }
+        if (name === "audioFilters") {
+            for (const filter of Settings.audioFilterStack(""))
+                compare(Settings.removeAudioFilterFromStack(filter.id, ""), "")
+        }
+        if (name === "home")
+            Integration.beginLibraries()
+        if (name === "accounts") {
+            // Keep this a signed-in session while the list of people fills.
+            accounts.providers.hasAccounts = true
+            SurfaceFixture.install("Providers", accounts.providers)
+        }
+        Router.reset("home")
+        App.initialized = true
+        host.active = true
+        const shell = host.item
+        const bar = findChild(shell, "shellNavigationBar")
+        tryVerify(() => shell.activePage && shell.chromeRoute === "home")
+        findChild(shell, "shellRouteStack").startupSettled = true
+        tryCompare(shell, "overlayInputOwned", false)
+        const page = openPage(shell, name)
+        verify(waitForRendering(shell))
+        wait(0)
+        const grid = findChild(page, "libraryResultsGrid")
+        checkFocus(name === "libraryGrid" ? grid : page, "before reply")
+        if (name === "accounts")
+            checkFocus(findChild(page, "addAccountButton"), "empty accounts")
+        const first = testCase.Window.activeFocusItem
+        reply(data, page)
+        wait(0)
+        const homeTarget = name === "home" && data.populated ? findChild(page, "libraryMediaRow") : bar
+        checkFocus(name === "home" ? homeTarget : page, "after reply")
+        if (name === "libraryGrid") {
+            verify(grid.activeFocus)
+            compare(grid.count, data.populated ? 1 : 0)
+            if (data.populated) {
+                tryCompare(grid, "currentIndex", 0)
+                tryVerify(() => grid.currentItem && grid.currentItem.activeFocus)
+                compare(grid.currentItem.item.title, "First film")
+            }
+        } else if (name === "liveTv" && data.populated)
+            checkFocus(findChild(page, "liveTvChannelList"), "channels")
+        else if (name === "audioFilters")
+            checkFocus(findChild(page, "audioFilterMenu"), "filter menu")
+        else if (name === "search" || name === "watchHistory" || name === "downloads")
+            checkFocus(first, "keep the selected control")
+        keyClick(Qt.Key_Back)
+        if (name === "search") {
+            // First Back leaves text entry, the second leaves Search.
+            compare(shell.chromeRoute, "search")
+            checkFocus(page, "after leaving the field")
+            keyClick(Qt.Key_Back)
+        }
+        tryCompare(shell, "chromeRoute", "home", 1000)
+        tryCompare(Downloads, "opened", false)
+        checkFocus(homeTarget, "after Back")
+    }
+}

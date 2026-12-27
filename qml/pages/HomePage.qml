@@ -173,12 +173,18 @@ FocusScope {
                             }, App, shell, section ? section.model : null, index)
     }
 
+    readonly property Item headerAction: accountsButton.visible ? accountsButton : allProvidersButton.visible
+                                                                  ? allProvidersButton : null
+
+    function focusInitial() {
+        if (initialLoading || !rows.focusPreferred("libraries"))
+            InputKeys.focus(headerAction || (initialLoading ? loading : null))
+    }
+
     // Controls above the rows remain reachable even while the first load is pending.
     function edgeUp() {
-        if (accountsButton.visible)
-            InputKeys.focus(accountsButton)
-        else if (allProvidersButton.visible)
-            InputKeys.focus(allProvidersButton)
+        if (headerAction)
+            InputKeys.focus(headerAction)
         else if (root.shell)
             root.shell.focusNavBar()
     }
@@ -348,6 +354,7 @@ FocusScope {
     }
 
     Column {
+        id: loading
         anchors.centerIn: parent
         visible: root.initialLoading
         spacing: Metrics.scaled(16)

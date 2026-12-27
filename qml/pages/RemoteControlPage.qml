@@ -1086,6 +1086,7 @@ FocusScope {
         }
         ProviderSurface {
             id: customSurface
+            focus: visible
             Layout.fillWidth: true
             Layout.fillHeight: true
             embedded: true
