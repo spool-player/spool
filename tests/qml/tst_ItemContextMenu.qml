@@ -343,6 +343,42 @@ TestCase {
         compare(closedSpy.count, 4)
     }
 
+    function test_detailsFollowsTheResumeItem() {
+        const a = film({
+                           movieId: "a"
+                       })
+        const b = film({
+                           movieId: "b"
+                       })
+        list.rows = [a, b]
+        let opened = ""
+        menu.shell = {
+            openDetailsAt: (model, index) => {
+                opened = model.get(index).movieId
+            },
+            openDetailsRoute: request => {
+                opened = request.itemId
+            }
+        }
+        open(a, {
+                 source: "resumeItems",
+                 model: list,
+                 index: 0
+             })
+        list.rows = [b, a]
+        choose("details")
+        compare(opened, "a")
+        opened = ""
+        open(a, {
+                 source: "resumeItems",
+                 model: list,
+                 index: 1
+             })
+        list.rows = [b]
+        choose("details")
+        compare(opened, "a")
+    }
+
     function test_playKeepsTheListItWasOpenedFrom() {
         const twice = film({
                                playlistItemId: "second"
