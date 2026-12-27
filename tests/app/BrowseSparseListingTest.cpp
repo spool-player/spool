@@ -3,6 +3,7 @@
 
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -240,6 +241,52 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
             "a later block losing positions continues from the contiguous titles");
         session.applyBlock(2 * kBlock, serverPage(titles, 2 * kBlock), session.cacheKey());
         require(session.rowCount() == kBlock + 2, "a late jump cannot overwrite the cursor listing");
+    }
+
+    {
+        Spool::ItemStateLedger ledger;
+        BrowseSessionController session(&ledger, nullptr);
+        session.setLoadedRowBudget(400);
+        FakeServer server(session, libraryTitles(false));
+        openLibrary(session, server.titles, false);
+        server.loadViewport(1300, 1340);
+        require(session.items()->isLoaded(0), "eviction keeps the first block");
+        server.titles.pop_back();
+        session.applyBlock(1300, serverPage(server.titles, 1300), session.cacheKey());
+        int refreshes = 0;
+        QObject::connect(&session, &BrowseSessionController::refreshRequested, [&] { ++refreshes; });
+        auto shortPage = serverPage(server.titles, 1400);
+        shortPage.items.resize(2);
+        shortPage.seekable = false;
+        session.applyBlock(1400, shortPage, session.cacheKey());
+        require(refreshes == 1 && session.itemAt(1300).title == server.titles[1300],
+            "a missing prefix refreshes from the beginning with visible titles still in place");
+        session.setPage(serverPage(server.titles, 0), session.cacheKey(), false);
+        require(session.items()->isLoaded(0) && session.itemAt(1300).title == server.titles[1300],
+            "a refreshed opening page leaves the viewer's rows in place");
+    }
+
+    {
+        Spool::ItemStateLedger ledger;
+        BrowseSessionController session(&ledger, nullptr);
+        auto titles = libraryTitles(false);
+        titles.resize(1000);
+        openLibrary(session, titles, false);
+        auto first = serverPage(titles, 0);
+        first.items.resize(50);
+        first.limit = 50;
+        first.nextCursor = "50";
+        session.setPage(first, session.cacheKey(), false);
+        QList<int> requests;
+        QObject::connect(&session, &BrowseSessionController::blockRequested, [&](int row) { requests.append(row); });
+        session.prefetchVisibleRange(950, 999);
+        titles.resize(950);
+        auto empty = serverPage(titles, 950);
+        empty.limit = 50;
+        session.applyBlock(950, empty, session.cacheKey());
+        require(session.rowCount() == 950 && session.totalCount() == 950, "an empty old tail shrinks the listing");
+        require(SpoolTests::waitForEvent([&] { return requests.contains(900); }),
+            "the last surviving title is fetched at the new end");
     }
 
     // A seekable first page with more rows behind it holds only that page.
