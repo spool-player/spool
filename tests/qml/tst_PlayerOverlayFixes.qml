@@ -189,6 +189,7 @@ TestCase {
 
     QtObject {
         id: player
+        property bool localPlaylist: false
         property bool hdrPlayback: false
         property int subtitleBottomClearance: 0
         property var subtitleSideClearance: [0, Qt.size(0, 0)]
@@ -507,6 +508,7 @@ TestCase {
         app.hasOneShotFiles = false
         app.retryCalls = 0
         player.stopCalls = 0
+        player.localPlaylist = false
         player.sessionActive = true
         capabilities.liveTv = true
         player.live = false
@@ -1840,6 +1842,12 @@ TestCase {
 
         overlay.activateMenuItem(shuffleIdx)
         verify(!playQueue.shuffled, "activating Shuffle again turns PlayQueue.shuffled off")
+
+        player.localPlaylist = true
+        verify(!overlay.debugOptions.some(o => o.action === "shuffle" || o.action === "repeat"))
+        verify(overlay.debugOptions.some(o => o.action === "sleep" && o.enabled))
+        verify(!overlay.shuffleAvailable)
+        player.localPlaylist = false
 
         // Single-item queue hides Shuffle.
         playQueue.count = 1

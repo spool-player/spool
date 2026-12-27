@@ -258,10 +258,16 @@ AppController::AppController(
     connect(m_player, &PlayerController::localEntrySkipped, this, [this](const QString& message) {
         showErrorToast(Diagnostics::userError(message, UserErrorFormatter::Context::Playback));
     });
-    connect(m_player, &PlayerController::localEntryEnded, this, [this] {
+    connect(m_player, &PlayerController::localEntryEnded, this, [this](const QString&, qint64, bool completed) {
         // mpv clears the playlist before the failure notification arrives.
         if (!m_player->errorText().isEmpty())
             rememberLocalQueue();
+        // Skipping the entry cancels its timer. Only natural completion stops the list.
+        if (m_playbackStopPolicy.takeCompleted(m_player->playbackItemId().toStdString())) {
+            emit sleepTimerChanged();
+            if (completed)
+                stopPlayback();
+        }
     });
     m_settings = new SettingsController(database, player, artwork, this);
     const auto applyWatchedThreshold = [this] {
@@ -1581,7 +1587,7 @@ void AppController::setRepeatMode(const QString& mode)
     // In a group, repeat is the group's policy, not this client's.
     if (inGroup())
         m_group->requestRepeatMode(mode);
-    else
+    else if (!m_player->localPlaylist())
         m_playQueue->setRepeatMode(mode);
 }
 
@@ -1629,7 +1635,7 @@ void AppController::extendSleepTimer()
 void AppController::stopAfterCurrentItem()
 {
     if (inGroup() || !m_player->sessionActive()
-        || !m_playbackStopPolicy.setAfterCurrent(m_activePlaybackItem.id.toStdString()))
+        || !m_playbackStopPolicy.setAfterCurrent(m_player->playbackItemId().toStdString()))
         return;
     m_sleepTimer.stop();
     emit sleepTimerChanged();

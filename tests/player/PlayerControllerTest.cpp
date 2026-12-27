@@ -2931,9 +2931,20 @@ void looseFileControls(const QString& directory, NativeAppWindow& window)
             "the remote step settles");
         require(player.playbackItemId() == expected && player.localPlaylist(), "the remote steps through mpv entries");
     };
+    app.setSleepTimerMinutes(-1);
     step("next", 1);
+    require(app.sleepTimerMode() == "off", "a manual step leaves the timer with the old file");
     step("previous", 0);
     app.stopPlayback();
+
+    const QUrl shortFile(audioSession(directory, "before-sleep", 2).url);
+    app.playLocalFiles({ shortFile, file });
+    waitUntil([&] { return player.playbackStarted() && app.playQueue()->count() == 2; }, "the first file plays");
+    const QString first = player.playbackItemId();
+    app.setSleepTimerMinutes(-1);
+    require(app.sleepTimerMode() == "afterCurrent", "End of this item arms on the current file");
+    waitUntil([&] { return !player.sessionActive() || player.playbackItemId() != first; }, "the first file ends");
+    require(!player.sessionActive() && app.sleepTimerMode() == "off", "sleep stops before the second file");
 }
 
 void retryFailedLooseFile(const QString& directory, NativeAppWindow& window)

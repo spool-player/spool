@@ -37,6 +37,7 @@ TestCase {
     QtObject {
         id: overlayFixture
         property bool syncPlayActive: false
+        readonly property bool shuffleAvailable: PlayQueue.count > 1 && !syncPlayActive
         function dp(value) {
             return value
         }

@@ -237,7 +237,8 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
             || mode == QStringLiteral("RepeatOne"))
             setRepeatMode(mode);
     } else if (name == QStringLiteral("shuffle")) {
-        m_playQueue->setShuffled(command.value(QStringLiteral("value")).toBool());
+        if (!m_player->localPlaylist())
+            m_playQueue->setShuffled(command.value(QStringLiteral("value")).toBool());
     } else if (name == QStringLiteral("quality")) {
         selectStreamingQuality(
             command.value(QStringLiteral("bitrate")).toLongLong(), command.value(QStringLiteral("height")).toInt());

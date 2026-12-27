@@ -5649,7 +5649,10 @@ void PlayerController::handleMpvEvent(
                     }
                     if (completed)
                         m_positionTracker.accept();
-                    emit localEntryEnded(QString::number(m_localEntryId),
+                    // A sleep timer can stop the playlist from the end notification.
+                    // Retire the entry first so Stop cannot announce it a second time.
+                    const auto ended = std::exchange(m_localEntryId, -1);
+                    emit localEntryEnded(QString::number(ended),
                         playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);
                 }
                 if (generation != m_mpvEventGeneration)

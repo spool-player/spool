@@ -283,7 +283,8 @@ FocusScope {
     }
     // In a group, repeat is the group's policy.
     readonly property string repeatMode: syncPlayActive ? syncPlay.repeatMode : playQueue.repeatMode
-    readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive)
+    readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive &&
+                                                     !player.localPlaylist)
     readonly property bool syncPlayMenuOpen: chrome.syncPlayMenuOpen
     readonly property string episodeContextText: {
         if (!episodeQueue)
@@ -478,10 +479,12 @@ FocusScope {
                             "action": "source",
                             "label": qsTr("Account")
                         })
-        values.push({
-                        "action": "repeat",
-                        "label": qsTr("Repeat")
-                    })
+        // mpv owns both the order and the next entry of a loose playlist.
+        if (!player.localPlaylist)
+            values.push({
+                            "action": "repeat",
+                            "label": qsTr("Repeat")
+                        })
         if (shuffleAvailable) {
             values.push({
                             "action": "shuffle",
