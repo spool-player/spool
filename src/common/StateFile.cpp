@@ -3,10 +3,12 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QThread>
 
 namespace Spool {
 
@@ -88,11 +90,31 @@ StateFile StateFile::read(const QString& path, int newestVersion, int unversione
 
 bool StateFile::save(const QJsonObject& changed) const
 {
+    return saveWith(changed, &QSaveFile::commit);
+}
+
+bool StateFile::saveWith(const QJsonObject& changed, const std::function<bool(QSaveFile&)>& commit) const
+{
     const QByteArray data = QJsonDocument(changed).toJson(QJsonDocument::Compact);
-    QSaveFile file(m_path);
-    return m_lock && data.size() <= MaxSize && file.open(QIODevice::WriteOnly)
-        && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) && file.write(data) == data.size()
-        && file.commit();
+    if (!m_lock || data.size() > MaxSize)
+        return false;
+
+    // On Windows a reader can keep the target from being replaced even
+    // while we hold the write lock. A failed commit discards the temporary
+    // file, so write the same bytes again, briefly, under that same lock.
+    QElapsedTimer elapsed;
+    elapsed.start();
+    for (int pauseMs = 10;; pauseMs *= 2) {
+        QSaveFile file(m_path);
+        if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+            || file.write(data) != data.size())
+            return false;
+        if (commit(file))
+            return true;
+        if (file.error() != QFileDevice::RenameError || elapsed.elapsed() + pauseMs > 200)
+            return false;
+        QThread::msleep(pauseMs);
+    }
 }
 
 } // namespace Spool
