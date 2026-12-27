@@ -648,7 +648,7 @@ DownloadManager::Account DownloadManager::accountFor(const Job& job) const
     if (m_sources->source(m_sources->accountOf(job.itemId)))
         return m_sources->downloadOptions(job.itemId).isEmpty() ? Account::Gone : Account::Ready;
     return phase == AccountPhase::Starting || phase == AccountPhase::Choosing || phase == AccountPhase::Locked
-            || phase == AccountPhase::NeedsSignIn
+            || phase == AccountPhase::NeedsSignIn || phase == AccountPhase::Failed
         ? Account::Starting
         : Account::Gone;
 }
