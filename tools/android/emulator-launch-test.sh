@@ -443,7 +443,7 @@ expect_refused() {
   plays="$(logged 'player: play requested')"
   refusals="$(logged 'app: refused to open')"
   shift 2
-  "$ADB" shell "am start -n $package/$SPOOL_ACTIVITY $*" >/dev/null
+  "$ADB" shell "am start -n $package/com.sachk.spool.OpenActivity $*" >/dev/null
   for _ in $(seq 1 30); do
     (($(logged 'player: play requested') == plays)) || fail "$package" "$package opened $what"
     (($(logged 'app: refused to open') > refusals)) && return 0
@@ -454,11 +454,12 @@ expect_refused() {
 
 # The state Android shows for the app's media controls: 3 plays, 2 is paused.
 expect_media_state() {
-  local package="$1" state="$2" what="$3"
+  local package="$1" state="$2" what="$3" title="${4:-}" session
   for _ in $(seq 1 30); do
-    "$ADB" shell dumpsys media_session | tr -d '\r' |
-      awk -v package="package=$package" '/package=/ { own = index($0, package) } own' |
-      grep -qE "state=PlaybackState \{state=([A-Z]+\()?${state}[),]" && return 0
+    session="$("$ADB" shell dumpsys media_session | tr -d '\r' |
+      awk -v package="package=$package" '/package=/ { own = index($0, package) } own')"
+    [[ "$session" == *"$title"* ]] &&
+      grep -qE "state=PlaybackState \{state=([A-Z]+\()?${state}[),]" <<<"$session" && return 0
     sleep 1
   done
   fail "$package" "Android's media controls do not show $package $what"
@@ -500,13 +501,27 @@ PY
     -d https://example.invalid/ -t text/html | tr -d '\r')"
   [[ "$component" != *"$package/"* ]] || fail "$package" "$package offers to open web pages"
 
-  "$ADB" shell am force-stop "$package"
-  "$ADB" logcat -c
-  "$ADB" shell am start -W -p "$package" -a android.intent.action.VIEW --grant-read-uri-permission \
-    -d "$video" -t video/mp4 >/dev/null
-  expect_loaded "$package" 1 "a video opened from another app"
-  "$ADB" logcat -d -s Spool:V | grep -qF "play requested \"$name.mp4\"" ||
-    fail "$package" "$package does not show the name of a video opened from another app"
+  # A cold open can succeed even when a warm one restarts Qt. Start
+  # through this device's launcher first, especially Leanback on TV.
+  local category=android.intent.category.LAUNCHER start
+  [[ "$SPOOL_E2E_ANDROID_TV" == 1 ]] && category=android.intent.category.LEANBACK_LAUNCHER
+  component="$(launcher_component "$package" "$category")"
+  for start in warm cold; do
+    "$ADB" shell am force-stop "$package"
+    "$ADB" logcat -c
+    if [[ "$start" == warm ]]; then
+      "$ADB" shell am start -W -n "$component" >/dev/null
+      expect_shown "$package" "before Open with"
+      pid="$("$ADB" shell pidof "$package" | tr -d '\r')"
+    fi
+    "$ADB" shell am start -W -p "$package" -a android.intent.action.VIEW --grant-read-uri-permission \
+      -d "$video" -t video/mp4 >/dev/null
+    expect_loaded "$package" 1 "a video opened from another app ($start)"
+    [[ "$(resumed_activity)" == "$component" ]] || fail "$package" "Open with went to the wrong activity"
+    [[ "$start" == cold || "$("$ADB" shell pidof "$package" | tr -d '\r')" == "$pid" ]] ||
+      fail "$package" "Open with restarted the app"
+    [[ "$(logged "$name.mp4")" == 0 ]] || fail "$package" "Open with logged the file name"
+  done
   pid="$("$ADB" shell pidof "$package" | tr -d '\r')"
 
   python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$media" >"$media/server.log" 2>&1 &
@@ -517,35 +532,48 @@ PY
     sleep 0.5
   done
   # 10.0.2.2 is the host as the emulator sees it.
-  "$ADB" shell "am start -W -p $package -a android.intent.action.SEND -t text/plain \
-    --es android.intent.extra.TEXT 'Watch this: http://10.0.2.2:$port/spool-shared.mp4'" >/dev/null
-  (expect_loaded "$package" 2 "a link shared from another app") || status=1
+  (
+    for start in warm cold; do
+      if [[ "$start" == cold ]]; then
+        "$ADB" shell am force-stop "$package"
+        "$ADB" logcat -c
+      fi
+      "$ADB" shell "am start -W -p $package -a android.intent.action.SEND -t text/plain \
+        --es android.intent.extra.TEXT 'Watch this: http://10.0.2.2:$port/spool-shared.mp4'" >/dev/null
+      local count=2
+      [[ "$start" == cold ]] && count=1
+      expect_loaded "$package" "$count" "a link shared from another app ($start)"
+      [[ "$(resumed_activity)" == "$component" ]] || fail "$package" "Share went to the wrong activity"
+      [[ "$start" == cold || "$("$ADB" shell pidof "$package" | tr -d '\r')" == "$pid" ]] ||
+        fail "$package" "Share restarted the app"
+    done
+    grep -qF 'GET /spool-shared.mp4' "$media/server.log" || fail "$package" "the shared link was not fetched"
+  ) || status=1
   kill "$server" 2>/dev/null || true
   [[ "$status" == 0 ]] || return 1
-  grep -qF 'GET /spool-shared.mp4' "$media/server.log" &&
-    [[ "$("$ADB" shell pidof "$package" | tr -d '\r')" == "$pid" ]] ||
-    fail "$package" "$package did not play the shared link in the app that was already open"
 
   # Android knows a lent document by its exact address, escapes included. The
   # Shell app owns this one, so the shell may lend it, once root has switched
   # its provider on. The TV image has no root.
-  local count=2 lend="--grant-read-uri-permission"
-  local documents=/data/user_de/0/com.android.shell/files/bugreports
+  local count=1 lend="--grant-read-uri-permission"
+  local documents=/data/user_de/0/com.android.shell/files/bugreports rooted=0
   if "$ADB" shell su 0 pm enable com.android.shell/com.android.shell.BugreportStorageProvider >/dev/null 2>&1; then
+    rooted=1
     "$ADB" shell "mkdir -p $documents && cp /sdcard/Movies/$name.mp4 '$documents/Film (2010).mp4'"
     "$ADB" shell "am start -W -p $package $lend -a android.intent.action.VIEW -t video/mp4 \
       -d 'content://com.android.shell.documents/document/bugreport%3AFilm%20(2010).mp4'" >/dev/null
-    count=3
+    count=2
     expect_loaded "$package" "$count" "a document with parentheses in its name"
-    "$ADB" logcat -d -s Spool:V | grep -qF 'play requested "Film (2010).mp4"' ||
-      fail "$package" "$package does not show the name of a document opened from another app"
+    [[ "$(logged 'Film (2010).mp4')" == 0 ]] || fail "$package" "Open with logged a document name"
   else
     echo "not checked: a lent document, which takes a rooted emulator"
   fi
 
   # A film only this app may read, as its downloads are.
-  "$ADB" shell "su 0 sh -c 'cp /data/media/0/Movies/$name.mp4 $private &&
-    chown \$(stat -c %u:%g /data/user/0/$package) $private && chmod 600 $private && restorecon $private'" >/dev/null
+  if ((rooted)); then
+    "$ADB" shell "su 0 sh -c 'cp /data/media/0/Movies/$name.mp4 $private &&
+      chown \$(stat -c %u:%g /data/user/0/$package) $private && chmod 600 $private && restorecon $private'" >/dev/null || return 1
+  fi
   local text="-a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT"
   local view="-a android.intent.action.VIEW -t video/mp4 -d"
   expect_refused "$package" "shared text naming a file on the device" "$text '$video'"
@@ -562,13 +590,16 @@ PY
 
   # Music from another app replaces music, with the controls to go with it, and
   # plays on when the app is left.
+  local address
   for song in "$name-one.wav" "$name-two.wav"; do
-    song="$(media_address "$package" audio "$media/$song" Music)" || return 1
+    address="$(media_address "$package" audio "$media/$song" Music)" || return 1
     count=$((count + 1))
     "$ADB" shell am start -W -p "$package" -a android.intent.action.VIEW --grant-read-uri-permission \
-      -d "$song" -t audio/x-wav >/dev/null
+      -d "$address" -t audio/x-wav >/dev/null
     expect_loaded "$package" "$count" "music opened from another app"
-    expect_media_state "$package" 3 "playing"
+    # The file name belongs in the controls, never the log.
+    expect_media_state "$package" 3 "playing the named song" "$song"
+    [[ "$(logged "$song")" == 0 ]] || fail "$package" "Open with logged a song name"
   done
   "$ADB" shell cmd media_session dispatch pause
   expect_media_state "$package" 2 "paused after Pause"
@@ -581,7 +612,7 @@ PY
   "$ADB" logcat -c
   expect_refused "$package" "shared text naming its own file at launch" "$text 'file://$private'"
   "$ADB" shell am force-stop "$package"
-  "$ADB" shell "su 0 rm -f $private; rm -f '$documents/Film (2010).mp4'"
+  ((rooted)) && "$ADB" shell "su 0 rm -f $private; rm -f '$documents/Film (2010).mp4'"
   "$ADB" shell rm -f "/sdcard/Movies/$name.mp4" "/sdcard/Music/$name-one.wav" "/sdcard/Music/$name-two.wav"
   printf '%s played a film, a link and music from other apps and refused the rest\n' "$package"
 }
