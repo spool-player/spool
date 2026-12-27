@@ -316,7 +316,11 @@ void rendererDestroysTheCoreItStillHolds()
     waitFor(handle, [&] { return handle.destroyed == 1; }, "the renderer must destroy the core it held last");
 }
 
-#if defined(__GLIBC__) && defined(__linux__)
+// ASan and TSan replace the allocator, so malloc_trim cannot reclaim their pages.
+#if defined(__GLIBC__) && defined(__linux__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)        \
+    && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
+#define SPOOL_TEST_GLIBC_HEAP
+
 // glibc still counts pages it has returned with madvise as free arena space.
 // Count the pages the process actually keeps instead.
 long privateDirtyKiB()
@@ -371,7 +375,7 @@ int main()
     asynchronousDestroyJoinsCallbacksThenAllowsReuse();
     asynchronousDestroyReportsRetirement();
     rendererDestroysTheCoreItStillHolds();
-#if defined(__GLIBC__) && defined(__linux__)
+#if defined(SPOOL_TEST_GLIBC_HEAP)
     returnsFilmMemory(false);
     returnsFilmMemory(true);
 #endif
