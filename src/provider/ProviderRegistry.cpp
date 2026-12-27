@@ -2377,7 +2377,7 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
     emit accountsChanged();
 }
 
-QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
+QCoro::Task<bool> ProviderRegistry::uninstall(QString moduleId)
 {
     // A removal request retires older pending installs immediately, while the
     // turn keeps its directory removal behind any earlier commit and ahead of
@@ -2393,10 +2393,10 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
     if (guard && !m_transitions.isEmpty())
         co_await Async::deferred(QtFuture::makeReadyVoidFuture());
     if (!guard)
-        co_return;
+        co_return false;
     const ProviderModule *existing = module(moduleId);
     if (existing && ((existing->bundled && !existing->overridesBundled) || existing->native))
-        co_return;
+        co_return false;
     const bool hadBundled = existing && existing->overridesBundled;
     // Removing an update to a bundled source only changes its code.
     // An actual uninstall also signs out disabled and still waiting accounts.
@@ -2411,13 +2411,13 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
                 ids.append(row.value(QStringLiteral("id")).toString());
         }
         if (!ids.isEmpty() && !(co_await removeAccounts(ids, false)))
-            co_return;
+            co_return false;
         if (!guard)
-            co_return;
+            co_return false;
         existing = module(moduleId);
     }
     if (!existing)
-        co_return;
+        co_return false;
     clearGrants(moduleId);
     for (const QString& id : m_running.keys()) {
         if (m_running.value(id).module == moduleId)
@@ -2430,13 +2430,14 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
     const QString directory = QDir(m_installDirectory).filePath(moduleId);
     co_await Async::deferred(Async::background([directory] { return QDir(directory).removeRecursively(); }));
     if (!guard)
-        co_return;
+        co_return false;
     if (hadBundled) {
         loadModules();
         restartModule(moduleId);
     }
     emit modulesChanged();
     emit accountsChanged();
+    co_return true;
 }
 
 template <typename T, typename Call>
