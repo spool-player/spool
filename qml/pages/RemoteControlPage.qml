@@ -51,7 +51,15 @@ FocusScope {
         if (editingKey === "seek")
             editingKey = ""
     }
-    readonly property bool attached: remote.selectedTargetId.length > 0
+    readonly property string targetId: remote.selectedTargetId
+    readonly property bool attached: targetId.length > 0
+    onTargetIdChanged: {
+        pendingEdit = null
+        editingKey = ""
+        if (customContext)
+            customContext.close()
+        customContext = null
+    }
     readonly property var commands: snapshot.commands || []
     readonly property bool canSkip: supports("seek") && Boolean(remote.positionTicks)
     readonly property bool seekKnown: supports("seek") && Number(remote.runtimeTicks) > 0
@@ -314,12 +322,6 @@ FocusScope {
                     if (root.pendingEdit === edit && !root.editingQueue)
                         root.pendingEdit = null
                 })
-        }
-        function onSelectionChanged() {
-            root.pendingEdit = null
-            root.editingKey = ""
-            root.customContext = null
-            root.syncVisibility()
         }
     }
     Component.onCompleted: {

@@ -229,6 +229,18 @@ TestCase {
         compare(item.editingKey, "volume")
     }
 
+    function test_sameDeviceDiscoveryKeepsSeek() {
+        remote.selectTarget("account/target")
+        const item = page()
+        item.focusedKey = "seek"
+        item.activate()
+        item.routeKey(Qt.Key_Right, "press", false)
+        remote.selectionChanged()
+        item.activate()
+        compare(remote.sent.length, 1)
+        compare(remote.sent[0].positionTicks, "200000000")
+    }
+
     function test_seekEditingAndPollKeepsRowsStable() {
         remote.selectTarget("account/target")
         const item = page()
