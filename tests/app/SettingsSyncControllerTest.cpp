@@ -360,6 +360,35 @@ void unsentEditSurvivesSyncPause()
         "an unsent change survives turning sync off, restarting and turning it back on");
 }
 
+void pausedEditSurvivesAnotherWindow()
+{
+    Server server;
+    const auto account = server.add("shared");
+    const auto key = QStringLiteral("theme/reducedMotion");
+    {
+        Replica first(server, "shared-state");
+        first.start();
+        first.sync->setEnabled(false);
+        first.database.flush();
+        Replica other(server, "shared-state");
+        other.load();
+        require(!other.sync->enabled(), "both windows have sync switched off");
+        first.edit(key, true);
+        const auto pending = first.ledger().value("keys").toMap().value(key);
+        other.edit("theme/technicalMetadata", "Hidden");
+        require(other.ledger().value("keys").toMap().value(key) == pending,
+            "saving a different setting preserves the other window's edit");
+        other.sync->setSettingEnabled("i18n/locale", false);
+        other.database.flush();
+    }
+    Replica resumed(server, "shared-state");
+    resumed.load();
+    resumed.sync->setEnabled(true);
+    resumed.cycle();
+    require(resumed.settings->value(key).toBool() && remoteValue(server.stats(account), key).toBool(),
+        "changing a different exclusion in another window preserves an unsent edit");
+}
+
 void excludedLocalEditSurvivesReEnabling()
 {
     Server server;
@@ -1855,6 +1884,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     provisionalAndReadbackRaces();
     weakConvergenceAndCas();
     unsentEditSurvivesSyncPause();
+    pausedEditSurvivesAnotherWindow();
     excludedLocalEditSurvivesReEnabling();
     firstOptInAfterEdit();
     editBeforeOptInIsAnswered();
