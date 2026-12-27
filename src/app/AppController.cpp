@@ -206,24 +206,9 @@ AppController::AppController(
         const auto ordered = m_playQueue->nowPlayingQueue();
         std::vector<SourceHub::ReportingQueueEntry> entries;
         entries.reserve(ordered.size());
-        int current = m_playQueue->currentIndex();
-        const auto currentRow = m_playQueue->index(current);
-        const QString currentId = m_playQueue->data(currentRow, PlayQueueController::ItemIdRole).toString();
-        const QString currentEntry = m_playQueue->data(currentRow, PlayQueueController::PlaylistItemIdRole).toString();
-        int matchedIndex = -1;
-        int matches = 0;
-        for (const auto& item : ordered) {
-            if (item.itemId == currentId && item.playlistItemId == currentEntry) {
-                matchedIndex = static_cast<int>(entries.size());
-                ++matches;
-            }
+        for (const auto& item : ordered)
             entries.push_back({ item.itemId, item.playlistItemId, audioItems.value(item.itemId) });
-        }
-        // The public queue model does not expose the shuffled occurrence index.
-        // Never guess which anonymous duplicate is current.
-        if (m_playQueue->shuffled())
-            current = matches == 1 ? matchedIndex : -1;
-        m_provider->setPlaybackQueue(std::move(entries), current);
+        m_provider->setPlaybackQueue(std::move(entries), m_playQueue->nowPlayingIndex());
     };
     connect(m_playQueue, &PlayQueueController::queueChanged, this, updateReportingQueue);
     connect(m_player, &PlayerController::localPlaylistChanged, this, [this] {
@@ -2160,7 +2145,7 @@ void AppController::startQueuedPlayback()
     // old loaded session to consume the pending unpause request.
     m_group->requestUnpauseWhenReady();
     Async::runScoped(
-        this, m_group->publishQueue(itemIds, m_playQueue->currentIndex(), item.resumeTicks),
+        this, m_group->publishQueue(itemIds, m_playQueue->nowPlayingIndex(), item.resumeTicks),
         [this, generation, itemId = item.id] {
             // The group answers with the item to start, unless it plays here.
             if (!m_playbackLoadGeneration.isCurrent(generation) || !playbackStarting() || !m_player->sessionActive()

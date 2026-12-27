@@ -169,6 +169,11 @@ public:
         return index < 0 || index >= rowCount() ? MovieItem {} : m_entries[static_cast<size_t>(index)];
     }
     std::vector<PlaybackQueueItem> nowPlayingQueue() const;
+    // Index in nowPlayingQueue(), including when the same item occurs twice.
+    int nowPlayingIndex() const
+    {
+        return m_orderIndex;
+    }
     // Whether an incoming server queue is already what we hold. Rebuilding on a
     // broadcast that echoes our own edit would reset the model and tear down
     // every row the queue panel is showing.
