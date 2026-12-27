@@ -281,6 +281,16 @@ TestCase {
         compare(remote.sent.length, 1)
         rowsSpy.target = null
     }
+    function test_unavailableQueue() {
+        remote.selectTarget("account/target")
+        const item = page()
+        activate(item, "queue")
+        remote.state = Object.assign({}, remote.state, {
+                                         commands: ["play", "pause"]
+                                     })
+        verify(!item.rows.some(row => row.key === "queue" || row.entry))
+        verify(!remote.queueVisible)
+    }
     function test_duplicateOccurrenceAndSubtitleOff() {
         remote.selectTarget("account/target")
         const item = page()
@@ -826,6 +836,7 @@ TestCase {
         verify(waitForPolish(item.Window.window))
         const row = view.itemAtIndex(item.focusedIndex)
         verify(row && !row.showArt && row.showMore)
+        verify(!Utils.find(row, child => child.visible && child.name === "drag_indicator"))
         const more = Utils.find(row, child => child.iconName === "more_vert")
         verify(more.visible && more.width >= 48 && more.height >= 48)
         mouseClick(more)
