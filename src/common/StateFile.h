@@ -5,8 +5,11 @@
 #include <QJsonObject>
 #include <QString>
 
+#include <functional>
 #include <memory>
 #include <utility>
+
+class QSaveFile;
 
 namespace Spool {
 
@@ -51,6 +54,8 @@ struct StateFile {
     bool save(const QJsonObject& changed) const;
 
 private:
+    friend struct StateFileTestAccess;
+    bool saveWith(const QJsonObject& changed, const std::function<bool(QSaveFile&)>& commit) const;
     bool m_damaged = false;
     QString m_path;
     std::shared_ptr<FileLock> m_lock;
