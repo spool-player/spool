@@ -4,11 +4,13 @@
 #include "provider/MediaDomain.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QLoggingCategory>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QScopeGuard>
+#include <QThread>
 
 #include <cstdlib>
 #include <iostream>
@@ -42,8 +44,16 @@ public:
         setUrl(request.url());
         open(QIODevice::ReadOnly);
     }
+    void headers(int status)
+    {
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
+        setRawHeader("Date", "Fri, 01 Jan 2100 00:00:00 GMT");
+        emit metaDataChanged();
+    }
     void fail(NetworkError error)
     {
+        if (error == NoError && !attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid())
+            setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
         setError(error, QStringLiteral("private transport detail"));
         setFinished(true);
         emit finished();
@@ -398,6 +408,27 @@ SPOOL_TEST_MAIN("script-bridge")
             "cancel also rejects an unfinished speed test");
         flushDeletes();
     }
+
+    resetCallbacks();
+    requests.http("https://allowed.invalid", {}, ok, fail);
+    auto *first = static_cast<Reply *>(network.replies.last().data());
+    first->headers(504);
+    first->fail(QNetworkReply::ServiceUnavailableError);
+    QThread::msleep(10);
+    auto *retry = requests.findChild<QTimer *>();
+    require(retry && QMetaObject::invokeMethod(retry, "timeout", Qt::DirectConnection), "retry after a 504");
+    auto *last = static_cast<Reply *>(network.replies.last().data());
+    const auto before = QDateTime::currentMSecsSinceEpoch();
+    last->headers(200);
+    const auto after = QDateTime::currentMSecsSinceEpoch();
+    QThread::msleep(10);
+    last->fail(QNetworkReply::NoError);
+    const double at = js("resolved[0].receivedAt").toNumber();
+    require(last != first && at >= before && at <= after, "receivedAt dates the final headers before body completion");
+    requests.http("https://allowed.invalid", {}, ok, fail);
+    static_cast<Reply *>(network.replies.last().data())->fail(QNetworkReply::NoError);
+    require(js("resolved.length").toInt() == 2 && js("!('receivedAt' in resolved[1])").toBool(),
+        "missing metadata omits the sample");
 
     const auto previousHandler = qInstallMessageHandler(capture);
     const auto restoreHandler = qScopeGuard([&] {

@@ -674,11 +674,15 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
             return rejectWith(engine, call->reject, "network_error");
         }
         // A cache on the way repeats the date of an older answer.
-        const auto date = reply->headers().dateTimeValue("date");
-        if (date && call->headersAtMs && m_access->serverClock && !reply->hasRawHeader("age"))
-            *m_access->serverClock = date->toMSecsSinceEpoch() - call->headersAtMs;
         QJSValue response = engine->newObject();
         response.setProperty(QStringLiteral("status"), status);
+        if (call->headersAtMs > 0 && call->headersAtMs <= 9'007'199'254'740'991LL) {
+            response.setProperty(QStringLiteral("receivedAt"), static_cast<double>(call->headersAtMs));
+            if (m_access->serverClock && reply->hasRawHeader("date") && !reply->hasRawHeader("age")) {
+                if (const auto date = reply->headers().dateTimeValue("date"))
+                    *m_access->serverClock = date->toMSecsSinceEpoch() - call->headersAtMs;
+            }
+        }
         response.setProperty(QStringLiteral("body"), QString::fromUtf8(*buffer));
         QByteArray location = reply->rawHeader("Location");
         if (!location.isEmpty() && status >= 300 && status < 400) {
