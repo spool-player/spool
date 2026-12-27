@@ -88,6 +88,7 @@ private:
     struct Pause {
         int ms = 0;
         qint64 until = 0;
+        QString resumeAt;
     };
     // By account, while it keeps failing.
     QHash<QString, Pause> m_pauses;

@@ -764,16 +764,22 @@ void silentAccount()
     QTemporaryDir directory;
     Server server;
     int timeouts = 0;
+    qint64 ms = 0;
     server.pastPlays = [&](const QJsonArray& plays) {
-        if (plays.first().toObject()["itemId"] == "other") {
+        const auto first = plays.first().toObject()["itemId"].toString();
+        if (first == "other" || first.toInt() >= 50) {
             server.batchError.clear();
-            return QJsonArray { "applied" };
+            QJsonArray results;
+            for (qsizetype i = 0; i < plays.size(); ++i)
+                results.append("applied");
+            return results;
         }
         ++timeouts;
         server.batchError = "operation_timeout";
         return QJsonArray {};
     };
     Run run(directory, server);
+    PlayOutboxTestAccess::clock(run.outbox(), ms);
     const QString second = run.signIn(server, "b");
     run.registry->useAccount(second);
     waitUntil([&] { return run.hub->source(second) && run.hub->accountEnabled(second); }, "both accounts start");
@@ -785,6 +791,13 @@ void silentAccount()
     waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "both accounts have had their turn");
     require(timeouts == 1 && run.waiting().size() == 200 && !run.waiting().contains("other"),
         "the other account's play goes after one timeout, even with 200 plays ahead");
+    for (int i = 200; i < 210; ++i)
+        run.outbox().add(run.at(QString::number(i), 30, start + i));
+    ms += 11000;
+    run.outbox().send();
+    waitUntil([&] { return !PlayOutboxTestAccess::sending(run.outbox()); }, "the next turn finishes");
+    require(timeouts == 2 && run.waiting().size() == 50 && run.waiting().contains("0") && run.waiting().contains("49"),
+        "a timeout in the first batch leaves a turn for a later batch on that account");
 }
 
 void serverRetry(bool recovers)
