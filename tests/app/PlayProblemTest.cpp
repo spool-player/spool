@@ -127,6 +127,9 @@ public:
     explicit Fixture(bool third = false, bool languages = false, bool loop = true, const QStringList& origins = {})
     {
         require(directory.isValid(), "play problem fixture directory");
+        // Stopping playback writes watch history. A failure in a shared data
+        // directory would add an unrelated toast to this fixture.
+        qputenv("SPOOL_DATA_HOME", directory.path().toUtf8());
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
         require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "fixture database");
         require(QDir::setCurrent(directory.path()), "the fixture directory is the working directory");
@@ -1509,8 +1512,19 @@ void aStreamThatBreaksShowsTheDialog()
             "another version is offered where the source has one");
         require(!watched && !reachedEnd && stoppedTicks >= 240'000'000,
             "the film is not marked watched and its place is kept");
-        require(f.app->playQueue()->currentItem().id == a && !f.player->sessionActive() && f.toasts.isEmpty(),
-            "the next queue item does not start and no duplicate toast appears");
+        const QString server = kind == Case::Vanished ? QStringLiteral("Vanished") : QStringLiteral("Silent");
+        require(f.app->playQueue()->currentItem().id == a,
+            qPrintable(server + QStringLiteral(": the queue stays on the film that broke")));
+        require(!f.player->sessionActive(),
+            qPrintable(server + QStringLiteral(": the failed session has ended when the dialog opens")));
+        require(f.toasts.isEmpty(),
+            qPrintable(server + QStringLiteral(": the dialog needs no toast, got ") + f.toasts.join(u'|')));
+
+        // A late interruption after the stall timeout is still the same break.
+        if (kind == Case::Silent) {
+            emit f.player->playbackInterrupted(a, stoppedTicks, false, std::nullopt, false);
+            require(f.toasts.isEmpty(), "a second report of the break adds no retry toast to the dialog");
+        }
 
         // Try again (or Play from Loft on Case C) resumes from the same place.
         if (kind == Case::Silent) {

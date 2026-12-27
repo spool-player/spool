@@ -662,7 +662,7 @@ AppController::AppController(
     connect(m_player, &PlayerController::playbackInterrupted, this,
         [this](
             const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute, bool paused) {
-            if (itemId.isEmpty() || itemId != m_activePlaybackItem.id || replacing() || m_openingReplaced)
+            if (!acceptsStreamFailure(itemId) || replacing() || m_openingReplaced)
                 return;
             if (!m_activePlaybackLive && positionTicks > 0)
                 m_retryPositionTicks = positionTicks;
@@ -787,7 +787,7 @@ AppController::AppController(
                 return;
             }
             const bool syncPlayActive = inGroup();
-            if (itemId.isEmpty() || itemId != m_activePlaybackItem.id)
+            if (!acceptsStreamFailure(itemId))
                 return;
             if (!m_activePlaybackLive && positionTicks > 0)
                 m_retryPositionTicks = positionTicks;
