@@ -1188,22 +1188,41 @@ SPOOL_TEST_MAIN("playback-source-switch")
 
     // The other copy is a longer cut: the switch keeps the moment, not the second.
     f.configure(f.second, "setRuntime", { { QStringLiteral("runtime"), QStringLiteral("1500000000") } });
-    // Far past anything played so far: the film runs on while this waits.
-    f.player->seek(60.0);
-    waitUntil([&] { return f.player->positionSeconds() > 59.5 && !f.player->seeking(); },
-        "the first copy reaches one minute");
+    f.configure(f.second, "setAnswer", { { "answer", "Transcode" }, { "fromPosition", true } });
+    f.configure(f.second, "hold", { { "holding", true } });
     const qsizetype firstResolves = f.resolves(f.first).size();
     const qsizetype secondResolves = f.resolves(f.second).size();
-    const qint64 at = playbackPositionTicks(f.player->positionSeconds());
-    f.opens([&] { f.app->switchPlaybackSource(b); }, "the other copy plays");
-    require(f.app->playingItemId() == b && f.resolves(f.second).size() == secondResolves + 1,
-        "the other server resolves its copy once");
-    const QVariantMap resolved = f.resolves(f.second).constLast().toMap();
+    f.configure(f.second, "holdDetails", { { QStringLiteral("holding"), true } });
+    f.opens(
+        [&] {
+            f.app->switchPlaybackSource(b);
+            f.player->setPaused(true);
+            waitUntil([&] { return f.player->paused(); }, "the viewer pauses while the other copy is found");
+            f.player->seek(60);
+            waitUntil([&] { return std::abs(f.player->sampledPositionSeconds().value_or(0) - 60) < 0.5; },
+                "the first copy reaches one minute");
+            f.configure(f.second, "holdDetails", { { QStringLiteral("holding"), false } });
+            waitUntil([&] { return f.resolves(f.second).size() > secondResolves; }, "the other stream is requested");
+            f.player->seek(20);
+            waitUntil([&] { return std::abs(f.player->sampledPositionSeconds().value_or(0) - 20) < 0.5; },
+                "the viewer goes back while the other server answers");
+            f.configure(f.second, "hold", { { "holding", false } });
+        },
+        "the other copy plays");
+    require(f.player->paused(), "the new copy keeps the pause");
+    const auto requests = f.resolves(f.second);
+    require(f.app->playingItemId() == b && requests.size() == secondResolves + 2,
+        "a new position before the stream starts needs a second stream");
+    const QVariantMap resolved = requests.at(secondResolves).toMap();
     require(resolved.value(QStringLiteral("itemId")).toString() == QStringLiteral("b")
             // A minute and a half into this one, not a minute.
-            && std::llabs(resolved.value(QStringLiteral("positionTicks")).toString().toLongLong() - at * 3 / 2)
-                < second,
-        "the other copy starts at the same point of its longer cut");
+            && std::llabs(resolved.value("positionTicks").toLongLong() - 90 * second) < second,
+        "the details lookup follows the seek to one minute");
+    require(std::llabs(requests.constLast().toMap().value("positionTicks").toLongLong() - 30 * second) < second
+            && std::abs(f.player->positionSeconds() - 30) < 0.5,
+        "the other copy starts at the latest point of its longer cut");
+    f.player->setPaused(false);
+    f.configure(f.second, "setAnswer", {});
     require(f.app->playQueue()->currentItem().id == b, "the queue now holds the copy that plays");
     require(f.resolves(f.first).size() == firstResolves, "the first server is not asked again");
     waitUntil([&] { return !f.app->property("busy").toBool(); }, "the switch finishes");

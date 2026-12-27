@@ -2298,7 +2298,7 @@ QCoro::Task<std::optional<PlaybackSession>> AppController::resolveWithTracks(Mov
 
 QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPaused, bool forceTranscode,
     PlayStart start, std::optional<bool> initialMute, std::optional<SeriesTrackPreferences> carriedTracks,
-    bool resumeQueueItem, bool autoAdvance)
+    bool resumeQueueItem, bool autoAdvance, std::optional<qint64> switchingFromRuntime)
 {
     if (m_shuttingDown || stopIfSleepTimerExpired())
         co_return;
@@ -2373,15 +2373,33 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
                     co_return;
             }
-            std::optional<PlaybackSession> resolved = co_await resolveWithTracks(
-                playItem, forceTranscode, start, std::move(remembered), autoAdvance, generation);
-            if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
-                co_return;
-            if (!resolved) {
-                playsOn();
-                co_return;
+            for (;;) {
+                std::optional<PlaybackSession> resolved
+                    = co_await resolveWithTracks(playItem, forceTranscode, start, remembered, autoAdvance, generation);
+                if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+                    co_return;
+                if (!resolved) {
+                    playsOn();
+                    co_return;
+                }
+                session = std::move(*resolved);
+                if (!switchingFromRuntime)
+                    break;
+                // The first copy still plays. Map its latest moment into the other cut.
+                co_await m_settings->applyDeferredTrackDefaults();
+                if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+                    co_return;
+                const auto position = SourceRanking::mapPosition(
+                    playbackPositionTicks(m_player->positionSeconds()), *switchingFromRuntime, playItem.runtimeTicks);
+                if (position >= session.timelineOriginTicks) {
+                    session.startTimeTicks = m_retryPositionTicks = position;
+                    break;
+                }
+                // A backward seek needs a stream that includes the new position.
+                if (position >= playItem.resumeTicks)
+                    throw std::runtime_error("playback_unavailable");
+                playItem.resumeTicks = position;
             }
-            session = std::move(*resolved);
         }
     } catch (const std::exception&) {
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
@@ -2398,7 +2416,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         co_return;
     const QPointer<Provider> source
         = session.seriesTrackScope.isValid() ? m_provider->source(session.seriesTrackScope.accountId) : nullptr;
-    if (session.seriesTrackScope.isValid()) {
+    if (session.seriesTrackScope.isValid() && !carriedTracks) {
         session.seriesTrackPreferences = co_await rememberedTracks(session.seriesTrackScope);
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return;
@@ -2441,7 +2459,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         // to land on the tracks the viewer had chosen.
         session.restore(streams);
     }
-    if (!restartActive && !forceTranscode) {
+    if (!restartActive && !forceTranscode && !switchingFromRuntime) {
         co_await m_settings->applyDeferredTrackDefaults();
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return;
@@ -2490,6 +2508,8 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_retryStart = PlayStart::Rejoin;
     const bool starting = attemptPlays(playItem.id);
     m_openingReplaced = false;
+    if (switchingFromRuntime)
+        startPaused = m_player->pauseRequested();
     m_player->play(session, startPaused, start != PlayStart::Fresh, parkedSeek);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
