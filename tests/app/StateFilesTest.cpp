@@ -1448,30 +1448,33 @@ void downloadNeedsSignIn(const QString& directory)
 {
     const QDir data(directory);
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", data.filePath("credentials").toUtf8());
-    QString viewer;
-    {
-        Window window(directory);
-        viewer = window.addFolder("viewer");
-    }
-    CredentialStore::remove(viewer);
-    const auto item = viewer.left(8) + ":film";
+    const auto installs = data.filePath("providers");
+    require(ProviderPackage::install(ProviderFixture::package("fixture.download"), installs).has_value(),
+        "the saved download's provider is installed");
+    Connection connection(directory);
+    const QJsonObject saved { { "id", account }, { "module", "fixture.download" }, { "enabled", true } };
+    connection.database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(
+            QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { saved } } }).toJson()));
+    const auto item = SourceHub::scoped(account, "film");
     const auto part = data.filePath("film.mkv.part");
     write(part, "part");
     const QJsonObject job { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) }, { "itemId", item },
         { "path", data.filePath("film.mkv") }, { "temporary", part }, { "state", "downloading" } };
     write(data.filePath("downloads.json"),
         QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { job } } }).toJson());
-    Connection connection(directory);
     ProviderRegistry registry(&connection.database);
-    addNativeSource(registry, directory);
+    registry.setInstallDirectory(installs);
+    registry.loadModules();
     SourceHub hub(&registry);
     DownloadManager downloads(&hub, directory);
     const auto row = [&] { return downloads.statusFor(item); };
     require(row().value("state") == "queued", "a restored download waits for startup");
     QCoro::waitFor(registry.restore());
-    SpoolTests::waitUntil([&] { return row().value("waiting") == "signIn" && row().value("accountId") == viewer; },
+    require(registry.phase(account) == AccountPhase::NeedsSignIn, "the restored account lacks credentials");
+    require(row().value("waiting") == "signIn" && row().value("accountId") == account,
         "a stopped account tells the viewer how to resume the download");
-    registry.removeAccount(viewer);
+    registry.removeAccount(account);
     SpoolTests::waitUntil([&] { return row().value("state") == "failed"; }, "a forgotten account ends the wait");
     require(read(part) == "part", "forgetting the account keeps the partial download");
 }

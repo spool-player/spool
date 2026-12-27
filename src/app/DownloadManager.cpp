@@ -642,11 +642,13 @@ DownloadManager::Account DownloadManager::accountFor(const Job& job) const
     if (!m_sources)
         return Account::Gone;
     const auto phase = m_sources->accountPhase(job.itemId);
-    if (phase == AccountPhase::NeedsSignIn || phase == AccountPhase::Removing)
-        return Account::Starting;
+    if (phase == AccountPhase::Removing)
+        return Account::Starting; // The account can still come back if the save fails.
+    // A running source can still answer (including with a sign-in refusal).
     if (m_sources->source(m_sources->accountOf(job.itemId)))
         return m_sources->downloadOptions(job.itemId).isEmpty() ? Account::Gone : Account::Ready;
     return phase == AccountPhase::Starting || phase == AccountPhase::Choosing || phase == AccountPhase::Locked
+            || phase == AccountPhase::NeedsSignIn
         ? Account::Starting
         : Account::Gone;
 }
@@ -654,12 +656,13 @@ QString DownloadManager::waitingFor(const Job& job) const
 {
     if (job.state != QStringLiteral("queued"))
         return {};
-    if (accountFor(job) == Account::Starting)
+    if (waitsForWifi(job))
+        return QStringLiteral("wifi");
+    // Until the saved accounts arrive, there is no known account to wait for.
+    if (accountFor(job) == Account::Starting && !m_sources->ownerOf(job.itemId).isEmpty())
         return m_sources->accountPhase(job.itemId) == AccountPhase::NeedsSignIn ? QStringLiteral("signIn")
                                                                                 : QStringLiteral("account");
-    return waitsForWifi(job)                       ? QStringLiteral("wifi")
-        : m_holds.contains(accountKey(job.itemId)) ? QStringLiteral("network")
-                                                   : QString();
+    return m_holds.contains(accountKey(job.itemId)) ? QStringLiteral("network") : QString();
 }
 bool DownloadManager::waitsForWifi(const Job& job) const
 {
