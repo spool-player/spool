@@ -301,6 +301,12 @@ SPOOL_TEST_MAIN("browse-session-controller")
         return false;
     };
     require(rejects(page), "any previously seen continuation is rejected, not only the previous one");
+    bool stopped = false;
+    for (int i = 0; i < 10 && !stopped; ++i) {
+        empty.nextCursor = QString::number(i);
+        stopped = rejects(empty);
+    }
+    require(stopped && !session.hasMore(), "fresh cursors cannot keep an empty listing loading forever");
     empty.nextCursor.reset();
     require(rejects(empty), "a nonterminal page must provide a cursor");
     session.setPage(page, QStringLiteral("sparse"), false);

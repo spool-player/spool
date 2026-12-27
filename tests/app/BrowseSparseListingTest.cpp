@@ -214,6 +214,34 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
             "a page spanning the largest sparse row number is clipped without overflow");
     }
 
+    {
+        Spool::ItemStateLedger ledger;
+        BrowseSessionController session(&ledger, nullptr);
+        const auto titles = libraryTitles(false);
+        openLibrary(session, titles, false);
+        auto first = serverPage(titles, 0);
+        first.items.resize(3);
+        first.nextCursor = "opaque";
+        session.setPage(first, session.cacheKey(), false);
+        require(!session.sparse() && session.rowCount() == 3 && session.hasMore() && session.nextCursor() == "opaque",
+            "a short opening window uses its cursor even when a source claims positions");
+        session.setPage(serverPage(titles, 3), session.cacheKey(), true);
+        require(session.itemAt(2).title == titles[2] && session.itemAt(3).title == titles[3],
+            "continuation leaves each title in its original place");
+
+        openLibrary(session, titles, false);
+        auto filtered = serverPage(titles, kBlock);
+        filtered.items.resize(2);
+        filtered.seekable = false;
+        filtered.nextCursor = "filtered";
+        session.applyBlock(kBlock, filtered, session.cacheKey());
+        require(!session.sparse() && session.hasMore() && session.rowCount() == kBlock + 2
+                && session.nextCursor() == "filtered" && session.itemAt(kBlock).title == titles[kBlock],
+            "a later block losing positions continues from the contiguous titles");
+        session.applyBlock(2 * kBlock, serverPage(titles, 2 * kBlock), session.cacheKey());
+        require(session.rowCount() == kBlock + 2, "a late jump cannot overwrite the cursor listing");
+    }
+
     // A seekable first page with more rows behind it holds only that page.
     {
         Spool::ItemStateLedger sessionLedger;

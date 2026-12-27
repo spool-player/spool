@@ -179,6 +179,21 @@ SPOOL_TEST_MAIN("portable-provider")
     const auto index = QCoro::waitFor(provider->fetchBrowseIndex(browse, {}));
     require(index.size() == 1 && index[0].label == "ABCDEFGH" && index[0].count == 3,
         "browse index ignores partial entries and bounds labels");
+    const auto window = [](QString id, QString next) {
+        return QVariantMap { { "items", QVariantList { QVariantMap { { "id", id } } } }, { "total", 1000 },
+            { "seekable", true }, { "exhausted", false }, { "cursor", next } };
+    };
+    configure("browse",
+        { { "windows",
+            QVariantMap { { "first", window("100", "opaque") }, { "opaque", window("101", "later") },
+                { "later", window("102", "more") } } } });
+    const auto block = QCoro::waitFor(provider->fetchBrowsePage(browse, 100, 3, {}, {}));
+    require(block.items.size() == 3 && block.items[0].id == "100" && block.items[1].id == "101"
+            && block.items[2].id == "102" && block.nextCursor == "more" && block.seekable,
+        "a jump follows short pages to fill exactly the requested positions");
+    configure("browse", { { "result", page({}, false) } });
+    rejects(provider->fetchBrowsePage(browse, 100, 3, {}, {}), "invalid_pagination");
+    rejects(provider->fetchBrowsePage(browse, 0, 3, {}, {}), "invalid_pagination");
     configure("latest", { { "error", "fixture_failure" } });
     rejects(provider->fetchLatestItems(), "fixture_failure");
     configure("latest", { { "reject", "rejected_result" } });
@@ -209,16 +224,19 @@ SPOOL_TEST_MAIN("portable-provider")
         "library, missing and unrecognised placements are libraries");
     QCoro::waitFor(provider->call("configure",
         { { "latest", QVariantMap { { "result", page({ QVariantMap { { "id", "new" } } }) } } },
-            { "browse", QVariantMap { { "result", page({ QVariantMap { { "id", "catalogued" } } }, false) } } } }));
+            { "browse",
+                QVariantMap { { "windows",
+                    QVariantMap { { "first", page({ QVariantMap { { "id", "catalogued" } } }, false) },
+                        { "next", page({ QVariantMap { { "id", "second" } } }) } } } } } }));
     const auto latestShelf = QCoro::waitFor(provider->fetchLatestItems("shelf", 20));
     require(latestShelf.size() == 1 && latestShelf[0].id == "new", "a Home-only row prefers the source's latest");
     QCoro::waitFor(provider->call("remove", { { "operations", QVariantList { "latest" } } }));
     const int callsBeforeFallback = QCoro::waitFor(provider->call("state")).value("calls").toList().size();
     const auto browsedShelf = QCoro::waitFor(provider->fetchLatestItems("shelf", 120));
-    require(browsedShelf.size() == 1 && browsedShelf[0].id == "catalogued",
+    require(browsedShelf.size() == 2 && browsedShelf[0].id == "catalogued" && browsedShelf[1].id == "second",
         "without latest a Home-only row lists its library");
     const QVariantList shelfCalls = QCoro::waitFor(provider->call("state")).value("calls").toList();
-    require(shelfCalls.size() == callsBeforeFallback + 1, "the fallback asks for the first page only");
+    require(shelfCalls.size() == callsBeforeFallback + 2, "the shelf follows short pages until exhaustion");
     const QVariantMap shelfBrowse = shelfCalls.last().toMap();
     require(shelfBrowse.value("operation") == "browse" && shelfBrowse.value("args").toMap().value("parentId") == "shelf"
             && !shelfBrowse.value("args").toMap().contains("sortBy"),

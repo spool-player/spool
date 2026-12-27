@@ -288,6 +288,7 @@ private:
     int m_pageSize = 0;
     std::optional<QString> m_nextCursor;
     QSet<QString> m_seenCursors;
+    int m_emptyPages = 0;
 
     QString m_libraryId;
     QString m_libraryViewKey;
