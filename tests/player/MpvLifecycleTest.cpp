@@ -304,7 +304,7 @@ void rendererDestroysTheCoreItStillHolds()
         "a successor must not wait for a core its renderer keeps");
     require(!lifecycle.handle() && !lifecycle.core(), "teardown must withdraw a core its renderer keeps");
     require(handle.command == "stop", "a core its renderer keeps must not play on");
-    require(MpvCore::threads().waitForDone(60000), "the unload worker releases the core");
+    require(MpvCore::threads().waitForDone(2000), "the unload worker releases the core");
     waitFor(handle, [&] { return renderer.use_count() == 1; }, "a core its renderer keeps must have no other owner");
     // mpv is slow to end here, and the renderer draws: it must not wait.
     renderer.reset();
@@ -338,13 +338,15 @@ void returnsFilmMemory(bool keepRenderer)
 
     mpv_handle handle;
     auto core = MpvCore::own(&handle);
-    // Three short-lived decoders leave 48 MiB between small live allocations.
-    // The live blocks keep the arena from shrinking at the top on free.
+    // Three short-lived decoders leave 48 MiB between live allocations.
+    // Pin the ends of 512 KiB runs so even 64 KiB pages can be returned
+    // without shrinking the arena at the top.
     std::vector<std::shared_ptr<int>> pins;
     for (int i = 0; i < 3; ++i) {
         std::thread([&] {
-            for (int j = 0; j < 512; ++j) {
-                core->keep(std::make_shared<std::array<char, 32 * 1024>>());
+            for (int run = 0; run < 32; ++run) {
+                for (int block = 0; block < 16; ++block)
+                    core->keep(std::make_shared<std::array<char, 32 * 1024>>());
                 pins.push_back(std::make_shared<int>());
             }
         }).join();
