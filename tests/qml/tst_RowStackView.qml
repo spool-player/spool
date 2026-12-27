@@ -38,6 +38,11 @@ TestCase {
         }
     }
 
+    Component {
+        id: otherComponent
+        Item {}
+    }
+
     SignalSpy {
         id: sectionsSpy
         signalName: "sectionsChanged"
@@ -108,6 +113,20 @@ TestCase {
         compare(populated.currentIndex, 1)
         compare(sectionsSpy.count, 0)
         sectionsSpy.target = null
+    }
+
+    function test_focusGoneAgainIsNotTakenBack() {
+        Metrics.keyboardFocusActive = true
+        const stack = createTemporaryObject(stackComponent, testCase)
+        const other = createTemporaryObject(otherComponent, testCase)
+        tryVerify(() => stack.rowAt(0) !== null)
+        stack.forceActiveFocus()
+        tryVerify(() => stack.rowAt(0).activeFocus)
+        other.forceActiveFocus()
+        stack.forceActiveFocus()
+        other.forceActiveFocus()
+        wait(50)
+        verify(other.activeFocus)
     }
 
     function test_explicitReservationDoesNotDependOnLoading() {

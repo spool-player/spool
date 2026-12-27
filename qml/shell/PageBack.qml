@@ -44,7 +44,10 @@ QtObject {
             popRequested(route === "personDetails" ? "itemDetails" : "home")
             return true
         }
-        return false
+        // Nothing came before this page: Accounts begins anew when the last
+        // viewer leaves. Home comes before leaving Spool.
+        homeRequested()
+        return true
     }
 
     function backAtRoot() {

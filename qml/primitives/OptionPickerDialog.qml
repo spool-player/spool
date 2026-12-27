@@ -10,6 +10,9 @@ FocusScope {
     property var options: []
     property int currentIndex: 0
     property Item anchorItem: null
+    // Read by the key router. A choice that opens a file dialog would leave a
+    // held OK repeating in there, on the first file.
+    property bool activatesOnRelease: false
     property bool spaceRequested: false
     property bool placementReady: false
     property var inputKeys: InputKeys
@@ -203,6 +206,7 @@ FocusScope {
             delegate: MenuRow {
                 required property int index
                 required property var modelData
+                readonly property bool activatesOnRelease: root.activatesOnRelease
                 width: optionList.width
                 rowHeight: root.rowHeight
                 minimumRowHeight: root.metrics.controlHeightPx

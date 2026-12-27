@@ -8,6 +8,7 @@ FocusScope {
     property bool active: false
     property bool canMinimize: false
     property bool dialogOpen: false
+    property bool shellFocused: true
     property bool mediaInfoVisible: false
     property bool diagnosticsVisible: false
     readonly property bool directionRelease: true
@@ -196,7 +197,13 @@ FocusScope {
             onEnabledChanged: if (enabled)
                                   InputKeys.focus(inputShield)
             onActiveFocusChanged: if (enabled && !activeFocus)
-                                      Qt.callLater(() => InputKeys.focus(inputShield))
+                                      Qt.callLater(regain)
+
+            // A file dialog over the player keeps the keys.
+            function regain() {
+                if (enabled && root.shellFocused)
+                    InputKeys.focus(inputShield)
+            }
         }
 
         // Audio playback has no video output for mpv to draw its stats page into,

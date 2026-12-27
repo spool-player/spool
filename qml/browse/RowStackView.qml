@@ -365,8 +365,14 @@ FocusScope {
             recoveryGesture.key = 0
         if (activeFocus && Metrics.keyboardFocusActive) {
             navigationFocusVisible = true
-            Qt.callLater(focusCurrentSection)
+            Qt.callLater(settleFocus)
         }
+    }
+
+    // Focus may have moved on by the time this runs.
+    function settleFocus() {
+        if (activeFocus)
+            focusCurrentSection()
     }
 
     ListView {
