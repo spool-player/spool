@@ -1997,7 +1997,8 @@ void failedRemovalKeepsViewer()
     waitUntil([&] { return f.heldCalls("items:m0") == 1; }, "another device adds to the queue");
     f.hold("onNow");
     auto question = f.hub->fetchOnNow(20);
-    waitUntil([&] { return f.heldCalls("onNow") == 1; }, "both servers are asked something");
+    // Home asks as well when its page has just finished loading.
+    waitUntil([&] { return f.heldCalls("onNow") > 0; }, "both servers are asked something");
     execute("BEGIN IMMEDIATE"); // The removal waits to be saved until this ends.
     f.registry->removeAccount(f.account);
     require(!queue->count() && !f.app->itemState()->writesPending() && onNow->count() == 1
