@@ -514,6 +514,39 @@ TestCase {
         libraryRow.keyboardFocusActive = true
     }
 
+    function test_posterTallerThanOuterViewportAllowsRepeatedRight() {
+        const router = createTemporaryObject(rowStackComponent, testCase, {
+                                                 width: 640,
+                                                 height: 160
+                                             })
+        const stack = router.stack
+        const cards = ["A", "B", "C"].map(id => ({
+            movieId: id,
+            title: id,
+            itemType: "Movie"
+        }))
+        stack.sections = [
+                    {
+                        key: "movies",
+                        title: "Movies",
+                        kind: "poster",
+                        model: cards
+                    }
+                ]
+        tryVerify(() => stack.rowAt(0) !== null)
+        const row = stack.rowAt(0)
+        row.cardWidth = 186
+        verify(stack.focusPreferred("movies"))
+        tryVerify(() => row.currentCard() !== null && row.activeFocus)
+        verify(waitForPolish(row.Window.window))
+        verify(row.cardHeight * 0.7 > stack.height)
+        for (let i = 0; i < 3; ++i) {
+            stack.routeKey(Qt.Key_Right, "press", false)
+            stack.routeKey(Qt.Key_Right, "release", false)
+        }
+        compare(row.currentIndex, 2)
+    }
+
     function test_offscreenLibraryRecoveryConsumesHoldUntilPhysicalRelease() {
         const router = createTemporaryObject(rowStackComponent, testCase, {
                                                  "width": testCase.width,

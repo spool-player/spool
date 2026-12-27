@@ -37,6 +37,13 @@ QtObject {
         })
     }
 
+    // At high zoom a card may exceed the outer viewport even when it fits
+    // its own list. Measure against the part that could fit on screen.
+    function visibleAreaLimit(rect, viewport, clipItem) {
+        return Math.max(1, Math.min(rect.width, viewport.width, clipItem.width) * Math.min(rect.height, viewport.height,
+                                                                                           clipItem.height))
+    }
+
     function topLeftVisibleCandidate(view, clipItem) {
         if (!view || !clipItem || !Number.isFinite(Number(view.count)) || view.count <= 0)
             return null
@@ -66,7 +73,7 @@ QtObject {
             const bottom = Math.min(viewportBottom, rect.y + rect.height)
             if (right <= left || bottom <= top)
                 continue
-            const itemArea = Math.max(1, rect.width * rect.height)
+            const itemArea = visibleAreaLimit(rect, viewport, clipItem)
             const visibleFraction = (right - left) * (bottom - top) / itemArea
             const fullyVisible = rect.x >= viewportLeft - 0.5 && rect.y >= viewportTop - 0.5 && rect.x + rect.width
                   <= viewportRight + 0.5 && rect.y + rect.height <= viewportBottom + 0.5
@@ -127,7 +134,7 @@ QtObject {
                                    rect.x, viewport.x, 0))
         const height = Math.max(0, Math.min(rect.y + rect.height, viewport.y + viewport.height, clipItem.height) - Math.max(
                                     rect.y, viewport.y, 0))
-        if (width * height / Math.max(1, rect.width * rect.height) >= focusRecoveryVisibleThreshold)
+        if (width * height / visibleAreaLimit(rect, viewport, clipItem) >= focusRecoveryVisibleThreshold)
             return true
         // Large zoom can make one control exceed the viewport. Keep the
         // existing preferred partial-candidate fallback usable in that case.
