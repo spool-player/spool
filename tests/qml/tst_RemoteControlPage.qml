@@ -241,6 +241,21 @@ TestCase {
         compare(remote.sent[0].positionTicks, "200000000")
     }
 
+    function test_deviceMenuDoesNotStopVisibleQueue() {
+        remote.selectTarget("account/target")
+        const full = page()
+        activate(full, "queue")
+        verify(remote.queueVisible)
+        const menu = createTemporaryObject(pageComponent, testCase, {
+                                               compact: true
+                                           })
+        verify(menu)
+        menu.visible = false
+        verify(full.visible && full.queueOpen)
+        verify(remote.queueVisible)
+        verify(remote.chooserVisible)
+    }
+
     function test_seekEditingAndPollKeepsRowsStable() {
         remote.selectTarget("account/target")
         const item = page()

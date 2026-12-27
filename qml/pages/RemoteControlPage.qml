@@ -8,6 +8,7 @@ import "../theme"
 import "../primitives"
 import "../primitives/Artwork.js" as Artwork
 import "../shell"
+import "RemoteVisibility.js" as RemoteVisibility
 
 FocusScope {
     id: root
@@ -287,8 +288,7 @@ FocusScope {
         return result
     }
     function syncVisibility() {
-        remote.setChooserVisible(visible && choosing)
-        remote.setQueueVisible(visible && attached && queueOpen)
+        RemoteVisibility.update(root, visible)
     }
     onVisibleChanged: syncVisibility()
     onChoosingChanged: syncVisibility()
@@ -332,8 +332,7 @@ FocusScope {
     Component.onDestruction: {
         if (customContext)
             customContext.close()
-        remote.setChooserVisible(false)
-        remote.setQueueVisible(false)
+        RemoteVisibility.update(root, false)
     }
     // ListView owns the same model throughout discovery, polls and button
     // presses. Only structural changes touch it. Delegates read live data by
