@@ -1071,12 +1071,18 @@ SPOOL_TEST_MAIN("source-hub")
     require(sparse[0].playlistItemId == QStringLiteral("entry:first"), "occurrence IDs remain opaque and unscoped");
     const auto descriptor = BrowseDescriptor::library(scoped("sparse"), QStringLiteral("movies"));
     const auto first = QCoro::waitFor(hub.fetchBrowsePage(descriptor, 0, 100, {}, std::nullopt));
-    const auto empty = QCoro::waitFor(hub.fetchBrowsePage(descriptor, 2, 100, {}, first.nextCursor));
-    const auto final = QCoro::waitFor(hub.fetchBrowsePage(descriptor, 2, 100, {}, empty.nextCursor));
+    const auto final = QCoro::waitFor(hub.fetchBrowsePage(descriptor, 2, 100, {}, first.nextCursor));
     require(first.items.size() == 2 && first.nextCursor == QStringLiteral("s:1") && !first.exhausted
-            && empty.items.empty() && empty.nextCursor == QStringLiteral("s:2") && !empty.exhausted
-            && final.items.size() == 1 && final.exhausted,
-        "browse forwards opaque continuation independently of the UI offset");
+            && final.startIndex == 2 && final.items.size() == 1 && final.items.front().id == scoped("last")
+            && final.exhausted && !final.nextCursor,
+        "browse follows the opaque cursor across an empty page without advancing the UI offset");
+    try {
+        const auto endless = BrowseDescriptor::library(scoped("empty-forever"), QStringLiteral("movies"));
+        QCoro::waitFor(hub.fetchBrowsePage(endless, 0, 100, {}, std::nullopt));
+        require(false, "browse cannot wait forever for the first row");
+    } catch (const std::exception& error) {
+        require(QByteArray(error.what()) == "invalid_pagination", "an empty browse has a bounded cursor walk");
+    }
     require(QCoro::waitFor(hub.fetchSeasons(scoped("many"))).size() == 205,
         "seasons are collected beyond the first hundred rows");
     const auto credits = QCoro::waitFor(hub.fetchItemsByPerson(scoped("many"), 150));
