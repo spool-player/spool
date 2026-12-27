@@ -52,6 +52,8 @@ void plexSessions()
     const QString unapprovedOrigin = origin(unapproved);
     bool denyGuestSwitch = false, expireGuest = false, removeFirst = false, hangFirst = false;
     int linkPolls = 0, guestSwitches = 0, deniedOriginRequests = 0;
+    bool fifthOnly = false;
+    quint16 provenPort = 0;
     QSet<quint16> probedPorts;
     QObject::connect(&unapproved, &QTcpServer::newConnection, &unapproved, [&] {
         ++deniedOriginRequests;
@@ -93,8 +95,12 @@ void plexSessions()
                             onProbe();
                         if (hangFirst && socket->localPort() == first.serverPort())
                             return;
+                        if (fifthOnly && probedPorts.size() == 5)
+                            provenPort = socket->localPort();
+                        const auto machine
+                            = fifthOnly && socket->localPort() != provenPort ? QStringLiteral("unrelated") : identity;
                         body = QJsonDocument(
-                            QJsonObject { { "MediaContainer", QJsonObject { { "machineIdentifier", identity } } } })
+                            QJsonObject { { "MediaContainer", QJsonObject { { "machineIdentifier", machine } } } })
                                    .toJson(QJsonDocument::Compact);
                     } else if (path == "/api/v2/pins/7") {
                         ++linkPolls;
@@ -220,11 +226,16 @@ void plexSessions()
     QCoro::waitFor(plex.grantOrigins("link",
         { QUrl(firstOrigin), QUrl(backupOrigin), QUrl(origin(alternate1)), QUrl(origin(alternate2)),
             QUrl(origin(alternate3)) }));
+    // A successful early reply may legitimately end the race. Only the
+    // fifth address proves the requested identity on this first connection.
+    fifthOnly = true;
     const auto firstAccount = call("link", "connect", { { "serverId", "machine" } });
+    fifthOnly = false;
     require(firstAccount.value("account") == "2@machine" && !firstAccount.contains("configuration")
             && credentials.value("link").value("token") == "fixture-member-pms",
         "native credential event, not UI completion, retains the member resource credential");
-    require(probedPorts.size() == 5 && deniedOriginRequests == 0,
+    require(probedPorts.size() == 5 && deniedOriginRequests == 0
+            && credentials.value("link").value("server").toUrl().port() == provenPort,
         "bounded provider workers probe every approved candidate beyond the native four-request budget without "
         "expanding grants");
     const QVariantMap savedFirst = credentials.value("link");
@@ -272,6 +283,7 @@ void plexSessions()
         "loss of member access fails closed even while owner/server credentials are retained");
     removeFirst = false;
     QVariantMap recover = savedFirst;
+    recover["server"] = firstOrigin;
     recover["connections"]
         = QVariantList { QVariantMap { { "uri", firstOrigin } }, QVariantMap { { "uri", backupOrigin } } };
     add("stable", recover);
