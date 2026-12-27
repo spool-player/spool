@@ -1595,17 +1595,22 @@ void cleanupIsRepeated(const QString& directory)
     connection.database.saveSetting(marker, "1");
     const auto credential = QDir(directory).filePath(
         "credentials/" + QCryptographicHash::hash(gone.toUtf8(), QCryptographicHash::Sha256).toHex());
-    require(QDir().mkpath(credential + "/in-the-way"), "the sign-in cannot be deleted");
+    require(QDir().mkpath(credential + "/in-the-way"), "a folder stands in the way of a credential file");
+    // A store such as Keychain can delete the sign-in despite the folder.
+    const bool blocked = !CredentialStore::remove(gone);
     {
         Window start(directory);
         // Credentials are deleted and saved in turn, so this comes after.
         const auto added = start.addFolder("third");
         SpoolTests::waitUntil([&] { return !CredentialStore::load(added).isEmpty(); }, "a later sign-in is stored");
         QCoreApplication::processEvents();
-        require(!QDir(progress(gone)).exists() && !start.saved(marker).isEmpty(),
-            "a sign-in that could not be deleted keeps the removal open");
+        require(!QDir(progress(gone)).exists(), "the progress folder is gone");
+        SpoolTests::waitUntil([&] { return start.saved(marker).isEmpty() != blocked; },
+            "only a sign-in that could not be deleted keeps the removal open");
     }
     require(QDir(credential).removeRecursively() && CredentialStore::save(gone, "{}"), "the sign-in can be deleted");
+    if (!blocked)
+        connection.database.saveSetting(marker, "1");
     Window start(directory);
     SpoolTests::waitUntil([&] { return start.saved(marker).isEmpty(); }, "a later start finishes it");
     require(CredentialStore::load(gone).isEmpty(), "and the sign-in is gone");
