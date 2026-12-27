@@ -91,15 +91,22 @@ FocusScope {
     }
 
     function sourceBadge(item) {
+        if (!Sources.multipleSources)
+            return null
         const itemId = String(item.movieId || "")
         // A title merged from several sources belongs to none of them.
         if (Sources.alternatesOf(itemId).length > 1)
             return null
         const origin = Sources.originOf(itemId)
-        return origin && origin.serverName ? {
-                                                 "iconUrl": origin.iconUrl,
-                                                 "text": origin.serverName
-                                             } : null
+        if (!origin || !origin.serverName)
+            return null
+        const server = String(origin.serverName)
+        const user = String(origin.userName || "")
+        const text = origin.duplicateServer && user.length > 0 && user !== server ? server + " (" + user + ")" : server
+        return {
+            "iconUrl": origin.iconUrl,
+            "text": text
+        }
     }
 
     function activateResult(section, index, item) {

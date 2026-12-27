@@ -468,7 +468,8 @@ FocusScope {
             }
             readonly property bool libraryCard: root.cardKind === "library"
             readonly property bool personCard: root.cardKind === "person"
-            readonly property var badge: root.cardBadge ? root.cardBadge(cardData || ({})) : null
+            readonly property var badge: root.cardBadge ? root.cardBadge(libraryCard ? (cardData || ({})) : (cardItem || (
+                                                                                                                 {}))) : null
 
             // The same ordering hazard as cardItem: a binding below can run
             // before cardData's does, while it is still null. Reading a role
