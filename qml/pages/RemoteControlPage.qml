@@ -43,6 +43,14 @@ FocusScope {
     property real editedValue: 0
     readonly property var snapshot: remote.state || ({})
     readonly property var selected: remote.selectedTarget || ({})
+    readonly property string playingItemId: snapshot.itemId || ""
+    readonly property string playingEntryId: snapshot.currentEntryId || ""
+    onPlayingItemIdChanged: cancelSeek()
+    onPlayingEntryIdChanged: cancelSeek()
+    function cancelSeek() {
+        if (editingKey === "seek")
+            editingKey = ""
+    }
     readonly property bool attached: remote.selectedTargetId.length > 0
     readonly property var commands: snapshot.commands || []
     readonly property bool canSkip: supports("seek") && Boolean(remote.positionTicks)

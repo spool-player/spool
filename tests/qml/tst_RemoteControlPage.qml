@@ -195,6 +195,40 @@ TestCase {
         activate(item, "transfer")
         compare(app.transfers, 1)
     }
+    function test_seekDoesNotFollowTheNextItem() {
+        remote.selectTarget("account/target")
+        remote.state = Object.assign({}, remote.state, {
+                                         itemId: "A",
+                                         currentEntryId: "first"
+                                     })
+        const item = page()
+        item.focusedKey = "seek"
+        item.activate()
+        item.routeKey(Qt.Key_Right, "press", false)
+        compare(item.editedValue, 20)
+        remote.state = Object.assign({}, remote.state, {
+                                         itemId: "B",
+                                         currentEntryId: "second"
+                                     })
+        item.routeKey(Qt.Key_Down, "press", false)
+        compare(remote.sent.length, 0)
+    }
+
+    function test_nextOccurrenceCancelsOnlySeek() {
+        remote.selectTarget("account/target")
+        const item = page()
+        item.adjust("seek", 1)
+        remote.state = Object.assign({}, remote.state, {
+                                         currentEntryId: "second"
+                                     })
+        compare(item.editingKey, "")
+        item.adjust("volume", 1)
+        remote.state = Object.assign({}, remote.state, {
+                                         itemId: "next"
+                                     })
+        compare(item.editingKey, "volume")
+    }
+
     function test_seekEditingAndPollKeepsRowsStable() {
         remote.selectTarget("account/target")
         const item = page()
