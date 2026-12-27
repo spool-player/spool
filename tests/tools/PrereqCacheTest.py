@@ -79,7 +79,7 @@ echo "$PREREQ_DIR"
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="spool prereq ")
         self.addCleanup(temporary.cleanup)
-        self.base = Path(temporary.name)
+        self.base = Path(temporary.name).resolve()
         self.checkout = self.base / "checkout"
         self.store = self.base / "store"
         shutil.copytree(ROOT / "tools", self.checkout / "tools", ignore=shutil.ignore_patterns("__pycache__"))
