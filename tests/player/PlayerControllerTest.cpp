@@ -987,6 +987,39 @@ struct PlayerControllerTestAccess {
         require(!player.m_idleStreamingMemoryTimer.isActive(), "hiding the window stops idle samples");
     }
 
+    static void runCacheLogContract(NativeAppWindow& window, const QString& film)
+    {
+        using SpoolTests::require;
+        constexpr qint64 mib = 1024LL * 1024;
+        PlayerController player(&window, nullptr, nullptr, {});
+        static std::atomic_int reports;
+        reports = 0;
+        const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& message) {
+            if (message.startsWith(QLatin1String("player: demuxer cache target")))
+                ++reports;
+        });
+        player.applyDemuxerCacheTarget({ 100 * mib, 40 * mib }, false);
+        player.applyDemuxerCacheTarget({ 101 * mib, 40 * mib }, false);
+        player.applyDemuxerCacheTarget({ 124 * mib, 49 * mib }, false);
+        require(reports == 1 && player.m_activeDemuxerTarget.forwardBytes == 124 * mib,
+            "small changes update the cache without filling the log");
+        player.applyDemuxerCacheTarget({ 125 * mib, 40 * mib }, false);
+        require(reports == 2, "a quarter increase since the last report is logged");
+        player.applyDemuxerCacheTarget({ 125 * mib, 30 * mib }, false);
+        require(reports == 3, "a quarter decrease in the back cache is logged");
+        player.m_memoryProbe = [] { return PlatformStreamingMemoryState {}; };
+        player.updateStreamingMemoryGrant();
+        const int before = reports;
+        PlaybackSession session;
+        session.url = QUrl::fromLocalFile(film).toString();
+        session.itemId = QStringLiteral("cache-log");
+        session.itemType = QStringLiteral("Audio");
+        player.play(session);
+        qInstallMessageHandler(previous);
+        require(reports == before + 1, "playback logs its cache target once even when unchanged");
+        player.stop();
+    }
+
     static void runCacheContract(NativeAppWindow& window)
     {
         using SpoolTests::require;
@@ -5277,6 +5310,7 @@ SPOOL_TEST_MAIN("player-controller")
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     PlayerControllerTestAccess::runIdleMemoryContract(window);
 #endif
+    PlayerControllerTestAccess::runCacheLogContract(window, silence);
     PlayerControllerTestAccess::runCacheContract(window);
     PlayerControllerTestAccess::runMemorySampleContract(window);
     PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(window, directory.path());

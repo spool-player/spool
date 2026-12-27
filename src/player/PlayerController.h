@@ -931,6 +931,7 @@ private:
     StreamingCacheScaler m_demuxerCacheScaler;
     StreamingCacheTarget m_activeDemuxerTarget { 64LL * 1024 * 1024, 32LL * 1024 * 1024 };
     QTimer m_streamingMemoryTimer;
+    std::optional<StreamingCacheTarget> m_loggedDemuxerTarget;
     std::optional<StreamingCacheTarget> m_appliedDemuxerTarget;
     StreamingCacheTarget m_pendingDemuxerTarget;
     quint64 m_demuxerCacheSerial = 0;

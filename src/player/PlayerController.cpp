@@ -2223,6 +2223,7 @@ void PlayerController::playSession(
     m_sessionStreamingOptions = m_streamingOptions;
     m_jointExtraGrantBytes = 0;
     m_streamingMemoryTimer.stop();
+    m_loggedDemuxerTarget.reset();
     updateStreamingMemoryGrant();
     m_streamingMemoryTimer.start();
     m_streamingPerformanceSampler.reset();
@@ -5956,12 +5957,17 @@ void PlayerController::dismissActiveSegment()
 
 void PlayerController::applyDemuxerCacheTarget(const StreamingCacheTarget& target, bool applyLive)
 {
-    const bool changed = target != m_activeDemuxerTarget;
     m_activeDemuxerTarget = target;
-    if (changed)
+    const auto changedByQuarter = [](qint64 previous, qint64 current) {
+        return current != previous && 4 * std::abs(current - previous) >= previous;
+    };
+    if (!m_loggedDemuxerTarget || changedByQuarter(m_loggedDemuxerTarget->forwardBytes, target.forwardBytes)
+        || changedByQuarter(m_loggedDemuxerTarget->backBytes, target.backBytes)) {
+        m_loggedDemuxerTarget = target;
         qInfo("player: demuxer cache target forward=%lldMiB back=%lldMiB",
             static_cast<long long>(target.forwardBytes / (1024LL * 1024)),
             static_cast<long long>(target.backBytes / (1024LL * 1024)));
+    }
 
     if (!applyLive || m_activeUserMpvConfig || m_demuxerCacheReplies > 0 || m_appliedDemuxerTarget == target)
         return;
