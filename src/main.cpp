@@ -31,6 +31,7 @@
 #include "common/OpenSslProviderPin.h"
 #include "common/StorageSpace.h"
 #include "common/TlsTrust.h"
+#include "common/TrimHeap.h"
 #include "diagnostics/Diagnostics.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "diagnostics/RenderBenchmark.h"
@@ -802,6 +803,7 @@ double splashPixelsPerDp()
 
 int main(int argc, char **argv)
 {
+    Spool::limitHeapArenas();
     // Before anything can hash; see OpenSslProviderPin.h.
     if (!Spool::pinOpenSslDefaultProvider())
         std::fprintf(stderr, "OpenSSL refused to load its default provider\n");

@@ -1,4 +1,5 @@
 #include "player/MpvLifecycle.h"
+#include "common/TrimHeap.h"
 
 #include <mpv/client.h>
 
@@ -8,11 +9,13 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <latch>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -363,12 +366,52 @@ void returnsFilmMemory(bool keepRenderer)
     renderer.reset();
     require(MpvCore::threads().waitForDone(60000), "the renderer releases the core");
 }
+
+void rapidFilmsReuseArenas()
+{
+    if (privateDirtyKiB() < 0 || heapArenaLimitOverridden())
+        return;
+
+    // Keep the decoders alive together until each has allocated. Otherwise
+    // even an uncapped allocator can reuse a single exited thread's arena.
+    for (int film = 0; film < 12; ++film) {
+        mpv_handle handle;
+        auto core = MpvCore::own(&handle);
+        std::array<std::shared_ptr<void>, 12> frames;
+        std::latch ready(frames.size());
+        std::vector<std::thread> decoders;
+        for (auto& frame : frames) {
+            decoders.emplace_back([&] {
+                frame = std::make_shared<std::array<char, 32 * 1024>>();
+                ready.arrive_and_wait();
+            });
+        }
+        for (auto& decoder : decoders)
+            decoder.join();
+        for (auto& frame : frames)
+            core->keep(std::move(frame));
+        MpvCore::retire(std::move(core), MpvCore::Retirement::TrimHeap);
+        require(MpvCore::threads().waitForDone(60000), "rapid film teardown finishes");
+    }
+
+    // glibc retains arenas after thread exit. Count them directly so the
+    // assertion is independent of page sizes and background memory use.
+    char *xml = nullptr;
+    size_t length = 0;
+    auto *stream = open_memstream(&xml, &length);
+    require(stream && malloc_info(0, stream) == 0 && fclose(stream) == 0, "read allocator statistics");
+    const std::string_view stats(xml, length);
+    require(stats.find("<heap nr=\"0\"") != stats.npos && stats.find("<heap nr=\"4\"") == stats.npos,
+        "rapid films use at most four arenas");
+    std::free(xml);
+}
 #endif
 
 } // namespace
 
 int main()
 {
+    Spool::limitHeapArenas();
     idleWaitAndTeardown();
     wakeBeforeWait();
     shutdownEventStopsItsOwnLoop();
@@ -378,6 +421,7 @@ int main()
 #if defined(SPOOL_TEST_GLIBC_HEAP)
     returnsFilmMemory(false);
     returnsFilmMemory(true);
+    rapidFilmsReuseArenas();
 #endif
     return EXIT_SUCCESS;
 }
