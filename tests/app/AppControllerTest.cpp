@@ -569,6 +569,31 @@ void remoteShuffleKeepsPositionWithItsItem()
         "the requested row keeps its position when an earlier title is gone");
 }
 
+void remoteShuffleWithDefaultIndex()
+{
+    Fixture f;
+    // Some sources fill in zero even when the sender did not choose a row.
+    QVariantMap command { { "command", "play" }, { "mode", "shuffle" }, { "index", 0 },
+        { "itemIds", QVariantList { "m0", "m1", "m2" } } };
+    for (const bool withPosition : { false, true }) {
+        if (withPosition)
+            command.insert("positionTicks", "0");
+        QSet<int> starts;
+        for (int trial = 0; trial < 80 && starts.size() < 3; ++trial) {
+            f.app->playQueue()->clear();
+            emit f.hub->accountEvent(f.account, "remote", command);
+            waitUntil([&] { return f.app->playQueue()->count() == 3 && !f.busy(); }, "the remote shuffle settles");
+            starts.insert(f.app->playQueue()->currentIndex());
+        }
+        require(starts == QSet<int> { 0, 1, 2 }, "every row can start when the sender supplies only defaults");
+    }
+    command.insert("index", 2);
+    f.app->playQueue()->clear();
+    emit f.hub->accountEvent(f.account, "remote", command);
+    waitUntil([&] { return f.app->playQueue()->count() == 3 && !f.busy(); }, "the targeted shuffle settles");
+    require(f.app->playQueue()->currentIndex() == 2, "a nonzero row is a target even at the beginning");
+}
+
 // Shuffle on a season, album or playlist page starts anywhere. The shuffled
 // order keeps the playing item first, so a shuffle that started at row 0
 // opened with the same item every time.
@@ -3020,6 +3045,7 @@ SPOOL_TEST_MAIN("app-controller")
     minimizedQueueGap();
     groupTrackTransitions();
     replaceMinimizedAudio();
+    remoteShuffleWithDefaultIndex();
     remoteShuffleKeepsPositionWithItsItem();
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
