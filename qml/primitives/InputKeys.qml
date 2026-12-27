@@ -40,8 +40,11 @@ QtObject {
     // At high zoom a card may exceed the outer viewport even when it fits
     // its own list. Measure against the part that could fit on screen.
     function visibleAreaLimit(rect, viewport, clipItem) {
-        return Math.max(1, Math.min(rect.width, viewport.width, clipItem.width) * Math.min(rect.height, viewport.height,
-                                                                                           clipItem.height))
+        // A shelf header can take part of the outer viewport as well.
+        const height = rect.height > clipItem.height ? Math.min(clipItem.height, viewport.y + viewport.height)
+                                                       - Math.max(0, viewport.y) : Math.min(rect.height,
+                                                                                            viewport.height)
+        return Math.max(1, Math.min(rect.width, viewport.width, clipItem.width) * height)
     }
 
     function topLeftVisibleCandidate(view, clipItem) {
