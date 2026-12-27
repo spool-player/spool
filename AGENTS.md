@@ -2,7 +2,7 @@
 
 ## Project
 
-- Spool: a media player for webOS, desktop and Android.
+- Spool is a media player for webOS, Android, Apple TV, iPhone, iPad, Mac, Windows and Linux.
 - Prefer a smaller, faster, easier-to-extend codebase over compatibility scaffolding or speculative abstractions.
 - The app is prerelease software: bump/reset caches on schema changes instead of adding migrations or fallback readers.
 - `mpv/` is a submodule. Commit mpv changes inside `mpv/`, then commit its pointer here.
@@ -51,10 +51,10 @@ compatibility shims for older provider/host builds.
   `StreamQualityControl`, never a provider type.
 - Shared QML gates optional controls on the `ProviderCapabilities` singleton
   (search, userItemState, playbackReporting, segments, groupPlayback,
-  remoteControl, streamQuality, trickplay): what the enabled accounts can do
-  between them. Provider-specific UI is the provider's own QML, mounted by
-  `shell/ProviderSurface` with a `ProviderUiContext`; item-menu entries come
-  from the manifest's `actions`.
+  remoteControl, streamQuality, trickplay, speedTest, liveTv). It reports what
+  the enabled accounts can do between them. Provider-specific UI is the
+  provider's own QML, mounted by `shell/ProviderSurface` with a `ProviderUiContext`.
+  Item-menu entries come from the manifest's `actions`.
 - Group playback and remote control are generic (`GroupPlaybackController`,
   `AppControllerRemote.cpp`); providers translate their protocol into
   `group` and `remote` events. Do not touch `src/player` or
