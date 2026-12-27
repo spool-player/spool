@@ -478,11 +478,15 @@ private:
     // The start has reached `itemId`; before that, what plays is still the
     // title before it.
     bool attemptPlays(const QString& itemId) const;
-    // Once the dialog has taken this attempt, another report of the same
-    // break must neither restart the stream nor offer a second Try again.
     bool acceptsStreamFailure(const QString& itemId) const
     {
-        return !itemId.isEmpty() && itemId == m_activePlaybackItem.id && (m_attempt || m_playProblemItem != itemId);
+        if (itemId.isEmpty() || itemId != m_activePlaybackItem.id)
+            return false;
+        // A dialog about a refused start can still be followed by a codec
+        // fallback. Only a stream that played and broke has had its answer.
+        const auto shown = m_playProblems.constFind(m_playProblemItem);
+        return m_attempt || shown == m_playProblems.cend() || shown->attempt.playedId != itemId
+            || shown->attempt.stage != PlayAttempt::Stage::Playing;
     }
     // Something else is being looked up, so what still plays is on its way out.
     bool replacing() const
