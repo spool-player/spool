@@ -1688,7 +1688,7 @@ FocusScope {
             toggleFullScreen()
             return true
         }
-        if (touchscreenControls || desktopControlsAvailable)
+        if (canMinimize || touchscreenControls || desktopControlsAvailable)
             return leavePlayback()
 
         if (controlsVisible && !App.playbackStarting)

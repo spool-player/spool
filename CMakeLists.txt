@@ -857,7 +857,6 @@ qt_add_qml_module(spool
         qml/shell/ProviderLinkScreen.qml
         qml/shell/ProviderActionPicker.qml
         qml/shell/ProviderRemoteControls.qml
-        qml/shell/RemoteNowPlaying.qml
         qml/shell/ProviderUpdatePrompt.qml
         qml/shell/ProviderReviewDialog.qml
         qml/shell/ProviderUpdateNotices.qml

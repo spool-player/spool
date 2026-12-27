@@ -891,6 +891,16 @@ bool PlayQueueController::albumInOrder() const
     return true;
 }
 
+bool PlayQueueController::hasMultipleMusicTracks() const
+{
+    int tracks = 0;
+    for (const auto& item : m_entries) {
+        if (item.itemType == QStringLiteral("Audio") && ++tracks == 2)
+            return true;
+    }
+    return false;
+}
+
 bool PlayQueueController::hasPlaylistItems() const
 {
     return std::any_of(

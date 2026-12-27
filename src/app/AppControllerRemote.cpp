@@ -324,6 +324,7 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
         .itemId = itemIds.value(requestedIndex, itemIds.constFirst()),
         .fromStart = startTicks <= 0,
         .local = true,
+        .remoteList = true,
         .run = [this, itemIds, requestedIndex, startTicks, shuffled = mode == QStringLiteral("shuffle")] {
             const auto generation = lookUp(QStringLiteral("Starting playback…"));
             Async::runLatest(

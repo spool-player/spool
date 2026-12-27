@@ -240,7 +240,7 @@ public:
     {
         return m_playbackRetrying;
     }
-    void stepLocalPlaybackQueue(int direction);
+    Q_INVOKABLE void stepLocalPlaybackQueue(int direction);
     Q_INVOKABLE void playQueueNext();
     Q_INVOKABLE void playQueuePrevious();
     Q_INVOKABLE void playQueueItem(int index);
@@ -368,6 +368,7 @@ public:
 
 signals:
     void busyChanged();
+    void expandPlayerRequested();
     void playbackTransitionChanged();
     void playbackStartingChanged();
     void playbackRetryMessageChanged();

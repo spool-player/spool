@@ -241,7 +241,9 @@ export function createSource(configuration, sourceHost) {
             advances.push(args.itemId + (args.autoAdvance ? ' advance' : ''));
             resolved.push(args.itemId + '@' + String(args.positionTicks));
             if (media && playable.includes(args.itemId))
-                return {url: media, playMethod: 'DirectPlay', streams: [{index: 0, type: 'Audio'}]};
+                return gated('resolve:' + args.itemId, () => ({
+                    url: media, playMethod: 'DirectPlay', streams: [{index: 0, type: 'Audio'}]
+                }));
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
             return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
@@ -2573,6 +2575,78 @@ void episodeDelays()
     require(!f.player->fileAudioDelayMs() && !f.player->subtitleDelayMs(), "a film starts in sync");
 }
 
+void groupTrackTransitions()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { "m1", "m2" });
+    f.app->playItemId(f.scoped("m1"));
+    waitUntil([&] { return f.player->fileLoaded(); }, "the first track starts");
+    f.app->setProperty("playerMinimized", true);
+    f.app->group()->joinGroup(f.scoped("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "the listener joins a group");
+    const auto transition = [&] { return f.app->property("playbackTransition").toBool(); };
+    f.app->playQueue()->playNow(f.movies(3), 2, false);
+    // A fast reply can make the new player visible before the signal returns.
+    f.hold("resolve:m2");
+    emit f.app->group()->queuePlaybackRequested(0);
+    require(!f.player->visible() && transition(), "the bar stays up while the group switches tracks");
+    f.release("resolve:m2");
+    waitUntil([&] { return f.player->fileLoaded() && f.player->playbackItemId() == f.scoped("m2") && !transition(); },
+        "the group track opens and ends the transition");
+    emit f.player->playbackStopped(f.scoped("m2"), 600'000'000, true, true, 0, true);
+    require(transition(), "at the end of a track the bar waits for the group");
+    const QVariantList entries { QVariantMap { { "entryId", "first" }, { "itemId", "m1" } },
+        QVariantMap { { "entryId", "last" }, { "itemId", "m2" } } };
+    for (const QString mode : { "RepeatAll", "RepeatOne", "RepeatNone" }) {
+        f.app->group()->handleEvent(
+            f.account, { { "type", "queue" }, { "items", entries }, { "index", 1 }, { "repeatMode", mode } });
+        require(f.app->group()->hasEntry("last"), "the group supplied the track order");
+        emit f.player->playbackStopped(f.scoped("m2"), 600'000'000, true, true, 0, true);
+        require(transition() == (mode != "RepeatNone"), "only repeat keeps the bar after the last group track");
+    }
+    f.app->stopPlayback();
+}
+
+void replaceMinimizedAudio()
+{
+    Fixture f;
+    f.setMedia(f.enableAudio(), { QStringLiteral("m1"), QStringLiteral("m2") });
+    f.play(20, "AudioBook");
+    f.app->setProperty("playerMinimized", true);
+    int expansions = 0;
+    QObject::connect(f.app.get(), &AppController::expandPlayerRequested, [&] { ++expansions; });
+    qint64 stoppedAt = 0;
+    QObject::connect(f.player.get(), &PlayerController::playbackStopped, [&](const QString& id, qint64 ticks) {
+        if (id == f.scoped("m1"))
+            stoppedAt = ticks;
+    });
+    f.app->playItemId(f.scoped("m2"));
+    waitUntil(
+        [&] {
+            return f.player->fileLoaded() && f.player->playbackItemId() == f.scoped("m2")
+                && f.reports().contains("stop");
+        },
+        "a new selection replaces the book and reports its stop");
+    require(expansions == 1 && stoppedAt >= 190'000'000, "a new Play opens the player and keeps the book's position");
+    auto next = f.movies(2).back();
+    next.itemType = "Audio";
+    f.app->playQueue()->addToQueue(next);
+    f.app->stepLocalPlaybackQueue(1);
+    waitUntil([&] { return f.player->fileLoaded() && f.player->playbackItemId() == next.id; }, "next song starts");
+    require(expansions == 1, "stepping the queue stays minimized");
+    f.remotePlay({ "m2", "m1" }, "now");
+    const auto loaded
+        = [&](const QString& id) { return f.player->fileLoaded() && f.player->playbackItemId() == f.scoped(id); };
+    waitUntil([&] { return loaded("m2"); }, "the phone starts a new list");
+    const bool opened = expansions == 2;
+    for (const QString command : { "next", "previous" }) {
+        emit f.hub->accountEvent(f.account, "remote", { { "command", command } });
+        waitUntil([&] { return loaded(command == "next" ? "m1" : "m2"); }, "the phone steps through the list");
+    }
+    require(opened && expansions == 2, "only the new list from the phone opens the player");
+    f.app->stopPlayback();
+}
+
 void failedQualityChangeKeepsPlaying()
 {
     Fixture f;
@@ -2774,6 +2848,8 @@ SPOOL_TEST_MAIN("app-controller")
     }
     sleepTimerDeadlines();
     episodeDelays();
+    groupTrackTransitions();
+    replaceMinimizedAudio();
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();

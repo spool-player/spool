@@ -33,6 +33,7 @@ class PlayQueueController final : public QAbstractListModel, public ItemStateFol
     Q_PROPERTY(QString repeatMode READ repeatMode WRITE setRepeatMode NOTIFY queueChanged)
     Q_PROPERTY(bool canGoNext READ canGoNext NOTIFY queueChanged)
     Q_PROPERTY(bool canGoPrevious READ canGoPrevious NOTIFY queueChanged)
+    Q_PROPERTY(bool hasMultipleMusicTracks READ hasMultipleMusicTracks NOTIFY queueChanged)
     // What is playing, as the same snapshot get() hands out. A queue can be
     // replaced under an unchanged index -- one item swapped for another at the
     // same position, which is what starting a second thing in a row does -- so
@@ -159,6 +160,7 @@ public:
     {
         return get(currentIndex());
     }
+    bool hasMultipleMusicTracks() const;
     bool hasPlaylistItems() const;
     bool albumInOrder() const;
     MovieItem currentItem() const
