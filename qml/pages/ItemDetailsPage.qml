@@ -119,6 +119,7 @@ FocusScope {
     // The first other copy ranked playable; ranks change as copies answer.
     readonly property var otherSource: {
         root.sourceChoices
+        root.alternatesRevision
         return lookupOnly && pageItemId.length > 0 ? Sources.otherPlayableSource(pageItemId) || ({}) : ({})
     }
     // One press, one attempt: the button pressed spins while its Play starts.
@@ -138,10 +139,14 @@ FocusScope {
     readonly property bool showPrimaryAction: canPlayEpisodicContainer || canPlayAlbum || (Boolean(item.movieId)
                                                                                            && canPlay)
     // Search merges one title from several sources; each copy stays playable.
-    readonly property var sourceIds: canPlay && !canPlayEpisodicContainer && !canPlayAlbum ? Sources.alternatesOf(String(
-                                                                                                                      item.movieId
-                                                                                                                      || "")) : []
-    readonly property bool chooseSource: sourceIds.length > 1
+    property int alternatesRevision: 0
+    readonly property var sourceIds: {
+        root.alternatesRevision
+        return (canPlay || lookupOnly) && !canPlayEpisodicContainer && !canPlayAlbum ? Sources.alternatesOf(pageItemId) :
+                                                                                       []
+
+    }
+    readonly property bool chooseSource: canPlay && sourceIds.length > 1
     readonly property var sourceEntries: sourceRows().map(function (row) {
         return {
             "itemId": row.itemId,
@@ -369,7 +374,7 @@ FocusScope {
     property real sourcePickerTop: 0
     property var sourceChoices: []
     property int sourceChoicesRequest: 0
-    property string sourceChoicesItemId: ""
+    readonly property string sourceChoicesKey: sourceIds.length > 1 ? JSON.stringify([pageItemId, sourceIds]) : ""
     property int seasonPickerIndex: 0
     property real seasonPickerTop: 0
     property var seasonEntries: []
@@ -1186,11 +1191,8 @@ FocusScope {
     }
 
     // The route's copy and the full details are the same item: ask once.
-    onSourceIdsChanged: {
-        const itemId = chooseSource ? String(item.movieId || "") : ""
-        if (itemId === sourceChoicesItemId)
-            return
-        sourceChoicesItemId = itemId
+    onSourceChoicesKeyChanged: {
+        const itemId = sourceChoicesKey.length > 0 ? pageItemId : ""
         sourceChoices = []
         sourcePickerOpen = false
         sourceChoicesRequest = itemId.length > 0 ? Sources.requestSourceChoices(itemId) : 0
@@ -1198,6 +1200,10 @@ FocusScope {
 
     Connections {
         target: Sources
+        function onAlternatesChanged(itemIds) {
+            if (itemIds.includes(root.pageItemId))
+                ++root.alternatesRevision
+        }
         function onSourceChoicesReady(requestId, itemId, rows) {
             if (requestId !== root.sourceChoicesRequest || rows.length <= 0)
                 return

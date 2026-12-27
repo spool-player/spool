@@ -2691,9 +2691,17 @@ bool SourceHub::allowsLocalArtwork(const QUrl& url) const
 
 void SourceHub::rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates)
 {
+    QSet<QString> changed;
     // Searches add up over a session; a fresh start keeps this bounded.
     if (m_alternates.size() + alternates.size() > 4096) {
-        m_alternates.clear();
+        for (auto it = m_alternates.begin(); it != m_alternates.end();) {
+            if (alternates.contains(it.key())) {
+                ++it;
+            } else {
+                changed.insert(it.key());
+                it = m_alternates.erase(it);
+            }
+        }
         m_sourceDetails.clear();
         m_sourceDetailsFailed.clear();
         m_lookupOnlyItems.clear();
@@ -2701,14 +2709,22 @@ void SourceHub::rememberAlternates(const SearchRun& run, const QHash<QString, QS
     // This search's answer replaces what an earlier one said about its items.
     for (const auto& items : run.found) {
         for (const MovieItem& item : items) {
-            m_alternates.remove(item.id);
+            const auto copies = alternates.value(item.id);
+            if (m_alternates.value(item.id) != copies) {
+                changed.insert(item.id);
+                if (copies.isEmpty())
+                    m_alternates.remove(item.id);
+                else
+                    m_alternates.insert(item.id, copies);
+            }
             if (item.playable)
                 m_lookupOnlyItems.remove(item.id);
             else
                 m_lookupOnlyItems.insert(item.id);
         }
     }
-    m_alternates.insert(alternates);
+    if (!changed.isEmpty())
+        emit alternatesChanged(changed.values());
 }
 
 QStringList SourceHub::alternatesOf(const QString& scopedId) const

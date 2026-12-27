@@ -369,6 +369,7 @@ signals:
     void streamingQualityChanged();
     void itemActionsReady(int requestId, const QVariantList& actions, const QString& problem);
     void capabilitySupportChanged(const QString& accountId);
+    void alternatesChanged(const QStringList& itemIds);
     void sourceChoicesReady(int requestId, const QString& itemId, const QVariantList& choices);
 
 private:

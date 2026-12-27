@@ -92,17 +92,19 @@ TestCase {
     QtObject {
         id: sources
         property var other: ({})
+        signal alternatesChanged(var itemIds)
         signal sourceChoicesReady(int requestId, string itemId, var rows)
         signal itemActionsReady(int requestId, var actions, string problem)
         signal capabilitySupportChanged(string accountId)
+        property int requests: 0
         function alternatesOf() {
-            return []
+            return other.itemId ? ["den:film", other.itemId] : []
         }
         function sourceNames() {
             return []
         }
         function requestSourceChoices() {
-            return 0
+            return ++requests
         }
         function otherPlayableSource() {
             return other
@@ -788,6 +790,28 @@ TestCase {
                     }
                 ]
     }
+    function test_latePlayableCopy() {
+        useProfile("tv")
+        providers.accounts = [account([])]
+        openPage(film({
+                          playable: false,
+                          lookupOnly: true
+                      }))
+        const other = control(page, "detailLookupOtherSource")
+        const before = sources.requests
+        verify(!other.visible)
+        // Like the C++ map, this change is invisible to a QML binding.
+        sources.other.itemId = "loft:film"
+        sources.other.name = "Den Jellyfin"
+        sources.alternatesChanged(["den:another"])
+        verify(!other.visible)
+        compare(sources.requests, before)
+        sources.alternatesChanged(["den:film", "loft:film"])
+        tryVerify(() => other.visible)
+        compare(sources.requests, before + 1)
+        compare(other.text, "Play from Den Jellyfin")
+    }
+
     function test_aTitleItsSourceOnlyLists(data) {
         useProfile("tv")
         providers.accounts = [account(data.issues)]
