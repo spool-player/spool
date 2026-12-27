@@ -5,6 +5,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QHash>
@@ -582,8 +583,19 @@ SPOOL_TEST_MAIN("script-runtime-network")
     // Cancellation only needs incomplete replies, not ongoing writes.
     probe["path"] = "/hold";
     onDripBatch = [&] { runtime.cancelScope("draft", "lan"); };
-    rejects(runtime.call("draft", "probe", probe, "lan"), "action_cancelled");
+    rejects(runtime.call("draft", "cancelBatch", probe, "lan"), "action_cancelled");
     requireDrained("scope cancellation closes every incomplete LAN reply");
+    QStringList settled;
+    QDeadlineTimer deadline(2000);
+    do {
+        settled = QCoro::waitFor(runtime.call("draft", "state")).value("settled").toStringList();
+    } while (settled.size() < 5 && !deadline.hasExpired());
+#if defined(SPOOL_APPLE_MOBILE)
+    require(settled.removeOne("discovery_unavailable"), "UDP discovery is unavailable on Apple mobile");
+    settled.append("action_cancelled");
+#endif
+    require(settled.count("action_cancelled") == 3 && settled.count("shared") == 1 && settled.count("retired") == 1,
+        "scope rejection reaches discovery, probe and delay, keeps source work and refuses new work");
     onDripBatch = [&] { runtime.cancelLanDiscovery("draft"); };
     rejects(runtime.call("draft", "probe", probe), "action_cancelled");
     requireDrained("discovery cancellation closes every incomplete LAN reply");

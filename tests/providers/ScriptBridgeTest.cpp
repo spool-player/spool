@@ -376,6 +376,29 @@ SPOOL_TEST_MAIN("script-bridge")
             && js("resolved.length").toInt() == callbacksBeforeDestruction,
         "unsettled destruction rejects once and aborts requests and ready timers without stale callbacks");
 
+    for (const char *code : { "action_cancelled", "operation_timeout" }) {
+        resetCallbacks();
+        auto *pending = new ScriptOperation(&access, std::make_shared<Sink>(), {}, nullptr);
+        pending->delay(1000, ok, fail);
+        for (int i = 0; i < 6; ++i)
+            pending->http("https://allowed.invalid", {}, ok, fail);
+        static_cast<Reply *>(network.replies.last().data())->fail(QNetworkReply::RemoteHostClosedError);
+        pending->cancel(code);
+        pending->cancel(code);
+        require(js("rejected.length").toInt() == 7
+                && js("rejected.every(e => e === '" + QString::fromLatin1(code) + "')").toBool(),
+            "cancel rejects the delay, queued, active and retrying HTTP exactly once");
+        flushDeletes();
+        resetCallbacks();
+        access.capabilities.insert("speedTest", true);
+        pending = new ScriptOperation(&access, std::make_shared<Sink>(), {}, nullptr);
+        pending->speedTest({ { "url", "https://allowed.invalid/{bytes}/{nonce}" } }, ok, fail);
+        pending->cancel(code);
+        require(js("rejected.length").toInt() == 1 && lastError() == QLatin1String(code),
+            "cancel also rejects an unfinished speed test");
+        flushDeletes();
+    }
+
     const auto previousHandler = qInstallMessageHandler(capture);
     const auto restoreHandler = qScopeGuard([&] {
         qInstallMessageHandler(previousHandler);

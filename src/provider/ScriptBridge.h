@@ -126,7 +126,7 @@ public:
     void speedTest(const QVariantMap& options, QJSValue resolve, QJSValue reject);
     void delay(int milliseconds, QJSValue resolve, QJSValue reject);
     void discover(int port, const QString& message, int timeoutMs, QJSValue resolve, QJSValue reject);
-    void release();
+    void release(const char *code = nullptr);
     const char *networkCause() const
     {
         return m_networkCause;
@@ -144,12 +144,12 @@ private:
     ScriptAccess *m_access;
     const bool m_tryAgain;
     const char *m_networkCause = nullptr;
-    QSet<QNetworkReply *> m_replies;
-    QSet<QTimer *> m_httpRetries;
+    QHash<QNetworkReply *, QJSValue> m_replies;
+    QHash<QTimer *, QJSValue> m_httpRetries;
     // Requests past the concurrency cap wait here, in order, and are dropped
     // with everything else on release.
     std::deque<std::shared_ptr<HttpCall>> m_queuedHttp;
-    QSet<QObject *> m_pending;
+    QHash<QObject *, QJSValue> m_pending;
     SpeedTest *m_speedTest = nullptr;
 };
 
@@ -174,12 +174,14 @@ public:
     Q_INVOKABLE void probeLocalHttp(const QVariantMap& options, QJSValue resolve, QJSValue reject);
 
 private:
+    bool retired(QJSValue& reject) const;
     void release();
     ScriptAccess *m_access;
     std::shared_ptr<ScriptResultSink> m_sink;
     QString m_scope;
     ScriptRequests m_requests;
     QTimer m_deadline;
+    const char *m_cancellation = nullptr;
     bool m_settled = false;
     bool m_activationOperation = false;
 };

@@ -239,7 +239,7 @@ void LanProbe::finish(QString error)
             { QStringLiteral("cursor"), m_session->cursor.isEmpty() ? QVariant() : QVariant(m_session->cursor) } };
     }
     deleteLater();
-    m_completion(std::move(error), std::move(result));
+    m_completion(this, std::move(error), std::move(result));
 }
 
 } // namespace Spool
