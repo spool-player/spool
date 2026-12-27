@@ -205,7 +205,15 @@ void plexSessions()
     require(chosen.value("servers").toList().size() == 2
             && !chosen.value("servers").toList().front().toMap().contains("token"),
         "actual member resource chooser exposes no resource credential");
-    rejects(plex.call("link", "connect", { { "serverId", "machine" } }), "server_unreachable");
+    // With no approved address, older bundles report an unreachable server.
+    // Newer ones distinguish an origin refusal from a failed network probe.
+    try {
+        call("link", "connect", { { "serverId", "machine" } });
+        require(false, "connecting without an approved origin must fail");
+    } catch (const std::exception& error) {
+        const QByteArray code(error.what());
+        require(code == "server_unreachable" || code == "origin_denied", "unapproved PMS cannot be reached");
+    }
     require(probedPorts.isEmpty() && !credentials.contains("link"),
         "fresh Home sign-in starts cloud-only and cannot send member credentials to unapproved PMS origins");
     QCoro::waitFor(plex.grantOrigins("link",
