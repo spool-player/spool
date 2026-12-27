@@ -129,7 +129,7 @@ std::shared_future<void> MpvCore::retire(std::shared_ptr<MpvCore> core, Retireme
     auto unloaded = core->m_unloaded.future();
     core->m_retired = true;
 #if defined(__GLIBC__)
-    core->m_trimOnDestroy = reason == Retirement::Stop;
+    core->m_trimOnDestroy = reason == Retirement::TrimHeap;
 #else
     Q_UNUSED(reason)
 #endif

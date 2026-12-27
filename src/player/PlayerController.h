@@ -570,11 +570,9 @@ public:
     // surface begin shutting down. Safe to call repeatedly.
     void prepareForShutdown();
 
-    // Called from main on aboutToQuit so we tear down before the scene graph
-    // stops accepting render jobs. Safe to call repeatedly. Pass async from
-    // playback paths: the core is then destroyed on a worker, and the next
-    // core's preparation waits for it there rather than on the GUI thread.
-    void teardownMpv(MpvCore::Retirement reason = MpvCore::Retirement::Stop);
+    // The core ends on a worker. On quit, call before the scene graph stops
+    // accepting render jobs. Only request a heap trim when returning to idle.
+    void teardownMpv(MpvCore::Retirement reason = MpvCore::Retirement::SkipTrim);
 
 private:
     friend struct GroupPlaybackControllerTestAccess;

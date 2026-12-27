@@ -356,7 +356,7 @@ void returnsFilmMemory(bool keepRenderer)
         }).join();
     }
     auto renderer = keepRenderer ? core : nullptr;
-    MpvCore::retire(std::move(core));
+    MpvCore::retire(std::move(core), MpvCore::Retirement::TrimHeap);
     require(MpvCore::threads().waitForDone(60000), "film teardown finishes");
     const long after = privateDirtyKiB();
     require(after >= 0 && after < before + 16 * 1024, "the unloaded film returns its pages to the system");

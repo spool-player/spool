@@ -9,7 +9,7 @@ namespace Spool {
 
 MpvLifecycle::~MpvLifecycle()
 {
-    retire();
+    retire(MpvCore::Retirement::SkipTrim);
 }
 
 mpv_handle *MpvLifecycle::handle() const

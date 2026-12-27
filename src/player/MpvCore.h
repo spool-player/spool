@@ -34,11 +34,14 @@ public:
     // last one may be a thread that draws.
     static std::shared_ptr<MpvCore> own(mpv_handle *handle);
 
+    // Only a return to idle warrants the renderer grace period and heap
+    // trim. A replacement can reuse the pages, and the OS takes them at exit.
+    enum class Retirement { SkipTrim, TrimHeap };
+
     // For the player, which has stopped reading the core's events. The core
     // unloads what it plays even while a renderer keeps it. The future is ready
     // once that is done, or once the core is gone. On the GUI thread.
-    enum class Retirement { Stop, Replace };
-    static std::shared_future<void> retire(std::shared_ptr<MpvCore> core, Retirement reason = Retirement::Stop);
+    static std::shared_future<void> retire(std::shared_ptr<MpvCore> core, Retirement reason = Retirement::SkipTrim);
 
     // For the renderer: mpv frees a render context only once the core has let
     // go of it, however long that takes. Ready, and told, once it has.

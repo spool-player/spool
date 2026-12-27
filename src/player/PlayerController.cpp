@@ -665,7 +665,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     m_mpvTeardownTimer.setInterval(1000);
     connect(&m_mpvTeardownTimer, &QTimer::timeout, this, [this] {
         qInfo() << "player: deferred mpv teardown";
-        teardownMpv();
+        teardownMpv(MpvCore::Retirement::TrimHeap);
     });
     m_aliveTimer.setInterval(kAliveMs);
     connect(&m_aliveTimer, &QTimer::timeout, this, &PlayerController::checkMpvAnswers);
@@ -708,7 +708,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         const quint64 generation = m_mpvEventGeneration;
         stopWithReason(QStringLiteral("background"));
         if (generation == m_mpvEventGeneration)
-            teardownMpv();
+            teardownMpv(MpvCore::Retirement::TrimHeap);
     });
     // Five seconds of real playback is enough to tell a device that cannot
     // keep up from one that merely stuttered while the cache filled, and it
@@ -821,7 +821,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
 
 PlayerController::~PlayerController()
 {
-    teardownMpv();
+    teardownMpv(MpvCore::Retirement::SkipTrim);
 }
 
 void PlayerController::prepareForShutdown()
@@ -846,6 +846,8 @@ void PlayerController::prepareForShutdown()
         stopWithReason(QStringLiteral("app-shutdown"));
     else
         mpvCommand({ QByteArrayLiteral("stop") });
+    // Shutdown owns teardown, even if a provider dispatches events as it quits.
+    m_mpvTeardownTimer.stop();
 }
 
 void PlayerController::teardownMpv(MpvCore::Retirement reason)
@@ -1933,7 +1935,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     if (!m_mpvLifecycle.adopt(core, [this, generation, handle, headers = m_sessionRequestHeaders](mpv_event *event) {
             handleMpvEvent(event, generation, handle, headers);
         })) {
-        MpvCore::retire(core);
+        MpvCore::retire(core, MpvCore::Retirement::SkipTrim);
         if (needsVideoSurface)
             releasePlatformMpvSurface(m_embeddedVideoOutput);
         m_embeddedVideoOutput = false;
@@ -2126,7 +2128,7 @@ void PlayerController::playSession(
 
     if (m_mpvLifecycle.handle()) {
         qInfo() << "player: retiring stale mpv before play";
-        teardownMpv(MpvCore::Retirement::Replace);
+        teardownMpv(MpvCore::Retirement::SkipTrim);
         if (generation != m_playGeneration)
             return;
     }
@@ -2347,7 +2349,7 @@ void PlayerController::finishPlaySession(const PlaybackSession& session, bool st
                 if (!m_window->isVisible() || !m_window->isExposed())
                     return losePicture();
                 m_errorText = surfaceReadyError;
-                teardownMpv();
+                teardownMpv(MpvCore::Retirement::SkipTrim);
                 if (generation == m_playGeneration)
                     stopProgressReporting(true);
                 return;
@@ -3614,7 +3616,7 @@ quint64 PlayerController::releaseLiveStream()
     // The old core's events retire with it, so its end of file is not read
     // as the channel dropping.
     if (m_mpvLifecycle.handle())
-        teardownMpv(MpvCore::Retirement::Replace);
+        teardownMpv(MpvCore::Retirement::SkipTrim);
     return reportId;
 }
 
