@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Spool
 import "../../qml/pages" as Pages
+import "../../qml/shell" as Shell
 import "../../qml/theme" as ThemeModule
 import "SurfaceTestUtils.js" as Utils
 import "ViewIncubation.js" as Incubation
@@ -130,6 +131,23 @@ TestCase {
         PlayQueue.clear()
         list.forceLayout()
         compare(list.count, 0)
+    }
+
+    Component {
+        id: keyComponent
+        Shell.KeyRouter {}
+    }
+
+    function test_heldOkCannotJumpToReplacement() {
+        const keys = createTemporaryObject(keyComponent, testCase, {
+                                               activeTarget: panel
+                                           })
+        panel.focusRow(1)
+        keys.pressAccept(Qt.Key_Return, false)
+        PlayQueue.removeItem(1)
+        tryCompare(list, "count", 3)
+        keys.releaseAccept(Qt.Key_Return, false)
+        compare(jumpSpy.count, 0)
     }
 
     function test_renderJumpAndRemove() {

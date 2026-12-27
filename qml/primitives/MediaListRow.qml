@@ -14,6 +14,9 @@ Item {
     id: row
 
     required property var item
+    function activationKey() {
+        return InputKeys.actionKey(item, actions[actionIndex]?.action || "open", enabled)
+    }
     // Artwork shape: "poster", "square" or "landscape".
     property string kind: "landscape"
     property string titleOverride: ""
@@ -262,6 +265,9 @@ Item {
 
                 Layout.alignment: Qt.AlignVCenter
                 focusPolicy: Qt.NoFocus
+                function activationKey() {
+                    return InputKeys.actionKey(row.item, modelData.action, enabled)
+                }
                 chromeless: row.actionIndex !== index
                 iconName: String(modelData.icon || "add")
                 accessibleName: String(modelData.label || "")

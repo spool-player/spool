@@ -32,7 +32,18 @@ FocusScope {
     property var pendingEdit: null
     readonly property bool editingQueue: pendingEdit !== null && (remote.commandBusy || remote.queueBusy)
     // OK may go down on one occurrence and come up on its replacement.
-    readonly property string activationKey: focusedRow?.entry ? queueAction + ":" + focusedKey : ""
+    function activationKey() {
+        if (focusedKey === "seek" || transport.includes(focusedKey))
+            return InputKeys.actionKey(snapshot, [focusedKey === "toggle" ? toggleAction : focusedKey, editingKey,
+                                                  playingEntryId], focusedKey === "seek" ? seekKnown &&
+                                                                                           !remote.seekBlocked :
+                                                                                           transportEnabled(focusedKey),
+                                       targetId)
+        const allowed = queueAction ? hasAction(focusedRow, queueAction) && !remote.queueBusy && !remote.commandBusy : actionable(
+                                          focusedRow)
+        return InputKeys.actionKey(focusedRow?.entry, [focusedKey, queueAction, focusedRow?.command, focusedRow
+                                                       ?.[queueAction], editingKey], allowed, targetId)
+    }
     property bool moveMenuOpen: false
     readonly property var focusedRow: rows[focusedIndex]
     onFocusedKeyChanged: {
@@ -902,6 +913,7 @@ FocusScope {
                             required property int index
                             readonly property var dataRow: root.rows[index] || ({})
                             readonly property var media: dataRow.entry || ({})
+                            activationItem: media
                             width: list.width
                             dp: Metrics.scaled
                             actionSize: Math.max(48, Metrics.controlHeightPx)
@@ -1010,6 +1022,9 @@ FocusScope {
                         MenuRow {
                             required property int index
                             readonly property var entry: root.rows[index] || ({})
+                            function activationKey() {
+                                return InputKeys.actionKey(null, [entry.key, entry.command], actionable, root.targetId)
+                            }
                             width: list.width
                             label: entry.label || ""
                             detail: entry.detail || ""

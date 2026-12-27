@@ -1,10 +1,20 @@
 import QtQuick
 import "../theme"
+import "ModelAccess.js" as ModelAccess
 
 Item {
     id: root
 
-    required property GridView view
+    // Both the vertical grid and a horizontal shelf use a single handler.
+    required property var view
+    property string scope: ""
+    function indexAtPoint() {
+        return view.indexAt(tap.point.position.x + view.contentX, tap.point.position.y + view.contentY)
+    }
+    function activationKey() {
+        const index = indexAtPoint()
+        return InputKeys.actionKey(ModelAccess.at(view.model, index), index, index >= 0, scope)
+    }
     // The cell under a resting finger, for it to show its press; -1 for none.
     readonly property int pressedIndex: tap.showPressed ? tap.pressedIndex : -1
     signal activated(int index, int button)
@@ -29,8 +39,7 @@ Item {
             if (pressed) {
                 held = false
                 pressedWhileMoving = root.view.moving
-                pressedIndex = root.view.indexAt(point.position.x + root.view.contentX, point.position.y
-                                                 + root.view.contentY)
+                pressedIndex = root.indexAtPoint()
             } else if (held) {
                 root.contextGestureEnded()
             }
@@ -40,7 +49,7 @@ Item {
                 root.activated(pressedIndex, button)
         }
         onLongPressed: {
-            if (pressedWhileMoving || root.view.moving || pressedIndex < 0)
+            if (pressedWhileMoving || root.view.moving || pressedIndex < 0 || !sameActivation())
                 return
             held = true
             root.contextRequested(pressedIndex)

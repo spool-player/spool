@@ -68,6 +68,33 @@ TestCase {
         touch.release(0, grid, x, y).commit()
     }
 
+    function test_refreshUnderPress() {
+        const original = grid.model
+        try {
+            grid.model = [
+                        {
+                            movieId: "same",
+                            playlistItemId: "one"
+                        }
+                    ]
+            grid.forceLayout()
+            mousePress(grid, 50, 75)
+            grid.model = [
+                        {
+                            movieId: "same",
+                            playlistItemId: "two"
+                        }
+                    ]
+            grid.forceLayout()
+            mouseRelease(grid, 50, 75)
+            compare(activation.count, 0)
+            mouseClick(grid, 50, 75)
+            compare(activation.count, 1)
+        } finally {
+            grid.model = original
+        }
+    }
+
     function test_tapOpensWithoutSelectingOrFocusingGrid() {
         tapAt(150, 75)
         compare(activation.count, 1)

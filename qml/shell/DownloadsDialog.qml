@@ -621,6 +621,13 @@ OverlayDialog {
             required property bool headed
             required property var record
             readonly property var modelData: record
+            function activationKey() {
+                if (!job)
+                    return InputKeys.actionKey(modelData, [modelData.mode, modelData.path, modelData.label], actionable,
+                                               root.itemId)
+                return InputKeys.actionKey(modelData, [DownloadStatus.phase(modelData), modelData.waiting,
+                                                       modelData.missing], !modelData.elsewhere, modelData.id)
+            }
             readonly property bool active: !modelData.elsewhere && (modelData.state === "preparing" || modelData.state
                                                                     === "downloading")
             readonly property bool unknown: active && (modelData.state === "preparing" || Number(modelData.total) <= 0)
@@ -672,6 +679,9 @@ OverlayDialog {
             }
             IconButton {
                 id: rowMenuButton
+                function activationKey() {
+                    return downloadRow.activationKey()
+                }
                 Accessible.ignored: !visible
                 objectName: "downloadRowMenuButton"
                 x: parent.width
@@ -835,6 +845,9 @@ OverlayDialog {
     }
     component JobButton: ActionButton {
         required property string action
+        function activationKey() {
+            return InputKeys.actionKey(root.selectedJob, action, visible && enabled, root.selectedJob.id)
+        }
         visible: !root.rowMenus && root.offered.includes(action)
         text: DownloadStatus.actionInfo(action).label
         onClicked: root.act(action, root.selectedJob)

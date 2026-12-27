@@ -496,6 +496,67 @@ TestCase {
         compare(activatedSpy.signalArguments[0][1].libraryId, "aaaaaaaa:movies")
     }
 
+    function test_okCannotOpenReplacementEpisode() {
+        const router = createTemporaryObject(rowStackComponent, testCase, {
+                                                 width: 640,
+                                                 height: 240
+                                             })
+        const stack = router.stack
+        const entries = createTemporaryObject(libraryOwnerComponent, testCase)
+        entries.append({
+                           movieId: "show:1",
+                           playlistItemId: "first",
+                           title: "A"
+                       })
+        stack.sections = [
+                    {
+                        key: "episodes",
+                        kind: "landscape",
+                        model: entries
+                    }
+                ]
+        tryVerify(() => stack.rowAt(0) !== null)
+        verify(stack.focusPreferred("episodes"))
+        let opened = 0
+        stack.activated.connect(() => ++opened)
+        router.pressAccept(Qt.Key_Return, false)
+        entries.setProperty(0, "playlistItemId", "second")
+        router.releaseAccept(Qt.Key_Return, false)
+        compare(opened, 0)
+        router.pressAccept(Qt.Key_Return, false)
+        router.releaseAccept(Qt.Key_Return, false)
+        compare(opened, 1)
+    }
+
+    function test_pressCannotOpenReplacementMovie() {
+        // Both fixtures have passive handlers and their viewports overlap.
+        libraryRow.model = []
+        recycledRow.cardKind = "poster"
+        recycledRow.model = [
+                    {
+                        movieId: "aaaaaaaa:1",
+                        title: "A",
+                        itemType: "Movie"
+                    }
+                ]
+        tryVerify(() => recycledRow.currentCard()?.cardItem.movieId === "aaaaaaaa:1")
+        verify(waitForPolish(recycledRow.Window.window))
+        const area = findChild(recycledRow, "mediaRowPointerArea")
+        mousePress(area, 40, 24, Qt.RightButton)
+        recycledRow.model = [
+                    {
+                        movieId: "aaaaaaaa:2",
+                        title: "B",
+                        itemType: "Movie"
+                    }
+                ]
+        tryVerify(() => recycledRow.currentCard()?.cardItem.movieId === "aaaaaaaa:2")
+        mouseRelease(area, 40, 24, Qt.RightButton)
+        compare(openedContext, null)
+        mouseClick(area, 40, 24, Qt.RightButton)
+        compare(openedContext.item.movieId, "aaaaaaaa:2")
+    }
+
     function test_inactiveRowDoesNotClaimReaderFocus() {
         libraryRow.focusList()
         tryVerify(() => libraryRow.currentCard() && libraryRow.currentCard().Accessible.focused)

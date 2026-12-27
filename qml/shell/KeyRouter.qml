@@ -357,7 +357,7 @@ FocusScope {
     }
 
     function sameActivation() {
-        return armedTarget && inputTarget === armedTarget && InputKeys.keyFor(armedTarget) === armedActivationKey
+        return armedTarget && inputTarget === armedTarget && InputKeys.focusedKey(armedTarget) === armedActivationKey
     }
 
     function pressAccept(key, repeat) {
@@ -367,7 +367,7 @@ FocusScope {
         if (!target || (!target.activate && !target.longPress))
             return router.deliver(target, key, "press", false)
         armedTarget = target
-        armedActivationKey = InputKeys.keyFor(target)
+        armedActivationKey = InputKeys.focusedKey(target)
         armedKey = key
         longPressHandled = false
         pressActivated = false

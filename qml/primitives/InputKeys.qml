@@ -13,7 +13,23 @@ QtObject {
     }
 
     function keyFor(control) {
-        return typeof control.activationKey === "function" ? control.activationKey() : control.activationKey
+        if (typeof control.activationKey === "function")
+            return control.activationKey()
+        if (control.focusKey !== undefined)
+            return actionKey(null, control.focusKey, control.enabled)
+        return control.activationKey
+    }
+
+    // A page may forward OK to a row or a panel several levels below it.
+    // Ask the focused control first, without binding every delegate to its model.
+    function focusedKey(target) {
+        const page = target.activationTarget || target
+        for (let item = page.activeFocus ? page.Window.activeFocusItem : null; item && item !== page; item
+                                                                                                      = item.parent) {
+            if (item.activationKey !== undefined || item.focusKey !== undefined)
+                return keyFor(item)
+        }
+        return keyFor(page)
     }
 
     function focus(item) {
