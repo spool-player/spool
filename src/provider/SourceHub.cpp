@@ -2592,10 +2592,10 @@ QCoro::Task<void> SourceHub::setItemFavorite(QString itemId, bool favorite)
         co_await provider->itemState()->setItemFavorite(rawId(itemId), favorite);
 }
 
-QCoro::Task<void> SourceHub::setItemPlayed(QString itemId, bool played)
+QCoro::Task<void> SourceHub::setItemPlayed(QString itemId, bool played, qint64 deviceAtMs)
 {
     if (Provider *provider = owner(itemId); provider && provider->itemState())
-        co_await provider->itemState()->setItemPlayed(rawId(itemId), played);
+        co_await provider->itemState()->setItemPlayed(rawId(itemId), played, deviceAtMs);
 }
 
 QCoro::Task<void> SourceHub::setItemPlaybackPosition(QString itemId, qint64 positionTicks)

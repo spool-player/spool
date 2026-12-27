@@ -327,7 +327,7 @@ public:
 
     // UserItemStateSink
     QCoro::Task<void> setItemFavorite(QString itemId, bool favorite) override;
-    QCoro::Task<void> setItemPlayed(QString itemId, bool played) override;
+    QCoro::Task<void> setItemPlayed(QString itemId, bool played, qint64 deviceAtMs = 0) override;
     QCoro::Task<void> setItemPlaybackPosition(QString itemId, qint64 positionTicks) override;
 
     QString imageUrl(const ImageRequest& request) const override;

@@ -87,6 +87,7 @@ public:
     std::function<QJsonArray(const QJsonArray&)> pastPlays;
     QString batchError;
     QStringList writes; // "played:m1", "position:m1", "stop:m1"
+    QHash<QString, QList<QString>> dates;
     bool away = false;
     qint64 clockMs = 0; // ahead of this device
     QHash<QString, int> refuses; // status by what is asked
@@ -144,6 +145,7 @@ private:
             // The reports of a play that goes on are not listed.
             if (what != "start" && what != "progress")
                 writes.append(what + ':' + id);
+            dates[what + ':' + id].append(query.queryItemValue("at"));
             if (status == 200 && what != "start") {
                 Item& item = items[id];
                 item.position = query.queryItemValue(QStringLiteral("ticks")).toLongLong();
@@ -217,9 +219,10 @@ export function createSource(config) {
         },
         details(args, host) { return ask(host, 'item', {id: args.itemId}).then(item => ({item})); },
         report(args, host) {
-            return ask(host, args.event, {id: args.itemId, ticks: args.positionTicks}).then(() => ({}));
+            return ask(host, args.event, {id: args.itemId, ticks: args.positionTicks, at: args.deviceAt}).then(() => ({}));
         },
-        played(args, host) { return ask(host, 'played', {id: args.itemId, value: args.value}); },
+        played(args, host) { return ask(host, 'played', {id: args.itemId, value: args.value,
+            at: 'deviceAt' in args ? args.deviceAt : 'manual'}); },
         progress(args, host) { return ask(host, 'position', {id: args.itemId, ticks: args.positionTicks}); },
         resume() { return {items: [], exhausted: true}; },
         nextUp() { return {items: [], exhausted: true}; },
@@ -984,6 +987,8 @@ void newerStays()
     run.outbox().add(run.at("twice", 40, played, true));
     run.outbox().add(run.at("twice", 20, played + kMinuteMs));
     run.backUntil([&] { return run.waiting().isEmpty(); }, "all of them are settled");
+    require(server.dates["played:watched"] == QList<QString> { QString::number(played) },
+        "a queued automatic mark keeps the original play date");
     require(server.writes == QStringList { "position:older", "played:watched", "position:twice" },
         "oldest first, and nothing for the film watched further elsewhere");
     require(server.items["newer"].position == 50 * kSecond && server.items["older"].position == 30 * kSecond
@@ -1424,6 +1429,7 @@ void marksByHand()
     waitUntil([&] { return run.waiting().isEmpty(); }, "a mark that lands is newer than a play that waits");
     run.outbox().setHeld(false);
     SpoolTests::waitForEvent([] { return false; }, 100);
+    require(server.dates["played:m1"].last() == "manual", "a mark made by hand has no date");
     require(server.items["m1"].played && server.writes == QStringList { "played:m1" }, "which is not told any more");
 }
 
@@ -1489,6 +1495,13 @@ void quitting(QGuiApplication& application)
     server.refuses = {};
     Run run(directory, server);
     waitUntil([&] { return run.waiting().isEmpty(); }, "the next start settles it");
+    for (const QString film : { "m4", "m5" }) {
+        const auto stops = server.dates.value("stop:" + film);
+        const auto marks = server.dates.value("played:" + film);
+        require(!stops.isEmpty() && stops.first().toLongLong() > 0 && marks.size() >= 2
+                && std::ranges::all_of(marks, [&](const auto& date) { return date == stops.first(); }),
+            "automatic marks keep the stop date through delay, refusal and restart");
+    }
     require(server.items["m4"].played && server.items["m5"].played, "and the server holds both as watched");
 }
 

@@ -44,7 +44,7 @@ public:
     void recordPlaybackStopped(const MovieItem& item, const QString& itemId, qint64 positionTicks, bool watched,
         const MovieItem& successor, quint64 reportId);
     // The reporter invokes this after draining the ending session's reports.
-    void persistPlaybackWatched(const QString& itemId, quint64 reportId);
+    void persistPlaybackWatched(const QString& itemId, quint64 reportId, qint64 deviceAtMs = 0);
 
     // What becomes of an account's writes and of what is kept for its items.
     //
@@ -86,7 +86,8 @@ public:
     // The source this stop was for is gone. How playback `ended` is then the
     // weakest thing known of the item: any newer word drops it, and the next
     // source is told only if it still holds what was `known`.
-    void playbackStopLost(const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended);
+    void playbackStopLost(
+        const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended, qint64 deviceAtMs);
     // The source now has a play it missed.
     void playDelivered(const QString& itemId, quint64 reportId);
     // No play or edit of this item is still on its way from here.
@@ -135,6 +136,7 @@ private:
         RequestGeneration::Token playbackRevision;
         // The stop of the play this mark comes from.
         quint64 reportId = 0;
+        qint64 deviceAtMs = 0;
         // For a play its source missed.
         std::shared_ptr<QPromise<void>> told {};
     };
@@ -150,7 +152,7 @@ private:
     QCoro::Task<bool> readItems(QStringList itemIds);
     void rescueStop(const QString& itemId);
     void enqueueWrite(const QString& itemId, WriteKind kind, qint64 value, bool publish = true, bool rescued = false,
-        quint64 reportId = 0, std::shared_ptr<QPromise<void>> told = {});
+        quint64 reportId = 0, qint64 deviceAtMs = 0, std::shared_ptr<QPromise<void>> told = {});
     void startNextWrite(const QString& itemId);
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
         const std::exception_ptr& error = {});
@@ -177,6 +179,7 @@ private:
         // write waits for them.
         bool resolving = false;
         bool persistRequested = false;
+        qint64 deviceAtMs = 0;
     };
     // Pending operations only, not an item-state cache. An explicit mutation
     // cancels a deferred playback completion before its server write.
@@ -194,6 +197,7 @@ private:
         quint64 reportId = 0;
         UserState known;
         UserState ended;
+        qint64 deviceAtMs = 0;
     };
     QHash<QString, LostStop> m_lostStops;
     // Written a moment ago, by the write that will stop protecting them.

@@ -5,8 +5,6 @@
 #include "../player/PlaybackReporter.h"
 #include "../provider/Catalog.h"
 
-#include <QDateTime>
-
 namespace Spool {
 
 UserItemStateController::UserItemStateController(
@@ -132,6 +130,7 @@ void UserItemStateController::resolveCoveredIds(const MovieItem& item, quint64 r
         pending->coveredIds.append(added);
         pending->resolving = false;
         const bool persist = pending->persistRequested;
+        const qint64 deviceAtMs = pending->deviceAtMs;
         QPointer<UserItemStateController> guard(this);
         for (const QString& id : added) {
             if (!guard)
@@ -139,7 +138,7 @@ void UserItemStateController::resolveCoveredIds(const MovieItem& item, quint64 r
             keep(id, kWatchedToTheEnd);
         }
         if (guard && persist)
-            persistPlaybackWatched(itemId, reportId);
+            persistPlaybackWatched(itemId, reportId, deviceAtMs);
     };
     Async::runScoped(
         this, m_catalog->fetchEpisodes(item.seriesId, item.seasonId),
@@ -153,13 +152,14 @@ void UserItemStateController::resolveCoveredIds(const MovieItem& item, quint64 r
         [settle](const std::exception_ptr&) { settle({}); }, "covered episode lookup");
 }
 
-void UserItemStateController::persistPlaybackWatched(const QString& itemId, quint64 reportId)
+void UserItemStateController::persistPlaybackWatched(const QString& itemId, quint64 reportId, qint64 deviceAtMs)
 {
-    const auto pending = m_pendingPlaybackWatched.constFind(itemId);
-    if (pending == m_pendingPlaybackWatched.cend() || pending->reportId != reportId)
+    const auto pending = m_pendingPlaybackWatched.find(itemId);
+    if (pending == m_pendingPlaybackWatched.end() || pending->reportId != reportId)
         return;
     if (pending->resolving) {
-        m_pendingPlaybackWatched[itemId].persistRequested = true;
+        pending->persistRequested = true;
+        pending->deviceAtMs = deviceAtMs;
         return;
     }
     const QStringList coveredIds = pending->coveredIds;
@@ -169,8 +169,8 @@ void UserItemStateController::persistPlaybackWatched(const QString& itemId, quin
     for (const QString& id : coveredIds) {
         // The reporter has said so of the item itself, with what it knows.
         if (id != itemId)
-            emit playUnsent({ id, QDateTime::currentMSecsSinceEpoch(), 0, 0, true }, reportId);
-        enqueueWrite(id, WriteKind::Played, true, false, false, reportId);
+            emit playUnsent({ id, deviceAtMs, 0, 0, true }, reportId);
+        enqueueWrite(id, WriteKind::Played, true, false, false, reportId, deviceAtMs);
     }
 }
 
@@ -342,11 +342,11 @@ void UserItemStateController::playDelivered(const QString& itemId, quint64 repor
 }
 
 void UserItemStateController::playbackStopLost(
-    const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended)
+    const QString& itemId, quint64 reportId, const UserState& known, const UserState& ended, qint64 deviceAtMs)
 {
     // An edit still on its way counts as newer.
     if (m_catalog && (ended.played || ended.resumeTicks) && !m_pendingWrites.contains(itemId))
-        m_lostStops.insert(itemId, { m_ledger->ownerOf(itemId), reportId, known, ended });
+        m_lostStops.insert(itemId, { m_ledger->ownerOf(itemId), reportId, known, ended, deviceAtMs });
     // The player has yet to say that it stopped.
     QTimer::singleShot(0, this, [this, itemId, reportId] {
         m_pendingPlaybackWatched.removeIf([&](const auto& entry) { return entry.value().reportId == reportId; });
@@ -375,7 +375,7 @@ void UserItemStateController::rescueStop(const QString& itemId)
             return;
         }
         enqueueWrite(itemId, stop.ended.played ? WriteKind::Played : WriteKind::Position,
-            stop.ended.played ? 1 : *stop.ended.resumeTicks, false, true);
+            stop.ended.played ? 1 : *stop.ended.resumeTicks, false, true, 0, stop.deviceAtMs);
     };
     Async::runScoped(
         this, m_catalog->fetchSourceItems({ itemId }), answered,
@@ -607,12 +607,12 @@ QFuture<void> UserItemStateController::writePlay(const PastPlay& play)
     const auto told = std::make_shared<QPromise<void>>();
     told->start();
     enqueueWrite(play.itemId, play.played ? WriteKind::Played : WriteKind::Position,
-        play.played ? 1 : play.positionTicks, false, true, 0, told);
+        play.played ? 1 : play.positionTicks, false, true, 0, play.deviceAtMs, told);
     return told->future();
 }
 
 void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind, qint64 value, bool publish,
-    bool rescued, quint64 reportId, std::shared_ptr<QPromise<void>> told)
+    bool rescued, quint64 reportId, qint64 deviceAtMs, std::shared_ptr<QPromise<void>> told)
 {
     const QString account = m_ledger->ownerOf(itemId);
     if (itemId.isEmpty() || !m_api || (!m_api->signedIn() && !m_awayAccounts.contains(account)))
@@ -629,7 +629,7 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
         pending.account = account;
     }
     pending.requests.enqueue(
-        { kind, value, publish, rescued, pending.playbackRevision.current(), reportId, std::move(told) });
+        { kind, value, publish, rescued, pending.playbackRevision.current(), reportId, deviceAtMs, std::move(told) });
     if (pending.requests.size() == 1)
         startNextWrite(itemId);
 }
@@ -659,8 +659,8 @@ void UserItemStateController::startNextWrite(const QString& itemId)
            }))
         return;
     QCoro::Task<void> task = write.kind == WriteKind::Favorite ? m_api->setItemFavorite(itemId, write.value != 0)
-        : write.kind == WriteKind::Played                      ? m_api->setItemPlayed(itemId, write.value != 0)
-                                                               : m_api->setItemPlaybackPosition(itemId, write.value);
+        : write.kind == WriteKind::Played ? m_api->setItemPlayed(itemId, write.value != 0, write.deviceAtMs)
+                                          : m_api->setItemPlaybackPosition(itemId, write.value);
     Async::runScoped(
         this, std::move(task), [this, itemId, write, generation]() { finishWrite(itemId, write, generation); },
         [this, itemId, write, generation](

@@ -1261,7 +1261,7 @@ SPOOL_TEST_MAIN("content-model-controller")
             {
                 co_return;
             }
-            QCoro::Task<void> setItemPlayed(QString itemId, bool played) override
+            QCoro::Task<void> setItemPlayed(QString itemId, bool played, qint64) override
             {
                 playedWrites.append({ itemId, played });
                 if (failPlayedIds.contains(itemId))
@@ -1422,7 +1422,7 @@ SPOOL_TEST_MAIN("content-model-controller")
             {
                 co_return;
             }
-            QCoro::Task<void> setItemPlayed(QString, bool) override
+            QCoro::Task<void> setItemPlayed(QString, bool, qint64) override
             {
                 co_return;
             }

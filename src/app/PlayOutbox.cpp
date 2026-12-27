@@ -155,7 +155,7 @@ void PlayOutbox::load(const QVariantMap& values)
                 row.value(QStringLiteral("runtimeTicks")).toInteger(), row.value(QStringLiteral("played")).toBool(),
                 { known[0].isBool() ? std::optional(known[0].toBool()) : std::nullopt,
                     known[1].isDouble() ? std::optional(known[1].toInteger()) : std::nullopt, known[2].toString(),
-                    known[3].toBool() } };
+                    known[3].toBool(), known[4].toInteger() } };
             if (play.itemId.isEmpty())
                 continue;
             m_saved.push_back({ account.key(), play });
@@ -222,7 +222,7 @@ void PlayOutbox::save()
                             { QStringLiteral("known"),
                                 QJsonArray { play.known.played ? QJsonValue(*play.known.played) : QJsonValue(),
                                     play.known.resumeTicks ? QJsonValue(*play.known.resumeTicks) : QJsonValue(),
-                                    play.known.datePlayed, play.known.stopped } } });
+                                    play.known.datePlayed, play.known.stopped, play.known.stopAcceptedAtMs } } });
                 accounts.insert(entry.account, rows);
                 if (rows.isEmpty())
                     accounts.remove(entry.account);
@@ -445,7 +445,12 @@ bool PlayOutbox::leadsOver(const PastPlay& play, const MovieItem& item) const
     if (!held.datePlayed.isEmpty() && held.datePlayed != known.datePlayed) {
         const auto at = QDateTime::fromString(held.datePlayed, Qt::ISODateWithMs);
         // The server's clock is known by the whole second, rounded down.
-        const qint64 played = play.deviceAtMs + m_sources->serverClockOffset(m_sources->ownerOf(play.itemId)) + 1000;
+        // A slow stop can itself have cleared the position after deviceAt.
+        // Only that cleared position gets the acknowledgement window.
+        const auto date = play.played && known.stopped && position == 0
+            ? std::max(play.deviceAtMs, known.stopAcceptedAtMs)
+            : play.deviceAtMs;
+        const qint64 played = date + m_sources->serverClockOffset(m_sources->ownerOf(play.itemId)) + 1000;
         return timeKnown(play) && at.isValid() && at.toMSecsSinceEpoch() < played;
     }
     if (!known.resumeTicks)

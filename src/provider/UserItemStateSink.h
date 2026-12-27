@@ -18,10 +18,12 @@ struct PastPlay {
         QString datePlayed;
         // It also has the stop of a play whose watched mark is missing.
         bool stopped = false;
+        // An acknowledged stop may have reached the server later than deviceAtMs.
+        qint64 stopAcceptedAtMs = 0;
         bool operator==(const Known&) const = default;
     };
     QString itemId;
-    // When the position last moved, by this device's clock, ms since the epoch.
+    // When the position last moved or a watched play ended, by this device's clock, ms since the epoch.
     qint64 deviceAtMs = 0;
     qint64 positionTicks = 0;
     qint64 runtimeTicks = 0;
@@ -39,7 +41,7 @@ public:
 
     virtual bool signedIn() const = 0;
     virtual QCoro::Task<void> setItemFavorite(QString itemId, bool favorite) = 0;
-    virtual QCoro::Task<void> setItemPlayed(QString itemId, bool played) = 0;
+    virtual QCoro::Task<void> setItemPlayed(QString itemId, bool played, qint64 deviceAtMs = 0) = 0;
     virtual QCoro::Task<void> setItemPlaybackPosition(QString itemId, qint64 positionTicks) = 0;
 };
 

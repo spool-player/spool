@@ -301,18 +301,20 @@ AppController::AppController(
     m_search = new SearchController(provider->search(), m_ledger, m_prefetch, this);
     m_itemState = new UserItemStateController(provider->itemState(), m_ledger, m_catalog, this, player->reporter());
     m_outbox = new PlayOutbox(database, provider, m_itemState, this);
-    connect(player->reporter(), &PlaybackReporter::reached, m_outbox, [this](PastPlay play, quint64 reportId) {
-        // A download is reported to the library on this device only.
-        const QStringList origins = m_downloadOrigins ? m_downloadOrigins(play.itemId) : QStringList {};
-        if (origins.isEmpty() && reportId) {
-            // The watched mark is a write of its own, after the stop.
-            if (play.played)
-                play.deviceAtMs = QDateTime::currentMSecsSinceEpoch();
-            m_outbox->add(play, reportId);
-        }
-        for (const QString& id : play.played ? origins : origins.mid(0, 1))
-            m_outbox->add({ id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played });
-    });
+    connect(player->reporter(), &PlaybackReporter::reached, m_outbox,
+        [this](PastPlay play, quint64 reportId, qint64 stopDeviceAtMs) {
+            // A download is reported to the library on this device only.
+            const QStringList origins = m_downloadOrigins ? m_downloadOrigins(play.itemId) : QStringList {};
+            if (origins.isEmpty() && reportId) {
+                // The mark belongs to the stop. A download has no such report
+                // at its origin, so it keeps the time the position last moved.
+                if (play.played)
+                    play.deviceAtMs = stopDeviceAtMs;
+                m_outbox->add(play, reportId);
+            }
+            for (const QString& id : play.played ? origins : origins.mid(0, 1))
+                m_outbox->add({ id, play.deviceAtMs, play.positionTicks, play.runtimeTicks, play.played });
+        });
     connect(m_itemState, &UserItemStateController::playUnsent, m_outbox, &PlayOutbox::add);
     connect(m_itemState, &UserItemStateController::playSuperseded, m_outbox, &PlayOutbox::remove);
     connect(m_outbox, &PlayOutbox::settled, m_itemState, &UserItemStateController::playDelivered);

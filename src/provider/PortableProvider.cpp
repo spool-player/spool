@@ -1091,10 +1091,12 @@ QCoro::Task<void> PortableProvider::setItemFavorite(QString itemId, bool favorit
         QStringLiteral("favorite"), { { QStringLiteral("itemId"), itemId }, { QStringLiteral("value"), favorite } });
 }
 
-QCoro::Task<void> PortableProvider::setItemPlayed(QString itemId, bool played)
+QCoro::Task<void> PortableProvider::setItemPlayed(QString itemId, bool played, qint64 deviceAtMs)
 {
-    co_await call(
-        QStringLiteral("played"), { { QStringLiteral("itemId"), itemId }, { QStringLiteral("value"), played } });
+    QVariantMap args { { QStringLiteral("itemId"), itemId }, { QStringLiteral("value"), played } };
+    if (played && deviceAtMs > 0 && deviceAtMs <= 9'007'199'254'740'991LL)
+        args.insert(QStringLiteral("deviceAt"), static_cast<double>(deviceAtMs));
+    co_await call(QStringLiteral("played"), args);
 }
 
 QCoro::Task<void> PortableProvider::setItemPlaybackPosition(QString itemId, qint64 positionTicks)
